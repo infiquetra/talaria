@@ -10,6 +10,38 @@ with the usual caveat that a `0.x` line may break anything between releases.
 
 ## [Unreleased]
 
+## [0.9.4] — 2026-11-28
+
+Talaria 0.9.4 adds fleet, rewind, pager, status-line and theme features, and
+fixes several terminal, session and goal defects.
+
+See the [release notes](https://github.com/infiquetra/talaria/blob/v0.9.4/docs/release-notes/v0.9.4.md).
+
+### Added
+
+- Sub-agent and background-process counts in the fleet peek (#591).
+- Fork from a chosen prompt in the rewind picker (#594).
+- A usage-limit card on a refused turn (#595).
+- A copy key in the transcript pager (#596).
+- A status-line field for the agent's working folder (#604).
+- Say when a configuration change needs a restart (#605).
+- A command that scaffolds a theme file (#606).
+
+### Changed
+
+- Two Talaria processes on one remote gateway stay signed in (#593).
+- A theme chosen with /theme use persists across launches (#597).
+- A grow larger than the scrollback leaves stale live-view rows on screen (#598).
+- A failed Ultracode command can replace a draft typed while it was running (#599).
+- A failed skin restore can leave an unknown skin saved (#601).
+- A goal first seen already finished gives no completion notice (#602).
+- A partial reply is lost when a credential fails mid-stream (#603).
+- One-shot talaria fleet list --json leaves outcome null for completed --bg sessions (#710).
+
+### Removed
+
+- Remove old Herdr support from Talaria: the old state reporter and the Herdr-pane fleet backend (#592).
+
 ## [0.9.3] — 2026-11-28
 
 Talaria 0.9.3 is the stable release of the workflow recovery, terminal
@@ -892,7 +924,8 @@ Install from a release tag. The name `talaria` on PyPI belongs to an unrelated
 content management system whose last upload was 2010-06-19, so
 `uv tool install talaria` gets you that project rather than this one.
 
-[Unreleased]: https://github.com/infiquetra/talaria/compare/v0.9.3...HEAD
+[Unreleased]: https://github.com/infiquetra/talaria/compare/v0.9.4...HEAD
+[0.9.4]: https://github.com/infiquetra/talaria/releases/tag/v0.9.4
 [0.9.3]: https://github.com/infiquetra/talaria/releases/tag/v0.9.3
 [0.9.2]: https://github.com/infiquetra/talaria/tree/v0.9.2
 [0.9.1]: https://github.com/infiquetra/talaria/releases/tag/v0.9.1
