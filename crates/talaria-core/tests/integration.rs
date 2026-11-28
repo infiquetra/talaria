@@ -241,6 +241,8 @@ mod model_roles_subagents;
 mod model_saved;
 #[path = "integration/mutation_fences.rs"]
 mod mutation_fences;
+#[path = "integration/pager_copy.rs"]
+mod pager_copy;
 #[path = "integration/permissions_command.rs"]
 mod permissions_command;
 #[path = "integration/permissions_profile.rs"]
@@ -359,6 +361,8 @@ mod text_sanitize;
 mod tool_generating;
 #[path = "integration/tool_view.rs"]
 mod tool_view;
+#[path = "integration/usage_limit_card.rs"]
+mod usage_limit_card;
 #[path = "integration/voice_barge_in.rs"]
 mod voice_barge_in;
 #[path = "integration/voice_client_core.rs"]

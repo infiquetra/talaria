@@ -68,14 +68,15 @@ use talaria_core::queue::{
     IdSource, QueueAction, QueueIntent, RECONCILE_WAIT, SubmissionId, update_queue,
 };
 use talaria_core::rewind::{
-    CallFailure, DiffCommand, DiffSource, DoubleEsc, InterruptConfirm, InterruptPress, Reply,
-    RewindEffect, RewindInput, RewindKey, RewindState, RewindView, RollbackCommand,
-    parse_diff as parse_diff_command, parse_rollback, parse_undo, text as rewind_text,
-    update as rewind_update,
+    Call as RewindCall, CallFailure, DiffCommand, DiffSource, DoubleEsc, InterruptConfirm,
+    InterruptPress, Reply, RewindEffect, RewindInput, RewindKey, RewindState, RewindView,
+    RollbackCommand, parse_diff as parse_diff_command, parse_rollback, parse_undo,
+    text as rewind_text, update as rewind_update,
 };
 use talaria_core::session::{
     Cell, ConnectionChoice, Effect, Event, NoticeKind, PromptKey, PromptKind, PromptState,
-    SessionId, SessionState, TurnState,
+    SessionId, SessionState, TurnState, UsageLimitCard, usage_limit_card,
+    usage_limit_model_payload,
 };
 use talaria_core::side::{
     NO_SESSION_NOTICE, SHELL_EMPTY_HINT, SIDE_USAGE, Submission, btw_command, carry_over, classify,
@@ -185,6 +186,12 @@ const FLEET_PAGE: usize = 10;
 const PICKER_PAGE: usize = 20;
 /// The line a rename that could not be sent gets.
 const RENAME_FAILED: &str = "Hermes could not rename the session.";
+const USAGE_LIMIT_NOT_CONFIRMED: &str =
+    "The model switch was not confirmed, so the turn was not retried. Use /model, then /retry.";
+const USAGE_LIMIT_NOT_IN_FRONT: &str =
+    "Model switched; the retry was not sent because another session is in front.";
+const USAGE_LIMIT_CARD_CLOSED: &str =
+    "Model switched; the turn was not retried because its usage-limit card was closed.";
 /// The line a rename the session changed under gets.
 const RENAME_FENCE: &str = "Hermes refused the rename: the session changed while the rename was being prepared. Try again.";
 /// The line a rename to a title another session holds gets.
@@ -347,6 +354,10 @@ pub enum UserAction {
         target: MaskedTarget,
         value: Zeroizing<String>,
     },
+    /// Answer the usage-limit card: switch to its model and retry, or dismiss it.
+    UsageLimit {
+        confirm: bool,
+    },
     /// A line the screen wants shown.
     Notice(String),
     /// A queue key in selection or edit mode. Issue #232.
@@ -405,6 +416,8 @@ pub enum ToggleContext {
 /// Everything the screen draws from, borrowed for one draw.
 pub struct View<'a> {
     pub layout: &'a talaria_core::layout::LayoutState,
+    /// The usage-limit card, while its session is the one in front.
+    pub usage_limit: Option<&'a UsageLimitCard>,
     pub menu_fleet_enabled: bool,
     pub menu_remote_gateway: bool,
     pub kanban: Option<&'a talaria_core::kanban::KanbanBoardState>,
@@ -825,6 +838,16 @@ struct CronBinding {
 
 pub struct AppState {
     pub gateway_version: Option<String>,
+    /// The card offered after a turn Hermes refused for a usage limit.
+    pub usage_limit: Option<UsageLimitCard>,
+    /// The model switch that card sent, until Hermes answers it.
+    pub usage_limit_request: Option<MutationRequest>,
+    /// The session and refused turn the open card belongs to.
+    usage_limit_owner: Option<crate::usage_limit::UsageLimitOwner>,
+    /// The card the outstanding switch was sent for.
+    usage_limit_sent_for: Option<crate::usage_limit::UsageLimitOwner>,
+    /// How many usage-limit cards have opened, numbering each offer.
+    usage_limit_offers: u64,
     compat_notice_shown: bool,
     pub layout: talaria_core::layout::LayoutState,
     pub kanban: Option<talaria_core::kanban::KanbanBoardState>,
@@ -1028,6 +1051,8 @@ pub struct AppState {
     rewind: RewindState,
     /// Session that owns the rewind state and outstanding calls.
     rewind_owner: Option<RowKey>,
+    /// A forked prompt waiting for the new session's composer.
+    pub fork_prefill: Option<ForkPrefill>,
     /// Two quick eligible Esc presses open the rewind overlay.
     double_esc: DoubleEsc,
     /// The first press of the interrupt key while a turn runs waits here for a second one.
@@ -1125,6 +1150,8 @@ pub struct AppState {
     pub peek_timeouts: crate::peek::PeekTimeouts,
     /// The peeked session, as the worker last reported it.
     pub peek_frame: Option<crate::fleet_actions::PeekFrame>,
+    /// The peeked row attached to `subagents` on behalf of the fleet peek.
+    peek_subagent_key: Option<RowKey>,
     /// The foreground reply the overlay sent: its submission id and row.
     fleet_fg_reply: Option<(String, RowKey)>,
     /// The foreground row whose stop the overlay sent.
@@ -1175,6 +1202,11 @@ impl AppState {
         let cd_ledger = MutationLedger::new(&format!("{launch_id}-cd"));
         Self {
             gateway_version: None,
+            usage_limit: None,
+            usage_limit_request: None,
+            usage_limit_owner: None,
+            usage_limit_sent_for: None,
+            usage_limit_offers: 0,
             compat_notice_shown: false,
             voice: crate::voice::VoiceService::new(),
             client_voice: talaria_core::voice::client::ClientVoice::default(),
@@ -1345,6 +1377,7 @@ impl AppState {
             link_epoch: Arc::new(AtomicU64::new(0)),
             rewind: RewindState::default(),
             rewind_owner: None,
+            fork_prefill: None,
             double_esc: DoubleEsc::default(),
             interrupt_confirm: InterruptConfirm::default(),
             keys_waiting: false,
@@ -1408,6 +1441,7 @@ impl AppState {
             peek_worker: None,
             peek_timeouts: crate::peek::PeekTimeouts::default(),
             peek_frame: None,
+            peek_subagent_key: None,
             fleet_fg_reply: None,
             fleet_fg_stop: None,
             launch_ui: crate::bg::dialog::LaunchUi::default(),
@@ -1446,6 +1480,7 @@ impl AppState {
         let opened = self.opened.as_ref();
         View {
             layout: &self.layout,
+            usage_limit: usage_limit_in_front(self),
             menu_fleet_enabled: self.fleet_enabled,
             menu_remote_gateway: self.remote_gateway,
             acp_agents: &self.acp_agents,
@@ -3135,7 +3170,9 @@ fn rewind_input(state: &mut AppState, input: RewindInput) -> Vec<AppEffect> {
     for effect in rewind_update(&mut state.rewind, input, wall_ms()) {
         match effect {
             RewindEffect::Call { ticket, call } => {
-                if let Some(owner) = state.rewind_owner.clone() {
+                if matches!(call, RewindCall::Branch { .. }) {
+                    effects.extend(fork_effects(state, &call));
+                } else if let Some(owner) = state.rewind_owner.clone() {
                     effects.push(AppEffect::Rewind {
                         owner,
                         ticket,
@@ -3174,6 +3211,89 @@ fn rewind_input(state: &mut AppState, input: RewindInput) -> Vec<AppEffect> {
         }
     }
     effects.push(AppEffect::Redraw);
+    effects
+}
+
+/// A forked prompt held until the new session is open.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ForkPrefill {
+    /// The text the composer receives.
+    pub text: String,
+    /// The prompt had parts that are not text, which were not copied.
+    pub attachments_omitted: bool,
+}
+
+/// The notice when a forked prompt's attachments stay behind.
+const FORK_ATTACHMENTS_TEXT: &str = "The attachments on this prompt were not copied.";
+
+/// The first sentence when a fork from the oldest prompt opens a new session.
+const FORK_STARTED_TEXT: &str =
+    "Started a new session in this folder with that prompt in the composer.";
+
+/// Start a fork from the rewind picker: a branch through the row before the prompt, or, for
+/// the oldest prompt, a new session in this folder. The prompt waits for the new composer.
+pub fn fork_effects(state: &mut AppState, call: &RewindCall) -> Vec<AppEffect> {
+    let RewindCall::Branch {
+        through_message_id,
+        text,
+        attachments_omitted,
+    } = call
+    else {
+        return Vec::new();
+    };
+    if let Some(refusal) = session_busy(state) {
+        return refusal;
+    }
+    if turn_running(state) {
+        return vec![AppEffect::CommitLines(vec![
+            crate::switch::BRANCH_BUSY_TEXT.to_owned(),
+        ])];
+    }
+    let prefill = ForkPrefill {
+        // A routed workflow prompt returns to the composer as typed; sending it routes again.
+        text: talaria_core::hivecode::shown_text(text).to_owned(),
+        attachments_omitted: *attachments_omitted,
+    };
+    let Some(through) = *through_message_id else {
+        state.switching = true;
+        state.session_action = true;
+        state.fork_prefill = Some(prefill);
+        let cwd = state
+            .folder
+            .cwd
+            .as_ref()
+            .map(PathBuf::from)
+            .unwrap_or_else(|| state.launch_folder.clone());
+        return vec![AppEffect::ClearSession {
+            skip_detach: state.session_gone,
+            cwd,
+        }];
+    };
+    match crate::switch::branch_request(state, None, Some(through)) {
+        Ok(request) => {
+            state.switching = true;
+            state.session_action = true;
+            state.fork_prefill = Some(prefill);
+            vec![AppEffect::BranchSession { request }]
+        }
+        Err(BranchOutcome::Refused { text } | BranchOutcome::Branched { notice: text }) => {
+            vec![AppEffect::CommitLines(vec![text])]
+        }
+    }
+}
+
+/// Put a forked prompt into the new session's composer by the rule of [`return_prompt`]:
+/// only into an empty composer, and a draft is never overwritten. `fits` is whether the
+/// composer was empty when the notice was chosen.
+fn place_fork_prefill(state: &mut AppState, prefill: ForkPrefill, fits: bool) -> Vec<AppEffect> {
+    let mut effects = if fits {
+        load_draft(state, prefill.text)
+    } else {
+        vec![notice_lines(&rewind_text::fork_draft_kept(&prefill.text))]
+    };
+    if prefill.attachments_omitted {
+        effects.push(notice_lines(FORK_ATTACHMENTS_TEXT));
+    }
     effects
 }
 
@@ -4659,54 +4779,68 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
         AppMessage::Cd(input) => cd_input(state, input),
         AppMessage::Automation(event) => automation_event(state, event),
         AppMessage::Picker(input) => picker_input(state, input),
-        AppMessage::SessionCleared(result) => match result {
-            SessionCleared::DetachFailed { reason } => vec![notice_lines(&format!(
-                "Could not leave the current session: {reason}. You are still in it."
-            ))],
-            SessionCleared::Started {
-                install,
-                resume_previous,
-            } => {
-                let notice = if resume_previous {
-                    let previous = state
-                        .opened
-                        .as_ref()
-                        .map(|opened| opened.session_id.as_str())
-                        .unwrap_or_default();
-                    let hint = crate::launch::exit_hint(previous, &state.profile);
-                    format!(
-                        "Started a new session in this folder. The previous session was not ended; resume it with {}",
-                        hint.lines().nth(1).unwrap_or_default().trim()
-                    )
-                } else {
-                    "Started a new session in this folder.".to_owned()
-                };
-                opened_session(state, install.opened, Some(notice))
+        AppMessage::SessionCleared(result) => {
+            state.switching = false;
+            state.session_action = false;
+            let prefill = state.fork_prefill.take();
+            match result {
+                SessionCleared::DetachFailed { reason } => vec![notice_lines(&format!(
+                    "Could not leave the current session: {reason}. You are still in it."
+                ))],
+                SessionCleared::Started {
+                    install,
+                    resume_previous,
+                } => {
+                    let fits = state.draft.is_empty();
+                    let first = match &prefill {
+                        Some(_) if fits => FORK_STARTED_TEXT,
+                        _ => "Started a new session in this folder.",
+                    };
+                    let notice = if resume_previous {
+                        let previous = state
+                            .opened
+                            .as_ref()
+                            .map(|opened| opened.session_id.as_str())
+                            .unwrap_or_default();
+                        let hint = crate::launch::exit_hint(previous, &state.profile);
+                        format!(
+                            "{first} The previous session was not ended; resume it with {}",
+                            hint.lines().nth(1).unwrap_or_default().trim()
+                        )
+                    } else {
+                        first.to_owned()
+                    };
+                    let mut effects = opened_session(state, install.opened, Some(notice));
+                    if let Some(prefill) = prefill {
+                        effects.extend(place_fork_prefill(state, prefill, fits));
+                    }
+                    effects
+                }
+                SessionCleared::OpenFailed {
+                    previous_id,
+                    reason,
+                    left,
+                } => {
+                    state.opened = None;
+                    state.workflow_agent = None;
+                    state.workflow_origin = None;
+                    state.workflow_return = None;
+                    let notice = if left {
+                        let hint = crate::launch::exit_hint(&previous_id, &state.profile);
+                        format!(
+                            "Left the previous session, but a new one could not be started: {reason}. Resume the previous session with {}",
+                            hint.lines().nth(1).unwrap_or_default().trim()
+                        )
+                    } else {
+                        format!(
+                            "The previous session had ended, and a new one could not be started: {reason}."
+                        )
+                    };
+                    vec![notice_lines(&notice)]
+                }
+                SessionCleared::Skipped => Vec::new(),
             }
-            SessionCleared::OpenFailed {
-                previous_id,
-                reason,
-                left,
-            } => {
-                state.opened = None;
-                state.workflow_agent = None;
-                state.workflow_origin = None;
-                state.workflow_return = None;
-                let notice = if left {
-                    let hint = crate::launch::exit_hint(&previous_id, &state.profile);
-                    format!(
-                        "Left the previous session, but a new one could not be started: {reason}. Resume the previous session with {}",
-                        hint.lines().nth(1).unwrap_or_default().trim()
-                    )
-                } else {
-                    format!(
-                        "The previous session had ended, and a new one could not be started: {reason}."
-                    )
-                };
-                vec![notice_lines(&notice)]
-            }
-            SessionCleared::Skipped => Vec::new(),
-        },
+        }
         AppMessage::Switched {
             outcome,
             install,
@@ -6374,6 +6508,9 @@ fn local_effect(
         let Some(opened) = state.opened.as_ref() else {
             return vec![notice_lines("No session is open.")];
         };
+        if let Some(refusal) = session_busy(state) {
+            return refusal;
+        }
         if opened.state.turn() == &talaria_core::session::TurnState::Running
             || opened.state.open_prompts().next().is_some()
         {
@@ -6387,6 +6524,8 @@ fn local_effect(
         if state.link_failed {
             return vec![notice_lines(LINK_STOPPED_NOTICE)];
         }
+        state.switching = true;
+        state.session_action = true;
         let cwd = state
             .folder
             .cwd
@@ -7593,6 +7732,7 @@ fn user_action(state: &mut AppState, action: UserAction) -> Vec<AppEffect> {
             route(state, produced, note)
         }
         UserAction::Clarify { key, answer } => reduce(state, Event::AnswerClarify { key, answer }),
+        UserAction::UsageLimit { confirm } => usage_limit_answer(state, confirm),
         UserAction::Masked { target, value } => match target {
             MaskedTarget::Recovered { request_id } => {
                 if state.opened.as_ref().is_some_and(|opened| {
@@ -8091,7 +8231,12 @@ fn apply_hivecode(
                     },
                 ));
             }
-            Action::RestoreComposer(text) => effects.extend(load_draft(state, text)),
+            // A draft typed while the command was in flight is never replaced.
+            Action::RestoreComposer(text) => {
+                if state.draft.is_empty() {
+                    effects.extend(load_draft(state, text));
+                }
+            }
             Action::Changed => effects.push(AppEffect::Redraw),
             action @ Action::RunCommand { .. } => {
                 if clear_composer {
@@ -8635,7 +8780,7 @@ fn branch_command(state: &mut AppState, argument: &str) -> Vec<AppEffect> {
 /// Build the branch request with the one ledger, so a request id is never used twice, and
 /// hand it to the executor.
 fn start_branch(state: &mut AppState, title: Option<String>) -> Vec<AppEffect> {
-    match crate::switch::branch_request(state, title) {
+    match crate::switch::branch_request(state, title, None) {
         Ok(request) => {
             state.switching = true;
             state.session_action = true;
@@ -8942,6 +9087,7 @@ fn branched(
     outcome: BranchOutcome,
     install: Option<SwitchInstall>,
 ) -> Vec<AppEffect> {
+    let prefill = state.fork_prefill.take();
     state.switching = false;
     state.session_action = false;
     match outcome {
@@ -8972,6 +9118,10 @@ fn branched(
                 None => effects.push(notice_lines(&notice)),
             }
             effects.extend(close_picker(state));
+            if let Some(prefill) = prefill {
+                let fits = state.draft.is_empty();
+                effects.extend(place_fork_prefill(state, prefill, fits));
+            }
             effects
         }
         BranchOutcome::Refused { text } => {
@@ -9155,6 +9305,10 @@ fn mutated(
     outcome: MutationOutcome,
 ) -> Vec<AppEffect> {
     state.ledger.settle(&request, &outcome);
+    if state.usage_limit_request.as_ref() == Some(&request) {
+        state.usage_limit_request = None;
+        return usage_limit_switched(state, &outcome);
+    }
     match &outcome {
         MutationOutcome::Committed(result) => {
             state.session_action = false;
@@ -9196,6 +9350,80 @@ fn mutated(
             state.session_action = false;
             vec![AppEffect::CommitLines(vec![RENAME_FAILED.to_owned()])]
         }
+    }
+}
+
+/// The usage-limit card, while the session it was offered for is in front and has no new turn.
+fn usage_limit_in_front(state: &AppState) -> Option<&UsageLimitCard> {
+    let owner = state.usage_limit_owner.as_ref()?;
+    let idle = state
+        .opened
+        .as_ref()
+        .is_some_and(|opened| *opened.state.turn() != TurnState::Running);
+    (idle && foreground_row(state).as_ref() == Some(&owner.session)).then_some(())?;
+    state.usage_limit.as_ref()
+}
+
+/// Answer the usage-limit card. Confirm sends one model change for the card's session; the
+/// retry waits for Hermes to accept it.
+fn usage_limit_answer(state: &mut AppState, confirm: bool) -> Vec<AppEffect> {
+    let Some(card) = usage_limit_in_front(state) else {
+        return Vec::new();
+    };
+    if !confirm {
+        state.usage_limit = None;
+        state.usage_limit_owner = None;
+        return vec![AppEffect::Redraw];
+    }
+    if card.confirm.is_none() || state.usage_limit_request.is_some() {
+        return Vec::new();
+    }
+    let session_id = card.session_id.clone();
+    let payload = usage_limit_model_payload(card);
+    match state.ledger.build(&session_id, "model", payload, true) {
+        Ok(request) => {
+            state.usage_limit_request = Some(request.clone());
+            state.usage_limit_sent_for = state.usage_limit_owner.clone();
+            vec![AppEffect::Mutate {
+                request,
+                session_id,
+            }]
+        }
+        Err(_) => Vec::new(),
+    }
+}
+
+/// Hermes answered the usage-limit card's model change. Only the card the switch was sent for
+/// is settled, and its retry starts only while that card's session is in front.
+fn usage_limit_switched(state: &mut AppState, outcome: &MutationOutcome) -> Vec<AppEffect> {
+    let Some(sent_for) = state.usage_limit_sent_for.take() else {
+        return Vec::new();
+    };
+    let accepted = talaria_core::models::switch_was_accepted(outcome);
+    let in_front = foreground_row(state).is_some_and(|row| row == sent_for.session);
+    let still_offered =
+        state.usage_limit.is_some() && state.usage_limit_owner.as_ref() == Some(&sent_for);
+    if !still_offered {
+        // The card was dismissed, replaced by another card, or retired by a new turn.
+        let text = if !accepted {
+            USAGE_LIMIT_NOT_CONFIRMED
+        } else if in_front {
+            USAGE_LIMIT_CARD_CLOSED
+        } else {
+            USAGE_LIMIT_NOT_IN_FRONT
+        };
+        return vec![notice_lines(text)];
+    }
+    match crate::usage_limit::after_usage_limit_switch(&mut state.usage_limit, outcome) {
+        Some(retry) => {
+            state.usage_limit_owner = None;
+            if in_front {
+                rewind_input(state, retry)
+            } else {
+                vec![notice_lines(USAGE_LIMIT_NOT_IN_FRONT)]
+            }
+        }
+        None => vec![notice_lines(USAGE_LIMIT_NOT_CONFIRMED)],
     }
 }
 
@@ -9998,8 +10226,10 @@ fn theme_command(state: &mut AppState, argument: &str) -> Vec<AppEffect> {
         return vec![AppEffect::ThemeReport];
     }
     let background = matches!(argument, "light" | "dark" | "auto");
-    if matches!(argument.split_whitespace().next(), Some("use" | "reload"))
-        || (background && (state.appearance.theme_files().is_some() || state.home.is_some()))
+    if matches!(
+        argument.split_whitespace().next(),
+        Some("use" | "new" | "reload")
+    ) || (background && (state.appearance.theme_files().is_some() || state.home.is_some()))
     {
         return vec![AppEffect::ThemeFileCommand(argument.to_owned())];
     }
@@ -10408,7 +10638,9 @@ fn link_event(state: &mut AppState, event: LinkEvent) -> Vec<AppEffect> {
                     .map(str::to_owned)
                 {
                     let key = retained_key(state, &session_id);
-                    let Some(opened) = key.and_then(|key| state.retained_sessions.get_mut(&key))
+                    let Some(opened) = key
+                        .as_ref()
+                        .and_then(|key| state.retained_sessions.get_mut(key))
                     else {
                         return finish_request_cancel(hub_effects, &mut request_cancel);
                     };
@@ -10435,6 +10667,16 @@ fn link_event(state: &mut AppState, event: LinkEvent) -> Vec<AppEffect> {
                     .flatten();
                     let produced =
                         apply_inbound(&mut opened.state, &session_id, inbound.frame, inbound.raw);
+                    // A new turn in the background retires that session's usage-limit card.
+                    if *opened.state.turn() == TurnState::Running
+                        && state
+                            .usage_limit_owner
+                            .as_ref()
+                            .is_some_and(|owner| Some(&owner.session) == key.as_ref())
+                    {
+                        state.usage_limit = None;
+                        state.usage_limit_owner = None;
+                    }
                     if let Some(stored) = rotated {
                         state
                             .hivecode
@@ -10513,8 +10755,52 @@ fn link_event(state: &mut AppState, event: LinkEvent) -> Vec<AppEffect> {
                     rewound_count: payload.get("rewound_count").and_then(Value::as_u64),
                 });
                 opened.state.background_mut().observe_time(state.now_ms);
+                let cells_before = opened.state.cells().len();
                 let produced =
                     apply_inbound(&mut opened.state, &session_id, inbound.frame, inbound.raw);
+                // Only the notice this failed completion added can open the card.
+                let limit_card = (completed
+                    && payload.get("status").and_then(Value::as_str) == Some("error"))
+                .then(|| {
+                    opened
+                        .state
+                        .cells()
+                        .get(cells_before..)
+                        .unwrap_or_default()
+                        .iter()
+                        .find_map(|cell| match cell {
+                            Cell::Notice(notice) => notice.detail.as_ref(),
+                            _ => None,
+                        })
+                        .and_then(usage_limit_card)
+                })
+                .flatten();
+                let turn_running = *opened.state.turn() == TurnState::Running;
+                // The same key `foreground_row` gives, built here while the session is borrowed.
+                let row = RowKey {
+                    profile: state
+                        .opened_profile
+                        .clone()
+                        .unwrap_or_else(|| state.profile.clone()),
+                    session_id: session_id.clone(),
+                };
+                if let Some(mut card) = limit_card {
+                    card.session_id = session_id.clone();
+                    state.usage_limit_offers += 1;
+                    state.usage_limit_owner = Some(crate::usage_limit::UsageLimitOwner {
+                        session: row,
+                        offer: state.usage_limit_offers,
+                    });
+                    state.usage_limit = Some(card);
+                } else if turn_running
+                    && state
+                        .usage_limit_owner
+                        .as_ref()
+                        .is_some_and(|owner| owner.session == row)
+                {
+                    state.usage_limit = None;
+                    state.usage_limit_owner = None;
+                }
                 effects.extend(route(state, produced, None));
                 // The move's fences and the folder come from this session's own events (#237).
                 state
@@ -16815,9 +17101,22 @@ pub(crate) fn peek_worker(state: &mut AppState) -> &crate::fleet_actions::PeekWo
     }
 }
 
+/// Detach the sub-agent tracker opened for the fleet peek, keeping the foreground row's tracker.
+fn detach_peek_subagent(state: &mut AppState) {
+    let Some(old) = state.peek_subagent_key.take() else {
+        return;
+    };
+    if foreground_row(state).as_ref() != Some(&old)
+        && let Some(hub) = state.subagents.as_mut()
+    {
+        hub.detach(&old);
+    }
+}
+
 /// Close the peek worker: its queued work runs, then it closes the peek and ends.
 pub(crate) fn drop_peek_worker(state: &mut AppState) {
     state.peek_worker = None;
+    detach_peek_subagent(state);
 }
 
 /// What the peek worker reported between results.
@@ -16825,6 +17124,19 @@ fn peek_report(state: &mut AppState, report: crate::fleet_actions::PeekReport) -
     use crate::fleet_actions::PeekReport;
     use talaria_core::fleet_view::{FleetViewInput, Focus};
     match report {
+        PeekReport::Attached { key, client } => {
+            if state.fleet.is_none() {
+                return Vec::new();
+            }
+            if state.peek_subagent_key.as_ref() != Some(&key) {
+                detach_peek_subagent(state);
+                if let Some(hub) = state.subagents.as_mut() {
+                    hub.attach(key.clone(), client);
+                    state.peek_subagent_key = Some(key);
+                }
+            }
+            Vec::new()
+        }
         PeekReport::Frame(frame) => {
             if state.fleet.is_none() {
                 return Vec::new();
@@ -16856,6 +17168,7 @@ fn peek_report(state: &mut AppState, report: crate::fleet_actions::PeekReport) -
         }
         PeekReport::Gone => {
             state.peek_frame = None;
+            detach_peek_subagent(state);
             vec![AppEffect::Redraw]
         }
         PeekReport::Input(input) => fleet_input(state, input),

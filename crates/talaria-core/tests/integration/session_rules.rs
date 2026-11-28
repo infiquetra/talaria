@@ -13,7 +13,7 @@ use hermes_contract::events::{EventFrame, Notification};
 use serde_json::{Value, json};
 use talaria_core::session::{
     AnswerRefusal, Cell, Effect, Event, NoticeKind, PromptKind, PromptState, SessionState,
-    Settlement, ToolStatus, TurnOutcome, TurnState, update,
+    Settlement, ToolStatus, TurnOutcome, TurnState, update, usage_limit_card,
 };
 
 use events::{SESSION, approval_request, clarify_request, ev, ev_gen, ev_session, key, submit};
@@ -417,6 +417,109 @@ fn error_status_makes_a_notice_and_never_assistant_text() {
     assert_eq!(state.turn(), &TurnState::Finished(TurnOutcome::Failed));
 }
 
+/// The `error_surface` of a refused turn: the sample usage limit is a message, a small model
+/// with no provider, a medium model on `ollama-cloud`, and the `add_credits` action.
+fn usage_limit_surface() -> Value {
+    json!({
+        "code": "usage_limit",
+        "layer": "provider",
+        "retryable": false,
+        "usage_limit": {
+            "credits": {"action": "add_credits"},
+            "current_model": "big-1",
+            "gauge_id": "daily",
+            "limit_name": "Daily",
+            "message": "Daily limit reached",
+            "scope": "account",
+            "suggestions": [
+                {"label": "Small", "note": "included", "model": "small-1"},
+                {"label": "Medium", "note": "slower", "model": "med-1", "provider": "ollama-cloud"}
+            ]
+        }
+    })
+}
+
+#[test]
+fn usage_limit_on_a_failed_turn_builds_a_card() {
+    let (state, _) = run(vec![
+        start(),
+        ev(
+            2,
+            "message.complete",
+            json!({
+                "status": "error",
+                "error": "limit",
+                "error_surface": usage_limit_surface()
+            }),
+        ),
+    ]);
+    let notes = notices(&state);
+    let failed = notes
+        .iter()
+        .find(|note| note.kind == NoticeKind::Error)
+        .expect("the failed turn makes an error notice");
+    assert_eq!(failed.text, "limit");
+    let detail = failed
+        .detail
+        .as_ref()
+        .expect("the error notice keeps the error surface");
+    let card = usage_limit_card(detail).expect("the stored detail makes a card");
+    assert!(card.lines.contains(&"Small (included)".to_owned()));
+    assert!(card.lines.contains(&"Medium (slower)".to_owned()));
+    assert_eq!(state.turn(), &TurnState::Finished(TurnOutcome::Failed));
+}
+
+#[test]
+fn failed_turn_without_usage_limit_has_no_card() {
+    let surface = json!({"layer": "gateway", "code": "refused", "retryable": false});
+    let (state, _) = run(vec![
+        start(),
+        ev(
+            2,
+            "message.complete",
+            json!({
+                "status": "error",
+                "error": "gateway down",
+                "error_surface": surface.clone()
+            }),
+        ),
+    ]);
+    let notes = notices(&state);
+    let detail = notes
+        .iter()
+        .find(|note| note.kind == NoticeKind::Error)
+        .and_then(|note| note.detail.as_ref())
+        .expect("the error notice keeps the error surface");
+    assert_eq!(detail, &surface);
+    assert_eq!(usage_limit_card(detail), None);
+    assert_eq!(usage_limit_card(&surface), None);
+}
+
+#[test]
+fn complete_status_does_not_keep_a_usage_limit_detail() {
+    let (state, _) = run(vec![
+        start(),
+        ev(
+            2,
+            "message.complete",
+            json!({
+                "status": "complete",
+                "text": "Done.",
+                "error_surface": usage_limit_surface()
+            }),
+        ),
+    ]);
+    assert_eq!(state.turn(), &TurnState::Finished(TurnOutcome::Completed));
+    assert!(
+        notices(&state).iter().all(|note| {
+            note.detail
+                .as_ref()
+                .is_none_or(|detail| !detail.to_string().contains("usage_limit"))
+        }),
+        "a completed turn keeps no usage limit on any notice"
+    );
+}
+
 #[test]
 fn outcome_comes_from_status_not_from_an_error_event() {
     let (mid, _) = run(vec![start(), ev(2, "error", json!({"message": "nope"}))]);
@@ -468,6 +571,143 @@ fn duplicate_message_complete_is_ignored() {
     assert_eq!(state.turn(), &TurnState::Finished(TurnOutcome::Completed));
     assert_eq!(state.usage().input, Some(9));
     assert_eq!(state.usage().output, Some(1));
+}
+
+#[test]
+fn error_with_partial_keeps_the_answer_text() {
+    // The first partial-error completion shared by runs 1 to 3.
+    let partial_error_complete = |seq: u64| {
+        ev(
+            seq,
+            "message.complete",
+            json!({
+                "status": "error",
+                "partial": true,
+                "text": "kept answer",
+                "error": "provider refused",
+                "warning": "watch the limit"
+            }),
+        )
+    };
+
+    // Run 1: no cell yet. The partial text becomes the reply; a later complete is ignored.
+    let (state, _) = run(vec![
+        start(),
+        partial_error_complete(2),
+        ev(
+            3,
+            "message.complete",
+            json!({"status": "error", "partial": true, "text": "other", "error": "later"}),
+        ),
+    ]);
+    let replies = assistants(&state);
+    assert_eq!(replies.len(), 1, "run 1 (no cell yet): one assistant cell");
+    assert_eq!(replies[0].text, "kept answer", "run 1: reply text");
+    assert!(replies[0].sealed, "run 1: reply is sealed");
+    assert!(!replies[0].interim, "run 1: reply is not interim");
+    assert!(!replies[0].transformed, "run 1: reply is not transformed");
+    assert_eq!(
+        state.turn(),
+        &TurnState::Finished(TurnOutcome::Failed),
+        "run 1: turn outcome"
+    );
+    let notes = notices(&state);
+    assert!(
+        notes
+            .iter()
+            .any(|note| note.kind == NoticeKind::Error && note.text == "provider refused"),
+        "run 1: error notice"
+    );
+    assert!(
+        notes
+            .iter()
+            .any(|note| note.kind == NoticeKind::Warning && note.text == "watch the limit"),
+        "run 1: warning notice"
+    );
+    assert!(
+        notes.iter().all(|note| note.text != "later"),
+        "run 1: the later complete leaves no notice"
+    );
+    assert_eq!(
+        order(&state),
+        vec![
+            "reply kept answer".to_string(),
+            "notice provider refused".to_string(),
+            "notice watch the limit".to_string(),
+        ],
+        "run 1: cell order is reply, error notice, warning notice"
+    );
+
+    // Run 2: an open cell already holds the same text; the text is not appended again.
+    let (open, _) = run(vec![
+        start(),
+        ev(2, "message.delta", json!({"text": "kept answer"})),
+        partial_error_complete(3),
+    ]);
+    assert_eq!(
+        assistant_text(&open),
+        vec!["kept answer".to_string()],
+        "run 2 (open cell, same text): one assistant cell"
+    );
+
+    // Run 3: a sealed cell already holds the text; no second cell is added.
+    let (sealed, _) = run(vec![
+        start(),
+        ev(2, "message.delta", json!({"text": "kept answer"})),
+        ev(3, "message.delta", json!({"text": null})),
+        partial_error_complete(4),
+    ]);
+    assert_eq!(
+        assistant_text(&sealed),
+        vec!["kept answer".to_string()],
+        "run 3 (sealed cell): one assistant cell"
+    );
+
+    // Run 4: an earlier turn already has a reply; the failed turn adds its own.
+    let (earlier, _) = run(vec![
+        start(),
+        ev(
+            2,
+            "message.complete",
+            json!({"status": "complete", "text": "old"}),
+        ),
+        ev(3, "message.start", json!({})),
+        ev(
+            4,
+            "message.complete",
+            json!({
+                "status": "error",
+                "partial": true,
+                "text": "kept answer",
+                "error": "provider refused"
+            }),
+        ),
+    ]);
+    assert_eq!(
+        assistant_text(&earlier),
+        vec!["old".to_string(), "kept answer".to_string()],
+        "run 4 (earlier turn): both replies in order"
+    );
+
+    // Run 5: an error that is not marked partial never becomes the reply.
+    let (plain, _) = run(vec![
+        start(),
+        ev(
+            2,
+            "message.complete",
+            json!({"status": "error", "text": "model said", "error": "provider refused"}),
+        ),
+    ]);
+    assert!(
+        assistants(&plain).is_empty(),
+        "run 5 (not partial, no cell): no assistant cell"
+    );
+    assert!(
+        notices(&plain)
+            .iter()
+            .any(|note| note.kind == NoticeKind::Error && note.text == "provider refused"),
+        "run 5: error notice"
+    );
 }
 
 #[test]
