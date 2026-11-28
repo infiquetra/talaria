@@ -58,7 +58,7 @@ use talaria_core::queue::{AdmissionId, QueueIntent, QueueView};
 use talaria_core::review::{ReviewFocus, ReviewKey, ReviewView};
 use talaria_core::session::{
     AssistantCell, Cell, CellId, PromptCell, PromptKind, ReasoningCell, SessionState,
-    TurnState as SessionTurn,
+    TurnState as SessionTurn, copy_below,
 };
 use talaria_core::subagents::{Clock as SubagentClock, FinishedBatch};
 use talaria_tui::activity::{ActivityClock, ActivityLine, ActivityStyle};
@@ -86,8 +86,8 @@ use talaria_tui::markdown::section::MarkdownTailSection;
 use talaria_tui::mention::MentionSection;
 use talaria_tui::model_picker::ModelConfirmSection;
 use talaria_tui::pager::{
-    ConnectionBanner, Details, Pager, PagerAction, PagerCellLines, PagerContext, SearchIndex,
-    SearchInput,
+    ConnectionBanner, Details, Pager, PagerAction, PagerCellLines, PagerContext, PagerOutcome,
+    SearchIndex, SearchInput,
 };
 use talaria_tui::palette::{
     ChoiceSection, EffortScaleSection, PaletteSection, sample_lines, scale_key_labels,
@@ -871,7 +871,7 @@ fn card_answer(
     row: Option<&talaria_core::directory::rows::RowKey>,
 ) -> Option<CardAnswer> {
     Some(match intent {
-        PromptIntent::Connect { .. } => return None,
+        PromptIntent::Connect { .. } | PromptIntent::UsageLimit { .. } => return None,
         PromptIntent::Approve { key, choice, note } => CardAnswer::Approve { key, choice, note },
         PromptIntent::Clarify { key, answer } => CardAnswer::Clarify { key, answer },
         PromptIntent::Masked { target, value } => CardAnswer::Masked {
@@ -2447,6 +2447,7 @@ impl TuiScreen {
             .state
             .map(|state| state.open_prompts().collect())
             .unwrap_or_default();
+        self.prompts.set_usage_limit(view.usage_limit.cloned());
         self.prompts.sync(
             view.session_id,
             &open,
@@ -2530,6 +2531,9 @@ impl TuiScreen {
                 target: app_target(target),
                 value: value.into_inner(),
             }),
+            Some(PromptIntent::UsageLimit { confirm }) => {
+                actions.push(UserAction::UsageLimit { confirm });
+            }
             None => {}
         }
         if interrupt_requested {
@@ -3921,6 +3925,7 @@ fn pager_action(action: Action) -> Option<PagerAction> {
         Action::PagerPrevMatch => PagerAction::PrevMatch,
         Action::PagerDetails => PagerAction::ToggleDetails,
         Action::PagerClose => PagerAction::Close,
+        Action::PagerCopy => PagerAction::Copy,
         _ => return None,
     })
 }
@@ -4151,14 +4156,31 @@ impl TuiScreen {
                 self.color,
                 &self.theme,
             );
-            transcript.pager.handle_action_with_renderer(
+            let outcome = transcript.pager.handle_action_with_renderer(
                 action,
                 &transcript_context(view),
                 &mut transcript.index,
                 &renderer,
             );
+            if let PagerOutcome::Copy { index } = outcome {
+                self.transcript_copy(view, index);
+            }
         }
         Vec::new()
+    }
+
+    /// Copy the finished reply at or below cell `index` of the transcript, and say what
+    /// happened in the transcript's footer and in scrollback. The transcript stays open.
+    fn transcript_copy(&mut self, view: &View<'_>, index: usize) {
+        let found = copy_below(transcript_context(view).cells, index);
+        let sentence = found.sentence();
+        if let Some(transcript) = self.transcript.as_mut() {
+            transcript.pager.show_notice(&sentence);
+        }
+        Screen::commit_lines(self, vec![format!("\u{b7} {sentence}")]);
+        if let Some(text) = found.copied() {
+            self.copy_mcp_text(text);
+        }
     }
 
     /// Whether the key opens the transcript.
@@ -4232,12 +4254,15 @@ impl TuiScreen {
                             self.color,
                             &self.theme,
                         );
-                        transcript.pager.handle_action_with_renderer(
+                        let outcome = transcript.pager.handle_action_with_renderer(
                             action,
                             &ctx,
                             &mut transcript.index,
                             &renderer,
                         );
+                        if let PagerOutcome::Copy { index } = outcome {
+                            self.transcript_copy(view, index);
+                        }
                     }
                 }
             }
@@ -4687,11 +4712,21 @@ impl Screen for TuiScreen {
             .as_ref()
             .is_some_and(|key| fleet_peek_is_foreground(key, view.profile, view.session_id));
         let clock = unix_now();
+        let subagents = peeked
+            .as_ref()
+            .and_then(|key| view.subagents.and_then(|hub| hub.counts(key)))
+            .map(|counts| counts.live);
         let panel = if foreground {
-            view.state.map(|session| PeekPanel {
-                session,
-                stack: Some(&self.prompts),
-                now: clock,
+            view.state.map(|session| {
+                // Only the foreground session's summary is kept true by its reducer effects.
+                let summary = session.background().summary();
+                PeekPanel {
+                    session,
+                    stack: Some(&self.prompts),
+                    now: clock,
+                    subagents,
+                    background: Some(summary.running + summary.bg_running),
+                }
             })
         } else {
             view.peek
@@ -4700,6 +4735,8 @@ impl Screen for TuiScreen {
                     session: &frame.state,
                     stack: Some(&self.peek_prompts),
                     now: clock,
+                    subagents,
+                    background: None,
                 })
         };
         // A review opened from the fleet list draws in its place; Esc returns to the list.

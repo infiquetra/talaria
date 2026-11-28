@@ -25,6 +25,39 @@ unguarded.
 **Generalizable rule.** Lock a sidecar file that nothing replaces, never a file that is saved
 by atomic rename, and re-read the protected file after the lock is taken.
 
+## 2026-11-28 — A card set between frames must start its own key guard
+
+**Evidence.** Review of the usage-limit card found that Enter could confirm a model switch the
+moment the card appeared, when the previous screen update was a second old.
+[Prompt-card regression test](../../crates/talaria-tui/tests/integration/prompt_cards.rs)
+
+**Mechanism.** `set_usage_limit` gives no time, so the first version reused the previous
+`sync` time as the card's focus time. By the time the card was drawn, its 250 ms guard had
+already expired. The card now marks that it needs focus, and the next `sync` or key press
+starts the guard.
+
+**Generalizable rule.** Start an input guard from the moment the new thing takes focus,
+never from a timestamp recorded for an earlier screen.
+
+## 2026-11-28 — A one-shot fleet list must ask a resting session how its turn ended
+
+**Evidence.** `talaria fleet list --json` reported a finished `--bg` session as `idle`
+with `outcome: null` on every run. The new wire test reproduced it: before the fix the
+row was `Idle` with no outcome, and after it the row is `Done` with `Completed`.
+[Fleet wire test](../../crates/talaria-app/tests/integration/fleet_wire.rs)
+
+**Mechanism.** The registry only asks for an outcome when it watches a turn end or sees
+the message count rise. A one-shot list connects after the turn ended, so it sees
+neither. The one-shot registry now probes each live session it first sees at rest, and
+the first round's gate stays shut until those probes answer. The gate's own limit, one
+call timeout, and each probe's deadline bound the wait. The `--watch` registry and the
+interactive application leave this off: they would announce, as just finished, turns
+that ended before they attached.
+
+**Generalizable rule.** A snapshot reader that joins late must ask for state that a
+long-lived reader learns from watching transitions, and the long-lived reader must not
+inherit that question.
+
 ## 2026-11-28 — A late picker connection can take focus out of search
 
 **Evidence.** The terminal test held the side connection open until the user

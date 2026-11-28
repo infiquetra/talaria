@@ -2,6 +2,61 @@
 
 > Repo-scoped tactical decisions with rationale and revisit conditions.
 
+## 2026-11-28 — A usage-limit card is not a prompt and not a need
+
+**Context.** When Hermes refuses a turn because a usage limit was reached, the failed turn's
+`error_surface` can name smaller models to switch to and a credits action.
+
+**Decision.** Talaria shows a card on the prompt stack. It lists the suggestions and Hermes's
+own credits sentence, offers to switch to the first suggested model, and has a dismiss choice.
+The card is not a prompt and not a need: the failed turn stays failed, its error notice stays,
+and the seat reports `error`, never `blocked`, while the card is open. Confirming sends one
+model change for that session without saving a default, and the turn is retried once only
+after Hermes commits the change. Any other answer keeps the card and retries nothing.
+
+**Rejected.** Modelling the card as a prompt would make the seat look blocked on the operator
+and would let fleet answers reach it. Retrying before the change is committed could resend the
+turn to the model that was just refused.
+
+**Revisit when** a usage limit should pause the seat instead of failing the turn.
+
+## 2026-11-28 — The pager copies the finished reply at or below its top cell
+
+**Context.** The transcript pager can scroll a conversation, and `/copy` can copy a numbered
+reply. Nothing in the pager copied the reply the operator was looking at.
+
+**Decision.** `y` in the pager (`pager_copy`) copies the first finished assistant reply at or
+below the cell at the top of the pager. It uses the `/copy` rules: styling removed, code fences
+kept, and nothing over 100,000 characters. The reply keeps the number `/copy` would give it, and
+the `/copy` success sentence is shown in the pager footer and committed to scrollback. When no
+finished reply is at or below the top, the sentence is `No reply below this point to copy.`, not
+the `/copy` miss sentence, because the operator chose a place, not a number. The pager stays
+open.
+
+**Costs and revisit conditions.** The top cell is the only anchor, so to copy a reply further
+down the screen the operator scrolls it to the top first. Revisit when the pager grows a cursor
+inside a cell.
+
+## 2026-11-28 — A rewind-picker fork is a branch through the row before the prompt
+
+**Context.** The rewind picker could cut the session in front (`c`) and restore files (`f`).
+Operators also need to start a new session from before a chosen prompt and keep the one they
+have. Hermes offers three routes to that: `session.branch`, `session.mutate` operation `rewind`,
+and `session.mutate` operation `branch`.
+
+**Decision.** `b` on the actions screen sends `session.mutate` operation `branch` with
+`through_message_id`, the stored row just before the prompt. The domain core computes that id.
+The application opens the child by the path `/branch` already takes, and the parent stays on the
+gateway, detached and not rewound. `session.branch` is not used, and operation `rewind` is
+never sent. The oldest prompt has no earlier row, so its fork starts a new session through
+`AppEffect::ClearSession` unchanged. The prompt waits in `AppState.fork_prefill` until the new
+session opens; there is no second way to create a session. The prompt goes into an empty
+composer, a draft is never overwritten, and attachments are not copied.
+
+**Costs and revisit conditions.** A fork copies the conversation through the chosen row, so a
+long session makes a long child. Revisit when the Hermes release in
+`crates/hermes-contract/PINNED` drops `through_message_id` from operation `branch`.
+
 ## 2026-11-28 — The status record is Talaria's only report to Herdr
 
 **Context.** Talaria reported its state to old Herdr by running `herdr pane report-agent`, and
