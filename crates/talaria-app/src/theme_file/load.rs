@@ -85,19 +85,28 @@ pub fn write_scaffold(config: &Path, id: &str) -> Result<PathBuf, String> {
         .unwrap_or(Path::new("."));
     let folder_error = || format!("{label}: cannot open themes directory");
     let file_error = || format!("{label}: cannot open theme file");
+    let config_error = || format!("{label}: cannot open configuration directory");
     let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
-    let base = open(parent, flags, Mode::empty())
-        .map_err(|_| format!("{label}: cannot open configuration directory"))?;
+    let base = match open(parent, flags, Mode::empty()) {
+        Ok(base) => base,
+        Err(Errno::NOENT) => {
+            std::fs::create_dir_all(parent).map_err(|_| config_error())?;
+            open(parent, flags, Mode::empty()).map_err(|_| config_error())?
+        }
+        Err(_) => return Err(config_error()),
+    };
     let open_folder = || openat(&base, "themes", flags | OFlags::NOFOLLOW, Mode::empty());
     let themes = match open_folder() {
         Ok(themes) => themes,
         Err(Errno::NOENT) => {
-            mkdirat(
+            match mkdirat(
                 &base,
                 "themes",
                 Mode::RWXU | Mode::RGRP | Mode::XGRP | Mode::ROTH | Mode::XOTH,
-            )
-            .map_err(|_| folder_error())?;
+            ) {
+                Ok(()) | Err(Errno::EXIST) => {}
+                Err(_) => return Err(folder_error()),
+            }
             open_folder().map_err(|_| folder_error())?
         }
         Err(_) => return Err(folder_error()),

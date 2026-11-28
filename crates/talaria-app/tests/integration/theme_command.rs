@@ -290,6 +290,44 @@ fn new_writes_a_theme_file_beside_config() {
 }
 
 #[test]
+fn new_creates_missing_config_dir_and_handles_concurrent_first_creates() {
+    use std::sync::{Arc, Barrier};
+
+    let home = tempfile::tempdir().unwrap();
+    let missing_dir = home.path().join(".talaria");
+    assert!(!missing_dir.exists());
+    let mut session = bare_session(&missing_dir);
+    let (lines, change) = session.command("new amber");
+    assert_eq!(lines, ["Wrote themes/amber.toml. Run /theme use amber."]);
+    assert_eq!(change, AppearanceChange::Unchanged);
+    assert!(missing_dir.join("themes/amber.toml").is_file());
+    assert!(!missing_dir.join("config.toml").exists());
+
+    let race = tempfile::tempdir().unwrap();
+    let config = Arc::new(race.path().join("config.toml"));
+    assert!(!race.path().join("themes").exists());
+    let barrier = Arc::new(Barrier::new(8));
+    let handles: Vec<_> = (0..8)
+        .map(|index| {
+            let config = Arc::clone(&config);
+            let barrier = Arc::clone(&barrier);
+            std::thread::spawn(move || {
+                barrier.wait();
+                talaria_app::theme_file::write_scaffold(&config, &format!("theme-{index}"))
+            })
+        })
+        .collect();
+    for (index, handle) in handles.into_iter().enumerate() {
+        let written = handle
+            .join()
+            .expect("worker thread")
+            .unwrap_or_else(|err| panic!("concurrent create {index} failed: {err}"));
+        assert!(written.is_file(), "{written:?}");
+    }
+    assert!(!race.path().join("config.toml").exists());
+}
+
+#[test]
 fn new_refuses_a_reserved_id() {
     for id in ["terminal", "dark", "light", "ember", "paper"] {
         let (dir, mut session) = fixture("");
