@@ -988,6 +988,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "flight-recorder"
+version = "0.9.4"
+dependencies = [
+ "flate2",
+ "getrandom 0.3.4",
+ "hex",
+ "proptest",
+ "serde",
+ "serde_json",
+ "sha2 0.11.0",
+ "tempfile",
+ "thiserror 2.0.21",
+ "url",
+]
+
+[[package]]
 name = "fluent-uri"
 version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

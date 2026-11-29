@@ -6118,3 +6118,17 @@ registered signal handler.
 
 **Revisit when.** A retained target no longer has an active caller or its process
 state can be isolated without weakening its assertions.
+
+## 2026-11-28 — Flight Bundle storage and redaction boundary
+
+The standalone `flight-recorder` crate owns credential redaction and accepts
+only redacted payloads into its writer queue. A dependency test keeps terminal,
+gateway and other workspace crates out of the recorder so capture and inspection
+can share the format across applications.
+
+Events and terminal casts use uncompressed, append-only JSON lines. A reader
+can follow an active flight and recover complete records after an interruption.
+Screen keyframes are independent gzip files, so compression is confined to
+records read as a whole. Whole-stream compression would make a live reader
+depend on compressor state. Revisit the format if measured storage pressure
+warrants an independently readable block index.
