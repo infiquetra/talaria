@@ -51,7 +51,7 @@ fn stored_bytes(dir: &Path, walk_children: bool) -> io::Result<u64> {
 fn lock_inactive(dir: &Path) -> Result<Option<(File, Manifest)>, FlightError> {
     // The initial manifest is published after the writer owns the lock. Do not
     // race a new writer between creation of its lockfile and its first try_lock.
-    if !dir.join("manifest.json").try_exists()? {
+    if !dir.join("manifest.json").is_file() {
         return Ok(None);
     }
     let lock = match File::options()
@@ -68,15 +68,12 @@ fn lock_inactive(dir: &Path) -> Result<Option<(File, Manifest)>, FlightError> {
         Err(TryLockError::WouldBlock) => return Ok(None),
         Err(TryLockError::Error(e)) => return Err(e.into()),
     }
-    let manifest = match Manifest::read(dir) {
-        Ok(m) => m,
-        Err(FlightError::Io(e)) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(e),
+    // Without a valid manifest we cannot tell whether this flight is pinned.
+    let Ok(manifest) = Manifest::read(dir) else {
+        return Ok(None);
     };
     if dir.file_name().and_then(|s| s.to_str()) != Some(&manifest.flight_id) {
-        return Err(FlightError::Invalid(
-            "flight directory and manifest IDs differ",
-        ));
+        return Ok(None);
     }
     Ok(Some((lock, manifest)))
 }
@@ -103,7 +100,7 @@ pub fn cleanup(root: &Path, policy: RingPolicy) -> Result<RingReport, FlightErro
             let bytes = stored_bytes(&dir, true)?;
             if manifest.pinned {
                 report.pinned_bytes = report.pinned_bytes.saturating_add(bytes);
-            } else if manifest.ended_at_ms.is_some() {
+            } else {
                 total = total.saturating_add(bytes);
                 candidates.push((manifest.started_at_ms, dir, bytes));
             }
@@ -119,7 +116,6 @@ pub fn cleanup(root: &Path, policy: RingPolicy) -> Result<RingReport, FlightErro
         // A peer may have removed or pinned the flight since the size survey.
         if let Some((_lock, manifest)) = lock_inactive(&dir)?
             && !manifest.pinned
-            && manifest.ended_at_ms.is_some()
         {
             fs::remove_dir_all(dir)?;
             total = total.saturating_sub(bytes);

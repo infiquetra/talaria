@@ -2,6 +2,19 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-11-29 — Count recorder drops when the event queue is full
+
+**Evidence.** Eight producers submitted 1,024 events to a queue with 1,024 slots.
+The recorder refused events on the reviewed commit. The regression test checks
+that all 1,024 reach disk in sequence order and the flight stays unpinned.
+[Writer and regression test](../../crates/flight-recorder/src/writer.rs)
+
+**Mechanism.** Producers shared a lock to assign sequence numbers in queue order.
+A failed attempt to acquire that lock counted as an overflow before the producer
+had tried to send its event.
+
+**Generalizable rule.** Count queue overflow at the send that reports a full queue.
+
 ## 2026-11-28 — A refresh lock must live on a file that saving never replaces
 
 **Evidence.** `refresh_waits_on_the_token_lock` holds `File::lock` on `<name>.json.lock` and

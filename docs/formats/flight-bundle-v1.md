@@ -76,8 +76,10 @@ A successful flush drains earlier records to the operating system and publishes 
 manifest. The deadline covers process teardown. Power-loss durability depends on
 the filesystem's writeback policy.
 
-The default budgets are 512 MiB and 14 days for completed unpinned flights. Cleanup
-evicts the oldest first. A root-level `.ring.lock` serializes cleanup passes.
+The default budgets are 512 MiB and 14 days for inactive, unpinned flights.
+Cleanup evicts the oldest by start time, including flights whose process ended
+before recording a completion time. Cleanup skips bundles whose manifest it
+cannot read or validate. A root-level `.ring.lock` serializes cleanup passes.
 Cleanup acquires each flight's active lock before inspecting or removing it.
 Pinned storage above 1 GiB produces a warning in the cleanup report. Pin reasons
 are nonzero exit, panic, unexpected disconnect, parse error, recorder drops,

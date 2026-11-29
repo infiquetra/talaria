@@ -372,7 +372,7 @@ impl<'a> UrlParts<'a> {
             out.push('@');
         }
         out.push_str(self.host_port());
-        if self.withhold_path(url) && !matches!(self.path, "" | "/") {
+        if self.withhold_path(url) && !self.path.is_empty() {
             out.push('/');
             out.push_str(URL_MARK);
         } else {
@@ -489,8 +489,9 @@ fn parsed_url_holds_live_secret(text: &str, parsed: &Url, require_withholding: b
                 .password()
                 .is_some_and(|value| !withheld_url_value(value))
             || parts.withhold_path(parsed)
-                && !matches!(parts.path, "" | "/")
-                && !withheld_url_value(parts.path.strip_prefix('/').unwrap_or(parts.path))
+                && !parts.path.is_empty()
+                && (parts.path == "/"
+                    || !withheld_url_value(parts.path.strip_prefix('/').unwrap_or(parts.path)))
         {
             return true;
         }
@@ -849,10 +850,23 @@ mod tests {
         }
         for url in [
             "wss://example.invalid",
-            "wss://example.invalid/",
+            "wss://localhost/",
+            "https://example.invalid/",
             "https://Host/a%2Fb",
         ] {
             assert_eq!(redact_url(url), url);
+        }
+    }
+
+    #[test]
+    fn remote_websocket_root_path_is_withheld_even_before_a_query() {
+        for scheme in ["ws", "wss"] {
+            for query in ["", "?keep=1"] {
+                let raw = format!("{scheme}://example.invalid/{query}");
+                let expected = format!("{scheme}://example.invalid/%5Bredacted%5D{query}");
+                assert_eq!(redact_url(&raw), expected);
+                assert_eq!(redact_url(&expected), expected);
+            }
         }
     }
 

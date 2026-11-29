@@ -1,4 +1,68 @@
-use flight_recorder::{FlightConfig, FlightWriter, RingPolicy, ring};
+use flight_recorder::{FlightConfig, FlightWriter, Manifest, RingPolicy, ring};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
+
+fn finished_flight(root: &Path) -> PathBuf {
+    let writer = FlightWriter::open(root, FlightConfig::default());
+    let dir = writer.path().unwrap().to_owned();
+    writer.finish(0).unwrap();
+    dir
+}
+
+#[test]
+fn interrupted_flights_are_evicted_by_age_or_size_after_the_lock_is_released() {
+    for age_limit in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let dir = finished_flight(root.path());
+        let mut manifest = Manifest::read(&dir).unwrap();
+        manifest.ended_at_ms = None;
+        manifest.exit_code = None;
+        let mut policy = RingPolicy::default();
+        if age_limit {
+            manifest.started_at_ms = 0;
+        } else {
+            policy.max_bytes = 0;
+        }
+        fs::write(
+            dir.join("manifest.json"),
+            serde_json::to_vec(&manifest).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(ring::cleanup(root.path(), policy).unwrap().evicted, 1);
+        assert!(!dir.exists());
+    }
+}
+
+#[test]
+fn unreadable_or_invalid_manifest_does_not_block_retention_on_finish() {
+    let root = tempfile::tempdir().unwrap();
+    let corrupt = finished_flight(root.path());
+    let unreadable = finished_flight(root.path());
+    let wrong_id = finished_flight(root.path());
+    let other_manifest = fs::read(corrupt.join("manifest.json")).unwrap();
+    fs::write(wrong_id.join("manifest.json"), other_manifest).unwrap();
+    fs::write(corrupt.join("manifest.json"), b"{").unwrap();
+    fs::remove_file(unreadable.join("manifest.json")).unwrap();
+    fs::create_dir(unreadable.join("manifest.json")).unwrap();
+    let peer = FlightWriter::open(
+        root.path(),
+        FlightConfig {
+            ring: RingPolicy {
+                max_bytes: 0,
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    );
+    let peer_dir = peer.path().unwrap().to_owned();
+    assert_eq!(peer.finish(0).unwrap().evicted, 1);
+    assert!(!peer_dir.exists());
+    for dir in [corrupt, unreadable, wrong_id] {
+        assert!(dir.exists());
+    }
+}
 
 #[test]
 fn concurrent_active_flight_is_never_evicted_by_peer_cleanup() {

@@ -257,23 +257,22 @@ impl FlightWriter {
 
     /// Returns the sequence number for a later cause_seq, or None when not queued.
     pub fn enqueue(&self, mut event: RedactedEvent) -> Option<u64> {
-        self.sender.as_ref()?;
+        let tx = self.sender.as_ref()?;
         event.for_writer(self.mode);
-        self.try_packet(Item::Event(Box::new(event))).ok()
+        self.try_packet(tx, Item::Event(Box::new(event))).ok()
     }
 
-    // Allocate a sequence only when the corresponding packet enters the FIFO. The short
-    // producer lock is never waited on by an event producer and never held during disk I/O.
-    fn try_packet(&self, item: Item) -> Result<u64, Item> {
-        let Some(tx) = &self.sender else {
-            return Err(item);
-        };
+    // Assign sequence numbers in queue order. Never wait for space or disk I/O under the lock.
+    fn try_packet(&self, tx: &SyncSender<Packet>, item: Item) -> Result<u64, Item> {
         let data = matches!(item, Item::Event(_));
-        let Ok(mut next) = self.next_seq.try_lock() else {
-            if data {
-                self.status.drops.fetch_add(1, Ordering::Relaxed);
+        let mut next = if data {
+            self.next_seq.lock().unwrap_or_else(|e| e.into_inner())
+        } else {
+            // A flush retries until its deadline, including during panic teardown.
+            match self.next_seq.try_lock() {
+                Ok(next) => next,
+                Err(_) => return Err(item),
             }
-            return Err(item);
         };
         let drops = self.status.drops.swap(0, Ordering::Relaxed);
         let seq = *next + u64::from(drops != 0);
@@ -315,9 +314,9 @@ impl FlightWriter {
     }
 
     fn flush_deadline(&self, budget: Duration, panic: bool) -> bool {
-        if self.sender.is_none() {
+        let Some(tx) = &self.sender else {
             return self.mode == FlightMode::Off;
-        }
+        };
         let start = Instant::now();
         let (ack, done) = mpsc::channel();
         let mut item = Item::Flush { panic, ack };
@@ -325,7 +324,7 @@ impl FlightWriter {
             if self.status.degraded.load(Ordering::Acquire) != 0 || start.elapsed() >= budget {
                 return false;
             }
-            match self.try_packet(item) {
+            match self.try_packet(tx, item) {
                 Ok(_) => {
                     return done
                         .recv_timeout(budget.saturating_sub(start.elapsed()))
@@ -616,6 +615,42 @@ mod tests {
             )
             .unwrap_err();
         assert!(matches!(err, FlightError::Io(e) if e.kind() == io::ErrorKind::StorageFull));
+    }
+
+    #[test]
+    fn concurrent_producers_fill_available_slots_in_sequence_order() {
+        const PRODUCERS: usize = 8;
+        const EVENTS: usize = 128;
+        let home = tempfile::tempdir().unwrap();
+        let writer =
+            FlightWriter::with_capacity(home.path(), FlightConfig::default(), PRODUCERS * EVENTS);
+        let dir = writer.path().unwrap().to_owned();
+        let start = std::sync::Barrier::new(PRODUCERS);
+        thread::scope(|scope| {
+            for _ in 0..PRODUCERS {
+                let (writer, start) = (&writer, &start);
+                scope.spawn(move || {
+                    let events: Vec<_> = (0..EVENTS)
+                        .map(|_| FlightRedactor::event(Event::new("sample"), writer.mode()))
+                        .collect();
+                    start.wait();
+                    for event in events {
+                        writer
+                            .enqueue(event)
+                            .expect("queue has room for every event");
+                    }
+                });
+            }
+        });
+        writer.finish(0).unwrap();
+        let manifest = Manifest::read(&dir).unwrap();
+        assert_eq!(manifest.dropped_events, 0);
+        assert!(!manifest.pinned);
+        let recorded = rows(&dir);
+        assert_eq!(recorded.len(), PRODUCERS * EVENTS);
+        for (index, row) in recorded.iter().enumerate() {
+            assert_eq!(row.seq, index as u64 + 1);
+        }
     }
 
     #[test]
