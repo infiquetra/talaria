@@ -84,3 +84,68 @@ Cleanup acquires each flight's active lock before inspecting or removing it.
 Pinned storage above 1 GiB produces a warning in the cleanup report. Pin reasons
 are nonzero exit, panic, unexpected disconnect, parse error, recorder drops,
 subprocess crash and user mark.
+
+## Local inspection
+
+`talaria flight` reads the directory selected by `--flight-dir`, then
+`TALARIA_FLIGHT_DIR`, then `~/.talaria/flights`. An omitted flight identifier or
+`--last` selects the newest start time. Inspection and export leave the store
+untouched. Choose an existing parent outside the store. Archive and trace files
+must be new. A fixture directory can be new or empty.
+
+| Command | Result |
+| --- | --- |
+| `ls` | Manifest checkpoints, pin reasons and current lock state, newest first |
+| `summary` | Event count recovered from disk, first error, latest mark and crash-tail status |
+| `causal` | The selected event first, followed by connected causes, effects, span peers and request peers in order of distance |
+| `slice` | Events in write order within inclusive sequence, Unix millisecond or turn bounds |
+| `tail` | Newline-delimited events starting at the beginning, followed by new appends while a writer owns the lock |
+| `status` | Counts and bytes by pin state, active writers and default ring thresholds |
+| `purge` | Inactive flights selected by `--all` or age such as `--older-than 7d`. Preview with `--dry-run`. Pinned flights require `--include-pinned`. |
+
+`ls --json` returns an object with a newest-first `flights` array, the `total`
+flight count and the number of flights `omitted` from the array. By default
+the list contains up to 20 flights and uses fewer than 2,000 estimated tokens.
+A large index row keeps its identifier, start time, event count, first error
+sequence and lock and pin states, and sets `details_omitted` to true.
+Use `ls --limit N` for full index rows from the newest N flights or `ls --all`
+for every full row. Both forms can exceed the default output budget.
+
+Both event and cast streams commit a row with its final newline. The reader
+recovers complete rows before a partial or invalid final row and sets
+`truncated_tail`. A malformed interior row is an error. A live tail waits for
+an unfinished row to receive its newline. Use `--once` to stop at the current
+end, `--limit` to cap the number of rows, and `--cast` to interleave cast
+records under a separate `cast` key.
+
+For a causal report, select `--around-error`, `--at-mark` (latest), or
+`--at-mark N` (matching sequence first, otherwise one-based bookmark index).
+With neither selector, the last event is the anchor. A turn window includes
+events tagged with its identifier and untagged events between its start and
+settlement. The `--max-tokens` estimate is the UTF-8 byte count divided by four,
+rounded up. Reports reserve space for event names before expanding payloads,
+screen rows and blob previews. The `omitted` count is the number of excluded
+events. For a very small budget, the result contracts to the anchor sequence.
+A budget too small to represent that number produces an error.
+
+## Exports and regression fixtures
+
+`bundle --output diagnostic.json.gz` writes gzip-compressed JSON containing
+the manifest, complete events and their attachments. Full archives retain
+recorded content. For external sharing, add `--scrub-content`. This projects
+known event kinds, severity, timing, causal links, geometry and status fields.
+Equal request identifiers receive the same hash. The structural archive omits
+raw blobs, screen rows, terminal output and free-form error messages.
+
+`export --perfetto` writes Chrome Trace JSON to standard output or to a new
+`--output` file. Open it in Perfetto to inspect the timings and causal flows.
+
+`to-fixture --output regression` writes a Frame Log v3 replay in
+`frames.jsonl`, a sequence of input, resize, wire and screen steps in
+`steps.json`, and Rust test scaffolding in `regression.rs`. Use sequence
+bounds or an error or bookmark selector to choose a smaller recording.
+Inspect `unsupported_transports` for exchanges requiring a separate test
+driver. Keep all three files together under the test crate. Include the Rust
+module from an integration test and pass its replay helper a driver that handles
+the recorded input and frames. The helper compares the resulting screen with the
+recorded rows using Ratatui's `TestBackend` or a `vt100` terminal parser.

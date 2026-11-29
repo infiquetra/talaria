@@ -4,8 +4,12 @@ pub mod blobs;
 pub mod bundle;
 pub mod cast;
 pub mod event;
+pub mod fixture;
+pub mod perfetto;
+pub mod query;
 pub mod redact;
 pub mod ring;
+pub mod scrub;
 pub mod snapshot;
 pub mod writer;
 

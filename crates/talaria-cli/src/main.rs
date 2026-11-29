@@ -10,6 +10,9 @@ fn main() -> ExitCode {
         .skip(1)
         .map(|arg| arg.to_string_lossy().into_owned())
         .collect();
+    if args.first().is_some_and(|arg| arg == "flight") {
+        return talaria_cli::flight::run(&args);
+    }
     if args.first().is_some_and(|arg| arg == "remote") {
         return ExitCode::from(talaria_cli::remote::run(&args));
     }

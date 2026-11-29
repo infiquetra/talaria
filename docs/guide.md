@@ -102,6 +102,25 @@ These calls use the gateway and may incur model costs. The print command exits 0
 
 ## When something goes wrong
 
+To investigate a recorded session, list the flights and inspect the chain of events that led to the first error. For a bookmarked problem, use `--at-mark` in place of `--around-error`.
+
+```bash
+talaria flight ls --json
+talaria flight causal --last --around-error --max-tokens 6000 --json
+```
+
+The list shows the newest 20 flights and reports how many were omitted. Use
+`talaria flight ls --limit 5` for full index details on the newest five or
+`talaria flight ls --all` for the entire store.
+
+Use `talaria flight summary` for the latest error and bookmark, or `talaria flight tail` to watch an active recording. To share a report that omits conversation text, screen contents and raw attachments, write a scrubbed archive outside the store.
+
+```bash
+talaria flight bundle --last --scrub-content --output diagnostic.json.gz
+```
+
+For a regression test, run `talaria flight to-fixture --last --around-error --output regression` and inspect the generated input steps, wire frames and screen expectations. A regression fixture can contain recorded text. The [flight bundle format](formats/flight-bundle-v1.md) describes the files and how to run them.
+
 | What you see | Meaning | What to do |
 |---|---|---|
 | `talaria: no Hermes gateway is running for this home` | No gateway was found. | Start the gateway using Hermes, then retry. |

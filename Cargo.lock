@@ -3387,6 +3387,8 @@ dependencies = [
  "chrono",
  "clap",
  "crossterm",
+ "flate2",
+ "flight-recorder",
  "futures-util",
  "hermes-client",
  "hermes-contract",
