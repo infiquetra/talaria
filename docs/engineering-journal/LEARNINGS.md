@@ -2,6 +2,20 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-11-29 — A flight event becomes readable when its newline arrives
+
+**Evidence.** The crash recovery test appends an incomplete final row to a cast
+and an event stream. The live tail test appends a record while a reader follows
+the open flight. [Flight command tests](../../crates/talaria-cli/tests/flight_cli.rs)
+
+**Mechanism.** A writer can be interrupted between writing a JSON value and
+writing its newline. A live reader must retain those bytes for the next read.
+Once the writer closes, a reader can return earlier records and report the
+unfinished tail. [Bundle reader](../../crates/flight-recorder/src/query.rs)
+
+**Generalizable rule.** Use the writer's record delimiter to distinguish a
+complete append from bytes still in flight.
+
 ## 2026-11-29 — Count recorder drops when the event queue is full
 
 **Evidence.** Eight producers submitted 1,024 events to a queue with 1,024 slots.

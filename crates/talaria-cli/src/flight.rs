@@ -1,0 +1,489 @@
+//! Dispatch local inspection before the session or any runtime recorder is started.
+use clap::{Args, Parser, Subcommand};
+use flight_recorder::{
+    FlightError, RingPolicy, fixture, perfetto,
+    query::{self, Anchor, Recording, TailOptions, Window},
+    scrub,
+};
+use serde_json::{Value, json};
+use std::{
+    collections::HashSet,
+    env, fs,
+    io::{self, Write},
+    path::{Path, PathBuf},
+    process::ExitCode,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+#[derive(Parser)]
+#[command(
+    name = "talaria flight",
+    bin_name = "talaria flight",
+    about = "Inspect local flight recordings"
+)]
+struct Flight {
+    /// Root of the flight store (defaults to TALARIA_FLIGHT_DIR, then ~/.talaria/flights).
+    #[arg(long, global = true)]
+    flight_dir: Option<PathBuf>,
+    /// Write compact machine-readable JSON. Tail writes one JSON value per line.
+    #[arg(long, global = true)]
+    json: bool,
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Args)]
+struct Select {
+    /// Flight identifier. Defaults to the most recent flight.
+    flight_id: Option<String>,
+    /// Select the most recent flight.
+    #[arg(long, conflicts_with = "flight_id")]
+    last: bool,
+}
+
+#[derive(Args)]
+struct Focus {
+    /// Start at the first recorded error.
+    #[arg(long, conflicts_with = "at_mark")]
+    around_error: bool,
+    /// Start at the latest bookmark, a sequence number, or a one-based bookmark index.
+    #[arg(long,visible_alias="around-mark",num_args=0..=1,default_missing_value="latest",value_name="MARK")]
+    at_mark: Option<String>,
+}
+
+impl Focus {
+    fn anchor(&self) -> Result<Option<Anchor>, FlightError> {
+        if self.around_error {
+            return Ok(Some(Anchor::Error));
+        }
+        self.at_mark
+            .as_deref()
+            .map(|s| match s {
+                "latest" => Ok(Anchor::Mark(None)),
+                n => n
+                    .parse()
+                    .map(|n| Anchor::Mark(Some(n)))
+                    .map_err(|_| FlightError::Invalid("mark must be latest or a positive number")),
+            })
+            .transpose()
+    }
+}
+
+#[derive(Args)]
+struct Range {
+    /// First sequence number to include.
+    #[arg(long)]
+    from_seq: Option<u64>,
+    /// Last sequence number to include.
+    #[arg(long)]
+    to_seq: Option<u64>,
+    /// Earliest event timestamp, in Unix milliseconds.
+    #[arg(long)]
+    from_ms: Option<u64>,
+    /// Latest event timestamp, in Unix milliseconds.
+    #[arg(long)]
+    to_ms: Option<u64>,
+    /// Select a turn by its recorded identifier.
+    #[arg(long)]
+    turn: Option<String>,
+}
+
+impl Range {
+    fn window(&self) -> Window<'_> {
+        Window {
+            from_seq: self.from_seq,
+            to_seq: self.to_seq,
+            from_ms: self.from_ms,
+            to_ms: self.to_ms,
+            turn: self.turn.as_deref(),
+        }
+    }
+}
+
+#[derive(Args)]
+struct Budget {
+    /// Maximum estimated tokens (four UTF-8 bytes each, including formatting).
+    #[arg(long,default_value="6000",value_parser=parse_budget)]
+    max_tokens: usize,
+}
+
+fn parse_budget(s: &str) -> Result<usize, &'static str> {
+    s.parse::<usize>()
+        .ok()
+        .filter(|n| *n > 0)
+        .ok_or("token budget must be positive")
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// List flights newest first.
+    Ls,
+    /// Show a short summary with error and bookmark highlights.
+    Summary(Select),
+    /// Walk causes, spans and transport request identifiers from an anchor event.
+    Causal {
+        #[command(flatten)]
+        select: Select,
+        #[command(flatten)]
+        focus: Focus,
+        #[command(flatten)]
+        budget: Budget,
+    },
+    /// Read events within inclusive sequence, timestamp or turn bounds.
+    Slice {
+        #[command(flatten)]
+        select: Select,
+        #[command(flatten)]
+        range: Range,
+        #[command(flatten)]
+        focus: Focus,
+        #[command(flatten)]
+        budget: Budget,
+    },
+    /// Package a recording as gzip-compressed JSON.
+    Bundle {
+        #[command(flatten)]
+        select: Select,
+        /// Share only allowlisted structural fields.
+        #[arg(long)]
+        scrub_content: bool,
+        /// New archive path outside the store (defaults to <flight-id>.json.gz).
+        #[arg(long)]
+        output: Option<PathBuf>,
+    },
+    /// Stream committed lines from disk until the writer closes or the limit is reached.
+    Tail {
+        #[command(flatten)]
+        select: Select,
+        /// Stop at the current end of file.
+        #[arg(long)]
+        once: bool,
+        /// Maximum number of records to print.
+        #[arg(long)]
+        limit: Option<usize>,
+        /// Maximum time to wait for more records, in milliseconds.
+        #[arg(long)]
+        follow_ms: Option<u64>,
+        /// Include the terminal cast header and records.
+        #[arg(long)]
+        cast: bool,
+    },
+    /// Export a Chrome Trace timeline.
+    Export {
+        #[command(flatten)]
+        select: Select,
+        #[arg(long, required = true)]
+        perfetto: bool,
+        /// Write a new file outside the flight store. Defaults to stdout.
+        #[arg(long)]
+        output: Option<PathBuf>,
+    },
+    /// Compile a selected window into replay fixtures and a Rust screen test.
+    ToFixture {
+        #[command(flatten)]
+        select: Select,
+        #[command(flatten)]
+        focus: Focus,
+        #[command(flatten)]
+        range: Range,
+        /// New or empty fixture directory outside the flight store.
+        #[arg(long)]
+        output: PathBuf,
+    },
+    /// Report flight counts, disk usage and default retention thresholds.
+    Status,
+    /// Delete inactive flights after checking their locks and pins.
+    Purge {
+        /// Select all inactive flights regardless of age.
+        #[arg(
+            long,
+            required_unless_present = "older_than",
+            conflicts_with = "older_than"
+        )]
+        all: bool,
+        /// Select flights older than a duration such as 7d, 12h or 30m (bare numbers are days).
+        #[arg(long,value_parser=parse_age)]
+        older_than: Option<u64>,
+        /// Report what would be removed.
+        #[arg(long)]
+        dry_run: bool,
+        /// Also select inactive pinned flights.
+        #[arg(long)]
+        include_pinned: bool,
+    },
+}
+
+fn parse_age(s: &str) -> Result<u64, &'static str> {
+    let (number, scale) = if let Some(n) = s.strip_suffix('h') {
+        (n, 3_600_000)
+    } else if let Some(n) = s.strip_suffix('m') {
+        (n, 60_000)
+    } else if let Some(n) = s.strip_suffix('s') {
+        (n, 1000)
+    } else {
+        (s.strip_suffix('d').unwrap_or(s), 86_400_000)
+    };
+    number
+        .parse::<u64>()
+        .ok()
+        .and_then(|n| n.checked_mul(scale))
+        .ok_or("expected a duration such as 7d or 12h")
+}
+
+fn store_root(explicit: Option<PathBuf>) -> Result<PathBuf, FlightError> {
+    explicit
+        .or_else(|| env::var_os("TALARIA_FLIGHT_DIR").map(PathBuf::from))
+        .or_else(|| env::var_os("HOME").map(|p| PathBuf::from(p).join(".talaria/flights")))
+        .ok_or(FlightError::Invalid(
+            "set --flight-dir or TALARIA_FLIGHT_DIR",
+        ))
+}
+
+fn recording(root: &Path, select: Select) -> Result<Recording, FlightError> {
+    let (dir, m) = query::select(root, select.flight_id.as_deref())?;
+    Recording::open(dir, m)
+}
+
+fn output_path(root: &Path, path: &Path) -> Result<PathBuf, FlightError> {
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
+        .canonicalize()?;
+    let name = path
+        .file_name()
+        .ok_or(FlightError::Invalid("expected a new output path"))?;
+    let dest = parent.join(name);
+    if dest.starts_with(root.canonicalize()?) {
+        return Err(FlightError::Invalid(
+            "choose an output path outside the flight store",
+        ));
+    }
+    Ok(dest)
+}
+
+fn write_new(
+    path: &Path,
+    write: impl FnOnce(&mut fs::File) -> Result<(), FlightError>,
+) -> Result<(), FlightError> {
+    if path.try_exists()? {
+        return Err(FlightError::Invalid("output file already exists"));
+    }
+    let mut temp = tempfile::NamedTempFile::new_in(
+        path.parent()
+            .ok_or(FlightError::Invalid("missing output parent"))?,
+    )?;
+    write(temp.as_file_mut())?;
+    temp.persist_noclobber(path).map_err(|e| e.error)?;
+    Ok(())
+}
+
+fn show(
+    out: &mut impl Write,
+    title: &str,
+    value: &Value,
+    json_mode: bool,
+) -> Result<(), FlightError> {
+    if json_mode {
+        serde_json::to_writer(&mut *out, value)?;
+        writeln!(out)?;
+    } else {
+        writeln!(out, "## {title}\n")?;
+        if let Some(flights) = value.as_array() {
+            if flights.is_empty() {
+                writeln!(out, "No flights.")?;
+            }
+            for row in flights {
+                let state = if row["active"] == true {
+                    "active"
+                } else if row["pinned"] == true {
+                    "pinned"
+                } else {
+                    "inactive"
+                };
+                writeln!(
+                    out,
+                    "    {}  {}  {} events  {}",
+                    row["flight_id"].as_str().unwrap_or_default(),
+                    row["command"],
+                    row["event_count"],
+                    state
+                )?;
+            }
+        } else if let Some(fields) = value.as_object() {
+            for (name, field) in fields {
+                writeln!(
+                    out,
+                    "    {}: {}",
+                    name.replace('_', " "),
+                    crate::terminal_text(&field.to_string())
+                )?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn execute(cli: Flight) -> Result<(), FlightError> {
+    let root = store_root(cli.flight_dir)?;
+    let mut out = io::stdout().lock();
+    let (title, value) = match cli.command {
+        Command::Ls => ("Flights", json!(query::list(&root)?)),
+        Command::Status => ("Flight store", query::status(&root, RingPolicy::default())?),
+        Command::Summary(select) => {
+            let (dir, m) = query::select(&root, select.flight_id.as_deref())?;
+            ("Flight summary", query::summary(&dir, &m)?)
+        }
+        Command::Causal {
+            select,
+            focus,
+            budget,
+        } => {
+            let r = recording(&root, select)?;
+            let anchor = r.anchor(focus.anchor()?.unwrap_or(Anchor::Last))?;
+            let text = query::report(&r, &r.causal(anchor), budget.max_tokens, cli.json)?;
+            return Ok(out.write_all(text.as_bytes())?);
+        }
+        Command::Slice {
+            select,
+            range,
+            focus,
+            budget,
+        } => {
+            let r = recording(&root, select)?;
+            let indices = r.focused_window(&range.window(), focus.anchor()?)?;
+            let text = query::report(&r, &indices, budget.max_tokens, cli.json)?;
+            return Ok(out.write_all(text.as_bytes())?);
+        }
+        Command::Tail {
+            select,
+            once,
+            limit,
+            follow_ms,
+            cast,
+        } => {
+            let (dir, _) = query::select(&root, select.flight_id.as_deref())?;
+            return query::tail(
+                &dir,
+                TailOptions {
+                    once,
+                    limit,
+                    follow: follow_ms.map(Duration::from_millis),
+                    cast,
+                },
+                |row| {
+                    if !cli.json {
+                        write!(out, "    ")?;
+                    }
+                    serde_json::to_writer(&mut out, &row)?;
+                    writeln!(out)?;
+                    Ok(out.flush()?)
+                },
+            );
+        }
+        Command::Purge {
+            older_than,
+            dry_run,
+            include_pinned,
+            ..
+        } => {
+            let now = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis() as u64;
+            (
+                "Flight purge",
+                query::purge(
+                    &root,
+                    older_than.map(|age| now.saturating_sub(age)),
+                    include_pinned,
+                    dry_run,
+                )?,
+            )
+        }
+        Command::Export { select, output, .. } => {
+            let r = recording(&root, select)?;
+            let trace = perfetto::trace(&r.manifest, &r.events);
+            if let Some(path) = output {
+                let dest = output_path(&root, &path)?;
+                write_new(&dest, |file| Ok(serde_json::to_writer(file, &trace)?))?;
+                ("Trace export", json!({"output":dest}))
+            } else {
+                return show(&mut out, "Trace", &trace, true);
+            }
+        }
+        Command::Bundle {
+            select,
+            scrub_content,
+            output,
+        } => {
+            let r = recording(&root, select)?;
+            let path = output
+                .unwrap_or_else(|| PathBuf::from(format!("{}.json.gz", r.manifest.flight_id)));
+            let dest = output_path(&root, &path)?;
+            write_new(&dest, |file| {
+                scrub::write_bundle(
+                    &r.dir,
+                    &r.manifest,
+                    &r.events,
+                    r.truncated_tail,
+                    scrub_content,
+                    file,
+                )
+            })?;
+            (
+                "Flight archive",
+                json!({"output":dest,"scrub_content":scrub_content,"truncated_tail":r.truncated_tail}),
+            )
+        }
+        Command::ToFixture {
+            select,
+            focus,
+            range,
+            output,
+        } => {
+            let r = recording(&root, select)?;
+            let window = r.focused_window(&range.window(), focus.anchor()?)?;
+            let selected: HashSet<_> = window.into_iter().collect();
+            let events = r
+                .events
+                .into_iter()
+                .enumerate()
+                .filter_map(|(i, e)| selected.contains(&i).then_some(e))
+                .collect::<Vec<_>>();
+            let dest = output_path(&root, &output)?;
+            if let Ok(meta) = dest.symlink_metadata()
+                && (!meta.is_dir() || dest.read_dir()?.next().is_some())
+            {
+                return Err(FlightError::Invalid(
+                    "fixture directory must be new or empty",
+                ));
+            }
+            let report = fixture::compile(&r.dir, &r.manifest, &events, &dest)?;
+            (
+                "Regression fixture",
+                json!({"output":dest,"fixture":report,"truncated_tail":r.truncated_tail}),
+            )
+        }
+    };
+    show(&mut out, title, &value, cli.json)
+}
+
+pub fn run(args: &[String]) -> ExitCode {
+    let cli = match Flight::try_parse_from(args) {
+        Ok(cli) => cli,
+        Err(error) => {
+            let code = error.exit_code();
+            let _ = error.print();
+            return ExitCode::from(code as u8);
+        }
+    };
+    match execute(cli) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(FlightError::Io(e)) if e.kind() == io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("talaria flight: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
