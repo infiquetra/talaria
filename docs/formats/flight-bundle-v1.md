@@ -103,6 +103,14 @@ must be new. A fixture directory can be new or empty.
 | `status` | Counts and bytes by pin state, active writers and default ring thresholds |
 | `purge` | Inactive flights selected by `--all` or age such as `--older-than 7d`. Preview with `--dry-run`. Pinned flights require `--include-pinned`. |
 
+`ls --json` returns an object with a newest-first `flights` array, the `total`
+flight count and the number of flights `omitted` from the array. By default
+the list contains up to 20 flights and uses fewer than 2,000 estimated tokens.
+A large index row keeps its identifier, start time, event count, first error
+sequence and lock and pin states, and sets `details_omitted` to true.
+Use `ls --limit N` for full index rows from the newest N flights or `ls --all`
+for every full row. Both forms can exceed the default output budget.
+
 Both event and cast streams commit a row with its final newline. The reader
 recovers complete rows before a partial or invalid final row and sets
 `truncated_tail`. A malformed interior row is an error. A live tail waits for

@@ -116,12 +116,96 @@ fn seed(root: &Path, id: &str, pinned: bool) -> PathBuf {
 }
 
 #[test]
+fn recent_listing_and_causal_report_fit_budget_with_forty_older_flights() {
+    let root = TempDir::new().unwrap();
+    // The newest start time belongs to the smallest ID, independent of directory order.
+    for age in 0..=40 {
+        let id = format!("{age:032x}");
+        let dir = root.path().join(&id);
+        fs::create_dir(&dir).unwrap();
+        let count = if age == 0 { 600 } else { 3 };
+        let manifest = json!({
+            "schema_version":1, "flight_id":id, "command":"talaria", "mode":"full",
+            "started_at_ms":1000-age, "ended_at_ms":2000, "terminal":{"cols":80,"rows":24},
+            "talaria_version":"test", "pinned":false, "pin_reasons":[], "dropped_events":0,
+            "event_count":count, "first_error_seq":(age == 0).then_some(300), "marks":[]
+        });
+        fs::write(dir.join("manifest.json"), manifest.to_string()).unwrap();
+        let mut events = File::create(dir.join("events.jsonl")).unwrap();
+        for seq in 1..=count {
+            let mut event = row(seq, "wire.ws.inbound", None, json!({}));
+            event["request_id"] = json!("req-1");
+            event["severity"] = json!(if seq == 300 { "error" } else { "info" });
+            writeln!(events, "{event}").unwrap();
+        }
+    }
+
+    let listing = run(root.path(), &["ls", "--json"]);
+    let causal = run(
+        root.path(),
+        &[
+            "causal",
+            "--last",
+            "--around-error",
+            "--max-tokens",
+            "6000",
+            "--json",
+        ],
+    );
+    let tokens = (listing.len() + causal.len()).div_ceil(4);
+    assert!(
+        tokens < 8000,
+        "combined output used {tokens} estimated tokens"
+    );
+    assert_eq!(
+        serde_json::from_slice::<Value>(&causal).unwrap()["events"][0]["seq"],
+        300
+    );
+
+    let page: Value = serde_json::from_slice(&listing).unwrap();
+    assert_eq!(page["total"], 41);
+    assert_eq!(page["omitted"], 21);
+    let rows = page["flights"].as_array().unwrap();
+    assert_eq!(rows.len(), 20);
+    for (age, flight) in rows.iter().enumerate() {
+        assert_eq!(flight["flight_id"], format!("{age:032x}"));
+    }
+    let one = json_run(root.path(), &["ls", "--limit", "1", "--json"]);
+    assert_eq!(one["flights"], json!([rows[0]]));
+    assert_eq!(one["omitted"], 40);
+    let all = json_run(root.path(), &["ls", "--all", "--json"]);
+    assert_eq!(all["flights"].as_array().unwrap().len(), 41);
+    assert_eq!(all["omitted"], 0);
+    let human = String::from_utf8(run(root.path(), &["ls"])).unwrap();
+    assert!(human.contains("20 of 41 flights (21 omitted)"));
+}
+
+#[test]
+fn listing_keeps_flights_with_large_index_rows_in_the_default_budget() {
+    let root = TempDir::new().unwrap();
+    let dir = seed(root.path(), ID, true);
+    let path = dir.join("manifest.json");
+    let mut manifest: Value = serde_json::from_reader(File::open(&path).unwrap()).unwrap();
+    manifest["marks"] = json!((1..3000).collect::<Vec<_>>());
+    fs::write(path, manifest.to_string()).unwrap();
+
+    let page = run(root.path(), &["ls", "--json"]);
+    assert!(page.len().div_ceil(4) < 2000);
+    let page: Value = serde_json::from_slice(&page).unwrap();
+    assert_eq!(page["omitted"], 0);
+    assert_eq!(page["flights"][0]["flight_id"], ID);
+    assert_eq!(page["flights"][0]["details_omitted"], true);
+    let full = json_run(root.path(), &["ls", "--limit", "1", "--json"]);
+    assert_eq!(full["flights"][0]["marks"], manifest["marks"]);
+}
+
+#[test]
 fn causal_around_error_and_mark_walks_request_and_cause_seq_under_token_budget() {
     let root = TempDir::new().unwrap();
     seed(root.path(), ID, true);
     let list = run(root.path(), &["ls", "--json"]);
     assert_eq!(
-        serde_json::from_slice::<Value>(&list).unwrap()[0]["flight_id"],
+        serde_json::from_slice::<Value>(&list).unwrap()["flights"][0]["flight_id"],
         ID
     );
     for (selector, anchor) in [("--around-error", 8), ("--at-mark", 9)] {
@@ -328,7 +412,10 @@ fn inventory(path: &Path, result: &mut Vec<(PathBuf, SystemTime, u64)>) {
 fn read_only_commands_never_mutate_flight_store_or_record_self_flights() {
     let root = TempDir::new().unwrap();
     let missing = root.path().join("missing");
-    assert_eq!(json_run(&missing, &["ls", "--json"]), json!([]));
+    assert_eq!(
+        json_run(&missing, &["ls", "--json"]),
+        json!({"flights":[],"total":0,"omitted":0})
+    );
     assert!(!missing.exists());
     seed(root.path(), ID, true);
     let output = TempDir::new().unwrap();

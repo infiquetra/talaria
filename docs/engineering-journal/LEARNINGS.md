@@ -2,6 +2,19 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-11-29 — Flight discovery shares the causal report's token budget
+
+**Evidence.** Listing 40 older flights before inspecting a 600-event flight used
+8,237 estimated tokens across the two commands before the listing was bounded.
+[Flight command regression tests](../../crates/talaria-cli/tests/flight_cli.rs)
+
+**Mechanism.** Each additional manifest adds a row to the list. Even one row
+can grow with every bookmark. The default list limits both row count and row
+size while preserving the flight identifier for follow-up queries.
+
+**Generalizable rule.** Measure every command in a budgeted workflow together,
+with fixtures that exercise both the number of records and their size.
+
 ## 2026-11-29 — A flight event becomes readable when its newline arrives
 
 **Evidence.** The crash recovery test appends an incomplete final row to a cast

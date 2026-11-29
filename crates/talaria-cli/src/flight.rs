@@ -116,8 +116,15 @@ fn parse_budget(s: &str) -> Result<usize, &'static str> {
 
 #[derive(Subcommand)]
 enum Command {
-    /// List flights newest first.
-    Ls,
+    /// List flights newest first (up to 20 compact rows by default).
+    Ls {
+        /// Show full index details for up to this many flights.
+        #[arg(long, conflicts_with = "all")]
+        limit: Option<usize>,
+        /// List every flight with full index details.
+        #[arg(long)]
+        all: bool,
+    },
     /// Show a short summary with error and bookmark highlights.
     Summary(Select),
     /// Walk causes, spans and transport request identifiers from an anchor event.
@@ -289,28 +296,7 @@ fn show(
         writeln!(out)?;
     } else {
         writeln!(out, "## {title}\n")?;
-        if let Some(flights) = value.as_array() {
-            if flights.is_empty() {
-                writeln!(out, "No flights.")?;
-            }
-            for row in flights {
-                let state = if row["active"] == true {
-                    "active"
-                } else if row["pinned"] == true {
-                    "pinned"
-                } else {
-                    "inactive"
-                };
-                writeln!(
-                    out,
-                    "    {}  {}  {} events  {}",
-                    row["flight_id"].as_str().unwrap_or_default(),
-                    row["command"],
-                    row["event_count"],
-                    state
-                )?;
-            }
-        } else if let Some(fields) = value.as_object() {
+        if let Some(fields) = value.as_object() {
             for (name, field) in fields {
                 writeln!(
                     out,
@@ -324,11 +310,65 @@ fn show(
     Ok(())
 }
 
+fn show_list(
+    out: &mut impl Write,
+    root: &Path,
+    limit: Option<usize>,
+    all: bool,
+    json_mode: bool,
+) -> Result<(), FlightError> {
+    let (total, mut rows) = query::list(root, limit.unwrap_or(if all { usize::MAX } else { 20 }))?;
+    if limit.is_none() && !all {
+        // 20 rows of at most 384 bytes leave room for counts and separators within 1,999 tokens.
+        for row in &mut rows {
+            if row.to_string().len() > 384 {
+                *row = json!({
+                    "flight_id":row["flight_id"], "started_at_ms":row["started_at_ms"],
+                    "event_count":row["event_count"], "first_error_seq":row["first_error_seq"],
+                    "pinned":row["pinned"], "active":row["active"], "details_omitted":true
+                });
+            }
+        }
+    }
+    let omitted = total - rows.len();
+    if json_mode {
+        serde_json::to_writer(
+            &mut *out,
+            &json!({"flights":rows,"total":total,"omitted":omitted}),
+        )?;
+        writeln!(out)?;
+    } else {
+        writeln!(out, "{} of {total} flights ({omitted} omitted)", rows.len())?;
+        for row in rows {
+            let state = if row["active"] == true {
+                "active"
+            } else if row["pinned"] == true {
+                "pinned"
+            } else {
+                "inactive"
+            };
+            let command = row
+                .get("command")
+                .map(Value::to_string)
+                .unwrap_or_else(|| "(details omitted)".into());
+            writeln!(
+                out,
+                "    {}  {}  {} events  {}",
+                row["flight_id"].as_str().unwrap_or_default(),
+                command,
+                row["event_count"],
+                state
+            )?;
+        }
+    }
+    Ok(())
+}
+
 fn execute(cli: Flight) -> Result<(), FlightError> {
     let root = store_root(cli.flight_dir)?;
     let mut out = io::stdout().lock();
     let (title, value) = match cli.command {
-        Command::Ls => ("Flights", json!(query::list(&root)?)),
+        Command::Ls { limit, all } => return show_list(&mut out, &root, limit, all, cli.json),
         Command::Status => ("Flight store", query::status(&root, RingPolicy::default())?),
         Command::Summary(select) => {
             let (dir, m) = query::select(&root, select.flight_id.as_deref())?;

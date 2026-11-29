@@ -106,16 +106,16 @@ fn index_row(m: &Manifest, active: bool) -> Value {
         "event_count":m.event_count,"first_error_seq":m.first_error_seq,"marks":m.marks,"active":active})
 }
 
-pub fn list(root: &Path) -> Result<Vec<Value>> {
-    flights(root)?
-        .into_iter()
-        .map(|m| {
-            Ok(index_row(
-                &m,
-                matches!(lock(&root.join(&m.flight_id), false)?, Lock::Active),
-            ))
-        })
-        .collect()
+/// Return the total number of manifests and the newest requested rows.
+pub fn list(root: &Path, limit: usize) -> Result<(usize, Vec<Value>)> {
+    let manifests = flights(root)?;
+    let total = manifests.len();
+    let mut rows = Vec::with_capacity(limit.min(total));
+    for m in manifests.into_iter().take(limit) {
+        let active = matches!(lock(&root.join(&m.flight_id), false)?, Lock::Active);
+        rows.push(index_row(&m, active));
+    }
+    Ok((total, rows))
 }
 
 fn bytes_stored(path: &Path, children: bool) -> io::Result<u64> {

@@ -109,6 +109,10 @@ talaria flight ls --json
 talaria flight causal --last --around-error --max-tokens 6000 --json
 ```
 
+The list shows the newest 20 flights and reports how many were omitted. Use
+`talaria flight ls --limit 5` for full index details on the newest five or
+`talaria flight ls --all` for the entire store.
+
 Use `talaria flight summary` for the latest error and bookmark, or `talaria flight tail` to watch an active recording. To share a report that omits conversation text, screen contents and raw attachments, write a scrubbed archive outside the store.
 
 ```bash
