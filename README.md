@@ -56,6 +56,7 @@ cargo nextest run -p talaria-core -E 'test(/memory_fields::/)'
 ## Workspace
 
 ```text
+crates/flight-recorder/   Local flight recording, redaction and retention
 crates/hermes-contract/   Generated protocol types and canonical events
 crates/hermes-client/     Gateway discovery, transport and request correlation
 crates/talaria-core/      Pure domain state and reducers
