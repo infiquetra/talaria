@@ -275,6 +275,7 @@ pub fn write_records(dir: &RunDir, records: &[talaria_workflow::journal::Record]
 }
 pub fn start_record(dir: &RunDir) -> talaria_workflow::journal::Record {
     talaria_workflow::journal::Record::RunStarted {
+        flight_id: None,
         run_id: dir.run_id().as_str().into(),
         script_sha256: dir.manifest().workflow.script_sha256.clone(),
     }

@@ -216,6 +216,8 @@ pub enum LinkView {
 }
 
 /// What a person asked for, after the screen routed a key or a paste.
+#[derive(strum::IntoStaticStr)]
+#[strum(serialize_all = "snake_case")]
 pub enum UserAction {
     /// In a workflow agent's session opened from the run view: go back to the session the
     /// person came from and open the run view again.
@@ -540,6 +542,15 @@ impl View<'_> {
 
 /// The terminal side of the loop.
 pub trait Screen: ComposerDeadline + StatusHost {
+    fn flight_mark(&mut self, _note: String) {}
+    fn flight_milestone(&mut self, _reason: &'static str) {}
+    fn flight_after_draw(&mut self, _view: &View<'_>) {}
+    fn take_flight_input_seq(&mut self) -> Option<u64> {
+        None
+    }
+    fn flight_overlay(&self) -> &'static str {
+        "composer"
+    }
     /// Agent executables configured before the application loop starts.
     fn acp_config(&self) -> crate::acp::AcpConfig {
         crate::acp::AcpConfig::default()
@@ -837,6 +848,8 @@ struct CronBinding {
 }
 
 pub struct AppState {
+    flight_delta: Option<DeltaSpan>,
+    flight_turn: Option<String>,
     pub gateway_version: Option<String>,
     /// The card offered after a turn Hermes refused for a usage limit.
     pub usage_limit: Option<UsageLimitCard>,
@@ -1201,6 +1214,8 @@ impl AppState {
         let ledger = MutationLedger::new(&launch_id);
         let cd_ledger = MutationLedger::new(&format!("{launch_id}-cd"));
         Self {
+            flight_delta: None,
+            flight_turn: None,
             gateway_version: None,
             usage_limit: None,
             usage_limit_request: None,
@@ -1890,6 +1905,8 @@ pub enum TranscriptAction {
 
 /// One input to [`update`].
 #[allow(clippy::large_enum_variant)]
+#[derive(strum::IntoStaticStr)]
+#[strum(serialize_all = "snake_case")]
 pub enum AppMessage {
     Kanban {
         board: String,
@@ -2264,7 +2281,10 @@ pub enum SessionCleared {
 
 /// What the executor does after one update. Ranges index the open session's cells.
 #[allow(clippy::large_enum_variant)]
+#[derive(strum::IntoStaticStr)]
+#[strum(serialize_all = "snake_case")]
 pub enum AppEffect {
+    FlightMark(String),
     PrepareKanban {
         board: String,
     },
@@ -6504,6 +6524,9 @@ fn local_effect(
     argument: String,
     typed: String,
 ) -> Vec<AppEffect> {
+    if action == LocalAction::Mark {
+        return vec![AppEffect::FlightMark(argument), AppEffect::Redraw];
+    }
     if action == LocalAction::Clear {
         let Some(opened) = state.opened.as_ref() else {
             return vec![notice_lines("No session is open.")];
@@ -7586,8 +7609,10 @@ fn user_action(state: &mut AppState, action: UserAction) -> Vec<AppEffect> {
             }
         }
         UserAction::Submit(text) => {
-            if let Some(Ok((LocalAction::Layout, argument))) = local_line(&text) {
-                return local_effect(state, LocalAction::Layout, argument, text);
+            if let Some(Ok((action @ (LocalAction::Layout | LocalAction::Mark), argument))) =
+                local_line(&text)
+            {
+                return local_effect(state, action, argument, text);
             }
             if state.opened.is_none()
                 && let Some(Ok((action, argument))) = local_line(&text)
@@ -13866,6 +13891,113 @@ fn replace_readable_log(
     Ok(std::fs::File::from(fd))
 }
 
+/// Stable input action name without its payload.
+pub fn user_action_kind(action: &UserAction) -> &'static str {
+    action.into()
+}
+
+struct DeltaSpan {
+    kind: &'static str,
+    owner: Option<String>,
+    turn: Option<String>,
+    count: u64,
+    bytes: u64,
+    first_ms: u64,
+    last_ms: u64,
+}
+
+fn flush_delta(state: &mut AppState) {
+    let Some(span) = state.flight_delta.take() else {
+        return;
+    };
+    if let Some(writer) = hermes_client::record::flight() {
+        let mut event = flight_recorder::Event::new("app.delta_summary");
+        event.attrs = json!({"kind": span.kind, "chunk_count": span.count, "byte_count": span.bytes,
+            "span_ms": span.last_ms.saturating_sub(span.first_ms), "turn_id": span.turn});
+        writer.enqueue(flight_recorder::FlightRedactor::event(event, writer.mode()));
+    }
+}
+
+// Keep only counters while streaming. A change of session, turn or delta type ends a span.
+fn capture_delta(state: &mut AppState, message: &AppMessage) -> bool {
+    use hermes_contract::events::Notification;
+    if let AppMessage::Link(LinkEvent::Inbound {
+        item: Inbound::Event(inbound),
+        ..
+    }) = message
+    {
+        let frame = &inbound.frame;
+        let delta = match &frame.notification {
+            Notification::MessageDelta(chunk) => chunk.text.as_ref().map(|text| {
+                (
+                    "message.delta",
+                    text.len(),
+                    chunk.turn_id.as_ref().or(state.flight_turn.as_ref()),
+                )
+            }),
+            Notification::ThinkingDelta(chunk) => Some((
+                "thinking.delta",
+                chunk.text.len(),
+                state.flight_turn.as_ref(),
+            )),
+            _ => None,
+        };
+        if let Some((kind, bytes, turn)) = delta {
+            let turn = turn.cloned();
+            if state.flight_delta.as_ref().is_some_and(|span| {
+                span.kind != kind
+                    || span.owner != frame.session_id
+                    || span.turn != turn
+                    || span.count >= 128
+            }) {
+                flush_delta(state);
+            }
+            let span = state.flight_delta.get_or_insert_with(|| DeltaSpan {
+                kind,
+                owner: frame.session_id.clone(),
+                turn,
+                count: 0,
+                bytes: 0,
+                first_ms: state.now_ms,
+                last_ms: state.now_ms,
+            });
+            span.count += 1;
+            span.bytes += bytes as u64;
+            span.last_ms = state.now_ms;
+            return true;
+        }
+    }
+    flush_delta(state);
+    false
+}
+
+fn capture_notice(
+    writer: &flight_recorder::FlightWriter,
+    cause: Option<u64>,
+    level: &'static str,
+    text: &str,
+) {
+    let message = if hermes_client::record::flight_content_hidden() {
+        "[redacted]"
+    } else {
+        text
+    };
+    let mut event = flight_recorder::Event::new("app.notice");
+    event.cause_seq = cause;
+    event.attrs = json!({"level":level, "message":message});
+    event.severity = match level {
+        "error" => flight_recorder::Severity::Error,
+        "warn" => flight_recorder::Severity::Warn,
+        _ => flight_recorder::Severity::Info,
+    };
+    if level == "error" {
+        event.errors.push(json!(message));
+    } else {
+        event.notices.push(json!(message));
+    }
+    writer.enqueue(flight_recorder::FlightRedactor::event(event, writer.mode()));
+}
+
 /// Apply one message and run its effects. Returns whether the screen needs a draw.
 #[inline(never)]
 fn apply<S: Screen>(
@@ -13919,7 +14051,113 @@ fn apply<S: Screen>(
             executor,
         );
     }
+    let writer = hermes_client::record::flight();
+    let envelope = writer.as_ref().and_then(|_| {
+        if capture_delta(state, &message) {
+            return None;
+        }
+        let mut event = flight_recorder::Event::new("app.message");
+        let kind: &'static str = (&message).into();
+        let name = match &message {
+            AppMessage::ForegroundKey(action) | AppMessage::User(action) => {
+                event.action = Some(user_action_kind(action));
+                event.cause_seq = screen.take_flight_input_seq();
+                kind
+            }
+            AppMessage::Link(LinkEvent::Inbound {
+                item: Inbound::Event(inbound),
+                ..
+            }) => inbound.frame.type_name().unwrap_or(kind),
+            _ => kind,
+        };
+        event.overlay = Some(screen.flight_overlay());
+        event.attrs = json!({"message_kind":name});
+        if writer
+            .as_ref()
+            .is_some_and(|w| w.mode() == flight_recorder::FlightMode::Metadata)
+        {
+            event.message_kind = Some(kind);
+        }
+        let turn_id = match &message {
+            AppMessage::Link(LinkEvent::Inbound {
+                item: Inbound::Event(inbound),
+                ..
+            }) => match &inbound.frame.notification {
+                hermes_contract::events::Notification::MessageStart(start) => start.turn_id.clone(),
+                _ => None,
+            },
+            _ => None,
+        };
+        Some((event, turn_running(state), turn_id))
+    });
     let effects = update(state, message);
+    if let (Some(writer), Some((mut event, was_running, turn_id))) = (&writer, envelope) {
+        let running = turn_running(state);
+        event.attrs["state_summary"] = if state.opened.is_none() {
+            "opening"
+        } else if running {
+            "running"
+        } else {
+            "idle"
+        }
+        .into();
+        if let Some(id) = turn_id.as_ref().or(state.flight_turn.as_ref()) {
+            event.attrs["turn_id"] = json!(id);
+        }
+        event.effect_kinds = effects.iter().map(Into::into).collect();
+        let seq = writer.enqueue(flight_recorder::FlightRedactor::event(event, writer.mode()));
+        if was_running != running {
+            if running {
+                state.flight_turn = turn_id.or_else(|| seq.map(|n| format!("turn-{n}")));
+            }
+            let mut turn = flight_recorder::Event::new(if running {
+                "turn.started"
+            } else {
+                "turn.settled"
+            });
+            turn.cause_seq = seq;
+            turn.attrs = json!({"turn_id":state.flight_turn, "session_id":state.opened.as_ref().map(|s| &s.session_id)});
+            writer.enqueue(flight_recorder::FlightRedactor::event(turn, writer.mode()));
+            if !running {
+                state.flight_turn = None;
+                screen.flight_milestone("turn_settle");
+            }
+        }
+        for effect in &effects {
+            match effect {
+                AppEffect::CommitCells(range) => {
+                    if let Some(opened) = &state.opened {
+                        for cell in opened.state.cells().get(range.clone()).unwrap_or_default() {
+                            if let Cell::Notice(notice) = cell {
+                                let level = match notice.kind {
+                                    NoticeKind::Error => "error",
+                                    NoticeKind::Warning => "warn",
+                                    _ => "info",
+                                };
+                                capture_notice(writer, seq, level, &notice.text);
+                                screen.flight_milestone(if level == "error" {
+                                    "error"
+                                } else {
+                                    "notice"
+                                });
+                            }
+                        }
+                    }
+                }
+                AppEffect::CommitLines(lines) => {
+                    for line in lines.iter().filter_map(|line| line.strip_prefix("· ")) {
+                        capture_notice(writer, seq, "info", line);
+                        screen.flight_milestone("notice");
+                    }
+                }
+                AppEffect::CronNotice(text) => {
+                    capture_notice(writer, seq, "info", text);
+                    screen.flight_milestone("notice");
+                }
+                _ => {}
+            }
+        }
+    }
     screen.sync_workspace_transcript(state.source_epoch, state.committed_cells);
     for effect in effects {
         match effect {
@@ -14860,6 +15098,7 @@ fn apply<S: Screen>(
                     }
                 }
             },
+            AppEffect::FlightMark(note) => screen.flight_mark(note),
             AppEffect::CommitLines(lines) => screen.commit_lines(lines),
             AppEffect::CommitContext(block) => screen.commit_context(&block),
             AppEffect::ContextRead {
@@ -17200,7 +17439,9 @@ enum Ending {
 /// the caller prints the outcome.
 #[inline(never)]
 fn draw_current_view<S: Screen>(state: &AppState, screen: &mut S) {
-    screen.draw(&state.view());
+    let view = state.view();
+    screen.draw(&view);
+    screen.flight_after_draw(&view);
 }
 
 #[inline(never)]
@@ -17370,6 +17611,13 @@ async fn run_inner<S: Screen>(
 
     let (sender, mut messages) = mpsc::unbounded_channel();
     let executor = Executor::new(sender);
+    if let Some(warning) =
+        hermes_client::record::flight().and_then(|writer| writer.take_degraded_notice())
+    {
+        let _ = executor
+            .sender
+            .send(AppMessage::User(UserAction::Notice(warning)));
+    }
     let effort_source = if setup.remote_gateway {
         match remote_audio.as_ref() {
             Some(hermes_client::audio_api::AudioRelay::Remote { config, store }) => {
@@ -17494,6 +17742,7 @@ async fn run_inner<S: Screen>(
         tokio::select! {
             input = inputs.recv() => {
                 let Some(input) = input else { break Ending::InputClosed };
+                flush_delta(&mut state);
                 sync_models(&mut state, screen);
                 sync_picker(&state, screen);
                 state.now_ms = executor.now_ms();
@@ -17581,6 +17830,7 @@ async fn run_inner<S: Screen>(
         loop {
             while !state.quitting {
                 let Ok(input) = inputs.try_recv() else { break };
+                flush_delta(&mut state);
                 sync_models(&mut state, screen);
                 sync_picker(&state, screen);
                 state.now_ms = executor.now_ms();
@@ -17606,6 +17856,14 @@ async fn run_inner<S: Screen>(
             };
             redraw |= apply(&mut state, message, screen, &executor);
             drained += 1;
+        }
+        flush_delta(&mut state);
+        if let Some(warning) =
+            hermes_client::record::flight().and_then(|writer| writer.take_degraded_notice())
+        {
+            let _ = executor
+                .sender
+                .send(AppMessage::User(UserAction::Notice(warning)));
         }
         if state.quitting {
             break Ending::Quit;
@@ -18364,6 +18622,26 @@ mod comfort_event_tests {
             }),
             replayed: false,
         })
+    }
+
+    #[test]
+    fn flight_delta_spans_end_at_a_turn_change_or_interleaved_input() {
+        let mut state = state();
+        let first = inbound(&state, "message.delta", json!({"text":"hi", "turn_id":"a"}));
+        let second = inbound(&state, "message.delta", json!({"text":"!", "turn_id":"a"}));
+        assert!(capture_delta(&mut state, &first));
+        assert!(capture_delta(&mut state, &second));
+        let span = state.flight_delta.as_ref().unwrap();
+        assert_eq!((span.kind, span.count, span.bytes), ("message.delta", 2, 3));
+        let next = inbound(&state, "message.delta", json!({"text":"x", "turn_id":"b"}));
+        assert!(capture_delta(&mut state, &next));
+        let span = state.flight_delta.as_ref().unwrap();
+        assert_eq!((span.turn.as_deref(), span.count), (Some("b"), 1));
+        assert!(!capture_delta(
+            &mut state,
+            &AppMessage::User(UserAction::InterruptKey)
+        ));
+        assert!(state.flight_delta.is_none());
     }
 
     #[test]

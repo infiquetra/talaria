@@ -12,6 +12,7 @@ pub fn run(args: &[String]) -> u8 {
         eprintln!("usage: talaria herdr panes [--probe]");
         return 2;
     }
+    crate::args::start_flight("herdr");
     let loaded = match std::env::var_os("HOME") {
         Some(home) => talaria_app::config::load_user_config(&PathBuf::from(home)),
         None => talaria_app::config::parse(""),

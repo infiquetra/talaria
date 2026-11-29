@@ -29,6 +29,21 @@ unfinished tail. [Bundle reader](../../crates/flight-recorder/src/query.rs)
 **Generalizable rule.** Use the writer's record delimiter to distinguish a
 complete append from bytes still in flight.
 
+## 2026-11-29 — Start flight capture after each command accepts its arguments
+
+**Evidence.** The command-line flight tests exercise early-dispatched commands,
+usage errors, both placements of `--no-flight`, and an unwritable destination.
+The metadata test reads the finished bundle and checks its exit code.
+[Command-line flight tests](../../crates/talaria-cli/tests/flight_capture.rs)
+
+**Mechanism.** Talaria dispatches several commands before its interactive
+argument parser runs. Each command starts the recorder after its own parser
+accepts the invocation. The binary owns shutdown so recording continues
+through runtime teardown and uses the command's actual exit status.
+
+**Generalizable rule.** Initialize a persistent side effect at the point where
+the entry point taking responsibility for it has accepted the request.
+
 ## 2026-11-29 — Count recorder drops when the event queue is full
 
 **Evidence.** Eight producers submitted 1,024 events to a queue with 1,024 slots.

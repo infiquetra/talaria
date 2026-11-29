@@ -12,6 +12,8 @@ use hermes_contract::schemas::{
 use talaria_core::session::{Effect, Event};
 use talaria_core::side::{RequestId, ShellOutcome};
 
+use crate::child_flight::{Stream, record_streams};
+
 /// Runs the two side effects through the link's one client.
 pub struct SideService {
     client: Client,
@@ -47,10 +49,12 @@ impl SideService {
                     .client
                     .call::<canonical::shell_exec::Marker>(params)
                     .await;
+                let duration_ms = now_ms().saturating_sub(started);
+                record_shell_response(request_id, &result, duration_ms);
                 vec![Event::ShellFinished {
                     request_id,
                     outcome: shell_outcome(result),
-                    duration_ms: now_ms().saturating_sub(started),
+                    duration_ms,
                 }]
             }
             Effect::AskSide {
@@ -80,6 +84,41 @@ impl SideService {
             | Effect::Background(_) => Vec::new(),
         }
     }
+}
+
+fn record_shell_response(
+    id: RequestId,
+    result: &Result<ShellExecResult, CallError>,
+    duration_ms: u64,
+) {
+    let Some(writer) = hermes_client::record::flight() else {
+        return;
+    };
+    let mut event = flight_recorder::Event::new("wire.shell.response");
+    event.request_id = Some(id.0.to_string());
+    event.attrs = serde_json::json!({
+        "role": "shell",
+        "method": canonical::shell_exec::NAME,
+        "duration_ms": duration_ms,
+        "outcome": match result {
+            Ok(_) => "exited",
+            Err(CallError::Rpc(_)) => "refused",
+            Err(CallError::TimedOut { .. } | CallError::Unknown { .. }) => "unknown",
+            Err(CallError::BadResult { .. }) => "unreadable",
+            Err(_) => "not_sent",
+        },
+    });
+    let (stdout, stderr) = match result {
+        Ok(result) => {
+            event.attrs["exit_code"] = result.code.into();
+            (
+                Stream::counted(result.stdout.len()),
+                Stream::counted(result.stderr.len()),
+            )
+        }
+        Err(_) => (Stream::default(), Stream::default()),
+    };
+    record_streams(&writer, event, stdout, stderr);
 }
 
 /// The events for a side effect that could not be sent because no client is held.

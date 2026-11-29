@@ -133,6 +133,7 @@ pub fn run(args: &[String]) -> u8 {
             };
         }
     };
+    crate::args::start_flight("fleet");
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()

@@ -147,7 +147,11 @@ pub(crate) async fn connect_observed(
         )
         .await;
         Ok((
-            Connection::from_websocket(socket, crate::connect::ExpectedIdentity::Unknown),
+            Connection::from_websocket_with_ticket(
+                socket,
+                crate::connect::ExpectedIdentity::Unknown,
+                Some(&ticket.0.0),
+            ),
             protocol_echo,
         ))
     })

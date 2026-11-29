@@ -12,8 +12,10 @@ pub const REDACTED: &str = "[redacted]";
 pub const TICKET_PREFIX: &str = "hermes-gateway-ticket.";
 
 const URL_MARK: &str = "%5Bredacted%5D";
-const MAX_EMBEDDED_JSON_DEPTH: usize = 8;
-const MAX_EMBEDDED_JSON_BYTES: usize = 1_048_576;
+/// Maximum number of JSON strings decoded inside one another during redaction.
+pub const MAX_EMBEDDED_JSON_DEPTH: usize = 8;
+/// Maximum size of a string decoded as embedded JSON.
+pub const MAX_EMBEDDED_JSON_BYTES: usize = 1_048_576;
 const MAX_JSON_DEPTH: usize = 128;
 const MAX_URL_CANDIDATES: usize = 64;
 
@@ -241,11 +243,22 @@ fn looks_like_json(text: &str) -> bool {
     }
 }
 
-fn parse_embedded_json(text: &str) -> Option<Value> {
-    if text.len() > MAX_EMBEDDED_JSON_BYTES || !looks_like_json(text) {
+/// Decode a bounded string that may contain a JSON object, array or another string.
+pub fn parse_embedded_json(text: &str) -> Option<Value> {
+    let trimmed = text.trim();
+    if text.len() > MAX_EMBEDDED_JSON_BYTES || !trimmed.starts_with(['{', '[', '"']) {
         return None;
     }
-    serde_json::from_str(text).ok()
+    serde_json::from_str(trimmed).ok()
+}
+
+/// Recognize OAuth URLs that may be hidden behind an embedded JSON parsing limit.
+pub fn may_hold_unparsed_url(text: &str) -> bool {
+    text.trim_start().starts_with(['{', '[', '"'])
+        && text.contains("://")
+        && ["auth_url", "state=", "code="]
+            .iter()
+            .any(|needle| text.contains(needle))
 }
 
 fn redact_unstructured(text: &str) -> String {
@@ -730,9 +743,11 @@ pub fn scan_for_secrets(text: &str) -> Vec<ScanHit> {
     let mut hits = Vec::new();
     for (line, content) in text.lines().enumerate() {
         let mut rules = Vec::new();
-        scan_text(content, &mut rules);
+        // Scan decoded strings so JSON escape characters cannot be mistaken for URL bytes.
         if let Some(value) = parse_embedded_json(content) {
             scan_value(&value, &mut rules, 0);
+        } else {
+            scan_text(content, &mut rules);
         }
         hits.extend(rules.into_iter().map(|rule| ScanHit {
             line: line + 1,
@@ -752,10 +767,13 @@ fn scan_text(text: &str, rules: &mut Vec<&'static str>) {
     for rule in token_shapes(text) {
         add_rule(rules, rule);
     }
-    if text_holds_url_secret(text, false) {
+    let mut candidates = text.match_indices("://");
+    // Candidate parsing can read to the end of the input for every separator.
+    if candidates.clone().nth(MAX_URL_CANDIDATES).is_some() {
         add_rule(rules, "url-secret-query");
+        return;
     }
-    if text.match_indices("://").any(|(index, _)| {
+    if candidates.any(|(index, _)| {
         url_candidate(&text[index + 3..])
             .split(['/', '\\', '?', '#'])
             .next()
@@ -763,6 +781,9 @@ fn scan_text(text: &str, rules: &mut Vec<&'static str>) {
             .is_some_and(|(userinfo, _)| !withheld_url_value(userinfo))
     }) {
         add_rule(rules, "url-userinfo");
+    }
+    if text_holds_url_secret(text, false) {
+        add_rule(rules, "url-secret-query");
     }
 }
 
@@ -787,11 +808,17 @@ fn scan_value(value: &Value, rules: &mut Vec<&'static str>, depth: usize) {
             }
         }
         Value::String(text) => {
-            scan_text(text, rules);
             if depth < MAX_EMBEDDED_JSON_DEPTH
                 && let Some(value) = parse_embedded_json(text)
             {
                 scan_value(&value, rules, depth + 1);
+            } else {
+                scan_text(text, rules);
+                if (depth >= MAX_EMBEDDED_JSON_DEPTH || text.len() > MAX_EMBEDDED_JSON_BYTES)
+                    && may_hold_unparsed_url(text)
+                {
+                    add_rule(rules, "url-secret-query");
+                }
             }
         }
         _ => {}
@@ -1039,6 +1066,24 @@ mod tests {
         assert_eq!(
             redact_text(&"a:// ".repeat(MAX_URL_CANDIDATES + 1)),
             REDACTED
+        );
+    }
+
+    #[test]
+    fn scans_nested_oauth_urls_after_decoding_json_escapes() {
+        let nested_url = |code| {
+            json!({"payload": json!({
+                "auth_url": format!("https://example.invalid/authorize?state={URL_MARK}&code={code}")
+            }).to_string()})
+            .to_string()
+        };
+        assert!(scan_for_secrets(&nested_url(URL_MARK)).is_empty());
+        assert_eq!(
+            scan_for_secrets(&nested_url("opaque")),
+            vec![ScanHit {
+                line: 1,
+                rule: "url-secret-query"
+            }]
         );
     }
 

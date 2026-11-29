@@ -82,6 +82,7 @@ pub fn load_models() -> Result<talaria_core::models::SavedModels, String> {
 /// Raw settings read from the configuration file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
+    pub flight: FlightSettings,
     /// Key table entries, still strings, for the key map to interpret.
     pub keys: BTreeMap<String, Vec<String>>,
     /// Status command settings. The command is not run here.
@@ -114,6 +115,33 @@ pub struct Config {
     pub configure: Option<(String, String)>,
     /// Local speech preferences; microphone and playback remain on the gateway.
     pub voice: VoiceConfig,
+}
+
+/// Local recorder settings. Byte limits count stored bundle data.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FlightSettings {
+    pub mode: flight_recorder::FlightMode,
+    pub dir: Option<PathBuf>,
+    pub max_bytes: u64,
+    pub max_age_days: u64,
+    pub max_pinned_bytes: u64,
+    pub cast: bool,
+    pub snapshots: bool,
+}
+
+impl Default for FlightSettings {
+    fn default() -> Self {
+        let ring = flight_recorder::RingPolicy::default();
+        Self {
+            mode: flight_recorder::FlightMode::Full,
+            dir: None,
+            max_bytes: ring.max_bytes,
+            max_age_days: ring.max_age_days,
+            max_pinned_bytes: ring.max_pinned_bytes,
+            cast: true,
+            snapshots: true,
+        }
+    }
 }
 
 /// Voice preferences for newly attached sessions.
@@ -278,6 +306,7 @@ const MESSAGE_LIMIT: usize = 120;
 impl Default for Config {
     fn default() -> Self {
         Self {
+            flight: FlightSettings::default(),
             keys: BTreeMap::new(),
             status: StatusConfig {
                 command: None,
@@ -369,6 +398,7 @@ pub fn parse(text: &str) -> LoadedConfig {
     let mut config = Config::default();
     let mut notices = Vec::new();
     for name in [
+        "flight",
         "keys",
         "status",
         "environment",
@@ -396,6 +426,7 @@ pub fn parse(text: &str) -> LoadedConfig {
             continue;
         };
         match name {
+            "flight" => config.flight = read_flight(section, &mut notices),
             "keys" => config.keys = read_keys(section, &mut notices),
             "status" => config.status = read_status(section, &mut notices),
             "environment" => config.environment = read_environment(section, &mut notices),
@@ -414,7 +445,8 @@ pub fn parse(text: &str) -> LoadedConfig {
     for (name, value) in &table {
         if matches!(
             name.as_str(),
-            "keys"
+            "flight"
+                | "keys"
                 | "status"
                 | "environment"
                 | "editor"
@@ -443,6 +475,30 @@ pub fn parse(text: &str) -> LoadedConfig {
         ));
     }
     LoadedConfig { config, notices }
+}
+
+fn read_flight(section: &Table, notices: &mut Vec<String>) -> FlightSettings {
+    let mut settings = FlightSettings::default();
+    for (key, value) in section {
+        let number = value.as_integer().and_then(|n| u64::try_from(n).ok());
+        match (key.as_str(), value.as_str(), number, value.as_bool()) {
+            ("mode", Some("off"), _, _) => settings.mode = flight_recorder::FlightMode::Off,
+            ("mode", Some("metadata"), _, _) => {
+                settings.mode = flight_recorder::FlightMode::Metadata
+            }
+            ("mode", Some("full"), _, _) => settings.mode = flight_recorder::FlightMode::Full,
+            ("dir", Some(path), _, _) if !path.trim().is_empty() => {
+                settings.dir = Some(path.into())
+            }
+            ("max_bytes", _, Some(n), _) => settings.max_bytes = n,
+            ("max_age_days", _, Some(n), _) => settings.max_age_days = n,
+            ("max_pinned_bytes", _, Some(n), _) => settings.max_pinned_bytes = n,
+            ("cast", _, _, Some(b)) => settings.cast = b,
+            ("snapshots", _, _, Some(b)) => settings.snapshots = b,
+            _ => notices.push(format!("Ignoring flight.{key} in {FILE}.")),
+        }
+    }
+    settings
 }
 
 fn read_voice(section: &Table, notices: &mut Vec<String>) -> VoiceConfig {

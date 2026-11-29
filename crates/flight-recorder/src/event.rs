@@ -28,6 +28,9 @@ pub struct Event {
     pub request_id: Option<String>,
     pub overlay: Option<&'static str>,
     pub action: Option<&'static str>,
+    /// Reducer variant and effect names, independent of their runtime payloads.
+    pub message_kind: Option<&'static str>,
+    pub effect_kinds: Vec<&'static str>,
     pub error_kind: Option<&'static str>,
     pub attrs: Value,
     pub effects: Vec<Value>,
@@ -41,10 +44,10 @@ impl Event {
     pub fn trigger(reason: PinReason) -> Self {
         let (name, severity) = match reason {
             PinReason::NonZeroExit => ("non_zero_exit", Severity::Error),
-            PinReason::Panic => ("panic", Severity::Fatal),
+            PinReason::Panic => ("runtime.panic", Severity::Error),
             PinReason::UnexpectedDisconnect => ("unexpected_disconnect", Severity::Error),
             PinReason::ParseError => ("parse_error", Severity::Error),
-            PinReason::DroppedEvents => ("dropped", Severity::Warn),
+            PinReason::DroppedEvents => ("flight.dropped", Severity::Warn),
             PinReason::SubprocessCrash => ("subprocess_crash", Severity::Error),
             PinReason::UserMark => ("mark", Severity::Info),
         };
@@ -65,6 +68,8 @@ impl Event {
             request_id: None,
             overlay: None,
             action: None,
+            message_kind: None,
+            effect_kinds: Vec::new(),
             error_kind: None,
             attrs: Value::Object(Map::new()),
             effects: vec![],
@@ -179,6 +184,7 @@ impl FlightRedactor {
         for (key, value) in [
             ("overlay", event.overlay),
             ("action", event.action),
+            ("message_kind", event.message_kind),
             ("error_kind", event.error_kind),
         ] {
             if let Some(v) = value {
@@ -214,7 +220,15 @@ impl FlightRedactor {
                 event_name: redact_text(event.event_name),
                 severity: event.severity,
                 attrs,
-                effects: values(&event.effects),
+                effects: values(&event.effects)
+                    .into_iter()
+                    .chain(
+                        event
+                            .effect_kinds
+                            .into_iter()
+                            .map(|kind| Value::String(redact_text(kind))),
+                    )
+                    .collect(),
                 notices: values(&event.notices),
                 errors: values(&event.errors),
                 blob_refs: vec![],
@@ -229,22 +243,125 @@ impl FlightRedactor {
     }
 }
 
-// Arbitrary string values never pass the metadata projection, even under an allowed key.
-
+// Hash correlation identifiers because the peer controls their spelling.
 fn structural_attrs(input: &Value) -> Value {
     let mut out = Map::new();
+    for key in [
+        "conn_id",
+        "proc_id",
+        "turn_id",
+        "submission_id",
+        "session_id",
+    ] {
+        if let Some(id) = input.get(key).and_then(Value::as_str) {
+            out.insert(key.into(), blobs::digest(id.as_bytes()).into());
+        }
+    }
     for key in [
         "http_status",
         "exit_code",
         "cols",
         "rows",
+        "col",
+        "row",
         "len_after",
         "duration_ms",
         "count",
+        "dropped_count",
+        "chunk_count",
+        "byte_count",
+        "span_ms",
+        "status",
+        "stdout_bytes",
+        "stderr_bytes",
+        "stdout_total_bytes",
+        "stderr_total_bytes",
+        "bytes",
         "total_bytes",
     ] {
         if let Some(value) = input.get(key).filter(|v| v.is_i64() || v.is_u64()) {
             out.insert(key.to_string(), value.clone());
+        }
+    }
+    for key in [
+        "stdout_truncated",
+        "stderr_truncated",
+        "unexpected",
+        "incognito",
+    ] {
+        if let Some(value) = input.get(key).and_then(Value::as_bool) {
+            out.insert(key.to_string(), value.into());
+        }
+    }
+    for (key, allowed) in [
+        (
+            "role",
+            &[
+                "foreground",
+                "side",
+                "fleet",
+                "peek",
+                "rest",
+                "status_command",
+                "git",
+                "editor",
+                "voice",
+                "acp",
+            ][..],
+        ),
+        (
+            "kind",
+            &[
+                "masked_char",
+                "press",
+                "repeat",
+                "release",
+                "message.delta",
+                "thinking.delta",
+            ],
+        ),
+        ("state_summary", &["opening", "idle", "running"]),
+        ("method", &["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"]),
+        (
+            "surface",
+            &[
+                "prompts",
+                "configure_prompts",
+                "peek_prompts",
+                "providers",
+                "mcp",
+                "connectors",
+                "memory",
+                "settings",
+            ],
+        ),
+        ("level", &["info", "warn", "error"]),
+        ("outcome", &["matched", "chord", "unbound", "swallowed"]),
+        (
+            "reason",
+            &[
+                "startup",
+                "submit",
+                "overlay_open",
+                "overlay_close",
+                "resize",
+                "notice",
+                "error",
+                "mark",
+                "turn_settle",
+                "timeout",
+                "shutdown",
+                "byte_cap",
+                "drop",
+                "start_race",
+            ],
+        ),
+        ("signal", &["SIGTERM", "SIGKILL"]),
+    ] {
+        if let Some(value) = input.get(key).and_then(Value::as_str)
+            && allowed.contains(&value)
+        {
+            out.insert(key.to_string(), value.into());
         }
     }
     Value::Object(out)

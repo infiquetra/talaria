@@ -16,6 +16,7 @@ fn round_trip_every_record_type() {
     let k = key();
     let records = vec![
         Record::RunStarted {
+            flight_id: Some("2134567890abcdef1234567890abcdef".into()),
             run_id: id.as_str().into(),
             script_sha256: "b".repeat(64),
         },

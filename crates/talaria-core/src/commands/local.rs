@@ -25,6 +25,8 @@ pub enum LocalAction {
     Providers(crate::providers::OpenTarget),
     /// Leave Talaria. The Hermes session keeps running.
     Quit,
+    /// Bookmark this point in the local flight.
+    Mark,
     /// Choose the model of the foreground session.
     Model,
     /// Choose the reasoning level of the foreground session.
@@ -487,6 +489,15 @@ const BUILTIN: &[LocalCommand] = &[
         args_hint: "",
         takes_argument: false,
         action: LocalAction::Clear,
+        tag: "talaria",
+    },
+    LocalCommand {
+        name: "mark",
+        aliases: &[],
+        summary: "Bookmark and keep this flight",
+        args_hint: "[note]",
+        takes_argument: true,
+        action: LocalAction::Mark,
         tag: "talaria",
     },
 ];

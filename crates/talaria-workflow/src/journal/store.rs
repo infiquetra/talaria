@@ -149,6 +149,7 @@ impl RunJournal {
             }
         } else {
             Record::RunStarted {
+                flight_id: hermes_client::record::flight().and_then(|w| w.id().map(str::to_owned)),
                 run_id: journal.dir.run_id().as_str().into(),
                 script_sha256: hash,
             }

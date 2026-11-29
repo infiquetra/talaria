@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use hermes_client::liveness::{Dial, DialFailure, Dialed};
+use hermes_client::record::FlightRole;
 use hermes_client::{
     DiscoverOptions, EnsurePolicy, Purpose, Scope, TicketError, connect, discover_with, handshake,
     mint_ticket,
@@ -107,6 +108,7 @@ impl HostDial {
                 Err(other) => return Err(other.into()),
             };
         let mut connection = connect(&endpoint, ticket).await?;
+        connection.set_flight_role(FlightRole::Fleet);
         let handshake = handshake(&mut connection).await?;
         *lock(&self.report) = Some(DialReport {
             generation,

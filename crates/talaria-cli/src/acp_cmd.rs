@@ -17,6 +17,7 @@ pub fn run(args: &[String]) -> u8 {
             return 2;
         }
     };
+    crate::args::start_flight("acp");
     let Some(home) = std::env::var_os("HOME") else {
         eprintln!("Talaria could not read ~/.talaria/config.toml (home is unavailable).");
         return 2;

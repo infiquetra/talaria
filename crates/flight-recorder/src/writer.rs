@@ -11,7 +11,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicU8, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
         mpsc::{self, SyncSender, TrySendError},
     },
     thread,
@@ -24,6 +24,7 @@ const PANIC_BUDGET: Duration = Duration::from_millis(250);
 
 #[derive(Default)]
 struct Status {
+    closed: AtomicBool,
     degraded: AtomicU8,
     drops: AtomicU64,
 }
@@ -51,7 +52,10 @@ impl Disk {
             let cast = if config.mode == FlightMode::Full {
                 private_dir(&dir.join("blobs"), false)?;
                 private_dir(&dir.join("snapshots"), false)?;
-                Some(Cast::open(&dir, config.terminal, manifest.started_at_ms)?)
+                config
+                    .cast
+                    .then(|| Cast::open(&dir, config.terminal, manifest.started_at_ms))
+                    .transpose()?
             } else {
                 None
             };
@@ -80,6 +84,9 @@ impl Disk {
         }
         if let Some(snapshot) = event.snapshot {
             snapshot.save(&self.dir.join(format!("snapshots/{seq}.json.gz")))?;
+            if let Some(attrs) = event.record.attrs.as_object_mut() {
+                attrs.insert("snapshot_seq".into(), seq.into());
+            }
         }
         if let (Some(cast), Some(item)) = (&mut self.cast, event.cast) {
             cast.write(event.record.ts_ms, item)?;
@@ -109,7 +116,7 @@ impl Disk {
         if n != 0 {
             self.manifest.dropped_events += n;
             let mut event = Event::trigger(PinReason::DroppedEvents);
-            event.attrs = serde_json::json!({"count": n});
+            event.attrs = serde_json::json!({"dropped_count": n});
             self.append(seq, FlightRedactor::event(event, self.manifest.mode))?;
         }
         Ok(())
@@ -141,8 +148,14 @@ impl Disk {
 
 enum Item {
     Event(Box<RedactedEvent>),
-    Flush { panic: bool, ack: mpsc::Sender<()> },
-    Finish(i32),
+    Flush {
+        panic: Option<Box<RedactedEvent>>,
+        ack: mpsc::Sender<()>,
+    },
+    Finish {
+        code: i32,
+        signal_ack: Option<mpsc::Sender<()>>,
+    },
 }
 
 struct Packet {
@@ -159,6 +172,7 @@ fn run(
     policy: RingPolicy,
 ) -> Result<RingReport, FlightError> {
     let mut exit = None;
+    let mut end_ack = None;
     loop {
         let packet = match receiver.try_recv() {
             Ok(packet) => packet,
@@ -177,14 +191,19 @@ fn run(
         match packet.item {
             Item::Event(event) => disk.append(seq, *event)?,
             Item::Flush { panic, ack } => {
-                if panic {
-                    let event = Event::trigger(PinReason::Panic);
-                    disk.append(seq, FlightRedactor::event(event, disk.manifest.mode))?;
+                if let Some(event) = panic {
+                    disk.append(seq, *event)?;
                 }
                 disk.flush()?;
                 let _ = ack.send(());
             }
-            Item::Finish(code) => {
+            Item::Finish { code, signal_ack } => {
+                if signal_ack.is_some() {
+                    let mut event = Event::new("runtime.signal");
+                    event.attrs = serde_json::json!({"exit_code":code});
+                    disk.append(seq, FlightRedactor::event(event, disk.manifest.mode))?;
+                }
+                end_ack = signal_ack;
                 exit = Some(code);
                 break;
             }
@@ -193,12 +212,15 @@ fn run(
     disk.drops(disk.last_seq + 1, status.drops.swap(0, Ordering::Relaxed))?;
     disk.end(exit)?;
     drop(disk); // Release the active lock before accounting for this flight.
+    if let Some(ack) = end_ack {
+        let _ = ack.send(());
+    }
     ring::cleanup(root, policy)
 }
 
 pub struct FlightWriter {
     sender: Option<SyncSender<Packet>>,
-    worker: Option<thread::JoinHandle<Result<RingReport, FlightError>>>,
+    worker: Mutex<Option<thread::JoinHandle<Result<RingReport, FlightError>>>>,
     status: Arc<Status>,
     next_seq: Mutex<u64>,
     dir: Option<PathBuf>,
@@ -213,7 +235,7 @@ impl FlightWriter {
     fn with_capacity(root: &Path, config: FlightConfig, capacity: usize) -> Self {
         let mut writer = Self {
             sender: None,
-            worker: None,
+            worker: Mutex::new(None),
             status: Arc::default(),
             next_seq: Mutex::new(1),
             dir: None,
@@ -238,7 +260,7 @@ impl FlightWriter {
                     result
                 })?;
             writer.sender = Some(tx);
-            writer.worker = Some(worker);
+            writer.worker = Mutex::new(Some(worker));
             writer.dir = Some(dir);
             Ok(())
         })();
@@ -250,6 +272,9 @@ impl FlightWriter {
 
     pub fn path(&self) -> Option<&Path> {
         self.dir.as_deref()
+    }
+    pub fn id(&self) -> Option<&str> {
+        self.path()?.file_name()?.to_str()
     }
     pub fn mode(&self) -> FlightMode {
         self.mode
@@ -274,15 +299,22 @@ impl FlightWriter {
                 Err(_) => return Err(item),
             }
         };
+        if self.status.closed.load(Ordering::Acquire) {
+            return Err(item);
+        }
         let drops = self.status.drops.swap(0, Ordering::Relaxed);
         let seq = *next + u64::from(drops != 0);
-        let consumes_seq = data || matches!(item, Item::Flush { panic: true, .. });
+        let consumes_seq = data || matches!(item, Item::Flush { panic: Some(_), .. });
+        let finishing = matches!(item, Item::Finish { .. });
         match tx.try_send(Packet {
             first_seq: *next,
             drops,
             item,
         }) {
             Ok(()) => {
+                if finishing {
+                    self.status.closed.store(true, Ordering::Release);
+                }
                 *next = seq + u64::from(consumes_seq);
                 Ok(seq)
             }
@@ -305,21 +337,45 @@ impl FlightWriter {
     }
 
     pub fn flush_within(&self, budget: Duration) -> bool {
-        self.flush_deadline(budget, false)
+        self.control_within(budget, |ack| Item::Flush { panic: None, ack })
     }
 
     /// Call after terminal restoration. Records a structural crash and pins the flight.
     pub fn record_panic(&self) -> bool {
-        self.flush_deadline(PANIC_BUDGET, true)
+        self.record_panic_event(
+            FlightRedactor::event(Event::trigger(PinReason::Panic), self.mode),
+            PANIC_BUDGET,
+        )
     }
 
-    fn flush_deadline(&self, budget: Duration, panic: bool) -> bool {
+    pub fn record_panic_event(&self, mut event: RedactedEvent, budget: Duration) -> bool {
+        event.for_writer(self.mode);
+        event.pin = Some(PinReason::Panic);
+        self.control_within(budget.min(PANIC_BUDGET), |ack| Item::Flush {
+            panic: Some(Box::new(event)),
+            ack,
+        })
+    }
+
+    /// Publish the signal exit status after terminal restoration. Retention runs after acknowledgement.
+    pub fn finish_signal_within(&self, code: i32, budget: Duration) -> bool {
+        self.control_within(budget.min(PANIC_BUDGET), |ack| Item::Finish {
+            code,
+            signal_ack: Some(ack),
+        })
+    }
+
+    fn control_within(
+        &self,
+        budget: Duration,
+        control: impl FnOnce(mpsc::Sender<()>) -> Item,
+    ) -> bool {
         let Some(tx) = &self.sender else {
             return self.mode == FlightMode::Off;
         };
         let start = Instant::now();
         let (ack, done) = mpsc::channel();
-        let mut item = Item::Flush { panic, ack };
+        let mut item = control(ack);
         loop {
             if self.status.degraded.load(Ordering::Acquire) != 0 || start.elapsed() >= budget {
                 return false;
@@ -339,16 +395,22 @@ impl FlightWriter {
     }
 
     /// Normal shutdown drains the queue and runs retention. Crash paths use the bounded flush.
-    pub fn finish(mut self, exit: i32) -> Result<RingReport, FlightError> {
-        if let Some(tx) = self.sender.take() {
-            let next = *self.next_seq.get_mut().unwrap_or_else(|e| e.into_inner());
+    pub fn finish(&self, exit: i32) -> Result<RingReport, FlightError> {
+        let mut worker = self.worker.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(tx) = &self.sender
+            && !self.status.closed.swap(true, Ordering::AcqRel)
+        {
+            let next = *self.next_seq.lock().unwrap_or_else(|e| e.into_inner());
             let _ = tx.send(Packet {
                 first_seq: next,
                 drops: self.status.drops.swap(0, Ordering::Relaxed),
-                item: Item::Finish(exit),
+                item: Item::Finish {
+                    code: exit,
+                    signal_ack: None,
+                },
             });
         }
-        match self.worker.take() {
+        match worker.take() {
             Some(worker) => worker
                 .join()
                 .map_err(|_| FlightError::Invalid("flight writer stopped"))?,
@@ -514,6 +576,7 @@ mod tests {
         for mode in [FlightMode::Metadata, FlightMode::Full] {
             let mut event = Event::new("request");
             event.attrs = json!({"cols":20,"http_status":418,"exit_code":"private prose","no":"private prose"});
+            event.attrs["turn_id"] = json!("private prose");
             event.request_id = Some("private prose".into());
             event.overlay = Some("picker");
             event.action = Some("submit");
@@ -537,10 +600,12 @@ mod tests {
         let events = rows(&dir);
         assert_eq!(
             events[0].attrs,
-            json!({"cols":20,"http_status":418,"action":"submit","overlay":"picker","error_kind":"timeout"})
+            json!({"cols":20,"http_status":418,"action":"submit","overlay":"picker","error_kind":"timeout",
+                   "turn_id": events[0].request_id})
         );
         for event in &events {
             assert_eq!(event.attrs["cols"], 20);
+            assert_eq!(event.attrs["turn_id"], json!(event.request_id));
             assert_eq!(event.span_id, Some(23));
             assert!(
                 event.errors.is_empty()
@@ -654,6 +719,22 @@ mod tests {
     }
 
     #[test]
+    fn signal_acknowledges_published_exit_without_waiting_for_retention() {
+        let home = tempfile::tempdir().unwrap();
+        let writer = FlightWriter::open(home.path(), FlightConfig::default());
+        let lock = new_file(&home.path().join(".ring.lock")).unwrap();
+        lock.lock().unwrap();
+        assert!(writer.finish_signal_within(143, PANIC_BUDGET));
+        let dir = writer.path().unwrap();
+        let manifest = Manifest::read(dir).unwrap();
+        assert_eq!(manifest.exit_code, Some(143));
+        assert!(manifest.pin_reasons.contains(&PinReason::NonZeroExit));
+        assert_eq!(rows(dir).last().unwrap().event_name, "runtime.signal");
+        drop(lock);
+        writer.finish(143).unwrap();
+    }
+
+    #[test]
     fn saturated_queue_reports_loss_and_preserves_causal_sequence_numbers() {
         let home = tempfile::tempdir().unwrap();
         let mut w = FlightWriter::open(home.path(), FlightConfig::default());
@@ -673,8 +754,8 @@ mod tests {
         assert_eq!(w.enqueue(event()), Some(3));
         w.finish(0).unwrap();
         let recorded = rows(&dir);
-        assert_eq!(recorded[1].event_name, "dropped");
-        assert_eq!(recorded[1].attrs["count"], 1);
+        assert_eq!(recorded[1].event_name, "flight.dropped");
+        assert_eq!(recorded[1].attrs["dropped_count"], 1);
         assert_eq!(recorded[2].seq, 3);
         let manifest = Manifest::read(&dir).unwrap();
         assert_eq!(manifest.dropped_events, 1);

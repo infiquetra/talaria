@@ -33,12 +33,12 @@ fn withholds_userinfo_query_and_fragment() {
         // Spec 4.3 table.
         (
             "wss://user:pw@host:9119/api/ws?mode=1",
-            "wss://%5Bredacted%5D@host:9119/api/ws?mode=1",
+            "wss://%5Bredacted%5D@host:9119/%5Bredacted%5D?mode=1",
         ),
         ("https://tok@Host/Path", "https://%5Bredacted%5D@Host/Path"),
         (
             "ws://host/api/ws?token=abc&mode=1",
-            "ws://host/api/ws?token=%5Bredacted%5D&mode=1",
+            "ws://host/%5Bredacted%5D?token=%5Bredacted%5D&mode=1",
         ),
         ("https://host/page#frag", "https://host/page#%5Bredacted%5D"),
         // Python table: the gateway attach token, the other pair kept.
@@ -49,21 +49,24 @@ fn withholds_userinfo_query_and_fragment() {
         // A user name with no password is still withheld (a token is often sent as the name).
         (
             "wss://onlyname@host/api/ws",
-            "wss://%5Bredacted%5D@host/api/ws",
+            "wss://%5Bredacted%5D@host/%5Bredacted%5D",
         ),
         // Userinfo is the part before the LAST `@` of the authority.
-        ("ws://a@b:c@host/p", "ws://%5Bredacted%5D@host/p"),
+        (
+            "ws://a@b:c@host/p",
+            "ws://%5Bredacted%5D@host/%5Bredacted%5D",
+        ),
         // No path: the authority runs to the end of the string.
         ("wss://u:p@Host:9119", "wss://%5Bredacted%5D@Host:9119"),
         // All three places at once.
         (
             "wss://u:p@h/p?token=t&mode=1#f",
-            "wss://%5Bredacted%5D@h/p?token=%5Bredacted%5D&mode=1#%5Bredacted%5D",
+            "wss://%5Bredacted%5D@h/%5Bredacted%5D?token=%5Bredacted%5D&mode=1#%5Bredacted%5D",
         ),
         // The value is split at the first `=` only.
         (
             "ws://host/api/ws?token=a=b&mode=1",
-            "ws://host/api/ws?token=%5Bredacted%5D&mode=1",
+            "ws://host/%5Bredacted%5D?token=%5Bredacted%5D&mode=1",
         ),
         // A fragment is withheld whole, whatever it holds.
         (
@@ -82,38 +85,38 @@ fn ticket_internal_and_mixed_case_keys() {
     check(&[
         (
             "ws://host/api/ws?Ticket=abc",
-            "ws://host/api/ws?Ticket=%5Bredacted%5D",
+            "ws://host/%5Bredacted%5D?Ticket=%5Bredacted%5D",
         ),
         (
             "ws://host/api/ws?api_key=k&internal=i",
-            "ws://host/api/ws?api_key=%5Bredacted%5D&internal=%5Bredacted%5D",
+            "ws://host/%5Bredacted%5D?api_key=%5Bredacted%5D&internal=%5Bredacted%5D",
         ),
         // Keys are compared lower-cased and keep their original spelling.
         (
             "ws://host/api/ws?INTERNAL=x&TOKEN=y",
-            "ws://host/api/ws?INTERNAL=%5Bredacted%5D&TOKEN=%5Bredacted%5D",
+            "ws://host/%5Bredacted%5D?INTERNAL=%5Bredacted%5D&TOKEN=%5Bredacted%5D",
         ),
         (
             "ws://host/api/ws?mode=1&Token=x&y=2",
-            "ws://host/api/ws?mode=1&Token=%5Bredacted%5D&y=2",
+            "ws://host/%5Bredacted%5D?mode=1&Token=%5Bredacted%5D&y=2",
         ),
         // Keys are percent-decoded first: `to%6Ben` is `token`, `Api%5FKey` is `api_key`.
         (
             "ws://host/api/ws?to%6Ben=abc&mode=1",
-            "ws://host/api/ws?to%6Ben=%5Bredacted%5D&mode=1",
+            "ws://host/%5Bredacted%5D?to%6Ben=%5Bredacted%5D&mode=1",
         ),
         (
             "ws://host/api/ws?Api%5FKey=v&mode=1",
-            "ws://host/api/ws?Api%5FKey=%5Bredacted%5D&mode=1",
+            "ws://host/%5Bredacted%5D?Api%5FKey=%5Bredacted%5D&mode=1",
         ),
         // Any name the key-name net withholds counts, in camel, squashed or plain spelling.
         (
             "ws://host/api/ws?apiKey=v&accessToken=v&password=v",
-            "ws://host/api/ws?apiKey=%5Bredacted%5D&accessToken=%5Bredacted%5D&password=%5Bredacted%5D",
+            "ws://host/%5Bredacted%5D?apiKey=%5Bredacted%5D&accessToken=%5Bredacted%5D&password=%5Bredacted%5D",
         ),
         (
             "ws://host/api/ws?client_secret=v&Authorization=v",
-            "ws://host/api/ws?client_secret=%5Bredacted%5D&Authorization=%5Bredacted%5D",
+            "ws://host/%5Bredacted%5D?client_secret=%5Bredacted%5D&Authorization=%5Bredacted%5D",
         ),
     ]);
 }
@@ -126,7 +129,6 @@ fn clean_url_is_byte_identical() {
         "ws://127.0.0.1:9119/api/ws",
         "https://host/page?a=1&b",
         "https://Host.Example:9119",
-        "wss://HOST/Api/Ws",
         "https://host/a%2Fb%20c?x=%7E",
         "http://[::1]:9119/api/ws",
         // An empty fragment is left alone.
@@ -142,9 +144,10 @@ fn clean_url_is_byte_identical() {
         "https://host?x=a@b",
         // An empty query and an empty pair.
         "https://host/page?",
-        "ws://host/api/ws?mode=1&&x=2",
-        // Paths are not covered (spec 4.3): a capability in a path is recorded as is.
+        // A loopback WebSocket keeps its original path.
         "ws://127.0.0.1:9222/devtools/browser/0a1b2c3d",
+        "wss://LOCALHOST:9119/Api/Ws",
+        "wss://[::1]:9119/Api/Ws",
         // `+` in an ordinary key is part of that key, not a reason to withhold the URL.
         "https://host/p?a+b=1&mode=1",
     ];
@@ -155,6 +158,23 @@ fn clean_url_is_byte_identical() {
             "redact_url({url:?}) must be unchanged"
         );
     }
+}
+
+#[test]
+fn non_loopback_websocket_paths_are_withheld() {
+    check(&[
+        ("wss://HOST/Api/Ws", "wss://HOST/%5Bredacted%5D"),
+        (
+            "ws://host/api/ws?mode=1&&x=2",
+            "ws://host/%5Bredacted%5D?mode=1&&x=2",
+        ),
+        (
+            "ws://127.0.0.2:9119/p",
+            "ws://127.0.0.2:9119/%5Bredacted%5D",
+        ),
+        ("wss://host/?mode=1", "wss://host/%5Bredacted%5D?mode=1"),
+        ("wss://host?mode=1", "wss://host?mode=1"),
+    ]);
 }
 
 #[test]

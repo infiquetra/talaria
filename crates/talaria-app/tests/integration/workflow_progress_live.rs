@@ -631,6 +631,7 @@ async fn steer_stop_and_open_against_gateway() {
     append(
         &writer,
         Record::RunStarted {
+            flight_id: None,
             run_id: run.manifest().run_id.as_str().to_owned(),
             script_sha256: "a".repeat(64),
         },

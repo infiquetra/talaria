@@ -333,6 +333,7 @@ pub fn run(args: &[String]) -> u8 {
             return code;
         }
     }
+    crate::args::start_flight("remote");
     let result = talaria_home().and_then(|home| {
         tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
@@ -355,13 +356,34 @@ pub fn attach(cli: crate::args::Cli) -> std::process::ExitCode {
         eprintln!("talaria: {e}");
         return std::process::ExitCode::from(2);
     }
+    if cli.print || cli.bg || cli.worktree || cli.name.is_some() {
+        eprintln!(
+            "talaria: --remote opens an interactive session; print and background commands are not supported"
+        );
+        return std::process::ExitCode::from(2);
+    }
+    if let Err(error) = crate::args::validate_print_options(&cli) {
+        eprintln!("talaria: {}\nNext step: {}", error.what, error.next_step);
+        return std::process::ExitCode::from(2);
+    }
+    let hivecode = cli.hivecode;
+    let name = name.to_owned();
+    let launch = match cli.into_launch() {
+        Ok(launch) => launch,
+        Err(error) => {
+            let failure = talaria_app::failure::LaunchFailure::from(error);
+            eprint!("{}", failure.render());
+            return std::process::ExitCode::from(failure.exit_code);
+        }
+    };
+    crate::args::start_flight("attach");
     let loaded = talaria_home().and_then(|home| {
-        let cfg = Remotes::load(&home)?.get(name)?;
+        let cfg = Remotes::load(&home)?.get(&name)?;
         let store = TokenStore::new(&home, cfg.name.clone());
         if store.load().map_err(|e| e.to_string())?.is_none() {
             return Err(auth_failure(
-                RemoteError::NotSignedIn { name: name.into() },
-                name,
+                RemoteError::NotSignedIn { name: name.clone() },
+                &name,
             ));
         }
         Ok((cfg, store))
@@ -373,12 +395,6 @@ pub fn attach(cli: crate::args::Cli) -> std::process::ExitCode {
             return std::process::ExitCode::from(1);
         }
     };
-    if cli.print || cli.bg || cli.worktree || cli.name.is_some() {
-        eprintln!(
-            "talaria: --remote opens an interactive session; print and background commands are not supported"
-        );
-        return std::process::ExitCode::from(2);
-    }
     let checked = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
@@ -395,17 +411,5 @@ pub fn attach(cli: crate::args::Cli) -> std::process::ExitCode {
         eprintln!("talaria: {error}");
         return std::process::ExitCode::from(1);
     }
-    if let Err(error) = crate::args::validate_print_options(&cli) {
-        eprintln!("talaria: {}\nNext step: {}", error.what, error.next_step);
-        return std::process::ExitCode::from(2);
-    }
-    let hivecode = cli.hivecode;
-    match cli.into_launch() {
-        Ok(launch) => crate::run::run_remote(launch, hivecode, cfg, store),
-        Err(e) => {
-            let failure = talaria_app::failure::LaunchFailure::from(e);
-            eprint!("{}", failure.render());
-            std::process::ExitCode::from(failure.exit_code)
-        }
-    }
+    crate::run::run_remote(launch, hivecode, cfg, store)
 }

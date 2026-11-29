@@ -203,6 +203,7 @@ impl<G: Gateway> Consumer<G> {
         );
         writer
             .append(Record::RunStarted {
+                flight_id: None,
                 run_id: dir.run_id().as_str().into(),
                 script_sha256: dir.manifest().workflow.script_sha256.clone(),
             })

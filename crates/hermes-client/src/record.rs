@@ -10,14 +10,16 @@ use std::io::Write;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 use std::thread::JoinHandle;
 use std::time::Instant;
 
+use flight_recorder::redact::TICKET_PREFIX;
+use flight_recorder::{Event, FlightMode, FlightRedactor, FlightWriter, PinReason, Severity};
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 
-use crate::redact::{Redaction, Redactor, redact_url};
+use crate::redact::{OpenRequests, REDACTED, Redaction, Redactor, deny_keys, redact_url};
 
 /// The frame log layout this recorder writes.
 pub const FRAME_LOG_VERSION: u32 = 3;
@@ -25,7 +27,316 @@ pub const FRAME_LOG_VERSION: u32 = 3;
 /// How many frames wait for the writer before new ones are dropped.
 const DEFAULT_QUEUE_CAPACITY: usize = 4_096;
 
-const TICKET_PROTOCOL_PREFIX: &str = "hermes-gateway-ticket.";
+static FLIGHT: OnceLock<Weak<FlightWriter>> = OnceLock::new();
+static PRIVATE_WIRE_CONTENT: AtomicBool = AtomicBool::new(false);
+static NEXT_CONNECTION: AtomicUsize = AtomicUsize::new(1);
+
+/// Share the invocation's flight sink with transport and process services.
+/// The CLI owns the writer and is responsible for finishing it.
+pub fn install_flight(writer: Weak<FlightWriter>) {
+    let _ = FLIGHT.set(writer);
+}
+
+/// Borrow the invocation's flight sink without waiting for capture or teardown.
+pub fn flight() -> Option<Arc<FlightWriter>> {
+    FLIGHT.get()?.upgrade()
+}
+
+/// Once a private prompt is sent, a gateway can echo it in later replies, replay, or history.
+/// Keep transport envelopes, but stop recording content for the rest of the invocation.
+pub fn hide_flight_content() {
+    PRIVATE_WIRE_CONTENT.store(true, Ordering::SeqCst);
+}
+
+/// Whether this invocation has sent a draft that must stay out of later captures.
+pub fn flight_content_hidden() -> bool {
+    PRIVATE_WIRE_CONTENT.load(Ordering::SeqCst)
+}
+
+pub(crate) fn capture_content(writer: &FlightWriter) -> bool {
+    writer.mode() == FlightMode::Full && !flight_content_hidden()
+}
+
+pub(crate) fn connection_id() -> String {
+    NEXT_CONNECTION.fetch_add(1, Ordering::Relaxed).to_string()
+}
+
+pub(crate) fn has_literal(value: &Value, needle: &str) -> bool {
+    match value {
+        Value::String(value) => value.contains(needle),
+        Value::Object(fields) => fields
+            .iter()
+            .any(|(key, value)| key.contains(needle) || has_literal(value, needle)),
+        Value::Array(items) => items.iter().any(|value| has_literal(value, needle)),
+        _ => false,
+    }
+}
+
+pub(crate) fn emit_payload(
+    writer: &FlightWriter,
+    mut event: Event,
+    field: &str,
+    payload: Option<(Value, usize)>,
+) {
+    const INLINE_BYTES: usize = 4_096;
+    let mut blob = None;
+    if capture_content(writer)
+        && let Some((value, bytes)) = payload
+    {
+        if bytes > INLINE_BYTES && value.to_string().len() > INLINE_BYTES {
+            blob = Some(FlightRedactor::json_blob(&value));
+        } else {
+            event.attrs[field] = value;
+        }
+    }
+    let mut event = FlightRedactor::event(event, writer.mode());
+    if let Some(blob) = blob {
+        event = event.with_blob(blob);
+    }
+    writer.enqueue(event);
+}
+
+/// The purpose of a Hermes WebSocket connection in the client.
+#[derive(Clone, Copy)]
+pub enum FlightRole {
+    Foreground,
+    Side,
+    Fleet,
+    Peek,
+}
+
+impl FlightRole {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Foreground => "foreground",
+            Self::Side => "side",
+            Self::Fleet => "fleet",
+            Self::Peek => "peek",
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct FlightSocket {
+    id: Arc<str>,
+    pub(crate) role: FlightRole,
+    frames: Arc<Mutex<FlightFrames>>,
+}
+
+struct FlightFrames {
+    redactor: Redactor,
+    calls: OpenRequests,
+    ticket: Option<zeroize::Zeroizing<String>>,
+}
+
+impl FlightSocket {
+    pub(crate) fn open(ticket: Option<&str>) -> Option<Self> {
+        let _ = flight()?;
+        Some(Self {
+            id: connection_id().into(),
+            role: FlightRole::Foreground,
+            frames: Arc::new(Mutex::new(FlightFrames {
+                redactor: Redactor::new(Vec::new()).ok()?,
+                calls: OpenRequests::default(),
+                ticket: ticket.map(|ticket| zeroize::Zeroizing::new(ticket.to_owned())),
+            })),
+        })
+    }
+
+    fn event(&self, name: &'static str) -> Event {
+        let mut event = Event::new(name);
+        event.attrs = json!({"conn_id": self.id.as_ref(), "role": self.role.name()});
+        event
+    }
+
+    pub(crate) fn inbound(&self, bytes: &[u8]) {
+        self.record(bytes, false);
+    }
+
+    pub(crate) fn outbound(&self, text: &str) {
+        self.record(text.as_bytes(), true);
+    }
+
+    pub(crate) fn disconnect(&self, reason: &str, unexpected: bool) {
+        if let Some(writer) = flight() {
+            let mut event = self.event("wire.ws.disconnect");
+            event.attrs["reason"] = json!(reason);
+            event.attrs["unexpected"] = json!(unexpected);
+            if unexpected {
+                event.severity = Severity::Error;
+                event.pin = Some(PinReason::UnexpectedDisconnect);
+            }
+            emit_payload(&writer, event, "frame", None);
+        }
+    }
+
+    fn record(&self, bytes: &[u8], outbound: bool) {
+        let Some(writer) = flight() else { return };
+        let mut event = self.event(if outbound {
+            "wire.ws.outbound"
+        } else {
+            "wire.ws.inbound"
+        });
+        event.attrs["bytes"] = json!(bytes.len());
+        let Some(mut frame) =
+            crate::rpc::parse_frame(bytes).filter(|frame| frame.is_object() || frame.is_array())
+        else {
+            event.attrs["frame_type"] = json!("malformed");
+            event.severity = Severity::Error;
+            event.pin = Some(PinReason::ParseError);
+            emit_payload(&writer, event, "frame", None);
+            return;
+        };
+        let mut frames = lock(&self.frames);
+        let has_ticket = capture_content(&writer)
+            && frames
+                .ticket
+                .as_ref()
+                .is_some_and(|ticket| has_literal(&frame, ticket));
+        match &mut frame {
+            Value::Array(items) => {
+                event.attrs["frame_type"] = json!("batch");
+                for item in items {
+                    if !item.is_object() {
+                        *item = json!(REDACTED);
+                    } else {
+                        let (_, frame_type) = frames.inspect(item, outbound);
+                        if frame_type == "error" {
+                            event.severity = Severity::Error;
+                        }
+                    }
+                }
+            }
+            _ => {
+                let (method, frame_type) = frames.inspect(&mut frame, outbound);
+                event.attrs["frame_type"] = json!(frame_type);
+                if frame_type == "error" {
+                    event.severity = Severity::Error;
+                }
+                if let Some(method) = method.filter(|method| {
+                    !frames
+                        .ticket
+                        .as_ref()
+                        .is_some_and(|ticket| method.contains(ticket.as_str()))
+                        && (!flight_content_hidden()
+                            || method == "event"
+                            || match frame_type {
+                                "request" | "notification" => outbound,
+                                "reply" | "error" => !outbound,
+                                _ => false,
+                            })
+                }) {
+                    event.attrs["method"] = json!(method);
+                }
+                event.request_id = frame.get("id").and_then(|id| match id {
+                    Value::Number(n) => Some(n.to_string()),
+                    Value::String(s)
+                        if !flight_content_hidden()
+                            && !frames
+                                .ticket
+                                .as_ref()
+                                .is_some_and(|ticket| s.contains(ticket.as_str())) =>
+                    {
+                        Some(s.clone())
+                    }
+                    _ => None,
+                });
+            }
+        }
+        let payload = if capture_content(&writer) && !has_ticket {
+            frames
+                .redactor
+                .redact_decoded(frame, outbound)
+                .frame
+                .map(|frame| (frame, bytes.len()))
+        } else {
+            // Metadata and suppressed frames still advance server-request correlation.
+            if outbound {
+                frames.redactor.forget_answers(&frame);
+            } else {
+                frames.redactor.learn(&frame);
+            }
+            None
+        };
+        emit_payload(&writer, event, "frame", payload);
+    }
+}
+
+impl FlightFrames {
+    /// Correlate replies before masking bodies. The map belongs to one socket generation.
+    fn inspect(&mut self, frame: &mut Value, outbound: bool) -> (Option<String>, &'static str) {
+        let Some(object) = frame.as_object_mut() else {
+            return (None, "unknown");
+        };
+        if let Some(method) = object
+            .get("method")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+        {
+            if outbound && let Some(id) = object.get("id").filter(|id| !id.is_null()) {
+                self.calls.remember(id, &method);
+            }
+            if outbound
+                && matches!(method.as_str(), "prompt.submit" | "prompt.replace_queued")
+                && object
+                    .get("params")
+                    .and_then(|params| params.get("text"))
+                    .and_then(Value::as_str)
+                    .is_some_and(|text| text.starts_with(' '))
+            {
+                hide_flight_content();
+            }
+            if method == "shell.exec"
+                && let Some(params) = object.get_mut("params")
+            {
+                *params = json!(REDACTED);
+            }
+            let kind = if object.get("id").is_some_and(|id| !id.is_null()) {
+                "request"
+            } else {
+                "notification"
+            };
+            return (Some(method), kind);
+        }
+        if object.contains_key("result") || object.contains_key("error") {
+            let method = object.get("id").and_then(|id| {
+                if outbound {
+                    self.redactor.server_method(id).map(str::to_owned)
+                } else {
+                    self.calls.take(id)
+                }
+            });
+            // Sensitive operations can echo inputs under unlabelled `result` or `error` fields.
+            if method
+                .as_deref()
+                .is_some_and(|method| method == "shell.exec" || deny_keys(method).is_some())
+                && let Some(result) = object.get_mut("result")
+                && !matches!(
+                    method.as_deref(),
+                    Some(
+                        "session.create"
+                            | "session.resume"
+                            | "prompt.submit"
+                            | "prompt.replace_queued"
+                    )
+                )
+            {
+                *result = json!(REDACTED);
+            }
+            if let Some(error) = object.get_mut("error") {
+                *error =
+                    json!({"code": error.get("code").and_then(Value::as_i64), "message": REDACTED});
+            }
+            let kind = if object.contains_key("error") {
+                "error"
+            } else {
+                "reply"
+            };
+            return (method, kind);
+        }
+        (None, "unknown")
+    }
+}
 
 /// The gateway build identifiers that `identify` reported.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -60,7 +371,7 @@ impl std::fmt::Debug for RecorderOptions {
         let protocols: Vec<_> = self
             .subprotocols
             .iter()
-            .filter(|protocol| !protocol.starts_with(TICKET_PROTOCOL_PREFIX))
+            .filter(|protocol| !protocol.starts_with(TICKET_PREFIX))
             .collect();
         let pairs = self
             .substitutions
@@ -278,7 +589,7 @@ impl Recorder {
                 .subprotocols
                 .iter()
                 .map(String::as_str)
-                .filter(|protocol| !protocol.starts_with(TICKET_PROTOCOL_PREFIX))
+                .filter(|protocol| !protocol.starts_with(TICKET_PREFIX))
                 .collect(),
             gateway: options.gateway.as_ref().map(|gateway| HeaderGateway {
                 code_version: &gateway.code_version,

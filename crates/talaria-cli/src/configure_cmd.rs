@@ -124,6 +124,7 @@ pub fn run(args: &[String]) -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    crate::args::start_flight("configure");
     let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

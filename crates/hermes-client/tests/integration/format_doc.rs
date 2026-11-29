@@ -4,8 +4,6 @@
 
 use std::path::PathBuf;
 
-use regex::Regex;
-
 fn doc_path() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
@@ -125,17 +123,11 @@ fn frame_log_doc_describes_version_3_and_every_field() {
             .push(r"the path escape `\\` (a backslash inside a key) is not described".to_owned());
     }
 
-    // The limit: the path component of a URL is not covered.
-    let plain: String = doc
-        .chars()
-        .filter(|ch| *ch != '*' && *ch != '`')
-        .collect::<String>()
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
-    let limit = Regex::new(r"(?i)\bpaths?\b[^.]{0,200}\bnot covered\b").expect("limit pattern");
-    if !limit.is_match(&plain) {
-        missing.push("the limit that URL paths are not covered is not stated".to_owned());
+    let plain = doc.split_whitespace().collect::<Vec<_>>().join(" ");
+    if !plain.contains("URLs outside loopback, every non-empty path becomes `/%5Bredacted%5D`")
+        || !plain.contains("Loopback WebSocket paths and paths on other URL schemes are retained")
+    {
+        missing.push("the WebSocket path redaction rule or its limits are missing".to_owned());
     }
 
     // Two sections.

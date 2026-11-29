@@ -183,6 +183,7 @@ pub fn run(args: &[String]) -> ExitCode {
             return ExitCode::from(code);
         }
     };
+    crate::args::start_flight("profiles");
     let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

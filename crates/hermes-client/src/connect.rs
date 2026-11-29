@@ -19,7 +19,7 @@ use tokio_tungstenite::tungstenite::{
 };
 
 use crate::discovery::{Endpoint, ProfileId};
-use crate::record::Recorder;
+use crate::record::{FlightRole, FlightSocket, Recorder};
 use crate::rpc::parse_frame;
 use crate::ticket::Ticket;
 use hermes_contract::schemas::{
@@ -183,6 +183,7 @@ pub async fn connect_with(
             next_request_id: 1,
             buffered: Vec::new(),
             recorder: None,
+            flight: FlightSocket::open(Some(ticket.expose())),
             identity_unknown: false,
             param_injector: None,
         })
@@ -338,6 +339,7 @@ pub struct Connection {
     next_request_id: u64,
     buffered: Vec<String>,
     recorder: Option<(Recorder, u64)>,
+    flight: Option<FlightSocket>,
     identity_unknown: bool,
     param_injector: Option<crate::remote::ParamInjector>,
 }
@@ -351,6 +353,14 @@ impl std::fmt::Debug for Connection {
 impl Connection {
     /// Wrap an upgraded socket before its handshake.
     pub fn from_websocket(socket: WsStreamInner, identity: ExpectedIdentity) -> Self {
+        Self::from_websocket_with_ticket(socket, identity, None)
+    }
+
+    pub(crate) fn from_websocket_with_ticket(
+        socket: WsStreamInner,
+        identity: ExpectedIdentity,
+        ticket: Option<&str>,
+    ) -> Self {
         let (instance_id, profile_id, identity_unknown) = match identity {
             ExpectedIdentity::Unknown => (String::new(), None, true),
             ExpectedIdentity::Known {
@@ -369,6 +379,7 @@ impl Connection {
             next_request_id: 1,
             buffered: Vec::new(),
             recorder: None,
+            flight: FlightSocket::open(ticket),
         }
     }
 
@@ -412,6 +423,13 @@ impl Connection {
         self.recorder = Some((recorder, generation));
     }
 
+    /// Tag recording for an auxiliary connection before the Hermes handshake.
+    pub fn set_flight_role(&mut self, role: FlightRole) {
+        if let Some(flight) = &mut self.flight {
+            flight.role = role;
+        }
+    }
+
     pub fn into_parts(self) -> ConnectionParts {
         ConnectionParts {
             sink: self.sink,
@@ -421,6 +439,7 @@ impl Connection {
             next_request_id: self.next_request_id,
             buffered: self.buffered,
             recorder: self.recorder.map(|(recorder, _)| recorder),
+            flight: self.flight,
             param_injector: self.param_injector,
         }
     }
@@ -429,10 +448,18 @@ impl Connection {
         if let Some((recorder, generation)) = &self.recorder {
             recorder.record_outbound(*generation, &text);
         }
-        self.sink
+        if let Some(flight) = &self.flight {
+            flight.outbound(&text);
+        }
+        let result = self
+            .sink
             .send(Message::Text(text.into()))
             .await
-            .map_err(frame_error)
+            .map_err(frame_error);
+        if result.is_err() {
+            self.disconnect_flight("write_error");
+        }
+        result
     }
 
     async fn next_text(&mut self) -> Result<Option<String>, FrameError> {
@@ -442,9 +469,13 @@ impl Connection {
                     if let Some((recorder, generation)) = &self.recorder {
                         recorder.record_inbound(*generation, &text);
                     }
+                    if let Some(flight) = &self.flight {
+                        flight.inbound(text.as_bytes());
+                    }
                     return Ok(Some(text.to_string()));
                 }
                 Some(Ok(Message::Close(frame))) => {
+                    self.disconnect_flight("closed_during_handshake");
                     return Err(FrameError::Closed(
                         if frame.is_some_and(|frame| frame.code == CloseCode::Error) {
                             Closed::Overloaded
@@ -454,9 +485,21 @@ impl Connection {
                     ));
                 }
                 Some(Ok(_)) => {}
-                Some(Err(err)) => return Err(frame_error(err)),
-                None => return Ok(None),
+                Some(Err(err)) => {
+                    self.disconnect_flight("read_error");
+                    return Err(frame_error(err));
+                }
+                None => {
+                    self.disconnect_flight("eof_during_handshake");
+                    return Ok(None);
+                }
             }
+        }
+    }
+
+    fn disconnect_flight(&mut self, reason: &str) {
+        if let Some(flight) = self.flight.take() {
+            flight.disconnect(reason, true);
         }
     }
 }
@@ -471,6 +514,7 @@ pub struct ConnectionParts {
     pub buffered: Vec<String>,
     /// The connection's recorder, passed on so the channel records after hand-over.
     pub recorder: Option<Recorder>,
+    pub(crate) flight: Option<FlightSocket>,
     /// Optional routing policy, installed by the client actor for every generation.
     pub param_injector: Option<crate::remote::ParamInjector>,
 }
@@ -492,6 +536,7 @@ impl ConnectionParts {
             next_request_id,
             buffered,
             recorder: None,
+            flight: None,
             param_injector: None,
         }
     }

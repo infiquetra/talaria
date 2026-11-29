@@ -1,7 +1,9 @@
 //! Standard input/output transport and decoding for agent sessions.
 
 use std::collections::VecDeque;
-use std::process::Stdio;
+use std::process::{ExitStatus, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -11,17 +13,21 @@ use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::sync::watch;
 
 use super::{AcpAgentEntry, AcpError};
+use crate::child_flight::{ProcessCapture, Stream};
 
 const HANDSHAKE: Duration = Duration::from_secs(10);
 const EXIT_GRACE: Duration = Duration::from_secs(2);
 const STDERR_LIMIT: usize = 64 * 1024;
 
 pub(crate) struct Transport {
-    pub child: Child,
+    child: Child,
     pub input: Option<ChildStdin>,
-    pub output: BufReader<ChildStdout>,
-    pub read_buffer: Vec<u8>,
+    output: BufReader<ChildStdout>,
+    read_buffer: Vec<u8>,
     pub stderr: watch::Receiver<String>,
+    flight: Option<ProcessCapture>,
+    stdout_bytes: usize,
+    stderr_bytes: Arc<AtomicUsize>,
 }
 
 pub(crate) struct Initialization {
@@ -48,6 +54,7 @@ impl Transport {
                     error.kind()
                 ))
             })?;
+        let flight = ProcessCapture::spawned("acp", "acp_agent", child.id());
         let input = child
             .stdin
             .take()
@@ -61,13 +68,17 @@ impl Transport {
             .take()
             .ok_or_else(|| AcpError("Agent diagnostics are unavailable.".into()))?;
         let (sender, receiver) = watch::channel(String::new());
-        tokio::spawn(capture_stderr(stderr, sender));
+        let stderr_bytes = Arc::new(AtomicUsize::new(0));
+        tokio::spawn(capture_stderr(stderr, sender, stderr_bytes.clone()));
         let mut transport = Self {
             child,
             input: Some(input),
             output: BufReader::new(output),
             read_buffer: Vec::new(),
             stderr: receiver,
+            flight,
+            stdout_bytes: 0,
+            stderr_bytes,
         };
         let initialized = async {
             transport.send(&json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{
@@ -161,28 +172,124 @@ impl Transport {
         input
             .flush()
             .await
-            .map_err(|_| AcpError("Could not write to agent.".into()))
+            .map_err(|_| AcpError("Could not write to agent.".into()))?;
+        if let Some(flight) = &self.flight {
+            record_exchange(flight, "wire.acp.outbound", value);
+        }
+        Ok(())
     }
 
     pub async fn read(&mut self) -> Result<Option<Value>, AcpError> {
-        read_output(&mut self.output, &mut self.read_buffer).await
+        let result = read_output(
+            &mut self.output,
+            &mut self.read_buffer,
+            &mut self.stdout_bytes,
+            self.flight.as_ref(),
+        )
+        .await?;
+        if let (Some(flight), Some(value)) = (&self.flight, &result) {
+            record_exchange(flight, "wire.acp.inbound", value);
+        }
+        Ok(result)
+    }
+
+    pub async fn wait(&mut self) -> std::io::Result<ExitStatus> {
+        let status = self.child.wait().await?;
+        self.record_exit(Some(status), !status.success());
+        Ok(status)
     }
 
     pub async fn terminate(&mut self) {
         self.input.take();
-        if tokio::time::timeout(EXIT_GRACE, self.child.wait())
-            .await
-            .is_err()
-        {
+        if tokio::time::timeout(EXIT_GRACE, self.wait()).await.is_err() {
+            if let Some(flight) = &self.flight {
+                flight.stop("SIGKILL", "shutdown");
+            }
             let _ = self.child.kill().await;
-            let _ = self.child.wait().await;
+            let status = self.child.wait().await.ok();
+            self.record_exit(status, false);
+        }
+    }
+
+    fn record_exit(&mut self, status: Option<ExitStatus>, crashed: bool) {
+        if let Some(flight) = self.flight.take() {
+            flight.exited(
+                status.and_then(|status| status.code()),
+                crashed,
+                Stream::counted(
+                    self.stdout_bytes + self.read_buffer.len() + self.output.buffer().len(),
+                ),
+                Stream::counted(self.stderr_bytes.load(Ordering::Relaxed)),
+            );
         }
     }
 }
 
-pub(crate) async fn read_output<R: AsyncBufRead + Unpin>(
+impl Drop for Transport {
+    fn drop(&mut self) {
+        if self.flight.is_none() {
+            return;
+        }
+        let status = self.child.try_wait().ok().flatten();
+        if let Some(flight) = &self.flight
+            && status.is_none()
+        {
+            flight.stop("SIGKILL", "drop");
+        }
+        self.record_exit(status, status.is_some_and(|status| !status.success()));
+    }
+}
+
+fn record_exchange(flight: &ProcessCapture, direction: &'static str, value: &Value) {
+    let request_id = value.get("id").and_then(|id| match id {
+        Value::Number(id) => Some(id.to_string()),
+        Value::String(id) if id.len() <= 1024 => {
+            Some(flight_recorder::FlightRedactor::blob(id).digest())
+        }
+        _ => None,
+    });
+    // Prompt, tool, filesystem and terminal content is arbitrary in both directions.
+    let mut message = json!({ "jsonrpc": "2.0" });
+    if let Some(method) = value.get("method").and_then(Value::as_str) {
+        message["method"] = match method {
+            "initialize"
+            | "authenticate"
+            | "session/new"
+            | "session/prompt"
+            | "session/cancel"
+            | "session/close"
+            | "session/update"
+            | "session/request_permission"
+            | "fs/read_text_file"
+            | "fs/write_text_file"
+            | "terminal/create"
+            | "terminal/output"
+            | "terminal/wait_for_exit"
+            | "terminal/kill"
+            | "terminal/release" => method,
+            _ => "extension",
+        }
+        .into();
+    }
+    for field in ["params", "result", "error"] {
+        if value.get(field).is_some() {
+            message[field] = json!({});
+            if let Some(version) = value[field]["protocolVersion"].as_u64() {
+                message[field]["protocolVersion"] = version.into();
+            }
+        }
+    }
+    if let Some(code) = value.pointer("/error/code").and_then(Value::as_i64) {
+        message["error"]["code"] = code.into();
+    }
+    flight.acp_message(direction, request_id, message);
+}
+
+async fn read_output<R: AsyncBufRead + Unpin>(
     output: &mut R,
     pending: &mut Vec<u8>,
+    stdout_bytes: &mut usize,
+    flight: Option<&ProcessCapture>,
 ) -> Result<Option<Value>, AcpError> {
     const MAX_FRAME: usize = 4 * 1024 * 1024;
     let count = output
@@ -193,22 +300,32 @@ pub(crate) async fn read_output<R: AsyncBufRead + Unpin>(
     if count == 0 && pending.is_empty() {
         return Ok(None);
     }
-    if pending.len() > MAX_FRAME {
-        return Err(AcpError("Agent message is too large.".into()));
-    }
-    if pending.last() != Some(&b'\n') {
+    let value = if pending.len() <= MAX_FRAME && pending.last() == Some(&b'\n') {
+        serde_json::from_slice::<Value>(pending).ok()
+    } else {
+        None
+    };
+    let Some(value) =
+        value.filter(|value| value.get("jsonrpc").and_then(Value::as_str) == Some("2.0"))
+    else {
+        if let Some(flight) = flight {
+            flight.acp_parse_error();
+        }
+        if pending.len() > MAX_FRAME {
+            return Err(AcpError("Agent message is too large.".into()));
+        }
         return Err(AcpError("Agent sent malformed protocol output.".into()));
-    }
-    let value: Value = serde_json::from_slice(pending)
-        .map_err(|_| AcpError("Agent sent malformed protocol output.".into()))?;
+    };
+    *stdout_bytes = stdout_bytes.saturating_add(pending.len());
     pending.clear();
-    if value.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
-        return Err(AcpError("Agent sent malformed protocol output.".into()));
-    }
     Ok(Some(value))
 }
 
-async fn capture_stderr(mut stream: tokio::process::ChildStderr, sender: watch::Sender<String>) {
+async fn capture_stderr(
+    mut stream: tokio::process::ChildStderr,
+    sender: watch::Sender<String>,
+    flight_bytes: Arc<AtomicUsize>,
+) {
     let mut chunk = [0u8; 4096];
     let mut pending = Vec::new();
     let mut tail: VecDeque<String> = VecDeque::new();
@@ -216,6 +333,7 @@ async fn capture_stderr(mut stream: tokio::process::ChildStderr, sender: watch::
     let mut too_long = false;
     loop {
         let count = stream.read(&mut chunk).await.unwrap_or_default();
+        flight_bytes.fetch_add(count, Ordering::Relaxed);
         for byte in &chunk[..count] {
             if *byte == b'\n' {
                 let line = if too_long {
@@ -476,11 +594,12 @@ mod transport_tests {
         let (mut writer, reader) = tokio::io::duplex(128);
         let mut reader = BufReader::new(reader);
         let mut pending = Vec::new();
+        let mut bytes = 0;
         writer.write_all(b"{\"jsonrpc\":\"2.0\",").await.unwrap();
         assert!(
             tokio::time::timeout(
                 Duration::from_millis(10),
-                read_output(&mut reader, &mut pending)
+                read_output(&mut reader, &mut pending, &mut bytes, None)
             )
             .await
             .is_err()
@@ -490,7 +609,9 @@ mod transport_tests {
             .await
             .unwrap();
         assert_eq!(
-            read_output(&mut reader, &mut pending).await.unwrap(),
+            read_output(&mut reader, &mut pending, &mut bytes, None)
+                .await
+                .unwrap(),
             Some(json!({"jsonrpc":"2.0","id":7,"result":{}}))
         );
         assert!(pending.is_empty());

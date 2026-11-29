@@ -54,6 +54,7 @@ change the help key, set `focus_help` in the keymap.
 | Action | Default keys | What it does | Config name |
 |---|---|---|---|
 | Submit | Enter | Submit the draft. | `submit` |
+| Mark flight | Alt+M | Bookmark and keep the local flight. Use `/mark [note]` to include a note. | `flight_mark` |
 | Newline | Shift+Enter, Alt+Enter, Ctrl+J | Insert a newline. | `newline` |
 | Interrupt | Esc | Interrupt the running turn. Press it twice within two seconds: the first press only asks for confirmation, and the turn is interrupted a moment (110 ms) after the second press if no further press follows, so holding the key does not interrupt (a hold that starts within two seconds of a tap counts as that tap's second press). Ctrl+C interrupts on one press. | `interrupt` |
 | Cancel | Ctrl+C | In the composer, clear the draft, interrupt, or exit on a second press. In an overlay, interrupt the foreground turn and keep the current field open. | `cancel` |

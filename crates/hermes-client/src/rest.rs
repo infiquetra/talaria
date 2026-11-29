@@ -11,9 +11,11 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
     task::{Context, Poll},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
+use flight_recorder::{Event, Severity, redact::redact_http_headers};
+use http::HeaderMap;
 use http_body_util::{BodyExt, Full};
 use hyper::{
     Request,
@@ -27,6 +29,7 @@ use tokio::{
     net::TcpStream,
 };
 
+use crate::record::{capture_content, connection_id, emit_payload, flight, has_literal};
 use crate::{Endpoint, ProfileId, Purpose, Scope, Ticket, TicketError, mint_ticket};
 
 pub trait TicketMinter: Send + Sync {
@@ -291,12 +294,16 @@ impl RestClient {
         let request = request
             .body(Full::new(Bytes::copy_from_slice(body.unwrap_or_default())))
             .map_err(|_| RestError::BadBody("invalid request".into()))?;
+        let mut recording = RestFlight::start(method, path, request.headers(), body, ticket);
         let response = sender
             .send_request(request)
             .await
             .map_err(|_| dropped(&sent))?;
         let status = response.status().as_u16();
-        let mut incoming = response.into_body();
+        if let Some(recording) = &mut recording {
+            recording.status = Some(status);
+        }
+        let (response, mut incoming) = response.into_parts();
         if incoming.size_hint().lower() > self.options.max_body as u64 {
             return Err(RestError::BodyTooLarge);
         }
@@ -309,6 +316,9 @@ impl RestClient {
                 }
                 bytes.extend_from_slice(&data);
             }
+        }
+        if let Some(recording) = &mut recording {
+            recording.complete(&response.headers, &bytes, ticket);
         }
         drop(connection);
         Ok((status, bytes))
@@ -355,6 +365,176 @@ impl RestClient {
                     sent: sent.load(Ordering::Relaxed),
                 })
             })
+    }
+}
+
+/// A recorded attempt owns no writer reference across an await or during cancellation.
+struct RestFlight {
+    id: String,
+    method: Method,
+    route: &'static str,
+    body_allowed: bool,
+    start: Instant,
+    status: Option<u16>,
+    complete: bool,
+}
+
+impl RestFlight {
+    fn start(
+        method: Method,
+        path: &str,
+        headers: &HeaderMap,
+        body: Option<&[u8]>,
+        ticket: Option<&Ticket>,
+    ) -> Option<Self> {
+        let writer = flight()?;
+        let (route, body_allowed) = flight_route(path);
+        let this = Self {
+            id: connection_id(),
+            method,
+            route,
+            body_allowed,
+            start: Instant::now(),
+            status: None,
+            complete: false,
+        };
+        let event = this.event("wire.http.request");
+        this.emit(&writer, event, headers, body, ticket);
+        Some(this)
+    }
+
+    fn event(&self, name: &'static str) -> Event {
+        let mut event = Event::new(name);
+        event.request_id = Some(self.id.clone());
+        event.attrs = serde_json::json!({
+            "conn_id": self.id,
+            "role": "rest",
+            "method": self.method.as_str(),
+            "path": self.route,
+        });
+        if name == "wire.http.response" {
+            event.attrs["duration_ms"] = serde_json::json!(
+                u64::try_from(self.start.elapsed().as_millis()).unwrap_or(u64::MAX)
+            );
+            if let Some(status) = self.status {
+                event.attrs["status"] = serde_json::json!(status);
+                if status >= 400 {
+                    event.severity = Severity::Error;
+                }
+            }
+        }
+        event
+    }
+
+    fn emit(
+        &self,
+        writer: &flight_recorder::FlightWriter,
+        mut event: Event,
+        headers: &HeaderMap,
+        body: Option<&[u8]>,
+        ticket: Option<&Ticket>,
+    ) {
+        let mut payload = None;
+        if capture_content(writer) {
+            let ticket = ticket.map(Ticket::expose);
+            let cleaned_headers = redact_http_headers(
+                headers
+                    .iter()
+                    .map(|(name, value)| (name.as_str(), value.as_bytes())),
+            )
+            .into_iter()
+            .map(|(name, value)| {
+                // Do not keep unstructured or unknown header values from the peer.
+                let value = if matches!(name.as_str(), "accept" | "content-type" | "content-length")
+                    && !ticket.is_some_and(|ticket| value.contains(ticket))
+                {
+                    value
+                } else {
+                    flight_recorder::redact::REDACTED.to_owned()
+                };
+                (name, Value::String(value))
+            })
+            .collect::<serde_json::Map<_, _>>();
+            event.attrs["headers"] = Value::Object(cleaned_headers);
+            if self.body_allowed
+                && self.status.is_none_or(|status| status < 400)
+                && let Some(bytes) = body
+                && let Ok(value) = serde_json::from_slice::<Value>(bytes)
+                // The gateway may echo a ticket under a field without a credential name.
+                && !ticket.is_some_and(|ticket| has_literal(&value, ticket))
+            {
+                payload = Some((value, bytes.len()));
+            }
+        }
+        emit_payload(writer, event, "body", payload);
+    }
+
+    fn complete(&mut self, headers: &HeaderMap, body: &[u8], ticket: Option<&Ticket>) {
+        self.complete = true;
+        if let Some(writer) = flight() {
+            self.emit(
+                &writer,
+                self.event("wire.http.response"),
+                headers,
+                Some(body),
+                ticket,
+            );
+        }
+    }
+}
+
+impl Drop for RestFlight {
+    fn drop(&mut self) {
+        if !self.complete
+            && let Some(writer) = flight()
+        {
+            let mut event = self.event("wire.http.response");
+            event.error_kind = Some("incomplete_http_exchange");
+            emit_payload(&writer, event, "body", None);
+        }
+    }
+}
+
+/// Only typed routes expose bodies. Settings, OAuth, tickets, and opaque path segments can
+/// put secrets in position-dependent fields, so retain the route template and status alone.
+fn flight_route(path: &str) -> (&'static str, bool) {
+    let route = path.split_once('?').map_or(path, |(route, _)| route);
+    match route {
+        "/api/config" => ("/api/config", false),
+        "/api/config/schema" => ("/api/config/schema", false),
+        "/api/config/defaults" => ("/api/config/defaults", false),
+        "/api/env" => ("/api/env", false),
+        "/api/model/info" => ("/api/model/info", true),
+        "/api/model/options" => ("/api/model/options", true),
+        "/api/model/auxiliary" => ("/api/model/auxiliary", true),
+        "/api/model/moa" => ("/api/model/moa", true),
+        "/api/model/set" => ("/api/model/set", true),
+        "/api/tools/terminal/backends" => ("/api/tools/terminal/backends", true),
+        "/api/dashboard/themes" => ("/api/dashboard/themes", true),
+        "/api/memory" => ("/api/memory", false),
+        "/api/curator" => ("/api/curator", false),
+        _ => {
+            let template = [
+                ("/api/auth/", "/api/auth/*"),
+                ("/api/providers/", "/api/providers/*"),
+                ("/api/profiles/", "/api/profiles/*"),
+                ("/api/mcp/", "/api/mcp/*"),
+                ("/api/memory/", "/api/memory/*"),
+                ("/api/curator/", "/api/curator/*"),
+                ("/api/actions/", "/api/actions/*"),
+                ("/api/plugins/kanban/", "/api/plugins/kanban/*"),
+                ("/api/messaging/", "/api/messaging/*"),
+                ("/api/sessions/", "/api/sessions/*"),
+                ("/api/audio/", "/api/audio/*"),
+                ("/api/pairing/", "/api/pairing/*"),
+                ("/api/skills/", "/api/skills/*"),
+                ("/api/cron/", "/api/cron/*"),
+            ]
+            .iter()
+            .find(|(prefix, _)| route.starts_with(prefix))
+            .map_or("/[redacted]", |(_, template)| *template);
+            (template, false)
+        }
     }
 }
 

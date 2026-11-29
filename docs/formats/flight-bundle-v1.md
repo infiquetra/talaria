@@ -61,13 +61,14 @@ focus and must omit masked or incognito content from all screen and cast inputs.
 Full mode retains redacted content. Metadata mode writes only the manifest, lock and
 event stream. It keeps causal pointers, severity, constant action, overlay and error
 kinds, and allowlisted numeric attributes such as dimensions, timing and status codes.
-Request IDs are hashed so equal IDs still correlate without persisting arbitrary text.
+Request, connection, process, session, submission and turn IDs are hashed so equal
+IDs still correlate without persisting arbitrary text.
 Off mode creates no directory.
 
 ## Lifecycle and retention
 
-The writer drains a bounded queue on its own thread. Overflow produces a `dropped`
-event with a count and pins the flight. A normal finish drains and closes the bundle
+The writer drains a bounded queue on its own thread. Overflow produces a `flight.dropped`
+event with a `dropped_count` attribute and pins the flight. A normal finish drains and closes the bundle
 before running retention. The panic hook can request a pin and flush with a shared
 250 ms deadline and receives a success flag. A storage failure disables recording
 and makes a single warning available to the application.

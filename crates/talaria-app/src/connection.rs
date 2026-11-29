@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use hermes_client::discovery::{DiscoverOptions, Endpoint, EnsurePolicy, ProfileId};
 use hermes_client::liveness::{Dial, DialFailure, Dialed, Link, LinkConfig, LinkEvent};
-use hermes_client::record::Recorder;
+use hermes_client::record::{FlightRole, Recorder};
 use hermes_client::ticket::{Purpose, Scope};
 use hermes_contract::schemas::RuntimeDescribeResult;
 use tokio::sync::mpsc;
@@ -89,6 +89,7 @@ struct LaunchDial {
     profile: String,
     first: Option<(Endpoint, ProfileId)>,
     recorder: Option<Recorder>,
+    flight_role: FlightRole,
     describe: Arc<Mutex<Option<RuntimeDescribeResult>>>,
 }
 
@@ -115,6 +116,7 @@ impl Dial for LaunchDial {
         )
         .await?;
         let mut connection = hermes_client::connect(&endpoint, ticket).await?;
+        connection.set_flight_role(self.flight_role);
         if let Some(recorder) = &self.recorder {
             connection.set_recorder(recorder.clone(), generation);
         }
@@ -199,6 +201,15 @@ impl ConnectionService {
         home: &Path,
         recorder: Option<Recorder>,
     ) -> Result<OpenConnection, LaunchFailure> {
+        Self::open_with_flight_role(launch, home, recorder, FlightRole::Foreground).await
+    }
+
+    pub(crate) async fn open_with_flight_role(
+        launch: &Launch,
+        home: &Path,
+        recorder: Option<Recorder>,
+        flight_role: FlightRole,
+    ) -> Result<OpenConnection, LaunchFailure> {
         let options = DiscoverOptions {
             ensure: ensure_policy(launch.no_ensure),
             ..DiscoverOptions::default()
@@ -213,6 +224,7 @@ impl ConnectionService {
             profile: launch.profile.clone(),
             first: Some((endpoint, profile)),
             recorder,
+            flight_role,
             describe: Arc::clone(&describe),
         };
         let (link, inbound) = Link::start(dial, LinkConfig::default()).await?;

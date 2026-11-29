@@ -934,6 +934,17 @@ pub fn spawn_detached(
         log.set_permissions(fs::Permissions::from_mode(0o600))?;
     }
     let mut command = Command::new(executable);
+    if let Some(writer) = hermes_client::record::flight()
+        && let Some(id) = writer.id()
+    {
+        command.env("TALARIA_PARENT_FLIGHT_ID", id);
+    } else if std::env::args_os()
+        .skip(1)
+        .take_while(|arg| arg != "--")
+        .any(|arg| arg == "--no-flight")
+    {
+        command.arg("--no-flight");
+    }
     command
         .args(["workflow", "run", "--foreground-child", "--run-dir"])
         .arg(prepared.dir.path())

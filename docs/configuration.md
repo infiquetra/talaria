@@ -1116,3 +1116,29 @@ The client reads `HOME` for its configuration and `HERMES_HOME` for the Hermes h
 A status command receives a default-deny environment: `PATH`, `HOME`, `SHELL`, `TERM`, `TMPDIR`, `LANG`, and `LC_*`, plus `TALARIA_CONFIG_DIR`, `TALARIA_GATEWAY_URL` without credentials, `TALARIA_PROFILE`, `TALARIA_LOG_LEVEL`, and `TALARIA_STATUS_INTERVAL` when set, and allowed names from `environment.allowlist`. Credential-like names and known secret variables are never forwarded. `TALARIA_CONFIG_DIR` does not move the Talaria configuration file.
 
 See [migration from 0.6.5](migrating-from-0.6.5.md) for removed and changed settings.
+
+## Local flight recordings
+
+Talaria records each invocation in `~/.talaria/flights/`. Full mode saves redacted
+events, content, terminal playback and milestone screen images. Metadata mode
+keeps structural events and timing. Set `mode = "off"` to disable recording, or
+pass `--no-flight` for a single invocation. Help, version and diagnostic flight
+queries leave the recording directory untouched.
+
+Start a composer draft with a space to keep it private. While editing it,
+Talaria withholds the text from flight input events and screen captures. After
+you submit it, Talaria also withholds screen and transport content for the rest
+of that invocation because later gateway replies can repeat the draft.
+
+```toml
+[flight]
+mode = "full"
+max_bytes = 536870912
+max_age_days = 14
+max_pinned_bytes = 1073741824
+cast = true
+snapshots = true
+```
+
+Use `dir` in this section to select a different recording directory.
+`TALARIA_FLIGHT_DIR` takes precedence over the configured path.

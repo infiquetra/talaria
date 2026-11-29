@@ -12,8 +12,13 @@ use std::process::ExitCode;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use zeroize::Zeroize;
 
+use flight_recorder::redact::MaskedInputRecord;
+use flight_recorder::{
+    CastEvent, Event as FlightEvent, FlightMode, FlightRedactor, FlightWriter, Geometry, PinReason,
+};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::Line;
+use serde_json::json;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -114,8 +119,8 @@ use talaria_tui::subagents::{
     AgentsPanel, PanelHeader, PanelMode, SubagentDock, SubagentStyle, TailView, batch_block_lines,
 };
 use talaria_tui::terminal::{
-    InlineTerminal, InputThread, TerminalError, TerminalGuard, probe_startup, spawn_input,
-    terminal_size,
+    InlineTerminal, InputThread, TerminalError, TerminalGuard, flight_cast_output,
+    flight_cast_scrollback, probe_startup, spawn_input, terminal_size,
 };
 use talaria_tui::theme::cells::{
     ReasoningClock, ThemedCells, reasoning_collapses, reasoning_summary_lines, themed_cell_id,
@@ -197,6 +202,134 @@ enum Overlay {
     /// The configuration assistant.
     Configure,
     FocusHelp,
+}
+
+impl Overlay {
+    fn flight_name(self) -> &'static str {
+        match self {
+            Self::WorkflowProgress => "workflow",
+            Self::Kanban => "kanban",
+            Self::Cron => "cron",
+            Self::Live => "composer",
+            Self::Profiles => "profiles",
+            Self::Models => "models",
+            Self::Sessions => "sessions",
+            Self::Fleet => "fleet",
+            Self::Agents => "agents",
+            Self::Processes => "processes",
+            Self::Review => "review",
+            Self::Settings => "settings",
+            Self::Doctor => "doctor",
+            Self::Providers => "providers",
+            Self::ModelRoles => "model_roles",
+            Self::Mcp => "mcp",
+            Self::Capabilities => "capabilities",
+            Self::Memory => "memory",
+            Self::Connectors => "connectors",
+            Self::Configure => "configure",
+            Self::FocusHelp => "focus_help",
+        }
+    }
+}
+
+struct ScreenFlight {
+    writer: Arc<FlightWriter>,
+    cast: bool,
+    snapshots: bool,
+    incognito: bool,
+    private_submission: bool,
+    private_frame: bool,
+    overlay: &'static str,
+    drawn_overlay: &'static str,
+    input_seq: Option<u64>,
+    frame_revision: u64,
+    last_cast: Option<String>,
+    milestones: Vec<&'static str>,
+}
+
+impl ScreenFlight {
+    fn new(writer: Arc<FlightWriter>, settings: &config::FlightSettings) -> Self {
+        let full = writer.mode() == FlightMode::Full;
+        Self {
+            writer,
+            cast: full && settings.cast,
+            snapshots: full && settings.snapshots,
+            incognito: false,
+            private_submission: false,
+            private_frame: false,
+            overlay: "composer",
+            drawn_overlay: "composer",
+            input_seq: None,
+            frame_revision: 0,
+            last_cast: None,
+            milestones: vec!["startup"],
+        }
+    }
+
+    fn milestone(&mut self, reason: &'static str) {
+        if self.snapshots && !self.milestones.contains(&reason) {
+            self.milestones.push(reason);
+        }
+    }
+
+    fn record(&self, event: FlightEvent, cast: Option<CastEvent>) -> Option<u64> {
+        let mut event = FlightRedactor::event(event, self.writer.mode());
+        if self.cast
+            && let Some(cast) = cast
+        {
+            event = event.with_cast(cast);
+        }
+        self.writer.enqueue(event)
+    }
+
+    fn keyframe(&self, terminal: &InlineTerminal<Stdout>, reason: &'static str) -> Option<u64> {
+        if !self.snapshots {
+            return None;
+        }
+        let screen = terminal.flight_snapshot(reason, self.private_frame);
+        let mut event = FlightEvent::new("screen.keyframe");
+        event.attrs = json!({"reason": reason, "cols": screen.cols, "rows": screen.rows});
+        self.writer
+            .enqueue(FlightRedactor::event(event, self.writer.mode()).with_snapshot(screen))
+    }
+}
+
+#[derive(Clone, Copy)]
+enum MaskedSurface {
+    Prompt,
+    Configure,
+    Peek,
+    Provider,
+    Mcp(talaria_core::mcp::SecretSlot),
+    Connector,
+    Memory(talaria_core::memory::SecretEditorView),
+    Settings { len: usize, cursor: usize },
+}
+
+impl MaskedSurface {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Prompt => "prompts",
+            Self::Configure => "configure_prompts",
+            Self::Peek => "peek_prompts",
+            Self::Provider => "providers",
+            Self::Mcp(_) => "mcp",
+            Self::Connector => "connectors",
+            Self::Memory(_) => "memory",
+            Self::Settings { .. } => "settings",
+        }
+    }
+}
+
+enum FlightInput {
+    Key(Key),
+    Paste {
+        bytes: usize,
+        leading_space: bool,
+        text: Option<String>,
+    },
+    Mouse(crossterm::event::MouseEvent),
+    Resize(Geometry),
 }
 
 fn background_theme(current: &Theme) -> BackgroundTheme {
@@ -345,6 +478,7 @@ fn memory_footer_key(label: &str) -> Option<talaria_core::memory::MemoryKey> {
 /// The terminal side of the loop: the inline terminal, the composer, the prompt cards and the
 /// status line.
 pub struct TuiScreen {
+    flight: Option<ScreenFlight>,
     workspace_history: Vec<WorkspaceCommit>,
     menu: talaria_tui::workspace::menu::MenuState,
     workspace_source_epoch: u64,
@@ -1665,7 +1799,23 @@ impl TuiScreen {
             self.workspace_history
                 .push(WorkspaceCommit::Lines(lines.clone()));
         }
-        let _ = self.terminal.commit_lines(lines);
+        self.commit_terminal_lines(lines);
+    }
+
+    fn commit_terminal_lines(&mut self, lines: Vec<Line<'static>>) {
+        let cast = self.flight.as_ref().and_then(|flight| {
+            (flight.cast
+                && !lines.is_empty()
+                && !flight.private_submission
+                && !hermes_client::record::flight_content_hidden())
+            .then(|| flight_cast_scrollback(&lines, self.rows))
+        });
+        if self.terminal.commit_lines(lines).is_ok()
+            && let (Some(flight), Some(cast)) = (&mut self.flight, cast)
+        {
+            flight.record(FlightEvent::new("screen.output"), Some(cast));
+            flight.last_cast = None;
+        }
     }
 
     fn connectors_key(
@@ -2733,10 +2883,316 @@ impl TuiScreen {
         view: &View<'_>,
         now: Instant,
     ) -> Vec<UserAction> {
+        use crossterm::event::Event;
+
+        let tracking = self.flight.as_ref().map(|flight| {
+            let surface = self.flight_surface(view);
+            let masked = self.masked_surface(view, surface);
+            let input = match &event {
+                Event::Key(key) => Some(FlightInput::Key(Key::from(*key))),
+                Event::Paste(text) => Some(FlightInput::Paste {
+                    bytes: text.len(),
+                    leading_space: text.starts_with(' '),
+                    text: (masked.is_none()
+                        && !flight.incognito
+                        && !(self.composer.is_empty() && text.starts_with(' ')))
+                    .then(|| flight_recorder::redact::redact_text(text)),
+                }),
+                Event::Mouse(mouse) => Some(FlightInput::Mouse(*mouse)),
+                Event::Resize(cols, rows) => Some(FlightInput::Resize(Geometry {
+                    cols: *cols,
+                    rows: *rows,
+                })),
+                _ => None,
+            };
+            (surface, masked, input, self.composer.is_empty())
+        });
         let mut prefix = Vec::new();
         let mut actions = self.terminal_input_actions(event, view, now, &mut prefix);
         prefix.append(&mut actions);
+        if let Some((surface, masked, Some(input), empty_before)) = tracking {
+            self.record_flight_input(input, surface, masked, empty_before, &prefix);
+        }
         prefix
+    }
+
+    fn flight_surface(&self, view: &View<'_>) -> &'static str {
+        match () {
+            _ if self.overlay == Overlay::FocusHelp => "focus_help",
+            _ if view.kanban.is_some() => "kanban",
+            _ if self.cron.is_some()
+                && self.mcp_view.is_none()
+                && view.profiles.is_none()
+                && view.doctor.is_none()
+                && view.memory.is_none()
+                && view.capabilities.is_none()
+                && view.connectors.is_none()
+                && view.configure.is_none() =>
+            {
+                "cron"
+            }
+            _ if self.providers_view.is_some()
+                && view.profiles.is_none()
+                && view.connectors.is_none()
+                && view.configure.is_none()
+                && view.settings.is_none()
+                && view.doctor.is_none() =>
+            {
+                "providers"
+            }
+            _ if self.mcp_view.is_some() && view.memory.is_none() => "mcp",
+            _ if view.configure.is_some() => "configure",
+            _ if view.connectors.is_some() => "connectors",
+            _ if view.memory.is_some() => "memory",
+            _ if view.settings.is_some() => "settings",
+            _ if view.profiles.is_some() => "profiles",
+            _ if view.doctor.is_some() => "doctor",
+            _ if view.fleet.is_some() => "fleet",
+            _ if view.pager_open => "transcript",
+            _ if view.rewind.is_some() => "rewind",
+            _ if view.workflow_picker.is_some() || view.workflow_progress.is_some() => "workflow",
+            _ if self.overlay != Overlay::Live => self.overlay.flight_name(),
+            _ if Self::menu_takes_keys(view) => "menu",
+            _ if view.layout.panel == talaria_core::layout::PanelVisibility::OverlayOpen => {
+                "work_panel"
+            }
+            _ if self.search.is_some() => "history_search",
+            _ if self.composer.is_empty() && self.prompts.section().is_some() => "prompt",
+            _ if self.confirmation_takes_keys(view) => "confirmation",
+            _ if self.selector_takes_keys(view) => "selector",
+            _ if view.palette.open => "palette",
+            _ if self.mention_list_open() => "mention",
+            _ => "composer",
+        }
+    }
+
+    fn masked_surface(&self, view: &View<'_>, surface: &str) -> Option<MaskedSurface> {
+        match surface {
+            "configure" => self
+                .configure_prompts
+                .focused_masked_len()
+                .map(|_| MaskedSurface::Configure),
+            "fleet" => {
+                let fleet = view.fleet?;
+                if fleet.focus() != &FleetFocus::Answer {
+                    return None;
+                }
+                let foreground = fleet.peek().is_some_and(|(key, _)| {
+                    fleet_peek_is_foreground(key, view.profile, view.session_id)
+                });
+                if foreground {
+                    self.prompts
+                        .focused_masked_len()
+                        .map(|_| MaskedSurface::Prompt)
+                } else {
+                    self.peek_prompts
+                        .focused_masked_len()
+                        .map(|_| MaskedSurface::Peek)
+                }
+            }
+            "prompt" => self
+                .prompts
+                .focused_masked_len()
+                .map(|_| MaskedSurface::Prompt),
+            "providers" => self
+                .providers_view
+                .as_ref()?
+                .secret_focus
+                .then_some(MaskedSurface::Provider),
+            "mcp" => self.mcp_view.as_ref()?.secret_focus.map(MaskedSurface::Mcp),
+            "connectors" => matches!(
+                view.connectors.as_ref()?.screen,
+                talaria_core::connectors::Screen::SecretEditor { .. }
+            )
+            .then_some(MaskedSurface::Connector),
+            "memory" => view
+                .memory
+                .as_ref()?
+                .secret_editor
+                .map(MaskedSurface::Memory),
+            "settings" => view.settings.as_ref()?.editor.as_ref().and_then(|editor| {
+                editor.secret.then(|| MaskedSurface::Settings {
+                    len: editor.text.chars().count(),
+                    cursor: editor.cursor,
+                })
+            }),
+            _ => None,
+        }
+    }
+
+    fn masked_len_after(&self, surface: MaskedSurface, actions: &[UserAction]) -> usize {
+        match surface {
+            MaskedSurface::Prompt => self.prompts.focused_masked_len().unwrap_or(0),
+            MaskedSurface::Configure => self.configure_prompts.focused_masked_len().unwrap_or(0),
+            MaskedSurface::Peek => self.peek_prompts.focused_masked_len().unwrap_or(0),
+            MaskedSurface::Provider => self.providers.secret_len(),
+            MaskedSurface::Mcp(slot) => self.mcp_wiring.secret_len(slot),
+            MaskedSurface::Connector => self.connectors_wiring.active_secret_len(),
+            MaskedSurface::Memory(editor) => {
+                let key = actions.iter().find_map(|action| match action {
+                    UserAction::Memory(talaria_core::memory::MemoryInput::Key(key)) => Some(key),
+                    _ => None,
+                });
+                editor.len_after(key)
+            }
+            MaskedSurface::Settings { len, cursor } => {
+                use talaria_core::settings::{EditKey, SettingsInput, SettingsKey};
+
+                actions
+                    .iter()
+                    .find_map(|action| match action {
+                        UserAction::Settings(SettingsInput::Key(key)) => Some(match key {
+                            SettingsKey::Char(ch) if !ch.is_control() => len + 1,
+                            SettingsKey::Paste(text) if !text.chars().any(char::is_control) => {
+                                len + text.chars().count()
+                            }
+                            SettingsKey::Edit(EditKey::Backspace) if cursor > 0 => {
+                                len.saturating_sub(1)
+                            }
+                            SettingsKey::Edit(EditKey::Delete) if cursor < len => len - 1,
+                            SettingsKey::Edit(EditKey::ClearLine | EditKey::Esc) => 0,
+                            _ => len,
+                        }),
+                        _ => None,
+                    })
+                    .unwrap_or(len)
+            }
+        }
+    }
+
+    fn record_flight_input(
+        &mut self,
+        input: FlightInput,
+        surface: &'static str,
+        masked: Option<MaskedSurface>,
+        empty_before: bool,
+        actions: &[UserAction],
+    ) {
+        let masked_len = masked.map(|masked| self.masked_len_after(masked, actions));
+        let Some(flight) = self.flight.as_mut() else {
+            return;
+        };
+        flight.overlay = surface;
+        if let (Some(masked), Some(len_after)) = (masked, masked_len)
+            && matches!(&input, FlightInput::Key(_) | FlightInput::Paste { .. })
+        {
+            if !matches!(
+                input,
+                FlightInput::Key(Key {
+                    kind: KeyKind::Release,
+                    ..
+                })
+            ) {
+                let payload = MaskedInputRecord::new(len_after);
+                let mut event = FlightEvent::new("input.masked");
+                event.attrs = json!({
+                    "kind": "masked_char",
+                    "len_after": payload.len_after,
+                    "surface": masked.name(),
+                });
+                flight.input_seq = flight.record(event, None);
+            }
+            return;
+        }
+        let started_with_space = match &input {
+            FlightInput::Key(key) => typed_character(key) == Some(' ') && !self.composer.is_empty(),
+            FlightInput::Paste { leading_space, .. } => {
+                *leading_space
+                    && actions
+                        .iter()
+                        .any(|action| matches!(action, UserAction::Paste { .. }))
+            }
+            _ => false,
+        };
+        flight.incognito |= empty_before && started_with_space;
+        let submit = actions.iter().any(|action| {
+            matches!(
+                action,
+                UserAction::Submit(_)
+                    | UserAction::Queue(
+                        QueueIntent::SendDraftNow(_)
+                            | QueueIntent::SteerText(_)
+                            | QueueIntent::SaveEdit(_)
+                    )
+            )
+        });
+        if submit {
+            flight.milestone("submit");
+            if flight.incognito {
+                // A later reply or resumed transcript can echo a submitted draft.
+                flight.private_submission = true;
+                hermes_client::record::hide_flight_content();
+            }
+        }
+        let incognito = flight.incognito;
+        if self.composer.is_empty() && !started_with_space {
+            flight.incognito = false;
+        }
+        let action = actions
+            .iter()
+            .find(|action| !matches!(action, UserAction::DraftEdited { .. }))
+            .map(app::user_action_kind);
+        let mut resolved_action = action;
+        let (name, attrs, cast) = match input {
+            FlightInput::Key(key) => {
+                let binding = (surface == "composer")
+                    .then(|| self.keymap.resolve(&key, KeyContext::Composer))
+                    .flatten();
+                let routed = binding.map(Action::config_name).or(action);
+                resolved_action = routed;
+                let held = key.mods.ctrl || key.mods.alt || key.mods.super_key;
+                let outcome = if key.kind == KeyKind::Release {
+                    "swallowed"
+                } else if binding.is_some() && held {
+                    "chord"
+                } else if routed.is_some() {
+                    "matched"
+                } else if surface == "composer" {
+                    "unbound"
+                } else {
+                    "swallowed"
+                };
+                let kind = match key.kind {
+                    KeyKind::Press => "press",
+                    KeyKind::Repeat => "repeat",
+                    KeyKind::Release => "release",
+                };
+                let attrs = if incognito {
+                    json!({"key": "redacted", "modifiers": "", "kind": kind, "outcome": outcome,
+                        "incognito": true})
+                } else {
+                    json!({"key": key.flight_name(binding.is_some()), "modifiers": key.flight_modifiers(),
+                        "kind": kind, "outcome": outcome})
+                };
+                ("input.key", attrs, None)
+            }
+            FlightInput::Paste { bytes, text, .. } => {
+                let mut attrs = json!({"bytes": bytes, "incognito": incognito});
+                if !incognito && let Some(text) = text {
+                    attrs["text"] = json!(text);
+                }
+                ("input.paste", attrs, None)
+            }
+            FlightInput::Mouse(mouse) => (
+                "input.mouse",
+                json!({"kind": format!("{:?}", mouse.kind), "col": mouse.column,
+                    "row": mouse.row}),
+                None,
+            ),
+            FlightInput::Resize(geometry) => {
+                flight.milestone("resize");
+                (
+                    "input.resize",
+                    json!({"cols": geometry.cols, "rows": geometry.rows}),
+                    Some(CastEvent::Resize(geometry)),
+                )
+            }
+        };
+        let mut event = FlightEvent::new(name);
+        event.overlay = Some(surface);
+        event.action = resolved_action;
+        event.attrs = attrs;
+        flight.input_seq = flight.record(event, cast);
     }
 
     /// Handle the session-wide chords before an overlay can consume them as editing keys.
@@ -3302,6 +3758,12 @@ impl TuiScreen {
                         }
                     }
                     return actions;
+                }
+                if key.kind == KeyKind::Press
+                    && action == Some(Action::FlightMark)
+                    && self.composer_gets_keys(view)
+                {
+                    return vec![UserAction::MenuCommand("/mark".into())];
                 }
                 if key.kind == KeyKind::Press
                     && action == Some(Action::FocusHelp)
@@ -4375,6 +4837,86 @@ impl StatusHost for TuiScreen {
 }
 
 impl Screen for TuiScreen {
+    fn flight_overlay(&self) -> &'static str {
+        self.flight
+            .as_ref()
+            .map_or("composer", |flight| flight.overlay)
+    }
+
+    fn take_flight_input_seq(&mut self) -> Option<u64> {
+        self.flight.as_mut()?.input_seq.take()
+    }
+
+    fn flight_milestone(&mut self, reason: &'static str) {
+        if let Some(flight) = &mut self.flight {
+            flight.milestone(reason);
+        }
+    }
+
+    fn flight_mark(&mut self, note: String) {
+        let Some(flight) = &self.flight else { return };
+        let snapshot_seq = flight.keyframe(&self.terminal, "mark");
+        let note = if flight.private_submission {
+            String::new()
+        } else {
+            note
+        };
+        let mut event = FlightEvent::new("user.mark");
+        event.pin = Some(PinReason::UserMark);
+        event.attrs = json!({"note": note, "snapshot_seq": snapshot_seq});
+        flight.record(event, Some(CastEvent::Marker(note)));
+    }
+
+    fn flight_after_draw(&mut self, view: &View<'_>) {
+        if self.flight.is_none() {
+            return;
+        }
+        let surface = self.flight_surface(view);
+        let masked = self.masked_surface(view, surface).is_some();
+        let Some(flight) = &mut self.flight else {
+            return;
+        };
+        flight.overlay = surface;
+        if surface != flight.drawn_overlay {
+            if flight.drawn_overlay != "composer" {
+                flight.milestone("overlay_close");
+            }
+            if surface != "composer" {
+                flight.milestone("overlay_open");
+            }
+            flight.drawn_overlay = surface;
+        }
+        flight.incognito |= self.composer.text().starts_with(' ');
+        // Settings may deliberately reveal a stored credential in the visible inspector.
+        flight.private_frame = masked
+            || view.settings.is_some()
+            || flight.incognito
+            || flight.private_submission
+            || hermes_client::record::flight_content_hidden();
+        for reason in std::mem::take(&mut flight.milestones) {
+            flight.keyframe(&self.terminal, reason);
+        }
+        let revision = self.terminal.frame_revision();
+        if flight.cast && revision != flight.frame_revision {
+            flight.frame_revision = revision;
+            // Successive unfinished drafts expose text before there is a complete field to
+            // redact. Cast playback keeps their timing without storing incremental text.
+            let screen = self
+                .terminal
+                .flight_snapshot("frame", flight.private_frame || !self.composer.is_empty());
+            let CastEvent::Output(output) = flight_cast_output(&screen) else {
+                return;
+            };
+            if flight.last_cast.as_ref() != Some(&output) {
+                flight.last_cast = Some(output.clone());
+                flight.record(
+                    FlightEvent::new("screen.output"),
+                    Some(CastEvent::Output(output)),
+                );
+            }
+        }
+    }
+
     fn work_panel(&self) -> bool {
         self.config.ui.work_panel
     }
@@ -4410,7 +4952,7 @@ impl Screen for TuiScreen {
             let lines = self
                 .replies
                 .replaced(&render, self.terminal.viewport().width);
-            let _ = self.terminal.commit_lines(lines);
+            self.commit_terminal_lines(lines);
             // The new source numbers its cells from the start again.
             self.reasoning_clock.follow_source(source_epoch);
         }
@@ -4787,6 +5329,7 @@ impl Screen for TuiScreen {
     }
 
     fn input(&mut self, input: ScreenInput, view: &View<'_>, now: Instant) -> Vec<UserAction> {
+        let _ = self.take_flight_input_seq();
         self.sync_agents(view);
         self.sync_prompts(view, now);
         self.sync_configure_prompts(view, now);
@@ -4852,6 +5395,7 @@ impl Screen for TuiScreen {
         self.sync_title();
         self.report_draft(&mut actions);
         self.draw(view);
+        self.flight_after_draw(view);
         actions
     }
 
@@ -6059,7 +6603,7 @@ impl Screen for TuiScreen {
         ));
         let width = self.terminal.viewport().width;
         let rows = talaria_tui::history::committed_text_rows(lines, width);
-        let _ = self.terminal.commit_lines(rows);
+        self.commit_terminal_lines(rows);
     }
 
     fn commit_context(&mut self, block: &ContextBlock) {
@@ -6120,7 +6664,7 @@ impl Screen for TuiScreen {
         let lines = self
             .replies
             .final_lines(cells, &render, self.terminal.viewport().width);
-        let _ = self.terminal.commit_lines(lines);
+        self.commit_terminal_lines(lines);
         for id in cells.iter().filter_map(themed_cell_id) {
             self.captured.remove(&id);
         }
@@ -6147,6 +6691,9 @@ impl Screen for TuiScreen {
     }
 
     fn load_draft(&mut self, text: &str) {
+        if let Some(flight) = &mut self.flight {
+            flight.incognito = text.starts_with(' ');
+        }
         self.composer.load(text.to_string());
         self.reported = (self.composer.text().to_owned(), self.composer.caret());
         self.sync_title();
@@ -6154,6 +6701,11 @@ impl Screen for TuiScreen {
 
     fn edit_draft(&mut self, range: std::ops::Range<usize>, text: &str) -> Option<(String, usize)> {
         self.composer.replace_range(range, text);
+        if self.composer.is_empty()
+            && let Some(flight) = &mut self.flight
+        {
+            flight.incognito = false;
+        }
         reported_snapshot(&self.composer, &mut self.reported)
     }
 
@@ -6303,7 +6855,7 @@ impl TuiScreen {
             width,
         );
         if !lines.is_empty() {
-            let _ = self.terminal.commit_lines(lines);
+            self.commit_terminal_lines(lines);
         }
     }
 
@@ -6681,7 +7233,8 @@ fn session(
     let theme_notices = theme_files
         .as_mut()
         .map_or_else(Vec::new, ThemeFileSession::startup);
-    let guard = TerminalGuard::acquire()?;
+    let writer = hermes_client::record::flight();
+    let guard = TerminalGuard::acquire_with_flight(writer.as_ref())?;
     let probe = probe_startup(PROBE_DEADLINE)?;
     // Capture terminal detection once. The profile's saved background can override it.
     let look = Look {
@@ -6732,6 +7285,7 @@ fn session(
     // A resume can commit history before the first draw copies the view's choice.
     let reasoning = config.ui.reasoning;
     let mut screen = TuiScreen {
+        flight: writer.map(|writer| ScreenFlight::new(writer, &config.flight)),
         workspace_history: Vec::new(),
         menu: talaria_tui::workspace::menu::MenuState::hidden(),
         workspace_source_epoch: 0,

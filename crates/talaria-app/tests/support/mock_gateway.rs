@@ -6229,6 +6229,8 @@ async fn accept_sockets(listener: TcpListener, shared: Arc<Shared>, info: Arc<St
                 let target = line.split_whitespace().nth(1).unwrap_or("");
                 if target.starts_with("/api/config")
                     || target.starts_with("/api/model")
+                    || target.starts_with("/api/memory")
+                    || target == "/api/curator"
                     || target.starts_with("/api/plugins/kanban/board?")
                     || target == "/api/plugins/kanban/workflow"
                 {
