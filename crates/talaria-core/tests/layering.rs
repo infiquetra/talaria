@@ -2,7 +2,8 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const PLANNED_CRATES: [&str; 7] = [
+const PLANNED_CRATES: [&str; 8] = [
+    "flight-recorder",
     "hermes-contract",
     "hermes-client",
     "talaria-core",
@@ -12,7 +13,8 @@ const PLANNED_CRATES: [&str; 7] = [
     "talaria-cli",
 ];
 
-const DOMAIN_CRATES: [&str; 5] = [
+const DOMAIN_CRATES: [&str; 6] = [
+    "flight-recorder",
     "hermes-contract",
     "hermes-client",
     "talaria-core",
@@ -302,7 +304,7 @@ fn assert_no_path(graph: &Graph, from: &str, to: &str) {
 }
 
 #[test]
-fn workspace_holds_the_seven_planned_crates() {
+fn workspace_holds_the_eight_planned_crates() {
     let root = workspace_root();
     let metadata = cargo_metadata(&root);
     let members = workspace_members(&metadata, &root);
@@ -335,9 +337,23 @@ fn workspace_holds_the_seven_planned_crates() {
         .join(", ");
     assert!(
         problems.is_empty(),
-        "workspace members are not the seven planned crates:\n{}\nmembers present: {present}",
+        "workspace members are not the eight planned crates:\n{}\nmembers present: {present}",
         problems.join("\n")
     );
+}
+
+#[test]
+fn flight_recorder_is_independent() {
+    let metadata = cargo_metadata(&workspace_root());
+    let graph = workspace_graph(&metadata);
+    for member in workspace_members(&metadata, &workspace_root()) {
+        if member.name != "flight-recorder" {
+            assert_no_path(&graph, "flight-recorder", &member.name);
+        }
+    }
+    for name in TERMINAL_LIBRARIES {
+        assert_no_path(&graph, "flight-recorder", name);
+    }
 }
 
 #[test]

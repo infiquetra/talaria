@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = [
+    "crates/flight-recorder",
     "crates/hermes-contract",
     "crates/hermes-client",
     "crates/talaria-core",
@@ -25,6 +26,8 @@ repository = "https://github.com/infiquetra/talaria"
 publish = false
 
 [workspace.dependencies]
+flight-recorder = { path = "crates/flight-recorder" }
+flate2 = { version = "=1.1.10", default-features = false, features = ["rust_backend"] }
 jsonschema = { version = "=0.60.2", default-features = false }
 tracing = "=0.1.44"
 rquickjs = { version = "=0.14.0", features = ["futures", "loader", "macro"] }
