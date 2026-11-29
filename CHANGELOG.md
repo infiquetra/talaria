@@ -10,6 +10,23 @@ with the usual caveat that a `0.x` line may break anything between releases.
 
 ## [Unreleased]
 
+## [0.9.5] - 2026-11-29
+
+See the [release notes](https://github.com/infiquetra/talaria/blob/v0.9.5/docs/release-notes/v0.9.5.md).
+
+### Added
+
+- Talaria records local flights by default, including redacted input, screen snapshots and transport events. Choose metadata-only recording or turn it off in configuration (#783).
+- Use `talaria flight` to find a failed turn, inspect the events around it, export a trace or turn a recording into a regression fixture (#782).
+
+### Changed
+
+- On Unix, Talaria gives a running status command and its helpers time to clean up before forcing them to stop (#612).
+
+### Removed
+
+- Recorded non-loopback WebSocket URLs omit the original path, which can contain bearer credentials (#612).
+
 ## [0.9.4] — 2026-11-28
 
 Talaria 0.9.4 adds fleet, rewind, pager, status-line and theme features, and
@@ -924,7 +941,8 @@ Install from a release tag. The name `talaria` on PyPI belongs to an unrelated
 content management system whose last upload was 2010-06-19, so
 `uv tool install talaria` gets you that project rather than this one.
 
-[Unreleased]: https://github.com/infiquetra/talaria/compare/v0.9.4...HEAD
+[Unreleased]: https://github.com/infiquetra/talaria/compare/v0.9.5...HEAD
+[0.9.5]: https://github.com/infiquetra/talaria/releases/tag/v0.9.5
 [0.9.4]: https://github.com/infiquetra/talaria/releases/tag/v0.9.4
 [0.9.3]: https://github.com/infiquetra/talaria/releases/tag/v0.9.3
 [0.9.2]: https://github.com/infiquetra/talaria/tree/v0.9.2
