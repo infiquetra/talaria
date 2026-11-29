@@ -93,6 +93,12 @@ impl MemoryState {
                 lines: follow.lines.clone(),
             }),
             editing: self.editor.is_some(),
+            secret_editor: self.editor.as_ref().and_then(|editor| match &editor.text {
+                EditorText::Secret(secret) => {
+                    Some(SecretEditorView::new(secret.expose(), editor.cursor))
+                }
+                EditorText::Plain(_) => None,
+            }),
             footer: self.footer(),
         }
     }

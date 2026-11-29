@@ -883,6 +883,7 @@ impl LinkTask {
                             let reason = match closed.reason {
                                 CloseReason::RemoteClosed { .. } => Some("socket closed"),
                                 CloseReason::Error(_) => Some("read failed"),
+                                CloseReason::HeartbeatTimeout => Some("heartbeat timeout"),
                                 CloseReason::Overloaded => Some("gateway closed a slow reader"),
                                 CloseReason::Replaced | CloseReason::ClientClosed => None,
                             };
@@ -939,7 +940,10 @@ impl LinkTask {
                         self.clock.on_inbound(Instant::from_std(at));
                     }
                     match self.clock.on_tick(Instant::now()) {
-                        Tick::Dead => self.lost("heartbeat timeout").await,
+                        Tick::Dead => {
+                            self.heartbeat = false;
+                            self.client.heartbeat_timed_out(self.generation);
+                        }
                         Tick::SendPing => {
                             let client = self.client.clone();
                             let timeout = self.cfg.ping_interval;

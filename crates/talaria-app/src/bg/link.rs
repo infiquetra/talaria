@@ -92,6 +92,7 @@ impl LaunchLink {
                 Err(other) => return Err(other.into()),
             };
         let mut connection = connect(&endpoint, ticket).await?;
+        connection.set_flight_role(hermes_client::record::FlightRole::Fleet);
         let handshake = handshake(&mut connection).await?;
         let describe = DescribeSummary {
             sources: handshake.describe.session_create.sources.clone(),

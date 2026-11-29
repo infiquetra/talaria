@@ -610,6 +610,7 @@ mod tests {
         };
         let records = [
             Record::RunStarted {
+                flight_id: None,
                 run_id: run.into(),
                 script_sha256: "0".repeat(64),
             },

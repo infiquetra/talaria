@@ -23,6 +23,18 @@ pub struct ConnectorsWiring {
     secrets: Mutex<Secrets>,
 }
 impl ConnectorsWiring {
+    pub fn active_secret_len(&self) -> usize {
+        let secrets = self
+            .secrets
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        secrets
+            .active
+            .as_ref()
+            .and_then(|key| secrets.fields.get(key))
+            .map_or(0, SecretField::len)
+    }
+
     #[must_use]
     pub fn route_key(&self, key: ConnectorsKey) -> ConnectorsInput {
         ConnectorsInput::Key(key)

@@ -257,6 +257,7 @@ fn run_started(at_ms: i64) -> (i64, Record) {
     (
         at_ms,
         Record::RunStarted {
+            flight_id: None,
             run_id: RUN_ID.to_string(),
             script_sha256: SCRIPT_SHA.to_string(),
         },

@@ -7,8 +7,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
+#[cfg(unix)]
+use talaria_app::child_flight::{ProcessCapture, Stream};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
+use tokio::sync::Notify;
 
 use super::Tone;
 use super::document::StatusDocument;
@@ -23,6 +26,10 @@ const MIN_INTERVAL_SECONDS: u64 = 1;
 const MAX_INTERVAL_SECONDS: u64 = 3600;
 /// How long the pipes are given to reach their end after the group was killed.
 const DRAIN_GRACE: Duration = Duration::from_millis(250);
+#[cfg(unix)]
+const STOP_GRACE: Duration = Duration::from_millis(100);
+#[cfg(unix)]
+const STOP_POLL: Duration = Duration::from_millis(10);
 
 /// Split with POSIX quoting, never through a shell.
 ///
@@ -173,6 +180,7 @@ pub async fn run_command(
 struct Shared {
     stopping: AtomicBool,
     pid: AtomicU32,
+    shutdown: Notify,
 }
 
 impl Shared {
@@ -238,6 +246,7 @@ async fn run_command_shared(
 
     // The process id is recorded before the first await, so a shutdown always finds the child.
     let pid = child.id().unwrap_or(0);
+    let flight = ProcessCapture::spawned("status_command", "status_command", child.id());
     shared.record(pid);
 
     let stdin_pipe = child.stdin.take();
@@ -249,34 +258,69 @@ async fn run_command_shared(
     let stderr_reader = tokio::spawn(read_capped(stderr_pipe, limits.stderr_bytes, pid));
 
     // A shutdown that arrived while the child was starting kills the group now.
-    if shared.stopping() {
-        kill_group(pid);
+    let stopped_during_startup = shared.stopping();
+    if stopped_during_startup {
+        kill_group(pid, "start_race");
     }
 
     // One deadline for the whole run.
     let deadline = tokio::time::Instant::now() + limits.timeout;
-    let waited = tokio::time::timeout_at(deadline, child.wait()).await;
-    // The leader is gone: the group dies with it, so a helper holding the pipes cannot keep
-    // the run waiting for its end.
-    kill_group(pid);
+    let waited = tokio::select! {
+        biased;
+        () = shared.shutdown.notified(), if !stopped_during_startup => Err("shutdown"),
+        result = tokio::time::timeout_at(deadline, child.wait()) => result.map_err(|_| "timeout"),
+    };
+    let stop_reason = waited.as_ref().err().copied();
+    let status = match waited {
+        Ok(status) => {
+            // Clean up helpers holding pipes after exit, or the group if waiting failed.
+            let reason = if status.is_ok() {
+                "normal_exit"
+            } else {
+                "shutdown"
+            };
+            kill_group(pid, reason);
+            status.map(Some)
+        }
+        Err(reason) => {
+            stop_politely(pid, &mut child, reason).await;
+            Ok(None)
+        }
+    };
     let _ = child.start_kill();
     shared.clear();
 
-    let status = match waited {
-        Ok(Ok(status)) => Some(status),
-        Ok(Err(error)) => {
-            // The wait itself failed: the child is gone and its status is unknown.
-            return result_of(Failure::SpawnFailed(error.to_string()));
-        }
-        Err(_) => None,
-    };
     // The pipes reach their end now that the group is gone.
     let (stdout, stdout_overflow) = drain(stdout_reader).await;
     let (stderr, stderr_overflow) = drain(stderr_reader).await;
     let _ = drain(writer).await;
 
-    let Some(status) = status else {
+    let status = status.map(|status| status.or_else(|| child.try_wait().ok().flatten()));
+    if let Some(flight) = flight {
+        let exit = status.as_ref().ok().and_then(|value| *value);
+        flight.exited(
+            exit.and_then(|status| status.code()),
+            exit.is_some_and(|status| !status.success())
+                && stop_reason.is_none()
+                && !stdout_overflow
+                && !stderr_overflow
+                && !shared.stopping(),
+            Stream::text(&stdout, stdout_overflow),
+            Stream::text(&stderr, stderr_overflow),
+        );
+    }
+    let status = match status {
+        Ok(status) => status,
+        Err(error) => return result_of(Failure::SpawnFailed(error.to_string())),
+    };
+    if stop_reason == Some("timeout") {
         return result_of(Failure::TimedOut);
+    }
+    let Some(status) = status else {
+        return result_of(Failure::NonzeroExit {
+            code: None,
+            stderr_line: first_stderr_line(&stderr),
+        });
     };
     if !stdout_overflow
         && !stderr_overflow
@@ -346,7 +390,7 @@ where
     }
     if buffer.len() > cap {
         // The cap is passed: the group dies now, so the other pipe reaches its end.
-        kill_group(pid);
+        kill_group(pid, "byte_cap");
         return (buffer, true);
     }
     (buffer, false)
@@ -385,20 +429,55 @@ fn first_stderr_line(stderr: &[u8]) -> Option<String> {
 
 /// Kill a whole process group, ignoring a group that is already gone.
 #[cfg(unix)]
-fn kill_group(pid: u32) {
-    let Ok(raw) = i32::try_from(pid) else {
-        return;
-    };
-    let Some(process) = rustix::process::Pid::from_raw(raw) else {
-        return;
-    };
-    // ESRCH means the group is gone; EPERM means the id belongs to another user.
-    let _ = rustix::process::kill_process_group(process, rustix::process::Signal::KILL);
+fn kill_group(pid: u32, reason: &'static str) {
+    signal_group(pid, rustix::process::Signal::KILL, "SIGKILL", reason);
+}
+
+#[cfg(unix)]
+fn group(pid: u32) -> Option<rustix::process::Pid> {
+    rustix::process::Pid::from_raw(i32::try_from(pid).ok()?)
+}
+
+#[cfg(unix)]
+fn signal_group(
+    pid: u32,
+    signal: rustix::process::Signal,
+    name: &'static str,
+    reason: &'static str,
+) {
+    if let Some(group) = group(pid)
+        && rustix::process::kill_process_group(group, signal).is_ok()
+    {
+        ProcessCapture::stop_for("status_command", pid, name, reason);
+    }
+}
+
+#[cfg(unix)]
+async fn stop_politely(pid: u32, child: &mut tokio::process::Child, reason: &'static str) {
+    use rustix::{io::Errno, process::Signal};
+    use tokio::time::{Instant, sleep_until};
+
+    let Some(group) = group(pid) else { return };
+    signal_group(pid, Signal::TERM, "SIGTERM", reason);
+    let deadline = Instant::now() + STOP_GRACE;
+    loop {
+        // Reap the leader before probing so its zombie cannot keep the group alive.
+        let _ = child.try_wait();
+        if rustix::process::test_kill_process_group(group) == Err(Errno::SRCH) {
+            return;
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            kill_group(pid, reason);
+            return;
+        }
+        sleep_until((now + STOP_POLL).min(deadline)).await;
+    }
 }
 
 /// Kill a whole process group: nothing to kill away from Unix.
 #[cfg(not(unix))]
-fn kill_group(_pid: u32) {}
+fn kill_group(_pid: u32, _reason: &'static str) {}
 
 /// The result of a run that failed.
 fn result_of(failure: Failure) -> CommandResult {
@@ -585,14 +664,11 @@ impl StatusCommandService {
         self.policy.next_wake(now)
     }
 
-    /// Kill a command in flight and return when it is dead.
+    /// Stop a command in flight and return when it is dead.
     pub async fn shutdown(&mut self) {
         self.stopped = true;
         self.shared.stopping.store(true, Ordering::SeqCst);
-        let pid = self.shared.take();
-        if pid != 0 {
-            kill_group(pid);
-        }
+        self.shared.shutdown.notify_one();
         if let Some(task) = self.task.take() {
             let _ = task.await;
         }
@@ -601,9 +677,10 @@ impl StatusCommandService {
 
 impl Drop for StatusCommandService {
     fn drop(&mut self) {
+        self.shared.stopping.store(true, Ordering::SeqCst);
         let pid = self.shared.take();
         if pid != 0 {
-            kill_group(pid);
+            kill_group(pid, "drop");
         }
     }
 }

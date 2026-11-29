@@ -6,7 +6,7 @@ mod fields;
 mod state;
 mod text;
 pub use fields::*;
-pub use state::MemoryState;
+pub use state::{MemoryState, SecretEditorView};
 pub use text::*;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -283,6 +283,7 @@ pub struct MemoryView {
     pub confirm: Option<ConfirmView>,
     pub following: Option<FollowView>,
     pub editing: bool,
+    pub secret_editor: Option<SecretEditorView>,
     pub footer: Vec<(String, String)>,
 }
 #[derive(Clone, Debug, PartialEq)]

@@ -16,7 +16,7 @@ use talaria_core::fleet::{
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
 
-use super::client::{Initialization, Transport, decode_update, read_output, safe_text};
+use super::client::{Initialization, Transport, decode_update, safe_text};
 use super::powers::{PowerEvent, PowerManager};
 use super::{AcpAgentEntry, AcpConfig};
 use crate::fleet::{FleetHandle, FleetReporter, FleetSnapshot};
@@ -387,6 +387,7 @@ impl Worker {
 
     async fn run(mut self) {
         let mut ticks = tokio::time::interval(Duration::from_millis(100));
+        let mut stderr = self.transport.stderr.clone();
         enum Event {
             Command(Option<WorkerCommand>),
             Frame(Result<Option<Value>, AcpError>),
@@ -397,8 +398,8 @@ impl Worker {
         loop {
             let event = tokio::select! {
                 command = self.commands.recv() => Event::Command(command),
-                frame = read_output(&mut self.transport.output, &mut self.transport.read_buffer) => Event::Frame(frame),
-                changed = self.transport.stderr.changed(), if self.stderr_open => Event::Diagnostic(changed.is_ok()),
+                frame = self.transport.read() => Event::Frame(frame),
+                changed = stderr.changed(), if self.stderr_open => Event::Diagnostic(changed.is_ok()),
                 power = self.power_rx.recv() => Event::Power(power),
                 _ = ticks.tick() => Event::Tick,
             };
@@ -415,18 +416,16 @@ impl Worker {
                 }
                 Event::Frame(Ok(Some(frame))) => self.frame(frame).await,
                 Event::Frame(Ok(None)) => {
-                    let status = match tokio::time::timeout(
-                        Duration::from_secs(1),
-                        self.transport.child.wait(),
-                    )
-                    .await
-                    {
-                        Ok(status) => status.ok(),
-                        Err(_) => {
-                            self.transport.terminate().await;
-                            None
-                        }
-                    };
+                    let status =
+                        match tokio::time::timeout(Duration::from_secs(1), self.transport.wait())
+                            .await
+                        {
+                            Ok(status) => status.ok(),
+                            Err(_) => {
+                                self.transport.terminate().await;
+                                None
+                            }
+                        };
                     let reason = status.and_then(|s| s.code()).map_or_else(
                         || "agent process exited (signal)".to_owned(),
                         |code| format!("agent process exited (code {code})"),
@@ -440,7 +439,7 @@ impl Worker {
                     return;
                 }
                 Event::Diagnostic(true) => {
-                    let text = self.transport.stderr.borrow_and_update().clone();
+                    let text = stderr.borrow_and_update().clone();
                     if !text.is_empty() {
                         self.fleet.diagnostic(&text);
                     }

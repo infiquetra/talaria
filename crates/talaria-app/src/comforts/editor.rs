@@ -8,6 +8,8 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+use crate::child_flight::{ProcessCapture, Stream};
+
 /// Why an editor command could not be read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EditorError {
@@ -91,7 +93,23 @@ pub fn edit_draft(argv: &[String], draft: &str, cwd: &Path, tmp_dir: &Path) -> E
         .stdin(Stdio::inherit())
         .stdout(Stdio::inherit())
         .stderr(Stdio::inherit())
-        .status();
+        .spawn()
+        .and_then(|mut child| {
+            let flight = ProcessCapture::spawned("editor", "external_editor", Some(child.id()));
+            let status = child.wait();
+            if let Some(flight) = flight {
+                flight.exited(
+                    status
+                        .as_ref()
+                        .ok()
+                        .and_then(std::process::ExitStatus::code),
+                    status.as_ref().is_ok_and(|status| !status.success()),
+                    Stream::default(),
+                    Stream::default(),
+                );
+            }
+            status
+        });
     let status = match status {
         Ok(status) => status,
         Err(error) => {

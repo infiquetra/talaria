@@ -41,7 +41,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::connect::{ConnectionParts, WsSink};
-use crate::record::Recorder;
+use crate::record::{FlightSocket, Recorder};
 use hermes_contract::events::EventFrame;
 use hermes_contract::events::ServerRequest as ContractServerRequest;
 
@@ -92,6 +92,8 @@ pub enum CloseReason {
     Overloaded,
     /// The socket ended without a close frame, or the read failed.
     Error(std::io::ErrorKind),
+    /// The gateway advertised heartbeats and stopped responding.
+    HeartbeatTimeout,
     /// [`Client::replace_connection`] retired this generation.
     Replaced,
     /// [`Client::close`] ended the client.
@@ -494,6 +496,14 @@ impl Client {
             .send(Command::Replace(Box::new(parts), sender))
             .map_err(|_| ClientClosed)?;
         receiver.await.unwrap_or(Err(ClientClosed))
+    }
+
+    /// End the silent generation. Its closure tells the link to start reconnecting.
+    pub(crate) fn heartbeat_timed_out(&self, generation: Generation) {
+        let _ = self
+            .handle
+            .sender
+            .send(Command::HeartbeatTimeout(generation));
     }
 
     /// End the client. Pending calls become unknown. Open responders become [`RespondError::Cancelled`].
@@ -1398,6 +1408,7 @@ enum Command {
         Box<ConnectionParts>,
         oneshot::Sender<Result<Generation, ClientClosed>>,
     ),
+    HeartbeatTimeout(Generation),
     Close(Option<oneshot::Sender<()>>),
     Gone,
     Stats(oneshot::Sender<ChannelStats>),
@@ -1475,6 +1486,7 @@ struct Transport {
     writer: mpsc::UnboundedSender<WriteJob>,
     reader_task: JoinHandle<()>,
     writer_task: JoinHandle<()>,
+    flight: Option<FlightSocket>,
 }
 impl Drop for Transport {
     fn drop(&mut self) {
@@ -1484,11 +1496,18 @@ impl Drop for Transport {
 }
 
 impl Transport {
-    async fn stop(mut self) {
+    async fn stop(mut self, reason: CloseReason) {
         self.reader_task.abort();
         self.writer_task.abort();
         let _ = (&mut self.reader_task).await;
         let _ = (&mut self.writer_task).await;
+        if let Some(flight) = &self.flight {
+            let unexpected = !matches!(reason, CloseReason::Replaced | CloseReason::ClientClosed);
+            match reason {
+                CloseReason::HeartbeatTimeout => flight.disconnect("heartbeat_timeout", unexpected),
+                _ => flight.disconnect(&format!("{reason:?}"), unexpected),
+            }
+        }
     }
 
     fn start(
@@ -1504,16 +1523,21 @@ impl Transport {
             mut sink,
             mut stream,
             buffered,
+            flight,
             ..
         } = parts;
         let (writer, mut jobs) = mpsc::unbounded_channel::<WriteJob>();
         let read_events = events.clone();
+        let read_flight = flight.clone();
         let reader_task = tokio::spawn(async move {
             let reason = loop {
                 match stream.next().await {
                     Some(Ok(Message::Text(text))) => { if let Some(recorder) = &read_recorder { recorder.record_inbound(generation.0, &text); }
+                        if let Some(flight) = &read_flight { flight.inbound(text.as_bytes()); }
                         if read_events.send(SocketEvent::Frame(generation, text.as_bytes().to_vec())).is_err() { return; } },
-                    Some(Ok(Message::Binary(bytes))) => { if read_events.send(SocketEvent::Frame(generation, bytes.to_vec())).is_err() { return; } },
+                    Some(Ok(Message::Binary(bytes))) => {
+                        if let Some(flight) = &read_flight { flight.inbound(&bytes); }
+                        if read_events.send(SocketEvent::Frame(generation, bytes.to_vec())).is_err() { return; } },
                     Some(Ok(Message::Close(frame))) => { let reason = match frame {
                         Some(frame) if u16::from(frame.code) == 1011 => CloseReason::Overloaded,
                         frame => CloseReason::RemoteClosed { code: frame.map(|frame| u16::from(frame.code)) },
@@ -1526,6 +1550,7 @@ impl Transport {
             };
             let _ = read_events.send(SocketEvent::Closed(generation, reason));
         });
+        let write_flight = flight.clone();
         let writer_task = tokio::spawn(async move {
             while let Some(WriteJob {
                 text,
@@ -1552,6 +1577,9 @@ impl Transport {
                 }
                 if let Some(recorder) = &recorder {
                     recorder.record_outbound(generation.0, &text);
+                }
+                if let Some(flight) = &write_flight {
+                    flight.outbound(&text);
                 }
                 let result = write_frame(&mut sink, generation, &text).await;
                 drop(text);
@@ -1588,6 +1616,7 @@ impl Transport {
                 writer,
                 reader_task,
                 writer_task,
+                flight,
             },
             buffered,
         )
@@ -1680,7 +1709,7 @@ impl Actor {
         let generation = Generation(self.generation.load(Ordering::SeqCst));
         let effects = self.state.begin_generation(generation);
         self.effects(effects);
-        self.disconnect_writer().await;
+        self.disconnect_writer(CloseReason::Replaced).await;
         let (transport, buffered) =
             Transport::start(parts, generation, events.clone(), self.recorder.clone());
         self.transport = Some(transport);
@@ -1689,9 +1718,9 @@ impl Actor {
         }
     }
 
-    async fn disconnect_writer(&mut self) {
+    async fn disconnect_writer(&mut self, reason: CloseReason) {
         if let Some(transport) = self.transport.take() {
-            transport.stop().await;
+            transport.stop(reason).await;
         }
         self.finish_answers();
     }
@@ -1758,7 +1787,7 @@ impl Actor {
     async fn shutdown(&mut self) {
         let effects = self.state.close_client();
         self.effects(effects);
-        self.disconnect_writer().await;
+        self.disconnect_writer(CloseReason::ClientClosed).await;
     }
 
     async fn command(&mut self, command: Command, events: &mpsc::UnboundedSender<SocketEvent>) {
@@ -1804,6 +1833,10 @@ impl Actor {
                 self.generation.fetch_add(1, Ordering::SeqCst);
                 self.install(*parts, events).await;
                 let _ = result.send(Ok(self.state.stats.generation));
+            }
+            Command::HeartbeatTimeout(generation) => {
+                self.end_connection(generation, CloseReason::HeartbeatTimeout)
+                    .await;
             }
             Command::Close(result) => {
                 self.shutdown().await;
@@ -1901,7 +1934,7 @@ impl Actor {
         let effects = self.state.on_closed(generation, reason);
         self.effects(effects);
         if generation == self.state.stats.generation {
-            self.disconnect_writer().await;
+            self.disconnect_writer(reason).await;
         }
     }
 
@@ -2257,7 +2290,7 @@ mod tests {
             .expect("request")
             .state
             .store(ANSWERED, Ordering::SeqCst);
-        actor.disconnect_writer().await;
+        actor.disconnect_writer(CloseReason::ClientClosed).await;
         assert_eq!(result.await.expect("answer completion"), Ok(()));
         assert!(matches!(
             actor.state.answer(

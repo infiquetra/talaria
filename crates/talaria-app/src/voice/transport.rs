@@ -1,6 +1,6 @@
 //! Workstation audio transport.
 
-use std::process::Stdio;
+use std::process::{ExitStatus, Stdio};
 
 pub fn remote_audio_allowed(remote: bool, opt_in: bool) -> bool {
     !remote || opt_in
@@ -12,6 +12,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child as AsyncChild, ChildStdin, Command as AsyncCommand};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
+
+use crate::child_flight::{ProcessCapture, Stream};
 
 const AUDIO_LIMIT: usize = 16 * 1024 * 1024;
 const CAPTURE_LIMIT: Duration = Duration::from_secs(120);
@@ -48,9 +50,9 @@ fn spawn_helper(mut command: AsyncCommand) -> io::Result<AsyncChild> {
     unreachable!("loop returns on success or final attempt")
 }
 
-async fn kill_and_reap(child: &mut AsyncChild, budget: Duration) -> bool {
+async fn kill_and_reap(child: &mut AsyncChild, budget: Duration) -> Option<ExitStatus> {
     let _ = child.start_kill();
-    matches!(tokio::time::timeout(budget, child.wait()).await, Ok(Ok(_)))
+    tokio::time::timeout(budget, child.wait()).await.ok()?.ok()
 }
 
 #[derive(Debug)]
@@ -114,6 +116,7 @@ impl Capture {
         let mut cmd = command(argv)?;
         cmd.stdin(Stdio::piped()).stdout(Stdio::piped());
         let mut child = spawn_helper(cmd)?;
+        let flight = ProcessCapture::spawned("voice", "capture_helper", child.id());
         let mut stdout = child
             .stdout
             .take()
@@ -129,6 +132,8 @@ impl Capture {
             tokio::pin!(deadline);
             let mut bytes = Vec::new();
             let mut buffer = [0_u8; 8192];
+            let mut stdout_bytes = 0usize;
+            let mut exit_status = None;
             let result = loop {
                 tokio::select! {
                     _ = cancelled.recv() => break Err(io::Error::new(io::ErrorKind::Interrupted, "capture cancelled")),
@@ -136,7 +141,10 @@ impl Capture {
                     _ = request.recv() => break Ok(()),
                     read = stdout.read(&mut buffer) => match read {
                         Ok(0) => break Err(io::Error::new(io::ErrorKind::UnexpectedEof, "capture helper exited before stop")),
-                        Ok(count) => if let Err(error) = append_audio(&mut bytes, &buffer[..count]) { break Err(error); },
+                        Ok(count) => {
+                            stdout_bytes += count;
+                            if let Err(error) = append_audio(&mut bytes, &buffer[..count]) { break Err(error); }
+                        }
                         Err(error) => break Err(error),
                     },
                 }
@@ -154,9 +162,11 @@ impl Capture {
                         if count == 0 {
                             break;
                         }
+                        stdout_bytes += count;
                         append_audio(&mut bytes, &buffer[..count])?;
                     }
                     let status = child.wait().await?;
+                    exit_status = Some(status);
                     if !status.success() {
                         return Err(io::Error::other("capture helper failed"));
                     }
@@ -171,14 +181,32 @@ impl Capture {
                 },
                 Err(error) => Err(error),
             };
-            if result.is_err() {
+            let mut crashed = exit_status.is_some_and(|status| !status.success());
+            if let Err(error) = &result {
                 let remaining =
                     Duration::from_millis(500).saturating_sub(stopping_started.elapsed());
                 let budget = remaining.min(Duration::from_millis(450));
-                if !kill_and_reap(&mut child, budget).await {
+                if exit_status.is_none() {
+                    exit_status = child.try_wait().ok().flatten();
+                    crashed = exit_status.is_some_and(|status| !status.success());
+                }
+                if exit_status.is_none() {
+                    if let Some(flight) = &flight {
+                        let reason = match error.kind() {
+                            io::ErrorKind::TimedOut => "timeout",
+                            io::ErrorKind::InvalidData => "byte_cap",
+                            _ => "shutdown",
+                        };
+                        flight.stop("SIGKILL", reason);
+                    }
+                    exit_status = kill_and_reap(&mut child, budget).await;
+                }
+                if exit_status.is_none() {
+                    record_exit(flight, None, false, stdout_bytes);
                     return Err(io::Error::other(CaptureUnreaped));
                 }
             }
+            record_exit(flight, exit_status, crashed, stdout_bytes);
             result
         });
         Ok(Self {
@@ -235,6 +263,7 @@ pub struct Playback {
     stdin: Option<ChildStdin>,
     stop: mpsc::UnboundedSender<()>,
     requests: mpsc::UnboundedReceiver<()>,
+    flight: Option<ProcessCapture>,
 }
 
 /// Independent playback control, usable while audio is being written.
@@ -252,6 +281,7 @@ impl Playback {
         let mut cmd = command(argv)?;
         cmd.stdin(Stdio::piped()).stdout(Stdio::null());
         let mut child = spawn_helper(cmd)?;
+        let flight = ProcessCapture::spawned("voice", "playback_helper", child.id());
         let stdin = child.stdin.take();
         let (stop, requests) = mpsc::unbounded_channel();
         Ok(Self {
@@ -259,6 +289,7 @@ impl Playback {
             stdin,
             stop,
             requests,
+            flight,
         })
     }
 
@@ -273,7 +304,7 @@ impl Playback {
             .ok_or_else(|| io::Error::new(io::ErrorKind::BrokenPipe, "playback closed"))?;
         let result = tokio::select! {
             _ = self.requests.recv() => {
-                if !kill_and_reap(&mut self.child, Duration::from_millis(100)).await {
+                if self.stop_child().await.is_none() {
                     return Err(io::Error::other(PlaybackUnreaped));
                 }
                 return Err(io::Error::new(io::ErrorKind::Interrupted, "playback stopped"));
@@ -286,6 +317,7 @@ impl Playback {
             } => result,
         };
         let status = result?;
+        record_exit(self.flight.take(), Some(status), !status.success(), 0);
         if !status.success() {
             return Err(io::Error::other("playback helper failed"));
         }
@@ -294,10 +326,59 @@ impl Playback {
 
     pub async fn close(&mut self) -> io::Result<()> {
         self.stdin.take();
-        if kill_and_reap(&mut self.child, Duration::from_millis(100)).await {
+        if self.stop_child().await.is_some() {
             Ok(())
         } else {
             Err(io::Error::other(PlaybackUnreaped))
         }
+    }
+
+    async fn stop_child(&mut self) -> Option<ExitStatus> {
+        let observed = self.child.try_wait().ok().flatten();
+        if let Some(flight) = &self.flight
+            && observed.is_none()
+        {
+            flight.stop("SIGKILL", "shutdown");
+        }
+        let status = kill_and_reap(&mut self.child, Duration::from_millis(100)).await;
+        if status.is_some() {
+            let crashed = observed.is_some_and(|status| !status.success());
+            record_exit(self.flight.take(), status, crashed, 0);
+        }
+        status
+    }
+}
+
+impl Drop for Playback {
+    fn drop(&mut self) {
+        let Some(flight) = self.flight.take() else {
+            return;
+        };
+        let status = self.child.try_wait().ok().flatten();
+        if status.is_none() {
+            flight.stop("SIGKILL", "drop");
+        }
+        record_exit(
+            Some(flight),
+            status,
+            status.is_some_and(|status| !status.success()),
+            0,
+        );
+    }
+}
+
+fn record_exit(
+    flight: Option<ProcessCapture>,
+    status: Option<ExitStatus>,
+    crashed: bool,
+    stdout: usize,
+) {
+    if let Some(flight) = flight {
+        flight.exited(
+            status.and_then(|status| status.code()),
+            crashed,
+            Stream::counted(stdout),
+            Stream::default(),
+        );
     }
 }

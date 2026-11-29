@@ -731,6 +731,7 @@ impl WorkflowConnection {
         let mut connection = hermes_client::connect(&endpoint, ticket)
             .await
             .map_err(|e| e.to_string())?;
+        connection.set_flight_role(hermes_client::record::FlightRole::Side);
         hermes_client::handshake(&mut connection)
             .await
             .map_err(|e| e.to_string())?;

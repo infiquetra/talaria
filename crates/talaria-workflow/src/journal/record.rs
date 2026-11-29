@@ -126,6 +126,8 @@ macro_rules! records {
 }
 records! {
     RunStarted {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        flight_id: Option<String>,
         run_id: String,
         script_sha256: String,
     },

@@ -1720,6 +1720,7 @@ pub fn entry(args: &[String]) -> u8 {
             return code;
         }
     };
+    crate::args::start_flight("workflow");
     match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()

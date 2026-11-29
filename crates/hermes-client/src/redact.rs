@@ -6,38 +6,22 @@
 //! position, the ticket subprotocol, and answers to server requests by correlation.
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::LazyLock;
 
-use regex::Regex;
 use serde_json::{Map, Value};
+
+use flight_recorder::redact::{
+    MAX_EMBEDDED_JSON_BYTES, MAX_EMBEDDED_JSON_DEPTH, TICKET_PREFIX, clean_url, is_free_text_key,
+    may_hold_unparsed_url, parse_embedded_json,
+};
+pub use flight_recorder::redact::{
+    REDACTED, ScanHit, is_loopback_host, is_suspicious_key, redact_url, scan_for_secrets,
+    scan_literals,
+};
 
 use crate::record::RecordError;
 
-/// The marker that stands where a value was withheld.
-pub const REDACTED: &str = "[redacted]";
-
-/// The percent-encoded marker that stands where part of a URL was withheld.
-const URL_MARK: &str = "%5Bredacted%5D";
-
-/// A ticket travels as this subprotocol; any string holding it is withheld.
-const TICKET_PREFIX: &str = "hermes-gateway-ticket.";
-
 /// The most open server requests the redactor remembers. The oldest is dropped first.
 const OPEN_REQUEST_LIMIT: usize = 1_024;
-
-/// JSON text stored inside a string is read only this many levels deep.
-const MAX_EMBEDDED_JSON_DEPTH: usize = 8;
-
-/// A string longer than this is not parsed as nested JSON.
-const MAX_EMBEDDED_JSON_BYTES: usize = 1_048_576;
-
-/// Names withheld by exact name at any depth: free text in a snapshot's `info` block.
-const FREE_TEXT: [&str; 4] = [
-    "system_prompt",
-    "credential_hint",
-    "launch_request",
-    "connect_url",
-];
 
 /// Each method and the keys withheld at any depth below its `params`.
 const DENY_SET: &[(&str, &[&str])] = &[
@@ -94,22 +78,15 @@ pub struct Redacted {
     pub parse_error: Option<String>,
 }
 
-/// One scan finding. Never holds the matched text.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ScanHit {
-    pub line: usize,
-    pub rule: &'static str,
-}
-
 /// The ids of open server requests, keyed by the id's JSON text, oldest first.
 #[derive(Debug, Default)]
-struct OpenRequests {
+pub(crate) struct OpenRequests {
     methods: HashMap<String, String>,
     order: VecDeque<String>,
 }
 
 impl OpenRequests {
-    fn remember(&mut self, id: &Value, method: &str) {
+    pub(crate) fn remember(&mut self, id: &Value, method: &str) {
         let key = id.to_string();
         if self.methods.contains_key(&key) {
             // A re-delivered request keeps the method it had and becomes the newest.
@@ -126,7 +103,7 @@ impl OpenRequests {
         }
     }
 
-    fn take(&mut self, id: &Value) -> Option<String> {
+    pub(crate) fn take(&mut self, id: &Value) -> Option<String> {
         let key = id.to_string();
         let method = self.methods.remove(&key)?;
         self.order.retain(|known| known != &key);
@@ -203,7 +180,7 @@ impl Redactor {
                 _ => Err(error),
             }
         });
-        let mut frame: Value = match parsed {
+        let frame: Value = match parsed {
             Ok(frame) => frame,
             Err(error) => {
                 // serde_json's message is a position and an expectation; it never quotes input.
@@ -214,6 +191,10 @@ impl Redactor {
                 };
             }
         };
+        self.redact_decoded(frame, outbound)
+    }
+
+    pub(crate) fn redact_decoded(&mut self, mut frame: Value, outbound: bool) -> Redacted {
         if !outbound {
             self.learn(&frame);
         }
@@ -242,10 +223,33 @@ impl Redactor {
     }
 
     /// Fill and empty the open-request map from one inbound frame (a batch is its elements).
-    fn learn(&mut self, frame: &Value) {
+    pub(crate) fn learn(&mut self, frame: &Value) {
         match frame {
             Value::Array(items) => items.iter().for_each(|item| self.learn_one(item)),
             other => self.learn_one(other),
+        }
+    }
+
+    pub(crate) fn server_method(&self, id: &Value) -> Option<&str> {
+        self.open.methods.get(&id.to_string()).map(String::as_str)
+    }
+
+    pub(crate) fn forget_answers(&mut self, frame: &Value) {
+        match frame {
+            Value::Array(items) => items.iter().for_each(|item| self.forget_answers(item)),
+            Value::Object(object) => {
+                let id = match object.get("method").and_then(Value::as_str) {
+                    Some("request.answer") => frame.pointer("/params/id"),
+                    None if object.contains_key("result") || object.contains_key("error") => {
+                        object.get("id")
+                    }
+                    _ => None,
+                };
+                if let Some(id) = id {
+                    self.open.take(id);
+                }
+            }
+            _ => {}
         }
     }
 
@@ -311,7 +315,7 @@ fn server_request(object: &Map<String, Value>) -> Option<(&Value, &str)> {
 }
 
 /// The keys a listed method withholds below its `params`.
-fn deny_keys(method: &str) -> Option<&'static [&'static str]> {
+pub(crate) fn deny_keys(method: &str) -> Option<&'static [&'static str]> {
     DENY_SET
         .iter()
         .find(|(listed, _)| *listed == method)
@@ -392,7 +396,7 @@ impl Walk<'_> {
                 return false;
             };
             if self.json_depth >= MAX_EMBEDDED_JSON_DEPTH || text.len() > MAX_EMBEDDED_JSON_BYTES {
-                if embedded_json_unreadable(text) {
+                if may_hold_unparsed_url(text) {
                     EmbeddedDecision::Withhold
                 } else {
                     EmbeddedDecision::Leave
@@ -477,7 +481,7 @@ impl Walk<'_> {
     fn by_name(&mut self, key: &str, child: &mut Value, path: &str, rules: &Rules) -> bool {
         if let Some((_, method)) = rules.iter().rev().find(|(name, _)| *name == key) {
             self.withhold(child, path, format!("deny-set:{method}"));
-        } else if FREE_TEXT.contains(&key) {
+        } else if is_free_text_key(key) {
             self.withhold(child, path, "free-text".into());
         } else if is_suspicious_key(key) {
             self.withhold(child, path, "suspicious-key".into());
@@ -559,52 +563,6 @@ fn escape(key: &str) -> String {
     out
 }
 
-// ---------------------------------------------------------------------------------------------
-// The key-name net
-// ---------------------------------------------------------------------------------------------
-
-static CAMEL_BOUNDARY: LazyLock<Regex> = LazyLock::new(|| compile(r"([a-z0-9])([A-Z])"));
-
-/// The patterns as written, applied to the camel-normalized name.
-static CAMEL_NET: LazyLock<Regex> = LazyLock::new(|| {
-    compile(
-        r"(?i)^(.*[-_])?(pass(word|phrase)|credentials?|authorization|(api|private|public|access|secret|signing)[-_]?keys?|token|ticket)$|secret",
-    )
-});
-
-/// The same patterns without the prefix group, so they match a squashed name as a suffix.
-static SQUASHED_NET: LazyLock<Regex> = LazyLock::new(|| {
-    compile(
-        r"(?i)(pass(word|phrase)|credentials?|authorization|(api|private|public|access|secret|signing)keys?|token|ticket)$|secret",
-    )
-});
-
-fn compile(pattern: &str) -> Regex {
-    // The patterns are constants that the tests exercise; a bad one is a build defect.
-    Regex::new(pattern).unwrap_or_else(|_| unreachable!("a constant pattern compiles"))
-}
-
-/// True when a key name is credential shaped, in its camel-normalized or squashed form.
-pub fn is_suspicious_key(key: &str) -> bool {
-    if key.is_empty() {
-        return false;
-    }
-    let camel = CAMEL_BOUNDARY.replace_all(key, "${1}_${2}").to_lowercase();
-    if CAMEL_NET.is_match(&camel) {
-        return true;
-    }
-    let squashed: String = key
-        .chars()
-        .filter(char::is_ascii_alphanumeric)
-        .collect::<String>()
-        .to_lowercase();
-    SQUASHED_NET.is_match(&squashed)
-}
-
-// ---------------------------------------------------------------------------------------------
-// URLs
-// ---------------------------------------------------------------------------------------------
-
 enum StringEdit {
     Ticket,
     Replace(String),
@@ -625,415 +583,6 @@ fn classify_string(text: &str) -> StringEdit {
     } else {
         StringEdit::Nested
     }
-}
-
-fn is_ascii_tab_or_newline(ch: char) -> bool {
-    matches!(ch, '\t' | '\n' | '\r')
-}
-
-/// The cleaned URL, or `None` when `text` is not an absolute URL with a host. Ordinary bytes
-/// are edited in place. When that edit still leaves a credential the URL parser can see, or the
-/// edit no longer parses, the whole value is withheld.
-fn clean_url(text: &str) -> Option<String> {
-    let scheme_end = text.find("://")?;
-    let parsed = url::Url::parse(text).ok()?;
-    parsed.host()?;
-    let edited = edit_url(text, scheme_end);
-    if url_rewrite_still_live(text, &edited) {
-        Some(REDACTED.to_owned())
-    } else {
-        Some(edited)
-    }
-}
-
-fn edit_url(text: &str, scheme_end: usize) -> String {
-    let (head, rest) = text.split_at(scheme_end + 3);
-    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    let (authority, tail) = rest.split_at(authority_end);
-    let mut out = String::with_capacity(text.len());
-    out.push_str(head);
-    match authority.rfind('@') {
-        Some(at) if at > 0 => {
-            out.push_str(URL_MARK);
-            out.push_str(&authority[at..]);
-        }
-        _ => out.push_str(authority),
-    }
-    let (before_fragment, fragment) = match tail.find('#') {
-        Some(hash) => (&tail[..hash], Some(&tail[hash + 1..])),
-        None => (tail, None),
-    };
-    match before_fragment.find('?') {
-        Some(question) => {
-            out.push_str(&before_fragment[..=question]);
-            let pairs: Vec<String> = before_fragment[question + 1..]
-                .split('&')
-                .map(clean_pair)
-                .collect();
-            out.push_str(&pairs.join("&"));
-        }
-        None => out.push_str(before_fragment),
-    }
-    if let Some(fragment) = fragment {
-        out.push('#');
-        out.push_str(if fragment.is_empty() { "" } else { URL_MARK });
-    }
-    out
-}
-
-fn url_rewrite_still_live(original: &str, edited: &str) -> bool {
-    if parsed_url_holds_live_secret(edited) {
-        return true;
-    }
-    !parses_with_host(edited) && parsed_url_holds_live_secret(original)
-}
-
-fn parses_with_host(text: &str) -> bool {
-    url::Url::parse(text)
-        .ok()
-        .is_some_and(|url| url.host().is_some())
-}
-
-fn clean_pair(pair: &str) -> String {
-    let Some(eq) = pair.find('=') else {
-        return pair.to_owned();
-    };
-    let (key, value) = (&pair[..eq], &pair[eq + 1..]);
-    // The URL parser drops ASCII tab and newline before it splits parameters, then decodes
-    // `+` and percent-escapes. Classify the key the same way, and keep its original spelling.
-    if credential_query_key(&form_query_name(key)) && !value.is_empty() {
-        format!("{key}={URL_MARK}")
-    } else {
-        pair.to_owned()
-    }
-}
-
-/// The form-urlencoded name of a raw query key.
-fn form_query_name(key: &str) -> String {
-    let stripped: String = key
-        .chars()
-        .filter(|ch| !is_ascii_tab_or_newline(*ch))
-        .collect();
-    percent_decode(&stripped.replace('+', " ")).to_lowercase()
-}
-
-/// A query key whose value is a credential. `state` and `code` are named
-/// outright: the key-name net does not match either OAuth parameter.
-fn credential_query_key(decoded: &str) -> bool {
-    matches!(decoded, "token" | "ticket" | "internal" | "state" | "code")
-        || is_suspicious_key(decoded)
-}
-
-fn percent_decode(text: &str) -> String {
-    let bytes = text.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut index = 0;
-    while index < bytes.len() {
-        if bytes[index] == b'%'
-            && index + 2 < bytes.len()
-            && let Some(byte) = std::str::from_utf8(&bytes[index + 1..index + 3])
-                .ok()
-                .and_then(|hex| u8::from_str_radix(hex, 16).ok())
-        {
-            out.push(byte);
-            index += 3;
-            continue;
-        }
-        out.push(bytes[index]);
-        index += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
-/// The URL with any credential withheld, or `[redacted]` when the input is not an absolute URL.
-/// Used for the header endpoint.
-pub fn redact_url(url: &str) -> String {
-    clean_url(url).unwrap_or_else(|| REDACTED.to_owned())
-}
-
-// ---------------------------------------------------------------------------------------------
-// The secret scan
-// ---------------------------------------------------------------------------------------------
-
-static SCAN_RULES: LazyLock<Vec<(&'static str, Regex)>> = LazyLock::new(|| {
-    [
-        ("ticket-subprotocol", r"hermes-gateway-ticket\."),
-        ("bearer", r"(?i)\bbearer\s+[A-Za-z0-9._~+/=-]{16,}"),
-        ("sk-key", r"\bsk-[A-Za-z0-9_-]{20,}"),
-        (
-            "github-token",
-            r"\bgh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{20,}",
-        ),
-        ("aws-access-key", r"\bAKIA[0-9A-Z]{16}\b"),
-        ("slack-token", r"\bxox[abprs]-[A-Za-z0-9-]{10,}"),
-        (
-            "jwt",
-            r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}",
-        ),
-        ("private-key", r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
-        ("url-userinfo", r"://[^/\s:@]+:[^/\s@]+@"),
-    ]
-    .into_iter()
-    .map(|(rule, pattern)| (rule, compile(pattern)))
-    .collect()
-});
-
-/// The lines of `text`, numbered from 1, without their line endings.
-fn numbered_lines(text: &str) -> impl Iterator<Item = (usize, &str)> {
-    text.split('\n')
-        .map(|line| line.strip_suffix('\r').unwrap_or(line))
-        .enumerate()
-        .map(|(index, line)| (index + 1, line))
-}
-
-/// Every secret-shaped string, by line and rule. A hit never carries the matched text.
-pub fn scan_for_secrets(text: &str) -> Vec<ScanHit> {
-    let mut hits = Vec::new();
-    for (line, content) in numbered_lines(text) {
-        if content.is_empty() {
-            continue;
-        }
-        for (rule, pattern) in SCAN_RULES.iter() {
-            if pattern.is_match(content) {
-                hits.push(ScanHit { line, rule });
-            }
-        }
-        if line_holds_url_secret(content) {
-            hits.push(ScanHit {
-                line,
-                rule: "url-secret-query",
-            });
-        }
-        if let Ok(value) = serde_json::from_str::<Value>(content)
-            && holds_live_suspicious_key(&value, 0)
-        {
-            hits.push(ScanHit {
-                line,
-                rule: "unredacted-suspicious-key",
-            });
-        }
-    }
-    hits
-}
-
-/// A credential in a parsed query or fragment, including one hidden by a JSON escape.
-fn line_holds_url_secret(content: &str) -> bool {
-    if text_holds_url_secret(content) {
-        return true;
-    }
-    serde_json::from_str::<Value>(content)
-        .ok()
-        .is_some_and(|value| value_holds_url_secret(&value, 0))
-}
-
-fn value_holds_url_secret(value: &Value, depth: usize) -> bool {
-    match value {
-        Value::Object(map) => map
-            .values()
-            .any(|inner| value_holds_url_secret(inner, depth)),
-        Value::Array(items) => items
-            .iter()
-            .any(|inner| value_holds_url_secret(inner, depth)),
-        Value::String(text) => {
-            text_holds_url_secret(text) || embedded_string_holds_url_secret(text, depth)
-        }
-        _ => false,
-    }
-}
-
-fn embedded_string_holds_url_secret(text: &str, depth: usize) -> bool {
-    if depth >= MAX_EMBEDDED_JSON_DEPTH || text.len() > MAX_EMBEDDED_JSON_BYTES {
-        return embedded_json_unreadable(text);
-    }
-    parse_embedded_json(text).is_some_and(|inner| value_holds_url_secret(&inner, depth + 1))
-}
-
-fn text_holds_url_secret(text: &str) -> bool {
-    const MAX_URL_CANDIDATES: usize = 64;
-
-    // Each candidate can span the rest of the text. Check the limit before parsing any of them.
-    if text.match_indices("://").nth(MAX_URL_CANDIDATES).is_some() {
-        return true;
-    }
-    if parsed_url_holds_live_secret(text) {
-        return true;
-    }
-    let mut rest = text;
-    while let Some(index) = rest.find("://") {
-        let candidate = url_candidate(&rest[scheme_start(rest, index)..]);
-        if !candidate.is_empty() && parsed_url_holds_live_secret(candidate) {
-            return true;
-        }
-        let next = index + 3;
-        if next >= rest.len() {
-            break;
-        }
-        rest = &rest[next..];
-    }
-    false
-}
-
-fn scheme_start(text: &str, scheme_sep: usize) -> usize {
-    text[..scheme_sep]
-        .char_indices()
-        .rev()
-        .take_while(|(_, ch)| ch.is_ascii_alphanumeric() || matches!(*ch, '+' | '-' | '.'))
-        .last()
-        .map(|(index, _)| index)
-        .unwrap_or(scheme_sep)
-}
-
-fn url_candidate(tail: &str) -> &str {
-    let end = tail
-        .find(|ch: char| ch.is_whitespace() || matches!(ch, '"' | '<' | '>' | '`' | '\\'))
-        .unwrap_or(tail.len());
-    let mut candidate = &tail[..end];
-    while let Some(ch) = candidate.chars().next_back() {
-        if matches!(ch, '.' | ',' | ')' | ';') {
-            candidate = &candidate[..candidate.len() - ch.len_utf8()];
-        } else {
-            break;
-        }
-    }
-    candidate
-}
-
-/// True when a parsed absolute URL still carries a credential in its query or fragment.
-fn parsed_url_holds_live_secret(text: &str) -> bool {
-    let Ok(url) = url::Url::parse(text.trim()) else {
-        return false;
-    };
-    if url.host().is_none() {
-        return false;
-    }
-    pairs_hold_live_secret(url.query_pairs())
-        || url.fragment().is_some_and(fragment_holds_live_secret)
-}
-
-fn fragment_holds_live_secret(fragment: &str) -> bool {
-    const MAX_FRAGMENT_QUERIES: usize = 16;
-
-    if pairs_hold_live_secret(url::form_urlencoded::parse(fragment.as_bytes())) {
-        return true;
-    }
-    let mut rest = fragment;
-    let mut queries = 0;
-    while let Some((_, query)) = rest.split_once('?') {
-        queries += 1;
-        if queries > MAX_FRAGMENT_QUERIES {
-            return true;
-        }
-        if pairs_hold_live_secret(url::form_urlencoded::parse(query.as_bytes())) {
-            return true;
-        }
-        rest = query;
-    }
-    false
-}
-
-fn pairs_hold_live_secret<I, K, V>(pairs: I) -> bool
-where
-    I: IntoIterator<Item = (K, V)>,
-    K: AsRef<str>,
-    V: AsRef<str>,
-{
-    pairs
-        .into_iter()
-        .any(|(key, value)| decoded_pair_is_live(key.as_ref(), value.as_ref()))
-}
-
-fn decoded_pair_is_live(key: &str, value: &str) -> bool {
-    credential_query_key(&parser_query_name(key)) && !withheld_query_value(value)
-}
-
-/// A name already decoded by the URL parser. Tabs are stripped again so a value the parser
-/// folded into `state` or `code` cannot be missed.
-fn parser_query_name(key: &str) -> String {
-    key.chars()
-        .filter(|ch| !is_ascii_tab_or_newline(*ch))
-        .collect::<String>()
-        .to_lowercase()
-}
-
-/// Empty values and the redaction marker, including a percent-encoded spelling, are clean.
-fn withheld_query_value(value: &str) -> bool {
-    if value.is_empty() {
-        return true;
-    }
-    let mut current = value.to_owned();
-    for _ in 0..3 {
-        if current == REDACTED {
-            return true;
-        }
-        let decoded = percent_decode(&current);
-        if decoded == current {
-            break;
-        }
-        current = decoded;
-    }
-    current == REDACTED
-}
-
-fn holds_live_suspicious_key(value: &Value, depth: usize) -> bool {
-    match value {
-        Value::Object(map) => map.iter().any(|(key, inner)| {
-            let live = inner
-                .as_str()
-                .is_some_and(|text| !text.is_empty() && text != REDACTED);
-            (live && is_suspicious_key(key)) || holds_live_suspicious_key(inner, depth)
-        }),
-        Value::Array(items) => items
-            .iter()
-            .any(|inner| holds_live_suspicious_key(inner, depth)),
-        Value::String(text) => {
-            if depth >= MAX_EMBEDDED_JSON_DEPTH || text.len() > MAX_EMBEDDED_JSON_BYTES {
-                return false;
-            }
-            parse_embedded_json(text)
-                .is_some_and(|inner| holds_live_suspicious_key(&inner, depth + 1))
-        }
-        _ => false,
-    }
-}
-
-fn parse_embedded_json(text: &str) -> Option<Value> {
-    if text.len() > MAX_EMBEDDED_JSON_BYTES {
-        return None;
-    }
-    let trimmed = text.trim();
-    if !(trimmed.starts_with('{') || trimmed.starts_with('[') || trimmed.starts_with('"')) {
-        return None;
-    }
-    match serde_json::from_str::<Value>(trimmed).ok()? {
-        value @ (Value::Object(_) | Value::Array(_) | Value::String(_)) => Some(value),
-        _ => None,
-    }
-}
-
-fn embedded_json_unreadable(text: &str) -> bool {
-    let trimmed = text.trim();
-    (trimmed.starts_with('{') || trimmed.starts_with('[') || trimmed.starts_with('"'))
-        && text.contains("://")
-        && (text.contains("auth_url") || text.contains("state=") || text.contains("code="))
-}
-
-/// Every line holding one of `forbidden`, with rule `forbidden-literal`.
-pub fn scan_literals(text: &str, forbidden: &[String]) -> Vec<ScanHit> {
-    let literals: Vec<&String> = forbidden.iter().filter(|text| !text.is_empty()).collect();
-    if literals.is_empty() {
-        return Vec::new();
-    }
-    numbered_lines(text)
-        .filter(|(_, content)| {
-            literals
-                .iter()
-                .any(|literal| content.contains(literal.as_str()))
-        })
-        .map(|(line, _)| ScanHit {
-            line,
-            rule: "forbidden-literal",
-        })
-        .collect()
 }
 
 /// The home directory (`HOME`), the login name (`USER`, else `LOGNAME`) and the host name of

@@ -9,6 +9,7 @@ pub mod automation;
 pub mod background;
 pub mod bg;
 pub mod capabilities;
+pub mod child_flight;
 pub mod clipboard;
 pub mod comforts;
 pub mod commands;

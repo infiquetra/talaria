@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use hermes_client::record::FlightRole;
 use hermes_client::{
     CallError, CallOptions, Client, CloseReason, ConnectOptions, DiscoverOptions, Endpoint,
     EnsurePolicy, Inbound, InboundStream, ProfileId, Purpose, Scope, TicketError, connect_with,
@@ -226,6 +227,7 @@ async fn connect_over(
     let mut connection = connect_with(endpoint, ticket, &ConnectOptions::default())
         .await
         .map_err(|error| error.to_string())?;
+    connection.set_flight_role(FlightRole::Side);
     handshake(&mut connection)
         .await
         .map_err(|error| error.to_string())?;

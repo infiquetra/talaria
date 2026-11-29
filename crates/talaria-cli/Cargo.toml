@@ -16,7 +16,7 @@ name = "talaria"
 path = "src/main.rs"
 
 [dependencies]
-flight-recorder = { path = "../flight-recorder" }
+flight-recorder.workspace = true
 url.workspace = true
 toml.workspace = true
 tokio-util.workspace = true

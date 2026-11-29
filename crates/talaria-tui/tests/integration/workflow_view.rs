@@ -88,6 +88,7 @@ fn review_lines() -> Vec<RecordLine> {
     };
     let records = [
         Record::RunStarted {
+            flight_id: None,
             run_id: "01JB2X9Q4M8Z7K3T5V6W8Y0A1C".to_string(),
             script_sha256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
                 .to_string(),
@@ -785,6 +786,7 @@ fn mixed_lines(run: RunOutcomeKind) -> Vec<RecordLine> {
     };
     let records = [
         Record::RunStarted {
+            flight_id: None,
             run_id: "01JB2X9Q4M8Z7K3T5V6W8Y0A1C".to_string(),
             script_sha256: "a".repeat(64),
         },

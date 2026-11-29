@@ -687,7 +687,7 @@ fn url_credential_under_innocent_key() {
             let frame = json!({"method": "x", "params": {
                 "url": format!("ws://h/api/ws?{key}={s}&mode=1")}});
             let r = redact(&mut redactor(), dir, &frame);
-            let want = format!("ws://h/api/ws?{key}=%5Bredacted%5D&mode=1");
+            let want = format!("ws://h/%5Bredacted%5D?{key}=%5Bredacted%5D&mode=1");
             let got = at(&r.frame, &["params", "url"]).and_then(Value::as_str);
             assert!(
                 got == Some(want.as_str()),
@@ -716,12 +716,12 @@ fn url_credential_under_innocent_key() {
         (
             "fragment",
             "ws://h/api/ws#token={S}",
-            "ws://h/api/ws#%5Bredacted%5D",
+            "ws://h/%5Bredacted%5D#%5Bredacted%5D",
         ),
         (
             "all three positions",
             "wss://u:{S}@h:9119/api/ws?token={S}&mode=1#{S}",
-            "wss://%5Bredacted%5D@h:9119/api/ws?token=%5Bredacted%5D&mode=1#%5Bredacted%5D",
+            "wss://%5Bredacted%5D@h:9119/%5Bredacted%5D?token=%5Bredacted%5D&mode=1#%5Bredacted%5D",
         ),
     ];
     for (label, input, want) in cases {
@@ -754,10 +754,14 @@ fn url_credential_under_innocent_key() {
         at(&r.frame, &["params", "urls", "0"]),
         Some(&json!("https://ok.example/a"))
     );
+    assert_eq!(
+        at(&r.frame, &["params", "urls", "1"]),
+        Some(&json!("ws://h/%5Bredacted%5D?ticket=%5Bredacted%5D"))
+    );
 
     // A URL whose credential is already withheld changes nothing and claims nothing.
     let already = json!({"method": "x", "params": {
-        "url": "ws://h/api/ws?ticket=%5Bredacted%5D"}});
+        "url": "ws://h/%5Bredacted%5D?ticket=%5Bredacted%5D"}});
     let r = redact(&mut redactor(), Dir::Out, &already);
     assert_eq!(r.frame.as_ref(), Some(&already));
     assert!(r.redactions.is_empty(), "no second withholding is reported");

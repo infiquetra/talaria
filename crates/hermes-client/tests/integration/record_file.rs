@@ -470,7 +470,7 @@ fn header_endpoint_goes_through_redact_url() {
     let (bytes, lines) = read_file(&path);
     assert_eq!(
         field(&lines[0], "endpoint"),
-        "wss://%5Bredacted%5D@host:9119/api/ws?Ticket=%5Bredacted%5D&mode=1#%5Bredacted%5D"
+        "wss://%5Bredacted%5D@host:9119/%5Bredacted%5D?Ticket=%5Bredacted%5D&mode=1#%5Bredacted%5D"
     );
     for value in [&user, &password, &ticket] {
         assert!(
@@ -519,7 +519,10 @@ fn header_endpoint_gets_substitutions() {
     .expect("create");
     recorder.finish().expect("finish");
     let (_, lines) = read_file(&path);
-    assert_eq!(field(&lines[0], "endpoint"), "ws://<gateway>/api/ws");
+    assert_eq!(
+        field(&lines[0], "endpoint"),
+        "ws://<gateway>/%5Bredacted%5D"
+    );
 }
 
 // ---- redaction paths and reasons at file level ---------------------------------------------------

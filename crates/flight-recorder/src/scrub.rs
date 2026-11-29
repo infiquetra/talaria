@@ -180,7 +180,15 @@ fn scrub_event(event: &EventRecord) -> Value {
     }
     let reasons = match event.event_name.as_str() {
         "screen.keyframe" => SCREEN_REASONS,
-        "proc.stop" => &["timeout", "shutdown", "byte_cap", "drop", "start_race"],
+        "wire.ws.disconnect" => &["heartbeat_timeout"],
+        "proc.stop" => &[
+            "normal_exit",
+            "timeout",
+            "shutdown",
+            "byte_cap",
+            "drop",
+            "start_race",
+        ],
         _ => &[],
     };
     if let Some(value) = allowed_value(event.attrs.get("reason"), reasons) {

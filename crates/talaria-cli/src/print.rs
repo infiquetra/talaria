@@ -46,6 +46,7 @@ pub fn run_print(cli: &Cli, started: Instant) -> u8 {
             return usage(&failure.what, &failure.next_step);
         }
     };
+    crate::args::start_flight("print");
     let preflight = if !launch.folder.is_dir() {
         Err(failure::folder_unreadable())
     } else {

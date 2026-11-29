@@ -1,6 +1,61 @@
 use super::*;
 use zeroize::Zeroize;
 
+const EDITOR_BYTE_LIMIT: usize = 65_536;
+
+/// The secret editor's length and caret, without its text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SecretEditorView {
+    len: usize,
+    caret: usize,
+    bytes: usize,
+}
+
+impl SecretEditorView {
+    pub(super) fn new(text: &str, cursor: usize) -> Self {
+        Self {
+            len: text.chars().count(),
+            caret: text[..cursor].chars().count(),
+            bytes: text.len(),
+        }
+    }
+
+    /// Predict the character count using the same editor rules as the reducer.
+    pub fn len_after(self, key: Option<&MemoryKey>) -> usize {
+        match key {
+            Some(MemoryKey::Open | MemoryKey::Close) => 0,
+            Some(MemoryKey::Edit(EditOp::Backspace)) if self.caret > 0 => self.len - 1,
+            Some(MemoryKey::Edit(EditOp::Delete)) if self.caret < self.len => self.len - 1,
+            Some(MemoryKey::Char(ch)) if !ch.is_control() => self.after_insert(1, ch.len_utf8()),
+            Some(MemoryKey::Space) => self.after_insert(1, 1),
+            Some(MemoryKey::Paste(text)) => {
+                let (chars, bytes) = paste_chars(text).fold((0, 0), |(chars, bytes), ch| {
+                    (chars + 1, bytes + ch.len_utf8())
+                });
+                self.after_insert(chars, bytes)
+            }
+            _ => self.len,
+        }
+    }
+
+    fn after_insert(self, chars: usize, bytes: usize) -> usize {
+        self.len
+            + if insert_fits(self.bytes, bytes) {
+                chars
+            } else {
+                0
+            }
+    }
+}
+
+fn paste_chars(text: &str) -> impl Iterator<Item = char> + '_ {
+    text.chars().filter(|ch| !ch.is_control())
+}
+
+fn insert_fits(existing: usize, inserted: usize) -> bool {
+    existing.saturating_add(inserted) <= EDITOR_BYTE_LIMIT
+}
+
 impl MemoryState {
     pub(super) fn config(&self) -> Option<&ConfigView> {
         self.card.as_ref()?.config.as_ref()?.as_ref().ok()
@@ -42,7 +97,7 @@ impl MemoryState {
         }
         let key = field.key.clone();
         let text = if field.kind == FieldKind::Secret {
-            EditorText::Secret(SecretField::new(String::with_capacity(65_536)))
+            EditorText::Secret(SecretField::new(String::with_capacity(EDITOR_BYTE_LIMIT)))
         } else {
             let value = self
                 .card
@@ -182,12 +237,8 @@ impl MemoryState {
                 }
                 MemoryKey::Space => insert(text, &mut editor.cursor, " "),
                 MemoryKey::Paste(mut pasted) => {
-                    let filtered = zeroize::Zeroizing::new(
-                        pasted
-                            .chars()
-                            .filter(|ch| !ch.is_control())
-                            .collect::<String>(),
-                    );
+                    let filtered =
+                        zeroize::Zeroizing::new(paste_chars(&pasted).collect::<String>());
                     insert(text, &mut editor.cursor, &filtered);
                     if secret {
                         pasted.zeroize();
@@ -309,7 +360,7 @@ impl MemoryState {
 }
 
 fn insert(text: &mut String, cursor: &mut usize, inserted: &str) {
-    if text.len().saturating_add(inserted.len()) <= 65_536 {
+    if insert_fits(text.len(), inserted.len()) {
         text.insert_str(*cursor, inserted);
         *cursor += inserted.len();
     }

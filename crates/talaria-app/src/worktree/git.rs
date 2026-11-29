@@ -198,8 +198,14 @@ impl GitRunner {
             }
         })?;
         let pid = child.id();
-        let stdout = tokio::spawn(read_all(child.stdout.take()));
-        let stderr = tokio::spawn(read_all(child.stderr.take()));
+        let flight = crate::child_flight::ProcessCapture::spawned("git", "git", pid);
+        let (out_count, err_count) = if flight.is_some() {
+            (Some(ByteCount::default()), Some(ByteCount::default()))
+        } else {
+            (None, None)
+        };
+        let mut stdout = tokio::spawn(read_all(child.stdout.take(), out_count.clone()));
+        let mut stderr = tokio::spawn(read_all(child.stderr.take(), err_count.clone()));
         let deadline = tokio::time::sleep(timeout);
         let cancelled = async {
             match cancel {
@@ -213,30 +219,60 @@ impl GitRunner {
         };
         tokio::pin!(deadline, cancelled);
         let stopped = tokio::select! {
-            status = child.wait() => Ok(status),
+            status = child.wait() => status.map_err(|error| GitError::Io(error.to_string())),
             () = &mut deadline => Err(GitError::TimedOut),
             () = &mut cancelled => Err(GitError::Cancelled),
         };
-        let status = match stopped {
-            Ok(Ok(status)) => status,
-            Ok(Err(error)) => {
-                stop(&mut child, pid, &stdout, &stderr).await;
-                return Err(GitError::Io(error.to_string()));
+        let natural_exit = stopped.is_ok();
+        let (status, output) = match stopped {
+            Ok(status) => {
+                let drained = tokio::time::timeout(DRAIN_LIMIT, async {
+                    tokio::join!(&mut stdout, &mut stderr)
+                })
+                .await;
+                let output = match drained {
+                    Ok((Ok(out), Ok(err))) => Ok((out, err)),
+                    Ok(_) => Err(GitError::Io("git output could not be read".to_owned())),
+                    Err(_) => {
+                        stdout.abort();
+                        stderr.abort();
+                        Err(GitError::Io("git left its output open".to_owned()))
+                    }
+                };
+                (Some(status), output)
             }
             Err(error) => {
-                stop(&mut child, pid, &stdout, &stderr).await;
-                return Err(error);
+                if let Some(flight) = &flight {
+                    let reason = if matches!(error, GitError::TimedOut) {
+                        "timeout"
+                    } else {
+                        "shutdown"
+                    };
+                    flight.stop("SIGKILL", reason);
+                }
+                (stop(&mut child, pid, &stdout, &stderr).await, Err(error))
             }
         };
-        let drained = tokio::time::timeout(DRAIN_LIMIT, async { tokio::join!(stdout, stderr) });
-        let Ok((out, err)) = drained.await else {
-            return Err(GitError::Io("git left its output open".to_owned()));
-        };
-        let (Ok(out), Ok(err)) = (out, err) else {
-            return Err(GitError::Io("git output could not be read".to_owned()));
-        };
+        if let Some(flight) = flight {
+            use crate::child_flight::Stream;
+            let stdout = match &output {
+                Ok((out, _)) if !clear_env => Stream::text(out, false),
+                _ => Stream::counted(count(&out_count)),
+            };
+            let stderr = match &output {
+                Ok((_, err)) if !clear_env => Stream::text(err, false),
+                _ => Stream::counted(count(&err_count)),
+            };
+            flight.exited(
+                status.and_then(|status| status.code()),
+                natural_exit && status.is_some_and(|status| status.code().is_none()),
+                stdout,
+                stderr,
+            );
+        }
+        let (out, err) = output?;
         Ok(GitOutput {
-            status: status.code().unwrap_or(-1),
+            status: status.and_then(|status| status.code()).unwrap_or(-1),
             stdout: String::from_utf8_lossy(&out).into_owned(),
             stderr: String::from_utf8_lossy(&err).into_owned(),
         })
@@ -547,9 +583,26 @@ fn process_env() -> BTreeMap<String, String> {
         .collect()
 }
 
-async fn read_all<R: AsyncRead + Unpin>(reader: Option<R>) -> Vec<u8> {
+type ByteCount = std::sync::Arc<std::sync::atomic::AtomicUsize>;
+
+fn count(counter: &Option<ByteCount>) -> usize {
+    counter.as_ref().map_or(0, |counter| {
+        counter.load(std::sync::atomic::Ordering::Relaxed)
+    })
+}
+
+async fn read_all<R: AsyncRead + Unpin>(reader: Option<R>, counter: Option<ByteCount>) -> Vec<u8> {
     let mut bytes = Vec::new();
-    if let Some(mut reader) = reader {
+    let Some(mut reader) = reader else {
+        return bytes;
+    };
+    if let Some(counter) = counter {
+        let mut chunk = [0; 8192];
+        while let Ok(n @ 1..) = reader.read(&mut chunk).await {
+            bytes.extend_from_slice(&chunk[..n]);
+            counter.store(bytes.len(), std::sync::atomic::Ordering::Relaxed);
+        }
+    } else {
         let _ = reader.read_to_end(&mut bytes).await;
     }
     bytes
@@ -561,14 +614,15 @@ async fn stop(
     pid: Option<u32>,
     stdout: &tokio::task::JoinHandle<Vec<u8>>,
     stderr: &tokio::task::JoinHandle<Vec<u8>>,
-) {
+) -> Option<std::process::ExitStatus> {
     if let Some(pid) = pid {
         kill_group(pid);
     }
     let _ = child.start_kill();
-    let _ = child.wait().await;
+    let status = child.wait().await.ok();
     stdout.abort();
     stderr.abort();
+    status
 }
 
 /// Kill a whole process group, ignoring a group that is already gone.

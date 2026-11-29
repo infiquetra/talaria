@@ -17,6 +17,7 @@ use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use hermes_client::liveness::{LinkEvent, LinkState};
+use hermes_client::record::FlightRole;
 use hermes_client::{CallError, CallOptions, Client, Inbound};
 use hermes_contract::events::Notification;
 use hermes_contract::schemas::CanonicalSnapshot;
@@ -653,10 +654,13 @@ async fn connect(
     launch.no_ensure = true;
     launch.record = None;
     let profile = launch.profile.clone();
-    let opened = tokio::time::timeout(timeout, ConnectionService::open(&launch, &home, None))
-        .await
-        .map_err(|_| PeekError::Timeout)?
-        .map_err(|failure| PeekError::Connect(failure.what))?;
+    let opened = tokio::time::timeout(
+        timeout,
+        ConnectionService::open_with_flight_role(&launch, &home, None, FlightRole::Peek),
+    )
+    .await
+    .map_err(|_| PeekError::Timeout)?
+    .map_err(|failure| PeekError::Connect(failure.what))?;
     let client = opened.link.client();
     let gateway_host = opened.gateway_host.clone();
     Ok(PeekLink {

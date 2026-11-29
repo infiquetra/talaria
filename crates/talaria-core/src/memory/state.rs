@@ -2,6 +2,7 @@ use super::*;
 use std::time::Instant;
 
 mod editing;
+pub use editing::SecretEditorView;
 mod following;
 mod rendering;
 mod writes;

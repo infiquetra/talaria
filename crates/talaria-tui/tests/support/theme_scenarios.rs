@@ -170,6 +170,7 @@ pub fn fixtures(resolved: &ThemeFileResolution) -> Vec<Fixture> {
         confirm: None,
         following: None,
         editing: false,
+        secret_editor: None,
         footer: vec![
             ("enter".into(), "open".into()),
             ("esc".into(), "close".into()),

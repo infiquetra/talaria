@@ -677,6 +677,8 @@ pub enum Action {
     /// Select a confirmation button.
     DoctorRight,
     Submit,
+    /// Bookmark the current flight.
+    FlightMark,
     Newline,
     Interrupt,
     Cancel,
@@ -1029,7 +1031,7 @@ impl CompletionAction {
 
 impl Action {
     /// Every action, in the order used for conflicts and notices.
-    pub const ALL: [Self; 217] = [
+    pub const ALL: [Self; 218] = [
         Self::ProgressUp,
         Self::ProgressDown,
         Self::ProgressLeft,
@@ -1058,6 +1060,7 @@ impl Action {
         Self::DoctorLeft,
         Self::DoctorRight,
         Self::Submit,
+        Self::FlightMark,
         Self::Newline,
         Self::Interrupt,
         Self::Cancel,
@@ -1282,6 +1285,7 @@ impl Action {
             Self::DoctorLeft => "doctor_left",
             Self::DoctorRight => "doctor_right",
             Self::Submit => "submit",
+            Self::FlightMark => "flight_mark",
             Self::Newline => "newline",
             Self::Interrupt => "interrupt",
             Self::Cancel => "cancel",
@@ -1522,6 +1526,7 @@ impl Action {
             | Self::PickerToggleRedact => KeyContext::SessionPickerExport,
             Self::SessionPickerOpen => KeyContext::Composer,
             Self::Submit
+            | Self::FlightMark
             | Self::Newline
             | Self::Interrupt
             | Self::Cancel
@@ -1742,6 +1747,7 @@ impl Action {
             Self::DoctorLeft => &["left"],
             Self::DoctorRight => &["right"],
             Self::Submit => &["enter"],
+            Self::FlightMark => &["alt+m"],
             Self::Newline => &["shift+enter", "alt+enter", "ctrl+j"],
             Self::Interrupt => &["esc"],
             Self::Cancel => &["ctrl+c"],
@@ -1946,6 +1952,34 @@ pub struct Key {
     pub mods: Mods,
     /// Press, repeat, or release.
     pub kind: KeyKind,
+}
+
+impl Key {
+    /// Free text is identifiable as a key event without retaining characters that could
+    /// reconstruct a credential across adjacent records.
+    pub fn flight_name(self, bound: bool) -> String {
+        if matches!(self.code, KeyCode::Char(_))
+            && !(bound && (self.mods.ctrl || self.mods.alt || self.mods.super_key))
+        {
+            "char".into()
+        } else {
+            key_label(self.code)
+        }
+    }
+
+    pub fn flight_modifiers(self) -> String {
+        [
+            (self.mods.ctrl, "ctrl"),
+            (self.mods.alt, "alt"),
+            (self.mods.shift, "shift"),
+            (self.mods.super_key, "super"),
+            (self.mods.other, "other"),
+        ]
+        .into_iter()
+        .filter_map(|(held, label)| held.then_some(label))
+        .collect::<Vec<_>>()
+        .join("+")
+    }
 }
 
 impl From<KeyEvent> for Key {
@@ -2986,7 +3020,7 @@ mod tests {
 
     #[test]
     fn defaults_are_safe_and_unambiguous() {
-        assert_eq!(Action::ALL.len(), 217);
+        assert_eq!(Action::ALL.len(), 218);
         for (index, action) in Action::ALL.iter().enumerate() {
             assert_eq!(action.index(), index, "{}", action.config_name());
         }
@@ -3613,7 +3647,7 @@ mod tests {
             Some(ModelAction::ModelPicker)
         );
         assert_eq!(map.resolve_model(KeyContext::ModelPicker, &open), None);
-        assert_eq!(Action::ALL.len(), 217);
+        assert_eq!(Action::ALL.len(), 218);
     }
 
     #[test]

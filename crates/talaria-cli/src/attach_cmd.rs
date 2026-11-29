@@ -87,6 +87,7 @@ pub fn run(args: &[String]) -> ExitCode {
         Ok(reference) => reference,
         Err(error) => return fail(&reference_failure(error)),
     };
+    crate::args::start_flight("attach");
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
         return fail(&failure::no_terminal());
     }

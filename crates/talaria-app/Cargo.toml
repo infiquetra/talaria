@@ -17,6 +17,8 @@ name = "mock-herdr"
 path = "src/bin/mock_herdr.rs"
 
 [dependencies]
+flight-recorder.workspace = true
+strum.workspace = true
 chrono.workspace = true
 talaria-workflow.workspace = true
 futures-util = { workspace = true, features = ["sink"] }

@@ -43,6 +43,7 @@ impl Default for Geometry {
 /// Command is a subcommand name supplied by the integration, never its arguments.
 #[derive(Debug, Clone)]
 pub struct FlightConfig {
+    pub cast: bool,
     pub mode: FlightMode,
     pub parent_flight_id: Option<String>,
     pub seat: Option<String>,
@@ -56,6 +57,7 @@ pub struct FlightConfig {
 impl Default for FlightConfig {
     fn default() -> Self {
         Self {
+            cast: true,
             mode: FlightMode::Full,
             parent_flight_id: None,
             seat: None,

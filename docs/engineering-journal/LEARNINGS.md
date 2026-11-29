@@ -2,6 +2,20 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-11-29 — Record a heartbeat timeout before reconnecting
+
+**Evidence.** The heartbeat regression lets one silent connection reconnect,
+then blocks the next connection attempt. It checks the disconnect events before
+shutdown and the pin reason in the finished manifest.
+[Heartbeat flight regression](../../crates/hermes-client/tests/heartbeat_flight.rs)
+
+**Mechanism.** A gateway can stop answering while its socket stays open.
+Recording only when the socket is later replaced or closed loses the heartbeat
+timeout that triggered recovery.
+
+**Generalizable rule.** Record the cause when the liveness check detects it so
+retention does not depend on whether recovery succeeds.
+
 ## 2026-11-29 — Flight discovery shares the causal report's token budget
 
 **Evidence.** Listing 40 older flights before inspecting a 600-event flight used
@@ -28,6 +42,21 @@ unfinished tail. [Bundle reader](../../crates/flight-recorder/src/query.rs)
 
 **Generalizable rule.** Use the writer's record delimiter to distinguish a
 complete append from bytes still in flight.
+
+## 2026-11-29 — Start flight capture after each command accepts its arguments
+
+**Evidence.** The command-line flight tests exercise early-dispatched commands,
+usage errors, both placements of `--no-flight`, and an unwritable destination.
+The metadata test reads the finished bundle and checks its exit code.
+[Command-line flight tests](../../crates/talaria-cli/tests/flight_capture.rs)
+
+**Mechanism.** Talaria dispatches several commands before its interactive
+argument parser runs. Each command starts the recorder after its own parser
+accepts the invocation. The binary owns shutdown so recording continues
+through runtime teardown and uses the command's actual exit status.
+
+**Generalizable rule.** Initialize a persistent side effect at the point where
+the entry point taking responsibility for it has accepted the request.
 
 ## 2026-11-29 — Count recorder drops when the event queue is full
 

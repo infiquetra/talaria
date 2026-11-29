@@ -91,7 +91,7 @@ frame with `redactions` is complete. Inside a URL the marker is percent-encoded,
 | `deny-set:<method>` | A method rule withheld this key (below). Inbound `answers` of a `clarify` request use `deny-set:clarify`. |
 | `suspicious-key` | The key name is credential shaped. |
 | `free-text` | `system_prompt`, `credential_hint` or `launch_request`: free text a profile's author wrote. |
-| `url-credential` | A URL carried a credential in its userinfo, a credential-named query value or its fragment. |
+| `url-credential` | The recorder withheld URL userinfo, a credential-named query value, a fragment or a non-loopback WebSocket path. |
 | `ticket` | The string contained `hermes-gateway-ticket.`. |
 | `server-response:<method>` | The answer to a server request of that method. |
 | `server-response:unknown` | An answer whose request this recorder never saw. |
@@ -117,16 +117,13 @@ the secret would already be on disk. The rules, in the order they apply to an ob
    `prompt.replace_queued` (`path`); `request.answer` (`result`, kept as an `approval` answer only
    when the request it answers was an approval). The prompt text is kept: a user who records a
    real session records what they typed.
-2. **Free text.** `system_prompt`, `credential_hint` and `launch_request` are withheld by name at
-   any depth.
-3. **Key-name net.** A key is credential shaped when one of these case-insensitive patterns matches
-   its camel-normalized form (an `_` inserted at each lower-case-or-digit to upper-case boundary,
-   then lower-cased) or its squashed form (lower-cased, non-alphanumerics removed; there the
-   optional prefix group is dropped, so the patterns match as suffixes):
-   `^(.*[-_])?pass(word|phrase)$`, `secret` anywhere, `^(.*[-_])?credentials?$`,
-   `^(.*[-_])?authorization$`, `^(.*[-_])?(api|private|public|access|secret|signing)[-_]?keys?$`,
-   `^(.*[-_])?token$` (singular only, so `max_tokens` is kept) and `^(.*[-_])?ticket$`. The value
-   becomes the marker whatever its type.
+2. **Free text.** The recorder withholds `system_prompt`, `credential_hint`, `launch_request`
+   and `connect_url` at any depth.
+3. **Credential names.** The shared redactor compares names without case or separators.
+   It withholds values whose names contain `secret` or end in `pass`, `password`, `passphrase`,
+   `credential`, `credentials`, `authorization`, `token` or `ticket`. It also withholds API,
+   private, public, access and signing keys, including plural forms. A name such as
+   `max_tokens` keeps its value.
 
 Every string value then passes two more rules:
 
@@ -135,8 +132,10 @@ Every string value then passes two more rules:
    cleaned by editing the original text. Non-empty userinfo and query values whose percent-decoded,
    lower-cased keys are `token`, `ticket`, `internal`, `state`, `code` or credential shaped become
    `%5Bredacted%5D`. Secret scanning recognises the same keys in fragment parameters. A non-empty
-   fragment becomes `#%5Bredacted%5D`. A URL that cannot be rewritten safely is withheld whole. A URL
-   that needs no redaction is left byte for byte.
+   fragment becomes `#%5Bredacted%5D`. On `ws` and `wss` URLs outside loopback, every non-empty
+   path becomes `/%5Bredacted%5D`, including a lone slash. Only `127.0.0.1`, `[::1]` and
+   case-insensitive `localhost` qualify for the loopback exception. A URL that cannot be rewritten
+   safely is withheld whole. The rest keeps its original spelling.
 
 **Answers to server requests.** Hermes asks the client questions (`sudo`, `secret`, `clarify`,
 `approval` and others) as JSON-RPC requests. The recorder remembers the method of each request it
@@ -153,15 +152,14 @@ needle under four characters is refused.
 
 **Limits.** The claim "no secret reaches the file" is bounded by these rules:
 
-- The path component of a URL is not covered: a bearer capability carried in a path (a browser
-  debugging socket URL is the known example) is recorded as is.
+- Loopback WebSocket paths and paths on other URL schemes are retained. Avoid recording sessions
+  that put private bearer capabilities in those paths. Older logs may include remote WebSocket paths.
 - Free-form object parameters that no rule names are open positions: a secret written there under
   an innocent key is recorded. The unit specification lists them, and a test fails when Hermes
   adds a new one.
 - Free text a user or model writes is not redacted; the secret scan is the backstop for the
   committed fixtures.
-- Dashboard HTTP exchanges are not recorded. The first unit that adds an HTTP client adds
-  route-aware rules here.
+- Dashboard HTTP exchanges are recorded separately by Flight Bundles with route-aware redaction.
 
 ## Unparseable payloads
 

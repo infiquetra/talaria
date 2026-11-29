@@ -35,6 +35,7 @@ pub fn run_bg(cli: &Cli, started: Instant) -> u8 {
             return usage(&failure.what, &failure.next_step);
         }
     };
+    crate::args::start_flight("bg");
     let preflight = if launch.folder.is_dir() {
         launch
             .record
@@ -134,7 +135,19 @@ async fn background(cli: &Cli, launch: Launch, json: bool) -> u8 {
         request_id: new_request_id(),
         submission_id: fresh_submission_id(),
     };
+    let submission_id = ids.submission_id.clone();
     let outcome = run_launch(&conn, &GitRunner::from_env(), request, ids, None, cancel).await;
+    if let LaunchOutcome::Launched(launched) = &outcome
+        && let Some(writer) = hermes_client::record::flight()
+    {
+        let mut event = flight_recorder::Event::new("turn.started");
+        event.attrs = serde_json::json!({
+            "turn_id": launched.admission_id,
+            "session_id": launched.session_id,
+            "submission_id": submission_id,
+        });
+        writer.enqueue(flight_recorder::FlightRedactor::event(event, writer.mode()));
+    }
     let _ = tokio::time::timeout(CLOSE_LIMIT, conn.close()).await;
     finish(&outcome, json)
 }

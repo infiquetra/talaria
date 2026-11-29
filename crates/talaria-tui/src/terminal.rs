@@ -14,16 +14,19 @@ use std::fmt;
 use std::io::{self, IsTerminal, Write};
 use std::os::fd::{AsFd, BorrowedFd};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, Once, PoisonError, TryLockError};
+use std::sync::{Arc, Mutex, MutexGuard, Once, PoisonError, TryLockError, Weak};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use crossterm::queue;
 use crossterm::style::{PrintStyledContent, SetStyle, StyledContent};
+use flight_recorder::{
+    CastEvent, CellStyle, Event, FlightRedactor, FlightWriter, PinReason, ScreenSnapshot, Severity,
+};
 use ratatui::backend::{Backend, CrosstermBackend, IntoCrossterm};
 use ratatui::buffer::{Buffer, CellWidth};
 use ratatui::layout::Rect;
-use ratatui::style::{Color, Style};
+use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::Line;
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::io::Errno;
@@ -545,23 +548,56 @@ impl std::error::Error for TerminalError {
 
 /// The link the panic hook restores through. The hook is installed once per process and reads
 /// the link of the most recent guard.
-static PANIC_LINK: Mutex<Option<RestoreLink>> = Mutex::new(None);
+#[derive(Clone)]
+struct PanicTarget {
+    link: RestoreLink,
+    flight: Option<Weak<FlightWriter>>,
+}
+
+static PANIC_TARGET: Mutex<Option<PanicTarget>> = Mutex::new(None);
 static PANIC_HOOK: Once = Once::new();
 
-fn install_panic_hook(link: &RestoreLink) {
-    *PANIC_LINK.lock().unwrap_or_else(PoisonError::into_inner) = Some(link.clone());
+fn install_panic_hook(link: &RestoreLink, flight: Option<&Arc<FlightWriter>>) {
+    *PANIC_TARGET.lock().unwrap_or_else(PoisonError::into_inner) = Some(PanicTarget {
+        link: link.clone(),
+        flight: flight.map(Arc::downgrade),
+    });
     PANIC_HOOK.call_once(|| {
         let previous = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
-            let link = match PANIC_LINK.try_lock() {
+            let target = match PANIC_TARGET.try_lock() {
                 Ok(slot) => slot.clone(),
                 Err(TryLockError::Poisoned(slot)) => slot.into_inner().clone(),
                 Err(TryLockError::WouldBlock) => None,
             };
-            if let Some(link) = link
-                && link.restore_on_panic(&mut io::stdout())
-            {
+            if let Some(target) = target {
+                target.link.restore_on_panic(&mut io::stdout());
                 let _ = crossterm::terminal::disable_raw_mode();
+                if let Some(flight) = target.flight.and_then(|writer| writer.upgrade()) {
+                    let deadline = Instant::now() + Duration::from_millis(250);
+                    let backtrace = std::backtrace::Backtrace::capture();
+                    let mut event = Event::new("runtime.panic");
+                    event.severity = Severity::Error;
+                    event.pin = Some(PinReason::Panic);
+                    // A panic payload can include unchecked application data.
+                    event.attrs = serde_json::json!({
+                        "message": "Talaria panicked",
+                        "location": info.location().map(|location| format!(
+                            "{}:{}:{}", location.file(), location.line(), location.column()
+                        )),
+                        "backtrace": (backtrace.status() == std::backtrace::BacktraceStatus::Captured)
+                            .then(|| backtrace.to_string()),
+                    });
+                    let pinned = flight.record_panic_event(
+                        FlightRedactor::event(event, flight.mode()),
+                        deadline.saturating_duration_since(Instant::now()),
+                    );
+                    if pinned
+                        && let Some(id) = flight.path().and_then(|path| path.file_name())
+                    {
+                        eprintln!("Inspect this flight with talaria flight summary {}", id.to_string_lossy());
+                    }
+                }
             }
             previous(info);
         }));
@@ -575,12 +611,17 @@ pub struct TerminalGuard {
 
 impl TerminalGuard {
     pub fn acquire() -> Result<Self, TerminalError> {
+        Self::acquire_with_flight(None)
+    }
+
+    /// Give the panic hook access without extending the recorder's lifetime.
+    pub fn acquire_with_flight(flight: Option<&Arc<FlightWriter>>) -> Result<Self, TerminalError> {
         if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
             return Err(TerminalError::NotATerminal);
         }
         crossterm::terminal::enable_raw_mode().map_err(TerminalError::Io)?;
         let link = RestoreLink::detached();
-        install_panic_hook(&link);
+        install_panic_hook(&link, flight);
         Ok(Self { link })
     }
 
@@ -859,6 +900,7 @@ pub struct InlineTerminal<W: io::Write> {
     placed: bool,
     /// The last live frame drawn.
     previous: Buffer,
+    frame_revision: u64,
     /// The next live frame paints every cell.
     repaint: bool,
     /// An opposite-polarity theme owns the active rows while native history stays transparent.
@@ -924,6 +966,7 @@ impl<W: io::Write> InlineTerminal<W> {
             spilled: 0,
             placed: false,
             previous: Buffer::empty(Rect::new(0, 0, cols, 0)),
+            frame_revision: 0,
             repaint: true,
             live_canvas: None,
             history_background: None,
@@ -1180,6 +1223,7 @@ impl<W: io::Write> InlineTerminal<W> {
         self.repaint = false;
         self.clear = false;
         let bytes = self.send(batch)?;
+        self.frame_revision = self.frame_revision.wrapping_add(1);
         Ok(FrameStats {
             drew: bytes > 0,
             bytes,
@@ -1419,6 +1463,7 @@ impl<W: io::Write> InlineTerminal<W> {
         drawn?;
         positioned?;
         let bytes = self.send(batch)?;
+        self.frame_revision = self.frame_revision.wrapping_add(1);
         Ok(FrameStats {
             drew: bytes > 0,
             bytes,
@@ -1503,6 +1548,75 @@ impl<W: io::Write> InlineTerminal<W> {
     /// The area available to full-screen overlays.
     pub fn screen_area(&self) -> Rect {
         Rect::new(0, 0, self.cols, self.rows)
+    }
+
+    /// The last rendered live region, workspace or temporary overlay.
+    pub fn active_buffer(&self) -> &Buffer {
+        self.overlay
+            .as_ref()
+            .or(self.workspace.as_ref())
+            .map_or(&self.previous, |overlay| &overlay.previous)
+    }
+
+    /// Changes only after an actual live or overlay frame was written.
+    pub fn frame_revision(&self) -> u64 {
+        self.frame_revision
+    }
+
+    pub fn flight_snapshot(&self, reason: &str, withhold: bool) -> ScreenSnapshot {
+        let mut screen = ScreenSnapshot {
+            cols: self.cols,
+            rows: self.rows,
+            reason: reason.into(),
+            lines: vec![String::new(); usize::from(self.rows)],
+            styles: Vec::new(),
+        };
+        if withhold {
+            if let Some(first) = screen.lines.first_mut() {
+                first.push_str(flight_recorder::redact::REDACTED);
+            }
+            return screen;
+        }
+        let buffer = self.active_buffer();
+        let top = if self.overlay.is_some() || self.workspace.is_some() {
+            0
+        } else {
+            self.viewport().y
+        };
+        for y in 0..buffer.area.height.min(self.rows.saturating_sub(top)) {
+            let row = top + y;
+            let line = &mut screen.lines[usize::from(row)];
+            let mut col = 0;
+            while col < buffer.area.width {
+                let cell = &buffer[(buffer.area.x + col, buffer.area.y + y)];
+                let symbol = cell.symbol();
+                let width = symbol.cell_width().max(1).min(buffer.area.width - col);
+                line.extend(symbol.chars().filter(|ch| !ch.is_control()));
+                let foreground = cell_rgb(cell.fg, [255, 255, 255]);
+                let background = cell_rgb(cell.bg, [0, 0, 0]);
+                let bold = cell.modifier.contains(Modifier::BOLD);
+                if let Some(run) = screen.styles.last_mut()
+                    && run.row == row
+                    && run.foreground == foreground
+                    && run.background == background
+                    && run.bold == bold
+                {
+                    run.width += width;
+                } else {
+                    screen.styles.push(CellStyle {
+                        col,
+                        row,
+                        width,
+                        foreground,
+                        background,
+                        bold,
+                    });
+                }
+                col += width;
+            }
+            line.truncate(line.trim_end().len());
+        }
+        screen
     }
 
     /// After a size change no earlier frame can be diffed against.
@@ -1881,6 +1995,60 @@ impl<W: io::Write> InlineTerminal<W> {
             }
         }
     }
+}
+
+fn cell_rgb(color: Color, default: [u8; 3]) -> [u8; 3] {
+    crate::theme::rgb_of(color).map_or(default, |rgb| [rgb.0, rgb.1, rgb.2])
+}
+
+/// Render the projection for cast playback. Redact complete rows before serializing
+/// or inserting terminal controls, including credentials split at a cell wrap.
+pub fn flight_cast_output(screen: &ScreenSnapshot) -> CastEvent {
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(CLEAR_SCREEN);
+    if flight_lines_sensitive(&screen.lines) {
+        push_move(&mut bytes, 0, 0);
+        bytes.extend_from_slice(flight_recorder::redact::REDACTED.as_bytes());
+    } else {
+        for (row, line) in (0..screen.rows).zip(&screen.lines) {
+            if !line.is_empty() {
+                push_move(&mut bytes, 0, row);
+                bytes.extend_from_slice(line.as_bytes());
+            }
+        }
+    }
+    CastEvent::Output(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// Emit finished transcript rows for playback even when they went directly to native history.
+pub fn flight_cast_scrollback(rows: &[Line<'static>], screen_rows: u16) -> CastEvent {
+    let mut lines: Vec<String> = rows
+        .iter()
+        .map(|row| {
+            sanitize_line(row.clone())
+                .spans
+                .into_iter()
+                .map(|span| span.content.into_owned())
+                .collect()
+        })
+        .collect();
+    if flight_lines_sensitive(&lines) {
+        lines = vec![flight_recorder::redact::REDACTED.into()];
+    }
+    let mut bytes = Vec::new();
+    push_move(&mut bytes, 0, screen_rows.saturating_sub(1));
+    for line in lines {
+        bytes.extend_from_slice(b"\r\n");
+        bytes.extend_from_slice(line.as_bytes());
+    }
+    CastEvent::Output(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+fn flight_lines_sensitive(lines: &[String]) -> bool {
+    ["\n", ""].iter().any(|separator| {
+        let text = lines.join(separator);
+        flight_recorder::redact::redact_text(&text) != text
+    })
 }
 
 /// The reader thread; dropping it stops and joins it.

@@ -589,6 +589,14 @@ impl PromptStack {
             .is_some_and(|at| now.saturating_duration_since(at) >= Duration::from_millis(250))
     }
 
+    /// Character count of the masked field that owns the keyboard, if any.
+    pub fn focused_masked_len(&self) -> Option<usize> {
+        self.cards
+            .first()
+            .filter(|card| self.draft_empty && card.masked())
+            .map(|card| card.secret_chars)
+    }
+
     pub fn handle_key(&mut self, key: Key, now: Instant) -> KeyOutcome {
         if !self.draft_empty || self.cards.is_empty() {
             return KeyOutcome::NotHandled;
