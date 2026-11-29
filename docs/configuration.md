@@ -412,6 +412,15 @@ remote_audio = false
 client_submit_mode = "draft"
 render_mode = "strip"
 # capture_command and playback_command are not configured by default.
+
+[flight]
+mode = "full"
+# dir = "~/.talaria/flights"
+max_bytes = 536870912
+max_age_days = 14
+max_pinned_bytes = 1073741824
+cast = true
+snapshots = true
 ```
 
 ## Settings
@@ -1130,15 +1139,7 @@ Talaria withholds the text from flight input events and screen captures. After
 you submit it, Talaria also withholds screen and transport content for the rest
 of that invocation because later gateway replies can repeat the draft.
 
-```toml
-[flight]
-mode = "full"
-max_bytes = 536870912
-max_age_days = 14
-max_pinned_bytes = 1073741824
-cast = true
-snapshots = true
-```
-
-Use `dir` in this section to select a different recording directory.
+Set `flight.dir` to an absolute path, `~`, or a path beginning with `~/`.
+Talaria expands `~` using `HOME`. For other relative paths, it reports a
+configuration notice and uses the default `~/.talaria/flights/`.
 `TALARIA_FLIGHT_DIR` takes precedence over the configured path.

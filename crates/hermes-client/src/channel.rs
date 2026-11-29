@@ -92,6 +92,8 @@ pub enum CloseReason {
     Overloaded,
     /// The socket ended without a close frame, or the read failed.
     Error(std::io::ErrorKind),
+    /// The gateway advertised heartbeats and stopped responding.
+    HeartbeatTimeout,
     /// [`Client::replace_connection`] retired this generation.
     Replaced,
     /// [`Client::close`] ended the client.
@@ -494,6 +496,14 @@ impl Client {
             .send(Command::Replace(Box::new(parts), sender))
             .map_err(|_| ClientClosed)?;
         receiver.await.unwrap_or(Err(ClientClosed))
+    }
+
+    /// End the silent generation. Its closure tells the link to start reconnecting.
+    pub(crate) fn heartbeat_timed_out(&self, generation: Generation) {
+        let _ = self
+            .handle
+            .sender
+            .send(Command::HeartbeatTimeout(generation));
     }
 
     /// End the client. Pending calls become unknown. Open responders become [`RespondError::Cancelled`].
@@ -1398,6 +1408,7 @@ enum Command {
         Box<ConnectionParts>,
         oneshot::Sender<Result<Generation, ClientClosed>>,
     ),
+    HeartbeatTimeout(Generation),
     Close(Option<oneshot::Sender<()>>),
     Gone,
     Stats(oneshot::Sender<ChannelStats>),
@@ -1492,7 +1503,10 @@ impl Transport {
         let _ = (&mut self.writer_task).await;
         if let Some(flight) = &self.flight {
             let unexpected = !matches!(reason, CloseReason::Replaced | CloseReason::ClientClosed);
-            flight.disconnect(&format!("{reason:?}"), unexpected);
+            match reason {
+                CloseReason::HeartbeatTimeout => flight.disconnect("heartbeat_timeout", unexpected),
+                _ => flight.disconnect(&format!("{reason:?}"), unexpected),
+            }
         }
     }
 
@@ -1819,6 +1833,10 @@ impl Actor {
                 self.generation.fetch_add(1, Ordering::SeqCst);
                 self.install(*parts, events).await;
                 let _ = result.send(Ok(self.state.stats.generation));
+            }
+            Command::HeartbeatTimeout(generation) => {
+                self.end_connection(generation, CloseReason::HeartbeatTimeout)
+                    .await;
             }
             Command::Close(result) => {
                 self.shutdown().await;

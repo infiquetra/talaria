@@ -36,6 +36,11 @@ The remaining fields are `event_name`, `severity`, `attrs`, `effects`, `notices`
 redacted bytes in `blobs/<digest>`. The reader checks the digest before returning
 the bytes. Identical content shares one file within a flight.
 
+A `proc.stop` event records the signal and its reason. The status command uses
+`normal_exit` when it reaps the command and signals its process group to clean
+up remaining helpers. A shutdown request while the command is running uses
+`shutdown`.
+
 A screen captured with an event is stored in `snapshots/<seq>.json.gz`. Its JSON
 contains `cols`, `rows`, `reason`, plain-text `lines` and `styles`. Each style run
 has a zero-based row and column, width in terminal cells, red/green/blue foreground

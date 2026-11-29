@@ -372,6 +372,11 @@ impl Default for ComposerConfig {
 /// Parse configuration text. A syntax error returns defaults and one notice.
 #[must_use]
 pub fn parse(text: &str) -> LoadedConfig {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    parse_with_home(text, home.as_deref())
+}
+
+fn parse_with_home(text: &str, home: Option<&Path>) -> LoadedConfig {
     let table = match toml::from_str::<Table>(text) {
         Ok(table) => table,
         Err(error) => {
@@ -426,7 +431,7 @@ pub fn parse(text: &str) -> LoadedConfig {
             continue;
         };
         match name {
-            "flight" => config.flight = read_flight(section, &mut notices),
+            "flight" => config.flight = read_flight(section, home, &mut notices),
             "keys" => config.keys = read_keys(section, &mut notices),
             "status" => config.status = read_status(section, &mut notices),
             "environment" => config.environment = read_environment(section, &mut notices),
@@ -477,7 +482,7 @@ pub fn parse(text: &str) -> LoadedConfig {
     LoadedConfig { config, notices }
 }
 
-fn read_flight(section: &Table, notices: &mut Vec<String>) -> FlightSettings {
+fn read_flight(section: &Table, home: Option<&Path>, notices: &mut Vec<String>) -> FlightSettings {
     let mut settings = FlightSettings::default();
     for (key, value) in section {
         let number = value.as_integer().and_then(|n| u64::try_from(n).ok());
@@ -487,8 +492,21 @@ fn read_flight(section: &Table, notices: &mut Vec<String>) -> FlightSettings {
                 settings.mode = flight_recorder::FlightMode::Metadata
             }
             ("mode", Some("full"), _, _) => settings.mode = flight_recorder::FlightMode::Full,
-            ("dir", Some(path), _, _) if !path.trim().is_empty() => {
-                settings.dir = Some(path.into())
+            ("dir", Some(path), _, _) => {
+                let path = Path::new(path);
+                settings.dir = if path.is_absolute() {
+                    Some(path.to_owned())
+                } else {
+                    path.strip_prefix("~").ok().and_then(|suffix| {
+                        home.filter(|home| home.is_absolute())
+                            .map(|home| home.join(suffix))
+                    })
+                };
+                if settings.dir.is_none() {
+                    notices.push(format!(
+                        "Ignoring flight.dir in {FILE}: use an absolute path, ~ or ~/path. Using ~/.talaria/flights/."
+                    ));
+                }
             }
             ("max_bytes", _, Some(n), _) => settings.max_bytes = n,
             ("max_age_days", _, Some(n), _) => settings.max_age_days = n,
@@ -1091,8 +1109,13 @@ fn read_comforts(table: &str, section: &Table, config: &mut Config, notices: &mu
 /// is one notice naming the kind of error, never the path.
 #[must_use]
 pub fn load_file(path: &Path) -> LoadedConfig {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    load_file_with_home(path, home.as_deref())
+}
+
+fn load_file_with_home(path: &Path, home: Option<&Path>) -> LoadedConfig {
     match std::fs::read_to_string(path) {
-        Ok(text) => parse(&text),
+        Ok(text) => parse_with_home(&text, home),
         Err(error) if error.kind() == io::ErrorKind::NotFound => LoadedConfig {
             config: Config::default(),
             notices: Vec::new(),
@@ -1116,7 +1139,7 @@ pub fn user_config_path(home: &Path) -> PathBuf {
 /// Read `<home>/.talaria/config.toml`.
 #[must_use]
 pub fn load_user_config(home: &Path) -> LoadedConfig {
-    load_file(&user_config_path(home))
+    load_file_with_home(&user_config_path(home), Some(home))
 }
 
 impl HerdrConfig {

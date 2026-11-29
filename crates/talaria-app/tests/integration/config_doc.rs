@@ -7,6 +7,32 @@ use std::path::PathBuf;
 use talaria_app::config::{Config, parse};
 
 #[test]
+fn flight_dir_resolves_against_home_and_rejects_working_directory_paths() {
+    let home = tempfile::tempdir().unwrap();
+    let config = talaria_app::config::user_config_path(home.path());
+    fs::create_dir(config.parent().unwrap()).unwrap();
+    let absolute = home.path().join("absolute");
+    for (setting, expected) in [
+        ("~", Some(home.path().to_owned())),
+        ("~/recordings", Some(home.path().join("recordings"))),
+        (absolute.to_str().unwrap(), Some(absolute.clone())),
+        ("recordings", None),
+        ("./recordings", None),
+        ("~someone/recordings", None),
+    ] {
+        fs::write(&config, format!("[flight]\ndir = '{setting}'\n")).unwrap();
+        let loaded = talaria_app::config::load_user_config(home.path());
+        if expected.is_some() {
+            assert!(loaded.notices.is_empty(), "{:?}", loaded.notices);
+        } else {
+            assert_eq!(loaded.notices.len(), 1);
+            assert!(loaded.notices[0].contains("flight.dir"));
+        }
+        assert_eq!(loaded.config.flight.dir, expected, "{setting}");
+    }
+}
+
+#[test]
 fn work_panel_is_in_the_documented_ui_defaults_and_table() {
     let document = fs::read_to_string(
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../docs/configuration.md"),

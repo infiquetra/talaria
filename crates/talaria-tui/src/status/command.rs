@@ -273,8 +273,13 @@ async fn run_command_shared(
     let stop_reason = waited.as_ref().err().copied();
     let status = match waited {
         Ok(status) => {
-            // The leader is gone. Kill any helper still holding the pipes.
-            kill_group(pid, "shutdown");
+            // Clean up helpers holding pipes after exit, or the group if waiting failed.
+            let reason = if status.is_ok() {
+                "normal_exit"
+            } else {
+                "shutdown"
+            };
+            kill_group(pid, reason);
             status.map(Some)
         }
         Err(reason) => {

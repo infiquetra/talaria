@@ -217,6 +217,7 @@ async fn roster(
     let mut connection = hermes_client::connect(&endpoint, ticket)
         .await
         .map_err(|_| "could not connect".to_owned())?;
+    connection.set_flight_role(hermes_client::record::FlightRole::Side);
     hermes_client::handshake(&mut connection)
         .await
         .map_err(|_| "could not connect".to_owned())?;

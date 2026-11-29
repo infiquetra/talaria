@@ -349,6 +349,8 @@ fn structural_attrs(input: &Value) -> Value {
                 "error",
                 "mark",
                 "turn_settle",
+                "heartbeat_timeout",
+                "normal_exit",
                 "timeout",
                 "shutdown",
                 "byte_cap",

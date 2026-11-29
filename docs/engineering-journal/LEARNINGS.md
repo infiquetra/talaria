@@ -2,6 +2,20 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-11-29 — Record a heartbeat timeout before reconnecting
+
+**Evidence.** The heartbeat regression lets one silent connection reconnect,
+then blocks the next connection attempt. It checks the disconnect events before
+shutdown and the pin reason in the finished manifest.
+[Heartbeat flight regression](../../crates/hermes-client/tests/heartbeat_flight.rs)
+
+**Mechanism.** A gateway can stop answering while its socket stays open.
+Recording only when the socket is later replaced or closed loses the heartbeat
+timeout that triggered recovery.
+
+**Generalizable rule.** Record the cause when the liveness check detects it so
+retention does not depend on whether recovery succeeds.
+
 ## 2026-11-29 — Flight discovery shares the causal report's token budget
 
 **Evidence.** Listing 40 older flights before inspecting a 600-event flight used
