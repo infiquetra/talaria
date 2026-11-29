@@ -2,6 +2,143 @@
 
 > Repo-scoped tactical decisions with rationale and revisit conditions.
 
+## 2026-11-28
+
+### Security re-decisions: bearer values in recorded URL paths, and how the status command is stopped
+
+**Context.** At Talaria `main` commit `5aaca89a`, a bearer value in a URL path can reach both a
+recorded frame and the header’s `endpoint`. In `crates/hermes-client/src/redact.rs`, the
+`Redactor` string arm uses `classify_string` and `clean_url`. Its helper `edit_url` copies the
+path with or without a query. It marks userinfo, credential query values and non-empty fragments.
+The header writer in `crates/hermes-client/src/record.rs:276` calls `redact_url`, which uses the
+same cleaner. The URL rule and limits in `docs/formats/frame-log.md` describe that exposure.
+
+Issue #612 cites lines 3805 and 3132 of this journal. At the commit above, the August 3 heading
+is at line 4932, “Redact URL credentials by position, and do not redact URL paths at all”.
+Its revisit condition at line 4946 reads, “Remote gateway attach is implemented (the natural
+place to extend the comparator), or a non-loopback host is observed in a recorded URL.”
+The August 5 fragment entry at line 4259 revises the reason to wait:
+
+> That was also described as blocked on the KTD6 comparator, which could express an authorized divergence in query keys but not elsewhere; this change widened the comparator by exactly the move a path rule would need, so the comparator is no longer the obstacle and only the over-redaction question is.
+
+We follow the August 5 assessment. Talaria implements remote attach. The `--remote` branch in
+`crates/talaria-cli/src/main.rs:72` calls `attach` in `crates/talaria-cli/src/remote.rs:352`.
+That satisfies the first trigger. The WebSocket hosts in `fixtures/frames/` are the
+`<gateway>` substitution and one reserved, synthetic name in the idempotency fixture. The latter
+matches the queue’s text search, but neither identifies an observed remote machine.
+The Python comparator names and size estimate in `docs/engineering-journal/QUEUED.md:1505-1528`
+belong to the old harness. Issue #614 owns the correction to that entry and its remote-attach wording.
+
+**Decision.**
+
+**Recorded URL paths (path outcome 2).** Retire the August 3 copy-all-paths rule. For new
+recordings, replace the entire non-empty path of a `ws` or `wss` URL whose host is outside
+loopback with `/%5Bredacted%5D`. A lone slash is a non-empty path. Copy every other path
+verbatim and preserve an absent path.
+Loopback means the single IPv4 loopback address (excluding the rest of that block), the name
+`localhost` matched case-insensitively, and the single IPv6 loopback address in bracketed URL
+form. The predicate depends only on scheme, host and presence of a path. It needs neither a
+browser-specific path pattern nor a guess about randomness in resource identifiers. In particular,
+the loopback `/devtools/browser/` test row keeps its full path.
+
+The following are the expected strings after the change in `crates/hermes-client/tests/integration/`.
+The single-label hosts are literal test tokens. Each URL keeps the original spelling outside the
+path, including existing redaction markers.
+
+| Test | New expected URL |
+| --- | --- |
+| `redaction_urls.rs` · `clean_url_is_byte_identical`, formerly `wss://HOST/Api/Ws` | `wss://HOST/%5Bredacted%5D` |
+| Same test, formerly `ws://host/api/ws?mode=1&&x=2` | `ws://host/%5Bredacted%5D?mode=1&&x=2` |
+| `redaction_frames.rs` · `url_credential_under_innocent_key`, query loop, both directions | `ws://h/%5Bredacted%5D?{key}=%5Bredacted%5D&mode=1` |
+| Same test, fragment | `ws://h/%5Bredacted%5D#%5Bredacted%5D` |
+| Same test, userinfo, query and fragment | `wss://%5Bredacted%5D@h:9119/%5Bredacted%5D?token=%5Bredacted%5D&mode=1#%5Bredacted%5D` |
+| Same test, array element and already-withheld ticket | `ws://h/%5Bredacted%5D?ticket=%5Bredacted%5D` |
+| `record_file.rs` · `header_endpoint_goes_through_redact_url` | `wss://%5Bredacted%5D@host:9119/%5Bredacted%5D?Ticket=%5Bredacted%5D&mode=1#%5Bredacted%5D` |
+| `record_file.rs` · `header_endpoint_gets_substitutions`, after host substitution | `ws://<gateway>/%5Bredacted%5D` |
+
+In the query loop, `{key}` takes the literal spellings `token`, `ticket`, `internal`, `Ticket`,
+`TICKET`, `tIcKeT`, `Internal`, `INTERNAL`, `Token` and `api_key`. The already-withheld
+case must start with the marked path as well as the marked ticket to keep testing idempotence.
+The harmless-URL loop keeps its ordinary web paths and its loopback WebSocket path.
+
+Two other tables in `redaction_urls.rs` compare complete strings. After path withholding,
+`withholds_userinfo_query_and_fragment` expects the following non-loopback rows in source order:
+
+```text
+wss://%5Bredacted%5D@host:9119/%5Bredacted%5D?mode=1
+ws://host/%5Bredacted%5D?token=%5Bredacted%5D&mode=1
+wss://%5Bredacted%5D@host/%5Bredacted%5D
+ws://%5Bredacted%5D@host/%5Bredacted%5D
+wss://%5Bredacted%5D@h/%5Bredacted%5D?token=%5Bredacted%5D&mode=1#%5Bredacted%5D
+ws://host/%5Bredacted%5D?token=%5Bredacted%5D&mode=1
+```
+
+The userinfo-only row with an absent path keeps its original output. For
+`ticket_internal_and_mixed_case_keys`, the expected strings become:
+
+```text
+ws://host/%5Bredacted%5D?Ticket=%5Bredacted%5D
+ws://host/%5Bredacted%5D?api_key=%5Bredacted%5D&internal=%5Bredacted%5D
+ws://host/%5Bredacted%5D?INTERNAL=%5Bredacted%5D&TOKEN=%5Bredacted%5D
+ws://host/%5Bredacted%5D?mode=1&Token=%5Bredacted%5D&y=2
+ws://host/%5Bredacted%5D?to%6Ben=%5Bredacted%5D&mode=1
+ws://host/%5Bredacted%5D?Api%5FKey=%5Bredacted%5D&mode=1
+ws://host/%5Bredacted%5D?apiKey=%5Bredacted%5D&accessToken=%5Bredacted%5D&password=%5Bredacted%5D
+ws://host/%5Bredacted%5D?client_secret=%5Bredacted%5D&Authorization=%5Bredacted%5D
+```
+
+The two debug-format rows in `record_file.rs` also use remote `wss` endpoints with `/api/ws`.
+Their formatted endpoints lose that path, but their substring assertions do not compare it.
+
+**Existing recordings.** Issue #612 counted 33 JSON Lines files and 29 named replays. At
+`5aaca89a`, `fixtures/frames/` holds 35 `.jsonl` files. In
+`crates/hermes-client/tests/integration/fixtures_replay.rs`, `listed_fixtures` checks the
+file count and `listed_fixtures_exist` checks the 31 entries in `NAMES`. Keep the files and
+named replays as written until a future recording replaces one. No bulk re-recording is needed.
+`each_replays_recorded_inbound_sequence` compares replay output with inbound frames read
+directly from disk. It never re-runs `clean_url`.
+
+**Stopping the status command (stop outcome 2).** At the reviewed commit, all five
+`kill_group` calls in `crates/talaria-tui/src/status/command.rs` send the immediate Unix
+kill signal (`Signal::KILL`). The status module has no `Signal::TERM` call. Adopt the
+following behavior for the whole process group:
+
+| Stop condition in `command.rs` | Signal and wait |
+| --- | --- |
+| Timeout at line 261 (`timeout_at` returned `Err(_)`), or asynchronous `StatusCommandService::shutdown` at line 594 | Send the termination request (`Signal::TERM`). Check group liveness every 10 ms for at most 100 ms. Finish the wait as soon as the group is gone. Send `Signal::KILL` if it is still alive at the deadline. |
+| Normal leader exit at line 261 (`timeout_at` returned `Ok(_)`), shutdown races with startup at line 253, a pipe exceeds its byte cap at line 349, or synchronous `Drop` runs at line 606 | Send `Signal::KILL` immediately. Normal refreshes gain 0 ms of deliberate waiting. |
+
+Keep `child.start_kill()` at line 262 after group handling and the empty non-Unix stub at
+line 401. The 250 ms `DRAIN_GRACE` at line 25 bounds a pipe task after signalling, separately
+from the 100 ms group wait. The existing acceptance bounds in
+`crates/talaria-tui/tests/integration/status_command.rs` still apply without test edits.
+`timeout_kills_the_command_and_its_helpers` sets a 300 ms run limit, expects `TimedOut` and
+requires return in under 1500 ms. `shutdown_kills_a_command_in_flight` requires shutdown to
+return in under 1500 ms with the leader already gone. Both require the helper gone within
+2 seconds. The implementation must pass both tests with the new signal sequence.
+
+**Settled neighbours.** Checked `is_secret_key` and the recursive object and array walk in
+`contains_secret_key` in `crates/talaria-core/src/settings/secrets.rs` against
+`secret_rule_matches_hermes` in `crates/talaria-core/tests/integration/settings_secrets.rs`.
+Nested settings secrets keep that rule. Checked `build_child_env` and `DENIED_PROVIDER_KEYS`
+in `crates/talaria-tui/src/status/env.rs` against `env_provider_key_names_never_forward` in
+`crates/talaria-tui/tests/integration/status_contract.rs`. The same four names remain denied
+in every letter case, even when allowed explicitly: `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`,
+`AWS_ACCESS_KEY_ID` and `GITHUB_PAT`.
+
+**Issues this answer creates.** The following two implementation titles are outside the decision
+set in #612. Talaria v0.9.5 carries both under #783, Unit B.
+
+- Withhold non-loopback WebSocket paths in the recorder and update the format and URL tests — `not in this set`.
+- Give status commands a bounded termination period on timeout and asynchronous shutdown — `not in this set`.
+
+**Costs and revisit conditions.** Remote-attach recordings also hide Hermes’s own WebSocket
+endpoint path (`/api/ws`). Revisit the path rule if a recorded capability in a copied path can
+be used from another machine, or if a routing failure requires distinguishing two remote paths
+that now record identically. Revisit the stop rule if a cooperative command demonstrably needs
+more than 100 ms to finish cleanup, or if the grace period causes either existing test to miss
+its return or helper-removal bound.
+
 ## 2026-11-28 — Keep `file.attach` for PDF attachments (pending operator confirmation)
 
 **Context.** Talaria does not sniff PDFs as images (`crates/talaria-core/src/attachments/sniff.rs:16-28,33-43`) and instead sends a dropped PDF through `file.attach` (`crates/talaria-app/src/attachments.rs:836,906,1177`; tested in `crates/talaria-app/tests/integration/attachments_service.rs:908`, while `pdf.attach` is generated at `crates/hermes-contract/src/generated/methods.rs:1323` and `generated/native.rs:160`). Inspected against the pinned Hermes tag `v0.23.1` (`3b421578588243f920886e6fe79a6faa87ea026e` in `crates/hermes-contract/PINNED`):
