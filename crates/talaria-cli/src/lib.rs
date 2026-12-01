@@ -9,6 +9,8 @@ pub mod connectors_wiring;
 pub mod doctor_cmd;
 pub mod fleet_cmd;
 pub mod flight;
+pub mod flight_allowlist;
+pub mod flight_harness;
 pub mod herdr_cmd;
 pub mod mcp_wiring;
 pub mod picker;

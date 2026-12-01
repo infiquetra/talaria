@@ -1,4 +1,5 @@
 //! Dispatch local inspection before the session or any runtime recorder is started.
+use crate::{flight_allowlist::TALARIA_SCRUB_ALLOWLIST, flight_harness::TalariaFixtureHarness};
 use clap::{Args, Parser, Subcommand};
 use flight_recorder::{
     FlightError, RingPolicy, fixture, perfetto,
@@ -443,7 +444,7 @@ fn execute(cli: Flight) -> Result<(), FlightError> {
         }
         Command::Export { select, output, .. } => {
             let r = recording(&root, select)?;
-            let trace = perfetto::trace(&r.manifest, &r.events);
+            let trace = perfetto::trace(&r.manifest, &r.events, &TALARIA_SCRUB_ALLOWLIST);
             if let Some(path) = output {
                 let dest = output_path(&root, &path)?;
                 write_new(&dest, |file| Ok(serde_json::to_writer(file, &trace)?))?;
@@ -468,6 +469,7 @@ fn execute(cli: Flight) -> Result<(), FlightError> {
                     &r.events,
                     r.truncated_tail,
                     scrub_content,
+                    &TALARIA_SCRUB_ALLOWLIST,
                     file,
                 )
             })?;
@@ -499,7 +501,14 @@ fn execute(cli: Flight) -> Result<(), FlightError> {
                     "fixture directory must be new or empty",
                 ));
             }
-            let report = fixture::compile(&r.dir, &r.manifest, &events, &dest)?;
+            let report = fixture::compile(
+                &r.dir,
+                &r.manifest,
+                &events,
+                &dest,
+                &TALARIA_SCRUB_ALLOWLIST,
+                &TalariaFixtureHarness,
+            )?;
             (
                 "Regression fixture",
                 json!({"output":dest,"fixture":report,"truncated_tail":r.truncated_tail}),

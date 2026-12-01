@@ -989,16 +989,15 @@ dependencies = [
 
 [[package]]
 name = "flight-recorder"
-version = "0.9.5"
+version = "0.1.0"
+source = "git+https://github.com/infiquetra/flight-recorder.git?tag=v0.1.0#b5ab2e81002a5010e08b92eea8284cd5c26eb5cc"
 dependencies = [
  "flate2",
  "getrandom 0.3.4",
  "hex",
- "proptest",
  "serde",
  "serde_json",
  "sha2 0.11.0",
- "tempfile",
  "thiserror 2.0.21",
  "url",
 ]

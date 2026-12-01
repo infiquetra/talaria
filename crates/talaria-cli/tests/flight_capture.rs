@@ -325,7 +325,7 @@ fn panic_hook_restores_terminal_before_flushing_pinned_flight_within_250ms() {
         }));
         let writer = Arc::new(FlightWriter::open(
             Path::new(&root),
-            FlightConfig::default(),
+            FlightConfig::for_app("talaria", env!("CARGO_PKG_VERSION")),
         ));
         let guard = TerminalGuard::acquire_with_flight(Some(&writer)).unwrap();
         let mut terminal = InlineTerminal::new(
@@ -407,6 +407,8 @@ fn background_invocation_records_its_parent_and_respects_cast_configuration() {
         .path();
     let manifest = flight_recorder::Manifest::read(&dir).unwrap();
     assert_eq!(manifest.command, "bg");
+    assert_eq!(manifest.app_name, "talaria");
+    assert_eq!(manifest.app_version, env!("CARGO_PKG_VERSION"));
     assert_eq!(manifest.parent_flight_id.as_deref(), Some(parent));
     assert_eq!(manifest.seat.as_deref(), Some("seat-test"));
     assert_eq!(manifest.exit_code, output.status.code());
@@ -506,7 +508,7 @@ async fn child_process_streams_cap_at_256kib_with_truncation_metadata() {
 
     let writer = Arc::new(flight_recorder::FlightWriter::open(
         &scratch.path().join("flights"),
-        flight_recorder::FlightConfig::default(),
+        flight_recorder::FlightConfig::for_app("talaria", env!("CARGO_PKG_VERSION")),
     ));
     hermes_client::record::install_flight(Arc::downgrade(&writer));
     let result = talaria_app::worktree::GitRunner::with_program(helper)

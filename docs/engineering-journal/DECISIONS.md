@@ -2,6 +2,25 @@
 
 > Repo-scoped tactical decisions with rationale and revisit conditions.
 
+## 2026-12-01
+
+### Use the standalone Flight Recorder core
+
+Talaria pins the public MIT-licensed `infiquetra/flight-recorder` repository at
+`v0.1.0`. The core owns capture, storage and reading. Talaria owns its scrub
+vocabulary and its Frame Log v3 replay harness so changes to its interface
+and Hermes events can be tested here. Keeping a second copy of the core would
+require maintaining two implementations of the same bundle format.
+
+The pinned reader opens Talaria 0.9.5 recordings. New manifests identify
+the recording application with `app_name` and `app_version`, which the 0.9.5
+reader cannot open. Dependency tests keep SQL libraries outside Talaria,
+keep native build dependencies outside the recorder, and check Talaria's five
+existing direct users of the `cc` build helper against the 0.9.5 baseline.
+
+Revisit the pin when adopting an upstream release. Run the tests for legacy
+bundles, fixture replay and dependency boundaries before changing it.
+
 ## 2026-11-28
 
 ### Security re-decisions: bearer values in recorded URL paths, and how the status command is stopped

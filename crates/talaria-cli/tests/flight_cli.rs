@@ -1,6 +1,7 @@
 use flate2::{Compression, read::GzDecoder, write::GzEncoder};
 use serde_json::{Value, json};
 use std::{
+    collections::BTreeSet,
     fs::{self, File, OpenOptions},
     io::{BufRead, BufReader, Write},
     path::{Path, PathBuf},
@@ -195,8 +196,286 @@ fn listing_keeps_flights_with_large_index_rows_in_the_default_budget() {
     assert_eq!(page["omitted"], 0);
     assert_eq!(page["flights"][0]["flight_id"], ID);
     assert_eq!(page["flights"][0]["details_omitted"], true);
+    assert!(page["flights"][0].to_string().len() <= 384);
     let full = json_run(root.path(), &["ls", "--limit", "1", "--json"]);
     assert_eq!(full["flights"][0]["marks"], manifest["marks"]);
+}
+
+#[test]
+fn external_flight_recorder_reads_v095_manifest_and_scrubs_talaria_allowlist() {
+    const LEGACY_FRAME: &str = r#"{"jsonrpc":"2.0","id":3,"method":"session.list","params":{"token":"private-legacy-token"}}"#;
+    const BLOB_SHA256: &str = "b125f2aecb897e5f40c338a611ddf1bebbec5260e6beb66ef4be34c58b87acb9";
+    const SCREEN: &str = "private-legacy-screen";
+
+    let root = TempDir::new().unwrap();
+    let output = TempDir::new().unwrap();
+    let dir = root.path().join(ID);
+    fs::create_dir(&dir).unwrap();
+    // These files use the v0.9.5 on-disk schema directly, with synthetic content.
+    let manifest = json!({
+        "schema_version":1, "flight_id":ID, "parent_flight_id":null, "seat":null,
+        "command":"talaria", "mode":"full", "started_at_ms":1000, "ended_at_ms":1020,
+        "talaria_version":"0.9.5", "git_commit":null, "terminal":{"cols":40,"rows":8},
+        "exit_code":1, "pinned":true, "pin_reasons":["non_zero_exit"], "dropped_events":0,
+        "event_count":7, "first_error_seq":6, "marks":[]
+    });
+    fs::write(dir.join("manifest.json"), manifest.to_string()).unwrap();
+    let mut message = row(
+        2,
+        "app.message",
+        Some(1),
+        json!({"overlay":"workflow_progress","action":"workflow_view","message_kind":"user",
+               "state_summary":"private-legacy-state"}),
+    );
+    message["effects"] = json!(["workflow_open", "private-legacy-effect"]);
+    let mut wire = row(
+        4,
+        "wire.ws.outbound",
+        Some(3),
+        json!({"role":"fleet","generation":2}),
+    );
+    wire["blob_refs"] = json!([BLOB_SHA256]);
+    let mut error = row(
+        6,
+        "app.notice",
+        Some(5),
+        json!({"level":"error","message":"private-legacy-notice"}),
+    );
+    error["severity"] = json!("error");
+    let mut events = File::create(dir.join("events.jsonl")).unwrap();
+    for event in [
+        row(1, "input.key", None, json!({"key":"Enter","kind":"press"})),
+        message,
+        row(
+            3,
+            "screen.keyframe",
+            Some(2),
+            json!({"reason":"overlay_open","snapshot_seq":3,"cols":40,"rows":8}),
+        ),
+        wire,
+        row(5, "turn.started", Some(4), json!({"turn_id":"legacy-turn"})),
+        error,
+        row(7, "proc.exit", Some(6), json!({"role":"git","exit_code":1})),
+    ] {
+        writeln!(events, "{event}").unwrap();
+    }
+    let blobs = dir.join("blobs");
+    fs::create_dir(&blobs).unwrap();
+    fs::write(blobs.join(BLOB_SHA256), LEGACY_FRAME).unwrap();
+    let snapshots = dir.join("snapshots");
+    fs::create_dir(&snapshots).unwrap();
+    let mut snapshot = GzEncoder::new(
+        File::create(snapshots.join("3.json.gz")).unwrap(),
+        Compression::fast(),
+    );
+    serde_json::to_writer(
+        &mut snapshot,
+        &json!({"cols":40,"rows":8,"reason":"overlay_open","lines":[SCREEN],"styles":[]}),
+    )
+    .unwrap();
+    snapshot.finish().unwrap();
+
+    let listing = json_run(root.path(), &["ls", "--json"]);
+    assert_eq!(listing["total"], 1);
+    assert_eq!(listing["omitted"], 0);
+    let listed = &listing["flights"][0];
+    assert_eq!(listed["flight_id"], ID);
+    assert_eq!(listed["command"], "talaria");
+    assert!(listed.get("app_name").is_none());
+    assert!(listed.to_string().len() <= 384);
+
+    let summary = json_run(root.path(), &["summary", "--json"]);
+    assert_eq!(summary["flight_id"], ID);
+    assert_eq!(summary["event_count"], 7);
+    assert_eq!(summary["first_error"]["seq"], 6);
+    assert_eq!(summary["truncated_tail"], false);
+
+    let causal = json_run(root.path(), &["causal", "--around-error", "--json"]);
+    let chain = causal["events"].as_array().unwrap();
+    assert_eq!(chain[0]["seq"], 6);
+    assert!(
+        chain
+            .iter()
+            .any(|event| event["screen"]["lines"][0] == SCREEN)
+    );
+
+    let slice = json_run(root.path(), &["slice", "--from-seq", "1", "--json"]);
+    let sliced = slice["events"].as_array().unwrap();
+    assert_eq!(sliced.len(), 7);
+    assert_eq!(sliced[0]["seq"], 1);
+    assert_eq!(sliced[3]["blob_previews"], json!([LEGACY_FRAME]));
+
+    let archive = output.path().join("scrubbed.json.gz");
+    run(
+        root.path(),
+        &[
+            "bundle",
+            "--scrub-content",
+            "--output",
+            archive.to_str().unwrap(),
+        ],
+    );
+    let scrubbed: Value =
+        serde_json::from_reader(GzDecoder::new(File::open(archive).unwrap())).unwrap();
+    assert_eq!(scrubbed["scrub_content"], true);
+    let scrubbed_message = &scrubbed["events"][1];
+    assert_eq!(scrubbed_message["event_name"], "app.message");
+    assert_eq!(
+        scrubbed_message["attrs"],
+        json!({
+            "overlay":"workflow_progress", "action":"workflow_view", "message_kind":"user"
+        })
+    );
+    assert_eq!(scrubbed_message["effects"], json!(["workflow_open"]));
+    assert_eq!(scrubbed["events"][3]["attrs"]["role"], "fleet");
+    assert_eq!(scrubbed["events"][4]["event_name"], "turn.started");
+    assert!(!scrubbed.to_string().contains("private-legacy-"));
+    for attachment in ["blobs", "snapshots", "terminal_cast"] {
+        assert!(scrubbed.get(attachment).is_none(), "included {attachment}");
+    }
+
+    let export = json_run(root.path(), &["export", "--perfetto"]);
+    let trace = export["traceEvents"].as_array().unwrap();
+    for name in ["Talaria", "Talaria transports", "Talaria subprocesses"] {
+        assert!(
+            trace.iter().any(|event| {
+                event["ph"] == "M"
+                    && event["name"] == "process_name"
+                    && event["args"]["name"] == name
+            }),
+            "missing {name} process lane"
+        );
+    }
+    assert!(trace.iter().any(|event| event["name"] == "app.message"));
+
+    let fixture = output.path().join("regression");
+    run(
+        root.path(),
+        &["to-fixture", "--output", fixture.to_str().unwrap()],
+    );
+    let replay =
+        hermes_client::replay_source::ReplaySource::open(&fixture.join("frames.jsonl")).unwrap();
+    let mut frames = replay.outbound();
+    let frame = frames.next().unwrap();
+    assert!(frames.next().is_none());
+    assert_eq!(frame.generation, 2);
+    assert_eq!(frame.frame["method"], "session.list");
+    assert!(!frame.frame.to_string().contains("private-legacy-token"));
+    let steps: Value =
+        serde_json::from_reader(File::open(fixture.join("steps.json")).unwrap()).unwrap();
+    assert_eq!(steps["screens"]["3"]["lines"][0], SCREEN);
+    assert_eq!(steps["screens"]["3"]["reason"], "overlay_open");
+    assert!(
+        steps["steps"].as_array().unwrap().iter().any(|step| {
+            step["kind"] == "websocket" && step["seq"] == 4 && step["frame_seq"] == 1
+        })
+    );
+    let regression = fs::read_to_string(fixture.join("regression.rs")).unwrap();
+    assert!(regression.contains("use hermes_client::ReplaySource;"));
+}
+
+#[test]
+fn workspace_dependency_tree_stays_pure_rust() {
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let cargo_output = |args: &[&str]| {
+        let mut cmd = Command::new(&cargo);
+        cmd.current_dir(&root).args(args);
+        let out = cmd.output().expect("could not run cargo");
+        assert!(
+            out.status.success(),
+            "{cmd:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let tree = |args: &[&str]| {
+        let base = [
+            "tree",
+            "--locked",
+            "-e",
+            "normal,build",
+            "--target",
+            "all",
+            "--prefix",
+            "none",
+            "--color",
+            "never",
+        ];
+        cargo_output(&[base.as_slice(), args].concat())
+    };
+    fn crate_names(tree: &str) -> BTreeSet<&str> {
+        tree.lines()
+            .filter_map(|line| line.split_whitespace().next())
+            .collect()
+    }
+
+    let workspace = tree(&["--workspace"]);
+    let names = crate_names(&workspace);
+    for name in [
+        "flight-sql",
+        "flight-mcp",
+        "rusqlite",
+        "libsqlite3-sys",
+        "duckdb",
+    ] {
+        assert!(!names.contains(name), "Talaria depends on {name}");
+    }
+
+    let consumer_tree = tree(&["-p", "flight-recorder"]);
+
+    // Cargo can only enable all features for members of the selected workspace.
+    // Use the exact recorder checkout resolved by Talaria's lockfile for that check.
+    let metadata: Value = serde_json::from_str(&cargo_output(&[
+        "metadata",
+        "--locked",
+        "--format-version",
+        "1",
+    ]))
+    .unwrap();
+    let manifest = metadata["packages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|package| package["name"] == "flight-recorder")
+        .unwrap()["manifest_path"]
+        .as_str()
+        .unwrap();
+    let recorder = tree(&[
+        "--manifest-path",
+        manifest,
+        "-p",
+        "flight-recorder",
+        "--all-features",
+    ]);
+    for graph in [&consumer_tree, &recorder] {
+        let names = crate_names(graph);
+        assert!(names.contains("flight-recorder"));
+        for name in [
+            "cc",
+            "flight-sql",
+            "flight-mcp",
+            "rusqlite",
+            "libsqlite3-sys",
+            "duckdb",
+        ] {
+            assert!(!names.contains(name), "flight-recorder depends on {name}");
+        }
+    }
+
+    let reverse = tree(&["--workspace", "-i", "cc", "--depth", "1"]);
+    let mut dependents = crate_names(&reverse);
+    assert!(dependents.remove("cc"));
+    assert_eq!(
+        dependents,
+        BTreeSet::from([
+            "iana-time-zone-haiku",
+            "psm",
+            "ring",
+            "rquickjs-sys",
+            "stacker"
+        ])
+    );
 }
 
 #[test]
