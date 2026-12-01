@@ -41,7 +41,9 @@ pub fn start_flight(command: &'static str) {
     let writer = Arc::new(flight_recorder::FlightWriter::open(
         &root,
         flight_recorder::FlightConfig {
-            command,
+            app_name: "talaria".into(),
+            app_version: env!("CARGO_PKG_VERSION").into(),
+            command: command.into(),
             mode: settings.mode,
             cast: settings.cast,
             terminal: std::io::stdout()

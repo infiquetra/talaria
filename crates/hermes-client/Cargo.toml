@@ -31,7 +31,7 @@ time.workspace = true
 url.workspace = true
 zeroize = { workspace = true, features = ["derive"] }
 futures-util = { workspace = true, features = ["sink"] }
-flight-recorder = { path = "../flight-recorder" }
+flight-recorder.workspace = true
 hermes-contract.workspace = true
 rustix.workspace = true
 serde.workspace = true

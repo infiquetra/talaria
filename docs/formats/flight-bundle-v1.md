@@ -13,11 +13,17 @@ Millisecond timestamps are measured from the Unix epoch.
 | Fields | Meaning |
 | --- | --- |
 | `schema_version`, `flight_id`, `parent_flight_id` | Format version 1, this flight, and optional parent |
-| `command`, `seat`, `talaria_version`, `git_commit` | Subcommand name, optional terminal seat, application version and optional build revision |
+| `app_name`, `app_version` | Recording application and its version. Talaria writes `talaria` and its own package version. |
+| `command`, `seat`, `git_commit` | Subcommand name, optional terminal seat and optional build revision |
 | `mode`, `terminal` | Capture mode and initial geometry as `cols` and `rows` |
 | `started_at_ms`, `ended_at_ms`, `exit_code` | Start, optional completion time and optional process status |
 | `pinned`, `pin_reasons` | Retention status and distinct triggers |
 | `event_count`, `dropped_events`, `first_error_seq`, `marks` | Written event count, lost event count, optional first error pointer and the 16 most recent bookmark sequence numbers. The event stream retains the full history. |
+
+Talaria can read bundles written by Talaria 0.9.5. Its reader interprets a missing
+`app_name` as `talaria` and accepts the legacy `talaria_version` as `app_version`.
+Compatibility runs one way. New manifests use only `app_name` and `app_version`,
+so Talaria 0.9.5 cannot read them. Both forms use `schema_version` 1.
 
 A completed flight may have a null exit code when the writer closed without an explicit process status.
 Use the advisory lock on `.active.lock` to check whether a writer still owns a flight.

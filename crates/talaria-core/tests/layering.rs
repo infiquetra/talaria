@@ -2,8 +2,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const PLANNED_CRATES: [&str; 8] = [
-    "flight-recorder",
+const PLANNED_CRATES: [&str; 7] = [
     "hermes-contract",
     "hermes-client",
     "talaria-core",
@@ -23,6 +22,13 @@ const DOMAIN_CRATES: [&str; 6] = [
 ];
 
 const TERMINAL_LIBRARIES: [&str; 2] = ["ratatui", "crossterm"];
+const FORENSICS_CRATES: [&str; 5] = [
+    "flight-sql",
+    "flight-mcp",
+    "rusqlite",
+    "libsqlite3-sys",
+    "duckdb",
+];
 
 const INHERITED_PACKAGE_LINES: [&str; 6] = [
     "version.workspace = true",
@@ -178,7 +184,7 @@ fn workspace_graph(metadata: &serde_json::Value) -> Graph {
                 .unwrap_or_else(|| panic!("cargo metadata dependency is not in packages"));
             dependencies.insert(dependency_name.clone());
         }
-        edges.insert(name, dependencies);
+        edges.entry(name).or_default().extend(dependencies);
     }
     Graph { edges }
 }
@@ -304,7 +310,7 @@ fn assert_no_path(graph: &Graph, from: &str, to: &str) {
 }
 
 #[test]
-fn workspace_holds_the_eight_planned_crates() {
+fn workspace_holds_the_seven_planned_crates() {
     let root = workspace_root();
     let metadata = cargo_metadata(&root);
     let members = workspace_members(&metadata, &root);
@@ -337,22 +343,39 @@ fn workspace_holds_the_eight_planned_crates() {
         .join(", ");
     assert!(
         problems.is_empty(),
-        "workspace members are not the eight planned crates:\n{}\nmembers present: {present}",
+        "unexpected workspace layout:\n{}\nmembers present: {present}",
         problems.join("\n")
     );
 }
 
 #[test]
 fn flight_recorder_is_independent() {
-    let metadata = cargo_metadata(&workspace_root());
+    let root = workspace_root();
+    let metadata = cargo_metadata(&root);
     let graph = workspace_graph(&metadata);
-    for member in workspace_members(&metadata, &workspace_root()) {
-        if member.name != "flight-recorder" {
-            assert_no_path(&graph, "flight-recorder", &member.name);
-        }
+    assert!(graph.edges.contains_key("flight-recorder"));
+    for member in workspace_members(&metadata, &root) {
+        assert_ne!(member.name, "flight-recorder");
+        assert_no_path(&graph, "flight-recorder", &member.name);
     }
-    for name in TERMINAL_LIBRARIES {
+    for name in TERMINAL_LIBRARIES
+        .into_iter()
+        .chain(FORENSICS_CRATES)
+        .chain(["cc"])
+    {
         assert_no_path(&graph, "flight-recorder", name);
+    }
+}
+
+#[test]
+fn workspace_members_never_reach_flight_forensics() {
+    let root = workspace_root();
+    let metadata = cargo_metadata(&root);
+    let graph = workspace_graph(&metadata);
+    for member in workspace_members(&metadata, &root) {
+        for name in FORENSICS_CRATES {
+            assert_no_path(&graph, &member.name, name);
+        }
     }
 }
 
@@ -484,10 +507,17 @@ fn toolchain_and_external_versions_are_pinned_exactly() {
     let mut unpinned = Vec::new();
     for line in section_lines(&root_text, "[workspace.dependencies]") {
         let trimmed = line.trim();
+        let name = trimmed.split('=').next().unwrap_or(trimmed).trim();
+        if name == "flight-recorder" {
+            assert_eq!(
+                trimmed,
+                r#"flight-recorder = { git = "https://github.com/infiquetra/flight-recorder.git", tag = "v0.1.0" }"#
+            );
+            continue;
+        }
         if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.contains("path =") {
             continue;
         }
-        let name = trimmed.split('=').next().unwrap_or(trimmed).trim();
         match version_requirement(trimmed) {
             Some(requirement) if requirement.starts_with('=') => {}
             _ => unpinned.push(name.to_string()),
