@@ -51,6 +51,13 @@ fn selection_order() {
     assert_eq!(session.active_id(), Some("profile"));
     let (lines, change) = session.command("use session");
     assert_eq!(change, AppearanceChange::Changed, "{lines:?}");
+    assert_eq!(
+        lines,
+        [
+            "Theme file: themes/session.toml.",
+            "Theme choice saved for this profile."
+        ]
+    );
     assert_eq!(session.selected_id(), Some("session"));
     let mut restarted = reopen(dir.path(), "fixture");
     assert!(restarted.startup().is_empty());
@@ -443,6 +450,7 @@ fn theme_picker_does_not_commit_the_report_but_report_is_explicit() {
 fn file_report_lists_identity_sources_and_warnings() {
     let report = ThemeFileReport {
         file: "global".into(),
+        source: Some(talaria_core::appearance::ThemeSource::File),
         base: "dark".into(),
         skin_participates: true,
         sources: BTreeMap::from([(
@@ -453,6 +461,7 @@ fn file_report_lists_identity_sources_and_warnings() {
         unknown_contrast: vec!["transcript.text".into()],
     };
     let text = theme_file_lines(&report).join("\n");
+    assert_eq!(text.lines().next(), Some("  File: themes/global.toml"));
     for value in [
         "global",
         "dark",
@@ -541,7 +550,7 @@ impl talaria_app::app::Screen for ThemeScreen {
         );
         self.report = resolved.report;
         if let Some(report) = &mut self.report {
-            report.file = view.file_id.unwrap_or_default().to_owned();
+            view.identify_theme_report(report);
         }
         let _ = self.observed.send(Observation::Appearance(
             view.file.and_then(|file| file.name.clone()),
@@ -578,6 +587,32 @@ async fn observed(
     .expect("application must emit the requested theme observation");
 }
 
+async fn assert_report_source(
+    input: &tokio::sync::mpsc::UnboundedSender<UserAction>,
+    receiver: &mut tokio::sync::mpsc::UnboundedReceiver<Observation>,
+    expected: &str,
+) {
+    input
+        .send(UserAction::Submit("/theme report".into()))
+        .unwrap();
+    observed(receiver, |event| {
+        let Observation::Lines(lines) = event else {
+            return false;
+        };
+        if !lines.contains("  Sources:") {
+            return false;
+        }
+        let identity: Vec<_> = lines
+            .lines()
+            .filter_map(|line| line.strip_prefix("· "))
+            .filter(|line| line.starts_with("  Source:") || line.starts_with("  File:"))
+            .collect();
+        assert_eq!(identity, [expected]);
+        true
+    })
+    .await;
+}
+
 #[test]
 fn application_loop_applies_theme_files_and_reports_reload_results() {
     use talaria_app::app;
@@ -601,6 +636,14 @@ fn application_loop_applies_theme_files_and_reports_reload_results() {
         };
         let script = async {
             observed(&mut receiver, |event| matches!(event, Observation::Appearance(Some(name)) if name == "global")).await;
+            tx.send(UserAction::Submit("/theme use homebrew".into())).unwrap();
+            observed(&mut receiver, |event| matches!(event, Observation::Appearance(Some(name)) if name == "Homebrew")).await;
+            assert_report_source(&tx, &mut receiver, "  Source: built-in (homebrew)").await;
+            // An identical local copy changes only the source. The screen still needs a new report.
+            fs::write(dir.path().join("themes/homebrew.toml"), include_str!("../../themes/homebrew.toml")).unwrap();
+            tx.send(UserAction::Submit("/theme reload".into())).unwrap();
+            observed(&mut receiver, |event| matches!(event, Observation::Appearance(Some(name)) if name == "Homebrew")).await;
+            assert_report_source(&tx, &mut receiver, "  File: themes/homebrew.toml").await;
             tx.send(UserAction::Submit("/theme use session".into())).unwrap();
             observed(&mut receiver, |event| matches!(event, Observation::Appearance(Some(name)) if name == "session")).await;
             fs::write(dir.path().join("themes/session.toml"), "schema=1\nname='changed'\nextends='light'\n").unwrap();

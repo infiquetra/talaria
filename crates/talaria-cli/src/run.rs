@@ -1194,7 +1194,7 @@ impl Look {
             view.file,
         );
         if let Some(report) = &mut resolved.report {
-            report.file = view.file_id.unwrap_or_default().to_owned();
+            view.identify_theme_report(report);
         }
         resolved
     }
@@ -7250,6 +7250,9 @@ fn session(
             .map_or(look.polarity, |files| files.polarity(look.polarity)),
         file: theme_files.as_ref().and_then(ThemeFileSession::file),
         file_id: theme_files.as_ref().and_then(ThemeFileSession::active_id),
+        file_source: theme_files
+            .as_ref()
+            .and_then(ThemeFileSession::active_source),
         previewing: false,
     });
     let inline_canvas = resolved.inline_canvas(look.terminal);

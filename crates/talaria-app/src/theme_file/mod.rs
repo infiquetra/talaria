@@ -12,6 +12,13 @@ pub use load::{list_themes, load, reserved_id, valid_id, write_scaffold};
 pub use parse::parse;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SelectedTheme {
+    pub id: String,
+    pub source: talaria_core::appearance::ThemeSource,
+    pub file: ThemeFile,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ThemeFile {
     pub name: Option<String>,
     pub extends: Base,

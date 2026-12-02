@@ -1,8 +1,9 @@
-use super::{ThemeFile, builtin, builtin_description, parse};
+use super::{SelectedTheme, ThemeFile, builtin, builtin_description, parse};
 use rustix::fs::{AtFlags, FileType, Mode, OFlags, mkdirat, open, openat, statat, unlinkat};
 use rustix::io::Errno;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use talaria_core::appearance::ThemeSource;
 
 pub fn valid_id(id: &str) -> bool {
     let bytes = id.as_bytes();
@@ -17,20 +18,25 @@ pub fn reserved_id(id: &str) -> bool {
     matches!(id, "terminal" | "dark" | "light" | "ember" | "paper")
 }
 
-pub(crate) fn load_selection(config: &Path, id: &str) -> Result<ThemeFile, String> {
+pub(crate) fn load_selection(config: &Path, id: &str) -> Result<SelectedTheme, String> {
     if matches!(id, "dark" | "light") {
         return Err(format!("{id} is a base for extends, not a theme."));
     }
+    let selected = |source, file| SelectedTheme {
+        id: id.to_owned(),
+        source,
+        file,
+    };
     if reserved_id(id)
         && let Some(file) = builtin(id)
     {
-        return Ok(file);
+        return Ok(selected(ThemeSource::BuiltIn, file));
     }
     match load_from_disk(config, id) {
-        Ok(file) => Ok(file),
-        Err(error) if error.absent && builtin_description(id).is_some() => {
-            builtin(id).ok_or(error.message)
-        }
+        Ok(file) => Ok(selected(ThemeSource::File, file)),
+        Err(error) if error.absent && builtin_description(id).is_some() => builtin(id)
+            .map(|file| selected(ThemeSource::BuiltIn, file))
+            .ok_or(error.message),
         Err(error) => Err(error.message),
     }
 }

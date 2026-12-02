@@ -42,13 +42,14 @@ fn accent(file: &talaria_app::theme_file::ThemeFile) -> Option<&ColorValue> {
 fn builtins_select_without_a_file_on_disk() {
     for id in BUILTIN_THEMES {
         let (dir, mut session) = fixture("");
+        fs::remove_file(dir.path().join("themes/global.toml")).unwrap();
         assert!(!dir.path().join(format!("themes/{id}.toml")).exists());
         let (lines, change) = session.command(&format!("use {id}"));
         assert_eq!(change, AppearanceChange::Changed, "{id}: {lines:?}");
         assert_eq!(
             lines,
             [
-                format!("Theme file: themes/{id}.toml."),
+                format!("Theme: {id} (built-in)."),
                 "Theme choice saved for this profile.".to_owned(),
             ]
         );
@@ -73,6 +74,7 @@ fn builtins_select_without_a_file_on_disk() {
         }
 
         let (dir, mut session) = fixture(&format!("[theme]\nfile = '{id}'\n"));
+        fs::remove_dir_all(dir.path().join("themes")).unwrap();
         assert!(!dir.path().join(format!("themes/{id}.toml")).exists());
         let notices = session.startup();
         assert!(
@@ -101,6 +103,14 @@ fn an_existing_custom_theme_takes_precedence_over_a_curated_theme() {
         session.file().unwrap().name.as_deref(),
         Some("Local Dracula")
     );
+    let (lines, _) = session.command("use dracula");
+    assert_eq!(
+        lines,
+        [
+            "Theme file: themes/dracula.toml.",
+            "Theme choice saved for this profile."
+        ]
+    );
 
     fs::write(&path, "schema = 999\n").unwrap();
     let (lines, change) = session.command("use dracula");
@@ -117,6 +127,7 @@ fn an_existing_custom_theme_takes_precedence_over_a_curated_theme() {
     fs::remove_file(&path).unwrap();
     let (lines, change) = session.command("reload");
     assert_eq!(change, AppearanceChange::Changed, "{lines:?}");
+    assert_eq!(lines, ["Theme: dracula (built-in)."]);
     assert_eq!(session.file().unwrap().name.as_deref(), Some("Dracula"));
 }
 
@@ -131,9 +142,13 @@ fn user_file_named_after_a_builtin_is_not_loaded() {
     .unwrap();
     let (lines, change) = session.command("use ember");
     assert_eq!(change, AppearanceChange::Changed, "{lines:?}");
-    assert!(
-        lines.iter().any(|line| line.contains("themes/ember.toml")),
-        "the notice should name the user file: {lines:?}"
+    assert_eq!(
+        lines,
+        [
+            "Theme: ember (built-in).",
+            "Theme choice saved for this profile.",
+            "themes/ember.toml: reserved name; using the built-in theme.",
+        ]
     );
     let file = session
         .file()
