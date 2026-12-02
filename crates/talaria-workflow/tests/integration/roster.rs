@@ -99,6 +99,42 @@ fn availability_table() {
     }
 }
 #[test]
+fn account_limit_expires_after_a_leap_second_reset() {
+    let midnight = time::macros::datetime!(2017-01-01 00:00 UTC);
+    let before = midnight - SignedDuration::nanoseconds(1);
+    for reset in ["2016-12-31T23:59:60Z", "2017-01-01T05:29:60.5+05:30"] {
+        let mut data = staffing_support::data();
+        data["providers"][0]["limit"] = json!({"scope":"account", "resets_at":reset});
+        let roster = roster(&data);
+        assert_eq!(
+            roster.availability("alpha-cloud", "m-small", midnight),
+            Availability::Ready
+        );
+        assert_eq!(
+            roster.availability("alpha-cloud", "m-small", before),
+            Availability::Limited {
+                until: Some(midnight),
+                scope: LimitScope::Account,
+            }
+        );
+    }
+}
+
+#[test]
+fn model_limit_saturates_when_its_reset_exceeds_the_utc_range() {
+    let mut data = staffing_support::data();
+    data["providers"][0]["limit"] =
+        json!({"scope":"models", "models":{"m-small":"9999-12-31T23:59:59-01:00"}});
+    assert_eq!(
+        roster(&data).availability("alpha-cloud", "m-small", now()),
+        Availability::Limited {
+            until: Some(time::PrimitiveDateTime::MAX.assume_utc()),
+            scope: LimitScope::Model,
+        }
+    );
+}
+
+#[test]
 fn snapshot_has_no_private_fields() {
     let mut v = staffing_support::data();
     v["providers"][0]["api_url"] = json!("private-endpoint-marker");

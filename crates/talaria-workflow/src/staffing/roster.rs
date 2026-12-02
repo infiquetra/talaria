@@ -2,7 +2,10 @@ use super::{Price, RunBudget, StaffingTable, parse_price};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
-use time::{OffsetDateTime, UtcOffset, format_description::well_known::Rfc3339};
+use time::{
+    OffsetDateTime, PrimitiveDateTime, SignedDuration, UtcOffset,
+    format_description::well_known::Rfc3339,
+};
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct ProviderEntry {
     pub slug: String,
@@ -90,14 +93,17 @@ pub(crate) fn parse_time(value: Option<&str>) -> Option<OffsetDateTime> {
     if !matches!(value.as_bytes().get(10), Some(b'T' | b't' | b' ')) {
         return None;
     }
-    // OffsetDateTime cannot represent a leap second. Keep an unknown reset time
-    // instead of serializing the parser's substitute (the preceding nanosecond).
-    if value.as_bytes().get(17..19) == Some(b"60") {
-        return None;
-    }
-    OffsetDateTime::parse(value, &Rfc3339)
-        .ok()?
+    let parsed = OffsetDateTime::parse(value, &Rfc3339).ok()?;
+    // A four-digit RFC 3339 year can cross the upper UTC bound only.
+    let utc = parsed
         .checked_to_offset(UtcOffset::UTC)
+        .unwrap_or(PrimitiveDateTime::MAX.assume_utc());
+    // time parses a leap second as the preceding nanosecond. The reset takes
+    // effect at the first representable instant after the leap second.
+    if value.as_bytes().get(17..19) == Some(b"60") {
+        return Some(utc.saturating_add(SignedDuration::NANOSECOND));
+    }
+    Some(utc)
 }
 fn live(w: &Value, now: OffsetDateTime) -> bool {
     w["used_percent"].as_f64().is_some_and(f64::is_finite)
@@ -367,8 +373,11 @@ mod tests {
         assert_eq!(parse_time(Some("2026-02-30T00:00:00Z")), None);
         assert_eq!(parse_time(Some("2026-10-22T01:05:00")), None);
         assert_eq!(parse_time(Some("2026-10-22X01:05:00Z")), None);
-        assert_eq!(parse_time(Some("9999-12-31T23:59:59-01:00")), None);
-        assert_eq!(parse_time(Some("2016-12-31T23:59:60Z")), None);
+        assert_eq!(
+            parse_time(Some("0000-01-01T00:00:00+01:00")),
+            Some(time::macros::datetime!(-0001-12-31 23:00 UTC))
+        );
+        assert_eq!(parse_time(Some("2016-12-31T23:59:61Z")), None);
         assert_eq!(parse_time(None), None);
     }
 }
