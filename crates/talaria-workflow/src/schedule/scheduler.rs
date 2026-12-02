@@ -5,10 +5,9 @@ use crate::{
         AdmissionGate, GateDecision, GatePermit, GateReason, JournalReader, Record, ResolvedLaunch,
         SettledTurn, journal_key,
     },
-    staffing::{Availability, Clock, LimitScope, RosterCache},
+    staffing::{Availability, Clock, LimitScope, RosterCache, format_timestamp},
     tokens::Reading,
 };
-use chrono::{DateTime, Utc};
 use futures_util::future::BoxFuture;
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
@@ -16,6 +15,7 @@ use std::{
     sync::{Arc, Mutex, MutexGuard, Weak},
     time::Duration,
 };
+use time::OffsetDateTime;
 use tokio::sync::{Notify, mpsc, oneshot};
 type LaneId = (String, String);
 #[derive(Clone)]
@@ -34,15 +34,15 @@ struct Inner {
 struct Lane {
     width: u32,
     in_flight: u32,
-    pause: Option<(Option<DateTime<Utc>>, PauseCause)>,
+    pause: Option<(Option<OffsetDateTime>, PauseCause)>,
     forced: BTreeMap<String, u64>,
 }
 #[derive(Default)]
 struct Profile {
     attempted: bool,
     reading: bool,
-    last_read: Option<DateTime<Utc>>,
-    next_read: Option<DateTime<Utc>>,
+    last_read: Option<OffsetDateTime>,
+    next_read: Option<OffsetDateTime>,
     failures: u32,
 }
 struct Waiting {
@@ -63,7 +63,7 @@ struct State {
     next: u64,
     accounting: Accounting,
     offset: u64,
-    last_fold: Option<DateTime<Utc>>,
+    last_fold: Option<OffsetDateTime>,
     seen_failures: BTreeSet<(String, u32, u32)>,
     halved: bool,
     budgets: BTreeSet<BudgetKind>,
@@ -71,11 +71,14 @@ struct State {
     subscribers: Vec<mpsc::UnboundedSender<TimedEvent>>,
     journal_error: Option<String>,
 }
-fn stamp(t: DateTime<Utc>) -> String {
-    t.to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true)
-}
-fn later(now: DateTime<Utc>, duration: Duration) -> DateTime<Utc> {
-    now + chrono::Duration::from_std(duration).unwrap_or(chrono::Duration::MAX)
+pub(super) fn later(now: OffsetDateTime, duration: Duration) -> OffsetDateTime {
+    time::SignedDuration::try_from(duration)
+        .ok()
+        .and_then(|delta| {
+            now.checked_to_offset(time::UtcOffset::UTC)?
+                .checked_add(delta)
+        })
+        .unwrap_or(time::PrimitiveDateTime::MAX.assume_utc())
 }
 impl Scheduler {
     pub async fn start(
@@ -161,7 +164,7 @@ impl Scheduler {
         let mut s = self.inner.lock();
         let now = self.inner.clock.now();
         if s.last_fold
-            .is_none_or(|t| (now - t).num_milliseconds() >= 250)
+            .is_none_or(|t| (now - t).whole_milliseconds() >= 250)
         {
             if let Err(e) = self.inner.fold(&mut s, false) {
                 s.journal_error = Some(e);
@@ -200,7 +203,7 @@ impl Scheduler {
                         .iter()
                         .filter(|w| w.lane == (profile.clone(), provider.clone()))
                         .count() as u32,
-                    paused_until: l.pause.as_ref().and_then(|(t, _)| t.map(stamp)),
+                    paused_until: l.pause.as_ref().and_then(|(t, _)| t.map(format_timestamp)),
                     pause_cause: l.pause.as_ref().map(|(_, c)| *c),
                 })
                 .collect(),
@@ -226,7 +229,7 @@ impl Inner {
     }
     fn event(&self, s: &mut State, event: SchedulerEvent) {
         let timed = TimedEvent {
-            at: stamp(self.clock.now()),
+            at: format_timestamp(self.clock.now()),
             event,
         };
         s.subscribers.retain(|tx| tx.send(timed.clone()).is_ok());
@@ -489,7 +492,7 @@ impl Inner {
         let l = self.lane(s, &w.lane);
         if let Some((until, cause)) = &l.pause {
             return Some(WaitReason::LanePaused {
-                until: until.map(stamp),
+                until: until.map(format_timestamp),
                 cause: *cause,
             });
         }
@@ -514,10 +517,10 @@ impl Inner {
             profile.next_read = Some(profile.next_read.map_or(earliest, |old| old.min(earliest)));
             return Some(match scope {
                 LimitScope::Account => WaitReason::ProviderLimited {
-                    until: until.map(stamp),
+                    until: until.map(format_timestamp),
                 },
                 LimitScope::Model => WaitReason::ModelLimited {
-                    until: until.map(stamp),
+                    until: until.map(format_timestamp),
                 },
             });
         }
@@ -853,8 +856,7 @@ async fn pump(weak: Weak<Inner>) {
                 )
                 .min();
             let delay = next.map(|t| {
-                (t - now)
-                    .to_std()
+                Duration::try_from(t - now)
                     .unwrap_or(Duration::from_millis(1))
                     .max(Duration::from_millis(1))
             });
@@ -922,7 +924,7 @@ async fn pump(weak: Weak<Inner>) {
                         SchedulerEvent::LanePaused {
                             profile: id.0,
                             provider: id.1,
-                            until: Some(stamp(until)),
+                            until: Some(format_timestamp(until)),
                             cause: PauseCause::RateLimited,
                         },
                     );

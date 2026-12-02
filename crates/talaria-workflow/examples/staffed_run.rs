@@ -143,7 +143,7 @@ async fn run() -> Result<i32, Box<dyn std::error::Error>> {
             NewManifest {
                 workflow_name: parsed.meta.name.clone(),
                 args: None,
-                started_at_ms: clock.now().timestamp_millis(),
+                started_at_ms: time::Timestamp::from(clock.now()).as_milliseconds(),
                 seed: 42,
                 profile: profile.clone(),
                 on_unknown: OnUnknown::Wait,
@@ -216,7 +216,7 @@ async fn run() -> Result<i32, Box<dyn std::error::Error>> {
     let spend = scheduler.status().spend;
     println!(
         "{}",
-        json!({"event":"finished","at":clock.now().to_rfc3339_opts(chrono::SecondsFormat::AutoSi,true),"outcome":kind,"spend":spend,"money_text":spend.money_text(),"result":script_result,"run_dir":dir.path()})
+        json!({"event":"finished","at":format_timestamp(clock.now()),"outcome":kind,"spend":spend,"money_text":spend.money_text(),"result":script_result,"run_dir":dir.path()})
     );
     feeds.abort();
     Ok(if kind == RunOutcomeKind::Completed {

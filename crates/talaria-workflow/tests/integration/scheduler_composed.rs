@@ -106,7 +106,7 @@ async fn run_fanout(
     let forward = journal.forward_events(handle.events);
     let mut outcome = handle.outcome;
     let result = loop {
-        tokio::select! {result=&mut outcome=>break result.unwrap(),_=tokio::time::sleep(Duration::from_millis(100))=>{h.clock.advance(chrono::Duration::milliseconds(100));}}
+        tokio::select! {result=&mut outcome=>break result.unwrap(),_=tokio::time::sleep(Duration::from_millis(100))=>{h.clock.advance(time::SignedDuration::milliseconds(100));}}
     };
     forward.await.unwrap().unwrap();
     (result, scheduler, fake, events)
@@ -326,7 +326,7 @@ async fn rate_limited_call_retries_once() {
         let forward = journal.forward_events(handle.events);
         let mut pending = handle.outcome;
         let outcome = loop {
-            tokio::select! {v=&mut pending=>break v.unwrap(),_=tokio::time::sleep(Duration::from_millis(100))=>h.clock.advance(chrono::Duration::milliseconds(100))}
+            tokio::select! {v=&mut pending=>break v.unwrap(),_=tokio::time::sleep(Duration::from_millis(100))=>h.clock.advance(time::SignedDuration::milliseconds(100))}
         };
         forward.await.unwrap().unwrap();
         let result = match outcome {
@@ -495,7 +495,7 @@ async fn resumed_call_intent_respects_max_in_flight() {
     let outcome = loop {
         tokio::select! {
             v = &mut pending => break v.unwrap(),
-            _ = tokio::time::sleep(Duration::from_millis(10)) => h.clock.advance(chrono::Duration::milliseconds(10)),
+            _ = tokio::time::sleep(Duration::from_millis(10)) => h.clock.advance(time::SignedDuration::milliseconds(10)),
         }
     };
     forward.await.unwrap().unwrap();

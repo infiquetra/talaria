@@ -468,13 +468,7 @@ fn workspace_dependency_tree_stays_pure_rust() {
     assert!(dependents.remove("cc"));
     assert_eq!(
         dependents,
-        BTreeSet::from([
-            "iana-time-zone-haiku",
-            "psm",
-            "ring",
-            "rquickjs-sys",
-            "stacker"
-        ])
+        BTreeSet::from(["psm", "ring", "rquickjs-sys", "stacker"])
     );
 }
 

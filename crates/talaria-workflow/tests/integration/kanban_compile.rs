@@ -525,10 +525,8 @@ fn roster_value() -> Value {
     })
 }
 
-fn roster_time() -> chrono::DateTime<chrono::Utc> {
-    chrono::DateTime::parse_from_rfc3339("2026-10-22T16:00:00Z")
-        .expect("time")
-        .with_timezone(&chrono::Utc)
+fn roster_time() -> time::OffsetDateTime {
+    time::macros::datetime!(2026-10-22 16:00 UTC)
 }
 
 fn minter() -> Arc<dyn TicketMinter> {

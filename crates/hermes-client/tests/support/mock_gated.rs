@@ -4,6 +4,7 @@
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use futures_util::{SinkExt, StreamExt};
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
@@ -92,17 +93,14 @@ impl MockGateway {
             .expect("mock bind");
         let addr = listener.local_addr().expect("mock address");
         let (acceptor, root, tls_dir) = if let Some((cert_path, key_path)) = &opts.tls_files {
-            let mut cert_reader =
-                std::io::BufReader::new(std::fs::File::open(cert_path).expect("certificate file"));
-            let certs = rustls_pemfile::certs(&mut cert_reader)
+            let cert_pem = std::fs::read(cert_path).expect("certificate file");
+            let certs = CertificateDer::pem_slice_iter(&cert_pem)
                 .collect::<Result<Vec<_>, _>>()
-                .expect("certificates");
-            let root = certs.last().expect("certificate").to_vec();
-            let mut key_reader =
-                std::io::BufReader::new(std::fs::File::open(key_path).expect("key file"));
-            let key = rustls_pemfile::private_key(&mut key_reader)
-                .expect("private key syntax")
-                .expect("private key");
+                .expect("invalid PEM certificate");
+            let root = certs.last().expect("empty PEM certificate chain").to_vec();
+            let key_pem = std::fs::read(key_path).expect("key file");
+            let key = PrivateKeyDer::from_pem_slice(&key_pem)
+                .expect("invalid or missing PEM private key");
             let config = rustls::ServerConfig::builder()
                 .with_no_client_auth()
                 .with_single_cert(certs, key)

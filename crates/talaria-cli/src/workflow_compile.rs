@@ -70,9 +70,12 @@ async fn run(args: CompileArgs) -> Result<kanban_compile::CompileReport, Compile
     let (origin, minter, roster): (String, Arc<dyn TicketMinter>, Roster) = if args.dry_run
         && !needs_roster
     {
-        let roster =
-            Roster::from_model_options(&json!({"providers":[]}), &profile, chrono::Utc::now())
-                .map_err(|e| error(1, e.to_string()))?;
+        let roster = Roster::from_model_options(
+            &json!({"providers":[]}),
+            &profile,
+            time::OffsetDateTime::now_utc(),
+        )
+        .map_err(|e| error(1, e.to_string()))?;
         ("http://127.0.0.1:1".into(), Arc::new(NoTicket), roster)
     } else {
         let root = hermes_client::default_home();
@@ -123,8 +126,9 @@ async fn run(args: CompileArgs) -> Result<kanban_compile::CompileReport, Compile
             .fetch(&profile)
             .await
             .map_err(|e| error(1, format!("cannot read roster: {e}; nothing was created")))?;
-        let roster = Roster::from_model_options(&snapshot, &profile, chrono::Utc::now())
-            .map_err(|e| error(1, e.to_string()))?;
+        let roster =
+            Roster::from_model_options(&snapshot, &profile, time::OffsetDateTime::now_utc())
+                .map_err(|e| error(1, e.to_string()))?;
         (endpoint.api_origin().into(), minter, roster)
     };
     let sink = KanbanClient::new(&origin, &args.board, minter.clone())

@@ -1,8 +1,11 @@
 use super::{Price, RunBudget, StaffingTable, parse_price};
-use chrono::{DateTime, Utc};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
+use time::{
+    OffsetDateTime, PrimitiveDateTime, SignedDuration, UtcOffset,
+    format_description::well_known::Rfc3339,
+};
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct ProviderEntry {
     pub slug: String,
@@ -33,7 +36,7 @@ pub enum Availability {
     NotOffered,
     Unavailable,
     Limited {
-        until: Option<DateTime<Utc>>,
+        until: Option<OffsetDateTime>,
         scope: LimitScope,
     },
     NearLimit {
@@ -49,7 +52,7 @@ pub struct Roster {
     current_provider: String,
     current_from_session: bool,
     providers: Vec<ProviderEntry>,
-    taken_at: DateTime<Utc>,
+    taken_at: OffsetDateTime,
 }
 #[derive(Debug, thiserror::Error)]
 pub enum RosterError {
@@ -64,12 +67,45 @@ pub enum RosterError {
     #[error("malformed: {0}")]
     Malformed(String),
 }
-pub(crate) fn parse_time(v: Option<&str>) -> Option<DateTime<Utc>> {
-    DateTime::parse_from_rfc3339(v?)
-        .ok()
-        .map(|d| d.with_timezone(&Utc))
+/// Format a workflow timestamp in UTC, using whole seconds or groups of three fractional digits.
+pub fn format_timestamp(at: OffsetDateTime) -> String {
+    let utc = at.to_utc();
+    let nanos = utc.nanosecond();
+    let fraction = if nanos == 0 {
+        String::new()
+    } else if nanos.is_multiple_of(1_000_000) {
+        format!(".{:03}", utc.millisecond())
+    } else if nanos.is_multiple_of(1_000) {
+        format!(".{:06}", utc.microsecond())
+    } else {
+        format!(".{nanos:09}")
+    };
+    let (hour, minute, second) = utc.as_hms();
+    format!(
+        "{}T{hour:02}:{minute:02}:{second:02}{fraction}Z",
+        utc.date()
+    )
 }
-fn live(w: &Value, now: DateTime<Utc>) -> bool {
+
+pub(crate) fn parse_time(value: Option<&str>) -> Option<OffsetDateTime> {
+    let value = value?;
+    // The time parser accepts any separator byte. Gateway timestamps allow T, t or a space.
+    if !matches!(value.as_bytes().get(10), Some(b'T' | b't' | b' ')) {
+        return None;
+    }
+    let parsed = OffsetDateTime::parse(value, &Rfc3339).ok()?;
+    // A four-digit RFC 3339 year can cross the upper UTC bound only.
+    let utc = parsed
+        .checked_to_offset(UtcOffset::UTC)
+        .unwrap_or(PrimitiveDateTime::MAX.assume_utc());
+    // time parses a leap second as the preceding nanosecond. The reset takes
+    // effect at the first representable instant after the leap second.
+    if value.as_bytes().get(17..19) == Some(b"60") {
+        return Some(utc.saturating_add(SignedDuration::NANOSECOND));
+    }
+    Some(utc)
+}
+fn live(w: &Value, now: OffsetDateTime) -> bool {
     w["used_percent"].as_f64().is_some_and(f64::is_finite)
         && parse_time(w["resets_at"].as_str()).is_none_or(|t| t > now)
 }
@@ -83,7 +119,7 @@ impl Roster {
     pub fn from_model_options(
         result: &Value,
         profile: &str,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Result<Self, RosterError> {
         let rows = result["providers"]
             .as_array()
@@ -177,10 +213,10 @@ impl Roster {
     pub fn providers(&self) -> &[ProviderEntry] {
         &self.providers
     }
-    pub(crate) fn taken_at(&self) -> DateTime<Utc> {
+    pub(crate) fn taken_at(&self) -> OffsetDateTime {
         self.taken_at
     }
-    pub fn availability(&self, provider: &str, model: &str, now: DateTime<Utc>) -> Availability {
+    pub fn availability(&self, provider: &str, model: &str, now: OffsetDateTime) -> Availability {
         let Some(p) = self.providers.iter().find(|p| p.slug == provider) else {
             return Availability::Missing;
         };
@@ -293,7 +329,7 @@ impl Roster {
         let providers:Vec<_>=self.providers.iter().map(|p|json!({"slug":p.slug,"name":p.name,"authenticated":p.authenticated,"models":p.models.len(),"availability":super::report::availability_text(&self.availability(&p.slug,p.models.first().map(String::as_str).unwrap_or_default(),self.taken_at)),"limit":p.limit})).collect();
         let tiers:BTreeMap<_,_>=table.tiers.iter().map(|(n,t)|{let p=self.price(&t.provider,&t.model).cloned().unwrap_or_else(Price::unknown);(n,json!({"model":t.model,"provider":t.provider,"effort":t.effort,"price":{"input":self.providers.iter().find(|p|p.slug==t.provider).and_then(|p|p.price_strings.get(&t.model)).map_or_else(||p.input.wire(),|s|s.0.clone()),"output":self.providers.iter().find(|p|p.slug==t.provider).and_then(|p|p.price_strings.get(&t.model)).map_or_else(||p.output.wire(),|s|s.1.clone())}}))}).collect();
         let prices:BTreeMap<_,BTreeMap<_,_>>=self.providers.iter().map(|p|(&p.slug,p.prices.iter().filter(|(_,p)|p.input.dollars().is_some()||p.output.dollars().is_some()).map(|(m,price)|(m,json!({"input":p.price_strings.get(m).map_or_else(||price.input.wire(),|s|s.0.clone()),"output":p.price_strings.get(m).map_or_else(||price.output.wire(),|s|s.1.clone())}))).collect())).collect();
-        json!({"v":1,"taken_at":self.taken_at.to_rfc3339_opts(chrono::SecondsFormat::AutoSi,true),"profile":self.profile,"current":{"model":self.current_model,"provider":self.current_provider,"source":if self.current_from_session {"session"} else {"profile"}},"providers":providers,"tiers":tiers,"prices":prices,"limits":{"max_in_flight":table.limits.max_in_flight,"providers":table.providers.iter().map(|(p,l)|(p,l.max_in_flight)).collect::<BTreeMap<_,_>>()},"budget":budget})
+        json!({"v":1,"taken_at":format_timestamp(self.taken_at),"profile":self.profile,"current":{"model":self.current_model,"provider":self.current_provider,"source":if self.current_from_session {"session"} else {"profile"}},"providers":providers,"tiers":tiers,"prices":prices,"limits":{"max_in_flight":table.limits.max_in_flight,"providers":table.providers.iter().map(|(p,l)|(p,l.max_in_flight)).collect::<BTreeMap<_,_>>()},"budget":budget})
     }
 }
 
@@ -301,8 +337,47 @@ impl Serialize for Availability {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         match self {
         Self::Missing=>s.serialize_str("missing"),Self::Unauthenticated=>s.serialize_str("unauthenticated"),Self::NotOffered=>s.serialize_str("not_offered"),Self::Unavailable=>s.serialize_str("unavailable"),Self::Ready=>s.serialize_str("ready"),
-        Self::Limited{until,scope}=>serde_json::json!({"kind":"limited","until":until,"scope":scope}).serialize(s),
+        Self::Limited{until,scope}=>serde_json::json!({"kind":"limited","until":until.map(format_timestamp),"scope":scope}).serialize(s),
         Self::NearLimit{remaining_percent,window}=>serde_json::json!({"kind":"near_limit","remaining_percent":remaining_percent,"window":window}).serialize(s),
     }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn limit_timestamps_keep_fractional_precision_and_normalize_to_utc() {
+        for fraction in [
+            "",
+            ".123",
+            ".123456",
+            ".123456789",
+            ".120",
+            ".123400",
+            ".123456780",
+        ] {
+            let utc = format!("2026-10-22T01:05:00{fraction}Z");
+            let offset = format!("2026-10-21T21:35:00{fraction}-03:30");
+            let until = parse_time(Some(&offset));
+            assert_eq!(until.unwrap().offset(), UtcOffset::UTC);
+            assert_eq!(until, parse_time(Some(&utc)));
+            assert_eq!(super::super::time_text(&until), "01:05 UTC");
+            let limit = Availability::Limited {
+                until,
+                scope: LimitScope::Account,
+            };
+            assert_eq!(json!(limit)["until"], utc);
+        }
+        assert_eq!(parse_time(Some("2026-02-30T00:00:00Z")), None);
+        assert_eq!(parse_time(Some("2026-10-22T01:05:00")), None);
+        assert_eq!(parse_time(Some("2026-10-22X01:05:00Z")), None);
+        assert_eq!(
+            parse_time(Some("0000-01-01T00:00:00+01:00")),
+            Some(time::macros::datetime!(-0001-12-31 23:00 UTC))
+        );
+        assert_eq!(parse_time(Some("2016-12-31T23:59:61Z")), None);
+        assert_eq!(parse_time(None), None);
     }
 }

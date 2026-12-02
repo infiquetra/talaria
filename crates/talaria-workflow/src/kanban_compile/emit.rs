@@ -624,7 +624,7 @@ mod tests {
             outstanding: false,
         };
         for authenticated in [false, true] {
-            let roster=crate::staffing::Roster::from_model_options(&serde_json::json!({"model":"m-small","provider":"alpha-cloud","providers":[{"slug":"alpha-cloud","name":"Alpha","models":["m-small"],"authenticated":authenticated}]}),"fixture",chrono::DateTime::parse_from_rfc3339("2026-10-22T16:00:00Z").unwrap().with_timezone(&chrono::Utc)).unwrap();
+            let roster=crate::staffing::Roster::from_model_options(&serde_json::json!({"model":"m-small","provider":"alpha-cloud","providers":[{"slug":"alpha-cloud","name":"Alpha","models":["m-small"],"authenticated":authenticated}]}),"fixture",time::macros::datetime!(2026-10-22 16:00 UTC)).unwrap();
             let request = CompileRequest {
                 source: String::new(),
                 script_name: "inherit".into(),

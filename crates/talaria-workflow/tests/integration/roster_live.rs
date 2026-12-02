@@ -107,7 +107,7 @@ async fn model_options_on_the_fixture_profile() {
     let roster = Roster::from_model_options(
         &result,
         &hermes_contract::pinned::live_profile(),
-        chrono::Utc::now(),
+        time::OffsetDateTime::now_utc(),
     )
     .unwrap();
     assert!(roster.providers().iter().any(|p|p.slug=="ollama-cloud" && p.models.iter().any(|m|m=="minimax-m3.1-flash")));

@@ -1,5 +1,4 @@
 #![allow(dead_code)]
-use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 use std::{path::PathBuf, sync::Arc, time::Duration};
 use talaria_workflow::{
@@ -13,10 +12,9 @@ use talaria_workflow::{
         FixtureRosterSource, ManualClock, PriceBook, RosterCache, RunBudget, StaffingTable,
     },
 };
-pub fn now() -> DateTime<Utc> {
-    DateTime::parse_from_rfc3339("2026-10-22T16:00:00Z")
-        .unwrap()
-        .to_utc()
+use time::OffsetDateTime;
+pub fn now() -> OffsetDateTime {
+    time::macros::datetime!(2026-10-22 16:00 UTC)
 }
 pub fn roster_data() -> Value {
     json!({"model":"m","provider":"alpha","providers":[{"slug":"alpha","name":"Alpha","authenticated":true,"models":["m"],"pricing":{"m":{"input":"$3","output":"$15","free":false}}},{"slug":"beta","name":"Beta","authenticated":true,"models":["m"]}]})
@@ -106,7 +104,7 @@ impl Harness {
         .unwrap()
     }
     pub async fn advance(&self, seconds: i64) {
-        self.clock.advance(chrono::Duration::seconds(seconds));
+        self.clock.advance(time::SignedDuration::seconds(seconds));
         tokio::time::advance(Duration::from_secs(seconds as u64)).await;
         for _ in 0..20 {
             tokio::task::yield_now().await;
@@ -119,7 +117,7 @@ impl Harness {
         let line = RecordLine {
             v: 1,
             seq,
-            at_ms: now().timestamp_millis(),
+            at_ms: time::Timestamp::from(now()).as_milliseconds(),
             record,
         };
         let mut file = std::fs::OpenOptions::new()

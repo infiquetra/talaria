@@ -1,15 +1,13 @@
 #![allow(dead_code)]
-use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, sync::Arc};
 use talaria_workflow::{
     engine::{AgentRequest, CallId},
     staffing::{Limits, Roster, RunBudget, StaffingResolver, StaffingTable, TierSpec},
 };
-pub fn now() -> DateTime<Utc> {
-    DateTime::parse_from_rfc3339("2026-10-22T16:00:00Z")
-        .unwrap()
-        .with_timezone(&Utc)
+use time::OffsetDateTime;
+pub fn now() -> OffsetDateTime {
+    time::macros::datetime!(2026-10-22 16:00 UTC)
 }
 pub fn budget() -> RunBudget {
     RunBudget {

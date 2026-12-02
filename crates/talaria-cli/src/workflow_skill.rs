@@ -84,7 +84,7 @@ pub async fn execute(args: SkillArgs) -> u8 {
             force,
             dry_run,
             talaria_home: home.clone(),
-            now: chrono::Utc::now(),
+            now: time::OffsetDateTime::now_utc(),
             lock_wait: Duration::from_secs(10),
         };
         let mut report = if status {

@@ -49,9 +49,7 @@ fn report(problems: Vec<&str>) -> RosterReport {
             }
         }
     }
-    let now = chrono::DateTime::parse_from_rfc3339("2026-10-22T12:00:00Z")
-        .unwrap()
-        .to_utc();
+    let now = time::macros::datetime!(2026-10-22 12:00 UTC);
     let roster = Roster::from_model_options(&options, "fixture", now).unwrap();
     let table=StaffingTable::parse("[tiers.judge]\nmodel = 'minimax-m3.1-flash'\nprovider = 'ollama-cloud'\n[tiers.survey]\nmodel = 'minimax-m3.1-flash'\nprovider = 'ollama-cloud'\n").unwrap();
     RosterReport::build(
