@@ -229,6 +229,11 @@ async fn run_command_shared(
 
     let mut attempts = 0u8;
     let mut child = loop {
+        if shared.stopping() {
+            return result_of(Failure::SpawnFailed(
+                "the status command was stopped before it started".to_string(),
+            ));
+        }
         match command.spawn() {
             Ok(child) => break child,
             Err(error) if error.raw_os_error() == Some(26) && attempts < 10 => {
@@ -290,10 +295,9 @@ async fn run_command_shared(
     let _ = child.start_kill();
     shared.clear();
 
-    // The pipes reach their end now that the group is gone.
-    let (stdout, stdout_overflow) = drain(stdout_reader).await;
-    let (stderr, stderr_overflow) = drain(stderr_reader).await;
-    let _ = drain(writer).await;
+    // All three pipes share one drain grace period, even if another process holds an end.
+    let ((stdout, stdout_overflow), (stderr, stderr_overflow), ()) =
+        tokio::join!(drain(stdout_reader), drain(stderr_reader), drain(writer));
 
     let status = status.map(|status| status.or_else(|| child.try_wait().ok().flatten()));
     if let Some(flight) = flight {
@@ -396,15 +400,19 @@ where
     (buffer, false)
 }
 
-/// Wait for a task to end, and give up on it after a short grace.
+/// Let a pipe task finish, or cancel it and wait for its descriptor to close.
 #[cfg(unix)]
-async fn drain<T>(handle: tokio::task::JoinHandle<T>) -> T
+async fn drain<T>(mut handle: tokio::task::JoinHandle<T>) -> T
 where
     T: Default,
 {
-    match tokio::time::timeout(DRAIN_GRACE, handle).await {
-        Ok(Ok(value)) => value,
-        _ => T::default(),
+    match tokio::time::timeout(DRAIN_GRACE, &mut handle).await {
+        Ok(result) => result.unwrap_or_default(),
+        Err(_) => {
+            handle.abort();
+            let _ = handle.await;
+            T::default()
+        }
     }
 }
 
@@ -458,20 +466,21 @@ async fn stop_politely(pid: u32, child: &mut tokio::process::Child, reason: &'st
     use tokio::time::{Instant, sleep_until};
 
     let Some(group) = group(pid) else { return };
-    signal_group(pid, Signal::TERM, "SIGTERM", reason);
-    let deadline = Instant::now() + STOP_GRACE;
-    loop {
-        // Reap the leader before probing so its zombie cannot keep the group alive.
-        let _ = child.try_wait();
-        if rustix::process::test_kill_process_group(group) == Err(Errno::SRCH) {
-            return;
+    for (signal, name) in [(Signal::TERM, "SIGTERM"), (Signal::KILL, "SIGKILL")] {
+        signal_group(pid, signal, name, reason);
+        let deadline = Instant::now() + STOP_GRACE;
+        loop {
+            // Reap the leader before probing so its zombie cannot keep the group alive.
+            let _ = child.try_wait();
+            if rustix::process::test_kill_process_group(group) == Err(Errno::SRCH) {
+                return;
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                break;
+            }
+            sleep_until((now + STOP_POLL).min(deadline)).await;
         }
-        let now = Instant::now();
-        if now >= deadline {
-            kill_group(pid, reason);
-            return;
-        }
-        sleep_until((now + STOP_POLL).min(deadline)).await;
     }
 }
 

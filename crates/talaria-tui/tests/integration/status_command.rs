@@ -9,13 +9,13 @@ use crate::status_support;
 use std::fs;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
 use status_support::{
-    KillByToken, no_process_with, no_process_with_async, path_env, pgrep_count, pid_alive,
-    pid_gone_within, temp_dir, token, wait_for_pid, wait_until_async, write_script,
+    KillByToken, no_process_with, no_process_with_async, output_pipe, path_env, pgrep_count,
+    pid_alive, pid_gone_within, temp_dir, token, wait_for_pid, wait_until_async, write_script,
 };
 use talaria_tui::status::{
     CommandLimits, CommandResult, CommandSpec, Decision, Failure, ParsedOutput, SessionRef,
@@ -581,6 +581,102 @@ fn long_script(dir: &Path, leader_pid: &Path, helper_pid: &Path) -> PathBuf {
 }
 
 #[tokio::test]
+async fn shutdown_closes_all_child_pipes_before_returning() {
+    use rustix::io::{Errno, read};
+
+    for mid_flight in [true, false] {
+        let dir = temp_dir();
+        let _guard = KillByToken(token(dir.path()));
+        let pipes = ["stdout", "stderr"].map(|name| output_pipe(&dir.path().join(name)));
+        // Keep the service's original pipes on 3 and 4. Redirect stdout and stderr to
+        // observable pipes, then let the helper inherit all four until it is killed.
+        let script = write_script(
+            dir.path(),
+            "hold.sh",
+            "exec 3>&1 4>&2 >stdout 2>stderr\necho $$ >leader.pid\n\
+             (trap '' TERM; echo ready >ready; exec sleep 30) &\nwait",
+        );
+        let mut service = service(script_spec(&script, dir.path()), path_env());
+        let (sender, receiver) = mpsc::channel();
+        assert_eq!(
+            service.on_tick(Instant::now(), &document(), move |result| sender
+                .send(result)
+                .unwrap()),
+            Decision::Run
+        );
+
+        let leader_file = dir.path().join("leader.pid");
+        if mid_flight {
+            assert!(
+                wait_until_async(Duration::from_secs(1), || dir.path().join("ready").exists())
+                    .await
+            );
+            for pipe in &pipes {
+                assert_eq!(
+                    read(pipe, &mut [0]),
+                    Err(Errno::AGAIN),
+                    "expected a live writer"
+                );
+            }
+        }
+
+        // Without the readiness wait, this single-threaded runtime has not polled the task.
+        let started = Instant::now();
+        service.shutdown().await;
+        assert!(started.elapsed() < Duration::from_millis(1500));
+        for pipe in &pipes {
+            assert_eq!(read(pipe, &mut [0]), Ok(0), "expected EOF at shutdown");
+        }
+        if mid_flight {
+            status_support::assert_no_live_group_members(
+                status_support::read_pid(&leader_file).unwrap(),
+            );
+        } else {
+            assert!(!leader_file.exists());
+            assert!(
+                matches!(
+                    failure_of(&receiver.try_recv().unwrap()),
+                    Failure::SpawnFailed(_)
+                ),
+                "shutdown should cancel the queued command before spawn"
+            );
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn shutdown_releases_readers_even_if_another_writer_keeps_the_pipes_open() {
+    let dir = temp_dir();
+    let _guard = KillByToken(token(dir.path()));
+    let script = write_script(dir.path(), "hold.sh", "echo $$ >leader.pid\nexec sleep 30");
+    let mut service = service(script_spec(&script, dir.path()), path_env());
+    assert_eq!(
+        service.on_tick(Instant::now(), &document(), |_| {}),
+        Decision::Run
+    );
+    let leader = wait_for_pid(&dir.path().join("leader.pid"), Duration::from_secs(1))
+        .await
+        .unwrap();
+
+    // Hold the actual child pipe writers outside its group to force both drains to time out.
+    let writers = [1, 2].map(|fd| {
+        fs::OpenOptions::new()
+            .write(true)
+            .open(format!("/proc/{leader}/fd/{fd}"))
+            .unwrap()
+    });
+    service.shutdown().await;
+    for writer in writers {
+        assert_eq!(
+            rustix::io::write(writer, b"x"),
+            Err(rustix::io::Errno::PIPE),
+            "the service still holds the read end after shutdown"
+        );
+    }
+}
+
+#[tokio::test]
 async fn shutdown_kills_a_command_in_flight() {
     // A command in flight is killed, with its helper, before shutdown returns.
     {
@@ -646,13 +742,21 @@ async fn shutdown_kills_a_command_in_flight() {
         let dir = temp_dir();
         let token = token(dir.path());
         let _guard = KillByToken(token.clone());
-        let bystander_script =
-            write_script(dir.path(), "bystander.sh", "while :; do sleep 1; done");
-        let mut bystander = Command::new(&bystander_script)
-            .process_group(0)
-            .spawn()
-            .expect("start the bystander");
-        let bystander_pid = bystander.id();
+        let bystander_script = write_script(
+            dir.path(),
+            "bystander.sh",
+            "trap 'wait; exit 0' TERM\nsleep 30 &\nwait",
+        );
+        let mut bystander = status_support::Bystander(
+            Command::new(&bystander_script)
+                .process_group(0)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .expect("start the bystander"),
+        );
+        let bystander_pid = bystander.0.id();
 
         let quick = write_script(dir.path(), "quick.sh", "echo ok");
         let mut service = service(script_spec(&quick, dir.path()), path_env());
@@ -670,10 +774,14 @@ async fn shutdown_kills_a_command_in_flight() {
         service.shutdown().await;
         service.shutdown().await;
         tokio::time::sleep(Duration::from_millis(200)).await;
-        let still_running = bystander.try_wait().expect("poll the bystander").is_none();
+        let still_running = bystander
+            .0
+            .try_wait()
+            .expect("poll the bystander")
+            .is_none();
         let still_alive = pid_alive(bystander_pid);
-        let _ = bystander.kill();
-        let _ = bystander.wait();
+        drop(bystander);
+        status_support::assert_no_live_group_members(bystander_pid);
         assert!(
             still_running && still_alive,
             "shutdown signalled an unrelated process"
