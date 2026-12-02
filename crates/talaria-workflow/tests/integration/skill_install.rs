@@ -32,7 +32,7 @@ impl Fixture {
             force: false,
             dry_run: false,
             talaria_home: self.talaria.clone(),
-            now: chrono::DateTime::from_timestamp(1_700_000_000, 0).unwrap(),
+            now: time::OffsetDateTime::from_unix_timestamp(1_700_000_000).unwrap(),
             lock_wait: Duration::from_millis(100),
         }
     }
@@ -49,7 +49,8 @@ fn root_user() -> bool {
 fn install_into_missing_writes_files_and_record() {
     let f = Fixture::new();
     let t = f.target();
-    let opts = f.opts();
+    let mut opts = f.opts();
+    opts.now = time::macros::datetime!(2026-10-22 01:02:03.999999999 +02:30);
     assert_eq!(install(&t, &opts).unwrap().action, InstallAction::Write);
     let rendered = render("fixture", "talaria", &f.home).unwrap();
     for file in &rendered {
@@ -58,6 +59,7 @@ fn install_into_missing_writes_files_and_record() {
     let records = InstallRecords::load(&f.talaria).unwrap();
     let entry = records.entry(&t.dir).unwrap();
     assert_eq!(entry.target, t.dir);
+    assert_eq!(entry.installed_at, "2026-10-21T22:32:03Z");
     assert_eq!(entry.hermes_root, f.home);
     assert_eq!(entry.profile, "fixture");
     assert_eq!(entry.command, "talaria");
@@ -112,6 +114,7 @@ fn modified_refused_then_forced_with_backup() {
     let f = Fixture::new();
     let t = f.target();
     let mut opts = f.opts();
+    opts.now = time::macros::datetime!(2026-10-22 01:02:03.999999999 +02:30);
     install(&t, &opts).unwrap();
     fs::write(t.dir.join("SKILL.md"), b"edited").unwrap();
     let report = install(&t, &opts).unwrap();
@@ -126,8 +129,10 @@ fn modified_refused_then_forced_with_backup() {
     opts.force = true;
     let report = install(&t, &opts).unwrap();
     assert_eq!(report.action, InstallAction::BackupAndReplace);
+    let backup = report.backup.unwrap();
+    assert_eq!(backup.file_name().unwrap(), "20261021T223203Z-fixture");
     assert_eq!(
-        fs::read(report.backup.unwrap().join("talaria-workflows/SKILL.md")).unwrap(),
+        fs::read(backup.join("talaria-workflows/SKILL.md")).unwrap(),
         b"edited"
     );
 }
@@ -289,7 +294,7 @@ fn concurrent_installs_serialize() {
             force: false,
             dry_run: false,
             talaria_home: first_talaria,
-            now: chrono::DateTime::from_timestamp(1_700_000_000, 0).unwrap(),
+            now: time::OffsetDateTime::from_unix_timestamp(1_700_000_000).unwrap(),
             lock_wait: Duration::from_secs(5),
         };
         install_with_hook(&target, &opts, &mut |stage| {
@@ -309,7 +314,7 @@ fn concurrent_installs_serialize() {
             force: false,
             dry_run: false,
             talaria_home: talaria,
-            now: chrono::DateTime::from_timestamp(1_700_000_001, 0).unwrap(),
+            now: time::OffsetDateTime::from_unix_timestamp(1_700_000_001).unwrap(),
             lock_wait: Duration::from_secs(5),
         };
         starting_tx.send(()).unwrap();

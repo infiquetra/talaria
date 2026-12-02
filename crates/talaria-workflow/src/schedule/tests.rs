@@ -6,18 +6,34 @@ use crate::{
     journal::*,
     staffing::*,
 };
-use chrono::{DateTime, Utc};
 use futures_util::{future::BoxFuture, poll};
 use serde_json::{Map, Value, json};
 use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
-fn now() -> DateTime<Utc> {
-    DateTime::parse_from_rfc3339("2026-10-22T16:00:00Z")
-        .unwrap()
-        .with_timezone(&Utc)
+use time::OffsetDateTime;
+fn now() -> OffsetDateTime {
+    time::macros::datetime!(2026-10-22 16:00 UTC)
 }
+#[test]
+fn whole_seconds_truncate_fractional_instants_in_utc() {
+    let at = time::macros::datetime!(2026-10-22 01:02:03.999999999 +02:30);
+    assert_eq!(
+        format_timestamp(at.truncate_to_second()),
+        "2026-10-21T22:32:03Z"
+    );
+}
+
+#[test]
+fn scheduler_deadlines_saturate_at_the_last_utc_nanosecond() {
+    let last = parse_time(Some("9999-12-31T23:59:59.999999999Z")).unwrap();
+    assert_eq!(scheduler::later(now(), Duration::MAX), last);
+    assert_eq!(scheduler::later(last, Duration::from_nanos(1)), last);
+    let offset = last.to_offset(time::macros::offset!(-01:00));
+    assert_eq!(scheduler::later(offset, Duration::from_nanos(1)), last);
+}
+
 fn data() -> Value {
     json!({"model":"m","provider":"alpha","providers":[{"slug":"alpha","name":"Alpha","authenticated":true,"models":["m"],"pricing":{"m":{"input":"$3.00","output":"$15.00","free":false}}},{"slug":"beta","name":"Beta","authenticated":true,"models":["m"]}]})
 }
@@ -76,7 +92,7 @@ impl Context {
             NewManifest {
                 workflow_name: "schedule".into(),
                 args: None,
-                started_at_ms: now().timestamp_millis(),
+                started_at_ms: time::Timestamp::from(now()).as_milliseconds(),
                 seed: 1,
                 profile: "fixture".into(),
                 on_unknown: OnUnknown::Wait,
@@ -123,7 +139,8 @@ impl Context {
         .unwrap()
     }
     async fn step(&self, secs: u64) {
-        self.clock.advance(chrono::Duration::seconds(secs as i64));
+        self.clock
+            .advance(time::SignedDuration::seconds(secs as i64));
         tokio::time::advance(Duration::from_secs(secs)).await;
         settle_tasks().await;
     }
@@ -923,7 +940,7 @@ async fn roster_cache_throttles_per_profile_and_keeps_previous_on_error() {
     cache.refresh("fixture", false).await.unwrap();
     assert_eq!(source.fetches().len(), 1);
     cache.load("default").await.unwrap();
-    clock.advance(chrono::Duration::seconds(30));
+    clock.advance(time::SignedDuration::seconds(30));
     assert!(cache.refresh("fixture", false).await.is_err());
     assert_eq!(cache.cached("fixture").as_deref(), Some(a.as_ref()));
     assert_eq!(source.fetches().len(), 3);
@@ -1202,7 +1219,7 @@ mod composed {
         let forward = c.journal.forward_events(handle.events);
         let mut result = handle.outcome;
         let outcome = loop {
-            tokio::select! {r=&mut result=>break r.unwrap(),_=tokio::time::sleep(Duration::from_millis(10))=>{c.clock.advance(chrono::Duration::milliseconds(10));}}
+            tokio::select! {r=&mut result=>break r.unwrap(),_=tokio::time::sleep(Duration::from_millis(10))=>{c.clock.advance(time::SignedDuration::milliseconds(10));}}
         };
         forward.await.unwrap().unwrap();
         outcome

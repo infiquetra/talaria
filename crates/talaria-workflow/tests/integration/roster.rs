@@ -1,8 +1,8 @@
 use crate::staffing_support;
-use chrono::{Duration, Utc};
 use serde_json::{Value, json};
 use staffing_support::{budget, now, roster, table};
 use talaria_workflow::staffing::{Availability, LimitScope, PriceValue};
+use time::SignedDuration;
 #[test]
 fn reads_the_recorded_model_options() {
     let text = std::fs::read_to_string("../../fixtures/frames/p5-04-model-options.jsonl").unwrap();
@@ -36,7 +36,7 @@ fn reads_the_recorded_model_options() {
 #[test]
 fn availability_table() {
     let time = now();
-    let future = time + Duration::minutes(5);
+    let future = time + SignedDuration::minutes(5);
     let cases = [
         ("a1", Availability::Missing),
         ("a2", Availability::Unauthenticated),
@@ -97,7 +97,6 @@ fn availability_table() {
             "{name}"
         );
     }
-    let _ = Utc;
 }
 #[test]
 fn snapshot_has_no_private_fields() {

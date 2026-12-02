@@ -15582,7 +15582,7 @@ fn apply<S: Screen>(
                                 force,
                                 dry_run: false,
                                 talaria_home: home,
-                                now: chrono::Utc::now(),
+                                now: time::OffsetDateTime::now_utc(),
                                 lock_wait: Duration::from_secs(10),
                             };
                             let owned_target = target.clone();

@@ -1,6 +1,5 @@
 use super::{Roster, RosterError};
 use crate::hermes::{Wire, WireError, WireFactory};
-use chrono::{DateTime, Utc};
 use futures_util::future::BoxFuture;
 use serde_json::{Map, Value};
 use std::{
@@ -8,35 +7,36 @@ use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
+use time::OffsetDateTime;
 use tokio::sync::Mutex as AsyncMutex;
 pub trait RosterSource: Send + Sync + 'static {
     fn fetch(&self, profile: &str) -> BoxFuture<'static, Result<Value, RosterError>>;
 }
 pub trait Clock: Send + Sync + 'static {
-    fn now(&self) -> DateTime<Utc>;
+    fn now(&self) -> OffsetDateTime;
 }
 pub struct SystemClock;
 impl Clock for SystemClock {
-    fn now(&self) -> DateTime<Utc> {
-        Utc::now()
+    fn now(&self) -> OffsetDateTime {
+        OffsetDateTime::now_utc()
     }
 }
 #[derive(Clone)]
-pub struct ManualClock(Arc<Mutex<DateTime<Utc>>>);
+pub struct ManualClock(Arc<Mutex<OffsetDateTime>>);
 impl ManualClock {
-    pub fn new(now: DateTime<Utc>) -> Self {
+    pub fn new(now: OffsetDateTime) -> Self {
         Self(Arc::new(Mutex::new(now)))
     }
-    pub fn set(&self, now: DateTime<Utc>) {
+    pub fn set(&self, now: OffsetDateTime) {
         *self.0.lock().unwrap_or_else(|e| e.into_inner()) = now;
     }
-    pub fn advance(&self, by: chrono::Duration) {
+    pub fn advance(&self, by: time::SignedDuration) {
         let mut t = self.0.lock().unwrap_or_else(|e| e.into_inner());
         *t += by;
     }
 }
 impl Clock for ManualClock {
-    fn now(&self) -> DateTime<Utc> {
+    fn now(&self) -> OffsetDateTime {
         *self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
@@ -97,7 +97,7 @@ impl RosterSource for LinkRosterSource {
         })
     }
 }
-type FetchLog = Arc<Mutex<Vec<(String, DateTime<Utc>)>>>;
+type FetchLog = Arc<Mutex<Vec<(String, OffsetDateTime)>>>;
 type Answers = BTreeMap<String, VecDeque<Result<Value, RosterError>>>;
 #[derive(Clone)]
 pub struct FixtureRosterSource {
@@ -129,7 +129,7 @@ impl FixtureRosterSource {
             .or_default()
             .push_back(answer);
     }
-    pub fn fetches(&self) -> Vec<(String, DateTime<Utc>)> {
+    pub fn fetches(&self) -> Vec<(String, OffsetDateTime)> {
         self.fetches
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -161,7 +161,7 @@ struct CacheInner {
     clock: Arc<dyn Clock>,
     interval: Duration,
     entries: Mutex<BTreeMap<String, Arc<Roster>>>,
-    attempts: Mutex<BTreeMap<String, DateTime<Utc>>>,
+    attempts: Mutex<BTreeMap<String, OffsetDateTime>>,
     read: AsyncMutex<()>,
 }
 impl RosterCache {
@@ -218,7 +218,8 @@ impl RosterCache {
             .unwrap_or_else(|e| e.into_inner())
             .get(profile)
             .is_none_or(|t| {
-                (self.inner.clock.now() - *t).to_std().unwrap_or_default() >= self.inner.interval
+                Duration::try_from(self.inner.clock.now() - *t).unwrap_or_default()
+                    >= self.inner.interval
             });
         if !force
             && !due

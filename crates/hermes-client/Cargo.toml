@@ -49,7 +49,6 @@ toml.workspace = true
 hermes-client = { path = ".", features = ["test-support"] }
 portable-pty.workspace = true
 rcgen = "=0.14.10"
-rustls-pemfile = "=2.2.0"
 rustls = { version = "=0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
 tokio-rustls = { version = "=0.26.6", default-features = false, features = ["ring", "tls12"] }
 bytes.workspace = true

@@ -1,8 +1,8 @@
 use super::*;
-use chrono::{DateTime, Utc};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
+use time::OffsetDateTime;
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct RosterCheck {
     pub problems: Vec<String>,
@@ -13,11 +13,11 @@ impl RosterCheck {
         self.problems.is_empty()
     }
 }
-pub(crate) fn time_text(until: &Option<DateTime<Utc>>) -> String {
-    until.map_or_else(
-        || "an unknown time".into(),
-        |t| t.format("%H:%M UTC").to_string(),
-    )
+pub(crate) fn time_text(until: &Option<OffsetDateTime>) -> String {
+    until.map_or_else(|| "an unknown time".into(), |t| utc_hour_minute(t.to_utc()))
+}
+fn utc_hour_minute(utc: time::UtcDateTime) -> String {
+    format!("{:02}:{:02} UTC", utc.hour(), utc.minute())
 }
 pub(crate) fn availability_text(a: &Availability) -> String {
     match a {
@@ -58,7 +58,7 @@ pub fn check_tiers(
     table: &StaffingTable,
     roster: &Roster,
     budget: &RunBudget,
-    now: DateTime<Utc>,
+    now: OffsetDateTime,
 ) -> RosterCheck {
     let mut c = RosterCheck {
         problems: vec![],
@@ -255,7 +255,7 @@ impl RosterReport {
         table: &StaffingTable,
         roster: &Roster,
         budget: &RunBudget,
-        now: DateTime<Utc>,
+        now: OffsetDateTime,
     ) -> Self {
         let providers = roster
             .providers()
@@ -336,9 +336,10 @@ impl RosterReport {
                 }
             })
             .collect();
+        let utc = now.to_utc();
         Self {
             profile: display_safe(roster.profile()),
-            taken_at: now.format("%Y-%m-%d %H:%M UTC").to_string(),
+            taken_at: format!("{} {}", utc.date(), utc_hour_minute(utc)),
             providers,
             tiers,
             limits: LimitsReport {

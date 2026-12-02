@@ -18,7 +18,7 @@ async fn roster_cache_reuses_and_refreshes() {
     let before = cache.refresh("fixture", false).await.unwrap();
     assert!(Arc::ptr_eq(&first, &before));
     assert_eq!(source.fetches().len(), 1);
-    clock.advance(chrono::Duration::seconds(30));
+    clock.advance(time::SignedDuration::seconds(30));
     let refreshed = cache.refresh("fixture", false).await.unwrap();
     assert!(!Arc::ptr_eq(&first, &refreshed));
     assert_eq!(refreshed.current().0, "m-large");

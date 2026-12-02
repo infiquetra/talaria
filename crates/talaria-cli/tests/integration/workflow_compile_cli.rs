@@ -115,9 +115,7 @@ fn resolver() -> StaffingResolver {
             }]
         }),
         "fixture",
-        chrono::DateTime::parse_from_rfc3339("2026-10-22T16:00:00Z")
-            .expect("time")
-            .with_timezone(&chrono::Utc),
+        time::macros::datetime!(2026-10-22 16:00 UTC),
     )
     .expect("roster");
     StaffingResolver::new(std::sync::Arc::new(table), std::sync::Arc::new(roster))

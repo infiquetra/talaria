@@ -1326,7 +1326,7 @@ fn installed_skill() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathB
             force: false,
             dry_run: false,
             talaria_home: talaria.clone(),
-            now: chrono::Utc::now(),
+            now: time::OffsetDateTime::now_utc(),
             lock_wait: std::time::Duration::from_secs(5),
         },
     )

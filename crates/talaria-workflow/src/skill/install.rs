@@ -3,6 +3,7 @@ use super::{
     SKILL_NAME, SKILL_VERSION, SkillError, SkillInspection, SkillState, SkillTarget, io_error,
     render, render_hashes, scan,
 };
+use crate::staffing::format_timestamp;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
@@ -102,7 +103,7 @@ pub struct InstallOptions {
     pub force: bool,
     pub dry_run: bool,
     pub talaria_home: PathBuf,
-    pub now: chrono::DateTime<chrono::Utc>,
+    pub now: time::OffsetDateTime,
     pub lock_wait: Duration,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -478,7 +479,7 @@ fn change(
         skill_version: SKILL_VERSION.into(),
         command: opts.command.clone(),
         files: hashes,
-        installed_at: opts.now.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+        installed_at: format_timestamp(opts.now.truncate_to_second()),
     };
     if let Some(index) = records.installs.iter().position(|e| e.target == target.dir) {
         if uninstall {
@@ -535,7 +536,14 @@ fn on_path(command: &str) -> bool {
 fn backup(target: &SkillTarget, opts: &InstallOptions) -> Result<PathBuf, SkillError> {
     let parent = opts.talaria_home.join("skills/backups");
     private_dir(&parent).map_err(|e| io_error(&parent, e))?;
-    let stem = format!("{}-{}", opts.now.format("%Y%m%dT%H%M%SZ"), target.profile);
+    let timestamp = opts
+        .now
+        .to_utc()
+        .format(time::macros::format_description!(
+            "[year][month][day]T[hour][minute][second]Z"
+        ))
+        .map_err(|e| record_error(&parent, "format backup timestamp", e))?;
+    let stem = format!("{timestamp}-{}", target.profile);
     let mut suffix = 1;
     let base = loop {
         let p = parent.join(if suffix == 1 {
