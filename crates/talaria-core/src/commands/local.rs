@@ -597,17 +597,42 @@ pub struct LocalCommandTable {
     commands: Vec<LocalCommand>,
 }
 
+fn builtin_commands() -> impl Iterator<Item = &'static LocalCommand> {
+    BUILTIN
+        .iter()
+        .chain(LOCAL_COMMANDS)
+        .chain(BACKGROUND_COMMANDS)
+}
+
+/// Workspace references belong to prompts and to slash arguments that can carry them.
+#[must_use]
+pub fn slash_allows_mentions(draft: &str) -> bool {
+    let Some(rest) = draft.strip_prefix('/') else {
+        return true;
+    };
+    let Some((name, _)) = rest.split_once(char::is_whitespace) else {
+        return false;
+    };
+    if name.is_empty() || name.contains(['@', '/']) {
+        return false;
+    }
+    let name = name.to_lowercase();
+    builtin_commands()
+        .find(|command| command.answers_to(&name))
+        .is_none_or(|command| {
+            matches!(
+                command.action,
+                LocalAction::Btw | LocalAction::Queue | LocalAction::Steer
+            )
+        })
+}
+
 impl LocalCommandTable {
     /// The built-in table, in the order the palette lists it.
     #[must_use]
     pub fn builtin() -> Self {
         Self {
-            commands: BUILTIN
-                .iter()
-                .chain(LOCAL_COMMANDS)
-                .chain(BACKGROUND_COMMANDS)
-                .cloned()
-                .collect(),
+            commands: builtin_commands().cloned().collect(),
         }
     }
 

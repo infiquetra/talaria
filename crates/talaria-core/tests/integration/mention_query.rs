@@ -79,6 +79,49 @@ fn filters_profile_items() {
 }
 
 #[test]
+fn slash_mentions_use_only_command_arguments_and_the_builtin_table() {
+    use talaria_core::commands::LocalCommandTable;
+
+    for (draft, start) in [
+        ("/review @src/", 8),
+        ("/skill\nline\t@é", 12),
+        ("/vim @x", 5),
+    ] {
+        assert_eq!(
+            mention_at(draft, draft.len()),
+            Some(query(start, &draft[start..]))
+        );
+    }
+    for draft in ["/@foo", "/cmd@bar", "/ @foo", "/cmd@bar @x", "/a/b @x"] {
+        assert_eq!(mention_at(draft, draft.len()), None, "{draft}");
+    }
+    for command in LocalCommandTable::builtin().iter() {
+        for name in std::iter::once(&command.name).chain(command.aliases) {
+            let draft = format!("/{} @a", name.to_uppercase());
+            assert_eq!(
+                mention_at(&draft, draft.len()).is_some(),
+                matches!(*name, "btw" | "queue" | "q" | "steer" | "s"),
+                "{draft}"
+            );
+        }
+    }
+
+    let draft = "/réviser @é";
+    for caret in (0..=draft.len() + 1).filter(|caret| !draft.is_char_boundary(*caret)) {
+        assert_eq!(mention_at(draft, caret), None);
+    }
+    let draft = "/review @cal";
+    let accepted = accept(
+        draft,
+        &mention_at(draft, draft.len()).unwrap(),
+        &item("@file:calc.py"),
+        Accept::Insert,
+    );
+    assert_eq!(accepted.draft, "/review @file:calc.py ");
+    assert_eq!(accepted.caret, accepted.draft.len());
+}
+
+#[test]
 fn quotes_like_hermes() {
     let rows = [
         ("plain.py", "plain.py"),

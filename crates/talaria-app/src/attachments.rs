@@ -19,7 +19,8 @@ use hermes_contract::methods::{
 use hermes_contract::schemas::CompletionItem;
 use talaria_core::attachments::{
     Accept, ChipId, ChipKind, ChipStore, CollapseRule, CompletionRequest, DropCandidate,
-    ExpandError, Expanded, ImageState, ImageType, MentionState, PasteRoute, accept, route_paste,
+    ExpandError, Expanded, ImageState, ImageType, MentionState, PasteRoute, accept, mention_at,
+    route_paste,
 };
 use talaria_core::session::SessionId;
 
@@ -276,7 +277,9 @@ impl AttachmentsState {
         let Some(action) = action else {
             return KeyRoute::PassToComposer;
         };
-        if ctx.palette_open || draft.starts_with('/') {
+        if ctx.palette_open
+            || (self.mention.is_open() && self.mention.query() != mention_at(draft, caret).as_ref())
+        {
             self.mention.close();
         }
         if self.mention.is_open() {
@@ -321,6 +324,7 @@ impl AttachmentsState {
                     }
                 }
                 Action::CompletionAccept => return KeyRoute::Consumed(Vec::new()),
+                Action::Submit if draft.starts_with('/') => return KeyRoute::Consumed(Vec::new()),
                 _ => return self.other_key(action, draft, caret, now),
             }
             return KeyRoute::Consumed(Vec::new());
@@ -369,7 +373,7 @@ impl AttachmentsState {
         now: Instant,
     ) -> Vec<AttachmentEffect> {
         self.chips.reconcile(draft);
-        if typed && !draft.starts_with('/') {
+        if typed {
             self.mention.on_edit(draft, caret, now);
         } else {
             self.mention.close();

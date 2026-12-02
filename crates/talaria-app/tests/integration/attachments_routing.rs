@@ -113,7 +113,7 @@ fn keys_paste_and_session_change() {
     let route = state.on_key(Some(Action::DeleteForward), &label, 0, idle, now);
     assert!(matches!(route, KeyRoute::Consumed(_)));
 
-    let effects = state.on_edit("/help @ca", "/help @ca".len(), true, now);
+    let effects = state.on_edit("/theme @ca", "/theme @ca".len(), true, now);
     assert!(
         effects
             .iter()

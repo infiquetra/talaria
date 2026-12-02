@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 use super::catalog::{CatalogEntry, CommandCatalog, CommandSource, SkillOrigin};
-use super::local::{LocalCommand, LocalCommandTable};
+use super::local::{LocalCommand, LocalCommandTable, slash_allows_mentions};
 use super::parse::parse_slash_line;
 use super::state::CatalogStatus;
 
@@ -232,13 +232,13 @@ fn caret_word(text: &str, caret: usize) -> &str {
 }
 
 /// The palette opens for a one-line draft that is `/` or a slash command with a name, unless
-/// the word at the caret starts with `@` (that word belongs to the mention list).
+/// the word at the caret belongs to workspace reference completion.
 fn should_open(text: &str, caret: usize) -> bool {
     if text.contains('\n') {
         return false;
     }
     let shaped = text == "/" || parse_slash_line(text).is_some_and(|line| !line.name.is_empty());
-    shaped && !caret_word(text, caret).starts_with('@')
+    shaped && !(caret_word(text, caret).starts_with('@') && slash_allows_mentions(text))
 }
 
 fn stage_of(text: &str) -> PaletteStage {

@@ -57,3 +57,36 @@ fn completion_actions_parse_and_coexist() {
         "a chord shared with the composer is not a conflict: {notices:?}"
     );
 }
+
+#[test]
+fn slash_argument_completion_edits_the_composer_at_its_byte_caret() {
+    use hermes_contract::schemas::CompletionItem;
+    use talaria_core::attachments::{Accept, accept, mention_at};
+    use talaria_tui::composer::Composer;
+
+    let mut composer = Composer::new(KeyMap::defaults());
+    composer.load("/skill déjà @".into());
+    for (how, text, expected) in [
+        (Accept::Complete, "@folder:src/", "/skill déjà @src/"),
+        (
+            Accept::Insert,
+            "@file:path with spaces.rs",
+            "/skill déjà @file:\"path with spaces.rs\" ",
+        ),
+    ] {
+        let item = CompletionItem {
+            text: text.into(),
+            display: String::new(),
+            meta: String::new(),
+            kind: None,
+        };
+        let query = mention_at(composer.text(), composer.caret()).expect("active slash argument");
+        let edit = accept(composer.text(), &query, &item, how);
+        composer.replace_range(
+            query.start..composer.caret(),
+            &edit.draft[query.start..edit.caret],
+        );
+        assert_eq!(composer.text(), expected);
+        assert_eq!(composer.caret(), expected.len());
+    }
+}
