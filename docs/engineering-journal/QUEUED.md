@@ -66,21 +66,15 @@ which Kanban keys respond to a click, and what stays visible on narrow screens.
 Opening `/theme` now shows the picker. Use `/theme report` for the detailed source and
 contrast report. See item 5 in the November 25 table above.
 
-### Identify bundled themes correctly in the selection confirmation
+### ~~Identify bundled themes correctly in the selection confirmation~~ — CLOSED 2026-12-02
+**Closed by.** PR #804 (commit `af0228ca`, closes #798): explicit `ThemeSource` provenance (`BuiltIn` vs `File`) on `load_selection`, `ThemeFileSession`, and `ThemeFileReport`.
 
-With an empty user themes folder, `/theme use homebrew` reports
-`Theme file: themes/homebrew.toml.` The bundled theme lives inside the executable.
-The confirmation in `ThemeFileSession::command` formats the same path for bundled and
-user files. When revisiting the wording, check a bundled selection and a user file
-overriding a bundled identifier.
+With an empty user themes folder, `/theme use homebrew` now prints `Theme: homebrew (built-in).`, on-disk custom themes and curated overrides keep `Theme file: themes/<id>.toml.`, reserved-name collisions (`terminal`, `ember`, `paper`) keep the reserved notice, and `/theme report` distinguishes built-in themes from on-disk files.
 
-### Investigate the status-command shutdown test's leak warning
+### ~~Investigate the status-command shutdown test's leak warning~~ — CLOSED 2026-12-02
+**Closed by.** PR #801 (commit `7d28926f`, closes #797): pre-spawn stopping check, bounded post-`SIGKILL` child reap and group `ESRCH` polling in `stop_politely`, timed-out pipe task abort in `drain`, and `Stdio::null()` plus process-group teardown on the test bystander.
 
-Both November 24 coverage runs passed their assertions, including all 5,600 tests
-in the final run. The test runner
-marked `status_command::shutdown_kills_a_command_in_flight` as `LEAK`. Its assertions
-passed. Check which child still held a test output pipe open when the runner finished
-the test. The theme review did not establish whether this affects an interactive session.
+All 13 `status_command` tests pass under `cargo nextest` with zero `LEAK` warnings and across 20 consecutive `cargo test` iterations.
 
 ## 2026-11-04
 
@@ -114,13 +108,12 @@ and deliver changes through the existing application channel without idle repain
 
 **Worth it when.** Manual reload becomes a measured obstacle while authoring themes.
 
-### Open `@` path completion inside `/` slash-command argument drafts (`#213` C-5)
+### ~~Open `@` path completion inside `/` slash-command argument drafts (`#213` C-5)~~ — CLOSED 2026-12-02
+**Closed by.** PR #805 (commit `b8287d49`, closes #799): centralized `slash_allows_mentions` predicate in `talaria-core` and updated all five slash guards across `talaria-core`, `talaria-app`, and `talaria-cli`.
 
 **Priority.** P2.
 
-**Evidence.** Parent issue 213 (`Settled C-5`), issue 223 (`REQ-15`), and issue 224 (`REQ-6`). In Phase 2a, the `/` slash-command palette and `@` path-completion overlay stay mutually exclusive so a draft starting with `/` never opens the `@` file list mid-command.
-
-**Worth it when.** A slash command frequently takes workspace file paths as arguments and users want inline `@` path completion after the command token is selected.
+**Evidence.** Parent issue 213 (`Settled C-5`), issue 223 (`REQ-15`), issue 224 (`REQ-6`), and PR #805. Non-local Hermes, skill, user, and plugin commands plus prompt-forwarding local commands (`/btw`, `/queue`/`/q`, `/steer`/`/s`) now open `@` completion after the command token while fixed-argument local commands and command-token `@` stay closed; submitted `@file:` tokens pass through verbatim so Hermes expands them on prompt turns.
 
 ### ~~Map active skin tokens into `PagerTheme`, `SideTheme`, and `ChecklistStyle` (`#213` C-6)~~ — CLOSED 2026-11-05
 **Closed by.** `ViewStyles::pager_theme`, `ViewStyles::side_theme`, and `ViewStyles::checklist_style` in `crates/talaria-tui/src/theme/legacy.rs`.
