@@ -90,12 +90,12 @@ fn programmatic_close_preserves_the_bare_slash() {
     );
 }
 
-fn open_session(state: &mut AppState, id: &str, stored_id: &str) {
+fn open_session(state: &mut AppState, id: &str, stored_id: &str, running: bool) {
     let mut value: serde_json::Value =
         serde_json::from_str(include_str!("../data/running_turn.json")).expect("snapshot");
     value["session_id"] = json!(id);
     value["stored_session_id"] = json!(stored_id);
-    value["running"] = json!(false);
+    value["running"] = json!(running);
     let snapshot = serde_json::from_value(value).expect("contract snapshot");
     let _ = update(
         state,
@@ -152,7 +152,7 @@ fn collision_cells(state: &AppState) -> Vec<usize> {
 fn plan_collision_commits_one_notice_for_each_affected_session() {
     let mut state = AppState::new("plan-collision");
     let _ = collision_reply(&mut state, None, 1, 1);
-    open_session(&mut state, "session-one", "stored-one");
+    open_session(&mut state, "session-one", "stored-one", false);
     let _ = collision_reply(&mut state, Some("session-one"), 2, 1);
     assert!(collision_cells(&state).is_empty(), "stale reply");
     let _ = collision_reply(&mut state, Some("another-session"), 2, 2);
@@ -173,7 +173,7 @@ fn plan_collision_commits_one_notice_for_each_affected_session() {
     assert!(state.palette.footer.is_none());
     assert_eq!(collision_cells(&state), cells);
 
-    open_session(&mut state, "session-two", "stored-two");
+    open_session(&mut state, "session-two", "stored-two", false);
     let _ = collision_reply(&mut state, Some("session-two"), 5, 5);
     assert_eq!(collision_cells(&state).len(), 1);
 }
@@ -183,6 +183,136 @@ fn submitted(state: &mut AppState, text: &str) -> Vec<AppEffect> {
         state,
         AppMessage::ForegroundKey(UserAction::Submit(text.into())),
     )
+}
+
+#[test]
+fn slash_argument_mention_keys_edit_or_dismiss_without_submitting() {
+    use talaria_app::attachments::{Action, AttachmentEffect, AttachmentEvent};
+    let mut state = AppState::new("slash-mentions");
+    open_session(&mut state, "s1", "stored-s1", true);
+    assert!(state.view().turn_running());
+    let now = Instant::now();
+    let press = |state: &mut AppState, action, draft: &str| {
+        let mut effects = update(
+            state,
+            AppMessage::ForegroundKey(UserAction::AttachmentKey {
+                action,
+                text: draft.into(),
+                caret: draft.len(),
+                now,
+            }),
+        );
+        effects.retain(|effect| !matches!(effect, AppEffect::Redraw));
+        effects
+    };
+    let row = |text: &str| hermes_contract::schemas::CompletionItem {
+        text: text.into(),
+        display: String::new(),
+        meta: String::new(),
+        kind: None,
+    };
+    let _ = update(&mut state, edited("/skill ", false));
+    assert!(state.palette.open);
+    let draft = "/skill @";
+    let _ = update(&mut state, edited(draft, false));
+    assert!(!state.palette.open);
+    assert!(press(&mut state, Action::Submit, draft).is_empty());
+    assert_eq!(state.draft, draft);
+    let reply = |state: &mut AppState, effects: &[AppEffect], word: &str, items| {
+        let (session, request) = effects
+            .iter()
+            .find_map(|effect| match effect {
+                AppEffect::Attachment(AttachmentEffect::Complete { session, request }) => {
+                    Some((session, request))
+                }
+                _ => None,
+            })
+            .expect("workspace completion request");
+        assert_eq!(request.word, word);
+        update(
+            state,
+            AppMessage::Attachment(AttachmentEvent::Completions {
+                session: session.clone(),
+                generation: request.generation,
+                items,
+            }),
+        );
+    };
+    let tick = Instant::now() + std::time::Duration::from_millis(60);
+    let effects = update(&mut state, AppMessage::AttachmentTick(tick));
+    reply(
+        &mut state,
+        &effects,
+        "@",
+        vec![row("@folder:src/"), row("@diff")],
+    );
+    press(&mut state, Action::CompletionNext, draft);
+    assert_eq!(state.attachments.mention.selected().unwrap().text, "@diff");
+    press(&mut state, Action::CompletionPrev, draft);
+    let effects = press(&mut state, Action::CompletionAccept, draft);
+    assert!(effects.iter().any(|effect| matches!(effect,
+        AppEffect::Attachment(AttachmentEffect::EditDraft { range, text })
+            if range == &(7..8) && text == "@src/"
+    )));
+    let drilled = "/skill @src/";
+    update(
+        &mut state,
+        AppMessage::DraftSynced {
+            text: drilled.into(),
+            caret: drilled.len(),
+        },
+    );
+    assert!(!state.palette.open);
+    reply(&mut state, &effects, "@src/", vec![row("@file:src/lib.rs")]);
+    let effects = press(&mut state, Action::Submit, drilled);
+    assert!(
+        matches!(effects.as_slice(), [AppEffect::Attachment(AttachmentEffect::EditDraft {range, text})] if range == &(7..12) && text == "@file:src/lib.rs ")
+    );
+
+    let draft = "/skill @foo";
+    let _ = update(&mut state, edited(draft, false));
+    assert!(state.attachments.mention.is_open());
+    assert!(press(&mut state, Action::CompletionClose, draft).is_empty());
+    assert!(!state.attachments.mention.is_open());
+    assert!(state.view().turn_running());
+    assert_eq!(state.draft, draft);
+}
+
+#[test]
+fn slash_arguments_and_skill_prompt_directives_preserve_workspace_references() {
+    use talaria_core::attachments::count_references;
+    use talaria_core::commands::CommandOutcome;
+    use talaria_core::session::Effect;
+    let mut state = AppState::new("slash-submit");
+    open_session(&mut state, "s1", "stored-s1", false);
+    let line = "/review @file:Cargo.toml";
+    let effects = submitted(&mut state, line);
+    assert!(
+        effects
+            .iter()
+            .any(|e| matches!(e, AppEffect::RunCommand { typed, .. } if typed == line))
+    );
+    let prompt = "Review @file:Cargo.toml";
+    let effects = update(
+        &mut state,
+        AppMessage::CommandDone {
+            typed: line.into(),
+            outcome: CommandOutcome::Submit {
+                text: prompt.into(),
+                display: line.into(),
+                notice: None,
+            },
+        },
+    );
+    let sent: Vec<_> = effects
+        .iter()
+        .filter_map(|e| match e {
+            AppEffect::Send(Effect::SendPrompt { text, .. }) => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(sent, [prompt]);
+    assert_eq!(count_references(sent[0]), 1);
 }
 
 fn recorded(effects: &[AppEffect]) -> Vec<String> {

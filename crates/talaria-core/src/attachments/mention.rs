@@ -4,6 +4,8 @@ use std::time::{Duration, Instant};
 
 use hermes_contract::schemas::CompletionItem;
 
+use crate::commands::local::slash_allows_mentions;
+
 /// The `@` word under the caret.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MentionQuery {
@@ -318,28 +320,22 @@ pub struct MentionView {
 /// The `@` query at `caret`, when the caret ends the word.
 #[must_use]
 pub fn mention_at(draft: &str, caret: usize) -> Option<MentionQuery> {
-    if draft.starts_with('/') || !draft.is_char_boundary(caret) {
-        return None;
-    }
-    let before = draft.get(..caret)?;
-    if draft
-        .get(caret..)?
-        .chars()
-        .next()
-        .is_some_and(|ch| !ch.is_whitespace())
-    {
-        return None;
-    }
-    let start = before
-        .char_indices()
-        .rev()
-        .find(|(_, ch)| ch.is_whitespace())
-        .map_or(0, |(at, ch)| at + ch.len_utf8());
-    let word = &before[start..];
-    word.starts_with('@').then(|| MentionQuery {
-        start,
-        word: word.to_string(),
+    let word = mention_word_at(draft, caret)?;
+    Some(MentionQuery {
+        start: caret - word.len(),
+        word: word.to_owned(),
     })
+}
+
+/// Borrow the active completion word so key routing can check the live composer.
+#[must_use]
+pub fn mention_word_at(draft: &str, caret: usize) -> Option<&str> {
+    let (before, after) = draft.split_at_checked(caret)?;
+    if after.starts_with(|ch: char| !ch.is_whitespace()) {
+        return None;
+    }
+    let word = before.rsplit(char::is_whitespace).next()?;
+    (word.starts_with('@') && slash_allows_mentions(draft)).then_some(word)
 }
 
 /// Drop profile rows. Keep the gateway's order.
@@ -372,7 +368,12 @@ pub fn accept(draft: &str, query: &MentionQuery, item: &CompletionItem, how: Acc
     let mut insert = if drill {
         format!("@{}/", folder.unwrap_or_default().trim_end_matches('/'))
     } else if let Some((kind, value)) = item.text.split_once(':') {
-        format!("{kind}:{}", format_ref_value(value))
+        let value = if kind == "@file" && draft.starts_with('/') {
+            quote_ref_value(value, ['"', '`', '\''])
+        } else {
+            format_ref_value(value)
+        };
+        format!("{kind}:{value}")
     } else {
         item.text.clone()
     };
@@ -393,11 +394,15 @@ pub fn accept(draft: &str, query: &MentionQuery, item: &CompletionItem, how: Acc
 /// Quote a reference value the way the gateway expects.
 #[must_use]
 pub fn format_ref_value(value: &str) -> String {
+    quote_ref_value(value, ['`', '"', '\''])
+}
+
+fn quote_ref_value(value: &str, quotes: [char; 3]) -> String {
     if value
         .chars()
         .any(|ch| ch.is_whitespace() || "()[]{}<>\"'`".contains(ch))
     {
-        for quote in ['`', '"', '\''] {
+        for quote in quotes {
             if !value.contains(quote) {
                 return format!("{quote}{value}{quote}");
             }

@@ -211,6 +211,31 @@ fn opens_only_for_slash_shape() {
 }
 
 #[test]
+fn slash_palette_yields_to_argument_mentions_only_for_eligible_commands() {
+    use talaria_core::attachments::MentionState;
+
+    let world = World::bare();
+    let mut palette = PaletteState::closed();
+    let mut mention = MentionState::new();
+    for (text, palette_open, mention_open) in [
+        ("/skill ", true, false),
+        ("/skill @", false, true),
+        ("/skill @src/", false, true),
+        ("/skill @file:lib.rs ", true, false),
+        ("/theme @a", true, false),
+        ("/q @a", false, true),
+    ] {
+        world.apply(&mut palette, draft(text, text.len()));
+        mention.on_edit(text, text.len(), std::time::Instant::now());
+        assert_eq!(
+            (palette.open, mention.is_open()),
+            (palette_open, mention_open),
+            "{text}"
+        );
+    }
+}
+
+#[test]
 fn browse_order_groups_and_hides_unused_bundled() {
     let world = World::ready(search_catalog());
     let mut state = PaletteState::closed();

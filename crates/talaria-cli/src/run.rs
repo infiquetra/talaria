@@ -43,6 +43,7 @@ use talaria_app::theme_file::BorderPreset;
 use talaria_core::SeatState;
 use talaria_core::appearance::ThemeReport;
 use talaria_core::attachments::CollapseRule;
+use talaria_core::attachments::mention::mention_word_at;
 use talaria_core::attention::{Alert, AttentionConfig, PaneReport, PaneState};
 use talaria_core::checklist::ChecklistCommit;
 use talaria_core::commands::PaletteInput;
@@ -827,8 +828,8 @@ fn attachment_key(
         return None;
     }
     let bound = |action| keymap.chords(action).iter().any(|chord| chord.matches(key));
-    if !draft.starts_with('/')
-        && let Some(mention) = &view.mention
+    if let Some(mention) = &view.mention
+        && mention_word_at(draft, caret).is_some()
     {
         for (key_action, action) in [
             (Action::CompletionNext, AttachmentAction::CompletionNext),
@@ -840,7 +841,7 @@ fn attachment_key(
                 return Some(action);
             }
         }
-        if !mention.rows.is_empty() && bound(Action::Submit) {
+        if bound(Action::Submit) && (!mention.rows.is_empty() || draft.starts_with('/')) {
             return Some(AttachmentAction::Submit);
         }
     }
@@ -1907,10 +1908,10 @@ impl TuiScreen {
             && self.prompts.section().is_none()
     }
 
-    /// The `@` mention list is open: it takes the completion keys, Esc among them, while the
-    /// draft is not a slash command.
+    /// An open mention list takes completion keys, including Esc, at the active word.
     fn mention_list_open(&self) -> bool {
-        self.attachments.mention.is_some() && !self.composer.text().starts_with('/')
+        self.attachments.mention.is_some()
+            && mention_word_at(self.composer.text(), self.composer.caret()).is_some()
     }
 
     /// The focused menu bar (Alt+I) takes every key before the composer; Esc closes it.
@@ -8156,6 +8157,12 @@ mod tests {
             attachment_key(&map, &plain(KeyCode::Enter), &view, "@a", 2),
             None
         );
+        let draft = "/skill @foo";
+        assert_eq!(
+            attachment_key(&map, &plain(KeyCode::Enter), &view, draft, draft.len()),
+            Some(AttachmentAction::Submit),
+            "a pending completion must not submit the slash command"
+        );
         assert_eq!(
             attachment_key(&map, &plain(KeyCode::Esc), &view, "@a", 2),
             Some(AttachmentAction::CompletionClose)
@@ -8173,6 +8180,18 @@ mod tests {
             attachment_key(&map, &plain(KeyCode::Tab), &view, "/help", 5),
             None
         );
+        for (code, expected) in [
+            (KeyCode::Up, AttachmentAction::CompletionPrev),
+            (KeyCode::Down, AttachmentAction::CompletionNext),
+            (KeyCode::Tab, AttachmentAction::CompletionAccept),
+            (KeyCode::Enter, AttachmentAction::Submit),
+            (KeyCode::Esc, AttachmentAction::CompletionClose),
+        ] {
+            assert_eq!(
+                attachment_key(&map, &plain(code), &view, draft, draft.len()),
+                Some(expected)
+            );
+        }
         view.highlights.push((0..10, LabelStyle::Accent));
         assert_eq!(
             attachment_key(&map, &plain(KeyCode::Backspace), &view, "[Image #1]", 10),
