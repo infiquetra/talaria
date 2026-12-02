@@ -5,6 +5,7 @@
 
 use std::fs;
 use std::io::Write;
+use std::os::fd::OwnedFd;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -108,6 +109,57 @@ pub fn read_pid(path: &Path) -> Option<u32> {
     fs::read_to_string(path)
         .ok()
         .and_then(|text| text.trim().parse().ok())
+}
+
+/// A named pipe whose reader can distinguish an idle writer from end of file without waiting.
+pub fn output_pipe(path: &Path) -> OwnedFd {
+    use rustix::fs::{Mode, OFlags, open};
+
+    assert!(Command::new("mkfifo").arg(path).status().unwrap().success());
+    open(
+        path,
+        OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .unwrap()
+}
+
+/// Orphaned zombies can retain a group id until the system reaps them.
+pub fn assert_no_live_group_members(leader: u32) {
+    use rustix::process::{Pid, test_kill_process_group};
+
+    let group = Pid::from_raw(leader.try_into().unwrap()).unwrap();
+    if test_kill_process_group(group) == Err(rustix::io::Errno::SRCH) {
+        return;
+    }
+    assert!(!pid_alive(leader), "the service did not reap the child");
+    let table = Command::new("ps")
+        .args(["-A", "-o", "pgid=,stat="])
+        .output()
+        .unwrap();
+    assert!(table.status.success());
+    let group = leader.to_string();
+    for row in std::str::from_utf8(&table.stdout).unwrap().lines() {
+        let mut fields = row.split_whitespace();
+        if fields.next() == Some(group.as_str()) {
+            assert!(
+                fields.next().unwrap().starts_with('Z'),
+                "live group member: {row}"
+            );
+        }
+    }
+}
+
+/// The bystander shell handles TERM by waiting for its helper before exiting.
+pub struct Bystander(pub std::process::Child);
+
+impl Drop for Bystander {
+    fn drop(&mut self) {
+        use rustix::process::{Pid, Signal, kill_process_group};
+
+        let _ = kill_process_group(Pid::from_child(&self.0), Signal::TERM);
+        let _ = self.0.wait();
+    }
 }
 
 /// Wait up to `limit` for a script to write its process id into `path`.
