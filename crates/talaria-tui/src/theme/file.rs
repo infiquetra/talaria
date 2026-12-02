@@ -92,6 +92,7 @@ pub fn resolve_with_theme_file(
     let canvases = [palette["background"], palette["surface"]];
     let mut report = ThemeFileReport {
         file: file.name.clone().unwrap_or_default(),
+        source: None,
         base: file.extends.as_str().into(),
         skin_participates,
         sources: BTreeMap::new(),

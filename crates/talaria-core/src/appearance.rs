@@ -380,11 +380,22 @@ pub struct ThemeReport {
     pub ignored: Vec<String>,
 }
 
-/// Additional inspection details when a theme file is selected.
+/// Where Talaria loaded a named theme.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ThemeSource {
+    /// Bundled with Talaria.
+    BuiltIn,
+    /// Loaded from the user's themes directory.
+    File,
+}
+
+/// Additional inspection details for a resolved theme.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ThemeFileReport {
     /// Selected file identifier or display name before the caller assigns its identifier.
     pub file: String,
+    /// Where the selection was loaded, when the caller supplied its identity.
+    pub source: Option<ThemeSource>,
     /// Built-in inheritance base.
     pub base: String,
     /// Whether the eligible Hermes skin participates.

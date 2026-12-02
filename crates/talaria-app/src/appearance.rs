@@ -18,9 +18,10 @@ use hermes_client::rpc::{CallError, CallOptions, RpcError};
 use serde_json::{Map, Value, json};
 use talaria_core::appearance::{
     AppearanceChange, AppearanceInput, AppearanceState, ColorDepth, NotAppliedReason, Polarity,
-    PolaritySource, Skin, SkippedValue, TerminalColors, ThemeReport,
+    PolaritySource, Skin, SkippedValue, TerminalColors, ThemeFileReport, ThemeReport, ThemeSource,
 };
 
+use crate::theme_file::SelectedTheme;
 use crate::theme_file::selection::{self, Background};
 
 /// How long the reconnect describe waits before its one retry.
@@ -755,7 +756,7 @@ pub struct ThemeFileSession {
     profile: String,
     saved_file: Option<String>,
     background: Option<Background>,
-    active: Option<(String, crate::theme_file::ThemeFile)>,
+    active: Option<SelectedTheme>,
 }
 
 impl ThemeFileSession {
@@ -803,10 +804,13 @@ impl ThemeFileSession {
         self.saved_choice().or_else(|| self.configured_id())
     }
     pub fn active_id(&self) -> Option<&str> {
-        self.active.as_ref().map(|(id, _)| id.as_str())
+        self.active.as_ref().map(|theme| theme.id.as_str())
     }
     pub fn file(&self) -> Option<&crate::theme_file::ThemeFile> {
-        self.active.as_ref().map(|(_, file)| file)
+        self.active.as_ref().map(|theme| &theme.file)
+    }
+    pub fn active_source(&self) -> Option<ThemeSource> {
+        self.active.as_ref().map(|theme| theme.source)
     }
     pub fn startup(&mut self) -> Vec<String> {
         self.active = None;
@@ -876,10 +880,13 @@ impl ThemeFileSession {
         } else {
             AppearanceChange::Unchanged
         };
-        let line = self.active_id().map_or_else(
-            || "Theme file selection cleared; using the configured skin behaviour.".to_owned(),
-            |id| format!("Theme file: themes/{id}.toml."),
-        );
+        let line = match &self.active {
+            Some(theme) => match theme.source {
+                ThemeSource::BuiltIn => format!("Theme: {} (built-in).", theme.id),
+                ThemeSource::File => format!("Theme file: themes/{}.toml.", theme.id),
+            },
+            None => "Theme file selection cleared; using the configured skin behaviour.".to_owned(),
+        };
         let mut lines = vec![line];
         if let ["use", _] = words.as_slice() {
             lines.push("Theme choice saved for this profile.".to_owned());
@@ -951,22 +958,22 @@ impl ThemeFileSession {
         Ok(())
     }
 
-    fn resolve_choice(
-        &self,
-        saved: Option<&str>,
-    ) -> Result<Option<(String, crate::theme_file::ThemeFile)>, String> {
+    fn resolve_choice(&self, saved: Option<&str>) -> Result<Option<SelectedTheme>, String> {
         let Some(id) = saved.or_else(|| self.configured_id()) else {
             return Ok(None);
         };
-        let file = crate::theme_file::load_selection(&self.config_path, id)?;
-        Ok(Some((id.to_owned(), file)))
+        crate::theme_file::load_selection(&self.config_path, id).map(Some)
     }
 }
 
-/// Additional report lines for an explicitly selected file.
-pub fn theme_file_lines(report: &talaria_core::appearance::ThemeFileReport) -> Vec<String> {
+/// Additional report lines for a resolved theme.
+pub fn theme_file_lines(report: &ThemeFileReport) -> Vec<String> {
     let mut lines = vec![
-        format!("  File: themes/{}.toml", report.file),
+        match report.source {
+            Some(ThemeSource::BuiltIn) => format!("  Source: built-in ({})", report.file),
+            Some(ThemeSource::File) => format!("  File: themes/{}.toml", report.file),
+            None => format!("  Theme: {}", report.file),
+        },
         format!("  Base: {}", report.base),
         format!(
             "  Hermes skin: {}",
@@ -1019,22 +1026,38 @@ pub struct AppearanceView<'a> {
     pub file: Option<&'a crate::theme_file::ThemeFile>,
     /// The identifier of the last valid selected file.
     pub file_id: Option<&'a str>,
+    /// The loader's source for the active selection. A transient file preview has none.
+    pub file_source: Option<ThemeSource>,
     /// The `/theme` selector is showing a look that is not in force. Rows committed meanwhile
     /// keep the look in force.
     pub previewing: bool,
 }
 
+impl AppearanceView<'_> {
+    /// Attach the selected identifier and source to the renderer's style report.
+    pub fn identify_theme_report(&self, report: &mut ThemeFileReport) {
+        if let Some(id) = self.file_id {
+            id.clone_into(&mut report.file);
+        }
+        report.source = self.file_source;
+    }
+}
+
 impl AppearanceService {
     /// The inputs the screen resolves the theme from.
     pub fn view(&self) -> AppearanceView<'_> {
-        let (file, file_id) = match &self.preview {
+        let (file, file_id, file_source) = match &self.preview {
             Some(ThemePreview::File(file)) => (
                 file.as_ref().map(|(_, file)| file),
                 file.as_ref().map(|(id, _)| id.as_str()),
+                None,
             ),
             _ => (
                 self.files.as_ref().and_then(ThemeFileSession::file),
                 self.files.as_ref().and_then(ThemeFileSession::active_id),
+                self.files
+                    .as_ref()
+                    .and_then(ThemeFileSession::active_source),
             ),
         };
         let polarity = match self.preview {
@@ -1048,6 +1071,7 @@ impl AppearanceService {
             polarity,
             file,
             file_id,
+            file_source,
             previewing: self.preview.is_some(),
         }
     }
