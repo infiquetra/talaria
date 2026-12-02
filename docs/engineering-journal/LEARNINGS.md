@@ -9506,3 +9506,36 @@ only identity that distinguished those sessions.
 
 **Generalizable rule.** A deferred action must carry the identity of the object it authorizes all
 the way to the side effect; never substitute the currently focused object.
+
+
+## 2026-12-02 — Migrating RFC 3339 timestamps from `chrono` to `time` requires explicit leap-second, UTC-overflow, and formatting parity
+
+**Evidence.** PR #806 (commit `446719da`, closes #800) retired `RUSTSEC-2025-0134` (`rustls-pemfile`) and `RUSTSEC-2026-0543` (`chrono`) across 32 files (`deny.toml`, `crates/hermes-client/tests/support/mock_gated.rs`, `crates/talaria-workflow/src/staffing/roster.rs`, `crates/talaria-workflow/src/schedule/scheduler.rs`, and `crates/talaria-cli/tests/flight_cli.rs`, which also dropped `iana-time-zone-haiku` from its exact `cc` reverse-dependency set once `chrono` left `Cargo.lock`). C1 code review reproduced two edge-case regressions on the first pass: `time`'s default `Rfc3339` parser rejected valid `:60` leap-second resets, and converting a future negative-offset timestamp crossing year 9999 into UTC failed without `large-dates`, causing `roster.rs` to drop the reset and report a rate-limited account ready.
+
+**Mechanism.** `chrono::DateTime::parse_from_rfc3339` accepts leap seconds and represents wider date ranges than `time::OffsetDateTime` without `large-dates`. `time`'s built-in RFC 3339 formatter also differs from `chrono`'s `SecondsFormat::AutoSi` (0/3/6/9 subsecond grouping) and `SecondsFormat::Secs` (whole-second truncation). Rounding a parsed leap second up to the next representable instant, clamping UTC offset overflow to `PrimitiveDateTime::MAX.assume_utc()` (9999-12-31T23:59:59.999999999Z), and using a dedicated formatter preserved byte-compatible wire and journal timestamps while removing both unmaintained crates.
+
+**Generalizable rule.** When replacing a date/time crate in persisted or wire-facing code, test leap seconds (`:60`), offset conversion near year-range limits, `Duration::MAX` arithmetic, and subsecond formatting precision explicitly.
+
+## 2026-12-02 — Status-command shutdown must reap process groups after `SIGKILL` and abort timed-out pipe readers
+
+**Evidence.** PR #801 (commit `7d28926f`, closes #797) updated `crates/talaria-tui/src/status/command.rs`, `crates/talaria-tui/tests/integration/status_command.rs`, and `crates/talaria-tui/tests/status_support/mod.rs`. All 13 `status_command` integration tests passed with zero `LEAK` warnings under `cargo nextest` and across 20 consecutive `cargo test` runs.
+
+**Mechanism.** Two separate leaks caused nextest to see inherited or child pipes stay open past test exit: in production, `stop_politely` returned immediately after sending `SIGKILL` without reaping the child or polling process-group `ESRCH`, `drain` dropped timed-out pipe `JoinHandle`s without aborting the tasks, and `run_command_shared` checked the stopping flag only after spawning; in the integration test, the `bystander` subprocess inherited runner stdio and killed only the shell leader rather than its process group, leaving `sleep 1` holding stdout/stderr open.
+
+**Generalizable rule.** Process-group shutdown is incomplete until the leader is reaped, the process group reports `ESRCH` (or hits an explicit reap bound), and timed-out pipe tasks are aborted; test helpers that spawn background bystanders must use `Stdio::null()` and process-group teardown.
+
+## 2026-12-02 — Theme provenance must be tracked at load time, not inferred from built-in names
+
+**Evidence.** PR #804 (commit `af0228ca`, closes #798) added explicit `ThemeSource` provenance (`BuiltIn` vs `File`) across `crates/talaria-core/src/appearance.rs`, `crates/talaria-app/src/theme_file/load.rs`, `crates/talaria-app/src/appearance.rs`, `crates/talaria-tui/src/theme/file.rs`, and `crates/talaria-cli/src/run.rs`.
+
+**Mechanism.** Only `reserved_id` names (`terminal`, `dark`, `light`, `ember`, `paper`) ignore on-disk files; curated built-in themes such as `homebrew` can be overridden by a user TOML file on disk. Guessing provenance from `builtin_description(id)` after loading would mislabel user overrides as built-in, while unconditionally formatting `themes/<id>.toml` misreported bundled themes when `themes/` was empty.
+
+**Generalizable rule.** Record source provenance where the loader resolves precedence instead of re-deriving it from the identifier at display time.
+
+## 2026-12-02 — Removing a draft-prefix guard requires updating every layer and centralizing command eligibility
+
+**Evidence.** PR #805 (commit `b8287d49`, closes #799) enabled `@` workspace reference completion inside `/` slash-command argument drafts across `crates/talaria-core/src/commands/local.rs`, `crates/talaria-core/src/attachments/mention.rs`, `crates/talaria-app/src/attachments.rs`, and `crates/talaria-cli/src/run.rs`.
+
+**Mechanism.** Five independent `draft.starts_with('/')` guards existed across `talaria-core`, `talaria-app`, and `talaria-cli` (mention query, edit, key routing, and open-popup predicate). Centralizing slash eligibility in `talaria-core` (`slash_allows_mentions`) aligned all five sites so non-local Hermes/skill commands and prompt-forwarding local commands (`/btw`, `/queue`/`/q`, `/steer`/`/s`) allow `@` completion after whitespace while fixed-argument local commands (including `/cd`, `/theme`, `/skin`, `/thinking`) and command-token `@` stay excluded. Submitted `@file:` tokens pass through verbatim because Hermes v0.23.3 expands context references server-side on prompt turns.
+
+**Generalizable rule.** Keep draft-grammar eligibility predicates in `talaria-core` and call the shared predicate from every app and CLI routing gate rather than duplicating string-prefix checks.
