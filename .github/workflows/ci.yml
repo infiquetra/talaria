@@ -29,8 +29,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-14, ubuntu-latest]
-    runs-on: ${{ matrix.os == 'macos-14' && 'macos-15' || matrix.os }}
+        os: [ubuntu-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - name: Check out repository
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
@@ -97,13 +97,6 @@ jobs:
       - name: Clippy
         if: steps.scope.outputs.docs_only != 'true'
         run: cargo clippy --all-targets -- -D warnings
-      - name: Test
-        if: steps.scope.outputs.docs_only != 'true' && matrix.os != 'ubuntu-latest'
-        run: cargo nextest run --workspace
-      # cargo-nextest does not run doctests; this keeps them running on macOS.
-      - name: Test workspace doctests
-        if: steps.scope.outputs.docs_only != 'true' && matrix.os != 'ubuntu-latest'
-        run: cargo test --workspace --doc
       - name: Check the native Linux keystroke budget
         if: steps.scope.outputs.docs_only != 'true' && matrix.os == 'ubuntu-latest'
         run: |

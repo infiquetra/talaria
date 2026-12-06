@@ -494,6 +494,10 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("rustup toolchain install", check, "jobs missing")
         self.assertIn('PACKAGE_REQUIRE_RUBY: "1"', check, "jobs missing")
 
+        for path in sorted(root.glob("*.yml")):
+            text = path.read_text(encoding="utf-8")
+            self.assertNotIn("macos-", text, f"{path.name} must not reference macos-* runners")
+
     def test_release_workflow_permissions_are_least_privilege(self):
         path = repo_root() / ".github" / "workflows" / "release.yml"
         document = _load_workflow_yaml(path.read_text(encoding="utf-8"))

@@ -6,7 +6,7 @@ on:
       runner:
         description: Runner image
         type: choice
-        options: [ubuntu-latest, macos-14]
+        options: [ubuntu-latest]
         default: ubuntu-latest
 permissions:
   contents: read

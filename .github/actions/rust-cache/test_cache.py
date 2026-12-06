@@ -1147,7 +1147,8 @@ class ChangeScopeTrustTests(unittest.TestCase):
         self.assertEqual(scripts[0], scripts[1])
         ci = _workflow_source("ci.yml")
         self.assertIn("name: rust-check (${{ matrix.os }})", ci)
-        self.assertIn("os: [macos-14, ubuntu-latest]", ci)
+        self.assertIn("os: [ubuntu-latest]", ci)
+        self.assertNotIn("macos-", ci)
         self.assertIn("\n  rust-coverage:\n", ci)
         self.assertIn("name: rust-coverage", ci)
 

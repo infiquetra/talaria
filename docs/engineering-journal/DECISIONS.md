@@ -6151,3 +6151,20 @@ Screen keyframes are independent gzip files, so compression is confined to
 records read as a whole. Whole-stream compression would make a live reader
 depend on compressor state. Revisit the format if measured storage pressure
 warrants an independently readable block index.
+
+## 2026-12-06 — Linux-only GitHub Actions workflows
+
+**Decision.** Run all GitHub Actions workflows (`ci.yml`, `bench.yml`,
+`package-build.yml`, `package-check.yml`, `release.yml`) exclusively on Linux
+runners (`ubuntu-latest`, `ubuntu-24.04`, `ubuntu-24.04-arm`), stripping all
+`macos-*` runner jobs and filtering `package-build.yml` to Linux targets. Keep
+the `rust-check (${{ matrix.os }})` job naming so `rust-check (ubuntu-latest)`
+remains stable, and perform Apple Silicon macOS verification locally.
+
+**Rationale.** Eliminates hosted macOS runner usage and brownout risk while
+keeping full workspace validation, coverage, benchmarks, and Linux packaging in
+CI. Rejected keeping a skipped or conditional `macos-*` job, which can still be
+scheduled or drift out of date.
+
+**Revisit when.** Release automation requires hosted macOS artifact signing or
+building again.

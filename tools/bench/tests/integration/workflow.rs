@@ -104,8 +104,12 @@ fn bench_workflow_has_triggers_job_name_and_pins() {
         "bench.yml must define a job named exactly bench"
     );
     assert!(
-        lines.iter().any(|line| line.contains("macos-14")),
-        "bench.yml must offer macos-14 as a runner"
+        lines.iter().any(|line| line.contains("ubuntu-latest")),
+        "bench.yml must offer ubuntu-latest as a runner"
+    );
+    assert!(
+        !lines.iter().any(|line| line.contains("macos-")),
+        "bench.yml must not schedule macos-* runners"
     );
     assert!(
         lines.contains(&"contents: read"),

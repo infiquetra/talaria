@@ -13,7 +13,7 @@ permissions:
 
 jobs:
   tests:
-    runs-on: macos-15
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Package tests
@@ -44,32 +44,3 @@ jobs:
     with:
       ref: ${{ needs.version.outputs.ref }}
       version: ${{ needs.version.outputs.version }}
-
-  formula-install:
-    needs: [build, version]
-    runs-on: macos-15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: talaria-*
-          path: dist
-          merge-multiple: true
-      - name: Install the formula from a throwaway local tap
-        env:
-          VERSION: ${{ needs.version.outputs.version }}
-          HOMEBREW_NO_AUTO_UPDATE: "1"
-          HOMEBREW_NO_ANALYTICS: "1"
-        run: |
-          python3 -I tools/package/package.py checksums dist
-          dist="$(cd dist && pwd)"
-          python3 -I tools/package/package.py formula --version "$VERSION" \
-            --sums dist/SHA256SUMS --base-url "file://$dist" > talaria.rb
-          brew tap-new --no-git talaria-ci/local
-          cp talaria.rb "$(brew --repository talaria-ci/local)/Formula/talaria.rb"
-          brew install --formula talaria-ci/local/talaria
-          "$(brew --prefix)/bin/talaria" --version
-          brew test talaria-ci/local/talaria
-          brew audit --strict --formula talaria-ci/local/talaria
-          brew uninstall --formula talaria-ci/local/talaria
-          brew untap talaria-ci/local
