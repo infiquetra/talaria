@@ -1643,6 +1643,10 @@ async fn settle_stop(
         Err(e) => return vec![format!("journal unavailable: {e}")],
     };
     let deadline = tokio::time::Instant::now() + bound;
+    // The sessions whose stop is confirmed and journaled are ended in Hermes while the others
+    // are still being confirmed, so a gateway that does not answer one end holds up nothing
+    // else. Each end gives up at the stop's deadline.
+    let mut ending = tokio::task::JoinSet::new();
     let mut pending = Vec::new();
     for target in targets {
         let attached = tokio::time::timeout_at(
@@ -1695,6 +1699,20 @@ async fn settle_stop(
                     {
                         // The settlement names the run's stop itself; its note is used up.
                         let _ = journal.dir().clear_agent_stop(&target.key);
+                        // Only now, with the stop on disk, is the session ended. A settlement
+                        // that could not be written ends nothing, and neither does a stop
+                        // that was not confirmed: a later resume still has to read that turn.
+                        let (journal, port) = (journal.clone(), port.clone());
+                        ending.spawn(async move {
+                            crate::journal::end_session_or_note(
+                                &journal,
+                                &port,
+                                target.profile,
+                                target.session_id,
+                                deadline,
+                            )
+                            .await;
+                        });
                     }
                 }
                 _ => remaining.push(target),
@@ -1705,6 +1723,9 @@ async fn settle_stop(
             tokio::time::sleep_until((tokio::time::Instant::now() + poll).min(deadline)).await;
         }
     }
+    // Every end has answered, been refused or run out of time before the caller closes the
+    // journal, so a note about one that failed is still written.
+    while ending.join_next().await.is_some() {}
     uncertain.extend(pending.into_iter().map(|t| t.session_id));
     uncertain
 }

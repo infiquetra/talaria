@@ -62,6 +62,10 @@ struct WireState {
     resumed: Vec<String>,
     /// The connection drops and comes back on the first receipt read for this session.
     reconnect_at: Option<String>,
+    /// Every `session.resume` is refused, as for a session the gateway no longer has.
+    refuse_resumes: bool,
+    /// Subscriptions other clients hold, by session. A detach that names one takes it away.
+    viewers: BTreeMap<String, BTreeSet<String>>,
 }
 #[derive(Clone)]
 struct Session {
@@ -103,6 +107,33 @@ impl CountingWireFactory {
     }
     fn resumed(&self) -> Vec<String> {
         self.inner.lock().unwrap().resumed.clone()
+    }
+    /// The next runner connects anew: the gateway gives it subscriptions of its own.
+    fn next_connection(&self) {
+        let mut state = self.inner.lock().unwrap();
+        state.generation = state.generation.max(1) + 1;
+    }
+    fn refuse_resumes(&self) {
+        self.inner.lock().unwrap().refuse_resumes = true;
+    }
+    /// Another client follows the session with a subscription of its own.
+    fn attach_viewer(&self, session_id: &str, subscription_id: &str) {
+        self.inner
+            .lock()
+            .unwrap()
+            .viewers
+            .entry(session_id.into())
+            .or_default()
+            .insert(subscription_id.into());
+    }
+    fn viewers(&self, session_id: &str) -> Vec<String> {
+        self.inner
+            .lock()
+            .unwrap()
+            .viewers
+            .get(session_id)
+            .map(|held| held.iter().cloned().collect())
+            .unwrap_or_default()
     }
     fn hold_stops(&self) {
         self.hold_stop.store(true, Ordering::SeqCst);
@@ -279,6 +310,13 @@ impl Wire for CountingWire {
                         data: json!({"reason":"not_found"}),
                     });
                 }
+                "session.resume" if state.refuse_resumes => {
+                    return Err(WireError::Refused {
+                        code: 4001,
+                        message: "refused".into(),
+                        data: json!({"reason":"not_found"}),
+                    });
+                }
                 "session.resume" => {
                     let id = params["session_id"].as_str().unwrap();
                     let mut value = snapshot(id, &state.sessions[id], state.generation);
@@ -396,6 +434,11 @@ impl Wire for CountingWire {
                 }
                 "session.detach" => {
                     let id = params["session_id"].as_str().unwrap();
+                    if let Some(named) = params["subscription_id"].as_str()
+                        && let Some(held) = state.viewers.get_mut(id)
+                    {
+                        held.remove(named);
+                    }
                     json!({"session_id":id,"subscription_id":params["subscription_id"],
                         "detached":!state.stale_subscriptions
                             && params["subscription_id"] == subscription(id, state.generation).as_str()})
@@ -1646,6 +1689,62 @@ fn stop_confirms_settlement() {
             1
         );
         assert!(!folder.join("control/stop.json").exists());
+        // Each session whose stop was confirmed is ended in Hermes once, with the runner's
+        // own subscription, after the stop that settled it. A stop that was not confirmed
+        // ends nothing: a later resume still has to read that turn.
+        let detaches: Vec<(usize, &Frame)> = frames
+            .iter()
+            .enumerate()
+            .filter(|(_, f)| f.method == "session.detach")
+            .collect();
+        if unconfirmed {
+            assert!(detaches.is_empty(), "{detaches:?}");
+        } else {
+            let mut ended: Vec<&str> = detaches
+                .iter()
+                .map(|(_, f)| f.params["session_id"].as_str().unwrap())
+                .collect();
+            ended.sort_unstable();
+            assert_eq!(ended, ["session-1", "session-2"]);
+            for (at, detach) in &detaches {
+                let session = detach.params["session_id"].as_str().unwrap();
+                assert_eq!(detach.params.len(), 3, "{detach:?}");
+                assert_eq!(
+                    detach.params["subscription_id"],
+                    subscription(session, 1).as_str()
+                );
+                assert_eq!(detach.params["end_reason"], "workflow_agent_done");
+                let stopped = frames
+                    .iter()
+                    .position(|f| {
+                        matches!(f.method.as_str(), "session.interrupt" | "prompt.cancel")
+                            && f.params["session_id"] == session
+                    })
+                    .unwrap();
+                assert!(stopped < *at, "the session was ended before it was stopped");
+            }
+        }
+        assert!(
+            !records(&folder).iter().any(|r| r["event"]["message"]
+                .as_str()
+                .is_some_and(|m| m.contains("not ended"))),
+            "an end the gateway accepted, or one never sent, is not reported"
+        );
+        // A second stop finds the run finished and sends nothing more.
+        assert_eq!(
+            request_stop(&h.runs, &target, budget(Duration::from_secs(5))),
+            StopExit::AlreadyFinished {
+                outcome: "aborted".into()
+            }
+        );
+        assert_eq!(
+            h.wire
+                .frames()
+                .iter()
+                .filter(|f| f.method == "session.detach")
+                .count(),
+            detaches.len()
+        );
         // The runner noted each stop before sending it. A settlement it confirmed used its
         // note up; one it could not confirm keeps the note naming the stopped turn, so the
         // next execution still knows the stop was the run's.
@@ -1694,6 +1793,98 @@ fn a_run_stop_that_was_not_sent_leaves_no_note_behind() {
         .and_then(|r| r["key"].as_str().map(str::to_owned))
         .unwrap();
     assert_eq!(RunDir::open(&folder).unwrap().agent_stop(&key), None);
+}
+
+/// A stopped run, resumed. `attached` says whether the resumed runner can follow the stopped
+/// agent's session again. Returns the harness, the run folder and the resumed runner's exit.
+fn stop_then_resume(attached: bool) -> (Harness, PathBuf, RunExit) {
+    let h = Harness::new("return await agent('hold worker', {label:'worker'});");
+    let worker = Worker::start(Start::New(h.request()), services(&h.wire, true));
+    let folder = run_folder(&worker);
+    wait_for(|| records(&folder).iter().any(|r| r["t"] == "turn_admitted"));
+    let target = folder.file_name().unwrap().to_string_lossy().into_owned();
+    assert_eq!(
+        request_stop(&h.runs, &target, budget(Duration::from_secs(5))),
+        StopExit::Stopped
+    );
+    assert_eq!(worker.finish().0.code, 3);
+    // Someone else is looking at the stopped agent's session when the run is resumed.
+    h.wire.attach_viewer("session-1", "viewer-subscription");
+    h.wire.next_connection();
+    if !attached {
+        h.wire.refuse_resumes();
+    }
+    let worker = Worker::start(Start::Resume(h.resume(&target)), services(&h.wire, true));
+    // The stopped agent runs again in a session of its own.
+    wait_for(|| {
+        records(&folder)
+            .iter()
+            .filter(|r| r["t"] == "turn_admitted")
+            .count()
+            == 2
+    });
+    h.wire.release("hold worker");
+    let (exit, _) = worker.finish();
+    (h, folder, exit)
+}
+fn detaches_of(h: &Harness) -> Vec<(String, String)> {
+    h.wire
+        .frames()
+        .iter()
+        .filter(|f| f.method == "session.detach")
+        .map(|f| {
+            (
+                f.params["session_id"].as_str().unwrap().to_owned(),
+                f.params["subscription_id"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect()
+}
+fn not_ended_notes(folder: &Path) -> Vec<String> {
+    records(folder)
+        .iter()
+        .filter_map(|r| r["event"]["message"].as_str().map(str::to_owned))
+        .filter(|m| m.contains("not ended"))
+        .collect()
+}
+
+#[test]
+fn a_resume_after_a_stop_gives_up_only_the_subscription_the_resumed_runner_opened() {
+    let (h, folder, exit) = stop_then_resume(true);
+    assert_eq!(exit.code, 0, "{:?}", exit.problems);
+    // The stop ended the session with the first runner's subscription. The resumed runner
+    // looked at the session again before running the agent anew, and gave up the subscription
+    // that look opened. The new attempt's session is ended as any finished agent's is.
+    assert_eq!(
+        detaches_of(&h),
+        [
+            ("session-1".to_owned(), subscription("session-1", 1)),
+            ("session-1".to_owned(), subscription("session-1", 2)),
+            ("session-2".to_owned(), subscription("session-2", 2)),
+        ]
+    );
+    // The other viewer's subscription was never named, and nothing closed the session.
+    assert_eq!(h.wire.viewers("session-1"), ["viewer-subscription"]);
+    assert!(!h.wire.frames().iter().any(|f| f.method == "session.close"));
+    assert_eq!(not_ended_notes(&folder), Vec::<String>::new());
+}
+
+#[test]
+fn a_resumed_runner_that_follows_no_session_sends_no_detach_and_reports_none() {
+    let (h, folder, exit) = stop_then_resume(false);
+    assert_eq!(exit.code, 0, "{:?}", exit.problems);
+    // The resumed runner could not follow the stopped session again, so it holds nothing
+    // there to give up: the stop's own detach is the only one that session ever gets, and
+    // nothing is reported as left open.
+    assert_eq!(
+        detaches_of(&h),
+        [
+            ("session-1".to_owned(), subscription("session-1", 1)),
+            ("session-2".to_owned(), subscription("session-2", 2)),
+        ]
+    );
+    assert_eq!(h.wire.viewers("session-1"), ["viewer-subscription"]);
+    assert_eq!(not_ended_notes(&folder), Vec::<String>::new());
 }
 
 #[test]

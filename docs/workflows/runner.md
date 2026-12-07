@@ -358,6 +358,23 @@ the 30-second settlement bound. It journals an aborted finish and atomically wri
 `stopped-unconfirmed`. Consuming a request or accepting an interrupt alone is not proof of
 settlement.
 
+Each session whose stop is confirmed is then left as a finished agent's session is: once its
+`turn_settled` record is on disk, the runner sends one `session.detach` naming its own
+subscription and the end reason `workflow_agent_done`, so Hermes ends the session once no
+other viewer holds it instead of keeping it until its orphan grace period runs out. A
+settlement that could not be written sends no detach. A session whose stop was not confirmed
+is never detached, because a later resume still has to read its turn. The detach waits no
+longer than the stop's own settlement bound, and always ends before the journal closes; one
+the gateway refuses or does not answer in that time is noted as one journal log line and
+leaves the outcome `aborted` with reason `stopped`. Sessions are detached while the others
+are still being confirmed, so one detach that gets no answer holds up nothing else.
+
+A later `workflow resume` runs a stopped agent again in a new session. Before it does, it
+looks at the stopped session once more for work still running there, and gives up the
+subscription that look opened. If it could not follow the session again it holds no
+subscription there, sends no detach, and notes nothing. It never names a subscription that is
+not its own, so another window showing that session keeps it.
+
 The waiting command succeeds only after the file is consumed, the journal records an aborted
 finish, and a fresh outcome file confirms `stopped`. Its default timeout is 35 seconds;
 `--timeout 0` polls once. Timeout or an unconfirmed outcome prints

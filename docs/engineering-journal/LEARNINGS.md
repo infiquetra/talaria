@@ -67,6 +67,31 @@ for.
 **Generalizable rule.** When a test pauses real processes on a named pipe, give each process
 its own pipe and bound every wait on a child.
 
+## 2026-12-06 — A session is ended only after the record that explains its end is on disk, and a failed end must not hold up the others
+
+**Evidence.** Issue #818 measured a confirmed `workflow stop` that sent no `session.detach`:
+Hermes kept the stopped session open for about 300 seconds and then ended it as
+`ws_orphan_reap`. The stop now sends one detach for each
+session after that session's `turn_settled` record is written
+([execute.rs](../../crates/talaria-workflow/src/runner/execute.rs),
+[durable.rs](../../crates/talaria-workflow/src/journal/durable.rs)). The independent tests in
+[v096_workflow_lifecycle.rs](../../crates/talaria-workflow/tests/v096_workflow_lifecycle.rs)
+read the journal at the moment the detach reaches the gateway. Removing the rule for a runner
+that holds no subscription made
+`a_resumed_runner_that_follows_no_session_sends_no_detach_and_reports_none` fail with the note
+`session.detach: this connection holds no subscription`.
+
+**Mechanism.** The detaches run as tasks beside the loop that confirms the other sessions,
+each bounded by the stop's deadline and all joined before the journal closes. Waited on in
+line, one detach the gateway never answers would use up the deadline and leave sessions that
+did settle recorded as unconfirmed. A resumed runner asked to end a session it never followed
+again has no subscription to give up; the port refuses before sending anything, and reporting
+that as a session left open would be false.
+
+**Generalizable rule.** Order a teardown call after the durable record it depends on, run it
+beside the remaining work under the same deadline, and tell "nothing of mine to release"
+apart from a release that failed.
+
 ## 2026-12-06 — A test filter that matches nothing passes
 
 **Evidence.** `cargo test -p talaria-cli --test integration -- workflow_cli_mock` printed

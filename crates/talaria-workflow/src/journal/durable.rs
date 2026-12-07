@@ -7,6 +7,53 @@ use serde_json::{Value, json};
 use std::{sync::Arc, time::Duration};
 use tokio::time::Instant;
 
+/// The refusal a port gives when it is asked to end a session it holds no subscription on. It
+/// sent nothing to the gateway.
+pub(crate) const NOT_ATTACHED: &str = "not_attached";
+
+/// End `session` in Hermes by giving up the port's own subscription to it, waiting for the
+/// answer until `deadline`. Hermes ends the session once no other viewer holds it; another
+/// viewer's subscription is never named. Left open, the session lingers until the runner's
+/// connection closes, which changes nothing the run depends on, so an end that failed is only
+/// noted in the journal. A port that holds no subscription has nothing of its own to end: it
+/// sends nothing, and nothing is noted.
+pub(crate) async fn end_session_or_note(
+    journal: &RunJournal,
+    port: &impl GatewayPort,
+    profile: String,
+    session: String,
+    deadline: Instant,
+) {
+    let wait = deadline.saturating_duration_since(Instant::now());
+    let failure =
+        match tokio::time::timeout_at(deadline, port.close_session(profile, session.clone())).await
+        {
+            Ok(Ok(())) => return,
+            Ok(Err(PortError::Refused { reason, .. })) if reason == NOT_ATTACHED => return,
+            Ok(Err(PortError::Refused { reason, detail, .. })) => detail.unwrap_or(reason),
+            Ok(Err(e)) => e.to_string(),
+            Err(_) => format!("no answer within {}", waited(wait)),
+        };
+    let _ = journal
+        .record_engine_event(&crate::engine::EngineEvent::Log {
+            message: format!(
+                "runner: agent session {session} was not ended in Hermes ({failure}); Hermes ends it when the run's connection closes"
+            ),
+            workflow_path: vec![],
+        })
+        .await;
+}
+/// How long a wait was, for a note: whole seconds, or milliseconds under one second.
+fn waited(wait: Duration) -> String {
+    if wait < Duration::from_secs(1) {
+        return format!("{} ms", wait.as_millis());
+    }
+    match wait.as_secs_f64().round() as u64 {
+        1 => "1 second".into(),
+        seconds => format!("{seconds} seconds"),
+    }
+}
+
 pub struct JournaledBackend<P, T, L, G> {
     inner: Arc<Inner<P, T, L, G>>,
 }
@@ -336,21 +383,13 @@ impl<P: GatewayPort, T: TurnPolicy, L: LaunchResolver, G: AdmissionGate> Inner<P
         let (Some(session), Some((_, launch, _, _))) = (history.session(), history.intent()) else {
             return;
         };
-        let profile = launch.profile.clone();
-        let failure = match tokio::time::timeout(
-            Duration::from_secs(15),
-            self.port.close_session(profile, session.clone()),
+        end_session_or_note(
+            &self.journal,
+            &self.port,
+            launch.profile.clone(),
+            session,
+            Instant::now() + Duration::from_secs(15),
         )
-        .await
-        {
-            Ok(Ok(())) => return,
-            Ok(Err(PortError::Refused { reason, detail, .. })) => detail.unwrap_or(reason),
-            Ok(Err(e)) => e.to_string(),
-            Err(_) => "no answer within 15 seconds".into(),
-        };
-        self.note(format!(
-            "runner: agent session {session} was not ended in Hermes ({failure}); Hermes ends it when the run's connection closes"
-        ))
         .await;
     }
     /// A note about a route: journaled, and shown live in the runner's output.
@@ -1787,4 +1826,19 @@ fn overflow_exhausted(overflowed: u32) -> String {
     format!(
         "the agent ran out of context {overflowed} times; its {MAX_OVERFLOW_RESTARTS} restarts are used up, so it was not started again"
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_wait_is_named_in_whole_seconds_or_in_milliseconds_under_one() {
+        // A deadline fifteen seconds away is a hair under fifteen seconds once it is read.
+        assert_eq!(waited(Duration::from_micros(14_999_990)), "15 seconds");
+        assert_eq!(waited(Duration::from_secs(30)), "30 seconds");
+        assert_eq!(waited(Duration::from_millis(1_200)), "1 second");
+        assert_eq!(waited(Duration::from_millis(730)), "730 ms");
+        assert_eq!(waited(Duration::ZERO), "0 ms");
+    }
 }
