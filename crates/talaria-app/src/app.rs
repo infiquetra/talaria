@@ -867,6 +867,9 @@ pub struct AppState {
     kanban_service: Option<crate::kanban::KanbanService>,
     pub voice: crate::voice::VoiceService,
     client_voice: talaria_core::voice::client::ClientVoice,
+    /// The read-aloud that last started on this workstation. It is never cleared: the audio
+    /// epoch makes an older owner inert.
+    client_voice_speech: Option<ClientSpeechOwner>,
     client_voice_config: crate::config::VoiceConfig,
     client_voice_target: Option<talaria_core::voice::target::RecordTarget>,
     client_voice_drafts: BTreeMap<RowKey, talaria_core::voice::target::RecordTarget>,
@@ -1225,6 +1228,7 @@ impl AppState {
             compat_notice_shown: false,
             voice: crate::voice::VoiceService::new(),
             client_voice: talaria_core::voice::client::ClientVoice::default(),
+            client_voice_speech: None,
             client_voice_config: crate::config::VoiceConfig::default(),
             client_voice_target: None,
             client_voice_drafts: BTreeMap::new(),
@@ -1729,6 +1733,18 @@ impl AppState {
         self.voice
             .configure(config.read_aloud, config.speak_max_chars);
         self.client_voice_config = config;
+    }
+
+    /// Record which session, connection and audio epoch the read-aloud now starting belongs to.
+    fn own_client_speech(&mut self, session_id: &str, audio_epoch: u64) {
+        self.client_voice_speech = Some(ClientSpeechOwner {
+            key: RowKey {
+                profile: self.profile.clone(),
+                session_id: session_id.to_owned(),
+            },
+            generation: self.connection_generation,
+            audio_epoch,
+        });
     }
 
     pub(crate) fn voice_detaching(&mut self, session_id: &str) {
@@ -4362,6 +4378,7 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
                             .update(talaria_core::voice::client::Input::SpeechStarted);
                         let audio_epoch = state.client_voice.audio_epoch();
                         if audio_epoch != previous {
+                            state.own_client_speech(&session, audio_epoch);
                             effects.push(AppEffect::ClientVoiceSpeak {
                                 session_id: session.clone(),
                                 text,
@@ -16038,6 +16055,14 @@ fn apply<S: Screen>(
                         .client_voice
                         .update(talaria_core::voice::client::Input::SpeechStarted);
                     let audio_epoch = state.client_voice.audio_epoch();
+                    state.client_voice_speech = Some(ClientSpeechOwner {
+                        key: RowKey {
+                            profile: state.profile.clone(),
+                            session_id: opened.session_id.clone(),
+                        },
+                        generation: state.connection_generation,
+                        audio_epoch,
+                    });
                     let sentences =
                         talaria_core::voice::speakable::sentence_chunks(&alert.text, audio_epoch)
                             .into_iter()
@@ -22687,6 +22712,193 @@ mod external_fleet_route_tests {
     }
 }
 
+#[cfg(test)]
+mod client_voice_interrupt_tests {
+    use super::*;
+
+    const SESSION: &str = "local-session-1";
+
+    /// A client-bridge session on connection 1 whose read-aloud has just started.
+    fn reading_aloud() -> (AppState, u64) {
+        let snapshot =
+            serde_json::from_str(include_str!("../tests/data/running_turn.json")).unwrap();
+        let mut state = AppState::new("client-voice-interrupt");
+        state.configure_voice(crate::config::VoiceConfig {
+            backend: "client-bridge".into(),
+            read_aloud: true,
+            ..Default::default()
+        });
+        update(
+            &mut state,
+            AppMessage::Opened {
+                opened: OpenedSession::from_snapshot(snapshot),
+                notice: None,
+            },
+        );
+        update(
+            &mut state,
+            AppMessage::Link(LinkEvent::State(LinkState::Connected { generation: 1 })),
+        );
+        update(
+            &mut state,
+            AppMessage::User(UserAction::Submit("/voice on".into())),
+        );
+        let effects = frame(
+            &mut state,
+            1,
+            json!({"type": "message.complete", "session_id": SESSION,
+                "payload": {"status": "complete", "outcome": "completed"}}),
+        );
+        let audio_epoch = effects
+            .iter()
+            .find_map(|effect| match effect {
+                AppEffect::ClientVoiceSpeak { audio_epoch, .. } => Some(*audio_epoch),
+                _ => None,
+            })
+            .expect("the completed answer is read aloud");
+        (state, audio_epoch)
+    }
+
+    fn frame(state: &mut AppState, generation: u64, raw: Value) -> Vec<AppEffect> {
+        update(
+            state,
+            AppMessage::Link(LinkEvent::Inbound {
+                item: Inbound::Event(hermes_client::channel::InboundEvent {
+                    generation: hermes_client::channel::Generation(generation),
+                    frame: EventFrame::from_params(&raw).unwrap(),
+                    raw,
+                }),
+                replayed: false,
+            }),
+        )
+    }
+
+    fn interrupted(state: &mut AppState, generation: u64) -> Vec<AppEffect> {
+        frame(
+            state,
+            generation,
+            json!({"type": "voice.interrupted", "session_id": SESSION, "payload": {}}),
+        )
+    }
+
+    fn stops(effects: &[AppEffect]) -> Vec<u64> {
+        effects
+            .iter()
+            .filter_map(|effect| match effect {
+                AppEffect::ClientVoiceStop { audio_epoch, .. } => Some(*audio_epoch),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_read_aloud_records_its_session_connection_and_epoch() {
+        let (mut state, audio_epoch) = reading_aloud();
+        assert_eq!(
+            state.client_voice_speech,
+            Some(ClientSpeechOwner {
+                key: RowKey {
+                    profile: state.profile.clone(),
+                    session_id: SESSION.into(),
+                },
+                generation: 1,
+                audio_epoch,
+            })
+        );
+        let effects = voice_link_interrupt(&mut state);
+        assert!(
+            matches!(
+                effects.as_slice(),
+                [AppEffect::ClientVoiceStop { session_id, audio_epoch: stopped }, AppEffect::Redraw]
+                    if session_id == SESSION && *stopped == audio_epoch + 1
+            ),
+            "a match is exactly one playback stop and one redraw"
+        );
+        assert!(!state.client_voice.speaking());
+        assert!(
+            voice_link_interrupt(&mut state).is_empty(),
+            "a second event finds nothing speaking"
+        );
+    }
+
+    /// The handler's own effects, without the rest of the link pass.
+    fn voice_link_interrupt(state: &mut AppState) -> Vec<AppEffect> {
+        let raw = json!({"type": "voice.interrupted", "session_id": SESSION, "payload": {}});
+        voice_link(
+            state,
+            &LinkEvent::Inbound {
+                item: Inbound::Event(hermes_client::channel::InboundEvent {
+                    generation: hermes_client::channel::Generation(1),
+                    frame: EventFrame::from_params(&raw).unwrap(),
+                    raw,
+                }),
+                replayed: false,
+            },
+        )
+    }
+
+    #[test]
+    fn a_read_aloud_from_a_replaced_connection_is_left_alone() {
+        let (mut state, _) = reading_aloud();
+        update(
+            &mut state,
+            AppMessage::Link(LinkEvent::State(LinkState::Connected { generation: 2 })),
+        );
+        assert_eq!(state.connection_generation, 2);
+        assert!(state.client_voice.speaking());
+        // The event is live on the new connection, but the read-aloud began on the old one.
+        assert_eq!(stops(&interrupted(&mut state, 2)), Vec::<u64>::new());
+        assert!(state.client_voice.speaking());
+    }
+
+    #[test]
+    fn a_read_aloud_owned_by_another_profile_is_left_alone() {
+        let (mut state, audio_epoch) = reading_aloud();
+        state.profile = "another-profile".into();
+        assert_eq!(stops(&interrupted(&mut state, 1)), Vec::<u64>::new());
+        assert!(state.client_voice.speaking());
+        state.profile = state
+            .client_voice_speech
+            .as_ref()
+            .map(|owner| owner.key.profile.clone())
+            .unwrap();
+        assert_eq!(stops(&interrupted(&mut state, 1)), [audio_epoch + 1]);
+    }
+
+    #[test]
+    fn other_voice_events_do_nothing_on_the_client_bridge() {
+        let (mut state, _) = reading_aloud();
+        for (kind, payload) in [
+            ("voice.status", json!({"state": "listening"})),
+            ("voice.partial", json!({"text": "partial"})),
+            ("voice.transcript", json!({"text": "late"})),
+        ] {
+            let raw = json!({"type": kind, "session_id": SESSION, "payload": payload});
+            let effects = voice_link(
+                &mut state,
+                &LinkEvent::Inbound {
+                    item: Inbound::Event(hermes_client::channel::InboundEvent {
+                        generation: hermes_client::channel::Generation(1),
+                        frame: EventFrame::from_params(&raw).unwrap(),
+                        raw,
+                    }),
+                    replayed: false,
+                },
+            );
+            assert!(effects.is_empty(), "{kind}");
+        }
+        assert!(state.client_voice.speaking());
+    }
+}
+
+/// Which session, connection and audio epoch a workstation read-aloud belongs to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ClientSpeechOwner {
+    key: RowKey,
+    generation: u64,
+    audio_epoch: u64,
+}
+
 const REMOTE_VOICE_NOTICE: &str = "Voice needs a local Hermes gateway for now, because a remote gateway would record and play on its own machine.";
 
 fn client_voice_link_lost(state: &mut AppState, effects: &mut Vec<AppEffect>) {
@@ -22979,7 +23191,7 @@ fn voice_notice(state: &mut AppState, session: &str, text: String) -> Vec<AppEff
 fn voice_link(state: &mut AppState, event: &LinkEvent) -> Vec<AppEffect> {
     let LinkEvent::Inbound {
         item: Inbound::Event(inbound),
-        ..
+        replayed,
     } = event
     else {
         return Vec::new();
@@ -23003,10 +23215,51 @@ fn voice_link(state: &mut AppState, event: &LinkEvent) -> Vec<AppEffect> {
     let Some((session, voice)) = crate::voice::voice_event(&inbound.raw, focused) else {
         return Vec::new();
     };
+    if state.uses_client_voice() {
+        if !matches!(voice, talaria_core::voice::VoiceEventKind::Interrupted) {
+            return Vec::new();
+        }
+        // A frame an older connection carried says nothing about what plays now.
+        let carried_by = state
+            .background_generation_base
+            .saturating_add(inbound.generation.0);
+        let replayed = *replayed || carried_by != state.connection_generation;
+        return client_voice_interrupted(state, &session, replayed);
+    }
     voice_input(
         state,
         &session,
         talaria_core::voice::VoiceInput::Event(voice),
+    )
+}
+
+/// Stop the workstation read-aloud a live `voice.interrupted` event is about.
+///
+/// The event carries no utterance id, so it is matched to the read-aloud last started: same
+/// profile, session and connection, still speaking at the epoch it began with. A replayed
+/// event, one for another session, one that arrives during a switch, and a second one after
+/// the first advanced the epoch all change nothing. A match only stops local playback; it
+/// never interrupts the turn and never opens a microphone.
+fn client_voice_interrupted(state: &mut AppState, session: &str, replayed: bool) -> Vec<AppEffect> {
+    if replayed || state.switching || !is_open_session(state, session) {
+        return Vec::new();
+    }
+    let Some(owner) = state.client_voice_speech.as_ref() else {
+        return Vec::new();
+    };
+    if owner.key.profile != state.profile
+        || owner.key.session_id != session
+        || owner.generation != state.connection_generation
+        || !state.client_voice.speaking()
+        || owner.audio_epoch != state.client_voice.audio_epoch()
+    {
+        return Vec::new();
+    }
+    let audio_epoch = owner.audio_epoch;
+    client_voice_input(
+        state,
+        session,
+        talaria_core::voice::client::Input::Interrupted { audio_epoch },
     )
 }
 
@@ -23241,7 +23494,13 @@ fn run_voice_effect(
                 }
             }
             V::Record { start } => {
-                match hermes_client::voice_api::voice_record(&client, &session_id, start).await {
+                let reply =
+                    hermes_client::voice_api::voice_record(&client, &session_id, start).await;
+                if let Some(pending) = pending {
+                    let settlement = crate::voice::RecordSettlement::of(start, &reply);
+                    let _ = pending.send(Some(settlement));
+                }
+                match reply {
                     Ok(reply) => {
                         use hermes_contract::schemas::VoiceRecordStatus as R;
                         let status = match reply.status {
@@ -23249,17 +23508,6 @@ fn run_voice_effect(
                             R::Stopped => RecordStatus::Stopped,
                             R::Busy => RecordStatus::Busy,
                         };
-                        if let Some(pending) = pending {
-                            use crate::voice::RecordSettlement as S;
-                            let settlement = if !start {
-                                S::StopConfirmed
-                            } else if status == RecordStatus::Recording {
-                                S::Started
-                            } else {
-                                S::Rejected
-                            };
-                            let _ = pending.send(Some(settlement));
-                        }
                         send(I::RecordReply {
                             start,
                             status,
@@ -23267,16 +23515,6 @@ fn run_voice_effect(
                         });
                     }
                     Err(error) => {
-                        if let Some(pending) = pending {
-                            use crate::voice::RecordSettlement as S;
-                            let settlement =
-                                if matches!(error, hermes_client::rpc::CallError::Rpc(_)) {
-                                    if start { S::Rejected } else { S::StopConfirmed }
-                                } else {
-                                    S::Unknown
-                                };
-                            let _ = pending.send(Some(settlement));
-                        }
                         let (code, message, dropped) = voice_error(&error);
                         send(I::RecordFailed {
                             start,

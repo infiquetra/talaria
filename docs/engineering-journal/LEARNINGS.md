@@ -89,6 +89,50 @@ name removes only the detached tree.
 **Generalizable rule.** Claim the contested resource first with a command that
 creates nothing else, and delete only what a later step can prove it created.
 
+## 2026-12-06 — An event with no identifier is matched to its owner and dated by its transport
+
+**Evidence.** Hermes v0.23.5 (`a428f534`) emits `voice.interrupted` with an
+empty payload from `_fd_trip` in `tui_gateway/methods_voice.py`.
+`old_connection_frame_leaves_replacement_speech_active` holds an interrupt that
+connection 1 carried, replaces the connection, starts a new read-aloud and then
+delivers the held frame.
+[Voice interruption tests](../../crates/talaria-app/tests/v096_voice_interrupt_detach.rs) ·
+[handler](../../crates/talaria-app/src/app.rs)
+
+**Mechanism.** The app records the session, connection and audio epoch of the
+read-aloud it starts, and an interrupt stops playback only while that owner is
+still speaking at that epoch. That check compares the read-aloud's connection
+with the current one. It says nothing about the frame, so a frame an older
+connection carried matched a read-aloud started on the new connection. The
+frame is dated by what carried it: the replay flag, the connection generation
+on the inbound event, and the stream position that rejects a repeated sequence
+number. A fresh frame with none of those against it stops whatever is playing,
+because the wire cannot say which utterance it meant.
+
+**Generalizable rule.** When an event names no instance, record the owner when
+the instance starts and reject the event on transport evidence, checking the
+event's own connection as well as the owner's.
+
+## 2026-12-06 — Only a `stopped` reply shows the gateway microphone closed
+
+**Evidence.** Hermes v0.23.5 answers a `voice.record` stop with `stopped`, with
+`busy` and reason `wake_owned`, or with error 4016 or 5025
+(`tui_gateway/methods_voice.py`). `detach_warns_when_gateway_reports_busy` and
+`detach_warns_when_gateway_refuses_the_stop` returned `Confirmed` on the old
+code. [Detach tests](../../crates/talaria-app/tests/v096_voice_interrupt_detach.rs) ·
+[settlement](../../crates/talaria-app/src/voice.rs)
+
+**Mechanism.** The detach treated any result and any gateway error as a
+confirmed stop, so a microphone another client owned, or a stop that failed,
+left without the warning. The outcome now keeps each reply apart: no capture, a
+refused start, `stopped`, another status, an error code, an expired budget and
+a lost reply. The warning is written exactly when the outcome is not one of the
+first three. A start refused with 4015, 4016, 4019 or -32601 opened no
+microphone; a start that failed with 5025 may have.
+
+**Generalizable rule.** Confirm a release only from the reply that states it;
+keep every other reply, error and silence as its own unconfirmed outcome.
+
 ## 2026-11-29 — Record a heartbeat timeout before reconnecting
 
 **Evidence.** The heartbeat regression lets one silent connection reconnect,
