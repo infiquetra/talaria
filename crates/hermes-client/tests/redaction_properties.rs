@@ -1,4 +1,7 @@
+use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::fs;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -16,8 +19,126 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
 use tokio_tungstenite::tungstenite::Message;
 
+/// One generated request: the label it travels under and the values that must not be recorded.
+struct Case {
+    label: String,
+    forbidden: [String; 3],
+}
+
+/// The finished recording: every event row, and every blob by its name.
+struct Bundle {
+    events: Vec<EventRecord>,
+    blobs: BTreeMap<String, String>,
+}
+
+impl Bundle {
+    fn read(folder: &Path) -> Self {
+        let text = fs::read_to_string(folder.join("events.jsonl")).expect("events");
+        let events = text
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("event"))
+            .collect();
+        let blobs = fs::read_dir(folder.join("blobs"))
+            .expect("blob directory")
+            .map(|entry| {
+                let path = entry.expect("entry").path();
+                let name = path
+                    .file_name()
+                    .expect("blob name")
+                    .to_string_lossy()
+                    .into_owned();
+                (name, fs::read_to_string(&path).expect("blob"))
+            })
+            .collect();
+        Self { events, blobs }
+    }
+}
+
+/// Why the recording does not hold a case's request and reply, for each case where it does not.
+fn missing_pairs(bundle: &Bundle, cases: &[Case]) -> Vec<String> {
+    let mut missing = Vec::new();
+    for case in cases {
+        let requests: Vec<&EventRecord> = bundle
+            .events
+            .iter()
+            .filter(|event| {
+                event.event_name == "wire.ws.outbound"
+                    && event.attrs["method"] == "secret.respond"
+                    && event.attrs["frame_type"] == "request"
+                    && event.blob_refs.iter().any(|name| {
+                        bundle
+                            .blobs
+                            .get(name)
+                            .and_then(|blob| serde_json::from_str::<Value>(blob).ok())
+                            .is_some_and(|frame| frame["params"]["case"] == case.label.as_str())
+                    })
+            })
+            .collect();
+        let [request] = requests.as_slice() else {
+            missing.push(format!(
+                "{}: {} recorded requests, expected 1",
+                case.label,
+                requests.len()
+            ));
+            continue;
+        };
+        let body = request
+            .blob_refs
+            .iter()
+            .filter_map(|name| bundle.blobs.get(name))
+            .fold(String::new(), |all, blob| all + blob);
+        for visible in ["plain wire text", "wss://example.invalid/%5Bredacted%5D"] {
+            if !body.contains(visible) {
+                missing.push(format!("{}: request without {visible:?}", case.label));
+            }
+        }
+        let replies = bundle
+            .events
+            .iter()
+            .filter(|event| {
+                event.event_name == "wire.ws.inbound"
+                    && event.request_id.is_some()
+                    && event.request_id == request.request_id
+                    && event.attrs["conn_id"] == request.attrs["conn_id"]
+                    && event.attrs["method"] == "secret.respond"
+                    && event.attrs["frame_type"] == "reply"
+                    && event.attrs["frame"]["result"] == "[redacted]"
+            })
+            .count();
+        if replies != 1 {
+            missing.push(format!(
+                "{}: {replies} recorded replies, expected 1",
+                case.label
+            ));
+        }
+    }
+    missing
+}
+
+/// Every place a forbidden value appears: an event row or a blob, named.
+fn leaked_values(bundle: &Bundle, forbidden: &[&str]) -> Vec<String> {
+    let mut leaks = Vec::new();
+    for event in &bundle.events {
+        let row = serde_json::to_string(event).expect("event row");
+        for value in forbidden {
+            if row.contains(value) {
+                leaks.push(format!("event {} holds {value}", event.seq));
+            }
+        }
+    }
+    for (name, blob) in &bundle.blobs {
+        for value in forbidden {
+            if blob.contains(value) {
+                leaks.push(format!("blob {name} holds {value}"));
+            }
+        }
+    }
+    leaks
+}
+
 #[test]
 fn secrets_tickets_and_url_bearer_paths_never_reach_flight_sink() {
+    const CASES: usize = 32;
     let root = tempfile::tempdir().expect("flight root");
     let writer = Arc::new(FlightWriter::open(root.path(), FlightConfig::default()));
     let folder = writer.path().expect("flight directory").to_owned();
@@ -33,13 +154,18 @@ fn secrets_tickets_and_url_bearer_paths_never_reach_flight_sink() {
         "bearer-[a-z0-9]{12}",
     );
     let mut runner = TestRunner::new(Config {
-        cases: 32,
+        cases: CASES as u32,
         failure_persistence: None,
         ..Config::default()
     });
+    // The recording is checked once, after the writer has finished. Nothing in the loop waits
+    // for the disk, so a slow disk cannot fail a case before its output is read.
+    let cases = RefCell::new(Vec::new());
     runner
         .run(&strategy, |(secret, ticket, bearer)| {
+            let label = format!("case-{:02}", cases.borrow().len());
             let params = json!({
+                "case": label,
                 "value": secret,
                 "protocol": format!("{TICKET_PREFIX}{ticket}"),
                 "url": format!("wss://example.invalid/{bearer}"),
@@ -53,20 +179,15 @@ fn secrets_tickets_and_url_bearer_paths_never_reach_flight_sink() {
                 params,
                 "the wire still carries the original request and reply"
             );
-            assert!(writer.flush_within(Duration::from_secs(2)));
-            let blob_files = fs::read_dir(folder.join("blobs")).expect("blob directory");
-            let mut text = fs::read_to_string(folder.join("events.jsonl")).expect("events");
-            for path in blob_files {
-                text.push_str(&fs::read_to_string(path.expect("entry").path()).expect("blob"));
-            }
-            prop_assert!(text.contains("plain wire text"));
-            prop_assert!(text.contains("wss://example.invalid/%5Bredacted%5D"));
-            for forbidden in [&secret, &ticket, &bearer] {
-                prop_assert!(!text.contains(forbidden));
-            }
+            cases.borrow_mut().push(Case {
+                label,
+                forbidden: [secret, ticket, bearer],
+            });
             Ok(())
         })
         .expect("wire capture redaction");
+    let cases = cases.into_inner();
+    assert_eq!(cases.len(), CASES);
 
     runtime.block_on(async {
         let protected = json!({"value":"unlabelled-config-value"});
@@ -108,26 +229,96 @@ fn secrets_tickets_and_url_bearer_paths_never_reach_flight_sink() {
         );
         client.close().await;
     });
-    Arc::try_unwrap(writer)
-        .ok()
-        .expect("sole writer")
-        .finish(0)
-        .expect("finish");
-
-    let text = fs::read_to_string(folder.join("events.jsonl")).expect("events");
-    for forbidden in [
-        "unlabelled-config-value",
-        "unlabelled-query-value",
-        "private-prompt-sentinel",
-        "unlabelled-cookie",
-        "opaque-error-detail",
-    ] {
-        assert!(!text.contains(forbidden));
+    // The one completion of the writer. Its error carries the cause: storage, format, or a
+    // writer thread that stopped.
+    let writer = Arc::try_unwrap(writer).ok().expect("sole writer");
+    if let Err(error) = writer.finish(0) {
+        panic!("the flight writer did not finish: {error} ({error:?})");
     }
-    let events: Vec<EventRecord> = text
-        .lines()
-        .map(|line| serde_json::from_str(line).expect("event"))
+
+    let bundle = Bundle::read(&folder);
+    assert_eq!(
+        missing_pairs(&bundle, &cases),
+        Vec::<String>::new(),
+        "every generated request and its reply are recorded"
+    );
+    let generated: Vec<&str> = cases
+        .iter()
+        .flat_map(|case| case.forbidden.iter().map(String::as_str))
         .collect();
+    assert_eq!(generated.len(), CASES * 3);
+    assert_eq!(
+        leaked_values(&bundle, &generated),
+        Vec::<String>::new(),
+        "no generated secret, ticket or bearer path is recorded"
+    );
+    assert_eq!(
+        leaked_values(
+            &bundle,
+            &[
+                "unlabelled-config-value",
+                "unlabelled-query-value",
+                "private-prompt-sentinel",
+                "unlabelled-cookie",
+                "opaque-error-detail",
+            ]
+        ),
+        Vec::<String>::new()
+    );
+
+    // The two checks above can each fail, and each for its own reason.
+    let first = &cases[0];
+    let mut without_reply = Bundle::read(&folder);
+    let dropped = without_reply
+        .events
+        .iter()
+        .position(|event| {
+            event.event_name == "wire.ws.inbound" && event.attrs["method"] == "secret.respond"
+        })
+        .expect("a recorded reply");
+    without_reply.events.remove(dropped);
+    assert_eq!(
+        missing_pairs(&without_reply, &cases),
+        [format!("{}: 0 recorded replies, expected 1", first.label)]
+    );
+    assert_eq!(
+        leaked_values(&without_reply, &generated),
+        Vec::<String>::new()
+    );
+
+    let mut without_request = Bundle::read(&folder);
+    without_request.events.retain(|event| {
+        !(event.event_name == "wire.ws.outbound" && event.request_id.as_deref() == Some("1"))
+    });
+    assert_eq!(
+        missing_pairs(&without_request, &cases),
+        [format!("{}: 0 recorded requests, expected 1", first.label)]
+    );
+
+    let mut leaking_blob = Bundle::read(&folder);
+    let (name, blob) = leaking_blob.blobs.iter_mut().next().expect("a blob");
+    let mut frame: Value = serde_json::from_str(blob).expect("blob frame");
+    frame["params"]["leak"] = json!(first.forbidden[1]);
+    *blob = frame.to_string();
+    let name = name.clone();
+    assert_eq!(
+        leaked_values(&leaking_blob, &generated),
+        [format!("blob {name} holds {}", first.forbidden[1])]
+    );
+    assert_eq!(missing_pairs(&leaking_blob, &cases), Vec::<String>::new());
+
+    let mut leaking_event = Bundle::read(&folder);
+    leaking_event.events[0].attrs["note"] = json!(first.forbidden[0]);
+    assert_eq!(
+        leaked_values(&leaking_event, &generated),
+        [format!(
+            "event {} holds {}",
+            leaking_event.events[0].seq, first.forbidden[0]
+        )]
+    );
+    assert_eq!(missing_pairs(&leaking_event, &cases), Vec::<String>::new());
+
+    let events = bundle.events;
     let ws_reply = events
         .iter()
         .find(|event| {
@@ -171,10 +362,6 @@ fn secrets_tickets_and_url_bearer_paths_never_reach_flight_sink() {
             && event.severity == Severity::Error
             && event.attrs.get("body").is_none()
     }));
-    for path in fs::read_dir(folder.join("blobs")).expect("blobs") {
-        let blob = fs::read_to_string(path.expect("entry").path()).expect("blob");
-        assert!(!blob.contains("private-prompt-sentinel"));
-    }
     let private_response = events
         .iter()
         .find(|event| {

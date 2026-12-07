@@ -2,6 +2,14 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-06 — Diagnostics on a timed path must not wait for the disk, and a bounded flush is not a correctness check
+
+**Evidence.** Issue #814. The recovery test in `crates/talaria-app/tests/integration/acp_wire.rs` timed out in five of ten workspace runs because the application and the scripted agent each created and synced one file per trace event inside the timed exchange. `crates/talaria-app/src/acp/fixture_trace.rs` now keeps at most 32 events in memory and publishes one file per process when its guard drops; `agent_trace_stays_in_memory_until_the_agent_ends` failed before the change with four files present mid-exchange. In `crates/hermes-client/tests/redaction_properties.rs` the per-case `assert!(writer.flush_within(Duration::from_secs(2)))` failed two of ten runs without reading the recording; the test now finishes the writer once, reports its error, and checks all 32 request and reply pairs and every event and blob. Its run time fell from 8.58 s to 1.74 s on the same host.
+
+**Mechanism.** A file sync takes as long as the disk queue makes it take, so twenty of them inside a five-second window turn disk load into a protocol failure. A killed process loses its buffered trace, so the reader reports a missing closing file as `ACP_TRACE_INCOMPLETE <role>` instead of guessing; a process that exits through `std::process::exit` must drop the guard first, because `exit` runs no destructors. `flush_within` returns `false` for both a missed deadline and a dead writer, so asserting on it tested disk latency and hid the cause.
+
+**Generalizable rule.** Buffer test diagnostics in memory and publish them once, outside the measured exchange; check recorded output after the writer's fallible completion, and add a control that fails each check for its own reason.
+
 ## 2026-12-06 — A loopback listener does not belong to the test until the test identifies its client
 
 **Evidence.** Issue #813. On a shared host, unsolicited `GET / HTTP/1.1` requests reached test listeners bound to `127.0.0.1:0` and were taken for the client under test. Each fixture now has a test that sends that request before and during its scripted exchange: `crates/hermes-client/tests/integration/audio_relay.rs`, `crates/hermes-client/tests/support/peer.rs`, `crates/hermes-client/tests/concurrency_probe/offline.rs` and `crates/talaria-app/tests/integration/voice_client_transport.rs`. Each failed against the old fixture for the reason recorded in the earlier runs (route assertion, WebSocket handshake panic, `unexpected_routes: 3`, the 100 ms accept assertion) and passes now. A control in each file shows a wrong route from the real client is still reported.

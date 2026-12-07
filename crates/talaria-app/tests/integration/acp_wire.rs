@@ -1022,3 +1022,263 @@ async fn stderr_is_never_protocol() {
     );
     h.service.close().await;
 }
+
+/// The scripted agent on its own, tracing as it does inside the recovery test.
+#[cfg(unix)]
+struct TracedAgent {
+    root: tempfile::TempDir,
+    child: std::process::Child,
+    input: Option<std::process::ChildStdin>,
+    output: std::io::BufReader<std::process::ChildStdout>,
+}
+
+#[cfg(unix)]
+impl TracedAgent {
+    fn start(script: Vec<Value>) -> Self {
+        use std::os::unix::fs::PermissionsExt;
+        use std::process::{Command, Stdio};
+        let root = tempfile::Builder::new()
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir()
+            .expect("trace directory");
+        let lines: Vec<String> = script.iter().map(Value::to_string).collect();
+        std::fs::write(root.path().join("script.jsonl"), lines.join("\n")).expect("script");
+        let mut child = Command::new(env!("CARGO_BIN_EXE_mock-acp-agent"))
+            .env(
+                "TALARIA_ACP_TEST_CASE",
+                "failed_tool_then_recovery_stays_working_until_end",
+            )
+            .env("TALARIA_ACP_TEST_ROOT", root.path())
+            .env("TALARIA_MOCK_ACP_SCRIPT", root.path().join("script.jsonl"))
+            .env_remove("TALARIA_MOCK_ACP_LOG")
+            .env_remove("TALARIA_MOCK_ACP_PID_FILE")
+            .env_remove("TALARIA_MOCK_ACP_MODE")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("scripted agent");
+        let input = child.stdin.take();
+        let output = std::io::BufReader::new(child.stdout.take().expect("agent output"));
+        Self {
+            root,
+            child,
+            input,
+            output,
+        }
+    }
+
+    fn send(&mut self, message: Value) {
+        use std::io::Write;
+        let input = self.input.as_mut().expect("agent input");
+        writeln!(input, "{message}").expect("write to the agent");
+        input.flush().expect("flush to the agent");
+    }
+
+    fn receive(&mut self) -> Value {
+        use std::io::BufRead;
+        let mut line = String::new();
+        self.output.read_line(&mut line).expect("agent line");
+        serde_json::from_str(&line).expect("agent message")
+    }
+
+    /// Every trace file the agent has put in its directory so far.
+    fn trace_files(&self) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(self.root.path())
+            .expect("trace directory")
+            .map(|entry| {
+                entry
+                    .expect("entry")
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .filter(|name| name.starts_with("acp-trace-"))
+            .collect();
+        names.sort();
+        names
+    }
+
+    fn end_input_and_wait(&mut self) -> std::process::ExitStatus {
+        self.input = None;
+        self.child.wait().expect("agent exit")
+    }
+}
+
+#[cfg(unix)]
+impl Drop for TracedAgent {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+#[cfg(unix)]
+fn initialize() -> Value {
+    json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})
+}
+
+#[cfg(unix)]
+#[test]
+fn agent_trace_stays_in_memory_until_the_agent_ends() {
+    let mut agent = TracedAgent::start(vec![
+        expect("initialize"),
+        reply(json!({"protocolVersion":1})),
+        update(json!({"sessionUpdate":"agent_message_chunk"})),
+        expect("session/new"),
+    ]);
+    agent.send(initialize());
+    assert_eq!(agent.receive()["result"]["protocolVersion"], 1);
+    assert_eq!(agent.receive()["method"], "session/update");
+    // The agent has written two messages and is waiting for the next request.
+    assert_eq!(
+        agent.trace_files(),
+        Vec::<String>::new(),
+        "nothing reaches the disk while the exchange is under way"
+    );
+
+    assert!(agent.end_input_and_wait().success());
+    assert_eq!(agent.trace_files(), ["acp-trace-mock-status"]);
+    let trace = read_role_trace(agent.root.path(), "mock");
+    assert!(trace.complete, "{:?}", trace.lines);
+    assert_eq!(
+        trace.events,
+        [
+            "mock_write_begin",
+            "mock_write_flushed",
+            "mock_write_begin",
+            "mock_write_flushed"
+        ]
+    );
+    assert_eq!(
+        trace.lines.last().map(String::as_str),
+        Some("ACP_TRACE_ROLE mock complete")
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_killed_agent_is_reported_as_an_incomplete_trace() {
+    let mut agent = TracedAgent::start(vec![
+        expect("initialize"),
+        reply(json!({"protocolVersion":1})),
+        expect("session/new"),
+    ]);
+    agent.send(initialize());
+    assert_eq!(agent.receive()["result"]["protocolVersion"], 1);
+    agent.child.kill().expect("kill the agent");
+    agent.child.wait().expect("reap the agent");
+
+    assert_eq!(agent.trace_files(), Vec::<String>::new());
+    let trace = read_role_trace(agent.root.path(), "mock");
+    assert!(!trace.complete);
+    assert!(trace.events.is_empty());
+    assert_eq!(
+        trace.lines,
+        [
+            "ACP_TRACE_INCOMPLETE mock",
+            "ACP_TRACE_ROLE mock incomplete"
+        ]
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn an_agent_that_exits_with_a_status_still_publishes_its_trace() {
+    let mut agent = TracedAgent::start(vec![
+        expect("initialize"),
+        reply(json!({"protocolVersion":1})),
+        json!({"kind":"exit","code":3}),
+    ]);
+    agent.send(initialize());
+    assert_eq!(agent.receive()["result"]["protocolVersion"], 1);
+    assert_eq!(agent.child.wait().expect("agent exit").code(), Some(3));
+    let trace = read_role_trace(agent.root.path(), "mock");
+    assert!(trace.complete, "{:?}", trace.lines);
+    assert_eq!(trace.events, ["mock_write_begin", "mock_write_flushed"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_trace_past_its_bound_is_published_as_incomplete() {
+    let mut script = vec![expect("initialize")];
+    // Each message is two events; seventeen messages are two more than the bound of 32.
+    script.extend((0..17).map(|_| reply(json!({"protocolVersion":1}))));
+    let mut agent = TracedAgent::start(script);
+    agent.send(initialize());
+    for _ in 0..17 {
+        assert_eq!(agent.receive()["result"]["protocolVersion"], 1);
+    }
+    assert!(agent.end_input_and_wait().success());
+    assert_eq!(agent.trace_files(), ["acp-trace-mock-status"]);
+    let text = std::fs::read_to_string(agent.root.path().join("acp-trace-mock-status"))
+        .expect("published trace");
+    assert_eq!(text.lines().count(), 33, "32 events and the closing line");
+    assert_eq!(text.lines().last(), Some("mock\t32\tincomplete"));
+    let trace = read_role_trace(agent.root.path(), "mock");
+    assert!(!trace.complete);
+    assert!(
+        trace
+            .lines
+            .contains(&"ACP_TRACE_INCOMPLETE mock".to_owned())
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_trace_with_a_missing_or_altered_event_is_incomplete() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::Builder::new()
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir()
+        .expect("trace directory");
+    let status = root.path().join("acp-trace-app-status");
+    let write = |text: &str| {
+        let _ = std::fs::remove_file(&status);
+        std::fs::write(&status, text).expect("trace file");
+    };
+    write("app\t0\t5\tprompt_ack\napp\t1\t9\tfleet_done\napp\t2\tcomplete\n");
+    let whole = read_role_trace(root.path(), "app");
+    assert!(whole.complete, "{:?}", whole.lines);
+    assert_eq!(whole.events, ["prompt_ack", "fleet_done"]);
+    for (why, text) in [
+        (
+            "count does not match",
+            "app\t0\t5\tprompt_ack\napp\t2\tcomplete\n",
+        ),
+        (
+            "sequence gap",
+            "app\t0\t5\tprompt_ack\napp\t2\t9\tfleet_done\napp\t2\tcomplete\n",
+        ),
+        (
+            "time runs backwards",
+            "app\t0\t9\tprompt_ack\napp\t1\t5\tfleet_done\napp\t2\tcomplete\n",
+        ),
+        (
+            "event outside the list",
+            "app\t0\t5\tsecret_text\napp\t1\tcomplete\n",
+        ),
+        ("another role", "mock\t0\t5\tprompt_ack\napp\t1\tcomplete\n"),
+        (
+            "marked incomplete",
+            "app\t0\t5\tprompt_ack\napp\t1\tincomplete\n",
+        ),
+        ("no closing line", "app\t0\t5\tprompt_ack\n"),
+        ("cut short", "app\t0\t5\tprompt_ack\napp\t1\tcomplete"),
+        ("empty", ""),
+    ] {
+        write(text);
+        let trace = read_role_trace(root.path(), "app");
+        assert!(!trace.complete, "{why}");
+        assert!(
+            trace.lines.contains(&"ACP_TRACE_INCOMPLETE app".to_owned()),
+            "{why}"
+        );
+    }
+    write("app\t0\t5\tprompt_ack\napp\t1\tcomplete\n");
+    std::fs::write(root.path().join("acp-trace-app-incomplete"), "incomplete\n").expect("marker");
+    assert!(
+        !read_role_trace(root.path(), "app").complete,
+        "marker left behind"
+    );
+}
