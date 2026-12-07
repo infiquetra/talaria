@@ -2,6 +2,29 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-06 — Git before 2.53 reports an unborn nested repository in one line, and prints its name as it is
+
+**Evidence.** On Git 2.43.0, `LC_ALL=C git add --all --ignore-errors -- :/` over a worktree
+holding nested repositories with no commit wrote exactly one line for each and exited 1:
+`error: 'nested/' does not have a commit checked out`. Issue #815 records that Git 2.53 and
+later add `error: unable to index file 'nested/'` after it (upstream Git commit `6fe288bfbc`);
+that second line was the only form the parser knew, so the save reported nothing skipped on
+the older Git and `a_path_git_cannot_read_is_left_out_and_everything_else_is_saved` failed
+there. The two-line form is covered by a parser test only: no Git 2.53 was at hand to run.
+The same run with folders named `qu'ote`, a name holding a tab, and a name holding a double
+quote, a backslash and a newline printed each name raw between the single quotes, with no
+C-style quoting. The parser and its tests are in
+[save.rs](../../crates/talaria-workflow/src/worktree/git/save.rs).
+
+**Mechanism.** These diagnostics write the name as it is; they do not go through the quoting
+that `git status` and `git ls-files` apply to odd names (observed, not read from Git's
+source). A parser test that feeds both lines together passes on every Git and hides the older
+Git's single line. Unquoting a name that was never quoted would misname a folder whose real
+name starts with a double quote.
+
+**Generalizable rule.** Parse a tool's diagnostics from what each supported version actually
+prints, captured from a real run, and test every version's form on its own.
+
 ## 2026-12-06 — Diagnostics on a timed path must not wait for the disk, and a bounded flush is not a correctness check
 
 **Evidence.** Issue #814. The recovery test in `crates/talaria-app/tests/integration/acp_wire.rs` timed out in five of ten workspace runs because the application and the scripted agent each created and synced one file per trace event inside the timed exchange. `crates/talaria-app/src/acp/fixture_trace.rs` now keeps at most 32 events in memory and publishes one file per process when its guard drops; `agent_trace_stays_in_memory_until_the_agent_ends` failed before the change with four files present mid-exchange. In `crates/hermes-client/tests/redaction_properties.rs` the per-case `assert!(writer.flush_within(Duration::from_secs(2)))` failed two of ten runs without reading the recording; the test now finishes the writer once, reports its error, and checks all 32 request and reply pairs and every event and blob. Its run time fell from 8.58 s to 1.74 s on the same host.
