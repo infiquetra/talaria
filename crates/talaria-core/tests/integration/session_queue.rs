@@ -7,7 +7,7 @@ use crate::events;
 
 use std::path::PathBuf;
 
-use events::{EPOCH, SESSION, ev, session_event, submit};
+use events::{EPOCH, SESSION, ev, ev_gen, session_event, submit};
 use hermes_contract::canonical_events::SessionInfoFrame;
 use hermes_contract::schemas::{
     AdmissionStatus, CanonicalCorrectionAck, CanonicalCorrectionAckStatus,
@@ -573,4 +573,256 @@ fn resumed_queued_row_gets_cell() {
     );
     assert_eq!(user_texts(&state), vec!["delta waits".to_string()]);
     let _ = NoticeKind::System;
+}
+
+/// A typed `message.start` naming `admission`, with a new execution generation.
+fn start(seq: u64, generation: i64, admission: &str) -> Event {
+    session_event(
+        SESSION,
+        json!({
+            "type": "message.start",
+            "session_id": SESSION,
+            "replay_epoch": EPOCH,
+            "seq": seq,
+            "execution_generation": generation,
+            "authority_epoch": 1,
+            "admission_id": admission,
+            "payload": {}
+        }),
+    )
+}
+
+/// A queue fanout listing `rows`, each `(admission, input id, text, status)`.
+fn fanout(seq: u64, rows: &[(&str, &str, &str, &str)]) -> Event {
+    let pending: Vec<Value> = rows
+        .iter()
+        .enumerate()
+        .map(|(at, (admission, input, text, status))| {
+            json!({
+                "admission_id": admission,
+                "authority_epoch": 1,
+                "execution_generation": null,
+                "input_id": input,
+                "outcome": null,
+                "ref": {"profile_id": "fixture", "session_id": SESSION},
+                "sequence": at + 1,
+                "status": status,
+                "text": text,
+                "controls": [],
+                "steering": false
+            })
+        })
+        .collect();
+    session_event(
+        SESSION,
+        json!({
+            "type": "session.info",
+            "session_id": SESSION,
+            "replay_epoch": EPOCH,
+            "seq": seq,
+            "authority_epoch": 1,
+            "payload": {
+                "pending": pending,
+                "running": true,
+                "authority_epoch": 1,
+                "desktop_protocol": "hermes-gateway-v1",
+                "stored_session_id": "stored",
+                "revision": seq
+            }
+        }),
+    )
+}
+
+fn count(texts: &[String], text: &str) -> usize {
+    texts.iter().filter(|shown| shown.as_str() == text).count()
+}
+
+#[test]
+fn unnamed_submit_given_a_foreign_start_keeps_one_cell_and_is_freed_by_the_started_row() {
+    let mut state = running();
+    update(&mut state, submit("alpha", "sub-a"));
+    // Hermes has not named alpha yet, so the start of another viewer's prompt is given to it.
+    update(&mut state, start(3, 2, "adm-b"));
+    assert_eq!(user_texts(&state), ["alpha"]);
+    update(
+        &mut state,
+        fanout(4, &[("adm-b", "in-b", "bravo", "started")]),
+    );
+    assert_eq!(user_texts(&state), ["alpha", "bravo"]);
+    let own = &state.queue.ledger[&SubmissionId("sub-a".into())];
+    assert_eq!(own.admission_id, None, "the wrong admission is taken back");
+    assert!(own.cell_drawn, "alpha's cell stays the only one");
+    update(
+        &mut state,
+        Event::QueueCallResult {
+            action: QueueAction::Submit,
+            admission_id: None,
+            submission_id: Some(SubmissionId("sub-a".into())),
+            result: receipt("adm-a", Status::Queued),
+        },
+    );
+    update(
+        &mut state,
+        ev_gen(5, 2, "message.complete", json!({"status": "complete"})),
+    );
+    update(&mut state, start(6, 3, "adm-a"));
+    update(
+        &mut state,
+        fanout(7, &[("adm-a", "sub-a", "alpha", "started")]),
+    );
+    let texts = user_texts(&state);
+    assert_eq!(texts, ["alpha", "bravo"]);
+    assert!(state.queue.ledger.is_empty());
+}
+
+#[test]
+fn receipt_naming_the_running_start_draws_its_own_submit_once() {
+    let mut state = running();
+    update(&mut state, submit("xray", "sub-x"));
+    update(&mut state, submit("yankee", "sub-y"));
+    // The start is yankee's, but no receipt has named either submit yet.
+    update(&mut state, start(3, 2, "adm-y"));
+    assert_eq!(user_texts(&state), ["xray"]);
+    update(
+        &mut state,
+        Event::QueueCallResult {
+            action: QueueAction::Submit,
+            admission_id: None,
+            submission_id: Some(SubmissionId("sub-y".into())),
+            result: receipt("adm-y", Status::Started),
+        },
+    );
+    assert_eq!(user_texts(&state), ["xray", "yankee"]);
+    update(
+        &mut state,
+        Event::QueueCallResult {
+            action: QueueAction::Submit,
+            admission_id: None,
+            submission_id: Some(SubmissionId("sub-x".into())),
+            result: receipt("adm-x", Status::Queued),
+        },
+    );
+    update(
+        &mut state,
+        fanout(
+            4,
+            &[
+                ("adm-y", "sub-y", "yankee", "started"),
+                ("adm-x", "sub-x", "xray", "queued"),
+            ],
+        ),
+    );
+    update(
+        &mut state,
+        ev_gen(5, 2, "message.complete", json!({"status": "complete"})),
+    );
+    update(&mut state, start(6, 3, "adm-x"));
+    let texts = user_texts(&state);
+    assert_eq!((count(&texts, "xray"), count(&texts, "yankee")), (1, 1));
+    assert!(state.queue.ledger.is_empty());
+}
+
+#[test]
+fn foreign_row_listed_started_before_its_start_draws_once() {
+    let mut state = running();
+    update(
+        &mut state,
+        fanout(3, &[("adm-b", "in-b", "bravo", "started")]),
+    );
+    assert!(user_texts(&state).is_empty(), "no start has arrived yet");
+    update(&mut state, start(4, 2, "adm-b"));
+    assert_eq!(user_texts(&state), ["bravo"]);
+    update(&mut state, start(5, 2, "adm-b"));
+    update(
+        &mut state,
+        fanout(6, &[("adm-b", "in-b", "bravo", "started")]),
+    );
+    assert_eq!(user_texts(&state), ["bravo"]);
+}
+
+#[test]
+fn a_turn_hermes_started_takes_no_waiting_submit_and_its_row_draws_nothing() {
+    let mut state = running();
+    update(&mut state, submit("alpha", "sub-a"));
+    update(
+        &mut state,
+        session_event(
+            SESSION,
+            json!({
+                "type": "message.start",
+                "session_id": SESSION,
+                "replay_epoch": EPOCH,
+                "seq": 3,
+                "execution_generation": 2,
+                "authority_epoch": 1,
+                "admission_id": "adm-auto",
+                "payload": {
+                    "text": "[subagent results]",
+                    "display_kind": "async_delegation_complete",
+                    "display_text": "Subagent results returned to the agent"
+                }
+            }),
+        ),
+    );
+    update(
+        &mut state,
+        fanout(
+            4,
+            &[("adm-auto", "in-auto", "[subagent results]", "started")],
+        ),
+    );
+    assert!(user_texts(&state).is_empty());
+    let own = &state.queue.ledger[&SubmissionId("sub-a".into())];
+    assert_eq!((own.admission_id.clone(), own.cell_drawn), (None, false));
+    update(
+        &mut state,
+        Event::QueueCallResult {
+            action: QueueAction::Submit,
+            admission_id: None,
+            submission_id: Some(SubmissionId("sub-a".into())),
+            result: receipt("adm-a", Status::Queued),
+        },
+    );
+    update(
+        &mut state,
+        ev_gen(5, 2, "message.complete", json!({"status": "complete"})),
+    );
+    update(&mut state, start(6, 3, "adm-a"));
+    assert_eq!(user_texts(&state), ["alpha"]);
+}
+
+#[test]
+fn a_resumed_started_row_is_not_drawn_again_by_its_start() {
+    let snapshot: CanonicalSnapshot = serde_json::from_value(json!({
+        "authority_epoch": 1,
+        "execution_generation": 1,
+        "info": {"desktop_protocol": "hermes-gateway-v1"},
+        "last_sequence": 10,
+        "message_count": 1,
+        "messages": [{"role": "user", "content": "the running prompt"}],
+        "pending": [{
+            "admission_id": "run",
+            "authority_epoch": 1,
+            "execution_generation": 1,
+            "input_id": "in-run",
+            "outcome": null,
+            "ref": {"profile_id": "fixture", "session_id": SESSION},
+            "sequence": 1,
+            "status": "started",
+            "text": "the running prompt",
+            "controls": [],
+            "steering": false
+        }],
+        "prompts": [],
+        "replay_epoch": EPOCH,
+        "revision": 1,
+        "running": true,
+        "session_id": SESSION,
+        "stored_session_id": "stored",
+        "subscription_id": "sub"
+    }))
+    .expect("contract schema CanonicalSnapshot");
+    let mut state = SessionState::from_snapshot(snapshot);
+    update(&mut state, start(11, 1, "run"));
+    assert_eq!(user_texts(&state), ["the running prompt"]);
 }

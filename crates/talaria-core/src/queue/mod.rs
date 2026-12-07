@@ -162,6 +162,9 @@ pub struct QueueState {
     pub(crate) started_seen: BTreeSet<AdmissionId>,
     /// Admission to the id of the session's own waiting submit it belongs to.
     pub(crate) fifo_of: BTreeMap<AdmissionId, String>,
+    /// The running turn's typed start while no row or receipt has named its admission, and the
+    /// unnamed waiting submit that start was given to, if any. Its started row settles it.
+    pub(crate) unmatched_start: Option<(AdmissionId, Option<SubmissionId>)>,
     /// Draft submits with the generation and authority epoch they intended to interrupt.
     pub(crate) send_now_drafts: BTreeMap<SubmissionId, (i64, Option<i64>)>,
     /// Target of a finished plan whose final order still has to be checked.

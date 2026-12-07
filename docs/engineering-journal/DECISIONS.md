@@ -4,6 +4,16 @@
 
 ## 2026-12-06
 
+### Accept the one-turn-early draw of an unnamed submit
+
+When this client's prompt has no receipt yet and another viewer's prompt starts in the same
+instant, the start is given to this client's prompt, which is drawn then. The started row or
+the receipt later frees the admission, and the other viewer's prompt is drawn from its row.
+Nothing is lost or drawn twice. Closing the race would mean not drawing at an unnamed start,
+which breaks the single-viewer submit tests that rely on that fallback.
+
+Revisit when `message.start` carries the input id or the prompt text.
+
 ### Drop the `display.copy_shortcut` choice list with the v0.23.5 contract
 
 Hermes v0.23.5 removed the `display.copy_shortcut` key, so the generator can no longer prove

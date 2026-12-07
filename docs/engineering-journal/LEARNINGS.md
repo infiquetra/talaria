@@ -2,6 +2,24 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-06 — A start with an admission nobody named belongs only to an unnamed submit
+
+**Evidence.** A second viewer's prompt that this client first sees in `message.start` (the
+`queued` row was never received) was drawn as zero cells, and the start took this client's own
+waiting prompt instead. [Shared session oracle](../../crates/talaria-app/tests/v096_shared_session.rs),
+[queue rules](../../crates/talaria-core/src/queue/flow.rs)
+
+**Mechanism.** A typed prompt's `message.start` payload is empty; its text exists only in the
+`session.info` row, which Hermes publishes right after the start. The old fallback gave any
+unrecognised start to the oldest waiting submit, as it did before admissions existed. A submit
+whose receipt already named its admission cannot be that start, so only a submit Hermes has not
+named may take it. The guess is remembered until the started row or the submit's receipt shows
+whose start it was; a wrong guess keeps the cell already drawn and frees the admission.
+
+**Generalizable rule.** When an event identifies its owner by an id, never assign it by arrival
+order to a local item that already holds a different id, and keep any guess revisable until the
+message that names the owner arrives.
+
 ## 2026-12-06 — A notice drawn from a live event needs the same body as its stored row
 
 **Evidence.** Hermes v0.23.5 publishes a plugin card as `plugin.card` and also stores it as a
