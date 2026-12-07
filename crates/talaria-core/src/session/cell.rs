@@ -200,6 +200,7 @@ mod tests {
             text: "Subagent results returned to the agent".to_owned(),
             detail: None,
             body: body.map(str::to_owned),
+            refusal: false,
         })
     }
 
@@ -358,7 +359,16 @@ pub struct NoticeCell {
     /// snapshot draws such a notice again. The main screen shows only its line count; the
     /// transcript view shows it whole. A body that only repeats the text shows nowhere.
     pub body: Option<String>,
+    /// True only for the explanation of a prompt the model's safety filter refused, drawn from
+    /// the failed completion or from the stored refused row. A snapshot draws the stored one
+    /// again, so gap recovery pairs a shown refusal with a stored refusal and never with any
+    /// other error notice, whatever its wording.
+    pub refusal: bool,
 }
+
+/// What Hermes stores, and shows, for a prompt the model's safety filter refused.
+pub(crate) const SAFETY_REFUSAL_NOTICE: &str =
+    "This message was refused by the model's safety filter \u{2014} try a different query.";
 
 /// Approval or clarification.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

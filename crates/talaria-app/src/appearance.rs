@@ -340,7 +340,7 @@ impl AppearanceService {
                 let reason = reason(&error);
                 let mut lines = vec![format!("Hermes refused to change the skin ({reason}).")];
                 if reason == "permission_denied" {
-                    lines.push("This connection may not change settings.".to_owned());
+                    lines.push(permission_line(&error));
                 }
                 return lines;
             }
@@ -613,6 +613,32 @@ fn reason(error: &RpcError) -> String {
         .clone()
         .or_else(|| Some(error.message.clone()).filter(|message| !message.is_empty()))
         .unwrap_or_else(|| "no reason given".to_owned())
+}
+
+/// Why a `permission_denied` refusal happened. An administrator-pinned key says why in
+/// `data.detail`; without that, the connection lacks the right to change settings.
+fn permission_line(error: &RpcError) -> String {
+    match gateway_line(error, "detail") {
+        Some(detail) => match gateway_line(error, "field") {
+            Some(field) => format!("{field} is {detail}."),
+            None => format!("This setting is {detail}."),
+        },
+        None => "This connection may not change settings.".to_owned(),
+    }
+}
+
+/// The string `data.<key>` of a refusal as one line to show: its first line, without control or
+/// other neutralized characters and without a closing full stop. `None` when nothing is left.
+fn gateway_line(error: &RpcError, key: &str) -> Option<String> {
+    let text = error.data.as_ref()?.get(key)?.as_str()?;
+    let first = text.lines().next()?;
+    let clean = talaria_core::text::sanitize_with_options(
+        first,
+        talaria_core::text::SanitizeOptions::DISPLAY,
+        talaria_core::text::Replacement::Drop,
+    );
+    let clean = clean.trim().trim_end_matches('.').trim_end();
+    (!clean.is_empty()).then(|| clean.to_owned())
 }
 
 async fn call(client: &Client, method: &str, params: Value) -> Result<Value, CallError> {
@@ -1084,5 +1110,57 @@ pub fn offline_skin_lines(name: Option<&str>) -> Vec<String> {
         Some(name) if !valid_skin_name(name) => vec![SKIN_USAGE.to_owned()],
         Some(_) => vec![NOT_REACHED.to_owned()],
         None => vec!["Talaria could not read the skin from Hermes (not connected).".to_owned()],
+    }
+}
+
+#[cfg(test)]
+mod permission_tests {
+    use super::permission_line;
+    use hermes_client::rpc::RpcError;
+    use serde_json::{Value, json};
+
+    fn denied(data: Value) -> RpcError {
+        RpcError {
+            code: 4001,
+            message: "configuration refused".to_owned(),
+            reason: Some("permission_denied".to_owned()),
+            data: Some(data),
+        }
+    }
+
+    #[test]
+    fn a_managed_key_names_itself_and_its_reason() {
+        let error = denied(
+            json!({"reason": "permission_denied", "field": "display.skin",
+            "detail": "managed by your administrator."}),
+        );
+        assert_eq!(
+            permission_line(&error),
+            "display.skin is managed by your administrator."
+        );
+    }
+
+    #[test]
+    fn a_detail_without_a_field_speaks_of_the_setting() {
+        let error = denied(json!({"reason": "permission_denied",
+            "detail": "\u{1b}[31mlocked by policy\nsecond line"}));
+        assert_eq!(
+            permission_line(&error),
+            "This setting is [31mlocked by policy."
+        );
+    }
+
+    #[test]
+    fn a_missing_blank_or_unreadable_detail_keeps_the_connection_explanation() {
+        for data in [
+            json!({"reason": "permission_denied", "field": "display.skin"}),
+            json!({"reason": "permission_denied", "field": "display.skin", "detail": " \n x"}),
+            json!({"reason": "permission_denied", "detail": 42}),
+        ] {
+            assert_eq!(
+                permission_line(&denied(data)),
+                "This connection may not change settings."
+            );
+        }
     }
 }

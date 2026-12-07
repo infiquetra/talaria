@@ -187,8 +187,28 @@ fn note_foreign_steers(state: &mut SessionState) {
 }
 
 /// The user cell of a row the fanout shows `started`, when this client owes one.
+///
+/// The row settles a start no row or receipt had named. A start given to no submit was another
+/// viewer's prompt, drawn here from the row. A start given to the wrong submit keeps that
+/// submit's cell and frees the submit to be matched again; the row is then drawn as its own
+/// submit's or as another viewer's.
 fn draw_started_row(state: &mut SessionState, row: &QueuedRow) {
     let id = &row.admission_id;
+    let mut foreign = false;
+    if let Some((_, given)) = state
+        .queue
+        .unmatched_start
+        .take_if(|(start, _)| start == id)
+    {
+        match given {
+            Some(key) if key == row.input_id => {}
+            Some(key) => {
+                undo_start_guess(state, id, &key);
+                foreign = true;
+            }
+            None => foreign = true,
+        }
+    }
     if state.queue.drawn.contains(id) {
         forget_waiting(state, id);
         return;
@@ -211,19 +231,38 @@ fn draw_started_row(state: &mut SessionState, row: &QueuedRow) {
             state.user_with_paste(display, expanded_paste);
         }
         forget_waiting(state, id);
-    } else if state.queue.known.contains(id) {
+    } else if foreign || state.queue.known.contains(id) {
         state.queue.drawn.insert(id.clone());
         crate::session::injected::draw_user_row(state, None, None, None, &row.text);
     }
 }
 
+/// A start was given to the waiting submit `key`, but it was not that submit's. The submit's cell
+/// stays drawn; the start's admission is no longer counted as drawn, and the submit takes back
+/// the admission its own row names, or none until its receipt.
+fn undo_start_guess(state: &mut SessionState, start: &AdmissionId, key: &SubmissionId) {
+    state.queue.drawn.remove(start);
+    let named = state
+        .queue
+        .rows
+        .iter()
+        .find(|row| row.input_id == *key)
+        .map(|row| row.admission_id.clone());
+    if let Some(own) = state.queue.ledger.get_mut(key) {
+        own.admission_id = named;
+    }
+}
+
 /// `message.start`: draw the user cell of the prompt that starts, matched by admission.
 ///
-/// Without an envelope admission, or with one this client has never heard of, the oldest waiting
-/// submit of this client is taken, as it was before the queue was tracked. A turn Hermes started
-/// itself (`injected`) already has its notice: it draws nothing here and takes no waiting submit,
-/// and its admission counts as drawn so the fanout that names it later draws nothing either.
+/// Without an envelope admission the oldest waiting submit of this client is taken, as it was
+/// before the queue was tracked. An admission this client has never heard of can only be a
+/// submit Hermes has not named yet, so the oldest such submit is taken; when there is none the
+/// start is another viewer's prompt, and its started row draws it. A turn Hermes started itself
+/// (`injected`) already has its notice: it draws nothing here and takes no waiting submit, and
+/// its admission counts as drawn so the fanout that names it later draws nothing either.
 pub(crate) fn start_cell(state: &mut SessionState, admission: Option<&str>, injected: bool) {
+    state.queue.unmatched_start = None;
     let admission = admission.filter(|admission| !admission.is_empty());
     if injected {
         if let Some(admission) = admission {
@@ -271,7 +310,8 @@ pub(crate) fn start_cell(state: &mut SessionState, admission: Option<&str>, inje
         forget_waiting(state, &id);
         return;
     }
-    if state.queue.known.contains(&id) {
+    // A row already listed as started, before its start arrived, is drawn from its text here.
+    if state.queue.known.contains(&id) || state.queue.started_seen.contains(&id) {
         let text = state.queue.row(&id).map(|row| row.text.clone());
         if let Some(text) = text {
             state.queue.drawn.insert(id.clone());
@@ -283,9 +323,24 @@ pub(crate) fn start_cell(state: &mut SessionState, admission: Option<&str>, inje
     start_from_waiting(state, Some(id));
 }
 
-/// Take the oldest waiting submit. It owns the start, whatever the start's admission is.
+/// Take the oldest waiting submit. It owns the start, whatever the start's admission is. A start
+/// with an admission is given only to a submit Hermes has not named, and is remembered until its
+/// started row or the submit's receipt shows whether the guess was right.
 fn start_from_waiting(state: &mut SessionState, admission: Option<AdmissionId>) {
-    let Some(entry) = state.submissions.pop_front() else {
+    let index = match &admission {
+        None => Some(0),
+        Some(_) => state.submissions.iter().position(|entry| {
+            state
+                .queue
+                .ledger
+                .get(&SubmissionId(entry.id.clone()))
+                .is_some_and(|own| own.admission_id.is_none())
+        }),
+    };
+    let Some(entry) = index.and_then(|index| state.submissions.remove(index)) else {
+        if let Some(admission) = admission {
+            state.queue.unmatched_start = Some((admission, None));
+        }
         return;
     };
     if !entry.placed {
@@ -304,6 +359,7 @@ fn start_from_waiting(state: &mut SessionState, admission: Option<AdmissionId>) 
         .fifo_of
         .retain(|_, waiting| *waiting != entry.id);
     if let Some(admission) = admission {
+        state.queue.unmatched_start = Some((admission.clone(), Some(key)));
         state.queue.drawn.insert(admission);
     }
 }
@@ -439,6 +495,19 @@ fn on_submit_receipt(
     let Some(key) = submission_id else {
         return Vec::new();
     };
+    let mut started_elsewhere = false;
+    if let Some((_, given)) = state
+        .queue
+        .unmatched_start
+        .take_if(|(start, _)| *start == receipt)
+        && given.as_ref() != Some(key)
+    {
+        // The running turn is this submit's, and not the submit its start was given to.
+        if let Some(given) = given {
+            undo_start_guess(state, &receipt, &given);
+        }
+        started_elsewhere = true;
+    }
     state.queue.known.insert(receipt.clone());
     if let Some(entry) = state.queue.ledger.get_mut(key) {
         entry.admission_id = Some(receipt.clone());
@@ -449,6 +518,12 @@ fn on_submit_receipt(
             state.queue.drawn.insert(receipt.clone());
             state.queue.ledger.remove(key);
         }
+    }
+    if started_elsewhere {
+        // Its start has already arrived: draw it now, as the start would have.
+        state.queue.send_now_drafts.remove(key);
+        start_cell(state, Some(&receipt.0), false);
+        return Vec::new();
     }
     if let Some((generation, authority_epoch)) = state.queue.send_now_drafts.remove(key)
         && authority_epoch == state.queue.generation_fence.map(|(epoch, _)| epoch)

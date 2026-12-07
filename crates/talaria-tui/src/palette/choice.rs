@@ -390,6 +390,7 @@ fn sample_cells(compact: bool) -> [Cell; 5] {
             text: "Sample notice from Talaria".into(),
             detail: None,
             body: None,
+            refusal: false,
         }),
     ]
 }

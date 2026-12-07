@@ -298,6 +298,7 @@ fn inline_user_and_notice_use_theme_colours() {
             text: text.to_owned(),
             detail: None,
             body: None,
+            refusal: false,
         });
         let lines = painted_styles(&cell);
         assert_eq!(lines.len(), 1);
@@ -315,6 +316,7 @@ fn inline_user_and_notice_use_theme_colours() {
         text: "broke".to_owned(),
         detail: None,
         body: None,
+        refusal: false,
     });
     let error_lines = painted_styles(&error_cell);
     assert_eq!(error_lines.len(), 1);
@@ -360,6 +362,7 @@ fn inline_user_and_notice_use_theme_colours() {
         text: "the gateway restarted while the model was still answering".to_owned(),
         detail: None,
         body: None,
+        refusal: false,
     });
     for (cell, style) in [(&long_user, user_text_style), (&long_notice, notice_style)] {
         let themed = drawer.lines(cell, 24);

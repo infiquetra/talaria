@@ -364,6 +364,7 @@ async fn stale_generation_is_dropped() {
         text: format!("Scheduled jobs: {notice}"),
         detail: None,
         body: None,
+        refusal: false,
     };
     assert!(cell.text.contains("nightly check"));
     assert!(cell.text.contains("profile fixture"));

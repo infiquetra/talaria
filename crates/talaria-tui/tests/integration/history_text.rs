@@ -490,6 +490,7 @@ fn notice_cell(text: &str) -> Cell {
         text: text.to_owned(),
         detail: None,
         body: None,
+        refusal: false,
     })
 }
 

@@ -1025,6 +1025,41 @@ fn finished_verdict_stays_until_a_new_goal_or_a_session_switch() {
 }
 
 #[test]
+fn plan_note_names_the_workspace_plans_folder_and_waits_for_an_accepted_plan() {
+    assert_eq!(
+        talaria_core::automation::PLAN_MODE_NOTE,
+        "Hermes asks the agent to plan without making other changes. The default save location \
+         is .hermes/plans/ in the agent's active workspace. A runtime-specified path takes \
+         precedence. Normal tool permissions and approvals apply."
+    );
+    let mut state = AutomationState::default();
+    talaria_core::automation::update(&mut state, attached(SESSION));
+    let plan = |result: CommandResult| AutomationEvent::CommandFinished {
+        session_id: SESSION.to_owned(),
+        canonical: "plan".to_owned(),
+        result,
+    };
+    for rejected in [CommandResult::NotRun, CommandResult::Unknown] {
+        let effects = talaria_core::automation::update(&mut state, plan(rejected));
+        assert!(
+            effects.is_empty(),
+            "a plan that was not accepted notes nothing"
+        );
+    }
+    let effects = talaria_core::automation::update(&mut state, plan(CommandResult::Submit));
+    assert_eq!(
+        effects,
+        vec![AutomationEffect::Notice {
+            text: talaria_core::automation::PLAN_MODE_NOTE.to_owned()
+        }]
+    );
+    for later in [CommandResult::NotRun, CommandResult::Submit] {
+        let effects = talaria_core::automation::update(&mut state, plan(later));
+        assert!(effects.is_empty(), "the note is printed once");
+    }
+}
+
+#[test]
 fn plan_note_once_per_session() {
     let mut state = AutomationState::default();
     talaria_core::automation::update(&mut state, attached(SESSION));

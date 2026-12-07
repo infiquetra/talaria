@@ -73,6 +73,7 @@ pub fn notice(id: u64, text: &str) -> Cell {
         text: text.to_string(),
         detail: None,
         body: None,
+        refusal: false,
     })
 }
 

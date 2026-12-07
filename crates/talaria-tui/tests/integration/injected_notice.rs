@@ -23,6 +23,7 @@ fn injected(id: u64) -> Cell {
         text: LABEL.to_string(),
         detail: None,
         body: Some(BODY.to_string()),
+        refusal: false,
     })
 }
 
@@ -81,6 +82,7 @@ fn notice_with_one_body_line_says_line() {
         text: "Background process finished".to_string(),
         detail: None,
         body: Some("exit 0".to_string()),
+        refusal: false,
     });
     assert_eq!(
         rows(&PlainCellLines.lines(&cell, 200)),
@@ -96,6 +98,7 @@ fn a_body_that_repeats_the_notice_shows_nowhere() {
         text: "Ran the check".to_string(),
         detail: None,
         body: Some("Ran the check\n".to_string()),
+        refusal: false,
     });
     assert_eq!(rows(&PlainCellLines.lines(&cell, 200)), ["· Ran the check"]);
     let plain = PlainCellLines;

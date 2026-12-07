@@ -87,19 +87,7 @@ pub(crate) fn rebuild_after_rewind(
     });
     let cells = fresh.state.cells();
     let total = final_prefix(cells);
-    let mut position = 0;
-    let mut unseen: Vec<usize> = Vec::new();
-    for (index, cell) in cells[..total].iter().enumerate() {
-        match shown[position..].iter().position(|seen| {
-            seen == cell
-                || matches!((seen, cell), (Cell::User(a), Cell::User(b))
-                    if a.expanded_paste.is_some() || b.expanded_paste.is_some())
-                    && same_cell_content(seen, cell)
-        }) {
-            Some(offset) => position += offset + 1,
-            None => unseen.push(index),
-        }
-    }
+    let unseen = unseen_after_rewind(shown, &cells[..total]);
     let mut effects = Vec::new();
     if !notice.is_empty() {
         effects.push(AppEffect::CommitLines(notice));
@@ -159,6 +147,33 @@ pub(crate) fn rebuild_after_rewind(
     effects
 }
 
+/// Indexes of the fresh cells that the shown cells do not already hold, matched in order. A
+/// stored refusal pairs with a shown refusal of the same turn, whatever the wording of either.
+fn unseen_after_rewind(shown: &[Cell], fresh: &[Cell]) -> Vec<usize> {
+    let mut position = 0;
+    let mut unseen: Vec<usize> = Vec::new();
+    for (index, cell) in fresh.iter().enumerate() {
+        let found = if is_refusal(cell) {
+            shown[position..]
+                .iter()
+                .take_while(|seen| !seen.starts_turn())
+                .position(is_refusal)
+        } else {
+            shown[position..].iter().position(|seen| {
+                seen == cell
+                    || matches!((seen, cell), (Cell::User(a), Cell::User(b))
+                        if a.expanded_paste.is_some() || b.expanded_paste.is_some())
+                        && same_cell_content(seen, cell)
+            })
+        };
+        match found {
+            Some(offset) => position += offset + 1,
+            None => unseen.push(index),
+        }
+    }
+    unseen
+}
+
 /// A live tool cell and its stored row are the same call when the tool, what it acted on and
 /// its result agree. A stored row has no outcome, duration or summary, and the pinned gateway
 /// leaves most results out, so a result only disagrees when both sides hold one.
@@ -197,6 +212,11 @@ fn same_cell_content(left: &Cell, right: &Cell) -> bool {
             a.no_reply = b.no_reply;
         }
         (Cell::Tool(a), Cell::Tool(b)) => return same_tool_call(a, b),
+        // A live refusal shows the completion's text and its error descriptor; the stored row
+        // keeps Hermes's own notice and no descriptor. Both stand for the same refused prompt.
+        (Cell::Notice(a), Cell::Notice(b)) if a.refusal || b.refusal => {
+            return a.refusal && b.refusal;
+        }
         (Cell::Notice(a), Cell::Notice(b)) => a.id = b.id,
         (Cell::Prompt(a), Cell::Prompt(b)) => a.id = b.id,
         _ => {}
@@ -207,10 +227,15 @@ fn same_cell_content(left: &Cell, right: &Cell) -> bool {
 /// How many fresh cells the first `count` cells of `shown` stand for, matched in order, or
 /// `None` when they differ. Hermes sends a turn's reasoning with `message.complete` for its
 /// last step only, so a turn that showed that recap never drew the reasoning stored for its
-/// earlier, tool-calling steps: those stored blocks are passed over.
+/// earlier, tool-calling steps: those stored blocks are passed over. A shown refusal that the
+/// snapshot does not store at that place is already on screen and is passed over; a stored
+/// refusal is never passed over, so one the screen lacks breaks the match and is drawn.
 fn shown_prefix(shown: &[&Cell], count: usize, fresh: &[Cell]) -> Option<usize> {
     let mut at = 0;
     for (index, cell) in shown.iter().enumerate().take(count) {
+        if is_refusal(cell) && !fresh.get(at).is_some_and(is_refusal) {
+            continue;
+        }
         loop {
             if same_cell_content(cell, fresh.get(at)?) {
                 at += 1;
@@ -224,6 +249,10 @@ fn shown_prefix(shown: &[&Cell], count: usize, fresh: &[Cell]) -> Option<usize> 
         }
     }
     Some(at)
+}
+
+fn is_refusal(cell: &Cell) -> bool {
+    matches!(cell, Cell::Notice(notice) if notice.refusal)
 }
 
 /// The first cell is a reasoning block that a tool row follows within its turn.
@@ -268,13 +297,15 @@ pub(crate) fn recovered(
     fresh.state.queue.carry_waiting_from(&old.state.queue);
     fresh.carry_background_from(&old);
     let shown = state.committed_cells.min(old.state.cells().len());
-    // A snapshot draws system rows and the notices of turns Hermes wrote (those carry a body);
-    // every other notice was this client's own and has no snapshot counterpart. A settled
-    // question or approval has none either: the stored tool row of its call stands for it.
+    // A snapshot draws system rows, the notices of turns Hermes wrote (those carry a body) and
+    // safety refusals; every other notice was this client's own and has no snapshot
+    // counterpart. A settled question or approval has none either: the stored tool row of its
+    // call stands for it.
     let canonical = |cell: &&Cell| {
         !matches!(cell, Cell::Notice(notice)
             if notice.kind != NoticeKind::System
                 && notice.body.is_none()
+                && !notice.refusal
                 && notice.text != talaria_core::side::SIDE_UNKNOWN_NOTICE)
             && !matches!(cell, Cell::Prompt(_))
     };
@@ -418,4 +449,89 @@ fn mismatch_notice() -> String {
 
 pub(crate) fn final_prefix(cells: &[Cell]) -> usize {
     cells.iter().take_while(|cell| cell.is_final()).count()
+}
+
+#[cfg(test)]
+mod refusal_matching_tests {
+    use super::shown_prefix;
+    use serde_json::json;
+    use talaria_core::session::{Cell, CellId, NoticeCell, NoticeKind, UserCell};
+
+    fn user(id: u64, text: &str) -> Cell {
+        Cell::User(UserCell {
+            id: CellId::new(id),
+            text: text.to_owned(),
+            expanded_paste: None,
+        })
+    }
+
+    fn error(id: u64, text: &str, refusal: bool) -> Cell {
+        Cell::Notice(NoticeCell {
+            id: CellId::new(id),
+            kind: NoticeKind::Error,
+            text: text.to_owned(),
+            detail: refusal.then(|| json!({"code": "content_policy_blocked"})),
+            body: None,
+            refusal,
+        })
+    }
+
+    fn prefix(shown: &[Cell], fresh: &[Cell]) -> Option<usize> {
+        let shown: Vec<&Cell> = shown.iter().collect();
+        shown_prefix(&shown, shown.len(), fresh)
+    }
+
+    #[test]
+    fn a_shown_refusal_pairs_with_the_stored_refusal_whatever_its_wording() {
+        let shown = [
+            user(1, "q"),
+            error(2, "Provider declined the request.", true),
+        ];
+        let fresh = [
+            user(7, "q"),
+            error(8, "Refused by the safety filter.", false),
+        ];
+        assert_eq!(
+            prefix(&shown, &fresh),
+            Some(1),
+            "an untagged error is not the refusal's pair, so it is left to be drawn"
+        );
+        let fresh = [
+            user(7, "q"),
+            error(8, "Refused by the safety filter.", true),
+        ];
+        assert_eq!(prefix(&shown, &fresh), Some(2));
+    }
+
+    #[test]
+    fn a_shown_refusal_a_snapshot_does_not_store_is_passed_over() {
+        let shown = [user(1, "q"), error(2, "refused", true), user(3, "next")];
+        let fresh = [user(7, "q"), user(8, "next")];
+        assert_eq!(prefix(&shown, &fresh), Some(2));
+    }
+
+    #[test]
+    fn a_rewind_keeps_a_shown_refusal_and_draws_one_from_another_turn() {
+        let shown = [
+            user(1, "q"),
+            error(2, "Provider declined the request.", true),
+            error(3, "unrelated local error", false),
+            user(4, "next"),
+        ];
+        // Outside refusals a rewind matches whole cells, ids included.
+        let fresh = [
+            user(1, "q"),
+            error(8, "Refused by the safety filter.", true),
+            user(4, "next"),
+            error(10, "Refused by the safety filter.", true),
+        ];
+        assert_eq!(super::unseen_after_rewind(&shown, &fresh), [3]);
+    }
+
+    #[test]
+    fn a_stored_refusal_the_screen_lacks_is_never_passed_over() {
+        let shown = [user(1, "q"), user(3, "next")];
+        let fresh = [user(7, "q"), error(8, "refused", true), user(9, "next")];
+        assert_eq!(prefix(&shown, &fresh), None);
+    }
 }

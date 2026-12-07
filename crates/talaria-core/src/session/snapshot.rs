@@ -74,6 +74,18 @@ pub(crate) fn from_snapshot(snapshot: CanonicalSnapshot) -> SessionState {
                             metadata("notification_category"),
                             &text,
                         );
+                        if row.display_kind.as_deref() == Some("content_refused") {
+                            // Hermes keeps a refused prompt on screen with the notice it showed.
+                            let notice = row
+                                .display_metadata
+                                .as_ref()
+                                .and_then(|metadata| metadata.get("content_refused"))
+                                .and_then(|refused| refused.get("notice"))
+                                .and_then(Value::as_str)
+                                .filter(|notice| !notice.trim().is_empty())
+                                .unwrap_or(super::cell::SAFETY_REFUSAL_NOTICE);
+                            state.refusal_notice(notice.to_owned(), None);
+                        }
                     }
                 }
             }
@@ -191,4 +203,60 @@ pub(crate) fn from_snapshot(snapshot: CanonicalSnapshot) -> SessionState {
     state.connection_card = snapshot.pending_connection.map(Into::into);
     state.advance_prefix();
     state
+}
+
+#[cfg(test)]
+mod refused_row_tests {
+    use crate::session::{Cell, NoticeKind, SessionState};
+    use hermes_contract::schemas::CanonicalSnapshot;
+    use serde_json::{Value, json};
+
+    fn reopened(rows: Value) -> SessionState {
+        let snapshot: CanonicalSnapshot = serde_json::from_value(json!({
+            "authority_epoch": 1, "execution_generation": 1,
+            "info": {"desktop_protocol": "hermes-gateway-v1"}, "last_sequence": 1,
+            "message_count": 2, "messages": [], "display_messages": rows, "pending": [],
+            "prompts": [], "replay_epoch": "epoch", "revision": 1, "running": false,
+            "session_id": "s", "stored_session_id": "stored", "subscription_id": "sub"
+        }))
+        .expect("contract schema CanonicalSnapshot");
+        SessionState::from_snapshot(snapshot)
+    }
+
+    #[test]
+    fn only_a_refused_row_draws_a_refusal_after_its_prompt() {
+        let state = reopened(json!([
+            {"role": "user", "text": "first", "display_kind": "content_refused",
+             "display_metadata": {"content_refused": {"notice": "Refused by the filter."}}},
+            {"role": "user", "text": "second"},
+            {"role": "user", "text": "third", "display_kind": "content_refused",
+             "display_metadata": {"content_refused": {}}},
+        ]));
+        let shown: Vec<(String, bool)> = state
+            .cells()
+            .iter()
+            .map(|cell| match cell {
+                Cell::User(user) => (format!("user: {}", user.text), false),
+                Cell::Notice(notice) => {
+                    assert_eq!(notice.kind, NoticeKind::Error);
+                    assert_eq!(notice.detail, None);
+                    (format!("notice: {}", notice.text), notice.refusal)
+                }
+                other => panic!("unexpected cell {other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("user: first".to_owned(), false),
+                ("notice: Refused by the filter.".to_owned(), true),
+                ("user: second".to_owned(), false),
+                ("user: third".to_owned(), false),
+                (
+                    format!("notice: {}", super::super::cell::SAFETY_REFUSAL_NOTICE),
+                    true
+                ),
+            ]
+        );
+    }
 }
