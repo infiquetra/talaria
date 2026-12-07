@@ -18,6 +18,19 @@ proof file from an older Hermes revision was rejected as a second pin.
 
 Revisit if Hermes restores the key, or if choice lists become versioned by gateway release.
 
+### Draw a plugin card as inert literal text
+
+A `plugin.card` event and its stored `plugin_card` row draw one notice holding the card's text.
+The directive, the plugin identifier and the card identifier are never read, so a card cannot
+run a command, open a link or change state, and the text is drawn literally with control
+characters neutralized like any other notice. A stored row without display text draws nothing,
+because its row text is written for the model.
+
+Rendering the directive as an action was rejected: a plugin is a third party to the
+conversation and the directive names behaviour the desktop app defines, not this client.
+
+Revisit when a card type needs interaction that an explicit, reviewed allow-list can describe.
+
 ## 2026-12-01
 
 ### Use the standalone Flight Recorder core

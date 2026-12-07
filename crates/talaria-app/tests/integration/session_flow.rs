@@ -1918,6 +1918,119 @@ fn gap_after_a_live_turn_hermes_wrote_keeps_what_was_shown() {
     );
 }
 
+#[test]
+fn gap_after_a_live_plugin_card_draws_the_card_once() {
+    // Live: the card came from plugin.card. Hermes also stores it as a user row whose text is a
+    // line written for the model and whose display text is the card, as v0.23.5
+    // `gateway/plugin_cards.py` and `gateway/session_completion_notes.py` write it. The snapshot
+    // draws the same notice from that row, so the gap commits only the newer message.
+    const CARD: &str = "[read more](https://example.invalid/card) \x1b[31mliteral\x1b[0m";
+    const MODEL_LINE: &str = "[example-plugin posted a card 0123456789abcdef]";
+    let base = resume_snapshot("/work/proj");
+    let mut messages = base["display_messages"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    messages.push(json!({
+        "role": "user",
+        "text": MODEL_LINE,
+        "display_kind": "plugin_card",
+        "display_metadata": {
+            "completion_note": ["plugin-card:example-plugin:card-1"],
+            "display_text": CARD,
+            "plugin_card": {"plugin_id": "example-plugin", "card_id": "card-1",
+                "directive": {"name": "open", "attrs": {"url": "https://example.invalid/action"}}}
+        }
+    }));
+    messages.push(json!({"role": "user", "text": "And one more thing."}));
+    let extended = with_messages(base.clone(), messages);
+    let mut state = AppState::new(LAUNCH_ID);
+    update(
+        &mut state,
+        AppMessage::Opened {
+            opened: OpenedSession::from_snapshot(snapshot_of(&base)),
+            notice: None,
+        },
+    );
+    let session = state
+        .opened
+        .as_ref()
+        .map(|opened| opened.session_id.clone())
+        .unwrap_or_default();
+    let raw = json!({
+        "type": "plugin.card",
+        "session_id": session,
+        "seq": 20,
+        "replay_epoch": base["replay_epoch"],
+        "authority_epoch": 1,
+        "payload": {
+            "plugin_id": "example-plugin", "card_id": "card-1", "text": CARD,
+            "directive": {"name": "open", "attrs": {"url": "https://example.invalid/action"}}
+        },
+    });
+    let frame = EventFrame::from_params(&raw).expect("contract event");
+    let live = update(
+        &mut state,
+        AppMessage::Link(LinkEvent::Inbound {
+            item: hermes_client::Inbound::Event(hermes_client::InboundEvent {
+                generation: hermes_client::Generation(1),
+                frame,
+                raw,
+            }),
+            replayed: false,
+        }),
+    );
+    // Drawing is the only thing the card causes: no call, no command, no opened link.
+    assert!(
+        live.iter()
+            .all(|effect| matches!(effect, AppEffect::CommitCells(_) | AppEffect::Redraw)),
+        "a card did more than draw: {live:#?}"
+    );
+    let committed = |state: &AppState, effects: &[AppEffect]| -> Vec<String> {
+        let cells = state
+            .opened
+            .as_ref()
+            .map(|opened| opened.state.cells())
+            .unwrap_or_default();
+        effects
+            .iter()
+            .filter_map(|effect| match effect {
+                AppEffect::CommitCells(range) => Some(range.clone()),
+                _ => None,
+            })
+            .flatten()
+            .filter_map(|index| cells.get(index).map(cell_text))
+            .collect()
+    };
+    assert_eq!(committed(&state, &live), [format!("notice: {CARD}")]);
+    let effects = update(
+        &mut state,
+        AppMessage::Recovered(Ok(OpenedSession::from_snapshot(snapshot_of(&extended)))),
+    );
+    assert!(
+        !committed_lines(&effects)
+            .iter()
+            .any(|line| line.contains("Transcript refreshed")),
+        "gap recovery reprinted the transcript: {effects:#?}"
+    );
+    let after = committed(&state, &effects);
+    assert_eq!(
+        after,
+        ["user: And one more thing.".to_string()],
+        "gap recovery commits only the newer message"
+    );
+    let all: Vec<String> = state
+        .opened
+        .as_ref()
+        .map(|opened| opened.state.cells().iter().map(cell_text).collect())
+        .unwrap_or_default();
+    assert_eq!(all.iter().filter(|cell| cell.contains(CARD)).count(), 1);
+    assert!(
+        !all.iter().any(|cell| cell.contains(MODEL_LINE)),
+        "the model-facing row text was drawn: {all:#?}"
+    );
+}
+
 /// The stored rows of a turn that asked one question, wrote a line of commentary and ran one
 /// command, as the pinned gateway's display projection writes them: tool rows carry their
 /// arguments, not their result, and the commentary row does not say it was interim.

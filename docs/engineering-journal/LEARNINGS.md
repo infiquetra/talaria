@@ -2,6 +2,25 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-06 — A notice drawn from a live event needs the same body as its stored row
+
+**Evidence.** Hermes v0.23.5 publishes a plugin card as `plugin.card` and also stores it as a
+user row with `display_kind = "plugin_card"`. The gap test fails when the live notice has no
+body: recovery commits the card a second time.
+[Gap regression](../../crates/talaria-app/tests/integration/session_flow.rs),
+[one drawing rule](../../crates/talaria-core/src/session/injected.rs)
+
+**Mechanism.** After a replay gap, `crates/talaria-app/src/rebuild.rs` compares what was shown
+with the fresh snapshot, and it only counts notices that carry a body, because a notice without
+one is this client's own and has no stored counterpart. A live card drawn without a body is
+therefore invisible to the comparison and the stored row draws it again. The stored row's own
+text is a line Hermes wrote for the model (`[<plugin> posted a card <hash>]`), so the card is
+the row's display text, and a row without display text draws nothing.
+
+**Generalizable rule.** When Hermes both sends an event and stores a row for the same thing,
+draw both through one rule that yields equal notices with a body, and never fall back to the
+stored row's text unless it was written for a person.
+
 ## 2026-12-06 — Compare the oldest supported contract before moving the generation pin
 
 **Evidence.** Diffing the Hermes v0.23.0 contract against v0.23.5 by schema found one received

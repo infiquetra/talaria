@@ -650,6 +650,9 @@ fn session(
                 state.notice(NoticeKind::System, text.to_owned(), None);
             }
         }
+        "plugin.card" => {
+            crate::session::injected::draw_plugin_card(state, payload["text"].as_str());
+        }
         _ if !unknown || hermes_contract::events::is_known_undrawn(name) => {}
         _ => {
             let safe = if !name.is_empty()
