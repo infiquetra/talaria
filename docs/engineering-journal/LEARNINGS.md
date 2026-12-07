@@ -238,6 +238,70 @@ Review of PR #830 found that the first version selected every file that began wi
 **Mechanism.** cargo-llvm-cov instruments through a compiler wrapper named in the environment, and a later build without the wrapper reused the instrumented build scripts instead of rebuilding them. A build script runs in its package's source folder, so an instrumented one with no `LLVM_PROFILE_FILE` writes its profile there; for a dependency that folder is the shared registry, which no repository check looks at.
 
 **Generalizable rule.** A test that starts cargo must remove the coverage wrapper variables or build into a folder of its own; instrumented output must never reach a target folder that plain builds share.
+## 2026-12-06 — A two-call operation carries its own name through both replies
+
+**Evidence.** Denying a tool and telling Hermes what to do instead is `session.steer` followed
+by `approval.respond`. The steer's reply names no approval, and the application applied queue
+replies to whichever session was in front when they arrived. A reply that came back after a
+session switch, a settled approval or a reconnect would have denied the wrong card or resent
+the text in the wrong session. [Pending correction](../../crates/talaria-app/src/app.rs),
+[oracle](../../crates/talaria-app/tests/v096_approval_correction.rs)
+
+**Mechanism.** The application keeps one pending entry per approval and sends the steer, and
+the fallback prompt, with a small token naming the connection, the originating session, the
+approval and the attempt. The completion message returns that token, so it finds its own entry
+or nothing. The entry also owns the typed text until Hermes takes it. An approval that settles
+or is replaced while a call is outstanding only marks the entry retired; removing it then
+would drop the text the late reply still has to hand back.
+
+**Generalizable rule.** When a reply cannot name what it answers, send the name with the call
+and bring it back with the completion, and keep the caller's data until that completion
+arrives even if the reason for the call has gone.
+
+## 2026-12-06 — Text shown while a session comes back to the front must be lines, not a cell
+
+**Evidence.** Correction text owed to a session that was not in front was added as a notice
+cell in the same update that reopened that session. The cell was in the session state and
+never reached the screen. [Return of correction text](../../crates/talaria-app/src/app.rs)
+
+**Mechanism.** Opening a session draws its history and then treats every cell present as
+already drawn. A cell added during that same update is counted as history without having been
+part of what was drawn. Committed lines are a separate effect that runs after the history, so
+they appear, which is also how a failed `/retry` returns its prompt.
+
+**Generalizable rule.** Anything that must be visible right after a session switch goes out
+as committed lines in that update, never as a transcript cell added during the switch.
+
+## 2026-12-06 — A card that locks itself needs the application to confirm or release the lock
+
+**Evidence.** The approval card must ignore every key, including Ctrl+C and paste, from the
+Enter that sends a correction until the denial settles, across the card being dropped and
+rebuilt. A lock held only by the card is lost on rebuild; a lock held only by the application
+leaves a gap between the key press and the next draw.
+[Card stack](../../crates/talaria-tui/src/prompts/stack.rs)
+
+**Mechanism.** The card sets a local lock when it emits the intent. Each sync the application
+reports the corrections it carries, and that report replaces the local lock: an entry keeps the
+card locked in the reported phase, and no entry releases it, which is how a busy queue hands
+the card back. The fleet view borrows the same stack, so its key, paste and drawing routes
+take a variant that never offers the row and answers nothing while a correction is pending.
+
+**Generalizable rule.** Bridge the gap with a local lock, but let the owner of the operation
+confirm or release it on every sync, and give borrowed surfaces a route that cannot start it.
+
+## 2026-12-06 — A test reply written to "the current socket" races when the app holds two
+
+**Evidence.** With the fleet view enabled the application holds two gateway connections, and
+the mock gateway writes a raw frame to whichever socket it accepted last. A held `session.steer`
+reply reached the fleet connection on about half of the runs and the test timed out. A second
+case sent `/resume` as soon as the new connection's first request was seen and was refused as
+not connected. [Oracle](../../crates/talaria-app/tests/v096_approval_correction.rs)
+
+**Mechanism.** Which connection is accepted last depends on start order, and a connection that
+has sent its first request has not yet been reported as connected to the application.
+
+**Generalizable rule.** In a wire test, answer a held request on the socket that carried it,
+and wait for the application's own sign that it reconnected before driving it again.
 
 ## 2026-12-06 — A start with an admission nobody named belongs only to an unnamed submit
 

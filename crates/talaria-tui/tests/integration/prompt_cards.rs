@@ -11,6 +11,7 @@ use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use serde_json::json;
+use talaria_app::prompts::{CorrectionPhase, CorrectionView};
 use talaria_core::session::{
     CellId, PromptCell, PromptKey, PromptKind, PromptState, UsageLimitCard,
 };
@@ -181,6 +182,7 @@ fn intent_kind(intent: &Option<PromptIntent>) -> &'static str {
     match intent {
         None => "no intent",
         Some(PromptIntent::Approve { .. }) => "an approval intent",
+        Some(PromptIntent::CorrectApproval { .. }) => "a correction intent",
         Some(PromptIntent::Clarify { .. }) => "a clarification intent",
         Some(PromptIntent::Masked { .. }) => "a masked intent",
         Some(PromptIntent::Connect { .. }) => "a connect intent",
@@ -2098,4 +2100,543 @@ fn ctrl_c_on_a_usage_limit_card_dismisses_it_without_stopping() {
         rig.press(named(KeyCode::Enter)).intent,
         Some(PromptIntent::UsageLimit { confirm: true })
     ));
+}
+
+// ---------------------------------------------------------------------------------------------
+// The correction row: deny the tool and tell Hermes what to do instead
+// ---------------------------------------------------------------------------------------------
+
+const CORRECTION_LABEL: &str = "deny and tell Hermes what to do instead";
+
+/// The main conversation stack, which is the only one that offers the correction row.
+fn correction_rig(cell: &PromptCell) -> Rig {
+    let start = Instant::now();
+    let mut stack = PromptStack::new();
+    stack.enable_corrections();
+    stack.sync(Some(MAIN), &[cell], &[], true, start);
+    Rig {
+        stack,
+        at: start + AFTER_GUARD,
+    }
+}
+
+fn report(rig: &mut Rig, cell: &PromptCell, phase: Option<CorrectionPhase>) {
+    let views: Vec<CorrectionView> = phase
+        .map(|phase| CorrectionView {
+            key: cell.key.clone(),
+            phase,
+        })
+        .into_iter()
+        .collect();
+    rig.stack.set_corrections(&views);
+    rig.stack.sync(Some(MAIN), &[cell], &[], true, rig.at);
+}
+
+fn correction(outcome: Outcome) -> (PromptKey, String) {
+    assert!(
+        !outcome.interrupt_requested,
+        "a correction is not an interrupt"
+    );
+    match outcome.intent {
+        Some(PromptIntent::CorrectApproval { key, text }) => (key, text),
+        other => panic!("expected a correction intent, got {}", intent_kind(&other)),
+    }
+}
+
+#[test]
+fn correction_row_snapshot_80_and_160_cols() {
+    let cell = standard_approval();
+    let mut rig = correction_rig(&cell);
+    for (width, name, expected) in [
+        (
+            80,
+            "correction_choices_80",
+            snapshot!("correction_choices_80"),
+        ),
+        (
+            160,
+            "correction_choices_160",
+            snapshot!("correction_choices_160"),
+        ),
+    ] {
+        assert_snapshot(&rig.stack, width, 24, expected, name);
+    }
+    // The fifth row is the correction. Its digit opens the editor and sends nothing.
+    rig.press(ch('5')).nothing();
+    rig.type_text("use the staging table");
+    for (width, name, expected) in [
+        (
+            80,
+            "correction_editing_80",
+            snapshot!("correction_editing_80"),
+        ),
+        (
+            160,
+            "correction_editing_160",
+            snapshot!("correction_editing_160"),
+        ),
+    ] {
+        assert_snapshot(&rig.stack, width, 24, expected, name);
+    }
+    let (key, text) = correction(rig.press(named(KeyCode::Enter)));
+    assert_eq!(key, cell.key);
+    assert_eq!(text, "use the staging table");
+    for (width, name, expected) in [
+        (
+            80,
+            "correction_sending_80",
+            snapshot!("correction_sending_80"),
+        ),
+        (
+            160,
+            "correction_sending_160",
+            snapshot!("correction_sending_160"),
+        ),
+    ] {
+        assert_snapshot(&rig.stack, width, 24, expected, name);
+    }
+}
+
+#[test]
+fn correction_row_keeps_ordinary_choice_digits_and_follows_the_key_matrix() {
+    let cell = standard_approval();
+
+    // Ordinary digits answer exactly as they do without the row.
+    for (digit, choice) in [
+        ('1', "once"),
+        ('2', "session"),
+        ('3', "always"),
+        ('4', "deny"),
+    ] {
+        let mut rig = correction_rig(&cell);
+        let (key, answer, note) = rig.press(ch(digit)).approve();
+        assert_eq!(
+            (key, answer.as_str(), note),
+            (cell.key.clone(), choice, None)
+        );
+    }
+    // Esc from the choices is still the ordinary denial.
+    let mut rig = correction_rig(&cell);
+    let (_, answer, note) = rig.press(named(KeyCode::Esc)).approve();
+    assert_eq!((answer.as_str(), note), ("deny", None));
+
+    // Down stops on the correction row. Up from the first row stays there.
+    let mut rig = correction_rig(&cell);
+    rig.press(named(KeyCode::Up)).nothing();
+    assert!(has_row(&rig.rows(), "› 1. once"));
+    for _ in 0..9 {
+        rig.press(named(KeyCode::Down)).nothing();
+    }
+    assert!(has_row(&rig.rows(), &format!("› 5. {CORRECTION_LABEL}")));
+    assert!(has_row_containing(&rig.rows(), "Tab edit correction"));
+    assert!(!has_row_containing(&rig.rows(), "Tab note"));
+
+    // Enter and Tab on the row both open the empty editor and send nothing.
+    for opener in [KeyCode::Enter, KeyCode::Tab] {
+        let mut rig = correction_rig(&cell);
+        for _ in 0..4 {
+            rig.press(named(KeyCode::Down)).nothing();
+        }
+        rig.press(named(opener)).nothing();
+        assert!(has_row(&rig.rows(), "tell Hermes:"), "{opener:?}");
+        assert!(has_row(&rig.rows(), "Enter deny and send · Esc/Tab back"));
+    }
+
+    // In the editor: an empty or blank Enter stays put, digits and arrows are not choices,
+    // Backspace edits, and a modified key does nothing.
+    let mut rig = correction_rig(&cell);
+    rig.press(ch('5')).nothing();
+    rig.press(named(KeyCode::Enter)).nothing();
+    rig.type_text("   ");
+    rig.press(named(KeyCode::Enter)).nothing();
+    assert!(has_row_containing(&rig.rows(), "tell Hermes:"));
+    rig.type_text("run 1 test");
+    for code in [KeyCode::Up, KeyCode::Down, KeyCode::Left, KeyCode::Right] {
+        rig.press(named(code)).nothing();
+    }
+    rig.press(press(
+        KeyCode::Tab,
+        Mods {
+            shift: true,
+            ..Mods::default()
+        },
+    ))
+    .nothing();
+    rig.press(press(
+        KeyCode::Char('x'),
+        Mods {
+            alt: true,
+            ..Mods::default()
+        },
+    ))
+    .nothing();
+    rig.type_text("sX");
+    rig.press(named(KeyCode::Backspace)).nothing();
+    assert!(has_row(&rig.rows(), "tell Hermes:    run 1 tests"));
+    let (key, text) = correction(rig.press(named(KeyCode::Enter)));
+    assert_eq!(key, cell.key);
+    assert_eq!(text, "run 1 tests", "the text is trimmed once, at Enter");
+
+    // Esc and Tab leave the editor, clear it, keep the row highlighted and send nothing.
+    for leave in [KeyCode::Esc, KeyCode::Tab] {
+        let mut rig = correction_rig(&cell);
+        rig.press(ch('5')).nothing();
+        rig.type_text("abandoned");
+        rig.press(named(leave)).nothing();
+        let rows = rig.rows();
+        assert!(
+            has_row(&rows, &format!("› 5. {CORRECTION_LABEL}")),
+            "{leave:?}"
+        );
+        assert!(!has_row_containing(&rows, "tell Hermes:"), "{leave:?}");
+        rig.press(named(KeyCode::Enter)).nothing();
+        assert!(
+            has_row(&rig.rows(), "tell Hermes:"),
+            "the editor reopens empty"
+        );
+    }
+
+    // Ctrl+C before the correction is sent drops it and is the ordinary deny and stop.
+    let mut rig = correction_rig(&cell);
+    rig.press(ch('5')).nothing();
+    rig.type_text("never sent");
+    assert!(rig.press(ctrl_c()).interrupting().is_none());
+    assert!(!has_row_containing(&rig.rows(), "never sent"));
+}
+
+#[test]
+fn correction_paste_takes_the_first_line_literally() {
+    let cell = standard_approval();
+    let mut rig = correction_rig(&cell);
+    rig.press(ch('5')).nothing();
+    rig.paste("[Pasted text #1 +3 lines] 5 東京\r\nsecond line\nthird")
+        .nothing();
+    let (_, text) = correction(rig.press(named(KeyCode::Enter)));
+    assert_eq!(text, "[Pasted text #1 +3 lines] 5 東京");
+
+    // A paste on the choices goes nowhere: neither buffer is open.
+    let mut rig = correction_rig(&cell);
+    rig.paste("stray").nothing();
+    rig.press(ch('5')).nothing();
+    assert!(has_row(&rig.rows(), "tell Hermes:"));
+}
+
+#[test]
+fn correction_and_ordinary_note_never_share_text() {
+    let cell = standard_approval();
+    for (digit, choice) in [('1', "once"), ('4', "deny")] {
+        // An abandoned correction leaves no note behind.
+        let mut rig = correction_rig(&cell);
+        rig.press(ch('5')).nothing();
+        rig.type_text("do not leak");
+        rig.press(named(KeyCode::Esc)).nothing();
+        let (_, answer, note) = rig.press(ch(digit)).approve();
+        assert_eq!((answer.as_str(), note), (choice, None));
+
+        // A note typed on purpose survives an abandoned correction, unchanged.
+        let mut rig = correction_rig(&cell);
+        rig.press(named(KeyCode::Tab)).nothing();
+        rig.type_text("kept note");
+        rig.press(named(KeyCode::Tab)).nothing();
+        rig.press(ch('5')).nothing();
+        rig.type_text("do not leak");
+        rig.press(named(KeyCode::Esc)).nothing();
+        let (_, answer, note) = rig.press(ch(digit)).approve();
+        assert_eq!(
+            (answer.as_str(), note.as_deref()),
+            (choice, Some("kept note"))
+        );
+    }
+
+    // A sent correction carries only its own text, and the note stays on the card.
+    let mut rig = correction_rig(&cell);
+    rig.press(named(KeyCode::Tab)).nothing();
+    rig.type_text("kept note");
+    rig.press(named(KeyCode::Tab)).nothing();
+    rig.press(ch('5')).nothing();
+    rig.type_text("the correction");
+    let (_, text) = correction(rig.press(named(KeyCode::Enter)));
+    assert_eq!(text, "the correction");
+}
+
+#[test]
+fn correction_row_needs_an_offered_denial_and_the_main_stack() {
+    // No denial offered: no row, and the next digit does nothing.
+    let no_deny = approval("ls", &["once", "always"]);
+    let mut rig = correction_rig(&no_deny);
+    assert!(!has_row_containing(&rig.rows(), CORRECTION_LABEL));
+    assert!(has_row_containing(&rig.rows(), "1-2 choose"));
+    rig.press(ch('3')).nothing();
+    assert!(!has_row_containing(&rig.rows(), "tell Hermes:"));
+
+    // A stack that was never enabled, as the configure and peek stacks are, has no row.
+    let cell = standard_approval();
+    let mut plain = Rig::approval(&cell);
+    assert!(!has_row_containing(&plain.rows(), CORRECTION_LABEL));
+    plain.press(ch('5')).nothing();
+    for _ in 0..9 {
+        plain.press(named(KeyCode::Down)).nothing();
+    }
+    assert!(has_row(&plain.rows(), "› 4. deny"));
+    let (_, answer, _) = plain.press(named(KeyCode::Enter)).approve();
+    assert_eq!(answer, "deny");
+
+    // A denial past the display cap still allows the row, numbered after the shown choices.
+    let mut many: Vec<String> = (0..16).map(|index| format!("choice-{index}")).collect();
+    many.push("deny".into());
+    let many: Vec<&str> = many.iter().map(String::as_str).collect();
+    let capped = approval("ls", &many);
+    let mut rig = correction_rig(&capped);
+    let rows = draw(&rig.stack, 160, 40);
+    assert!(has_row(&rows, &format!("  17. {CORRECTION_LABEL}")));
+    assert!(has_row(&rows, "… (1 more choices)"));
+    assert!(has_row_containing(
+        &rows,
+        "↑/↓ select (17 rows) · 1-9 choose"
+    ));
+    for _ in 0..20 {
+        rig.press(named(KeyCode::Down)).nothing();
+    }
+    rig.press(named(KeyCode::Enter)).nothing();
+    assert!(has_row(&draw(&rig.stack, 160, 40), "tell Hermes:"));
+}
+
+#[test]
+fn a_surface_that_borrows_the_main_stack_cannot_start_or_see_a_correction() {
+    let cell = standard_approval();
+    let mut rig = correction_rig(&cell);
+
+    // Drawn for the fleet peek: no row and the plain hint.
+    let section = rig.stack.section().expect("a card").without_correction();
+    let mut buf = Buffer::empty(Rect::new(0, 0, 80, 24));
+    section.render(Rect::new(0, 0, 80, section.height(80)), &mut buf);
+    let drawn: Vec<String> = (0..24)
+        .map(|y| {
+            (0..80)
+                .map(|x| buf[(x, y)].symbol())
+                .collect::<String>()
+                .trim_end()
+                .to_owned()
+        })
+        .collect();
+    assert!(!has_row_containing(&drawn, CORRECTION_LABEL));
+    assert!(has_row_containing(&drawn, "1-4 choose"));
+
+    // Keys and pastes routed for the fleet view never open the editor or reach its row.
+    consumed(rig.stack.handle_key_without_correction(ch('5'), rig.at)).nothing();
+    for _ in 0..9 {
+        consumed(
+            rig.stack
+                .handle_key_without_correction(named(KeyCode::Down), rig.at),
+        )
+        .nothing();
+    }
+    consumed(
+        rig.stack
+            .handle_key_without_correction(named(KeyCode::Tab), rig.at),
+    )
+    .nothing();
+    assert!(!has_row_containing(&rig.rows(), "tell Hermes:"));
+    consumed(
+        rig.stack
+            .handle_key_without_correction(named(KeyCode::Tab), rig.at),
+    )
+    .nothing();
+
+    // An editor left open on the main card is closed, and its text dropped, by that route.
+    rig.press(ch('5')).nothing();
+    rig.type_text("half typed");
+    consumed(rig.stack.handle_paste_without_correction("pasted", rig.at)).nothing();
+    assert!(!has_row_containing(&rig.rows(), "half typed"));
+    assert!(!has_row_containing(&rig.rows(), "tell Hermes:"));
+    let (_, answer, note) =
+        consumed(rig.stack.handle_key_without_correction(ch('1'), rig.at)).approve();
+    assert_eq!((answer.as_str(), note), ("once", None));
+
+    // While a correction is in progress the borrowed route answers nothing at all.
+    let mut rig = correction_rig(&cell);
+    report(&mut rig, &cell, Some(CorrectionPhase::AwaitingDeny));
+    for key in [
+        ch('1'),
+        ch('4'),
+        named(KeyCode::Enter),
+        named(KeyCode::Esc),
+        ctrl_c(),
+    ] {
+        consumed(rig.stack.handle_key_without_correction(key, rig.at)).nothing();
+    }
+}
+
+fn guard_keys() -> Vec<Key> {
+    vec![
+        named(KeyCode::Enter),
+        ch('1'),
+        ch('4'),
+        ch('5'),
+        named(KeyCode::Up),
+        named(KeyCode::Down),
+        named(KeyCode::Left),
+        named(KeyCode::Right),
+        named(KeyCode::Esc),
+        named(KeyCode::Tab),
+        ch('x'),
+        named(KeyCode::Backspace),
+        ctrl_c(),
+    ]
+}
+
+#[test]
+fn a_sent_correction_consumes_every_key_and_paste_until_the_application_reports() {
+    let cell = standard_approval();
+    let mut rig = correction_rig(&cell);
+    rig.press(ch('5')).nothing();
+    rig.type_text("say lime");
+    let _ = correction(rig.press(named(KeyCode::Enter)));
+    let sending = rig.rows();
+    assert!(has_row(&sending, "sending the correction…"));
+    for _ in 0..2 {
+        for key in guard_keys() {
+            rig.press(key).nothing();
+        }
+        rig.paste("ignored").nothing();
+    }
+    assert_eq!(
+        rig.rows(),
+        sending,
+        "nothing was edited, selected or stopped"
+    );
+
+    // The application confirms it is sending: the same lock, now from its report, and it
+    // survives the card being dropped and rebuilt.
+    report(&mut rig, &cell, Some(CorrectionPhase::Sending));
+    rig.stack.sync(Some(MAIN), &[], &[], true, rig.at);
+    report(&mut rig, &cell, Some(CorrectionPhase::Sending));
+    rig.at += AFTER_GUARD;
+    assert!(has_row(&rig.rows(), "sending the correction…"));
+    for key in guard_keys() {
+        rig.press(key).nothing();
+    }
+
+    // The denial in flight keeps the guard, shown as the answer being sent.
+    let mut denying = cell.clone();
+    denying.state = PromptState::Answering("deny".into());
+    report(&mut rig, &denying, Some(CorrectionPhase::Denying));
+    assert!(has_row(&rig.rows(), "sending deny…"));
+    for key in guard_keys() {
+        rig.press(key).nothing();
+    }
+    rig.paste("ignored").nothing();
+}
+
+#[test]
+fn a_busy_queue_report_unlocks_the_card_with_nothing_sent() {
+    let cell = standard_approval();
+    let mut rig = correction_rig(&cell);
+    rig.press(ch('5')).nothing();
+    rig.type_text("say lime");
+    let _ = correction(rig.press(named(KeyCode::Enter)));
+    // The application took the text back and carries no correction for this approval.
+    report(&mut rig, &cell, None);
+    assert!(has_row_containing(&rig.rows(), "1-5 choose"));
+    let (_, answer, note) = rig.press(ch('1')).approve();
+    assert_eq!((answer.as_str(), note), ("once", None));
+}
+
+#[test]
+fn after_looking_away_only_enter_denies_and_a_failed_denial_retries_on_enter() {
+    let cell = standard_approval();
+    let mut rig = correction_rig(&cell);
+    // A note drafted earlier must not ride on the correction's denial.
+    rig.press(named(KeyCode::Tab)).nothing();
+    rig.type_text("old note");
+    rig.press(named(KeyCode::Tab)).nothing();
+
+    report(&mut rig, &cell, Some(CorrectionPhase::AwaitingDeny));
+    assert!(has_row(&rig.rows(), "Enter to deny"));
+    for key in guard_keys().into_iter().skip(1) {
+        rig.press(key).nothing();
+    }
+    rig.paste("ignored").nothing();
+    // Inside the focus guard even Enter waits.
+    consumed(
+        rig.stack
+            .handle_key(named(KeyCode::Enter), rig.at - AFTER_GUARD + INSIDE_GUARD),
+    )
+    .nothing();
+    let (key, answer, note) = rig.press(named(KeyCode::Enter)).approve();
+    assert_eq!(
+        (key, answer.as_str(), note),
+        (cell.key.clone(), "deny", None)
+    );
+    // The card locks before the application answers, so a second Enter sends nothing.
+    rig.press(named(KeyCode::Enter)).nothing();
+
+    let mut denying = cell.clone();
+    denying.state = PromptState::Answering("deny".into());
+    report(&mut rig, &denying, Some(CorrectionPhase::Denying));
+    rig.press(named(KeyCode::Enter)).nothing();
+
+    // Hermes refused the denial: the same approval reopens with a deny-only retry.
+    report(&mut rig, &cell, Some(CorrectionPhase::DenyFailed));
+    assert!(has_row(&rig.rows(), "Denial failed · Enter retry deny"));
+    // The reopened card starts its key guard again, as any failed answer does.
+    rig.press(named(KeyCode::Enter)).nothing();
+    rig.at += AFTER_GUARD;
+    for key in guard_keys().into_iter().skip(1) {
+        rig.press(key).nothing();
+    }
+    let (key, answer, note) = rig.press(named(KeyCode::Enter)).approve();
+    assert_eq!(
+        (key, answer.as_str(), note),
+        (cell.key.clone(), "deny", None)
+    );
+    rig.press(named(KeyCode::Enter)).nothing();
+}
+
+#[test]
+fn a_changed_approval_drops_the_correction_and_its_lock() {
+    let cell = standard_approval();
+    let mut rig = correction_rig(&cell);
+    rig.press(ch('5')).nothing();
+    rig.type_text("for the old command");
+    // The same prompt id arrives with different content: both buffers go.
+    let mut changed = cell.clone();
+    changed.command = Some("rm -rf build".into());
+    rig.stack.sync(Some(MAIN), &[&changed], &[], true, rig.at);
+    rig.at += AFTER_GUARD;
+    assert!(!has_row_containing(&rig.rows(), "for the old command"));
+    assert!(!has_row_containing(&rig.rows(), "tell Hermes:"));
+
+    // A replacement approval is a different key, so a report about the old one locks nothing.
+    let mut rig = correction_rig(&cell);
+    let replacement = approval_in(MAIN, "p-2", "ls", None, &["once", "deny"]);
+    rig.stack.set_corrections(&[CorrectionView {
+        key: cell.key.clone(),
+        phase: CorrectionPhase::Sending,
+    }]);
+    rig.stack
+        .sync(Some(MAIN), &[&replacement], &[], true, rig.at);
+    rig.at += AFTER_GUARD;
+    assert!(!has_row_containing(&rig.rows(), "sending the correction"));
+    let (key, answer, _) = rig.press(ch('1')).approve();
+    assert_eq!((key, answer.as_str()), (replacement.key.clone(), "once"));
+}
+
+#[test]
+fn a_long_correction_shows_its_end_on_one_row() {
+    let cell = standard_approval();
+    let mut rig = correction_rig(&cell);
+    rig.press(ch('5')).nothing();
+    let long = format!("{}END", "word ".repeat(40));
+    rig.paste(&long).nothing();
+    let rows = rig.rows();
+    let field: Vec<&String> = rows
+        .iter()
+        .filter(|row| row.starts_with("tell Hermes: "))
+        .collect();
+    assert_eq!(field.len(), 1, "the field stays on one row");
+    assert!(field[0].ends_with("END"));
+    assert!(field[0].chars().count() <= 80);
+    let (_, text) = correction(rig.press(named(KeyCode::Enter)));
+    assert_eq!(text, long, "the whole text is sent, not the visible tail");
 }

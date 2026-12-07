@@ -1006,7 +1006,10 @@ fn card_answer(
     row: Option<&talaria_core::directory::rows::RowKey>,
 ) -> Option<CardAnswer> {
     Some(match intent {
-        PromptIntent::Connect { .. } | PromptIntent::UsageLimit { .. } => return None,
+        // A correction belongs to the main conversation card. The fleet view never starts one.
+        PromptIntent::Connect { .. }
+        | PromptIntent::UsageLimit { .. }
+        | PromptIntent::CorrectApproval { .. } => return None,
         PromptIntent::Approve { key, choice, note } => CardAnswer::Approve { key, choice, note },
         PromptIntent::Clarify { key, answer } => CardAnswer::Clarify { key, answer },
         PromptIntent::Masked { target, value } => CardAnswer::Masked {
@@ -1040,7 +1043,7 @@ fn fleet_paste(
         }
         FleetFocus::Answer => {
             let stack = if foreground { prompts } else { peek_prompts };
-            fleet_card_actions(stack.handle_paste(&text, now), row)
+            fleet_card_actions(stack.handle_paste_without_correction(&text, now), row)
         }
         _ => Vec::new(),
     }
@@ -2128,7 +2131,8 @@ impl TuiScreen {
                     fleet_peek_is_foreground(peeked, view.profile, view.session_id)
                 });
                 let outcome = if foreground {
-                    self.prompts.handle_key(key, now)
+                    // The borrowed main card answers here. It cannot start a correction.
+                    self.prompts.handle_key_without_correction(key, now)
                 } else {
                     self.peek_prompts.handle_key(key, now)
                 };
@@ -2599,6 +2603,7 @@ impl TuiScreen {
             .map(|state| state.open_prompts().collect())
             .unwrap_or_default();
         self.prompts.set_usage_limit(view.usage_limit.cloned());
+        self.prompts.set_corrections(&view.corrections);
         self.prompts.sync(
             view.session_id,
             &open,
@@ -2674,6 +2679,10 @@ impl TuiScreen {
             }
             Some(PromptIntent::Approve { key, choice, note }) => {
                 actions.push(UserAction::Approve { key, choice, note });
+            }
+            Some(PromptIntent::CorrectApproval { key, text }) => {
+                // One action. The application orders the steer and the denial.
+                actions.push(UserAction::CorrectApproval { key, text });
             }
             Some(PromptIntent::Clarify { key, answer }) => {
                 actions.push(UserAction::Clarify { key, answer });
@@ -7315,7 +7324,12 @@ fn session(
         compact_started: false,
         terminal,
         composer,
-        prompts: PromptStack::new(),
+        prompts: {
+            // Only the main conversation card may deny a tool and send a correction.
+            let mut prompts = PromptStack::new();
+            prompts.enable_corrections();
+            prompts
+        },
         question_rows: None,
         configure_prompts: PromptStack::new(),
         status,
@@ -7534,6 +7548,41 @@ mod tests {
                 .iter()
                 .any(|action| matches!(action, UserAction::Interrupt))
         );
+    }
+
+    #[test]
+    fn a_correction_is_one_main_action_and_never_a_fleet_answer() {
+        use talaria_core::session::PromptKey;
+        use talaria_tui::prompts::PromptIntent;
+        let key = PromptKey {
+            session_id: "foreground".into(),
+            prompt_id: "approval".into(),
+            execution_generation: 3,
+        };
+        let intent = || PromptIntent::CorrectApproval {
+            key: key.clone(),
+            text: "use the staging table".into(),
+        };
+        let outcome = KeyOutcome::Consumed {
+            intent: Some(intent()),
+            interrupt_requested: false,
+            interrupt_session: None,
+            notice: None,
+        };
+        let actions =
+            TuiScreen::prompt_actions(outcome, Some("foreground")).expect("card consumed the key");
+        assert!(matches!(
+            actions.as_slice(),
+            [UserAction::CorrectApproval { key: got, text }]
+                if *got == key && text == "use the staging table"
+        ));
+        // The fleet view borrows the main card. It has no route for a correction.
+        assert!(super::card_answer(intent(), None).is_none());
+        let row = talaria_core::directory::rows::RowKey {
+            profile: "fixture".into(),
+            session_id: "foreground".into(),
+        };
+        assert!(super::card_answer(intent(), Some(&row)).is_none());
     }
 
     #[test]

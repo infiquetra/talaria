@@ -15,7 +15,8 @@ use hermes_contract::schemas::{
 use serde_json::json;
 use talaria_core::queue::{
     AdmissionId, Controls, Direction, EditState, IdSource, InFlight, MovePlan, MoveStep,
-    QueueAction, QueueIntent, QueuedRow, RowStatus, SubmissionId, update_queue,
+    QueueAction, QueueIntent, QueuedRow, RowStatus, SteerDisposition, SubmissionId,
+    steer_disposition, update_queue,
 };
 use talaria_core::session::{Cell, Effect, Event, SessionId, SessionState, update};
 
@@ -1359,5 +1360,237 @@ fn send_now_interrupts_after_first_queued_fanout_in_the_same_turn() {
             }
         )),
         "the same running turn should still be interrupted"
+    );
+}
+
+fn steer_refused(reason: &str) -> Event {
+    Event::QueueCallRefused {
+        action: QueueAction::SteerText,
+        admission_id: None,
+        reason: reason.to_string(),
+        detail: None,
+    }
+}
+
+/// Every answer a typed steer can get, with what it says about the text.
+fn steer_outcomes() -> Vec<(&'static str, Event, SteerDisposition)> {
+    vec![
+        (
+            "queued",
+            ack(CanonicalCorrectionAckStatus::Queued, None),
+            SteerDisposition::Delivered,
+        ),
+        (
+            "redirected",
+            ack(CanonicalCorrectionAckStatus::Redirected, None),
+            SteerDisposition::Delivered,
+        ),
+        (
+            "rejected, not delivered",
+            ack(CanonicalCorrectionAckStatus::Rejected, Some(false)),
+            SteerDisposition::NotDelivered,
+        ),
+        (
+            "rejected, delivery not stated",
+            ack(CanonicalCorrectionAckStatus::Rejected, None),
+            SteerDisposition::Uncertain,
+        ),
+        (
+            "rejected after delivery",
+            ack(CanonicalCorrectionAckStatus::Rejected, Some(true)),
+            SteerDisposition::Uncertain,
+        ),
+        (
+            "stale_generation",
+            steer_refused("stale_generation"),
+            SteerDisposition::NotDelivered,
+        ),
+        (
+            "execution_not_ready",
+            steer_refused("execution_not_ready"),
+            SteerDisposition::NotDelivered,
+        ),
+        (
+            "unsupported_control",
+            steer_refused("unsupported_control"),
+            SteerDisposition::NotDelivered,
+        ),
+        (
+            "not_connected",
+            steer_refused("not_connected"),
+            SteerDisposition::Refused,
+        ),
+        (
+            "not_sent",
+            steer_refused("not_sent"),
+            SteerDisposition::Refused,
+        ),
+        (
+            "an unfamiliar reason",
+            steer_refused("a_reason_nobody_mapped"),
+            SteerDisposition::Refused,
+        ),
+        (
+            "a lost reply",
+            Event::QueueCallUnknown {
+                action: QueueAction::SteerText,
+                admission_id: None,
+                submission_id: None,
+            },
+            SteerDisposition::Uncertain,
+        ),
+        (
+            "voice chat ended",
+            Event::SteerResult(
+                serde_json::from_value::<CanonicalCorrectionResult>(json!({"voice_stopped": true}))
+                    .expect("a voice-stopped result"),
+            ),
+            SteerDisposition::VoiceStopped,
+        ),
+    ]
+}
+
+#[test]
+fn steer_disposition_classifies_every_answer_to_a_typed_steer() {
+    for (name, event, expected) in steer_outcomes() {
+        assert_eq!(steer_disposition(&event), Some(expected), "{name}");
+    }
+    // Answers to other calls, and events that answer nothing, are not steer outcomes.
+    for (name, event) in [
+        (
+            "a refused row steer",
+            Event::QueueCallRefused {
+                action: QueueAction::Steer,
+                admission_id: Some(aid("adm-1")),
+                reason: "stale_generation".to_string(),
+                detail: None,
+            },
+        ),
+        (
+            "a lost submit",
+            Event::QueueCallUnknown {
+                action: QueueAction::Submit,
+                admission_id: None,
+                submission_id: Some(sub("sub-1")),
+            },
+        ),
+        (
+            "a stream event",
+            ev(3, "message.delta", json!({"text": "more"})),
+        ),
+    ] {
+        assert_eq!(steer_disposition(&event), None, "{name}");
+    }
+}
+
+/// The classification and the reducer agree on where the typed text ends up: delivered,
+/// sent again exactly once, or handed back exactly once. It is never lost and never doubled.
+#[test]
+fn every_typed_steer_outcome_delivers_resends_or_returns_the_text_once() {
+    const TEXT: &str = "The code word is PELICAN.";
+    for (name, event, disposition) in steer_outcomes() {
+        let mut state = running();
+        let sent = update_queue(
+            &mut state,
+            QueueIntent::SteerText(TEXT.to_string()),
+            &mut Ids(0),
+        );
+        assert!(
+            matches!(sent.as_slice(), [Effect::Steer { text, .. }] if text == TEXT),
+            "{name}: one steer goes out"
+        );
+        let effects = update(&mut state, event);
+        let resent: Vec<&Effect> = effects
+            .iter()
+            .filter(|effect| matches!(effect, Effect::SendPrompt { .. }))
+            .collect();
+        let returned = state.queue.take_returned();
+        match disposition {
+            SteerDisposition::NotDelivered => {
+                assert!(
+                    matches!(
+                        resent.as_slice(),
+                        [Effect::SendPrompt { text, submission_id, .. }]
+                            if text == TEXT && submission_id == "sub-1"
+                    ),
+                    "{name}: sent once more under the id minted with the steer"
+                );
+                assert!(returned.is_empty(), "{name}: nothing is handed back");
+            }
+            SteerDisposition::Uncertain | SteerDisposition::Refused => {
+                assert!(resent.is_empty(), "{name}: no automatic resend");
+                assert_eq!(returned, [TEXT], "{name}: handed back once");
+            }
+            SteerDisposition::Delivered | SteerDisposition::VoiceStopped => {
+                assert!(resent.is_empty(), "{name}: no resend");
+                assert!(returned.is_empty(), "{name}: nothing is handed back");
+            }
+        }
+        assert_eq!(effects.len(), resent.len(), "{name}: no other call");
+        assert!(
+            state.queue.in_flight.is_none(),
+            "{name}: the steer is settled"
+        );
+        assert!(
+            state.queue.take_returned().is_empty(),
+            "{name}: a second drain is empty"
+        );
+    }
+}
+
+/// A correction typed on an approval card uses this same intent. A queue that is busy with
+/// a move or another call sends nothing and hands the text back once.
+#[test]
+fn a_busy_queue_sends_no_typed_steer_and_returns_the_text_once() {
+    const TEXT: &str = "use the staging table instead";
+    let held = InFlight {
+        action: QueueAction::Remove,
+        admission_id: Some(aid("adm-held")),
+        submission_id: None,
+        params_text: None,
+        retried: false,
+        awaiting_reconcile: false,
+    };
+    let mut in_flight = running();
+    in_flight.queue.in_flight = Some(held.clone());
+    let mut planned = running();
+    planned.queue.plan = Some(MovePlan {
+        steps: Vec::new(),
+        next: 0,
+        target: Vec::new(),
+        then_interrupt: None,
+    });
+    for (name, mut state) in [("a call in flight", in_flight), ("a pending plan", planned)] {
+        assert!(state.queue.busy(), "{name}");
+        let before = notices(&state).len();
+        let effects = update_queue(
+            &mut state,
+            QueueIntent::SteerText(TEXT.to_string()),
+            &mut Ids(0),
+        );
+        assert!(effects.is_empty(), "{name}: nothing goes to Hermes");
+        assert_eq!(notices(&state).len(), before + 2, "{name}: two notices");
+        assert!(
+            has_notice(&state, TEXT),
+            "{name}: the text is in the transcript"
+        );
+        assert_eq!(
+            state.queue.take_returned(),
+            [TEXT],
+            "{name}: handed back once"
+        );
+        assert!(state.queue.take_returned().is_empty(), "{name}: only once");
+    }
+    let mut state = running();
+    state.queue.in_flight = Some(held.clone());
+    let _ = update_queue(
+        &mut state,
+        QueueIntent::SteerText(TEXT.to_string()),
+        &mut Ids(0),
+    );
+    assert_eq!(
+        state.queue.in_flight,
+        Some(held),
+        "the held call is untouched"
     );
 }

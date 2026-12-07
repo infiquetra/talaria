@@ -38,6 +38,26 @@ pub enum MaskedTarget {
     Recovered { request_id: String },
 }
 
+/// Where a correction typed on an approval card stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CorrectionPhase {
+    /// The text is on its way to Hermes and nothing has been denied yet.
+    Sending,
+    /// The text attempt finished after the operator looked away. Enter denies the tool.
+    AwaitingDeny,
+    /// The denial is on its way.
+    Denying,
+    /// Hermes did not take the denial. Enter sends it again, and nothing else.
+    DenyFailed,
+}
+
+/// A correction in progress, as the approval card needs to see it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CorrectionView {
+    pub key: PromptKey,
+    pub phase: CorrectionPhase,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MaskedKind {
     Sudo,

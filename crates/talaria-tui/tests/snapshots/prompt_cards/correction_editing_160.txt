@@ -1,0 +1,10 @@
+Approval needed
+$ rm -rf .pytest_cache
+recursive delete
+  1. once
+  2. session
+  3. always
+  4. deny
+› 5. deny and tell Hermes what to do instead
+tell Hermes: use the staging table
+Enter deny and send · Esc/Tab back

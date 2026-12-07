@@ -340,7 +340,7 @@ fn session_body(
 
     let section = panel.stack.and_then(PromptStack::section);
     if let Some(section) = section {
-        let section = section.without_key_hints();
+        let section = section.without_key_hints().without_correction();
         let section = match views {
             Some(views) => section.with_theme(views),
             None => section,

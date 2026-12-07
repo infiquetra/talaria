@@ -17,6 +17,8 @@ use hermes_contract::schemas::{
 
 use crate::session::{Effect, SessionState};
 
+pub use flow::{SteerDisposition, steer_disposition};
+
 /// One admission id from the gateway.
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub struct AdmissionId(pub String);

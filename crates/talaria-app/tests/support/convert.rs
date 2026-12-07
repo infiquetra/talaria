@@ -32,6 +32,11 @@ pub fn apply_intent(
         PromptIntent::Clarify { key, answer } => {
             update(state, Event::AnswerClarify { key, answer })
         }
+        PromptIntent::CorrectApproval { .. } => {
+            // A correction is not an ordinary answer. The application orders its steer and
+            // denial, so a test drives it through `UserAction::CorrectApproval` instead.
+            panic!("a correction intent reached the ordinary answer conversion")
+        }
         PromptIntent::Masked { .. }
         | PromptIntent::Connect { .. }
         | PromptIntent::UsageLimit { .. } => Vec::new(),
