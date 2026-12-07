@@ -22,7 +22,9 @@ use talaria_workflow::{
     },
     runner::{
         ConfigSource,
-        control::{StopExit, answer_parked, request_stop},
+        control::{
+            GateError, StopExit, answer_parked, request_pause, request_stop, request_unpause,
+        },
         execute::{
             ResumeRequest, RunExit, RunRequest, RunnerEvent, RunnerServices, run_new_with_services,
             run_resume_with_services,
@@ -2002,6 +2004,129 @@ fn pause_blocks_new_admissions() {
             .count(),
         2
     );
+}
+
+fn gate_lines(folder: &Path) -> Vec<String> {
+    records(folder)
+        .iter()
+        .filter(|r| r["t"] == "engine")
+        .filter_map(|r| r["event"]["message"].as_str())
+        .filter(|message| message.starts_with("runner: admission gate"))
+        .map(str::to_owned)
+        .collect()
+}
+
+#[test]
+fn a_run_paused_by_its_id_finishes_the_admitted_turn_once_and_starts_the_waiting_turn_once() {
+    use talaria_workflow::runner::runs::{GateState, RunStatus, summarize_run};
+    let h = Harness::new(
+        "const first = await agent('hold first', {label:'first'}); const second = await agent('second', {label:'second'}); return [first, second];",
+    );
+    // Two turns may run at once, so only the gate can hold the second one back.
+    let staffing = fs::read_to_string(&h.staffing)
+        .unwrap()
+        .replace("max_in_flight = 1", "max_in_flight = 2");
+    fs::write(&h.staffing, staffing).unwrap();
+    let worker = Worker::start(Start::New(h.request()), services(&h.wire, true));
+    let folder = run_folder(&worker);
+    let id = folder.file_name().unwrap().to_string_lossy().into_owned();
+    wait_for(|| records(&folder).iter().any(|r| r["t"] == "turn_admitted"));
+    let first = key_for(&folder, "first");
+    let admitted = |key: &str| {
+        records(&folder)
+            .iter()
+            .filter(|r| r["t"] == "turn_admitted" && r["key"] == key)
+            .count()
+    };
+
+    let paused = request_pause(&h.runs, &id, now_ms() as i64).unwrap();
+    assert_eq!(
+        (paused.gate, paused.changed, paused.status),
+        (GateState::Paused, true, RunStatus::Running)
+    );
+    let request = fs::read(folder.join("control/pause.json")).unwrap();
+    assert!(
+        !request_pause(&h.runs, &id, now_ms() as i64 + 1)
+            .unwrap()
+            .changed
+    );
+    assert_eq!(
+        fs::read(folder.join("control/pause.json")).unwrap(),
+        request
+    );
+    // The runner takes the request the next time it looks at its control folder.
+    wait_for(|| gate_lines(&folder) == ["runner: admission gate paused"]);
+    let row = summarize_run(&folder);
+    assert_eq!(
+        (row.status, row.gate),
+        (RunStatus::Running, Some(GateState::Paused))
+    );
+
+    // The turn admitted before the pause runs to its end.
+    h.wire.release("hold first");
+    wait_for(|| {
+        records(&folder)
+            .iter()
+            .any(|r| r["t"] == "call_finished" && r["key"] == first.as_str())
+    });
+    // The script asks for the second agent and the gate holds it: its intent is durable, and
+    // nothing goes to the gateway for it however long the pause lasts.
+    wait_for(|| {
+        records(&folder)
+            .iter()
+            .any(|r| r["t"] == "call_intent" && r["label"] == "second")
+    });
+    let second = key_for(&folder, "second");
+    thread::sleep(Duration::from_millis(600));
+    let frames = h.wire.frames();
+    assert_eq!(count_for(&frames, "prompt.submit", &first), 1);
+    assert_eq!(count_for(&frames, "session.create", &second), 0);
+    assert_eq!(count_for(&frames, "prompt.submit", &second), 0);
+    assert_eq!((admitted(&first), admitted(&second)), (1, 0));
+
+    // Pausing changes nothing about who may write: a resume is still refused by the lock.
+    let (resumed, _) =
+        Worker::start(Start::Resume(h.resume(&id)), services(&h.wire, true)).finish();
+    assert_eq!(resumed.code, 1);
+    assert!(resumed.problems.iter().any(|line| line.contains(&id)));
+    assert!(!records(&folder).iter().any(|r| r["t"] == "run_resumed"));
+    assert!(folder.join("control/pause.json").exists());
+
+    let opened = request_unpause(&h.runs, &id).unwrap();
+    assert_eq!((opened.gate, opened.changed), (GateState::Open, true));
+    assert!(!request_unpause(&h.runs, &id).unwrap().changed);
+    assert_eq!(worker.finish().0.code, 0);
+    let frames = h.wire.frames();
+    for key in [&first, &second] {
+        assert_eq!(count_for(&frames, "prompt.submit", key), 1, "{key}");
+        assert_eq!(admitted(key), 1, "{key}");
+    }
+    assert_eq!(
+        gate_lines(&folder),
+        [
+            "runner: admission gate paused",
+            "runner: admission gate open"
+        ]
+    );
+
+    // The run has ended: it has no gate, and a late pause is refused and leaves nothing.
+    assert_eq!(summarize_run(&folder).gate, None);
+    for refused in [
+        request_pause(&h.runs, &id, now_ms() as i64).unwrap_err(),
+        request_unpause(&h.runs, &id).unwrap_err(),
+    ] {
+        assert!(
+            matches!(
+                refused,
+                GateError::Finished {
+                    status: RunStatus::Completed,
+                    ..
+                }
+            ),
+            "{refused:?}"
+        );
+    }
+    assert!(!folder.join("control/pause.json").exists());
 }
 
 #[test]

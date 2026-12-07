@@ -95,6 +95,14 @@ impl RunStatus {
         self.as_str().replace('_', " ")
     }
 }
+/// Whether a run a runner holds lets new agent turns start.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GateState {
+    Open,
+    /// A pause request is published: turns already admitted finish, and no new one starts.
+    Paused,
+}
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct RunSummary {
     pub run_id: String,
@@ -102,6 +110,10 @@ pub struct RunSummary {
     pub profile: String,
     pub started_at_ms: i64,
     pub status: RunStatus,
+    /// The admission gate of a run a runner holds or is starting: paused while a pause request
+    /// is published (`workflow pause`, or the progress view). `None` when no runner holds the
+    /// run, because then nothing admits turns.
+    pub gate: Option<GateState>,
     pub agents_finished: u32,
     pub agents_total_known: u32,
     pub parked: u32,
@@ -479,6 +491,14 @@ impl Fold {
     }
 }
 
+/// What the runner of the run in `path` reads its admission gate as.
+fn gate_of(path: &Path) -> GateState {
+    if crate::progress::RunControl::pause_requested(path) {
+        GateState::Paused
+    } else {
+        GateState::Open
+    }
+}
 fn unreadable(path: &Path, id: &str, warning: String) -> RunSummary {
     RunSummary {
         run_id: id.into(),
@@ -486,6 +506,7 @@ fn unreadable(path: &Path, id: &str, warning: String) -> RunSummary {
         profile: String::new(),
         started_at_ms: 0,
         status: RunStatus::Unreadable,
+        gate: None,
         agents_finished: 0,
         agents_total_known: 0,
         parked: 0,
@@ -509,6 +530,7 @@ fn starting(path: &Path, id: &str) -> RunSummary {
         .filter(|manifest| manifest.v == 1);
     let mut row = unreadable(path, id, String::new());
     row.status = RunStatus::Starting;
+    row.gate = Some(gate_of(path));
     row.warning = None;
     match manifest {
         Some(manifest) => {
@@ -595,6 +617,7 @@ fn summarize(path: &Path, id: &str, read_local_cache: bool) -> RunSummary {
         profile: manifest.profile,
         started_at_ms: manifest.started_at_ms,
         status,
+        gate: (running && fold.terminal.is_none()).then(|| gate_of(path)),
         agents_finished: fold.finished,
         agents_total_known: fold.total,
         parked: fold.parked,

@@ -6231,3 +6231,13 @@ Screen keyframes are independent gzip files, so compression is confined to
 records read as a whole. Whole-stream compression would make a live reader
 depend on compressor state. Revisit the format if measured storage pressure
 warrants an independently readable block index.
+
+## 2026-12-07 — The admission gate is a field of the run summary, present only while a runner holds the run
+
+**Decision.** `RunSummary` carries `gate`: `paused` while a pause request the runner honours is published, `open` otherwise, and absent (`null` in JSON) when no runner holds or is starting the run. `workflow list` prints `gate paused` after the status and prints nothing for an open gate. `workflow pause` and `workflow unpause` act only on a run a runner holds or is starting; a finished run and a run without a runner are refused, and a request found on a finished run is removed.
+
+**Why.** The gate belongs to a runner: with no runner nothing admits turns, so "open" would be as wrong as "paused". Reading it from the request file keeps one source of truth with the progress view, which writes the same file. A pause left on a run without a runner would be silently dropped, because `workflow resume` clears pause and stop requests before it starts; refusing says so instead.
+
+**Rejected.** A `paused` run status: it would hide whether the run is running, parked or starting, which the commands that act on a run need. A separate status command: the list already is the status view, in text and JSON. Accepting a pause for a run nobody runs, to take effect at the next resume: resume would have to stop clearing requests, which changes what a resume means.
+
+**Revisit when.** A resume is meant to honour a pause published before it, or a per-run status command is added.

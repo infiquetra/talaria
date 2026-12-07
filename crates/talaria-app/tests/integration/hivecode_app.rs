@@ -764,6 +764,7 @@ fn run_row(
         profile: profile.into(),
         started_at_ms,
         status,
+        gate: None,
         agents_finished: finished,
         agents_total_known: 10,
         parked: 0,

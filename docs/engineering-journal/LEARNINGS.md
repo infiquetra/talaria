@@ -9945,3 +9945,11 @@ the way to the side effect; never substitute the currently focused object.
 **Mechanism.** Five independent `draft.starts_with('/')` guards existed across `talaria-core`, `talaria-app`, and `talaria-cli` (mention query, edit, key routing, and open-popup predicate). Centralizing slash eligibility in `talaria-core` (`slash_allows_mentions`) aligned all five sites so non-local Hermes/skill commands and prompt-forwarding local commands (`/btw`, `/queue`/`/q`, `/steer`/`/s`) allow `@` completion after whitespace while fixed-argument local commands (including `/cd`, `/theme`, `/skin`, `/thinking`) and command-token `@` stay excluded. Submitted `@file:` tokens pass through verbatim because Hermes v0.23.3 expands context references server-side on prompt turns.
 
 **Generalizable rule.** Keep draft-grammar eligibility predicates in `talaria-core` and call the shared predicate from every app and CLI routing gate rather than duplicating string-prefix checks.
+
+## 2026-12-07 — A request file its reader clears exactly once needs a recheck by every writer
+
+**Evidence.** Issue #819. `request_pause` in `crates/talaria-workflow/src/runner/control.rs` and the test `gate_tests::a_run_that_ends_while_its_pause_is_written_keeps_no_request`, which ends the run between the publication of `control/pause.json` and the publisher's last check.
+
+**Mechanism.** A runner records the end of its run and then removes the pause and stop requests it can see, once (`clear_transient_controls` in `crates/talaria-workflow/src/runner/execute.rs`). A command that checks "is the run live" and then writes the request can pass its check before the end is recorded and write after the runner's one clean-up, which leaves a pause request on a finished run for ever. Checking first cannot close this, because the check and the write are two steps.
+
+**Generalizable rule.** When the reader of a shared request file cleans it up exactly once, every writer checks the state again after writing and takes its own request back when the reader has already gone.

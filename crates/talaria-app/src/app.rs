@@ -20748,6 +20748,7 @@ mod hivecode_visibility_tests {
             profile: "fixture".into(),
             started_at_ms: 2_000_000,
             status,
+            gate: None,
             agents_finished: finished,
             agents_total_known: 10,
             parked: 0,

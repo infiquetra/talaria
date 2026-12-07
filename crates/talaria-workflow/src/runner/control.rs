@@ -24,7 +24,7 @@ use crate::{
 
 use super::{
     files::{self, OutcomeFile},
-    runs::{self, Fold},
+    runs::{self, Fold, GateState, RunStatus},
 };
 
 #[derive(Clone)]
@@ -238,6 +238,127 @@ pub fn request_stop(runs_dir: &Path, target: &str, timeout: Duration) -> StopExi
         }
         std::thread::sleep(remaining.min(Duration::from_millis(250)));
     }
+}
+
+/// What a pause or unpause request left the admission gate of a live run as.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GateChange {
+    pub run_id: String,
+    pub gate: GateState,
+    /// False when the gate was already as asked.
+    pub changed: bool,
+    /// The run's status when the request was made.
+    pub status: RunStatus,
+}
+/// Why a run's admission gate was not paused or opened. No pause request is left behind.
+#[derive(Debug, thiserror::Error)]
+pub enum GateError {
+    #[error("{0}")]
+    Target(#[from] runs::FindError),
+    #[error("run {run_id} already finished ({}), so there is nothing to {verb}", .status.label())]
+    Finished {
+        run_id: String,
+        status: RunStatus,
+        verb: &'static str,
+    },
+    #[error(
+        "no runner is working on run {run_id} (status {}), so there is nothing to {verb}; talaria workflow resume {run_id} starts one",
+        .status.label()
+    )]
+    NotRunning {
+        run_id: String,
+        status: RunStatus,
+        verb: &'static str,
+    },
+    #[error("{0}")]
+    Io(#[from] io::Error),
+}
+/// Ask the runner of a live run to admit no new agent turn. Turns it has already admitted
+/// finish. A run that is still starting counts as live: its runner reads the request when it
+/// starts. Asking twice changes nothing.
+pub fn request_pause(runs_dir: &Path, target: &str, at_ms: i64) -> Result<GateChange, GateError> {
+    pause_with(runs_dir, target, at_ms, &mut || {})
+}
+/// [`request_pause`], running `published` once the request is written and before the check
+/// that the run has not ended meanwhile.
+fn pause_with(
+    runs_dir: &Path,
+    target: &str,
+    at_ms: i64,
+    published: &mut dyn FnMut(),
+) -> Result<GateChange, GateError> {
+    let (dir, run_id) = locate(runs_dir, target)?;
+    let status = live_status(&dir, &run_id, "pause")?;
+    let mut outcome = RunControl::request_pause_in(&dir, at_ms).map_err(control_error)?;
+    if outcome == ControlOutcome::AlreadyRequested && !RunControl::pause_requested(&dir) {
+        // A file is in the way that the runner does not read as a pause.
+        RunControl::clear_pause_in(&dir).map_err(control_error)?;
+        outcome = RunControl::request_pause_in(&dir, at_ms).map_err(control_error)?;
+    }
+    published();
+    // A runner that ends its run records the end and then clears the requests it can see. A
+    // request written after that would stay on a run nobody runs, so the run is looked at
+    // once more and the request taken back when its runner has gone.
+    if let Err(gone) = live_status(&dir, &run_id, "pause") {
+        RunControl::clear_pause_in(&dir).map_err(control_error)?;
+        return Err(gone);
+    }
+    Ok(GateChange {
+        run_id,
+        gate: GateState::Paused,
+        changed: outcome == ControlOutcome::Published,
+        status,
+    })
+}
+/// Take a pause request back, so the runner admits waiting agent turns again. Asking twice
+/// changes nothing. This is not `workflow resume`: it starts no runner and takes no lock.
+pub fn request_unpause(runs_dir: &Path, target: &str) -> Result<GateChange, GateError> {
+    let (dir, run_id) = locate(runs_dir, target)?;
+    // Taking a request away is safe whatever state the run is in, and a run that cannot use
+    // one keeps none.
+    let removed = RunControl::clear_pause_in(&dir).map_err(control_error)?;
+    let status = live_status(&dir, &run_id, "unpause")?;
+    Ok(GateChange {
+        run_id,
+        gate: GateState::Open,
+        changed: removed,
+        status,
+    })
+}
+fn locate(runs_dir: &Path, target: &str) -> Result<(std::path::PathBuf, String), GateError> {
+    let dir = runs::find_run(runs_dir, target)?;
+    let run_id = dir
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    Ok((dir, run_id))
+}
+fn control_error(error: crate::progress::ControlError) -> GateError {
+    match error {
+        crate::progress::ControlError::Io(e) => GateError::Io(e),
+        other => GateError::Io(io::Error::other(other.to_string())),
+    }
+}
+/// The status of a run whose runner can act on a request: one a runner holds or is starting,
+/// and that has no recorded end. A finished run keeps no pause request, whoever left one.
+fn live_status(dir: &Path, run_id: &str, verb: &'static str) -> Result<RunStatus, GateError> {
+    let status = runs::summarize_run(dir).status;
+    if status.is_finished() {
+        RunControl::clear_pause_in(dir).map_err(control_error)?;
+        return Err(GateError::Finished {
+            run_id: run_id.into(),
+            status,
+            verb,
+        });
+    }
+    if !runs::runner_alive(dir)? {
+        return Err(GateError::NotRunning {
+            run_id: run_id.into(),
+            status,
+            verb,
+        });
+    }
+    Ok(status)
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -568,5 +689,406 @@ mod tests {
         assert!(gate.authorise_restart(&request, &launch, &turn, 0, 1, 3));
         gate.set_stopping();
         assert!(!gate.authorise_restart(&request, &launch, &turn, 0, 1, 3));
+    }
+}
+
+#[cfg(test)]
+mod gate_tests {
+    use super::*;
+    use crate::runner::runs::summarize_run;
+    use std::{
+        fs::{self, File},
+        path::PathBuf,
+    };
+
+    const RUN: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+
+    fn started() -> Value {
+        serde_json::json!({"t":"run_started","run_id":RUN,"script_sha256":"b".repeat(64)})
+    }
+    fn intent() -> Value {
+        serde_json::json!({"t":"call_intent","key":"a".repeat(32),"attempt":0,
+            "call_id":{"digest":"1".repeat(64),"occurrence":0},"label":"review",
+            "phase":null,"workflow_path":[],
+            "launch":{"profile":"fixture","model":"model","toolsets":[],"skills":[]},
+            "request_id":"wf:fixture:k"})
+    }
+    fn attention() -> Value {
+        serde_json::json!({"t":"call_attention","key":"a".repeat(32),"attempt":0,"episode":0,
+            "cause":"unknown","turn":0,"admission_id":"admission-0","execution_generation":1,
+            "detail":"receipt unknown"})
+    }
+    fn finished(outcome: &str) -> Value {
+        serde_json::json!({"t":"run_finished","outcome":outcome,
+            "summary":{"completed":0,"failed":0,"skipped":0,"parked":0,"unfinished":0}})
+    }
+    fn journal(records: &[Value]) -> String {
+        let mut text = String::new();
+        for (index, record) in records.iter().enumerate() {
+            let mut line = record.clone();
+            line["v"] = 1.into();
+            line["seq"] = (index + 1).into();
+            line["at_ms"] = index.into();
+            text.push_str(&format!("{line}\n"));
+        }
+        text
+    }
+
+    /// A runs directory holding one run folder whose journal holds `records`.
+    fn runs_with(records: &[Value]) -> (tempfile::TempDir, PathBuf) {
+        let runs = tempfile::tempdir().unwrap();
+        let run = runs.path().join(RUN);
+        fs::create_dir(&run).unwrap();
+        fs::write(run.join("run.lock"), "").unwrap();
+        fs::write(
+            run.join("manifest.json"),
+            serde_json::json!({"v":1,"run_id":RUN,"created_at_ms":1000,
+                "workflow":{"name":"fixture","script_sha256":"b".repeat(64)},"args":null,
+                "started_at_ms":1000,"seed":7,"profile":"fixture","on_unknown":"wait",
+                "talaria_version":"0.7.0","hermes":{},"roster":{},"approval_policy":{}})
+            .to_string(),
+        )
+        .unwrap();
+        fs::write(run.join("journal.jsonl"), journal(records)).unwrap();
+        (runs, run)
+    }
+    /// Hold the run's lock as its runner does.
+    fn runner(run: &Path) -> File {
+        let holder = File::options()
+            .read(true)
+            .write(true)
+            .open(run.join("run.lock"))
+            .unwrap();
+        holder.try_lock().unwrap();
+        holder
+    }
+    fn request(run: &Path) -> PathBuf {
+        run.join("control/pause.json")
+    }
+    fn leave_request(run: &Path, bytes: &str) {
+        fs::create_dir_all(run.join("control")).unwrap();
+        fs::write(request(run), bytes).unwrap();
+    }
+
+    #[test]
+    fn pausing_a_live_run_publishes_one_request_and_asking_again_changes_nothing() {
+        let (runs, run) = runs_with(&[started(), intent()]);
+        let _runner = runner(&run);
+        assert_eq!(summarize_run(&run).gate, Some(GateState::Open));
+
+        let first = request_pause(runs.path(), RUN, 5).unwrap();
+        assert_eq!(
+            first,
+            GateChange {
+                run_id: RUN.into(),
+                gate: GateState::Paused,
+                changed: true,
+                status: RunStatus::Running,
+            }
+        );
+        let published = fs::read(request(&run)).unwrap();
+        assert_eq!(published, br#"{"v":1,"kind":"pause","at_ms":5}"#);
+        assert_eq!(summarize_run(&run).gate, Some(GateState::Paused));
+
+        // The second request is the same request: the first one stays as it was written.
+        let second = request_pause(runs.path(), RUN, 9).unwrap();
+        assert_eq!(
+            (second.gate, second.changed),
+            (GateState::Paused, false),
+            "{second:?}"
+        );
+        assert_eq!(fs::read(request(&run)).unwrap(), published);
+
+        let opened = request_unpause(runs.path(), RUN).unwrap();
+        assert_eq!(
+            opened,
+            GateChange {
+                run_id: RUN.into(),
+                gate: GateState::Open,
+                changed: true,
+                status: RunStatus::Running,
+            }
+        );
+        assert!(!request(&run).exists());
+        assert_eq!(summarize_run(&run).gate, Some(GateState::Open));
+        let again = request_unpause(runs.path(), RUN).unwrap();
+        assert_eq!((again.gate, again.changed), (GateState::Open, false));
+        assert!(!request(&run).exists());
+    }
+
+    #[test]
+    fn the_gate_is_in_the_summary_as_json_and_absent_without_a_runner() {
+        let (runs, run) = runs_with(&[started(), intent()]);
+        // No runner: nothing admits turns, so there is no gate to report.
+        let row = serde_json::to_value(summarize_run(&run)).unwrap();
+        assert_eq!(row["status"], "interrupted");
+        assert!(row["gate"].is_null(), "{row}");
+        let _runner = runner(&run);
+        let row = serde_json::to_value(summarize_run(&run)).unwrap();
+        assert_eq!(
+            (&row["status"], &row["gate"]),
+            (&"running".into(), &"open".into())
+        );
+        request_pause(runs.path(), RUN, 5).unwrap();
+        let row = serde_json::to_value(summarize_run(&run)).unwrap();
+        assert_eq!(
+            (&row["status"], &row["gate"]),
+            (&"running".into(), &"paused".into())
+        );
+        // The same row is what a listing of the runs directory carries.
+        let listed = runs::discover_runs(runs.path());
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].gate, Some(GateState::Paused));
+    }
+
+    #[test]
+    fn a_parked_run_a_runner_still_holds_can_be_paused() {
+        let (runs, run) = runs_with(&[started(), intent(), attention()]);
+        let _runner = runner(&run);
+        let change = request_pause(runs.path(), RUN, 5).unwrap();
+        assert_eq!(change.status, RunStatus::Parked);
+        assert_eq!(summarize_run(&run).gate, Some(GateState::Paused));
+    }
+
+    #[test]
+    fn a_finished_run_is_refused_and_keeps_no_pause_request() {
+        for (outcome, status) in [
+            ("completed", RunStatus::Completed),
+            ("completed_with_failures", RunStatus::CompletedWithFailures),
+            ("budget_exhausted", RunStatus::BudgetExhausted),
+            ("failed", RunStatus::Failed),
+            ("aborted", RunStatus::Aborted),
+        ] {
+            let (runs, run) = runs_with(&[started(), finished(outcome)]);
+            let refused = request_pause(runs.path(), RUN, 5).unwrap_err();
+            assert!(
+                matches!(&refused, GateError::Finished { status: s, verb: "pause", .. } if *s == status),
+                "{outcome}: {refused:?}"
+            );
+            let said = refused.to_string();
+            assert!(
+                said.contains(&format!("run {RUN} already finished ({})", status.label())),
+                "{said}"
+            );
+            assert!(said.contains("nothing to pause"), "{said}");
+            assert!(!request(&run).exists(), "{outcome}");
+
+            // A request somebody left on a finished run goes, whichever verb finds it.
+            for unpause in [false, true] {
+                leave_request(&run, r#"{"v":1,"kind":"pause","at_ms":1}"#);
+                let refused = if unpause {
+                    request_unpause(runs.path(), RUN).unwrap_err()
+                } else {
+                    request_pause(runs.path(), RUN, 5).unwrap_err()
+                };
+                assert!(
+                    matches!(refused, GateError::Finished { .. }),
+                    "{outcome}: {refused:?}"
+                );
+                assert!(!request(&run).exists(), "{outcome} unpause={unpause}");
+            }
+            assert_eq!(summarize_run(&run).gate, None, "{outcome}");
+
+            // A runner that is still closing a finished run does not make it pausable.
+            let closing = runner(&run);
+            assert!(matches!(
+                request_pause(runs.path(), RUN, 5).unwrap_err(),
+                GateError::Finished { .. }
+            ));
+            assert!(!request(&run).exists(), "{outcome}");
+            assert_eq!(summarize_run(&run).gate, None, "{outcome}");
+            drop(closing);
+        }
+    }
+
+    #[test]
+    fn a_run_no_runner_holds_is_refused_and_keeps_no_pause_request() {
+        let (runs, run) = runs_with(&[started(), intent()]);
+        let refused = request_pause(runs.path(), RUN, 5).unwrap_err();
+        assert!(
+            matches!(
+                &refused,
+                GateError::NotRunning {
+                    status: RunStatus::Interrupted,
+                    verb: "pause",
+                    ..
+                }
+            ),
+            "{refused:?}"
+        );
+        let said = refused.to_string();
+        assert!(said.contains("no runner is working on run"), "{said}");
+        assert!(said.contains("interrupted"), "{said}");
+        assert!(
+            said.contains(&format!("talaria workflow resume {RUN}")),
+            "{said}"
+        );
+        assert!(!run.join("control").exists(), "nothing was written");
+
+        // A request a dead runner left behind is removed by unpause, which still says that no
+        // runner is there to open anything.
+        leave_request(&run, r#"{"v":1,"kind":"pause","at_ms":1}"#);
+        assert_eq!(summarize_run(&run).gate, None);
+        let refused = request_unpause(runs.path(), RUN).unwrap_err();
+        assert!(
+            matches!(
+                &refused,
+                GateError::NotRunning {
+                    verb: "unpause",
+                    ..
+                }
+            ),
+            "{refused:?}"
+        );
+        assert!(!request(&run).exists());
+    }
+
+    #[test]
+    fn an_unknown_run_is_refused_and_nothing_is_created() {
+        let (runs, _run) = runs_with(&[started(), intent()]);
+        for refused in [
+            request_pause(runs.path(), "01ARZ3NDEKTSV4RRFFQ69G5F00", 5).unwrap_err(),
+            request_unpause(runs.path(), "01ARZ3NDEKTSV4RRFFQ69G5F00").unwrap_err(),
+        ] {
+            assert!(
+                matches!(
+                    refused,
+                    GateError::Target(runs::FindError::UnknownId { .. })
+                ),
+                "{refused:?}"
+            );
+        }
+        let names: Vec<_> = fs::read_dir(runs.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(names, [std::ffi::OsString::from(RUN)]);
+    }
+
+    #[test]
+    fn a_file_the_runner_would_not_honour_is_replaced_by_a_real_request() {
+        let (runs, run) = runs_with(&[started(), intent()]);
+        let _runner = runner(&run);
+        leave_request(&run, "not a request");
+        // The runner reports such a file and does not pause for it.
+        assert_eq!(summarize_run(&run).gate, Some(GateState::Open));
+        let change = request_pause(runs.path(), RUN, 5).unwrap();
+        assert!(change.changed, "{change:?}");
+        assert_eq!(
+            fs::read(request(&run)).unwrap(),
+            br#"{"v":1,"kind":"pause","at_ms":5}"#
+        );
+        assert_eq!(summarize_run(&run).gate, Some(GateState::Paused));
+    }
+
+    #[test]
+    fn a_run_that_ends_while_its_pause_is_written_keeps_no_request() {
+        let (runs, run) = runs_with(&[started(), intent()]);
+        let runner = runner(&run);
+        let mut runner = Some(runner);
+        // The runner ends the run after the request is published: it appends the finish and
+        // clears the requests it can see, which may be just before this one lands.
+        let refused = pause_with(runs.path(), RUN, 5, &mut || {
+            fs::write(
+                run.join("journal.jsonl"),
+                journal(&[started(), intent(), finished("completed")]),
+            )
+            .unwrap();
+            drop(runner.take());
+        })
+        .unwrap_err();
+        assert!(
+            matches!(
+                &refused,
+                GateError::Finished {
+                    status: RunStatus::Completed,
+                    ..
+                }
+            ),
+            "{refused:?}"
+        );
+        assert!(!request(&run).exists());
+    }
+
+    #[test]
+    fn a_run_whose_runner_dies_while_its_pause_is_written_keeps_no_request() {
+        let (runs, run) = runs_with(&[started(), intent()]);
+        let mut runner = Some(runner(&run));
+        let refused = pause_with(runs.path(), RUN, 5, &mut || {
+            // Unlocked, not only closed: a closed file's lock can outlive it for a moment
+            // while another test is starting a child process.
+            runner.take().unwrap().unlock().unwrap();
+        })
+        .unwrap_err();
+        assert!(
+            matches!(
+                &refused,
+                GateError::NotRunning {
+                    status: RunStatus::Interrupted,
+                    verb: "pause",
+                    ..
+                }
+            ),
+            "{refused:?}"
+        );
+        assert!(!request(&run).exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_run_that_is_still_starting_counts_as_live() {
+        use crate::journal::{BuildStamp, NewManifest, OnUnknown};
+        let runs = tempfile::tempdir().unwrap();
+        let (dir, lock) = RunDir::create_starting(
+            runs.path(),
+            NewManifest {
+                workflow_name: "fixture".into(),
+                args: None,
+                started_at_ms: 1,
+                seed: 7,
+                profile: "fixture".into(),
+                on_unknown: OnUnknown::Wait,
+                talaria_version: "0.9.6".into(),
+                build: BuildStamp::default(),
+                hermes: serde_json::json!({}),
+                roster: serde_json::json!({}),
+                approval_policy: serde_json::json!({}),
+            },
+            "return 1;",
+        )
+        .unwrap();
+        let id = dir.run_id().as_str().to_owned();
+        let row = summarize_run(dir.path());
+        assert_eq!(
+            (row.status, row.gate),
+            (RunStatus::Starting, Some(GateState::Open))
+        );
+
+        let change = request_pause(runs.path(), &id, 5).unwrap();
+        assert_eq!(
+            (change.status, change.gate, change.changed),
+            (RunStatus::Starting, GateState::Paused, true)
+        );
+        let row = summarize_run(dir.path());
+        assert_eq!(
+            (row.status, row.gate),
+            (RunStatus::Starting, Some(GateState::Paused))
+        );
+        // The runner reads the same request when it starts.
+        assert!(RunControl::pending(&dir).pause.is_some());
+
+        let change = request_unpause(runs.path(), &id).unwrap();
+        assert_eq!(
+            (change.status, change.gate, change.changed),
+            (RunStatus::Starting, GateState::Open, true)
+        );
+        // A launcher that dies before its runner opens the journal leaves no live run.
+        drop(lock);
+        let refused = request_pause(runs.path(), &id, 6).unwrap_err();
+        assert!(
+            matches!(refused, GateError::NotRunning { .. }),
+            "{refused:?}"
+        );
+        assert!(!dir.path().join("control/pause.json").exists());
     }
 }

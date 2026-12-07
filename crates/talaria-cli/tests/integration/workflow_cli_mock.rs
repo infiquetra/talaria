@@ -184,9 +184,9 @@ fn detach_outlives_parent() {
     assert_eq!(actual, expected);
 }
 
-/// The status `workflow list --json` gives the run, read fresh.
+/// The row `workflow list --json` gives the run, read fresh.
 #[cfg(unix)]
-fn listed_status(home: &Path, runs: &Path, id: &str) -> String {
+fn listed_row(home: &Path, runs: &Path, id: &str) -> Value {
     let out = output(
         command(home, "signal-wire.json")
             .args(["workflow", "list", "--json", "--runs-dir"])
@@ -198,7 +198,13 @@ fn listed_status(home: &Path, runs: &Path, id: &str) -> String {
         .unwrap()
         .iter()
         .find(|row| row["run_id"] == id)
-        .unwrap_or_else(|| panic!("run {id} is not listed: {rows}"))["status"]
+        .unwrap_or_else(|| panic!("run {id} is not listed: {rows}"))
+        .clone()
+}
+/// The status `workflow list --json` gives the run, read fresh.
+#[cfg(unix)]
+fn listed_status(home: &Path, runs: &Path, id: &str) -> String {
+    listed_row(home, runs, id)["status"]
         .as_str()
         .unwrap()
         .to_owned()
@@ -225,6 +231,10 @@ impl HeldLaunch {
     /// Start `workflow run --detach`, let the launching command through, and return once it
     /// has exited. Its runner is then alive and waits for the roster.
     fn start(home: &Path, runs: &Path, name: &str) -> Self {
+        Self::start_with(home, runs, name, "signal-wire.json", "scripts/two.js")
+    }
+    /// [`Self::start`] for the script and the gateway replies of the caller's choice.
+    fn start_with(home: &Path, runs: &Path, name: &str, wire: &str, script: &str) -> Self {
         let roster = home.join(name);
         assert!(
             Command::new("mkfifo")
@@ -248,7 +258,7 @@ impl HeldLaunch {
                 let _ = writer.write_all(&roster);
             }
         });
-        let mut child = command(home, "signal-wire.json")
+        let mut child = command(home, wire)
             .env("TALARIA_WORKFLOW_MOCK_ROSTER", &roster)
             .args([
                 "workflow",
@@ -260,7 +270,7 @@ impl HeldLaunch {
                 "--runs-dir",
             ])
             .arg(runs)
-            .arg(fixture("scripts/two.js"))
+            .arg(fixture(script))
             .spawn()
             .unwrap();
         let_one_through.send(()).unwrap();
@@ -324,6 +334,11 @@ impl HeldLaunch {
         if let Some(runner) = self.runner.take() {
             let _ = rustix::process::kill_process(runner, rustix::process::Signal::KILL);
         }
+    }
+    /// The runner ended by itself. Nothing is left to kill, and its process number may by now
+    /// belong to another process.
+    fn runner_ended(&self) {
+        self.runner.take();
     }
 }
 #[cfg(unix)]
@@ -422,6 +437,158 @@ fn a_detached_run_lists_as_starting_until_its_runner_opens_the_journal() {
     // A runner that dies after it opened the journal still leaves an interrupted run.
     first.kill_runner();
     wait_for(|| listed_status(temp.path(), &runs, &first.id) == "interrupted");
+}
+
+/// The runner's notes about its admission gate, in the order it journaled them.
+#[cfg(unix)]
+fn gate_notes(folder: &Path) -> Vec<String> {
+    records(folder)
+        .iter()
+        .filter(|r| r["t"] == "engine")
+        .filter_map(|r| r["event"]["message"].as_str())
+        .filter(|message| message.starts_with("runner: admission gate"))
+        .map(str::to_owned)
+        .collect()
+}
+
+#[cfg(unix)]
+#[test]
+fn a_run_paused_from_the_command_line_admits_nothing_until_unpaused_and_then_runs_once() {
+    let temp = tempfile::tempdir().unwrap();
+    let runs = temp.path().join("runs");
+    let launch = HeldLaunch::start_with(
+        temp.path(),
+        &runs,
+        "roster.pipe",
+        "slow-wire.json",
+        "scripts/slow.js",
+    );
+    let id = launch.id.as_str();
+    let request = launch.folder.join("control/pause.json");
+    let gate = |verb: &str, json: bool, target: &str| {
+        let mut cmd = command(temp.path(), "slow-wire.json");
+        cmd.args(["workflow", verb, "--runs-dir"]).arg(&runs);
+        if json {
+            cmd.arg("--json");
+        }
+        output(cmd.arg(target))
+    };
+    let line = |out: &Output| -> Value {
+        assert!(out.status.success(), "{}", text(&out.stderr));
+        serde_json::from_slice(&out.stdout).unwrap()
+    };
+    let admitted = || {
+        records(&launch.folder)
+            .iter()
+            .filter(|r| r["t"] == "turn_admitted")
+            .count()
+    };
+
+    // The run is still starting: its runner has not opened the journal. It counts as live.
+    assert_eq!(
+        line(&gate("pause", true, id)),
+        json!({"run_id": id, "status": "starting", "gate": "paused", "changed": true})
+    );
+    let published = fs::read(&request).unwrap();
+    let again = gate("pause", false, id);
+    assert!(again.status.success(), "{}", text(&again.stderr));
+    assert_eq!(
+        text(&again.stdout),
+        format!(
+            "run {id} is already paused; talaria workflow unpause --runs-dir {} {id} lets new agent turns start. The run is still starting; its runner holds its first turn too\n",
+            runs.display()
+        )
+    );
+    assert_eq!(fs::read(&request).unwrap(), published, "one request, kept");
+    let row = listed_row(temp.path(), &runs, id);
+    assert_eq!((&row["status"], &row["gate"]), (&json!("starting"), &json!("paused")));
+    let listed = output(
+        command(temp.path(), "slow-wire.json")
+            .args(["workflow", "list", "--runs-dir"])
+            .arg(&runs),
+    );
+    assert!(
+        text(&listed.stdout).contains("  slow  starting  gate paused  agents "),
+        "{}",
+        text(&listed.stdout)
+    );
+
+    // The runner goes on, finds the request and holds its first turn.
+    launch.let_runner_through();
+    wait_for(|| gate_notes(&launch.folder) == ["runner: admission gate paused"]);
+    wait_for(|| records(&launch.folder).iter().any(|r| r["t"] == "call_intent"));
+    thread::sleep(Duration::from_millis(700));
+    assert_eq!(admitted(), 0, "a turn started while the run was paused");
+    let row = listed_row(temp.path(), &runs, id);
+    assert_eq!((&row["status"], &row["gate"]), (&json!("running"), &json!("paused")));
+
+    // Pausing changes nothing about who may write: a resume is refused as before.
+    let resumed = output(
+        command(temp.path(), "slow-wire.json")
+            .args(["workflow", "resume", "--runs-dir"])
+            .arg(&runs)
+            .arg(id),
+    );
+    assert_eq!(resumed.status.code(), Some(1), "{}", text(&resumed.stderr));
+    assert!(
+        text(&resumed.stderr).contains(&format!("run {id} is already open in another runner")),
+        "{}",
+        text(&resumed.stderr)
+    );
+    assert!(request.exists(), "the refused resume left the pause alone");
+    assert_eq!(admitted(), 0);
+
+    // Unpausing lets the waiting turn start, once.
+    assert_eq!(
+        line(&gate("unpause", true, id)),
+        json!({"run_id": id, "status": "running", "gate": "open", "changed": true})
+    );
+    assert!(!request.exists());
+    let again = gate("unpause", false, id);
+    // The run may end between the two commands; while it lives, a second unpause says so.
+    if again.status.success() {
+        assert_eq!(
+            text(&again.stdout),
+            format!("run {id} was not paused; new agent turns can start\n")
+        );
+    }
+    wait_for(|| {
+        records(&launch.folder)
+            .iter()
+            .any(|r| r["t"] == "run_finished" && r["outcome"] == "completed")
+    });
+    wait_for(|| listed_row(temp.path(), &runs, id)["status"] == "completed");
+    launch.runner_ended();
+    assert_eq!(admitted(), 1);
+    assert_eq!(
+        gate_notes(&launch.folder),
+        ["runner: admission gate paused", "runner: admission gate open"]
+    );
+    assert!(listed_row(temp.path(), &runs, id)["gate"].is_null());
+
+    // A finished run is refused plainly, and no request is left on it.
+    for verb in ["pause", "unpause"] {
+        for json in [false, true] {
+            let refused = gate(verb, json, id);
+            assert_eq!(refused.status.code(), Some(1), "{verb}");
+            assert_eq!(
+                text(&refused.stderr),
+                format!(
+                    "run {id} already finished (completed), so there is nothing to {verb}\n"
+                )
+            );
+            assert!(refused.stdout.is_empty(), "{verb}");
+            assert!(!request.exists(), "{verb}");
+        }
+        let unknown = gate(verb, false, "01ARZ3NDEKTSV4RRFFQ69G5F00");
+        assert_eq!(unknown.status.code(), Some(2), "{verb}");
+        assert!(
+            text(&unknown.stderr).starts_with("unknown run '01ARZ3NDEKTSV4RRFFQ69G5F00'"),
+            "{}",
+            text(&unknown.stderr)
+        );
+    }
+    assert_eq!(fs::read_dir(&runs).unwrap().count(), 1);
 }
 
 #[cfg(unix)]
@@ -527,6 +694,7 @@ fn list_output_shapes() {
             "profile",
             "started_at_ms",
             "status",
+            "gate",
             "agents_finished",
             "agents_total_known",
             "parked",
@@ -545,6 +713,8 @@ fn list_output_shapes() {
         assert_eq!(object.len(), fields.len());
         assert!(fields.iter().all(|field| object.contains_key(*field)));
         assert_eq!(row["warning"], Value::Null);
+        // Both runs finished: no runner holds them, so neither has an admission gate.
+        assert_eq!(row["gate"], Value::Null);
     }
     let out = output(
         command(temp.path(), "slow-wire.json")
