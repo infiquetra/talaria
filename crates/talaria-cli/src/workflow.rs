@@ -12,7 +12,12 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use talaria_workflow::{
     journal::{OnUnknown, Resolution},
-    runner::{self, ResumeRequest, RunExit, RunRequest, RunnerEvent, SpendView, StopExit, execute},
+    runner::{
+        self, ResumeRequest, RunExit, RunRequest, RunnerEvent, SpendView, StopExit,
+        control::{GateChange, GateError, request_pause, request_unpause},
+        execute,
+        runs::GateState,
+    },
     tokens::tokens_text,
 };
 
@@ -159,6 +164,11 @@ pub enum WorkflowCommand {
     List(ListArgs),
     /// Stop a running workflow.
     Stop(StopArgs),
+    /// Hold a running run's new agent turns. Turns that already started finish; nothing new
+    /// starts until `workflow unpause`.
+    Pause(GateArgs),
+    /// Let a paused run start agent turns again.
+    Unpause(GateArgs),
     /// Answer an agent call a run parked because its outcome is unknown or because it was
     /// stopped: fail it, run it again, abort the run, or use the stopped agent's next reply.
     Resolve(ResolveArgs),
@@ -293,6 +303,16 @@ pub struct StopArgs {
     pub runs_dir: Option<PathBuf>,
     #[arg(long, default_value_t = 35)]
     pub timeout: u64,
+}
+#[derive(Clone, Debug, Args)]
+pub struct GateArgs {
+    #[arg(value_name = "RUN", value_parser = required_text)]
+    pub target: String,
+    /// Print one JSON object instead of text.
+    #[arg(long)]
+    pub json: bool,
+    #[arg(long, value_parser = required_path)]
+    pub runs_dir: Option<PathBuf>,
 }
 #[derive(Clone, Copy, Debug, ValueEnum)]
 pub enum ResolutionArg {
@@ -497,6 +517,11 @@ pub fn render_list(runs: &[runner::RunSummary], json_mode: bool) -> String {
         } else {
             String::new()
         };
+        let gate = match run.gate {
+            Some(GateState::Paused) => "  gate paused",
+            Some(GateState::Unknown) => "  gate unknown",
+            Some(GateState::Open) | None => "",
+        };
         let tokens = run.tokens_spent.map_or_else(
             || "tokens -".into(),
             |v| {
@@ -520,10 +545,11 @@ pub fn render_list(runs: &[runner::RunSummary], json_mode: bool) -> String {
                 })
                 .unwrap_or_else(|| "1970-01-01T00:00:00Z".into());
         text.push_str(&format!(
-            "{}  {}  {}  agents {}/{}{}{}  {}  money {}  {}  {}\n",
+            "{}  {}  {}{}  agents {}/{}{}{}  {}  money {}  {}  {}\n",
             safe(&run.run_id),
             safe(&run.name),
             run.status.label(),
+            gate,
             run.agents_finished,
             run.agents_total_known,
             parked,
@@ -1367,6 +1393,8 @@ pub async fn run(args: WorkflowArgs) -> u8 {
                 ),
             }
         }
+        WorkflowCommand::Pause(args) => gate_command(args, true),
+        WorkflowCommand::Unpause(args) => gate_command(args, false),
         WorkflowCommand::Resolve(args) => {
             let resolution = match args.resolution {
                 ResolutionArg::Fail => Resolution::Fail,
@@ -1449,6 +1477,68 @@ fn agent_error(e: runner::agents::AgentError) -> u8 {
 fn print(text: &str) -> u8 {
     match io::stdout().write_all(text.as_bytes()) {
         Ok(()) => 0,
+        Err(e) => fail(e, 1),
+    }
+}
+pub(crate) fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .and_then(|since| i64::try_from(since.as_millis()).ok())
+        .unwrap_or_default()
+}
+/// What `workflow pause` or `workflow unpause` says about the gate it left.
+fn gate_text(change: &GateChange, flag: &str) -> String {
+    let id = safe(&change.run_id);
+    let unpause = format!("talaria workflow unpause{flag} {id}");
+    let mut text = match (change.gate, change.changed) {
+        (GateState::Paused, true) => format!(
+            "paused run {id}: agent turns that already started will finish, and no new turn starts until {unpause}"
+        ),
+        (GateState::Paused, false) => {
+            format!("run {id} is already paused; {unpause} lets new agent turns start")
+        }
+        (GateState::Open, true) => format!("unpaused run {id}: new agent turns can start again"),
+        // A request reports the gate as paused or open, never as unknown.
+        (GateState::Open | GateState::Unknown, false) | (GateState::Unknown, true) => {
+            format!("run {id} was not paused; new agent turns can start")
+        }
+    };
+    if change.status == runner::RunStatus::Starting && change.gate == GateState::Paused {
+        text.push_str(". The run is still starting; its runner holds its first turn too");
+    }
+    text.push('\n');
+    text
+}
+/// The runs directory flag that makes a later command find the run of `change` by its id. It
+/// comes from where the run's folder is, which is not the configured runs directory when the
+/// run was named by a path.
+fn runs_flag_of(change: &GateChange) -> String {
+    custom_runs_dir_flag(change.run_dir.parent())
+}
+fn gate_json(change: &GateChange) -> Value {
+    json!({
+        "run_id": change.run_id,
+        "status": change.status,
+        "gate": change.gate,
+        "changed": change.changed,
+    })
+}
+fn gate_command(args: GateArgs, pause: bool) -> u8 {
+    let runs = runner::runs_dir(args.runs_dir.as_deref());
+    let result = if pause {
+        request_pause(&runs, &args.target, now_ms())
+    } else {
+        request_unpause(&runs, &args.target)
+    };
+    match result {
+        Ok(change) if args.json => print(&format!("{}\n", gate_json(&change))),
+        Ok(change) => print(&gate_text(&change, &runs_flag_of(&change))),
+        Err(
+            e @ GateError::Target(
+                runner::FindError::UnknownId { .. } | runner::FindError::NotAFolder { .. },
+            ),
+        ) => fail(e, 2),
         Err(e) => fail(e, 1),
     }
 }
@@ -2016,5 +2106,297 @@ mod waiting_for_reply_tests {
             "{text}"
         );
         assert!(text.contains("Nothing else ends this wait"), "{text}");
+    }
+}
+
+#[cfg(test)]
+mod gate_command_tests {
+    use super::*;
+
+    const RUN: &str = "01ARZ3NDEKTSV4RRFFQ69G5FAV";
+
+    fn words(parts: &[&str]) -> Vec<String> {
+        parts.iter().map(|part| part.to_string()).collect()
+    }
+    /// A runs directory with one run that started, and that finished when `finished` is set.
+    fn runs_with(finished: bool) -> (tempfile::TempDir, PathBuf) {
+        let runs = tempfile::tempdir().unwrap();
+        let run = runs.path().join(RUN);
+        fs::create_dir(&run).unwrap();
+        fs::write(run.join("run.lock"), "").unwrap();
+        fs::write(
+            run.join("manifest.json"),
+            json!({"v":1,"run_id":RUN,"created_at_ms":1000,
+                "workflow":{"name":"fixture","script_sha256":"b".repeat(64)},"args":null,
+                "started_at_ms":1000,"seed":7,"profile":"fixture","on_unknown":"wait",
+                "talaria_version":"0.7.0","hermes":{},"roster":{},"approval_policy":{}})
+            .to_string(),
+        )
+        .unwrap();
+        let mut journal = format!(
+            "{}\n",
+            json!({"v":1,"seq":1,"at_ms":1000,"t":"run_started","run_id":RUN,
+                "script_sha256":"b".repeat(64)})
+        );
+        if finished {
+            journal.push_str(&format!(
+                "{}\n",
+                json!({"v":1,"seq":2,"at_ms":2000,"t":"run_finished","outcome":"completed",
+                    "summary":{"completed":0,"failed":0,"skipped":0,"parked":0,"unfinished":0}})
+            ));
+        }
+        fs::write(run.join("journal.jsonl"), journal).unwrap();
+        (runs, run)
+    }
+    fn runner_of(run: &Path) -> File {
+        let holder = File::options()
+            .read(true)
+            .write(true)
+            .open(run.join("run.lock"))
+            .unwrap();
+        holder.try_lock().unwrap();
+        holder
+    }
+    fn gate(runs: &Path, verb: &str, target: &str, json: bool) -> u8 {
+        let runs = runs.to_string_lossy().into_owned();
+        let mut parts = vec!["workflow", verb, target, "--runs-dir", runs.as_str()];
+        if json {
+            parts.push("--json");
+        }
+        match parse(&words(&parts)).unwrap().command {
+            WorkflowCommand::Pause(args) => gate_command(args, true),
+            WorkflowCommand::Unpause(args) => gate_command(args, false),
+            other => panic!("not a gate command: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn pause_and_unpause_take_a_run_and_the_usual_flags() {
+        let WorkflowCommand::Pause(args) = parse(&words(&[
+            "workflow",
+            "pause",
+            RUN,
+            "--json",
+            "--runs-dir",
+            "/runs",
+        ]))
+        .unwrap()
+        .command
+        else {
+            panic!()
+        };
+        assert_eq!(args.target, RUN);
+        assert!(args.json);
+        assert_eq!(args.runs_dir.as_deref(), Some(Path::new("/runs")));
+        let WorkflowCommand::Unpause(args) = parse(&words(&["workflow", "unpause", RUN]))
+            .unwrap()
+            .command
+        else {
+            panic!()
+        };
+        assert_eq!(args.target, RUN);
+        assert!(!args.json && args.runs_dir.is_none());
+        for verb in ["pause", "unpause"] {
+            assert!(parse(&words(&["workflow", verb])).is_err(), "{verb}");
+            assert!(parse(&words(&["workflow", verb, ""])).is_err(), "{verb}");
+        }
+    }
+
+    #[test]
+    fn the_commands_exit_zero_on_a_live_run_and_refuse_finished_and_unknown_runs() {
+        let (runs, run) = runs_with(false);
+        let request = run.join("control/pause.json");
+        // Nobody runs it yet: nothing to pause, and nothing written.
+        assert_eq!(gate(runs.path(), "pause", RUN, false), 1);
+        assert!(!request.exists());
+        let _runner = runner_of(&run);
+        for json in [false, true] {
+            assert_eq!(gate(runs.path(), "pause", RUN, json), 0);
+            assert!(request.exists());
+            assert_eq!(gate(runs.path(), "pause", RUN, json), 0, "asked twice");
+            assert!(request.exists());
+            assert_eq!(gate(runs.path(), "unpause", RUN, json), 0);
+            assert!(!request.exists());
+            assert_eq!(gate(runs.path(), "unpause", RUN, json), 0, "asked twice");
+        }
+        // The run's folder is as good a name for it as its id.
+        assert_eq!(gate(runs.path(), "pause", &run.to_string_lossy(), false), 0);
+        assert!(request.exists());
+
+        let (runs, run) = runs_with(true);
+        for verb in ["pause", "unpause"] {
+            assert_eq!(gate(runs.path(), verb, RUN, false), 1, "{verb}");
+            assert!(!run.join("control/pause.json").exists(), "{verb}");
+            assert_eq!(
+                gate(runs.path(), verb, "01ARZ3NDEKTSV4RRFFQ69G5F00", true),
+                2,
+                "{verb}"
+            );
+        }
+        assert_eq!(
+            fs::read_dir(runs.path()).unwrap().count(),
+            1,
+            "an unknown run made no folder"
+        );
+    }
+
+    #[test]
+    fn the_text_says_what_the_gate_is_and_how_to_open_it() {
+        let change = |gate, changed, status| GateChange {
+            run_id: RUN.into(),
+            gate,
+            changed,
+            status,
+            run_dir: PathBuf::from("/runs").join(RUN),
+        };
+        let running = runner::RunStatus::Running;
+        assert_eq!(
+            gate_text(&change(GateState::Paused, true, running), ""),
+            format!(
+                "paused run {RUN}: agent turns that already started will finish, and no new turn starts until talaria workflow unpause {RUN}\n"
+            )
+        );
+        assert_eq!(
+            gate_text(
+                &change(GateState::Paused, false, running),
+                " --runs-dir /runs"
+            ),
+            format!(
+                "run {RUN} is already paused; talaria workflow unpause --runs-dir /runs {RUN} lets new agent turns start\n"
+            )
+        );
+        assert_eq!(
+            gate_text(&change(GateState::Open, true, running), ""),
+            format!("unpaused run {RUN}: new agent turns can start again\n")
+        );
+        assert_eq!(
+            gate_text(&change(GateState::Open, false, running), ""),
+            format!("run {RUN} was not paused; new agent turns can start\n")
+        );
+        let starting = runner::RunStatus::Starting;
+        assert!(
+            gate_text(&change(GateState::Paused, true, starting), "")
+                .ends_with(". The run is still starting; its runner holds its first turn too\n")
+        );
+        assert!(
+            !gate_text(&change(GateState::Open, true, starting), "").contains("still starting")
+        );
+        // A run id is somebody's folder name: it cannot draw on the terminal.
+        let odd = GateChange {
+            run_id: "a\u{1b}[2Jb\nc".into(),
+            ..change(GateState::Open, true, running)
+        };
+        let text = gate_text(&odd, "");
+        assert!(!text.contains('\u{1b}'), "{text:?}");
+        assert_eq!(text.matches('\n').count(), 1, "{text:?}");
+    }
+
+    #[test]
+    fn the_json_names_the_run_its_status_its_gate_and_whether_anything_changed() {
+        let line = gate_json(&GateChange {
+            run_id: RUN.into(),
+            gate: GateState::Paused,
+            changed: true,
+            status: runner::RunStatus::Parked,
+            run_dir: PathBuf::from("/runs").join(RUN),
+        });
+        assert_eq!(
+            line,
+            json!({"run_id": RUN, "status": "parked", "gate": "paused", "changed": true})
+        );
+        let line = gate_json(&GateChange {
+            run_id: RUN.into(),
+            gate: GateState::Open,
+            changed: false,
+            status: runner::RunStatus::Starting,
+            run_dir: PathBuf::from("/runs").join(RUN),
+        });
+        assert_eq!(
+            line,
+            json!({"run_id": RUN, "status": "starting", "gate": "open", "changed": false})
+        );
+    }
+
+    #[test]
+    fn the_list_marks_a_paused_run_and_its_json_carries_the_gate() {
+        let (runs, run) = runs_with(false);
+        let row = |json: bool| render_list(&runner::discover_runs(runs.path()), json);
+        let gate_of =
+            |text: String| serde_json::from_str::<Value>(&text).unwrap()[0]["gate"].clone();
+        // No runner: no gate, and the line is the one a reader already knows.
+        assert!(
+            row(false).contains("  fixture  interrupted  agents 0/0  "),
+            "{}",
+            row(false)
+        );
+        assert_eq!(gate_of(row(true)), Value::Null);
+        let _runner = runner_of(&run);
+        assert!(
+            row(false).contains("  fixture  running  agents 0/0  "),
+            "{}",
+            row(false)
+        );
+        assert_eq!(gate_of(row(true)), json!("open"));
+        assert_eq!(gate(runs.path(), "pause", RUN, false), 0);
+        assert!(
+            row(false).contains("  fixture  running  gate paused  agents 0/0  "),
+            "{}",
+            row(false)
+        );
+        assert_eq!(gate_of(row(true)), json!("paused"));
+        assert_eq!(gate(runs.path(), "unpause", RUN, false), 0);
+        assert!(!row(false).contains("gate"), "{}", row(false));
+        assert_eq!(gate_of(row(true)), json!("open"));
+        // A request that cannot be read: the list says that it does not know.
+        fs::create_dir_all(run.join("control/pause.json")).unwrap();
+        assert!(
+            row(false).contains("  fixture  running  gate unknown  agents 0/0  "),
+            "{}",
+            row(false)
+        );
+        assert_eq!(gate_of(row(true)), json!("unknown"));
+    }
+
+    #[test]
+    fn the_unpause_hint_names_the_runs_directory_the_run_is_really_in() {
+        // The run was named by its folder, which is not in the configured runs directory.
+        let (runs, run) = runs_with(false);
+        let _runner = runner_of(&run);
+        let elsewhere = tempfile::tempdir().unwrap();
+        let change = request_pause(elsewhere.path(), &run.to_string_lossy(), 5).unwrap();
+        let resolved = fs::canonicalize(runs.path()).unwrap();
+        let flag = runs_flag_of(&change);
+        assert_eq!(flag, format!(" --runs-dir {}", resolved.display()));
+        let said = gate_text(&change, &flag);
+        assert!(
+            said.contains(&format!(
+                "talaria workflow unpause --runs-dir {} {RUN}",
+                resolved.display()
+            )),
+            "{said}"
+        );
+        // The command the hint gives finds the run and opens its gate.
+        assert_eq!(gate(&resolved, "unpause", RUN, false), 0);
+        assert!(!run.join("control/pause.json").exists());
+        // With the wrong runs directory, as the hint used to have it, the run is not found.
+        assert_eq!(gate(elsewhere.path(), "unpause", RUN, false), 2);
+    }
+
+    #[test]
+    fn a_control_folder_that_is_a_link_fails_the_command_and_touches_nothing() {
+        #[cfg(unix)]
+        {
+            let (runs, run) = runs_with(false);
+            let _runner = runner_of(&run);
+            let elsewhere = tempfile::tempdir().unwrap();
+            let file = elsewhere.path().join("pause.json");
+            fs::write(&file, "somebody else's file").unwrap();
+            std::os::unix::fs::symlink(elsewhere.path(), run.join("control")).unwrap();
+            for verb in ["pause", "unpause"] {
+                assert_eq!(gate(runs.path(), verb, RUN, false), 1, "{verb}");
+                assert_eq!(fs::read_to_string(&file).unwrap(), "somebody else's file");
+                assert_eq!(fs::read_dir(elsewhere.path()).unwrap().count(), 1, "{verb}");
+            }
+        }
     }
 }

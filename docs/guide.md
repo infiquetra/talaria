@@ -87,7 +87,7 @@ Use `/config` for Hermes settings and `/configure` to prepare supported changes.
 
 ## Workflows
 
-Workflows are durable runs that can be detached and resumed. See the [workflow guide](workflows/runner.md) and inspect `talaria workflow --help` for run, resume, list and stop commands. Built-in workflow details are in [built-ins](workflows/builtins.md).
+Workflows are durable runs that can be detached and resumed. See the [workflow guide](workflows/runner.md) and inspect `talaria workflow --help` for run, resume, list, pause, unpause and stop commands. `talaria workflow pause <run>` holds a running run's new agent turns while the turns that already started finish, and `talaria workflow unpause <run>` lets new turns start again; `talaria workflow list` marks a paused run with `gate paused`. `talaria workflow worktrees prune` shows which agent worktrees of old completed runs it would remove, and removes them only with `--apply`; see [worktrees](workflows/worktrees.md). Built-in workflow details are in [built-ins](workflows/builtins.md).
 
 ## Scripts and automation
 

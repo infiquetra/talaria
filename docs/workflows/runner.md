@@ -354,6 +354,28 @@ a scheduler permit; already admitted work and reattachments continue. Removing `
 resumes fresh admissions. Restart files remain pending until the next resume; completed and
 skipped calls remain kept. No second stop file or gateway-wide pause operation exists.
 
+`workflow pause <run>` publishes `pause.json` and `workflow unpause <run>` removes it: the same
+request the progress view's pause key writes. Both are safe to repeat. A second pause leaves
+the first request as it was written, and an unpause with no request changes nothing. With
+`--json` each prints one object with `run_id`, `status`, `gate` (`paused` or `open`) and
+`changed`. They act on a run a runner holds. That includes a run that is still `starting`,
+whose runner reads the request before its first turn, and a parked run whose runner is still
+there. A pause holds from the moment the command reports it: the runner reads the request
+file each time it is about to admit a turn, not only when it next looks at its control folder,
+so a turn that becomes free right after the command returns still waits. A finished run is
+refused with exit code 1 and keeps no request, even one somebody left there; so is a run no
+runner holds, which `workflow resume` starts with its gate open. An unknown run exits with
+code 2. `workflow list` shows `gate paused` after the status of a paused run, and each JSON row
+carries `gate` as `"paused"`, `"open"`, `"unknown"` when the request file cannot be read, or
+`null` when no runner holds the run. Pausing does not change who may write the run: `workflow
+resume` refuses a run another runner holds exactly as before.
+
+A request is written to, read from and removed from the run's own `control` folder only. When
+`control` or `pause.json` is a link, or anything other than a folder and a regular file,
+both commands fail with exit code 1 and neither the link nor what it points at is touched.
+When a pause was named by the run's folder instead of its id, the unpause command it prints
+carries the `--runs-dir` that folder is in.
+
 `workflow stop` writes `stop.json` and waits for confirmation. The runner cancels the engine,
 consumes the request, stops each targeted session once, then polls terminal receipts within
 the 30-second settlement bound. It journals an aborted finish and atomically writes
@@ -406,8 +428,8 @@ Folders with run artifacts but corrupt or missing files produce one `unreadable`
 an explicit warning; unrelated folders are ignored. Unreadable top-level directories fail
 instead of appearing to be empty histories.
 
-The JSON array always includes `run_id`, `name`, `profile`, `started_at_ms`, `status`,
-`agents_finished`, `agents_total_known`, `parked`, `tokens_spent`, `cache_read_tokens`,
+The JSON array always includes `run_id`, `name`, `profile`, `started_at_ms`, `status`, `gate`
+(null unless a runner holds the run), `agents_finished`, `agents_total_known`, `parked`, `tokens_spent`, `cache_read_tokens`,
 `cache_unknown_turns`, `money_spent_usd`, `run_dir`, and `warning` (including null). Token spend
 comes from settled usage. `tokens_spent` leaves out cache reads, which `cache_read_tokens` gives
 on their own; `cache_unknown_turns` counts settled turns whose cache reads Hermes did not report,

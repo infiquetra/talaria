@@ -184,9 +184,9 @@ fn detach_outlives_parent() {
     assert_eq!(actual, expected);
 }
 
-/// The status `workflow list --json` gives the run, read fresh.
+/// The row `workflow list --json` gives the run, read fresh.
 #[cfg(unix)]
-fn listed_status(home: &Path, runs: &Path, id: &str) -> String {
+fn listed_row(home: &Path, runs: &Path, id: &str) -> Value {
     let out = output(
         command(home, "signal-wire.json")
             .args(["workflow", "list", "--json", "--runs-dir"])
@@ -198,7 +198,13 @@ fn listed_status(home: &Path, runs: &Path, id: &str) -> String {
         .unwrap()
         .iter()
         .find(|row| row["run_id"] == id)
-        .unwrap_or_else(|| panic!("run {id} is not listed: {rows}"))["status"]
+        .unwrap_or_else(|| panic!("run {id} is not listed: {rows}"))
+        .clone()
+}
+/// The status `workflow list --json` gives the run, read fresh.
+#[cfg(unix)]
+fn listed_status(home: &Path, runs: &Path, id: &str) -> String {
+    listed_row(home, runs, id)["status"]
         .as_str()
         .unwrap()
         .to_owned()
@@ -225,6 +231,10 @@ impl HeldLaunch {
     /// Start `workflow run --detach`, let the launching command through, and return once it
     /// has exited. Its runner is then alive and waits for the roster.
     fn start(home: &Path, runs: &Path, name: &str) -> Self {
+        Self::start_with(home, runs, name, "signal-wire.json", "scripts/two.js")
+    }
+    /// [`Self::start`] for the script and the gateway replies of the caller's choice.
+    fn start_with(home: &Path, runs: &Path, name: &str, wire: &str, script: &str) -> Self {
         let roster = home.join(name);
         assert!(
             Command::new("mkfifo")
@@ -248,7 +258,7 @@ impl HeldLaunch {
                 let _ = writer.write_all(&roster);
             }
         });
-        let mut child = command(home, "signal-wire.json")
+        let mut child = command(home, wire)
             .env("TALARIA_WORKFLOW_MOCK_ROSTER", &roster)
             .args([
                 "workflow",
@@ -260,7 +270,7 @@ impl HeldLaunch {
                 "--runs-dir",
             ])
             .arg(runs)
-            .arg(fixture("scripts/two.js"))
+            .arg(fixture(script))
             .spawn()
             .unwrap();
         let_one_through.send(()).unwrap();
@@ -324,6 +334,11 @@ impl HeldLaunch {
         if let Some(runner) = self.runner.take() {
             let _ = rustix::process::kill_process(runner, rustix::process::Signal::KILL);
         }
+    }
+    /// The runner ended by itself. Nothing is left to kill, and its process number may by now
+    /// belong to another process.
+    fn runner_ended(&self) {
+        self.runner.take();
     }
 }
 #[cfg(unix)]
@@ -422,6 +437,376 @@ fn a_detached_run_lists_as_starting_until_its_runner_opens_the_journal() {
     // A runner that dies after it opened the journal still leaves an interrupted run.
     first.kill_runner();
     wait_for(|| listed_status(temp.path(), &runs, &first.id) == "interrupted");
+}
+
+/// The runner's notes about its admission gate, in the order it journaled them.
+#[cfg(unix)]
+fn gate_notes(folder: &Path) -> Vec<String> {
+    records(folder)
+        .iter()
+        .filter(|r| r["t"] == "engine")
+        .filter_map(|r| r["event"]["message"].as_str())
+        .filter(|message| message.starts_with("runner: admission gate"))
+        .map(str::to_owned)
+        .collect()
+}
+
+#[cfg(unix)]
+#[test]
+fn a_run_paused_from_the_command_line_admits_nothing_until_unpaused_and_then_runs_once() {
+    let temp = tempfile::tempdir().unwrap();
+    let runs = temp.path().join("runs");
+    let launch = HeldLaunch::start_with(
+        temp.path(),
+        &runs,
+        "roster.pipe",
+        "slow-wire.json",
+        "scripts/slow.js",
+    );
+    let id = launch.id.as_str();
+    let request = launch.folder.join("control/pause.json");
+    let gate = |verb: &str, json: bool, target: &str| {
+        let mut cmd = command(temp.path(), "slow-wire.json");
+        cmd.args(["workflow", verb, "--runs-dir"]).arg(&runs);
+        if json {
+            cmd.arg("--json");
+        }
+        output(cmd.arg(target))
+    };
+    let line = |out: &Output| -> Value {
+        assert!(out.status.success(), "{}", text(&out.stderr));
+        serde_json::from_slice(&out.stdout).unwrap()
+    };
+    let admitted = || {
+        records(&launch.folder)
+            .iter()
+            .filter(|r| r["t"] == "turn_admitted")
+            .count()
+    };
+
+    // The run is still starting: its runner has not opened the journal. It counts as live.
+    assert_eq!(
+        line(&gate("pause", true, id)),
+        json!({"run_id": id, "status": "starting", "gate": "paused", "changed": true})
+    );
+    let published = fs::read(&request).unwrap();
+    let again = gate("pause", false, id);
+    assert!(again.status.success(), "{}", text(&again.stderr));
+    let runs_resolved = fs::canonicalize(&runs).unwrap();
+    let hint = format!(
+        "talaria workflow unpause --runs-dir {} {id}",
+        runs_resolved.display()
+    );
+    assert_eq!(
+        text(&again.stdout),
+        format!(
+            "run {id} is already paused; {hint} lets new agent turns start. The run is still starting; its runner holds its first turn too\n"
+        )
+    );
+    assert_eq!(fs::read(&request).unwrap(), published, "one request, kept");
+    // Named by its folder with no runs directory given, the run gets the same hint: the one
+    // that finds it, not one that looks in the default runs directory.
+    let by_folder = output(
+        command(temp.path(), "slow-wire.json")
+            .args(["workflow", "pause"])
+            .arg(&launch.folder),
+    );
+    assert!(by_folder.status.success(), "{}", text(&by_folder.stderr));
+    assert!(
+        text(&by_folder.stdout).contains(&hint),
+        "{}",
+        text(&by_folder.stdout)
+    );
+    assert_eq!(fs::read(&request).unwrap(), published, "one request, kept");
+    let row = listed_row(temp.path(), &runs, id);
+    assert_eq!((&row["status"], &row["gate"]), (&json!("starting"), &json!("paused")));
+    let listed = output(
+        command(temp.path(), "slow-wire.json")
+            .args(["workflow", "list", "--runs-dir"])
+            .arg(&runs),
+    );
+    assert!(
+        text(&listed.stdout).contains("  slow  starting  gate paused  agents "),
+        "{}",
+        text(&listed.stdout)
+    );
+
+    // The runner goes on, finds the request and holds its first turn.
+    launch.let_runner_through();
+    wait_for(|| gate_notes(&launch.folder) == ["runner: admission gate paused"]);
+    wait_for(|| records(&launch.folder).iter().any(|r| r["t"] == "call_intent"));
+    thread::sleep(Duration::from_millis(700));
+    assert_eq!(admitted(), 0, "a turn started while the run was paused");
+    let row = listed_row(temp.path(), &runs, id);
+    assert_eq!((&row["status"], &row["gate"]), (&json!("running"), &json!("paused")));
+
+    // Pausing changes nothing about who may write: a resume is refused as before.
+    let resumed = output(
+        command(temp.path(), "slow-wire.json")
+            .args(["workflow", "resume", "--runs-dir"])
+            .arg(&runs)
+            .arg(id),
+    );
+    assert_eq!(resumed.status.code(), Some(1), "{}", text(&resumed.stderr));
+    assert!(
+        text(&resumed.stderr).contains(&format!("run {id} is already open in another runner")),
+        "{}",
+        text(&resumed.stderr)
+    );
+    assert!(request.exists(), "the refused resume left the pause alone");
+    assert_eq!(admitted(), 0);
+
+    // Unpausing lets the waiting turn start, once. The command is the one the hint printed.
+    assert!(!hint.contains('\''), "the hint needs no shell to read: {hint}");
+    let printed: Vec<&str> = hint.split(' ').skip(1).collect();
+    let unpaused = output(
+        command(temp.path(), "slow-wire.json")
+            .args(&printed)
+            .arg("--json"),
+    );
+    assert_eq!(
+        line(&unpaused),
+        json!({"run_id": id, "status": "running", "gate": "open", "changed": true})
+    );
+    assert!(!request.exists());
+    let again = gate("unpause", false, id);
+    // The run may end between the two commands; while it lives, a second unpause says so.
+    if again.status.success() {
+        assert_eq!(
+            text(&again.stdout),
+            format!("run {id} was not paused; new agent turns can start\n")
+        );
+    }
+    wait_for(|| {
+        records(&launch.folder)
+            .iter()
+            .any(|r| r["t"] == "run_finished" && r["outcome"] == "completed")
+    });
+    wait_for(|| listed_row(temp.path(), &runs, id)["status"] == "completed");
+    launch.runner_ended();
+    assert_eq!(admitted(), 1);
+    assert_eq!(
+        gate_notes(&launch.folder),
+        ["runner: admission gate paused", "runner: admission gate open"]
+    );
+    assert!(listed_row(temp.path(), &runs, id)["gate"].is_null());
+
+    // A finished run is refused plainly, and no request is left on it.
+    for verb in ["pause", "unpause"] {
+        for json in [false, true] {
+            let refused = gate(verb, json, id);
+            assert_eq!(refused.status.code(), Some(1), "{verb}");
+            assert_eq!(
+                text(&refused.stderr),
+                format!(
+                    "run {id} already finished (completed), so there is nothing to {verb}\n"
+                )
+            );
+            assert!(refused.stdout.is_empty(), "{verb}");
+            assert!(!request.exists(), "{verb}");
+        }
+        let unknown = gate(verb, false, "01ARZ3NDEKTSV4RRFFQ69G5F00");
+        assert_eq!(unknown.status.code(), Some(2), "{verb}");
+        assert!(
+            text(&unknown.stderr).starts_with("unknown run '01ARZ3NDEKTSV4RRFFQ69G5F00'"),
+            "{}",
+            text(&unknown.stderr)
+        );
+    }
+    assert_eq!(fs::read_dir(&runs).unwrap().count(), 1);
+}
+
+fn git(repo: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(["-c", "user.name=Test", "-c", "user.email=test@example.invalid"])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "git {args:?}: {}", text(&out.stderr));
+    text(&out.stdout).trim().to_owned()
+}
+
+/// A run in `runs` that ended with `outcome` a moment after the start of 1970, with one clean
+/// agent worktree of `repo`. Returns the worktree's folder and its branch.
+fn ended_run_with_worktree(
+    runs: &Path,
+    repo: &Path,
+    number: u32,
+    outcome: &str,
+) -> (PathBuf, PathBuf, String) {
+    let id = folders::id(number);
+    let dir = folders::folder(
+        runs,
+        &id,
+        i64::from(number),
+        &[folders::started(&id), folders::finished(outcome)],
+    );
+    fs::write(dir.join("run.lock"), "").unwrap();
+    fs::write(dir.join("launch.json"), json!({"cwd": repo}).to_string()).unwrap();
+    fs::write(
+        dir.join("outcome.json"),
+        json!({"v":1,"outcome":outcome,"finished_at_ms":1,
+            "summary":{"completed":0,"failed":0,"skipped":0,"parked":0,"unfinished":0}})
+        .to_string(),
+    )
+    .unwrap();
+    let tree = talaria_workflow::worktree::GitWorktrees::new(dir.clone(), repo.to_owned(), id.clone())
+        .for_call(&"a".repeat(64), 0)
+        .unwrap();
+    (dir, tree, format!("talaria/wf/{id}/{}-0", "a".repeat(64)))
+}
+
+#[test]
+fn prune_shows_first_and_on_apply_keeps_whatever_changed_since_it_was_shown() {
+    let temp = tempfile::tempdir().unwrap();
+    let repo = temp.path().join("repo");
+    fs::create_dir(&repo).unwrap();
+    git(&repo, &["init", "-b", "main"]);
+    fs::write(repo.join(".gitignore"), "*.env\n").unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-m", "base"]);
+    let runs = temp.path().join("runs");
+    let (_, steady, steady_branch) = ended_run_with_worktree(&runs, &repo, 1, "completed");
+    let (taken_dir, taken, taken_branch) = ended_run_with_worktree(&runs, &repo, 2, "completed");
+    let (_, littered, littered_branch) = ended_run_with_worktree(&runs, &repo, 3, "completed");
+    let (_, failed, failed_branch) = ended_run_with_worktree(&runs, &repo, 4, "failed");
+    let saved = format!("{failed_branch}-saved");
+    git(&repo, &["branch", &saved, &failed_branch]);
+    let saved_tip = git(&repo, &["rev-parse", &saved]);
+    let has_branch = |name: &str| !git(&repo, &["branch", "--list", name]).is_empty();
+    let prune = |extra: &[&str]| {
+        let out = output(
+            command(temp.path(), "slow-wire.json")
+                .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+                .args(["workflow", "worktrees", "prune", "--runs-dir"])
+                .arg(&runs)
+                .args(extra),
+        );
+        assert!(out.status.success(), "{}", text(&out.stderr));
+        assert!(out.stderr.is_empty(), "{}", text(&out.stderr));
+        text(&out.stdout)
+    };
+    let entries = |body: &str| -> Vec<Value> {
+        let body: Value = serde_json::from_str(body).unwrap();
+        assert_eq!(body["warnings"], json!([]), "{body}");
+        body["entries"].as_array().unwrap().clone()
+    };
+    let of = |entries: &[Value], tree: &Path| -> Value {
+        entries
+            .iter()
+            .find(|row| row["path"] == tree.to_string_lossy().as_ref())
+            .unwrap_or_else(|| panic!("no entry for {}", tree.display()))
+            .clone()
+    };
+    let all_there = || {
+        for (tree, branch) in [
+            (&steady, &steady_branch),
+            (&taken, &taken_branch),
+            (&littered, &littered_branch),
+            (&failed, &failed_branch),
+        ] {
+            assert!(tree.exists() && has_branch(branch), "{}", tree.display());
+        }
+    };
+
+    // Without --apply, and with the explicit --dry-run, everything is decided and nothing goes.
+    for preview in [&[][..], &["--dry-run"]] {
+        let said = prune(preview);
+        assert!(
+            said.starts_with("Preview: nothing is changed. Run it again with --apply"),
+            "{said}"
+        );
+        for (tree, branch) in [
+            (&steady, &steady_branch),
+            (&taken, &taken_branch),
+            (&littered, &littered_branch),
+        ] {
+            assert!(
+                said.contains(&format!(
+                    "would remove {} (agent unknown) and branch {branch}\n",
+                    tree.display()
+                )),
+                "{said}"
+            );
+        }
+        assert!(
+            said.contains(&format!(
+                "kept {} (agent unknown): the run did not complete (status failed)\n",
+                failed.display()
+            )),
+            "{said}"
+        );
+        assert!(said.contains("Would remove 3, 1 kept, 0 failed. "), "{said}");
+        all_there();
+    }
+    let shown = entries(&prune(&["--json"]));
+    assert_eq!(shown.len(), 4);
+    for tree in [&steady, &taken, &littered] {
+        assert_eq!(of(&shown, tree)["action"], "would_remove");
+    }
+    all_there();
+
+    // After the preview a runner takes one run, and an ignored file appears in another's folder.
+    let runner = fs::File::options()
+        .read(true)
+        .write(true)
+        .open(taken_dir.join("run.lock"))
+        .unwrap();
+    runner.try_lock().unwrap();
+    fs::write(littered.join("local.env"), "KEY=1").unwrap();
+
+    let body = prune(&["--apply", "--json"]);
+    let applied = entries(&body);
+    assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["apply"], true);
+    assert_eq!(of(&applied, &steady)["action"], "removed");
+    assert!(!steady.exists() && !has_branch(&steady_branch));
+    let kept = of(&applied, &taken);
+    assert_eq!(kept["action"], "kept");
+    assert_eq!(kept["reasons"], json!(["a runner holds the run's lock"]));
+    let kept = of(&applied, &littered);
+    assert_eq!(kept["action"], "kept");
+    assert_eq!(
+        kept["reasons"],
+        json!(["holds 1 ignored file or folder that removal would delete (not verified build output)"])
+    );
+    let kept = of(&applied, &failed);
+    assert_eq!(kept["action"], "kept");
+    assert_eq!(kept["run_status"], "failed");
+    assert_eq!(kept["reasons"], json!(["the run did not complete (status failed)"]));
+    assert!(taken.exists() && has_branch(&taken_branch));
+    assert!(littered.join("local.env").exists() && has_branch(&littered_branch));
+
+    // Applying again removes nothing more, and says why each one stays.
+    let said = prune(&["--apply"]);
+    assert!(!said.contains("Preview"), "{said}");
+    assert!(
+        said.contains(&format!(
+            "kept {} (agent unknown): a runner holds the run's lock\n",
+            taken.display()
+        )),
+        "{said}"
+    );
+    assert!(said.contains("Removed 0, 3 kept, 0 failed. "), "{said}");
+    assert!(taken.exists() && littered.exists() && failed.exists());
+
+    // An age the runs have not reached keeps them even when nothing else does.
+    runner.unlock().unwrap();
+    fs::remove_file(littered.join("local.env")).unwrap();
+    let said = prune(&["--apply", "--older-than", "40000d"]);
+    assert!(said.contains("Removed 0, 3 kept, 0 failed. "), "{said}");
+    assert!(said.contains("only runs that finished at least 40000 days ago are pruned"), "{said}");
+
+    // Left alone, the two go. The failed run and its saved branch never do.
+    let said = prune(&["--apply"]);
+    assert!(said.contains("Removed 2, 1 kept, 0 failed. "), "{said}");
+    assert!(!taken.exists() && !has_branch(&taken_branch));
+    assert!(!littered.exists() && !has_branch(&littered_branch));
+    assert!(failed.exists() && has_branch(&failed_branch));
+    assert_eq!(git(&repo, &["rev-parse", &saved]), saved_tip);
+    let said = prune(&["--apply"]);
+    assert!(said.contains("Removed 0, 1 kept, 0 failed. "), "{said}");
 }
 
 #[cfg(unix)]
@@ -527,6 +912,7 @@ fn list_output_shapes() {
             "profile",
             "started_at_ms",
             "status",
+            "gate",
             "agents_finished",
             "agents_total_known",
             "parked",
@@ -545,6 +931,8 @@ fn list_output_shapes() {
         assert_eq!(object.len(), fields.len());
         assert!(fields.iter().all(|field| object.contains_key(*field)));
         assert_eq!(row["warning"], Value::Null);
+        // Both runs finished: no runner holds them, so neither has an admission gate.
+        assert_eq!(row["gate"], Value::Null);
     }
     let out = output(
         command(temp.path(), "slow-wire.json")

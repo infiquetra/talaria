@@ -3,9 +3,13 @@
 use crate::journal::RunDir;
 use serde::{Deserialize, Serialize};
 use std::{
-    fs::{self, File},
-    io::{self, Write},
+    fs,
+    io::{self, Read, Write},
+    path::{Path, PathBuf},
 };
+
+/// More than any control request holds. A larger file is not one.
+const REQUEST_LIMIT: u64 = 4096;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ControlRequest {
@@ -39,6 +43,22 @@ pub enum ControlError {
     Io(#[from] io::Error),
     #[error("invalid agent key: {0}")]
     BadKey(String),
+    /// The run's control folder, or a request in it, is a link or another kind of file. A
+    /// write or a removal through it could land outside the run, so nothing was done.
+    #[error("{0}")]
+    NotInRun(String),
+}
+/// What the pause request file of a run says.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PauseFile {
+    /// No request is there.
+    Absent,
+    /// A request the runner honours.
+    Requested(PendingRequest),
+    /// A file is there that the runner does not read as a pause, and why not.
+    Invalid(String),
+    /// The file could not be read, and why, so what it holds is not known.
+    Unreadable(String),
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PendingRequest {
@@ -58,10 +78,15 @@ pub struct PendingControls {
 pub struct RunControl;
 impl RunControl {
     pub fn request_pause(dir: &RunDir, at_ms: i64) -> Result<ControlOutcome, ControlError> {
-        publish(dir, "pause", None, at_ms)
+        Self::request_pause_in(dir.path(), at_ms)
+    }
+    /// [`Self::request_pause`] by folder, for a run that is still starting and may have no
+    /// manifest to open yet.
+    pub fn request_pause_in(run_dir: &Path, at_ms: i64) -> Result<ControlOutcome, ControlError> {
+        publish(run_dir, "pause", None, at_ms)
     }
     pub fn request_stop(dir: &RunDir, at_ms: i64) -> Result<ControlOutcome, ControlError> {
-        publish(dir, "stop", None, at_ms)
+        publish(dir.path(), "stop", None, at_ms)
     }
     pub fn request_restart(
         dir: &RunDir,
@@ -71,7 +96,7 @@ impl RunControl {
         if !valid_key(key) {
             return Err(ControlError::BadKey(key.into()));
         }
-        publish(dir, "restart", Some(key), at_ms)
+        publish(dir.path(), "restart", Some(key), at_ms)
     }
     /// Note that the view is about to stop `key`'s running turn; `restart` when the stop is
     /// the first step of a restart. The runner names the view as the stop's source.
@@ -89,19 +114,59 @@ impl RunControl {
         Ok(ControlOutcome::Published)
     }
     pub fn request_resume(dir: &RunDir) -> Result<ControlOutcome, ControlError> {
-        let folder = dir.path().join("control");
-        match fs::remove_file(folder.join("pause.json")) {
-            Ok(()) => {
-                File::open(folder)?.sync_all()?;
-                Ok(ControlOutcome::Removed)
+        Self::clear_pause_in(dir.path()).map(|_| ControlOutcome::Removed)
+    }
+    /// Remove the pause request of the run in `run_dir`, whatever the file holds. True when a
+    /// file was there to remove.
+    pub fn clear_pause_in(run_dir: &Path) -> Result<bool, ControlError> {
+        match control_folder(run_dir, false)? {
+            Some(folder) => remove_request(&folder, "pause.json"),
+            None => Ok(false),
+        }
+    }
+    /// Whether the run in `run_dir` has a pause request its runner honours. A file the runner
+    /// would report as invalid is not one.
+    pub fn pause_requested(run_dir: &Path) -> bool {
+        matches!(Self::pause_file(run_dir), PauseFile::Requested(_))
+    }
+    /// Read the run's pause request and nothing else in its control folder. Only a regular
+    /// file of a request's size inside the run's own control folder is read, so an odd entry
+    /// there can neither hold the reader up nor point it at another file.
+    pub fn pause_file(run_dir: &Path) -> PauseFile {
+        let folder = match control_folder(run_dir, false) {
+            Ok(Some(folder)) => folder,
+            Ok(None) => return PauseFile::Absent,
+            Err(e) => return PauseFile::Unreadable(e.to_string()),
+        };
+        let bytes = match read_request(&folder.join("pause.json")) {
+            Ok(Some(bytes)) => bytes,
+            Ok(None) => return PauseFile::Absent,
+            Err(reason) => return PauseFile::Unreadable(format!("pause.json: {reason}")),
+        };
+        match parse_request(&bytes) {
+            Ok(request) if request.kind == "pause" && request.key.is_none() => {
+                PauseFile::Requested(request)
             }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(ControlOutcome::Removed),
-            Err(e) => Err(e.into()),
+            Ok(_) => PauseFile::Invalid("invalid control request".into()),
+            Err(reason) => PauseFile::Invalid(reason),
         }
     }
     pub fn pending(dir: &RunDir) -> PendingControls {
+        Self::pending_in(dir.path())
+    }
+    /// [`Self::pending`] by folder.
+    pub fn pending_in(run_dir: &Path) -> PendingControls {
         let mut pending = PendingControls::default();
-        let entries = match fs::read_dir(dir.path().join("control")) {
+        // The pause is read the one way every reader of it uses, so the runner, its admission
+        // gate and a listing agree about what the file says.
+        match Self::pause_file(run_dir) {
+            PauseFile::Requested(request) => pending.pause = Some(request),
+            PauseFile::Absent => {}
+            PauseFile::Invalid(reason) | PauseFile::Unreadable(reason) => {
+                pending.warnings.push(reason)
+            }
+        }
+        let entries = match fs::read_dir(run_dir.join("control")) {
             Ok(entries) => entries,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return pending,
             Err(e) => {
@@ -115,17 +180,14 @@ impl RunControl {
             let result = (|| -> Result<(), String> {
                 let entry = entry.map_err(|e| e.to_string())?;
                 let name = entry.file_name().to_string_lossy().into_owned();
-                if !name.ends_with(".json") {
+                if !name.ends_with(".json") || name == "pause.json" {
                     return Ok(());
                 }
-                let request: PendingRequest =
-                    serde_json::from_slice(&fs::read(entry.path()).map_err(|e| e.to_string())?)
-                        .map_err(|e| e.to_string())?;
-                if request.v != 1 {
-                    return Err("unsupported control version".into());
-                }
+                let Some(bytes) = read_request(&entry.path())? else {
+                    return Ok(());
+                };
+                let request = parse_request(&bytes)?;
                 match (name.as_str(), request.kind.as_str(), request.key.as_deref()) {
-                    ("pause.json", "pause", None) => pending.pause = Some(request),
                     ("stop.json", "stop", None) => pending.stop = Some(request),
                     (_, "restart", Some(key))
                         if valid_key(key) && name == format!("restart-{key}.json") =>
@@ -155,14 +217,151 @@ fn valid_key(key: &str) -> bool {
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
+fn parse_request(bytes: &[u8]) -> Result<PendingRequest, String> {
+    let request: PendingRequest = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+    if request.v != 1 {
+        return Err("unsupported control version".into());
+    }
+    Ok(request)
+}
+/// The bytes of the control request at `path`, or `None` when nothing is there. Only a regular
+/// file of a request's size is read: a link is not followed and a named pipe is not waited on.
+fn read_request(path: &Path) -> Result<Option<Vec<u8>>, String> {
+    const NOT_A_FILE: &str = "not a regular file";
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_file() => {}
+        Ok(_) => return Err(NOT_A_FILE.into()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.to_string()),
+    }
+    let file = match crate::untrusted_file::open_read_only(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.to_string()),
+    };
+    // The file that was opened is judged, not the name that was looked at a moment before.
+    let meta = file.metadata().map_err(|e| e.to_string())?;
+    if !meta.is_file() {
+        return Err(NOT_A_FILE.into());
+    }
+    let mut bytes = Vec::new();
+    file.take(REQUEST_LIMIT + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    if bytes.len() as u64 > REQUEST_LIMIT {
+        return Err("larger than a control request".into());
+    }
+    Ok(Some(bytes))
+}
+/// The control folder of the run in `run_dir`, which has to be a folder of the run itself: a
+/// link there would send a request, or its removal, to wherever the link points. `None` when
+/// the run has no control folder and `create` is not set.
+fn control_folder(run_dir: &Path, create: bool) -> Result<Option<PathBuf>, ControlError> {
+    // The run folder may be named through a link. What it holds may not be one.
+    let run = match fs::canonicalize(run_dir) {
+        Ok(run) => run,
+        Err(e) if e.kind() == io::ErrorKind::NotFound && !create => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    let folder = run.join("control");
+    if create {
+        match fs::create_dir(&folder) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    match fs::symlink_metadata(&folder) {
+        Ok(meta) if meta.file_type().is_dir() => Ok(Some(folder)),
+        Ok(_) => Err(not_in_run(&folder)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+fn not_in_run(path: &Path) -> ControlError {
+    ControlError::NotInRun(format!(
+        "{} is a link or another kind of file, not a part of the run folder itself, so Talaria leaves it alone",
+        path.display()
+    ))
+}
+/// Remove the request `name` from the verified control folder `folder`. True when an entry was
+/// there to remove. A link is refused: it is left where it is, and so is what it points at.
+#[cfg(unix)]
+fn remove_request(folder: &Path, name: &str) -> Result<bool, ControlError> {
+    use rustix::{
+        fs::{AtFlags, FileType, Mode, OFlags},
+        io::Errno,
+    };
+    // The folder is opened without following a link and the entry is removed through that
+    // handle, so the removal stays in the folder that was checked even if a link takes the
+    // folder's name in between.
+    let dir = match rustix::fs::open(
+        folder,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    ) {
+        Ok(dir) => dir,
+        Err(e) if e == Errno::NOENT => return Ok(false),
+        Err(e) if e == Errno::LOOP || e == Errno::NOTDIR => return Err(not_in_run(folder)),
+        Err(e) => return Err(io::Error::from(e).into()),
+    };
+    match rustix::fs::statat(&dir, name, AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(stat) if FileType::from_raw_mode(stat.st_mode) == FileType::Symlink => {
+            return Err(not_in_run(&folder.join(name)));
+        }
+        Ok(_) => {}
+        Err(e) if e == Errno::NOENT => return Ok(false),
+        Err(e) => return Err(io::Error::from(e).into()),
+    }
+    match rustix::fs::unlinkat(&dir, name, AtFlags::empty()) {
+        Ok(()) => {}
+        Err(e) if e == Errno::NOENT => return Ok(false),
+        Err(e) => return Err(io::Error::from(e).into()),
+    }
+    rustix::fs::fsync(&dir).map_err(io::Error::from)?;
+    Ok(true)
+}
+#[cfg(not(unix))]
+fn remove_request(folder: &Path, name: &str) -> Result<bool, ControlError> {
+    let path = folder.join(name);
+    match fs::symlink_metadata(&path) {
+        Ok(meta) if meta.file_type().is_symlink() => return Err(not_in_run(&path)),
+        Ok(_) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e.into()),
+    }
+    match fs::remove_file(&path) {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e.into()),
+    }
+}
+/// Make a change to a folder's entries durable. Only Unix opens a folder to do that; elsewhere
+/// the open itself fails, which would report a change that was made as one that was not.
+fn sync_dir(folder: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        fs::File::open(folder)?.sync_all()?;
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = folder;
+    }
+    Ok(())
+}
 fn publish(
-    dir: &RunDir,
+    run_dir: &Path,
     kind: &str,
     key: Option<&str>,
     at_ms: i64,
 ) -> Result<ControlOutcome, ControlError> {
-    let folder = dir.path().join("control");
-    fs::create_dir_all(&folder)?;
+    let Some(folder) = control_folder(run_dir, true)? else {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "the run's control folder went away while a request was written",
+        )
+        .into());
+    };
     let name = key.map_or_else(
         || format!("{kind}.json"),
         |key| format!("restart-{key}.json"),
@@ -179,7 +378,7 @@ fn publish(
     temp.as_file().sync_all()?;
     match fs::hard_link(temp.path(), folder.join(name)) {
         Ok(()) => {
-            File::open(folder)?.sync_all()?;
+            sync_dir(&folder)?;
             Ok(ControlOutcome::Published)
         }
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(ControlOutcome::AlreadyRequested),
