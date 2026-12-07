@@ -23,9 +23,9 @@ pub const PRESENTED_COMMANDS: &[&str] = &[
 ];
 
 /// The note after the first submitted `/plan` of a session.
-pub const PLAN_MODE_NOTE: &str = "Plan mode is an instruction to the agent, not a sandbox: it \
-    should only write a plan under .hermes/plans/ in the session folder, but nothing stops a \
-    tool call, and approvals still apply.";
+pub const PLAN_MODE_NOTE: &str = "Hermes asks the agent to plan without making other changes. \
+    The default save location is .hermes/plans/ in the agent's active workspace. A \
+    runtime-specified path takes precedence. Normal tool permissions and approvals apply.";
 
 /// A presented command reply: the typed line and its cleaned body.
 #[derive(Clone, Debug, PartialEq, Eq)]
