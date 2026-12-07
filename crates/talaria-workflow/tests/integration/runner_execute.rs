@@ -24,9 +24,8 @@ use talaria_workflow::{
         ConfigSource,
         control::{StopExit, answer_parked, request_stop},
         execute::{
-            ResumeRequest, RunExit, RunRequest, RunnerEvent, RunnerServices,
-            prepare_new_with_services, run_new_with_services, run_resume_with_services,
-            spawn_detached,
+            ResumeRequest, RunExit, RunRequest, RunnerEvent, RunnerServices, run_new_with_services,
+            run_resume_with_services,
         },
     },
     staffing::{FixtureRosterSource, SystemClock},
@@ -1924,7 +1923,11 @@ fn waits_stretch_under_coverage_and_the_runners_own_bounds_do_not() {
 fn a_detached_runner_that_dies_while_starting_leaves_an_interrupted_run_under_a_live_launcher() {
     use rustix::process::{Pid, Signal, kill_process};
     use std::os::unix::fs::PermissionsExt;
-    use talaria_workflow::runner::{RunStatus, discover_runs, runs::runner_alive};
+    use talaria_workflow::runner::{
+        RunStatus, discover_runs,
+        execute::{prepare_new_with_services, spawn_detached},
+        runs::runner_alive,
+    };
 
     let h = Harness::new("return 1;");
     let runtime = tokio::runtime::Builder::new_current_thread()

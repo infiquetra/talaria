@@ -147,12 +147,26 @@ pub const START_LOCK: &str = "start.lock";
 #[derive(Debug)]
 pub struct StartLock(Option<File>);
 impl StartLock {
-    /// Create `start.lock` in a new run folder and lock it. A reader that is testing the lock
-    /// at this instant holds it only for that test, so this waits for it instead of failing.
+    /// Put a locked `start.lock` in a new run folder. The file is locked before it has that
+    /// name, so a reader never finds a start lock nobody holds and takes the new run for one
+    /// with no runner.
     #[cfg(unix)]
     fn take(run_dir: &Path) -> std::io::Result<Self> {
-        let file = private_file(&run_dir.join(START_LOCK), true)?;
+        let (file, unnamed) = Self::lock_unnamed(run_dir)?;
+        Self::name(file, &unnamed, run_dir)
+    }
+    /// Create the file under a name no reader looks for, and lock it.
+    #[cfg(unix)]
+    fn lock_unnamed(run_dir: &Path) -> std::io::Result<(File, PathBuf)> {
+        let unnamed = run_dir.join(format!(".start-{}.tmp", random_hex()?));
+        let file = private_file(&unnamed, true)?;
         file.lock()?;
+        Ok((file, unnamed))
+    }
+    /// Give the locked file its name. A lock stays with the file through a rename.
+    #[cfg(unix)]
+    fn name(file: File, unnamed: &Path, run_dir: &Path) -> std::io::Result<Self> {
+        fs::rename(unnamed, run_dir.join(START_LOCK))?;
         Ok(Self(Some(file)))
     }
     /// The start lock a detached runner was given as its standard input, or `None` when
@@ -185,16 +199,25 @@ impl Drop for StartLock {
         }
     }
 }
-/// Whether a process holds the run folder's start lock now. A missing file means no. Read
-/// access is enough to test the lock.
+/// Whether a process holds the run folder's start lock now. A missing file means no, and so
+/// does anything there that is not a plain file: a run folder is anyone's to fill, so a named
+/// pipe must not hold a listing up and a link must not point the test at another file's lock.
+/// Read access is enough to test the lock.
 pub(crate) fn start_lock_held(run_dir: &Path) -> std::io::Result<bool> {
     #[cfg(unix)]
     {
-        let file = match File::open(run_dir.join(START_LOCK)) {
+        let file = match crate::untrusted_file::open_read_only(&run_dir.join(START_LOCK)) {
             Ok(file) => file,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            // The path is a link, which the open does not follow.
+            Err(e) if e.raw_os_error() == Some(rustix::io::Errno::LOOP.raw_os_error()) => {
+                return Ok(false);
+            }
             Err(e) => return Err(e),
         };
+        if !file.metadata()?.is_file() {
+            return Ok(false);
+        }
         match file.try_lock_shared() {
             Ok(()) => {
                 let _ = file.unlock();
@@ -296,11 +319,18 @@ impl RunDir {
         }
         let dir = Self { path, manifest };
         let result = (|| {
-            // The start lock is the first file in the folder, so no reader ever finds the
-            // folder without it and takes the new run for an abandoned one.
+            // The start lock is the first file a reader can find in the folder, so no reader
+            // ever takes the new run for an abandoned one.
+            #[cfg(unix)]
             let lock = if starting {
                 Some(StartLock::take(&dir.path)?)
             } else {
+                None
+            };
+            // Start locks are taken on Unix only, and nothing asks for one anywhere else.
+            #[cfg(not(unix))]
+            let lock = {
+                let _ = starting;
                 None
             };
             for sub in ["scripts", "blobs", "resolutions"] {
@@ -749,6 +779,61 @@ mod tests {
             "started_at_ms":1,"seed":7,"profile":"fixture","on_unknown":"wait",
             "talaria_version":"0.9.0","hermes":{},"roster":{},
             "approval_policy":{"mode":"finite-only","source":"an older free-text note"}})
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_start_lock_is_held_before_a_reader_can_find_it() {
+        use crate::runner::{RunStatus, discover_runs, find_run};
+        let runs = tempfile::tempdir().unwrap();
+        let dir = runs.path().join("01ARZ3NDEKTSV4RRFFQ69G5FAV");
+        private_dir(&dir).unwrap();
+        // The file is locked, and does not have its name yet: the folder is not a run to
+        // any reader, so none can report it as a run whose manifest is missing.
+        let (file, unnamed) = StartLock::lock_unnamed(&dir).unwrap();
+        assert!(unnamed.exists());
+        assert!(!dir.join(START_LOCK).exists());
+        assert!(!start_lock_held(&dir).unwrap());
+        assert!(discover_runs(runs.path()).is_empty());
+        assert!(find_run(runs.path(), "01ARZ3NDEKTSV4RRFFQ69G5FAV").is_err());
+        // From the instant it has its name it is already held.
+        let lock = StartLock::name(file, &unnamed, &dir).unwrap();
+        assert!(!unnamed.exists());
+        assert!(start_lock_held(&dir).unwrap());
+        let rows = discover_runs(runs.path());
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].status, RunStatus::Starting);
+        assert!(rows[0].warning.is_none());
+        lock.release();
+        assert!(!start_lock_held(&dir).unwrap());
+        // A whole new run folder holds the start lock and nothing left over from taking it.
+        let (made, lock) = RunDir::create_starting(
+            runs.path(),
+            NewManifest {
+                workflow_name: "fixture".into(),
+                args: None,
+                started_at_ms: 1,
+                seed: 7,
+                profile: "fixture".into(),
+                on_unknown: OnUnknown::Wait,
+                talaria_version: "0.9.6".into(),
+                build: BuildStamp::default(),
+                hermes: serde_json::json!({}),
+                roster: serde_json::json!({}),
+                approval_policy: serde_json::json!({}),
+            },
+            "return 1;",
+        )
+        .unwrap();
+        let left_over: Vec<_> = fs::read_dir(made.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with(".start-"))
+            .collect();
+        assert!(left_over.is_empty(), "{left_over:?}");
+        assert!(start_lock_held(made.path()).unwrap());
+        drop(lock);
+        assert!(!start_lock_held(made.path()).unwrap());
     }
 
     #[test]

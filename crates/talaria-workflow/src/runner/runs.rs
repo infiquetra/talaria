@@ -280,10 +280,12 @@ pub enum FindError {
 }
 
 pub(crate) fn is_run_folder(path: &Path) -> bool {
+    // A start lock marks a run folder only where start locks are taken.
     path.is_dir()
-        && ["manifest.json", "journal.jsonl", "run.lock", START_LOCK]
+        && (["manifest.json", "journal.jsonl", "run.lock"]
             .iter()
             .any(|name| path.join(name).exists())
+            || (cfg!(unix) && path.join(START_LOCK).exists()))
 }
 pub fn find_run(runs_dir: &Path, id_or_path: &str) -> Result<PathBuf, FindError> {
     let target = Path::new(id_or_path);

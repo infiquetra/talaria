@@ -184,22 +184,6 @@ fn detach_outlives_parent() {
     assert_eq!(actual, expected);
 }
 
-/// Kills a detached runner outright, with no chance to write anything. A runner that has
-/// already gone is not an error.
-#[cfg(unix)]
-fn kill_runner(folder: &Path) {
-    use rustix::process::{Pid, Signal, kill_process};
-    let pid = fs::read(folder.join("runner.json"))
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-        .and_then(|owner| owner["pid"].as_u64())
-        .and_then(|pid| i32::try_from(pid).ok())
-        .and_then(Pid::from_raw);
-    if let Some(pid) = pid {
-        let _ = kill_process(pid, Signal::KILL);
-    }
-}
-
 /// The status `workflow list --json` gives the run, read fresh.
 #[cfg(unix)]
 fn listed_status(home: &Path, runs: &Path, id: &str) -> String {
@@ -228,7 +212,12 @@ fn listed_status(home: &Path, runs: &Path, id: &str) -> String {
 struct HeldLaunch {
     id: String,
     folder: PathBuf,
+    /// The runner's process id until the runner has been killed. It is signalled once only:
+    /// after the process has gone, the system may give its number to another one.
+    runner: std::cell::Cell<Option<rustix::process::Pid>>,
     let_one_through: Option<std::sync::mpsc::Sender<()>>,
+    /// Tells the feeder to stop waiting for a reader on the pipe.
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
     feeder: Option<thread::JoinHandle<()>>,
 }
 #[cfg(unix)]
@@ -245,14 +234,18 @@ impl HeldLaunch {
                 .success()
         );
         let (let_one_through, waiting) = std::sync::mpsc::channel::<()>();
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let pipe = roster.clone();
+        let stopped = stop.clone();
         let feeder = thread::spawn(move || {
             let roster = fs::read(fixture("roster.json")).unwrap();
             for () in waiting {
                 use std::io::Write;
-                // Opening the pipe waits until a reader has opened it.
-                let mut writer = fs::OpenOptions::new().write(true).open(&pipe).unwrap();
-                writer.write_all(&roster).unwrap();
+                let Some(mut writer) = Self::open_once_read(&pipe, &stopped) else {
+                    return;
+                };
+                // A reader that dies before it has read is not this thread's failure.
+                let _ = writer.write_all(&roster);
             }
         });
         let mut child = command(home, "signal-wire.json")
@@ -275,23 +268,70 @@ impl HeldLaunch {
         let out = child.wait_with_output().unwrap();
         assert!(out.status.success(), "{}", text(&out.stderr));
         let row: Value = serde_json::from_slice(&out.stdout).unwrap();
+        let folder = PathBuf::from(row["run_dir"].as_str().unwrap());
+        // The launching command records its runner before it exits.
+        let owner: Value =
+            serde_json::from_slice(&fs::read(folder.join("runner.json")).unwrap()).unwrap();
+        let runner = owner["pid"]
+            .as_u64()
+            .and_then(|pid| i32::try_from(pid).ok())
+            .and_then(rustix::process::Pid::from_raw)
+            .expect("runner.json names the runner's process");
         Self {
             id: row["run_id"].as_str().unwrap().to_owned(),
-            folder: PathBuf::from(row["run_dir"].as_str().unwrap()),
+            folder,
+            runner: std::cell::Cell::new(Some(runner)),
             let_one_through: Some(let_one_through),
+            stop,
             feeder: Some(feeder),
+        }
+    }
+    /// Open the pipe to write once a process has it open to read. Opening a pipe to write
+    /// waits for a reader, for ever when the reader has died, so the open is tried without
+    /// waiting, again and again, until a reader is there, the fixture is dropped or a minute
+    /// has passed.
+    fn open_once_read(pipe: &Path, stop: &std::sync::atomic::AtomicBool) -> Option<fs::File> {
+        use rustix::fs::{Mode, OFlags};
+        let until = Instant::now() + Duration::from_secs(60);
+        loop {
+            match rustix::fs::open(
+                pipe,
+                OFlags::WRONLY | OFlags::NONBLOCK | OFlags::CLOEXEC,
+                Mode::empty(),
+            ) {
+                Ok(writer) => {
+                    // The write itself may wait: the reader is there.
+                    rustix::fs::fcntl_setfl(&writer, OFlags::empty()).unwrap();
+                    return Some(fs::File::from(writer));
+                }
+                // No process has the pipe open to read yet.
+                Err(rustix::io::Errno::NXIO) => {}
+                Err(e) => panic!("the roster pipe could not be opened: {e}"),
+            }
+            if stop.load(std::sync::atomic::Ordering::Relaxed) || Instant::now() >= until {
+                return None;
+            }
+            thread::sleep(Duration::from_millis(10));
         }
     }
     /// Let the waiting runner read its roster and go on to open the journal.
     fn let_runner_through(&self) {
         self.let_one_through.as_ref().unwrap().send(()).unwrap();
     }
+    /// Kill the runner outright, with no chance to write anything. A runner that has already
+    /// gone is not an error, and a second call signals nothing.
+    fn kill_runner(&self) {
+        if let Some(runner) = self.runner.take() {
+            let _ = rustix::process::kill_process(runner, rustix::process::Signal::KILL);
+        }
+    }
 }
 #[cfg(unix)]
 impl Drop for HeldLaunch {
     fn drop(&mut self) {
         // A runner still held at the pipe would wait there for ever.
-        kill_runner(&self.folder);
+        self.kill_runner();
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
         self.let_one_through.take();
         if let Some(feeder) = self.feeder.take() {
             let _ = feeder.join();
@@ -365,7 +405,7 @@ fn a_detached_run_lists_as_starting_until_its_runner_opens_the_journal() {
     assert!(records(&first.folder).is_empty());
 
     // A runner that dies before it opens the journal leaves an interrupted run at once.
-    kill_runner(&second.folder);
+    second.kill_runner();
     wait_for(|| listed_status(temp.path(), &runs, &second.id) == "interrupted");
     assert_eq!(listed_status(temp.path(), &runs, &first.id), "starting");
 
@@ -380,8 +420,30 @@ fn a_detached_run_lists_as_starting_until_its_runner_opens_the_journal() {
     assert_eq!(listed_status(temp.path(), &runs, &second.id), "interrupted");
 
     // A runner that dies after it opened the journal still leaves an interrupted run.
-    kill_runner(&first.folder);
+    first.kill_runner();
     wait_for(|| listed_status(temp.path(), &runs, &first.id) == "interrupted");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_held_launch_whose_runner_died_at_the_pipe_is_cleaned_up_without_waiting() {
+    let temp = tempfile::tempdir().unwrap();
+    let runs = temp.path().join("runs");
+    let launch = HeldLaunch::start(temp.path(), &runs, "roster.pipe");
+    launch.kill_runner();
+    wait_for(|| listed_status(temp.path(), &runs, &launch.id) == "interrupted");
+    // The runner is killed once: nothing is left to signal when the fixture is dropped.
+    assert!(launch.runner.get().is_none());
+    // The roster is still asked for, and nothing will ever read it.
+    launch.let_runner_through();
+    let (done, cleaned_up) = std::sync::mpsc::channel();
+    thread::spawn(move || {
+        drop(launch);
+        let _ = done.send(());
+    });
+    cleaned_up
+        .recv_timeout(Duration::from_secs(10))
+        .expect("cleanup waited on a pipe nobody reads");
 }
 
 #[test]

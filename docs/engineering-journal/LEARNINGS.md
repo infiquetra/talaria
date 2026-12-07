@@ -2,6 +2,58 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-06 — A call to a Unix-only function must be gated where it is called
+
+**Evidence.** `StartLock::take` carried `#[cfg(unix)]`, and `RunDir::build` called it behind
+a runtime `if starting`, so no platform but Unix could compile the crate. CI builds Linux and
+macOS only and passed. Review traced it from source. It was then reproduced on Linux by making
+every `cfg(unix)` in the crate false and every `cfg(not(unix))` true and running
+`cargo check -p talaria-workflow --lib --tests`: one error, `E0599` at the call. With the call
+gated the same check exits 0
+([run_dir.rs](../../crates/talaria-workflow/src/journal/run_dir.rs)).
+
+**Mechanism.** A runtime condition removes nothing at compile time: both arms are compiled on
+every platform. That check stands in for a missing runner only in part: code under
+`cfg(windows)` and the Windows standard library are still never compiled by it.
+
+**Generalizable rule.** Gate a call with the same `cfg` as the function it calls, and when CI
+has no runner for a platform, type-check that platform's configuration by flipping the `cfg`.
+
+## 2026-12-06 — Lock a marker file before it has its name
+
+**Evidence.** The start lock was created as `start.lock` and locked a moment later. Review
+paused the creating process between those two steps and the listing reported the new run as
+`unreadable`, `missing manifest.json`. The file is now created under a temporary name, locked,
+and renamed; `a_start_lock_is_held_before_a_reader_can_find_it` stops in that same interval
+and finds no run listed, then `starting` from the rename on
+([run_dir.rs](../../crates/talaria-workflow/src/journal/run_dir.rs)). The lock is also tested
+on a plain file only: with a named pipe at `start.lock` the listing waited for a writer, and
+with a link there it reported another file's lock; both failed first in
+[runner_runs.rs](../../crates/talaria-workflow/tests/integration/runner_runs.rs).
+
+**Mechanism.** Creating a file and locking it are two system calls, and a reader can run
+between them. A lock belongs to the open file and stays with it through a rename, and a
+rename is one step, so the name first appears on a file that is already locked.
+
+**Generalizable rule.** Publish a lock file by renaming it into place after it is locked, and
+open a path that others can fill without following a link or waiting on a pipe.
+
+## 2026-12-06 — A line inside a file name is not a new message because it starts like one
+
+**Evidence.** A nested repository named `docs`, a newline, `warning: draft` vanished from the
+skipped paths on Git 2.43.0 and 2.53.0: no note, nothing in the commit message. The parser
+ended a name at any line starting `error: `, `warning: ` or `fatal: `. It now ends one only
+where a line opens one of the messages it reads, and
+`a_name_whose_second_line_reads_like_a_git_message_is_kept_whole` and the real-Git test cover
+both outputs ([save.rs](../../crates/talaria-workflow/src/worktree/git/save.rs)).
+
+**Mechanism.** Git prints the name raw, so its lines are indistinguishable from other output
+by a prefix alone. Only a name holding the complete opening of one of the parsed messages is
+still ambiguous, and that case is left unrecognised.
+
+**Generalizable rule.** When a tool prints an unescaped name inside a message, delimit by the
+complete message forms you parse, never by a generic line prefix.
+
 ## 2026-12-06 — Stop a background writer before measuring where its output ends
 
 **Evidence.** `runner_execute::resume_does_not_rerun_finished` failed on
@@ -26,7 +78,8 @@ holding nested repositories with no commit wrote exactly one line for each and e
 later add `error: unable to index file 'nested/'` after it (upstream Git commit `6fe288bfbc`);
 that second line was the only form the parser knew, so the save reported nothing skipped on
 the older Git and `a_path_git_cannot_read_is_left_out_and_everything_else_is_saved` failed
-there. The two-line form is covered by a parser test only: no Git 2.53 was at hand to run.
+there. Git 2.53.0, built from source during review, printed both lines for the same folder,
+and the save tests pass against it.
 The same run with folders named `qu'ote`, a name holding a tab, and a name holding a double
 quote, a backslash and a newline printed each name raw between the single quotes, with no
 C-style quoting. The parser and its tests are in
@@ -80,8 +133,15 @@ test ran for ten minutes until it was stopped. One pipe per launch fixed it
 the bytes go to whichever reader reads first. Nothing ties a write to the reader it was meant
 for.
 
+Opening the pipe to write is a wait as well: it lasts until a reader has the pipe open, and
+for ever once that reader has died. Review found the fixture's cleanup joining a thread stuck
+there. The fixture now opens the pipe without waiting (`ENXIO` while no reader has it) and
+tries again until a reader is there, the fixture is dropped or a minute has passed. It also
+kills its runner once only, from a process id it read at launch: a number read again after
+the process has gone may belong to another process.
+
 **Generalizable rule.** When a test pauses real processes on a named pipe, give each process
-its own pipe and bound every wait on a child.
+its own pipe and bound every wait on a child, the open of the pipe included.
 
 ## 2026-12-06 — A session is ended only after the record that explains its end is on disk, and a failed end must not hold up the others
 

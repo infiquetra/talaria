@@ -10,7 +10,8 @@ A new run's folder has always existed, with an empty journal and a free journal 
 the runner that will write it has opened the journal, and that is exactly what an abandoned
 run looks like. On Unix the process that creates the folder now locks `start.lock` in it
 first and passes the locked file to a detached runner as its standard input; the runner
-unlocks it once it holds the journal lock. A listing that finds the start lock held reports
+unlocks it once it holds the journal lock. The file is locked under a temporary name and then
+renamed, so no reader finds it unlocked. A listing that finds the start lock held reports
 `starting` and reads nothing else in the folder but the manifest. A folder that has only a
 held start lock is listed too, under its folder name, with the time its run id was made.
 

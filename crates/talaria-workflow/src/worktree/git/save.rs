@@ -147,8 +147,10 @@ const MESSAGE_STARTS: [&str; 3] = ["error: ", "warning: ", "fatal: "];
 /// The paths `git add --ignore-errors` reports it could not read, each once, in the order git
 /// first named them, from its untranslated error output. Git prints a name as it is, with no
 /// escaping, and a name can hold a quote or a newline, so a path ends at a quote that closes
-/// its message and is followed by the next message or the end. A name that holds a line
-/// starting like one of git's own messages is not recognised.
+/// its message and is followed by the next message or the end. A line inside a name is part
+/// of the name even when it starts as git's messages do (`warning: draft`). Only a name that
+/// holds a line opening one of the messages in [`SKIPPED`] cannot be told from two messages,
+/// and is not recognised.
 fn unreadable_paths(stderr: &str) -> Vec<String> {
     let mut found = Vec::new();
     let mut rest = stderr;
@@ -175,12 +177,13 @@ fn unreadable_paths(stderr: &str) -> Vec<String> {
                 break;
             }
         }
-        // A quote that closes a later message is not this one's: another message lies between.
+        // A quote that closes a later message about a skipped path is not this one's: that
+        // message opens on a line between. Any other line between is part of the name.
         let end = end.filter(|end| {
             !after[..*end]
                 .split('\n')
                 .skip(1)
-                .any(|line| MESSAGE_STARTS.iter().any(|p| line.starts_with(p)))
+                .any(|line| SKIPPED.iter().any(|form| line.starts_with(form.opening)))
         });
         let Some(end) = end else {
             // Some other message that opens the same way; the ones after it are still read.
@@ -687,10 +690,58 @@ mod tests {
     }
 
     #[test]
+    fn a_name_whose_second_line_reads_like_a_git_message_is_kept_whole() {
+        // What Git 2.43 wrote for a folder named `docs`, a newline, `warning: draft`.
+        assert_eq!(
+            unreadable_paths("error: 'docs\nwarning: draft/' does not have a commit checked out\n"),
+            vec!["docs\nwarning: draft"]
+        );
+        // Git 2.53 names the same folder a second time.
+        assert_eq!(
+            unreadable_paths(
+                "error: 'docs\nwarning: draft/' does not have a commit checked out\n\
+                 error: unable to index file 'docs\nwarning: draft/'\n"
+            ),
+            vec!["docs\nwarning: draft"]
+        );
+        // The same holds for the other ways a message starts, and among other folders.
+        assert_eq!(
+            unreadable_paths(
+                "error: 'a/' does not have a commit checked out\n\
+                 error: 'notes\nerror: old\nfatal: gone/' does not have a commit checked out\n\
+                 error: unable to index file 'notes\nerror: old\nfatal: gone/'\n\
+                 warning: could not open directory 'locked\nwarning: x/': Permission denied\n\
+                 error: 'b/' does not have a commit checked out\n"
+            ),
+            vec![
+                "a",
+                "notes\nerror: old\nfatal: gone",
+                "locked\nwarning: x",
+                "b"
+            ]
+        );
+        // Only a line that opens one of git's messages about a skipped path starts a new one.
+        assert_eq!(
+            unreadable_paths(
+                "error: 'x' is not something git can add\n\
+                 warning: could not open directory 'locked/': Permission denied\n"
+            ),
+            vec!["locked"]
+        );
+    }
+
+    // These names cannot be made on Windows; the parser cases above cover them everywhere.
+    #[cfg(unix)]
+    #[test]
     fn real_git_names_each_odd_unborn_nested_repository_once() {
         let (_temp, repo, tree) = fixture();
         fs::write(tree.join("work.txt"), "kept\n").unwrap();
-        let names = ["nested", "qu'ote", "we\"ird\\\nname"];
+        let names = [
+            "nested",
+            "qu'ote",
+            "we\"ird\\\nname",
+            "docs\nwarning: draft",
+        ];
         for name in names {
             let nested = tree.join(name);
             fs::create_dir(&nested).unwrap();
@@ -705,13 +756,19 @@ mod tests {
         // The commit's message names each folder once, with its newline made visible.
         let branch = saved.branch.clone().expect("the readable work is saved");
         let body = git(&repo, &["log", "-1", "--format=%B", &branch]);
-        for line in ["nested", "qu'ote", "we\"ird\\\\nname"] {
+        let shown = [
+            "nested",
+            "qu'ote",
+            "we\"ird\\\\nname",
+            "docs\\nwarning: draft",
+        ];
+        for line in shown {
             assert_eq!(body.lines().filter(|l| *l == line).count(), 1, "{body}");
         }
         // So does the note the journal gets.
         let note = saved.skipped_note().unwrap();
-        assert!(note.starts_with("git could not read 3 paths"), "{note}");
-        for name in ["nested", "qu'ote", "we\"ird\\\\nname"] {
+        assert!(note.starts_with("git could not read 4 paths"), "{note}");
+        for name in shown {
             assert_eq!(note.matches(name).count(), 1, "{note}");
         }
         let files = git(&repo, &["ls-tree", "-r", "--name-only", &branch]);

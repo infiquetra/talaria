@@ -113,8 +113,11 @@ The child reads the stored script, rather than reopening the original script pat
 journal lock, rebuilds its routes, and executes. The hidden child-entry flags are internal
 lifecycle plumbing and are excluded from help.
 
-On Unix the process that creates a run folder locks `start.lock` in it before any other file
-exists, and the child's standard input is that locked file instead of the null device. A lock
+On Unix the process that creates a run folder puts a locked `start.lock` in it before any
+other file a listing looks for. The file is locked under a temporary name and only then given
+its name, so a listing never finds a start lock that nobody holds. A listing tests the lock
+only on a plain file: a named pipe or a link at that path is not a start lock. The child's
+standard input is the locked file instead of the null device. A lock
 belongs to the open file, so the child holds it from the moment it is spawned, and the parent
 closes its own copy at once. The child lets the lock go as soon as it holds the journal lock;
 if it dies first, the operating system lets it go. A foreground run holds and releases the

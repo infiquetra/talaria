@@ -424,6 +424,57 @@ fn a_starting_run_with_no_manifest_yet_is_listed_under_its_folder_name() {
     assert_eq!(row.warning.as_deref(), Some("missing manifest.json"));
 }
 
+#[cfg(unix)]
+#[test]
+fn a_named_pipe_where_the_start_lock_goes_does_not_hold_a_listing_up() {
+    use talaria_workflow::runner::runs::runner_alive;
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("piped");
+    fs::create_dir(&dir).unwrap();
+    // Opening a named pipe to read waits for a writer, and none ever comes.
+    assert!(
+        Command::new("mkfifo")
+            .arg(dir.join("start.lock"))
+            .status()
+            .unwrap()
+            .success()
+    );
+    let runs = temp.path().to_owned();
+    let (done, answer) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let rows = discover_runs(&runs);
+        let alive = runner_alive(&runs.join("piped"));
+        let _ = done.send((rows, alive));
+    });
+    let (rows, alive) = answer
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .expect("the listing waited on the named pipe");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].status, RunStatus::Unreadable);
+    assert_eq!(rows[0].warning.as_deref(), Some("missing manifest.json"));
+    assert!(!alive.unwrap());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_where_the_start_lock_goes_is_not_followed_to_another_files_lock() {
+    use talaria_workflow::runner::runs::runner_alive;
+    let temp = tempfile::tempdir().unwrap();
+    // Some other file, held locked by a live process.
+    let elsewhere = temp.path().join("elsewhere.lock");
+    let held = fs::File::create(&elsewhere).unwrap();
+    held.try_lock().unwrap();
+    let runs = temp.path().join("runs");
+    let dir = runs.join("linked");
+    fs::create_dir_all(&dir).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, dir.join("start.lock")).unwrap();
+    let rows = discover_runs(&runs);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].status, RunStatus::Unreadable);
+    assert_eq!(rows[0].warning.as_deref(), Some("missing manifest.json"));
+    assert!(!runner_alive(&dir).unwrap());
+}
+
 #[test]
 fn a_run_folder_made_before_start_locks_is_read_as_before() {
     use talaria_workflow::runner::runs::runner_alive;
