@@ -862,7 +862,7 @@ impl MockGateway {
         lock(&self.shared).connection
     }
 
-    /// Drop the current socket without a close frame.
+    /// End the current socket without a close frame. The client reads the end of the stream.
     pub async fn kill_connection(&self) {
         let (done, ack) = oneshot::channel();
         self.command(Cmd::Kill(done));
@@ -1668,6 +1668,10 @@ async fn run_socket(
                         let _ = done.send(());
                     }
                     Cmd::Kill(done) => {
+                        // End the stream before dropping the socket. macOS has discarded a
+                        // socket dropped with unread requests in it without telling the
+                        // client, which then learns of the loss only from its heartbeat.
+                        let _ = socket.get_mut().shutdown().await;
                         drop(socket);
                         let _ = done.send(());
                         break;

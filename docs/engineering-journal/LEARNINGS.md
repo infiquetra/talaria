@@ -2,6 +2,34 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-07 — Dropping a test server's socket does not always tell the client, so end the stream first
+
+**Evidence.** `fallback_submit_completion_returns_rejected_or_lost_text_to_its_origin_once`
+timed out twice on an Apple Silicon Mac (macOS 27.0.1) in whole-workspace runs and passed
+alone. The stalled wait was the second `runtime.describe`, after the mock's
+`kill_connection` in the lost-connection case with an empty composer. In a stalled run the
+reconnect never started: the client's reader never ended, `lsof` showed the client's end
+still `ESTABLISHED`, and `netstat` listed no server end at all. In 90 single runs with a
+short pause after the kill, all 6 stalls were the runs where the mock dropped its socket
+with 193 unread bytes (two requests) in it; with nothing unread the client read the end of
+the stream, and with one unread request it read a reset. Under 96 copies in parallel the
+unchanged test failed 94 of 1,152 runs on that Mac; under parallel load on Linux it failed
+0 of 1,128. With the mock
+shutting the stream down before the drop it failed 0 of 1,152 under the same load
+([mock_gateway.rs](../../crates/talaria-app/tests/support/mock_gateway.rs)).
+
+**Mechanism.** The mock answered a kill by dropping its socket and left it to the operating
+system to tell the client. When requests the mock had not read were in that socket, macOS
+sometimes removed the mock's end without the client's end learning of it. Why the kernel
+does this was not found: short scripts that close a socket with one, two or three unread
+segments got a reset or an end of stream every time, on both systems. The client was not at
+fault. A connection that goes quiet is what its heartbeat is for, and that takes 15 to 45
+seconds, longer than the test waits. A shutdown sends the end of the stream in order, so the
+client reads it whatever happens to the socket afterwards.
+
+**Generalizable rule.** A test that simulates a lost connection shuts the stream down
+before dropping the socket; a drop alone is a signal only when the peer happens to be told.
+
 ## 2026-12-06 — A call to a Unix-only function must be gated where it is called
 
 **Evidence.** `StartLock::take` carried `#[cfg(unix)]`, and `RunDir::build` called it behind
