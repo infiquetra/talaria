@@ -99,6 +99,107 @@ mod tests {
         );
         assert!(!voice.recording());
     }
+
+    #[test]
+    fn interruption_stops_the_matching_read_aloud_and_opens_no_microphone() {
+        let mut voice = ClientVoice::default();
+        voice.update(Input::SpeechStarted);
+        let spoken = voice.audio_epoch();
+        let effects = voice.update(Input::Interrupted {
+            audio_epoch: spoken,
+        });
+        let stopped = voice.audio_epoch();
+        assert_eq!(
+            effects,
+            [Effect::StopPlayback {
+                audio_epoch: stopped
+            }]
+        );
+        assert_eq!(stopped, spoken + 1, "later playback results are stale");
+        assert!(!voice.speaking());
+        assert!(voice.active(), "it waits for the helper to go quiet");
+        assert!(
+            voice
+                .update(Input::Quiet {
+                    audio_epoch: stopped
+                })
+                .is_empty(),
+            "quiet after an interruption starts no capture"
+        );
+        assert!(!voice.recording());
+        assert!(!voice.active());
+    }
+
+    #[test]
+    fn interruption_for_an_older_read_aloud_leaves_its_replacement_playing() {
+        let mut voice = ClientVoice::default();
+        voice.update(Input::SpeechStarted);
+        let first = voice.audio_epoch();
+        voice.update(Input::SpeechFinished { audio_epoch: first });
+        voice.update(Input::SpeechStarted);
+        let replacement = voice.audio_epoch();
+        assert_ne!(first, replacement);
+        assert!(
+            voice
+                .update(Input::Interrupted { audio_epoch: first })
+                .is_empty()
+        );
+        assert!(voice.speaking());
+        assert_eq!(voice.audio_epoch(), replacement);
+    }
+
+    #[test]
+    fn a_second_interruption_does_nothing() {
+        let mut voice = ClientVoice::default();
+        voice.update(Input::SpeechStarted);
+        let spoken = voice.audio_epoch();
+        assert_eq!(
+            voice
+                .update(Input::Interrupted {
+                    audio_epoch: spoken
+                })
+                .len(),
+            1
+        );
+        let after = voice.audio_epoch();
+        for audio_epoch in [spoken, after] {
+            assert!(
+                voice.update(Input::Interrupted { audio_epoch }).is_empty(),
+                "epoch {audio_epoch}"
+            );
+        }
+        assert_eq!(voice.audio_epoch(), after);
+    }
+
+    #[test]
+    fn interruption_never_cancels_a_capture_or_finished_speech() {
+        let mut voice = ClientVoice::default();
+        voice.update(Input::SpeechStarted);
+        let spoken = voice.audio_epoch();
+        voice.update(Input::SpeechFinished {
+            audio_epoch: spoken,
+        });
+        assert!(
+            voice
+                .update(Input::Interrupted {
+                    audio_epoch: spoken
+                })
+                .is_empty(),
+            "the read-aloud had already finished"
+        );
+        voice.update(Input::Start);
+        let recording = voice.audio_epoch();
+        assert!(
+            voice
+                .update(Input::Interrupted {
+                    audio_epoch: recording
+                })
+                .is_empty(),
+            "a capture is not read-aloud"
+        );
+        assert!(voice.recording());
+        assert_eq!(voice.audio_epoch(), recording);
+    }
 }
 
 #[derive(Default, PartialEq, Eq)]
@@ -152,6 +253,10 @@ pub enum Input {
     },
     /// The quiet confirmation deadline expired.
     QuietTimeout {
+        audio_epoch: u64,
+    },
+    /// The gateway reported an interruption for the read-aloud that began at this epoch.
+    Interrupted {
         audio_epoch: u64,
     },
     /// A synthesis result that may belong to an older audio epoch.
@@ -331,6 +436,16 @@ impl ClientVoice {
                         "Voice playback did not become quiet; recording was not started.".into(),
                     ),
                 ]
+            }
+            // Unlike a cutoff, this never cancels a capture and never records afterwards.
+            Input::Interrupted { audio_epoch } if self.speaking && audio_epoch == self.epoch => {
+                self.epoch = self.epoch.saturating_add(1);
+                self.speaking = false;
+                self.waiting_quiet = true;
+                self.record_after_quiet = false;
+                vec![Effect::StopPlayback {
+                    audio_epoch: self.epoch,
+                }]
             }
             Input::LateSynthesis { .. } => Vec::new(),
             _ => Vec::new(),

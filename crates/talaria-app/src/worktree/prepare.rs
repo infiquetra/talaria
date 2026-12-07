@@ -481,8 +481,8 @@ fn add_failed(reason: &str) -> LaunchError {
     }
 }
 
-/// Run `git worktree add`. A name taken by another launch since the names were listed is
-/// picked again, once. Any other failure removes what the call started.
+/// Create the tree and its branch. A name taken by another launch since the names were
+/// listed is picked again, once. Any other failure removes what the call started.
 async fn add_worktree(
     calls: &Calls<'_>,
     main_root: &Path,
@@ -494,22 +494,6 @@ async fn add_worktree(
     loop {
         calls.ensure_running()?;
         let path = main_root.join(".worktrees").join(&names.dir_name);
-        let target = path.to_string_lossy().into_owned();
-        let added = calls
-            .write(
-                main_root,
-                &[
-                    "worktree",
-                    "add",
-                    "--no-track",
-                    "-b",
-                    &names.branch,
-                    &target,
-                    base_commit,
-                ],
-                ADD,
-            )
-            .await;
         let partial = WorktreeRecord {
             main_root: main_root.to_path_buf(),
             path: path.clone(),
@@ -521,43 +505,128 @@ async fn add_worktree(
             session_id: None,
             created_at: 0,
         };
-        match added {
-            Ok(output) if output.status == 0 => return Ok((names, path)),
-            Ok(output) if output.stderr.contains("already exists") => {
-                // Git checks both names before it writes anything, so nothing here is ours.
-                if retried {
-                    return Err(add_failed(&error_line(&output)));
-                }
-                retried = true;
-                names = choose_names(calls, main_root, slug).await?;
+        let taken = match claim_tree(calls, &partial).await? {
+            None => name_branch(calls, &partial).await?,
+            taken => taken,
+        };
+        let Some(refusal) = taken else {
+            return Ok((names, path));
+        };
+        if retried {
+            return Err(add_failed(&error_line(&refusal)));
+        }
+        retried = true;
+        names = choose_names(calls, main_root, slug).await?;
+    }
+}
+
+/// Add the tree with a detached head, so git settles who owns the folder before any branch
+/// exists. `git worktree add -b` creates the branch first and leaves it behind when it then
+/// refuses the folder.
+///
+/// Returns git's refusal when another launch holds the folder; nothing there is ours.
+async fn claim_tree(
+    calls: &Calls<'_>,
+    partial: &WorktreeRecord,
+) -> Result<Option<GitOutput>, LaunchError> {
+    // Git refuses a folder with anything in it and creates nothing, so such a folder is
+    // never ours to clean, whatever language git words the refusal in.
+    let occupied =
+        std::fs::read_dir(&partial.path).is_ok_and(|mut entries| entries.next().is_some());
+    let target = partial.path.to_string_lossy().into_owned();
+    let added = calls
+        .write(
+            &partial.main_root,
+            &["worktree", "add", "--detach", &target, &partial.base_commit],
+            ADD,
+        )
+        .await;
+    match added {
+        Ok(output) if output.status == 0 => Ok(None),
+        Ok(output) if occupied || output.stderr.contains("already exists") => Ok(Some(output)),
+        Ok(output) => {
+            remove_tree(calls.git, partial).await;
+            Err(add_failed(&error_line(&output)))
+        }
+        Err(GitError::NotFound) => Err(missing_error()),
+        Err(error) => {
+            if !occupied {
+                remove_tree(calls.git, partial).await;
             }
-            Ok(output) => {
-                clean_partial(calls.git, &partial).await;
-                return Err(add_failed(&error_line(&output)));
-            }
-            Err(GitError::NotFound) => return Err(missing_error()),
-            Err(GitError::Cancelled) => {
-                clean_partial(calls.git, &partial).await;
-                return Err(interrupted_error());
-            }
-            Err(GitError::TimedOut) => {
-                clean_partial(calls.git, &partial).await;
-                return Err(add_failed("timed out after 120 seconds"));
-            }
-            Err(GitError::Io(reason)) => {
-                clean_partial(calls.git, &partial).await;
-                return Err(add_failed(&safe_text(&reason)));
-            }
+            Err(add_error(error))
         }
     }
 }
 
-/// Remove the folder, registration and branch of a tree this launch started.
+/// Create the branch inside the tree this launch now owns.
 ///
-/// Errors are ignored: this runs on a path that is already failing. The branch is deleted
-/// only while it still points at the base commit, so a branch of someone else survives.
-/// The `/.worktrees/` exclude line and the empty `.worktrees/` folder stay on purpose.
-async fn clean_partial(git: &GitRunner, record: &WorktreeRecord) {
+/// Returns git's refusal when the branch name is taken. Only the detached tree is removed
+/// then: the branch belongs to someone else, whatever commit it points at.
+async fn name_branch(
+    calls: &Calls<'_>,
+    partial: &WorktreeRecord,
+) -> Result<Option<GitOutput>, LaunchError> {
+    let switched = calls
+        .write(
+            &partial.path,
+            &["switch", "--no-track", "-c", &partial.branch],
+            ADD,
+        )
+        .await;
+    if matches!(switched, Ok(ref output) if output.status == 0) {
+        return Ok(None);
+    }
+    // `switch -c` refuses a name that exists, so the branch is ours only when the new
+    // tree's head is on it: a failure after the branch was made, such as a hook.
+    if head_is_on(calls.git, partial).await {
+        clean_partial(calls.git, partial).await;
+    } else {
+        let taken = branch_exists(calls.git, partial).await;
+        remove_tree(calls.git, partial).await;
+        if let (true, Ok(output)) = (taken, &switched) {
+            return Ok(Some(output.clone()));
+        }
+    }
+    Err(match switched {
+        Ok(output) => add_failed(&error_line(&output)),
+        Err(error) => add_error(error),
+    })
+}
+
+fn add_error(error: GitError) -> LaunchError {
+    match error {
+        GitError::NotFound => missing_error(),
+        GitError::Cancelled => interrupted_error(),
+        GitError::TimedOut => add_failed("timed out after 120 seconds"),
+        GitError::Io(reason) => add_failed(&safe_text(&reason)),
+    }
+}
+
+/// Whether the new tree's head is the branch this launch asked for.
+async fn head_is_on(git: &GitRunner, record: &WorktreeRecord) -> bool {
+    let head = git
+        .run_read_only(&record.path, &["symbolic-ref", "--quiet", "HEAD"], LOCAL)
+        .await;
+    let reference = format!("refs/heads/{}", record.branch);
+    matches!(head, Ok(ref output) if output.status == 0 && output.stdout.trim() == reference)
+}
+
+async fn branch_exists(git: &GitRunner, record: &WorktreeRecord) -> bool {
+    let reference = format!("refs/heads/{}", record.branch);
+    let shown = git
+        .run_read_only(
+            &record.main_root,
+            &["show-ref", "--verify", "--quiet", &reference],
+            LOCAL,
+        )
+        .await;
+    matches!(shown, Ok(ref output) if output.status == 0)
+}
+
+/// Remove the folder and registration of a tree this launch started, and no branch.
+///
+/// Errors are ignored: this runs on a path that is already failing.
+async fn remove_tree(git: &GitRunner, record: &WorktreeRecord) {
     let root = record.main_root.as_path();
     let path = record.path.to_string_lossy().into_owned();
     let _ = git
@@ -567,6 +636,16 @@ async fn clean_partial(git: &GitRunner, record: &WorktreeRecord) {
         let _ = std::fs::remove_dir_all(&record.path);
     }
     let _ = git.run(root, &["worktree", "prune"], LOCAL).await;
+}
+
+/// Remove the folder, registration and branch of a tree this launch started.
+///
+/// Errors are ignored: this runs on a path that is already failing. The branch is deleted
+/// only while it still points at the base commit, so a branch of someone else survives.
+/// The `/.worktrees/` exclude line and the empty `.worktrees/` folder stay on purpose.
+async fn clean_partial(git: &GitRunner, record: &WorktreeRecord) {
+    remove_tree(git, record).await;
+    let root = record.main_root.as_path();
     let reference = format!("refs/heads/{}", record.branch);
     let tip = git
         .run_read_only(

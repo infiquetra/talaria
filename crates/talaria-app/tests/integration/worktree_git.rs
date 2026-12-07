@@ -438,23 +438,204 @@ fn rollback_removes_only_its_own_clean_tree() {
     assert_eq!(target_text, "stay");
 }
 
-#[test]
-fn name_race_retries_once() {
-    let repo = GitRepo::new();
-    let program = git_fixture::race_git(repo.path());
+/// Prepare a `fix` worktree through a wrapper that stages a name race.
+fn prepare_through(repo: &GitRepo, program: PathBuf) -> Result<WorktreeRecord, LaunchError> {
     let git = GitRunner::with_program(program);
-    let result = block(prepare_worktree(
+    block(prepare_worktree(
         &git,
         &repo.repo,
         "fix",
         "fixture",
         1_700_000_000,
         &CancelToken::new(),
-    ));
-    match result {
-        Ok((record, _)) => assert_eq!(record.branch, "talaria/fix-2"),
-        Err(error) => panic!("no tree and no record: {}", error.what),
+    ))
+    .map(|(record, _)| record)
+}
+
+fn require_retried(repo: &GitRepo, program: PathBuf) -> WorktreeRecord {
+    match prepare_through(repo, program) {
+        Ok(record) => record,
+        Err(error) => panic!("no tree and no record: {} {}", error.what, error.next_step),
     }
+}
+
+/// The commit `refs/heads/<branch>` points at, read with `git show-ref --verify`.
+fn branch_tip(repo: &GitRepo, branch: &str) -> Option<String> {
+    let reference = format!("refs/heads/{branch}");
+    let output = repo.run(&repo.repo, &["show-ref", "--verify", "--hash", &reference]);
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+}
+
+/// Every local branch under `talaria/`, sorted.
+fn launch_branches(repo: &GitRepo) -> Vec<String> {
+    repo.ok(
+        &repo.repo,
+        &[
+            "for-each-ref",
+            "--format=%(refname:short)",
+            "refs/heads/talaria/",
+        ],
+    )
+    .lines()
+    .map(str::to_owned)
+    .collect()
+}
+
+/// Each registered worktree as (folder name, branch or `detached`), the main one left out.
+fn linked_trees(repo: &GitRepo) -> Vec<(String, String)> {
+    let listed = repo.ok(&repo.repo, &["worktree", "list", "--porcelain"]);
+    let mut trees = Vec::new();
+    for block in listed.split("\n\n") {
+        let mut folder = None;
+        let mut branch = "detached".to_owned();
+        for line in block.lines() {
+            if let Some(path) = line.strip_prefix("worktree ") {
+                folder = Path::new(path)
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned());
+            } else if let Some(name) = line.strip_prefix("branch refs/heads/") {
+                branch = name.to_owned();
+            }
+        }
+        if let Some(folder) = folder
+            && folder != "repo"
+        {
+            trees.push((folder, branch));
+        }
+    }
+    trees.sort();
+    trees
+}
+
+fn folder_entries(folder: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(folder)
+        .expect("folder")
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+fn pair(folder: &str, branch: &str) -> (String, String) {
+    (folder.to_owned(), branch.to_owned())
+}
+
+#[test]
+fn name_race_retries_once() {
+    let repo = GitRepo::new();
+    let record = require_retried(&repo, git_fixture::race_git(repo.path()));
+    assert_eq!(record.branch, "talaria/fix-2");
+    assert_eq!(record.path, repo.repo.join(".worktrees/talaria-fix-2"));
+
+    // The folder another launch claimed keeps its file, and no branch was made for it.
+    let claimed = repo.repo.join(".worktrees/talaria-fix");
+    assert_eq!(folder_entries(&claimed), [".claimed"]);
+    assert_eq!(std::fs::read(claimed.join(".claimed")).expect("claim"), b"");
+    assert_eq!(branch_tip(&repo, "talaria/fix"), None, "unused branch left");
+    assert_eq!(launch_branches(&repo), ["talaria/fix-2"]);
+    assert_eq!(
+        branch_tip(&repo, "talaria/fix-2").as_deref(),
+        Some(repo.origin_main.as_str())
+    );
+    assert_eq!(
+        linked_trees(&repo),
+        [pair("talaria-fix-2", "talaria/fix-2")]
+    );
+}
+
+#[test]
+fn name_race_lost_twice_leaves_no_branch() {
+    let repo = GitRepo::new();
+    let error = prepare_through(&repo, git_fixture::always_claimed_git(repo.path()))
+        .expect_err("both folders were claimed");
+    assert!(
+        error.what.starts_with("git could not create the worktree"),
+        "{}",
+        scrub(&error.what)
+    );
+    assert_eq!(launch_branches(&repo), Vec::<String>::new());
+    assert_eq!(linked_trees(&repo), Vec::<(String, String)>::new());
+    for name in ["talaria-fix", "talaria-fix-2"] {
+        let claimed = repo.repo.join(".worktrees").join(name);
+        assert_eq!(folder_entries(&claimed), [".claimed"], "{name}");
+    }
+    assert_eq!(
+        folder_entries(&repo.repo.join(".worktrees")),
+        ["talaria-fix", "talaria-fix-2"]
+    );
+}
+
+#[test]
+fn name_race_keeps_a_competing_branch_tip() {
+    // The second tip equals the base commit, where a cleanup that deletes "its" branch by
+    // comparing tips would delete the other launch's branch.
+    for tip in [true, false] {
+        let repo = GitRepo::new();
+        let tip = if tip {
+            repo.local_main.clone()
+        } else {
+            repo.origin_main.clone()
+        };
+        let program = git_fixture::branch_race_git(repo.path(), "talaria/fix", &tip);
+        let record = require_retried(&repo, program);
+        assert_eq!(record.branch, "talaria/fix-2");
+        assert_eq!(record.path, repo.repo.join(".worktrees/talaria-fix-2"));
+        assert_eq!(
+            branch_tip(&repo, "talaria/fix").as_deref(),
+            Some(tip.as_str())
+        );
+        assert_eq!(
+            branch_tip(&repo, "talaria/fix-2").as_deref(),
+            Some(repo.origin_main.as_str())
+        );
+        assert_eq!(launch_branches(&repo), ["talaria/fix", "talaria/fix-2"]);
+        // Only the detached tree this launch made for the lost name is gone.
+        assert_eq!(
+            linked_trees(&repo),
+            [pair("talaria-fix-2", "talaria/fix-2")]
+        );
+        assert_eq!(
+            folder_entries(&repo.repo.join(".worktrees")),
+            ["talaria-fix-2"]
+        );
+    }
+}
+
+#[test]
+fn name_race_keeps_a_branch_checked_out_elsewhere() {
+    let repo = GitRepo::new();
+    let elsewhere = repo.path().join("elsewhere");
+    let program =
+        git_fixture::checked_out_race_git(repo.path(), "talaria/fix", &repo.local_main, &elsewhere);
+    let record = require_retried(&repo, program);
+    assert_eq!(record.branch, "talaria/fix-2");
+    assert_eq!(record.path, repo.repo.join(".worktrees/talaria-fix-2"));
+
+    assert_eq!(
+        branch_tip(&repo, "talaria/fix").as_deref(),
+        Some(repo.local_main.as_str())
+    );
+    assert_eq!(
+        repo.ok(&elsewhere, &["symbolic-ref", "HEAD"]),
+        "refs/heads/talaria/fix"
+    );
+    assert_eq!(repo.ok(&elsewhere, &["status", "--porcelain"]), "");
+    assert_eq!(launch_branches(&repo), ["talaria/fix", "talaria/fix-2"]);
+    assert_eq!(
+        linked_trees(&repo),
+        [
+            pair("elsewhere", "talaria/fix"),
+            pair("talaria-fix-2", "talaria/fix-2")
+        ]
+    );
+    assert_eq!(
+        folder_entries(&repo.repo.join(".worktrees")),
+        ["talaria-fix-2"]
+    );
 }
 
 const SSH_URL: &str = "ssh://git@example.invalid/repo.git";

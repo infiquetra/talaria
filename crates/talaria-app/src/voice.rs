@@ -11,7 +11,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use hermes_client::replay_source::ReplaySource;
-use hermes_client::{Client, rpc::CallOptions};
+use hermes_client::{Client, rpc::CallError};
+use hermes_contract::schemas::{VoiceRecordResult, VoiceRecordStatus};
 use serde_json::{Value, json};
 use talaria_core::voice::{
     RecordStatus, TurnOutcome, VoiceEffect, VoiceEventKind, VoiceInput, VoicePhase, VoiceState,
@@ -25,10 +26,83 @@ pub const MICROPHONE_WARNING: &str =
 /// Settlement of an in-flight recording call, kept apart from the visible phase.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RecordSettlement {
+    /// A start was answered `recording`: the gateway microphone is open.
     Started,
-    Rejected,
-    StopConfirmed,
-    Unknown,
+    /// A start opened no microphone: answered `busy` or `stopped`, or refused outright.
+    StartRefused,
+    /// A stop was answered `stopped`.
+    Stopped,
+    /// A stop was answered with any other status: another client owns the microphone.
+    Busy,
+    /// The gateway answered with an error that does not say the microphone is closed.
+    Error { code: i64 },
+    /// No readable reply arrived.
+    Lost,
+}
+
+/// Error codes with which the gateway refuses a start before it opens the microphone:
+/// voice mode off, capture busy in another session, unknown action, and no voice methods.
+const START_REFUSALS: [i64; 4] = [4015, 4016, 4019, -32601];
+
+impl RecordSettlement {
+    /// Read the reply to one `voice.record` call.
+    #[must_use]
+    pub fn of(start: bool, reply: &Result<VoiceRecordResult, CallError>) -> Self {
+        match (start, reply) {
+            (true, Ok(reply)) if reply.status == VoiceRecordStatus::Recording => Self::Started,
+            (true, Ok(_)) => Self::StartRefused,
+            (true, Err(CallError::Rpc(error))) if START_REFUSALS.contains(&error.code) => {
+                Self::StartRefused
+            }
+            (false, Ok(reply)) if reply.status == VoiceRecordStatus::Stopped => Self::Stopped,
+            (false, Ok(_)) => Self::Busy,
+            (_, Err(CallError::Rpc(error))) => Self::Error { code: error.code },
+            (_, Err(_)) => Self::Lost,
+        }
+    }
+}
+
+/// What an orderly detach learned about the gateway microphone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DetachStop {
+    /// No capture was starting, running or stopping.
+    NotRecording,
+    /// The start in flight was refused, so no microphone opened.
+    StartRefused,
+    /// The gateway answered the stop with `stopped`.
+    Confirmed,
+    /// The gateway answered the stop with another status.
+    Busy,
+    /// The gateway answered with an error.
+    Error { code: i64 },
+    /// The stop budget ran out first.
+    TimedOut,
+    /// No readable reply arrived.
+    Lost,
+}
+
+impl DetachStop {
+    /// Whether the gateway microphone is known to be closed.
+    #[must_use]
+    pub fn released(self) -> bool {
+        matches!(
+            self,
+            Self::NotRecording | Self::StartRefused | Self::Confirmed
+        )
+    }
+
+    /// The outcome of a stop that settled as `settlement`.
+    fn of_stop(settlement: RecordSettlement) -> Self {
+        match settlement {
+            RecordSettlement::Stopped => Self::Confirmed,
+            RecordSettlement::Busy => Self::Busy,
+            RecordSettlement::Error { code } => Self::Error { code },
+            // The first two settle a start, never a stop.
+            RecordSettlement::Started | RecordSettlement::StartRefused | RecordSettlement::Lost => {
+                Self::Lost
+            }
+        }
+    }
 }
 
 /// Voice capture is owned by the gateway; Talaria owns only one reducer per session.
@@ -153,15 +227,18 @@ impl VoiceService {
         sender
     }
 
-    /// Stop a capture before detaching. An error reply confirms a stop; a lost reply does not.
+    /// Stop a capture before detaching and report what the gateway said.
+    ///
+    /// Writes [`MICROPHONE_WARNING`] to `err` exactly when the microphone is not known to be
+    /// closed. It sends at most one `voice.record`, always a stop, and never starts a capture.
     pub async fn stop_before_detach(
         &mut self,
         client: &Client,
         session_id: &str,
         err: &mut (dyn Write + Send),
-    ) {
+    ) -> DetachStop {
         let Some(state) = self.sessions.get_mut(session_id) else {
-            return;
+            return DetachStop::NotRecording;
         };
         let phase = state.phase();
         let pending = state.pending_record();
@@ -170,49 +247,47 @@ impl VoiceService {
         let stopping = phase == VoicePhase::Stopping;
         let should_wait = stopping || matches!(phase, VoicePhase::Starting | VoicePhase::Recording);
         if !should_wait {
-            return;
+            return DetachStop::NotRecording;
         }
         let operation = async {
             if let Some(pending_start) = pending {
                 let Some(receiver) = receiver else {
-                    return false;
+                    return DetachStop::Lost;
                 };
                 while receiver.borrow().is_none() {
                     if receiver.changed().await.is_err() {
-                        return false;
+                        return DetachStop::Lost;
                     }
                 }
-                let reply = *receiver.borrow();
+                let Some(settled) = *receiver.borrow() else {
+                    return DetachStop::Lost;
+                };
                 if !pending_start {
-                    return reply == Some(RecordSettlement::StopConfirmed);
+                    // A stop is already in flight; its reply is the answer.
+                    return DetachStop::of_stop(settled);
                 }
-                match reply {
-                    Some(RecordSettlement::Started) => {}
-                    Some(RecordSettlement::Rejected) => return true,
-                    _ => return false,
+                match settled {
+                    RecordSettlement::Started => {}
+                    RecordSettlement::StartRefused => return DetachStop::StartRefused,
+                    RecordSettlement::Error { code } => return DetachStop::Error { code },
+                    RecordSettlement::Stopped | RecordSettlement::Busy | RecordSettlement::Lost => {
+                        return DetachStop::Lost;
+                    }
                 }
             } else if stopping {
-                return false;
+                return DetachStop::Lost;
             }
-            match client
-                .call_raw(
-                    "voice.record",
-                    json!({"action":"stop", "session_id":session_id}),
-                    CallOptions::default(),
-                )
-                .await
-            {
-                Ok(_) | Err(hermes_client::rpc::CallError::Rpc(_)) => true,
-                Err(_) => false,
-            }
+            let reply = hermes_client::voice_api::voice_record(client, session_id, false).await;
+            DetachStop::of_stop(RecordSettlement::of(false, &reply))
         };
-        let confirmed = tokio::time::timeout(STOP_BUDGET, operation)
+        let outcome = tokio::time::timeout(STOP_BUDGET, operation)
             .await
-            .unwrap_or(false);
-        if !confirmed {
+            .unwrap_or(DetachStop::TimedOut);
+        if !outcome.released() {
             let _ = writeln!(err, "{MICROPHONE_WARNING}");
         }
         self.pending.remove(session_id);
+        outcome
     }
 
     /// Feed a contract frame log through the same reducer used for live notifications.
@@ -330,4 +405,95 @@ pub fn voice_event(params: &Value, focused: bool) -> Option<(String, VoiceEventK
         _ => return None,
     };
     Some((session_id, event))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use hermes_client::rpc::{CallError, RpcError};
+    use hermes_contract::schemas::VoiceRecordResult;
+    use serde_json::json;
+
+    use super::{DetachStop, RecordSettlement};
+
+    fn answered(status: &str) -> Result<VoiceRecordResult, CallError> {
+        Ok(serde_json::from_value(json!({ "status": status })).expect("a contract status"))
+    }
+
+    fn refused(code: i64) -> Result<VoiceRecordResult, CallError> {
+        Err(CallError::Rpc(RpcError::from_value(
+            &json!({"code": code, "message": "refused"}),
+        )))
+    }
+
+    fn unanswered() -> Result<VoiceRecordResult, CallError> {
+        Err(CallError::TimedOut {
+            method: "voice.record".into(),
+            after: Duration::from_secs(1),
+        })
+    }
+
+    fn undecoded() -> Result<VoiceRecordResult, CallError> {
+        Err(CallError::BadResult {
+            method: "voice.record".into(),
+            reason: "result did not decode",
+        })
+    }
+
+    #[test]
+    fn a_start_reply_settles_by_whether_the_microphone_opened() {
+        use RecordSettlement as S;
+        assert_eq!(S::of(true, &answered("recording")), S::Started);
+        for status in ["busy", "stopped"] {
+            assert_eq!(S::of(true, &answered(status)), S::StartRefused, "{status}");
+        }
+        // Voice mode off, capture busy elsewhere, unknown action, no voice methods.
+        for code in [4015, 4016, 4019, -32601] {
+            assert_eq!(S::of(true, &refused(code)), S::StartRefused, "{code}");
+        }
+        // The capture may have opened before the gateway failed.
+        assert_eq!(S::of(true, &refused(5025)), S::Error { code: 5025 });
+        assert_eq!(S::of(true, &unanswered()), S::Lost);
+        assert_eq!(S::of(true, &undecoded()), S::Lost);
+    }
+
+    #[test]
+    fn a_stop_reply_confirms_only_when_the_gateway_says_stopped() {
+        use RecordSettlement as S;
+        assert_eq!(S::of(false, &answered("stopped")), S::Stopped);
+        for status in ["busy", "recording"] {
+            assert_eq!(S::of(false, &answered(status)), S::Busy, "{status}");
+        }
+        // A code that refuses a start says nothing about a stop.
+        for code in [4015, 4016, 4019, 5025, -32601] {
+            assert_eq!(S::of(false, &refused(code)), S::Error { code }, "{code}");
+        }
+        assert_eq!(S::of(false, &unanswered()), S::Lost);
+        assert_eq!(S::of(false, &undecoded()), S::Lost);
+    }
+
+    #[test]
+    fn only_three_detach_outcomes_release_the_microphone() {
+        use DetachStop as D;
+        for outcome in [D::NotRecording, D::StartRefused, D::Confirmed] {
+            assert!(outcome.released(), "{outcome:?}");
+        }
+        for outcome in [D::Busy, D::Error { code: 5025 }, D::TimedOut, D::Lost] {
+            assert!(!outcome.released(), "{outcome:?}");
+        }
+    }
+
+    #[test]
+    fn a_settled_stop_maps_onto_its_detach_outcome() {
+        use DetachStop as D;
+        use RecordSettlement as S;
+        assert_eq!(D::of_stop(S::Stopped), D::Confirmed);
+        assert_eq!(D::of_stop(S::Busy), D::Busy);
+        assert_eq!(D::of_stop(S::Error { code: 4016 }), D::Error { code: 4016 });
+        // A start's settlement is no evidence that a stop was answered.
+        for settlement in [S::Started, S::StartRefused, S::Lost] {
+            assert_eq!(D::of_stop(settlement), D::Lost, "{settlement:?}");
+        }
+    }
 }
