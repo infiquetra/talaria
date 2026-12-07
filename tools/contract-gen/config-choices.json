@@ -1,7 +1,7 @@
 {
  "hermes": {
-  "tag": "v0.23.1",
-  "commit": "3b421578588243f920886e6fe79a6faa87ea026e"
+  "tag": "v0.23.5",
+  "commit": "a428f5344f777ccafe389c79d5b09384abef1437"
  },
  "choices": [
   {
@@ -288,7 +288,7 @@
   {
    "key": "database.journal_mode",
    "kind": "function",
-   "file": "hermes_state_wal.py",
+   "file": "sqlite_support.py",
    "function": "resolve_journal_mode",
    "values": [
     "wal",
@@ -378,17 +378,6 @@
    "values": [
     "modern",
     "classic"
-   ]
-  },
-  {
-   "key": "display.copy_shortcut",
-   "kind": "comment",
-   "file": "hermes_cli/config_defaults.py",
-   "values": [
-    "auto",
-    "ctrl_c",
-    "ctrl_shift_c",
-    "disabled"
    ]
   },
   {
@@ -1124,7 +1113,8 @@
   {
    "key": "voice.submit_mode",
    "kind": "comment",
-   "file": "hermes_cli/config_defaults.py",
+   "anchor": "\"submit_mode\":",
+   "file": "hermes_cli/config_defaults_voice.py",
    "values": [
     "direct",
     "draft"
@@ -1133,7 +1123,8 @@
   {
    "key": "voice.voice_chat_mode",
    "kind": "comment",
-   "file": "hermes_cli/config_defaults.py",
+   "anchor": "\"voice_chat_mode\":",
+   "file": "hermes_cli/config_defaults_voice.py",
    "values": [
     "chained",
     "gpt-live"

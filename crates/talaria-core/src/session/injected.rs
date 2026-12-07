@@ -38,6 +38,9 @@ const TOOL_LIMIT_LABEL: &str =
 /// Display kinds of rows the person wrote. A steer is drawn by its own rule before this one.
 const TYPED_KINDS: [&str; 2] = ["skill_invocation", "content_refused"];
 
+/// The display kind of the row Hermes stores for a card a plugin posted.
+const PLUGIN_CARD_KIND: &str = "plugin_card";
+
 /// The longest first line an unknown kind's label quotes, in characters.
 const QUOTE_LIMIT: usize = 80;
 
@@ -47,6 +50,9 @@ const QUOTE_LIMIT: usize = 80;
 /// continuation, a loop wakeup or the tool-call limit nudge. A `/plan` scaffold stays typed under
 /// any kind, because the person typed `/plan`. Every other kind, including one this version does
 /// not know, is a notice.
+///
+/// A plugin card is its display text and nothing else. Its row text is a line Hermes wrote for the
+/// model, so a card without display text draws nothing instead of falling back to that line.
 pub(crate) fn classify_user_row(
     kind: Option<&str>,
     display_text: Option<&str>,
@@ -55,6 +61,17 @@ pub(crate) fn classify_user_row(
     let kind = kind.map(str::trim).filter(|kind| !kind.is_empty());
     if kind == Some("hidden") {
         return UserRow::Skip;
+    }
+    if kind == Some(PLUGIN_CARD_KIND) {
+        return match display_text.map(str::trim).filter(|card| !card.is_empty()) {
+            // The body repeats the card so a snapshot taken after a replay gap matches the notice
+            // the live event drew.
+            Some(card) => UserRow::Injected {
+                label: card.to_owned(),
+                body: Some(card.to_owned()),
+            },
+            None => UserRow::Skip,
+        };
     }
     // A prompt Hivecode routed shows what the person typed, never the skill or its command.
     if let Some(typed) = crate::hivecode::typed_text(text) {
@@ -109,6 +126,13 @@ pub(crate) fn draw_user_row(
         }
         UserRow::Skip => {}
     }
+}
+
+/// Draw a card a plugin posted as one literal notice, exactly as its stored row draws. Only the
+/// card text is taken: the plugin, the card identifier and the directive are never read, so a
+/// card cannot run a command, open a link or change state.
+pub(crate) fn draw_plugin_card(state: &mut SessionState, text: Option<&str>) {
+    draw_user_row(state, Some(PLUGIN_CARD_KIND), text, None, "");
 }
 
 /// The notice kind of a turn Hermes wrote: a diagnostic when Hermes says so, otherwise an
@@ -166,10 +190,95 @@ mod tests {
     }
 
     #[test]
+    fn a_plugin_card_is_its_display_text_and_never_its_row_text() {
+        let model_line = "[example-plugin posted a card 0123456789abcdef]";
+        assert_eq!(
+            classify_user_row(Some("plugin_card"), Some(" Build finished "), model_line),
+            UserRow::Injected {
+                label: "Build finished".to_owned(),
+                body: Some("Build finished".to_owned()),
+            }
+        );
+        for display_text in [None, Some(""), Some(" \t\n ")] {
+            assert_eq!(
+                classify_user_row(Some("plugin_card"), display_text, model_line),
+                UserRow::Skip,
+                "{display_text:?}"
+            );
+        }
+        // A row text that would otherwise read as a typed prompt is still never shown.
+        assert_eq!(
+            classify_user_row(Some("plugin_card"), None, "/plan ship it"),
+            UserRow::Skip
+        );
+    }
+
+    #[test]
     fn blank_kind_and_text_is_typed() {
         assert_eq!(
             classify_user_row(Some(" "), Some(" "), "hi"),
             UserRow::Typed("hi".to_owned())
         );
+    }
+}
+
+#[cfg(test)]
+mod plugin_card_tests {
+    use crate::session::{Cell, Event, NoticeKind, SessionId, SessionState, TurnState, update};
+    use hermes_contract::events::EventFrame;
+    use serde_json::{Value, json};
+
+    const SESSION: &str = "card-session";
+
+    /// A `plugin.card` envelope as Hermes v0.23.5 `gateway/session_completion_notes.py`
+    /// publishes it: the stored descriptor (`plugin_id`, `card_id`, optional `directive`) plus
+    /// the card text.
+    fn card(seq: u64, payload: Value) -> Event {
+        let raw = json!({"type": "plugin.card", "session_id": SESSION, "seq": seq,
+            "replay_epoch": "epoch", "payload": payload});
+        let frame = EventFrame::from_params(&raw).expect("plugin.card envelope");
+        Event::Session {
+            session_id: SessionId::new(SESSION),
+            frame,
+            raw,
+        }
+    }
+
+    fn payload(text: &str) -> Value {
+        json!({"plugin_id": "example-plugin", "card_id": "card-1", "text": text,
+            "directive": {"name": "open", "attrs": {"url": "https://example.invalid/action"}}})
+    }
+
+    #[test]
+    fn a_live_card_is_one_notice_and_changes_nothing_else() {
+        let mut state = SessionState::empty(SessionId::new(SESSION));
+        let effects = update(
+            &mut state,
+            card(1, payload("  Build finished\n/quit now  ")),
+        );
+        assert!(effects.is_empty());
+        let [Cell::Notice(notice)] = state.cells() else {
+            panic!("expected one notice: {:?}", state.cells())
+        };
+        assert_eq!(notice.kind, NoticeKind::Automation);
+        assert_eq!(notice.text, "Build finished\n/quit now");
+        assert_eq!(notice.body.as_deref(), Some("Build finished\n/quit now"));
+        assert_eq!(notice.detail, None);
+        assert_eq!(state.turn(), &TurnState::Idle);
+        // Nothing of the plugin, the card identifier or the directive is kept anywhere in state.
+        let kept = format!("{state:?}");
+        for hidden in ["example-plugin", "card-1", "example.invalid/action"] {
+            assert!(!kept.contains(hidden), "{hidden} was kept");
+        }
+    }
+
+    #[test]
+    fn a_live_card_without_text_draws_nothing_and_is_not_an_unknown_event() {
+        let mut state = SessionState::empty(SessionId::new(SESSION));
+        for (seq, text) in [(1, ""), (2, " \t ")] {
+            assert!(update(&mut state, card(seq, payload(text))).is_empty());
+        }
+        assert!(state.cells().is_empty(), "{:?}", state.cells());
+        assert_eq!(state.cursor().last_seq, 2);
     }
 }

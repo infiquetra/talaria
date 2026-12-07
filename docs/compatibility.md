@@ -16,3 +16,4 @@ tested release gets one plain note that some features may be missing.
 | 0.9.3 | v0.23.0 | v0.23.1 3b421578 | v0.23.1 |
 | 0.9.4 | v0.23.0 | v0.23.1 3b421578 | v0.23.1 |
 | 0.9.5 | v0.23.0 | v0.23.1 3b421578 | v0.23.1 |
+| 0.9.6 | v0.23.0 | v0.23.5 a428f534 | v0.23.5 |

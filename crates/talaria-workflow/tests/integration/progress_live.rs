@@ -329,12 +329,45 @@ fn session_less_and_foreign_events_never_touch_the_footer() {
 }
 
 #[test]
+fn typed_group_and_plugin_card_events_are_never_recorded_as_unknown() {
+    let mut state = seeded(&lines::live_running(lines::KEY_RUNNING, "sess-running", 3));
+    // Hermes v0.23.5 shapes: `tui_gateway/change_watcher.py` broadcasts groups.changed with no
+    // session, and `gateway/session_completion_notes.py` publishes plugin.card to its session.
+    let groups = |session: &str| {
+        frame(json!({"type": "groups.changed", "session_id": session,
+            "payload": {"room_ids": ["room-1"], "broadcast_id": "epoch:1"}}))
+    };
+    let card = frame(json!({"type": "plugin.card", "session_id": "sess-running",
+        "payload": {"plugin_id": "example-plugin", "card_id": "card-1", "text": "Build finished",
+            "directive": {"name": "open", "attrs": {"url": "https://example.invalid/action"}}}}));
+    for event in [&groups(""), &groups("sess-running"), &card] {
+        assert!(!matches!(event, Notification::Unknown(_)), "{event:?}");
+    }
+    for (session, event) in [
+        ("", groups("")),
+        ("sess-running", groups("sess-running")),
+        ("sess-running", card),
+    ] {
+        let effects = update(
+            &mut state,
+            ProgressInput::Gateway {
+                session_id: session.into(),
+                event,
+            },
+        );
+        assert!(effects.is_empty(), "{session}");
+        assert_eq!(state.footer, None, "{session}");
+    }
+    assert!(state.take_diagnostics().is_empty());
+}
+
+#[test]
 fn unknown_type_is_recorded_once_per_connection_not_shown() {
     let mut state = seeded(&lines::live_running(lines::KEY_RUNNING, "sess-running", 3));
     let unknown = || ProgressInput::Gateway {
         session_id: "sess-running".into(),
         event: frame(
-            json!({"type": "groups.changed", "session_id": "sess-running",
+            json!({"type": "future.unlisted", "session_id": "sess-running",
             "payload": {}}),
         ),
     };
@@ -343,7 +376,7 @@ fn unknown_type_is_recorded_once_per_connection_not_shown() {
     assert_eq!(state.footer, None);
     let recorded = state.take_diagnostics();
     assert_eq!(recorded.len(), 1, "{recorded:?}");
-    assert!(recorded[0].contains("groups.changed"), "{recorded:?}");
+    assert!(recorded[0].contains("future.unlisted"), "{recorded:?}");
     assert!(state.take_diagnostics().is_empty());
     update(&mut state, ProgressInput::Connected(false));
     update(&mut state, ProgressInput::Connected(true));

@@ -2,6 +2,35 @@
 
 > Repo-scoped tactical decisions with rationale and revisit conditions.
 
+## 2026-12-06
+
+### Drop the `display.copy_shortcut` choice list with the v0.23.5 contract
+
+Hermes v0.23.5 removed the `display.copy_shortcut` key, so the generator can no longer prove
+its value list from the pinned source. The extraction recipe and the hand-written list in
+`crates/talaria-core/src/settings/choices.rs` are both deleted. A gateway from v0.23.0 to
+v0.23.4 still has the key; there `/config` now falls back to the editor that gateway's own
+schema gives the key, because a key without an entry keeps the schema's editor.
+
+Keeping the hand-written list without its proof was rejected: the parity test reads the two
+side by side, and an unproven list is the drift the proof exists to prevent. Carrying a second
+proof file from an older Hermes revision was rejected as a second pin.
+
+Revisit if Hermes restores the key, or if choice lists become versioned by gateway release.
+
+### Draw a plugin card as inert literal text
+
+A `plugin.card` event and its stored `plugin_card` row draw one notice holding the card's text.
+The directive, the plugin identifier and the card identifier are never read, so a card cannot
+run a command, open a link or change state, and the text is drawn literally with control
+characters neutralized like any other notice. A stored row without display text draws nothing,
+because its row text is written for the model.
+
+Rendering the directive as an action was rejected: a plugin is a third party to the
+conversation and the directive names behaviour the desktop app defines, not this client.
+
+Revisit when a card type needs interaction that an explicit, reviewed allow-list can describe.
+
 ## 2026-12-01
 
 ### Use the standalone Flight Recorder core

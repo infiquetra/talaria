@@ -1,4 +1,4 @@
-// Hermes v0.23.1 commit 3b421578588243f920886e6fe79a6faa87ea026e contract sha256 c2f48466a3e4fa98babceb066ab5d053d1573f0202146cd6e6fdb319ddd81f19
+// Hermes v0.23.5 commit a428f5344f777ccafe389c79d5b09384abef1437 contract sha256 958d300a402aa050a1b44769ce2e9828a18ce1b1c4414692a24c16de31164608
 #![allow(
     dead_code,
     clippy::derivable_impls,
@@ -372,6 +372,57 @@ impl ::std::convert::From<SetupBuildAnswer> for Answer {
         Self::SetupBuildAnswer(value)
     }
 }
+#[doc = "`ApprovalAccessLevel`"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd,
+)]
+pub enum ApprovalAccessLevel {
+    #[serde(rename = "read")]
+    Read,
+    #[serde(rename = "read_write")]
+    ReadWrite,
+}
+impl ::std::fmt::Display for ApprovalAccessLevel {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Read => f.write_str("read"),
+            Self::ReadWrite => f.write_str("read_write"),
+        }
+    }
+}
+impl ::std::str::FromStr for ApprovalAccessLevel {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "read" => Ok(Self::Read),
+            "read_write" => Ok(Self::ReadWrite),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for ApprovalAccessLevel {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for ApprovalAccessLevel {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
 #[doc = "``session_lifecycle._announce_cancelled_gateway_approvals`` (broadcast).\n\nOne frame for every pending approval dropped by an interrupt / reap / teardown (#106678) — the\ndeny-resolve is silent without it, so a reconnecting client's prompt looks lost rather than cancelled.\n``cancelled_count`` is the number of dropped entries; ``request_ids`` omits empty/missing ids, so the\ntwo can disagree when an entry has no request_id."]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
 pub struct ApprovalCancelledPayload {
@@ -445,6 +496,61 @@ impl ::std::convert::TryFrom<::std::string::String> for ApprovalChoice {
         value.parse()
     }
 }
+#[doc = "`ApprovalKind`"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd,
+)]
+pub enum ApprovalKind {
+    #[serde(rename = "command")]
+    Command,
+    #[serde(rename = "access")]
+    Access,
+    #[serde(rename = "network")]
+    Network,
+}
+impl ::std::fmt::Display for ApprovalKind {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Command => f.write_str("command"),
+            Self::Access => f.write_str("access"),
+            Self::Network => f.write_str("network"),
+        }
+    }
+}
+impl ::std::str::FromStr for ApprovalKind {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "command" => Ok(Self::Command),
+            "access" => Ok(Self::Access),
+            "network" => Ok(Self::Network),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for ApprovalKind {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for ApprovalKind {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
 #[doc = "`ApprovalPendingParams`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
 pub struct ApprovalPendingParams {
@@ -490,9 +596,11 @@ impl ApprovalReceivedResult {
         Default::default()
     }
 }
-#[doc = "``tui_gateway/server.py::_approval_request_payload`` — the command is redacted server-side."]
+#[doc = "``tui_gateway/server.py::_approval_request_payload`` — the command is redacted server-side.\n\n``kind`` selects the card; absent means ``command``. A sandbox asks for a folder with\n``access`` (``path``, and ``access`` read or read_write) and for a site with ``network``\n(``host``, and an optional display ``label``). ``risk`` is one short line shown under the\nfolder or site. On those two kinds ``once`` allows until the sandbox is switched off and\n``always`` saves the rule; a ``deny`` answer may carry the user's ``reason``.\n\nAn ``access`` request without a ``path`` and a ``network`` request without a ``host`` are\nrefused: the desktop answers with an error and shows no card. A card that outlives its turn\nstays on screen only while its sender lists it in ``approval.pending``: the desktop removes\na card that list does not name."]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
 pub struct ApprovalRequestParams {
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub access: ::std::option::Option<ApprovalAccessLevel>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub allow_permanent: ::std::option::Option<bool>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
@@ -505,7 +613,17 @@ pub struct ApprovalRequestParams {
     pub description: ::std::string::String,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub gateway_session_id: ::std::option::Option<::std::string::String>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub host: ::std::option::Option<::std::string::String>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub kind: ::std::option::Option<ApprovalKind>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub label: ::std::option::Option<::std::string::String>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub path: ::std::option::Option<::std::string::String>,
     pub request_id: ::std::string::String,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub risk: ::std::option::Option<::std::string::String>,
     pub session_id: ::std::string::String,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub smart_denied: ::std::option::Option<bool>,
@@ -517,7 +635,7 @@ impl ApprovalRequestParams {
         Default::default()
     }
 }
-#[doc = "``choice`` is one of the offered ``approval`` choices (once / session / always / deny); ``all``\nresolves every pending approval, ``request_id`` a specific one, neither the oldest."]
+#[doc = "``choice`` is one of the offered ``approval`` choices (once / session / always / deny); ``all``\nresolves every pending approval, ``request_id`` a specific one, neither the oldest. ``reason`` is\nwhy the user denied an ``access`` or ``network`` card; command approvals ignore it."]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
 pub struct ApprovalRespondParams {
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
@@ -526,6 +644,8 @@ pub struct ApprovalRespondParams {
     pub choice: ::std::option::Option<::std::string::String>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub profile: ::std::option::Option<::std::string::String>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub reason: ::std::option::Option<::std::string::String>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub request_id: ::std::option::Option<::std::string::String>,
     pub session_id: ::std::string::String,
@@ -545,12 +665,14 @@ impl ApprovalRespondResult {
         Default::default()
     }
 }
-#[doc = "`ApprovalResult`"]
+#[doc = "``reason``: why the user denied an ``access`` or ``network`` card; command approvals ignore it."]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
 pub struct ApprovalResult {
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub all: ::std::option::Option<bool>,
     pub choice: ApprovalChoice,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub reason: ::std::option::Option<::std::string::String>,
 }
 impl ApprovalResult {
     pub fn builder() -> builder::ApprovalResult {
@@ -726,6 +848,57 @@ impl ::std::convert::TryFrom<&str> for AutoReloadCardKind {
     }
 }
 impl ::std::convert::TryFrom<::std::string::String> for AutoReloadCardKind {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+#[doc = "`Basis`"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd,
+)]
+pub enum Basis {
+    #[serde(rename = "system")]
+    System,
+    #[serde(rename = "page")]
+    Page,
+}
+impl ::std::fmt::Display for Basis {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::System => f.write_str("system"),
+            Self::Page => f.write_str("page"),
+        }
+    }
+}
+impl ::std::str::FromStr for Basis {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "system" => Ok(Self::System),
+            "page" => Ok(Self::Page),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for Basis {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for Basis {
     type Error = self::error::ConversionError;
     fn try_from(
         value: ::std::string::String,
@@ -1240,6 +1413,112 @@ impl ::std::convert::From<ConnectorPolicyDenyBody> for Body {
         Self::DenyBody(value)
     }
 }
+#[doc = "``profile`` is the SENDER bot; it routes the call to that profile's connection."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, Default, PartialEq)]
+pub struct BotDeliveryListParams {
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub profile: ::std::option::Option<::std::string::String>,
+}
+impl BotDeliveryListParams {
+    pub fn builder() -> builder::BotDeliveryListParams {
+        Default::default()
+    }
+}
+#[doc = "`BotDeliveryListResult`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
+pub struct BotDeliveryListResult {
+    pub deliveries: ::std::vec::Vec<BotDeliveryRow>,
+    pub sender: ::std::string::String,
+}
+impl BotDeliveryListResult {
+    pub fn builder() -> builder::BotDeliveryListResult {
+        Default::default()
+    }
+}
+#[doc = "``tools/bot_delivery_status.py::list_sender_deliveries``. ``since`` is the receipt's last\nwrite (epoch seconds); ``waiting_on`` is set for ``waiting_on_you``, ``reason`` (+ ``error``)\nfor ``failed`` — ``unknown_outcome`` means the target may have acted: never resend it."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
+pub struct BotDeliveryRow {
+    pub delivery_id: ::std::string::String,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub error: ::std::option::Option<::std::string::String>,
+    pub preview: ::std::string::String,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub reason: ::std::option::Option<::std::string::String>,
+    pub since: f64,
+    pub state: BotDeliveryState,
+    pub target: ::std::string::String,
+    pub target_handle: ::std::string::String,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub waiting_on: ::std::option::Option<::std::string::String>,
+}
+impl BotDeliveryRow {
+    pub fn builder() -> builder::BotDeliveryRow {
+        Default::default()
+    }
+}
+#[doc = "`BotDeliveryState`"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd,
+)]
+pub enum BotDeliveryState {
+    #[serde(rename = "queued")]
+    Queued,
+    #[serde(rename = "claimed")]
+    Claimed,
+    #[serde(rename = "working")]
+    Working,
+    #[serde(rename = "waiting_on_you")]
+    WaitingOnYou,
+    #[serde(rename = "failed")]
+    Failed,
+}
+impl ::std::fmt::Display for BotDeliveryState {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Queued => f.write_str("queued"),
+            Self::Claimed => f.write_str("claimed"),
+            Self::Working => f.write_str("working"),
+            Self::WaitingOnYou => f.write_str("waiting_on_you"),
+            Self::Failed => f.write_str("failed"),
+        }
+    }
+}
+impl ::std::str::FromStr for BotDeliveryState {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "queued" => Ok(Self::Queued),
+            "claimed" => Ok(Self::Claimed),
+            "working" => Ok(Self::Working),
+            "waiting_on_you" => Ok(Self::WaitingOnYou),
+            "failed" => Ok(Self::Failed),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for BotDeliveryState {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for BotDeliveryState {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
 #[doc = "``profile`` here is the TARGET profile on this gateway (also what the desktop route wrapper adds)."]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
 pub struct BotRelayDeliverParams {
@@ -1249,6 +1528,7 @@ pub struct BotRelayDeliverParams {
     pub from_handle: ::std::option::Option<::std::string::String>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub from_profile: ::std::option::Option<::std::string::String>,
+    pub id: ::std::string::String,
     pub message: ::std::string::String,
     pub profile: ::std::string::String,
 }
@@ -1257,14 +1537,95 @@ impl BotRelayDeliverParams {
         Default::default()
     }
 }
-#[doc = "`BotRelayDeliverResult`"]
+#[doc = "A delivery's receipt from the target profile's authority (``gateway/session_bot.py``), the same\non the canonical door and across this relay bridge. It names its admission, unless ``refused``: a\nterminal ``failed`` receipt for a delivery that was never admitted (refused by the FIFO, or settled\nas not sent), which the relay settles as the sender's answer."]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
 pub struct BotRelayDeliverResult {
-    pub reply: ::std::string::String,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub admission_id: ::std::option::Option<::std::string::String>,
+    pub delivery_id: ::std::string::String,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub error: ::std::option::Option<::std::string::String>,
+    pub message: ::std::string::String,
+    pub profile_home: ::std::string::String,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub reason: ::std::option::Option<::std::string::String>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub refused: ::std::option::Option<bool>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub reply: ::std::option::Option<::std::string::String>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub retry_admission_id: ::std::option::Option<::std::string::String>,
+    pub session_id: ::std::string::String,
+    pub status: ::std::string::String,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub target_state: ::std::option::Option<BotRelayDeliverResultTargetState>,
 }
 impl BotRelayDeliverResult {
     pub fn builder() -> builder::BotRelayDeliverResult {
         Default::default()
+    }
+}
+#[doc = "`BotRelayDeliverResultTargetState`"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd,
+)]
+pub enum BotRelayDeliverResultTargetState {
+    #[serde(rename = "idle")]
+    Idle,
+    #[serde(rename = "working")]
+    Working,
+    #[serde(rename = "waiting_approval")]
+    WaitingApproval,
+    #[serde(rename = "waiting_clarify")]
+    WaitingClarify,
+    #[serde(rename = "paused")]
+    Paused,
+}
+impl ::std::fmt::Display for BotRelayDeliverResultTargetState {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Idle => f.write_str("idle"),
+            Self::Working => f.write_str("working"),
+            Self::WaitingApproval => f.write_str("waiting_approval"),
+            Self::WaitingClarify => f.write_str("waiting_clarify"),
+            Self::Paused => f.write_str("paused"),
+        }
+    }
+}
+impl ::std::str::FromStr for BotRelayDeliverResultTargetState {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "idle" => Ok(Self::Idle),
+            "working" => Ok(Self::Working),
+            "waiting_approval" => Ok(Self::WaitingApproval),
+            "waiting_clarify" => Ok(Self::WaitingClarify),
+            "paused" => Ok(Self::Paused),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for BotRelayDeliverResultTargetState {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for BotRelayDeliverResultTargetState {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
     }
 }
 #[doc = "`BotRelayOutboxDrainParams`"]
@@ -1436,6 +1797,69 @@ impl BrowserProgressPayload {
         Default::default()
     }
 }
+#[doc = "`Bucket`"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd,
+)]
+pub enum Bucket {
+    #[serde(rename = "50ms_to_100ms")]
+    X50msTo100ms,
+    #[serde(rename = "100ms_to_250ms")]
+    X100msTo250ms,
+    #[serde(rename = "250ms_to_1s")]
+    X250msTo1s,
+    #[serde(rename = "1s_to_5s")]
+    X1sTo5s,
+    #[serde(rename = "gte_5s")]
+    Gte5s,
+}
+impl ::std::fmt::Display for Bucket {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::X50msTo100ms => f.write_str("50ms_to_100ms"),
+            Self::X100msTo250ms => f.write_str("100ms_to_250ms"),
+            Self::X250msTo1s => f.write_str("250ms_to_1s"),
+            Self::X1sTo5s => f.write_str("1s_to_5s"),
+            Self::Gte5s => f.write_str("gte_5s"),
+        }
+    }
+}
+impl ::std::str::FromStr for Bucket {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "50ms_to_100ms" => Ok(Self::X50msTo100ms),
+            "100ms_to_250ms" => Ok(Self::X100msTo250ms),
+            "250ms_to_1s" => Ok(Self::X250msTo1s),
+            "1s_to_5s" => Ok(Self::X1sTo5s),
+            "gte_5s" => Ok(Self::Gte5s),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for Bucket {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for Bucket {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
 #[doc = "`CanonicalApprovalParams`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
 pub struct CanonicalApprovalParams {
@@ -1594,100 +2018,11 @@ impl CanonicalBotDeliverParams {
         Default::default()
     }
 }
-#[doc = "A delivery's receipt. It names its admission, unless ``refused``: the FIFO refused the\ndelivery before anything was committed (``gateway/session_bot.py``), a terminal ``failed``\nreceipt with no admission that the relay settles as the sender's answer."]
-#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
-pub struct CanonicalBotDeliverResult {
-    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
-    pub admission_id: ::std::option::Option<::std::string::String>,
-    pub delivery_id: ::std::string::String,
-    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
-    pub error: ::std::option::Option<::std::string::String>,
-    pub message: ::std::string::String,
-    pub profile_home: ::std::string::String,
-    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
-    pub reason: ::std::option::Option<::std::string::String>,
-    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
-    pub refused: ::std::option::Option<bool>,
-    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
-    pub reply: ::std::option::Option<::std::string::String>,
-    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
-    pub retry_admission_id: ::std::option::Option<::std::string::String>,
-    pub session_id: ::std::string::String,
-    pub status: ::std::string::String,
-    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
-    pub target_state: ::std::option::Option<CanonicalBotDeliverResultTargetState>,
-}
-impl CanonicalBotDeliverResult {
-    pub fn builder() -> builder::CanonicalBotDeliverResult {
-        Default::default()
-    }
-}
-#[doc = "`CanonicalBotDeliverResultTargetState`"]
-#[derive(
-    :: serde :: Deserialize,
-    :: serde :: Serialize,
-    Clone,
-    Copy,
-    Debug,
-    Eq,
-    Hash,
-    Ord,
-    PartialEq,
-    PartialOrd,
-)]
-pub enum CanonicalBotDeliverResultTargetState {
-    #[serde(rename = "idle")]
-    Idle,
-    #[serde(rename = "working")]
-    Working,
-    #[serde(rename = "waiting_approval")]
-    WaitingApproval,
-    #[serde(rename = "waiting_clarify")]
-    WaitingClarify,
-    #[serde(rename = "paused")]
-    Paused,
-}
-impl ::std::fmt::Display for CanonicalBotDeliverResultTargetState {
-    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
-        match *self {
-            Self::Idle => f.write_str("idle"),
-            Self::Working => f.write_str("working"),
-            Self::WaitingApproval => f.write_str("waiting_approval"),
-            Self::WaitingClarify => f.write_str("waiting_clarify"),
-            Self::Paused => f.write_str("paused"),
-        }
-    }
-}
-impl ::std::str::FromStr for CanonicalBotDeliverResultTargetState {
-    type Err = self::error::ConversionError;
-    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
-        match value {
-            "idle" => Ok(Self::Idle),
-            "working" => Ok(Self::Working),
-            "waiting_approval" => Ok(Self::WaitingApproval),
-            "waiting_clarify" => Ok(Self::WaitingClarify),
-            "paused" => Ok(Self::Paused),
-            _ => Err("invalid value".into()),
-        }
-    }
-}
-impl ::std::convert::TryFrom<&str> for CanonicalBotDeliverResultTargetState {
-    type Error = self::error::ConversionError;
-    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
-        value.parse()
-    }
-}
-impl ::std::convert::TryFrom<::std::string::String> for CanonicalBotDeliverResultTargetState {
-    type Error = self::error::ConversionError;
-    fn try_from(
-        value: ::std::string::String,
-    ) -> ::std::result::Result<Self, self::error::ConversionError> {
-        value.parse()
-    }
-}
-#[doc = "A client naming itself: ``name`` matches ``[a-z0-9][a-z0-9._-]{0,63}``, ``version`` is 1-64\nprintable ASCII without spaces. Attribution only (owners advertising ``session-client-v1``)."]
+#[doc = "A client naming itself: ``name`` matches ``[a-z0-9][a-z0-9._-]{0,63}``, ``version`` is 1-64\nprintable ASCII without spaces, ``kind`` is 1-32 characters (``desktop``, ``webapp``, ``tui`` and\n``mobile`` are known; another is kept off the label, not refused). Attribution only: on\n``session.create`` (owners advertising ``session-client-v1``) and in the per-connection hello\n(``client.capabilities`` ``client``)."]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
 pub struct CanonicalClientIdentity {
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub kind: ::std::option::Option<::std::string::String>,
     pub name: ::std::string::String,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub version: ::std::option::Option<::std::string::String>,
@@ -1697,9 +2032,11 @@ impl CanonicalClientIdentity {
         Default::default()
     }
 }
-#[doc = "The client a session's creator declared itself as (``session.create`` ``client``)."]
+#[doc = "The client a session's creator declared itself as (``session.create`` ``client``); ``kind`` only\nwhen it named one this owner knows."]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
 pub struct CanonicalClientLabel {
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub kind: ::std::option::Option<::std::string::String>,
     pub name: ::std::string::String,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub version: ::std::option::Option<::std::string::String>,
@@ -2196,6 +2533,8 @@ impl CanonicalGroupsPeerRevokeParams {
 #[doc = "`CanonicalListParams`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
 pub struct CanonicalListParams {
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub cursor: ::std::option::Option<::std::string::String>,
     #[serde(default)]
     pub include_hidden: bool,
     #[serde(default = "defaults::default_u64::<i64, 200>")]
@@ -2204,6 +2543,8 @@ pub struct CanonicalListParams {
     pub picker: bool,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub profile: ::std::option::Option<::std::string::String>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub query: ::std::option::Option<::std::string::String>,
     #[serde(default = "defaults::canonical_list_params_scope")]
     pub scope: Scope,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
@@ -2214,10 +2555,12 @@ pub struct CanonicalListParams {
 impl ::std::default::Default for CanonicalListParams {
     fn default() -> Self {
         Self {
+            cursor: Default::default(),
             include_hidden: Default::default(),
             limit: defaults::default_u64::<i64, 200>(),
             picker: Default::default(),
             profile: Default::default(),
+            query: Default::default(),
             scope: defaults::canonical_list_params_scope(),
             title: Default::default(),
             workspace: Default::default(),
@@ -2232,6 +2575,8 @@ impl CanonicalListParams {
 #[doc = "`CanonicalListResult`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
 pub struct CanonicalListResult {
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub next_cursor: ::std::option::Option<::std::string::String>,
     pub scope: Scope,
     pub sessions: ::std::vec::Vec<CanonicalSessionListRow>,
 }
@@ -3756,9 +4101,27 @@ impl CliExecResult {
         Default::default()
     }
 }
+#[doc = "`ClientActivityParams`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
+pub struct ClientActivityParams {
+    #[serde(default)]
+    pub away: bool,
+    pub basis: Basis,
+    #[serde(default = "defaults::default_bool::<true>")]
+    pub can_alert: bool,
+    pub idle_seconds: f64,
+    pub sessions: ::std::vec::Vec<SessionsItem>,
+}
+impl ClientActivityParams {
+    pub fn builder() -> builder::ClientActivityParams {
+        Default::default()
+    }
+}
 #[doc = "`ClientCapabilitiesParams`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, Default, PartialEq)]
 pub struct ClientCapabilitiesParams {
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub client: ::std::option::Option<CanonicalClientIdentity>,
     #[serde(default)]
     pub desktop_local: bool,
     #[serde(default)]
@@ -3774,6 +4137,8 @@ impl ClientCapabilitiesParams {
 pub struct ClientCapabilitiesResult {
     #[serde(default)]
     pub canonical_clarify_batch: bool,
+    #[serde(default)]
+    pub client_activity: bool,
     #[serde(default)]
     pub declines_not_shown: bool,
     pub server_requests: ::std::vec::Vec<::std::string::String>,
@@ -3827,6 +4192,24 @@ impl ::std::default::Default for CloneChannels {
     }
 }
 impl ::std::convert::From<bool> for CloneChannels {
+    fn from(value: bool) -> Self {
+        Self::Boolean(value)
+    }
+}
+#[doc = "`CloneConfig`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
+#[serde(untagged)]
+pub enum CloneConfig {
+    Boolean(bool),
+    String(::std::string::String),
+    Null,
+}
+impl ::std::default::Default for CloneConfig {
+    fn default() -> Self {
+        CloneConfig::Null
+    }
+}
+impl ::std::convert::From<bool> for CloneConfig {
     fn from(value: bool) -> Self {
         Self::Boolean(value)
     }
@@ -4571,6 +4954,8 @@ pub struct ConnectionOperationTarget {
     pub tier: ::std::option::Option<CatalogTier>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub tools: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub upstream_repo: ::std::option::Option<::std::string::String>,
 }
 impl ConnectionOperationTarget {
     pub fn builder() -> builder::ConnectionOperationTarget {
@@ -6772,7 +7157,7 @@ impl CronCancelResult {
         Default::default()
     }
 }
-#[doc = "``tools/cronjob_job_args.py::_format_job``."]
+#[doc = "``cron/job_args.py::_format_job``."]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
 pub struct CronJobRow {
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
@@ -7641,6 +8026,30 @@ impl EmptyRequestParams {
         Default::default()
     }
 }
+#[doc = "`EmptyResult`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
+#[serde(transparent)]
+pub struct EmptyResult(pub ::serde_json::Map<::std::string::String, ::serde_json::Value>);
+impl ::std::ops::Deref for EmptyResult {
+    type Target = ::serde_json::Map<::std::string::String, ::serde_json::Value>;
+    fn deref(&self) -> &::serde_json::Map<::std::string::String, ::serde_json::Value> {
+        &self.0
+    }
+}
+impl ::std::convert::From<EmptyResult>
+    for ::serde_json::Map<::std::string::String, ::serde_json::Value>
+{
+    fn from(value: EmptyResult) -> Self {
+        value.0
+    }
+}
+impl ::std::convert::From<::serde_json::Map<::std::string::String, ::serde_json::Value>>
+    for EmptyResult
+{
+    fn from(value: ::serde_json::Map<::std::string::String, ::serde_json::Value>) -> Self {
+        Self(value)
+    }
+}
 #[doc = "Every ``_emit(\"error\", …)`` site sets exactly ``message``."]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
 pub struct ErrorPayload {
@@ -8280,6 +8689,19 @@ impl GroupsCapabilitiesResult {
         Default::default()
     }
 }
+#[doc = "``change_watcher._groups_changed_payload``: the rooms whose log, tasks or live status moved; absent\nwhen something process-wide moved (every open room re-reads). ``broadcast_id`` names one broadcast: the\nsame frame reaches a window once per open socket, and a copy needs no second read."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, Default, PartialEq)]
+pub struct GroupsChangedPayload {
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub broadcast_id: ::std::option::Option<::std::string::String>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub room_ids: ::std::option::Option<::std::vec::Vec<::std::string::String>>,
+}
+impl GroupsChangedPayload {
+    pub fn builder() -> builder::GroupsChangedPayload {
+        Default::default()
+    }
+}
 #[doc = "`GroupsContextParams`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
 pub struct GroupsContextParams {
@@ -8850,9 +9272,11 @@ impl GroupsStateParams {
         Default::default()
     }
 }
-#[doc = "`GroupsStateResult`"]
+#[doc = "``change_events``: this backend broadcasts ``groups.changed`` when the room moves, so a client's poll is\nonly a backstop (absent on older backends: keep polling at the old rate)."]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
 pub struct GroupsStateResult {
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub change_events: ::std::option::Option<bool>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub context: ::std::option::Option<RoomContext>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
@@ -10642,7 +11066,7 @@ impl McpServersTestResult {
         Default::default()
     }
 }
-#[doc = "``prompt_turn._complete_turn_payload`` / ``session_auto_continue._emit_terminal_turn_error`` /\n``agent_callbacks._mirror_subagent_to_child`` (child watch mirror: ``text`` only) /\n``compute_host_bridge`` (``text`` + ``status``)."]
+#[doc = "``prompt_turn._complete_turn_payload`` / ``session_auto_continue._emit_terminal_turn_error`` /\n``agent_callbacks._mirror_subagent_to_child`` (child watch mirror: ``text``, plus ``status`` for a completed child) /\n``compute_host_bridge`` (``text`` + ``status``)."]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, Default, PartialEq)]
 pub struct MessageCompletePayload {
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
@@ -10655,6 +11079,8 @@ pub struct MessageCompletePayload {
     pub failure_reason: ::std::option::Option<::std::string::String>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub partial: ::std::option::Option<bool>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub paused: ::std::option::Option<bool>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub persisted_turn: ::std::option::Option<PersistedTurn>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
@@ -10750,7 +11176,7 @@ impl MessageReactResult {
         Default::default()
     }
 }
-#[doc = "One persisted reaction row (``hermes_state_messages.set_message_reaction``); ``seen`` is\nstamped once announced."]
+#[doc = "One persisted reaction row (``MessageRepository.set_reaction``); ``seen`` is\nstamped once announced."]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
 pub struct MessageReaction {
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
@@ -11170,6 +11596,99 @@ pub struct NotificationShowPayload {
 }
 impl NotificationShowPayload {
     pub fn builder() -> builder::NotificationShowPayload {
+        Default::default()
+    }
+}
+#[doc = "``agent.billing_usage.UsageBar``: one dollar bar (``topup`` has no cap, so total == remaining)."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
+pub struct NousUsageBar {
+    pub kind: NousUsageBarKind,
+    pub remaining_usd: f64,
+    #[serde(default = "defaults::nous_usage_bar_spent_usd")]
+    pub spent_usd: f64,
+    pub total_usd: f64,
+}
+impl NousUsageBar {
+    pub fn builder() -> builder::NousUsageBar {
+        Default::default()
+    }
+}
+#[doc = "`NousUsageBarKind`"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd,
+)]
+pub enum NousUsageBarKind {
+    #[serde(rename = "plan")]
+    Plan,
+    #[serde(rename = "topup")]
+    Topup,
+}
+impl ::std::fmt::Display for NousUsageBarKind {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Plan => f.write_str("plan"),
+            Self::Topup => f.write_str("topup"),
+        }
+    }
+}
+impl ::std::str::FromStr for NousUsageBarKind {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "plan" => Ok(Self::Plan),
+            "topup" => Ok(Self::Topup),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for NousUsageBarKind {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for NousUsageBarKind {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+#[doc = "``agent.billing_usage.UsageModel`` in numbers: the classic CLI's two-bar Nous balance block."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
+pub struct NousUsageDollars {
+    pub available: bool,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub plan_bar: ::std::option::Option<NousUsageBar>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub plan_name: ::std::option::Option<::std::string::String>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub renews_at: ::std::option::Option<::std::string::String>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub renews_display: ::std::option::Option<::std::string::String>,
+    #[serde(default = "defaults::nous_usage_dollars_status")]
+    pub status: ::std::string::String,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub subscription_remaining_usd: ::std::option::Option<f64>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub topup_bar: ::std::option::Option<NousUsageBar>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub topup_remaining_usd: ::std::option::Option<f64>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub total_spendable_usd: ::std::option::Option<f64>,
+}
+impl NousUsageDollars {
+    pub fn builder() -> builder::NousUsageDollars {
         Default::default()
     }
 }
@@ -12637,7 +13156,7 @@ impl PlanUsageGauge {
         Default::default()
     }
 }
-#[doc = "What a plugin loaded mid-run does NOW vs later (``hermes_cli.plugins_activation``). ``activated_now``\nkinds (``{kind: [names]}``): ``gateway_commands`` (slash names), ``locales`` (``<lang>.<surface>``\nlanguage-pack layers), ``gateway_transforms`` / ``hooks`` (hook\nnames), ``callbacks`` (platforms / ``slack:<action_id>``) — live in the running gateway once it reloaded\n(``gateway_reloaded``). ``live_now``: the plugin's MCP servers (connected, with their tools, or the\nerror) and skills, usable in every open chat of the profile from its next turn — the chats also get a\nnote listing them. ``deferred`` kinds: ``tools`` (Python tool names) and ``prompt`` (section ids)\napply from the next session. ``missing_dependencies``: the plugin's declared Python requirements a\nrunning process cannot import (installed after it booted, or never); ``missing_in`` names which\nprocesses (``gateway``, ``backend`` = the Desktop / dashboard process) — only restarting them loads them."]
+#[doc = "What a plugin loaded mid-run does NOW vs later (``hermes_cli.plugins_activation``). ``activated_now``\nkinds (``{kind: [names]}``): ``gateway_commands`` (slash names), ``locales`` (``<lang>.<surface>``\nlanguage-pack layers), ``gateway_transforms`` / ``hooks`` (hook\nnames), ``callbacks`` (platforms / ``slack:<action_id>``) — live in the running gateway once it reloaded\n(``gateway_reloaded``). ``live_now``: the plugin's MCP servers (connected, with their tools, or the\nerror) and skills, usable in every open chat of the profile from its next turn — the chats also get a\nnote listing them. ``deferred`` kinds: ``tools`` (Python tool names) and ``prompt`` (section ids)\napply from the next session. ``missing_dependencies``: the plugin's declared Python requirements a\nrunning process cannot import (installed after it booted, or never); ``missing_in`` names which\nprocesses (``gateway``, ``backend`` = the Desktop / dashboard process) — only restarting them loads them.\n``activated_now.provider``: a model-provider plugin whose current tree serves new sessions. ``load_error``: a\nmodel-provider plugin's updated tree failed to import (the previous version keeps serving)."]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
 pub struct PluginActivation {
     #[serde(
@@ -12655,6 +13174,8 @@ pub struct PluginActivation {
     pub key: ::std::string::String,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub live_now: ::std::option::Option<PluginLiveNow>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub load_error: ::std::option::Option<::std::string::String>,
     #[serde(default, skip_serializing_if = "::std::vec::Vec::is_empty")]
     pub missing_dependencies: ::std::vec::Vec<::std::string::String>,
     #[serde(default, skip_serializing_if = "::std::vec::Vec::is_empty")]
@@ -12663,6 +13184,35 @@ pub struct PluginActivation {
 }
 impl PluginActivation {
     pub fn builder() -> builder::PluginActivation {
+        Default::default()
+    }
+}
+#[doc = "`PluginCardDirectivePayload`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
+pub struct PluginCardDirectivePayload {
+    #[serde(
+        default,
+        skip_serializing_if = ":: std :: collections :: HashMap::is_empty"
+    )]
+    pub attrs: ::std::collections::HashMap<::std::string::String, ::std::string::String>,
+    pub name: ::std::string::String,
+}
+impl PluginCardDirectivePayload {
+    pub fn builder() -> builder::PluginCardDirectivePayload {
+        Default::default()
+    }
+}
+#[doc = "``gateway.session_completion_notes`` after a plugin card's note row committed."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
+pub struct PluginCardPayload {
+    pub card_id: ::std::string::String,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub directive: ::std::option::Option<PluginCardDirectivePayload>,
+    pub plugin_id: ::std::string::String,
+    pub text: ::std::string::String,
+}
+impl PluginCardPayload {
+    pub fn builder() -> builder::PluginCardPayload {
         Default::default()
     }
 }
@@ -12866,7 +13416,7 @@ impl PluginRpcParams {
         Default::default()
     }
 }
-#[doc = "One security-scan finding (``tools.plugin_guard``) on a plugin tree the scan blocked."]
+#[doc = "One security-scan finding (``hermes_cli.plugins_install_scan``) on a plugin tree the scan blocked."]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
 pub struct PluginScanFinding {
     pub category: ::std::string::String,
@@ -13478,7 +14028,7 @@ impl PreviewActRequestParams {
         Default::default()
     }
 }
-#[doc = "``tools/preview_tool.py`` / ``tools/close_preview_tool.py``; ``url`` '' closes every tab."]
+#[doc = "``tools/preview_tool.py``; ``url`` '' closes every tab."]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, Default, PartialEq)]
 pub struct PreviewClosePayload {
     #[serde(default)]
@@ -13760,7 +14310,57 @@ impl ProfileCanonicalSession {
         Default::default()
     }
 }
-#[doc = "What was copied from the launch profile; ``auth`` is ``\"shared\"`` under ``share_auth``."]
+#[doc = "What ``hermes profile create`` prints about a new profile, read on the machine (and in the\nprofile scope) that made it: built after a local create, or sent by the gateway that made it\n(``profiles.create`` with ``report``). The contract uses this type itself; a stdlib dataclass, so a\nlocal create never loads pydantic. A client treats a receipt missing a field, or with a wrong type,\nas an unknown outcome."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
+pub struct ProfileCreateReceipt {
+    #[serde(deserialize_with = "::std::option::Option::deserialize")]
+    pub alias_collision: ::std::option::Option<::std::string::String>,
+    #[serde(deserialize_with = "::std::option::Option::deserialize")]
+    pub alias_path: ::std::option::Option<::std::string::String>,
+    pub channels_left_behind: ::std::vec::Vec<::std::string::String>,
+    pub cloned_plugins: ::std::vec::Vec<::std::string::String>,
+    pub display_path: ::std::string::String,
+    pub launch_label: ::std::string::String,
+    #[serde(deserialize_with = "::std::option::Option::deserialize")]
+    pub memory_provider: ::std::option::Option<::std::string::String>,
+    pub mirrored:
+        ::std::collections::HashMap<::std::string::String, ProfileCreateReceiptMirroredValue>,
+    pub path: ::std::string::String,
+    #[serde(deserialize_with = "::std::option::Option::deserialize")]
+    pub served_now: ::std::option::Option<bool>,
+    pub shared_channels: ::std::vec::Vec<::std::string::String>,
+    pub skills_opted_out: bool,
+    #[serde(deserialize_with = "::std::option::Option::deserialize")]
+    pub skills_synced: ::std::option::Option<i64>,
+    pub source_label: ::std::string::String,
+    pub warnings: ::std::vec::Vec<::std::string::String>,
+}
+impl ProfileCreateReceipt {
+    pub fn builder() -> builder::ProfileCreateReceipt {
+        Default::default()
+    }
+}
+#[doc = "`ProfileCreateReceiptMirroredValue`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
+#[serde(untagged)]
+pub enum ProfileCreateReceiptMirroredValue {
+    Boolean(bool),
+    String(::std::string::String),
+}
+impl ::std::fmt::Display for ProfileCreateReceiptMirroredValue {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match self {
+            Self::Boolean(x) => x.fmt(f),
+            Self::String(x) => x.fmt(f),
+        }
+    }
+}
+impl ::std::convert::From<bool> for ProfileCreateReceiptMirroredValue {
+    fn from(value: bool) -> Self {
+        Self::Boolean(value)
+    }
+}
+#[doc = "What was copied from the launch profile; ``auth`` is ``\"shared\"`` when the new profile has no\nauth.json of its own and reads the default root's."]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
 pub struct ProfileMirrored {
     #[serde(default = "defaults::profile_mirrored_auth")]
@@ -14000,13 +14600,15 @@ impl ProfilesConfigureResult {
         Default::default()
     }
 }
-#[doc = "``clone_from`` omitted = fresh profile + bundled skills; ``mirror_credentials`` defaults on\nso a headless bot has a provider."]
+#[doc = "``clone_from`` omitted = fresh profile + bundled skills (with ``clone_all``: a full copy of the\nactive profile, no bundled skills); ``mirror_credentials`` and\n``share_auth`` default on (the bot page's defaults) so a headless bot has a provider."]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
 pub struct ProfilesCreateParams {
     #[serde(default = "defaults::profiles_create_params_clone_all")]
     pub clone_all: CloneAll,
     #[serde(default = "defaults::profiles_create_params_clone_channels")]
     pub clone_channels: CloneChannels,
+    #[serde(default = "defaults::profiles_create_params_clone_config")]
+    pub clone_config: CloneConfig,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub clone_from: ::std::option::Option<::std::string::String>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
@@ -14024,10 +14626,14 @@ pub struct ProfilesCreateParams {
     pub profile: ::std::option::Option<::std::string::String>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub provider: ::std::option::Option<::std::string::String>,
+    #[serde(default = "defaults::profiles_create_params_report")]
+    pub report: Report,
     #[serde(default = "defaults::profiles_create_params_share_auth")]
     pub share_auth: ShareAuth,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub soul: ::std::option::Option<::std::string::String>,
+    #[serde(default = "defaults::profiles_create_params_sync_imports")]
+    pub sync_imports: SyncImports,
 }
 impl ProfilesCreateParams {
     pub fn builder() -> builder::ProfilesCreateParams {
@@ -14044,8 +14650,12 @@ pub struct ProfilesCreateResult {
     #[serde(default = "defaults::default_bool::<true>")]
     pub ok: bool,
     pub path: ::std::string::String,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub receipt: ::std::option::Option<ProfileCreateReceipt>,
     #[serde(default)]
     pub soul_written: bool,
+    #[serde(default, skip_serializing_if = "::std::vec::Vec::is_empty")]
+    pub warnings: ::std::vec::Vec<::std::string::String>,
 }
 impl ProfilesCreateResult {
     pub fn builder() -> builder::ProfilesCreateResult {
@@ -14736,6 +15346,36 @@ pub struct ProjectsUpdateParams {
 }
 impl ProjectsUpdateParams {
     pub fn builder() -> builder::ProjectsUpdateParams {
+        Default::default()
+    }
+}
+#[doc = "``agent.prompt_cache_clock.cache_window``: until when the session's cached prompt prefix is warm.\n``guaranteed_until``: the whole prefix is warm before it (a documented minimum or a proven tier);\n``estimated_until``: certainly gone after it; between the two it may still be warm. ``coverage``\nmaps each cached tier to its deadline. ``confidence`` is ``proven`` | ``declared`` | ``assumed`` |\n``unknown``; times are epoch seconds."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
+pub struct PromptCacheWindow {
+    pub confidence: ::std::string::String,
+    #[serde(
+        default,
+        skip_serializing_if = ":: std :: collections :: HashMap::is_empty"
+    )]
+    pub coverage: ::std::collections::HashMap<::std::string::String, f64>,
+    #[serde(deserialize_with = "::std::option::Option::deserialize")]
+    pub estimated_until: ::std::option::Option<f64>,
+    #[serde(deserialize_with = "::std::option::Option::deserialize")]
+    pub guaranteed_until: ::std::option::Option<f64>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub learned: ::std::option::Option<::std::string::String>,
+    pub reason: ::std::string::String,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub refreshed_at: ::std::option::Option<f64>,
+    #[serde(deserialize_with = "::std::option::Option::deserialize")]
+    pub tier: ::std::option::Option<::std::string::String>,
+    #[serde(default)]
+    pub tier_pending: bool,
+    #[serde(default)]
+    pub warming_off: bool,
+}
+impl PromptCacheWindow {
+    pub fn builder() -> builder::PromptCacheWindow {
         Default::default()
     }
 }
@@ -15511,6 +16151,24 @@ impl RepoDiscoveryPolicyParams {
         Default::default()
     }
 }
+#[doc = "`Report`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
+#[serde(untagged)]
+pub enum Report {
+    Boolean(bool),
+    String(::std::string::String),
+    Null,
+}
+impl ::std::default::Default for Report {
+    fn default() -> Self {
+        Report::Null
+    }
+}
+impl ::std::convert::From<bool> for Report {
+    fn from(value: bool) -> Self {
+        Self::Boolean(value)
+    }
+}
 #[doc = "`RequestAnswerParams`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
 pub struct RequestAnswerParams {
@@ -15724,7 +16382,7 @@ impl RollbackRestoreParams {
         Default::default()
     }
 }
-#[doc = "``tools/checkpoint_manager.py::restore`` outcome; ``history_removed`` is added for a full\n(non-file) restore that also rewound the live transcript."]
+#[doc = "``agent/checkpoints/manager.py::restore`` outcome; ``history_removed`` is added for a full\n(non-file) restore that also rewound the live transcript."]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
 pub struct RollbackRestoreResult {
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
@@ -16368,6 +17026,31 @@ impl ::std::convert::From<i64> for Selector {
         Self::Integer(value)
     }
 }
+#[doc = "``gateway/session_usage.py::account_usage``: the account blocks of ``/usage``. ``lines``: the\nroute's provider plan limits. ``nous_lines``: the Nous balance whenever Nous is signed in on the\nprofile, after them (headed as a separate account off a Nous route). ``nous_route``: the route is\nNous inference, so the ``/topup`` CTA applies. ``nous_usage``: on a Nous route, the same account\nread's dollar model, so the CLI draws its two bars without reading the account again."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
+pub struct SessionAccountUsage {
+    pub lines: ::std::vec::Vec<::std::string::String>,
+    #[serde(default, skip_serializing_if = "::std::vec::Vec::is_empty")]
+    pub nous_lines: ::std::vec::Vec<::std::string::String>,
+    pub nous_route: bool,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub nous_usage: ::std::option::Option<NousUsageDollars>,
+}
+impl SessionAccountUsage {
+    pub fn builder() -> builder::SessionAccountUsage {
+        Default::default()
+    }
+}
+#[doc = "`SessionAccountUsageParams`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
+pub struct SessionAccountUsageParams {
+    pub session_id: ::std::string::String,
+}
+impl SessionAccountUsageParams {
+    pub fn builder() -> builder::SessionAccountUsageParams {
+        Default::default()
+    }
+}
 #[doc = "`SessionActivateParams`"]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
 pub struct SessionActivateParams {
@@ -16803,6 +17486,8 @@ pub struct SessionContextBreakdownResult {
     pub context_used: i64,
     pub estimated_total: i64,
     pub model: ::std::string::String,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub prompt_cache: ::std::option::Option<PromptCacheWindow>,
 }
 impl SessionContextBreakdownResult {
     pub fn builder() -> builder::SessionContextBreakdownResult {
@@ -17431,6 +18116,8 @@ pub struct SessionInterruptParams {
     pub expected_hosted_task_id: ::std::option::Option<::std::string::String>,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub profile: ::std::option::Option<::std::string::String>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub resume: ::std::option::Option<bool>,
     pub session_id: ::std::string::String,
 }
 impl SessionInterruptParams {
@@ -17649,7 +18336,7 @@ impl SessionMostRecentResult {
         Default::default()
     }
 }
-#[doc = "``operation`` + ``payload`` are validated by ``hermes_state_mutations.validate_action``;\n``expected_generation`` is required for delete/rewind/reset/branch/model/compress/reasoning/workspace.\n``reasoning`` (``{effort}``) and ``workspace`` (``{cwd}``, refused ``session_busy`` mid-turn) rewrite\nthe session's frozen policy: session-scope ``/reasoning`` and Desktop's Move to project. ``edit_policy``\n(``{policy}``: ask / workspace_session / session) is an ACP session's edit approval (main's ACP modes)."]
+#[doc = "``operation`` + ``payload`` are validated by ``persistence.authority.runtime.parse_mutation``;\n``expected_generation`` is required for delete/rewind/reset/branch/model/compress/reasoning/workspace.\n``reasoning`` (``{effort}``) and ``workspace`` (``{cwd}``, refused ``session_busy`` mid-turn) rewrite\nthe session's frozen policy: session-scope ``/reasoning`` and Desktop's Move to project. ``edit_policy``\n(``{policy}``: ask / workspace_session / session) is an ACP session's edit approval (main's ACP modes)."]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
 pub struct SessionMutateParams {
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
@@ -17751,7 +18438,7 @@ impl SessionParams {
         Default::default()
     }
 }
-#[doc = "Exactly one of ``filters`` (``SessionDB.prune_sessions`` keyword filters, as\n``hermes sessions prune`` builds them) or ``never_active_days`` (``--never-active``)."]
+#[doc = "Exactly one of ``filters`` (``older_than_days``, ``source`` and ``PruneCriteria`` fields, as\n``hermes sessions prune`` builds them) or ``never_active_days`` (``--never-active``)."]
 #[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, Default, PartialEq)]
 pub struct SessionPruneParams {
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
@@ -18193,6 +18880,8 @@ pub struct SessionUsageResult {
     pub input: i64,
     #[serde(default)]
     pub model: ::std::string::String,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub nous_route: ::std::option::Option<bool>,
     #[serde(default)]
     pub output: i64,
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
@@ -18234,6 +18923,59 @@ pub struct SessionWorkspaceMoveResult {
 impl SessionWorkspaceMoveResult {
     pub fn builder() -> builder::SessionWorkspaceMoveResult {
         Default::default()
+    }
+}
+#[doc = "`SessionsItem`"]
+#[derive(:: serde :: Serialize, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct SessionsItem(::std::string::String);
+impl ::std::ops::Deref for SessionsItem {
+    type Target = ::std::string::String;
+    fn deref(&self) -> &::std::string::String {
+        &self.0
+    }
+}
+impl ::std::convert::From<SessionsItem> for ::std::string::String {
+    fn from(value: SessionsItem) -> Self {
+        value.0
+    }
+}
+impl ::std::str::FromStr for SessionsItem {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        if value.chars().count() > 256usize {
+            return Err("longer than 256 characters".into());
+        }
+        if value.chars().count() < 1usize {
+            return Err("shorter than 1 characters".into());
+        }
+        Ok(Self(value.to_string()))
+    }
+}
+impl ::std::convert::TryFrom<&str> for SessionsItem {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for SessionsItem {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl<'de> ::serde::Deserialize<'de> for SessionsItem {
+    fn deserialize<D>(deserializer: D) -> ::std::result::Result<Self, D::Error>
+    where
+        D: ::serde::Deserializer<'de>,
+    {
+        ::std::string::String::deserialize(deserializer)?
+            .parse()
+            .map_err(|e: self::error::ConversionError| {
+                <D::Error as ::serde::de::Error>::custom(e.to_string())
+            })
     }
 }
 #[doc = "`SetupBeat`"]
@@ -18694,6 +19436,33 @@ pub struct SharedMetricsDesktopFrictionParams {
 }
 impl SharedMetricsDesktopFrictionParams {
     pub fn builder() -> builder::SharedMetricsDesktopFrictionParams {
+        Default::default()
+    }
+}
+#[doc = "Long animation frames counted in one duration bucket while the window was visible."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
+pub struct SharedMetricsDesktopLongFrameCount {
+    pub bucket: Bucket,
+    pub count: i64,
+}
+impl SharedMetricsDesktopLongFrameCount {
+    pub fn builder() -> builder::SharedMetricsDesktopLongFrameCount {
+        Default::default()
+    }
+}
+#[doc = "One finished UTC day's long-frame histogram and visible window time, aggregated on the client.\n``day`` (YYYY-MM-DD) only latches a resend and is never recorded."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
+pub struct SharedMetricsDesktopLongFramesParams {
+    pub day: ::std::string::String,
+    #[serde(default, skip_serializing_if = "::std::vec::Vec::is_empty")]
+    pub frames: ::std::vec::Vec<SharedMetricsDesktopLongFrameCount>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub profile: ::std::option::Option<::std::string::String>,
+    #[serde(default = "defaults::shared_metrics_desktop_long_frames_params_visible_ms")]
+    pub visible_ms: f64,
+}
+impl SharedMetricsDesktopLongFramesParams {
+    pub fn builder() -> builder::SharedMetricsDesktopLongFramesParams {
         Default::default()
     }
 }
@@ -20350,6 +21119,24 @@ pub struct SudoRequestParams {
 impl SudoRequestParams {
     pub fn builder() -> builder::SudoRequestParams {
         Default::default()
+    }
+}
+#[doc = "`SyncImports`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, PartialEq)]
+#[serde(untagged)]
+pub enum SyncImports {
+    Boolean(bool),
+    String(::std::string::String),
+    Null,
+}
+impl ::std::default::Default for SyncImports {
+    fn default() -> Self {
+        SyncImports::Null
+    }
+}
+impl ::std::convert::From<bool> for SyncImports {
+    fn from(value: bool) -> Self {
+        Self::Boolean(value)
     }
 }
 #[doc = "`SystemBatteryParams`"]
@@ -24352,6 +25139,10 @@ pub mod builder {
     }
     #[derive(Clone, Debug)]
     pub struct ApprovalRequestParams {
+        access: ::std::result::Result<
+            ::std::option::Option<super::ApprovalAccessLevel>,
+            ::std::string::String,
+        >,
         allow_permanent: ::std::result::Result<::std::option::Option<bool>, ::std::string::String>,
         allow_session: ::std::result::Result<::std::option::Option<bool>, ::std::string::String>,
         choices:
@@ -24362,7 +25153,27 @@ pub mod builder {
             ::std::option::Option<::std::string::String>,
             ::std::string::String,
         >,
+        host: ::std::result::Result<
+            ::std::option::Option<::std::string::String>,
+            ::std::string::String,
+        >,
+        kind: ::std::result::Result<
+            ::std::option::Option<super::ApprovalKind>,
+            ::std::string::String,
+        >,
+        label: ::std::result::Result<
+            ::std::option::Option<::std::string::String>,
+            ::std::string::String,
+        >,
+        path: ::std::result::Result<
+            ::std::option::Option<::std::string::String>,
+            ::std::string::String,
+        >,
         request_id: ::std::result::Result<::std::string::String, ::std::string::String>,
+        risk: ::std::result::Result<
+            ::std::option::Option<::std::string::String>,
+            ::std::string::String,
+        >,
         session_id: ::std::result::Result<::std::string::String, ::std::string::String>,
         smart_denied: ::std::result::Result<::std::option::Option<bool>, ::std::string::String>,
         tool_name: ::std::result::Result<
@@ -24373,13 +25184,19 @@ pub mod builder {
     impl ::std::default::Default for ApprovalRequestParams {
         fn default() -> Self {
             Self {
+                access: Ok(Default::default()),
                 allow_permanent: Ok(Default::default()),
                 allow_session: Ok(Default::default()),
                 choices: Ok(Default::default()),
                 command: Ok(Default::default()),
                 description: Ok(Default::default()),
                 gateway_session_id: Ok(Default::default()),
+                host: Ok(Default::default()),
+                kind: Ok(Default::default()),
+                label: Ok(Default::default()),
+                path: Ok(Default::default()),
                 request_id: Err("no value supplied for request_id".to_string()),
+                risk: Ok(Default::default()),
                 session_id: Err("no value supplied for session_id".to_string()),
                 smart_denied: Ok(Default::default()),
                 tool_name: Ok(Default::default()),
@@ -24387,6 +25204,16 @@ pub mod builder {
         }
     }
     impl ApprovalRequestParams {
+        pub fn access<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::option::Option<super::ApprovalAccessLevel>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.access = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for access: {e}"));
+            self
+        }
         pub fn allow_permanent<T>(mut self, value: T) -> Self
         where
             T: ::std::convert::TryInto<::std::option::Option<bool>>,
@@ -24447,6 +25274,46 @@ pub mod builder {
             });
             self
         }
+        pub fn host<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::option::Option<::std::string::String>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.host = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for host: {e}"));
+            self
+        }
+        pub fn kind<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::option::Option<super::ApprovalKind>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.kind = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for kind: {e}"));
+            self
+        }
+        pub fn label<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::option::Option<::std::string::String>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.label = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for label: {e}"));
+            self
+        }
+        pub fn path<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::option::Option<::std::string::String>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.path = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for path: {e}"));
+            self
+        }
         pub fn request_id<T>(mut self, value: T) -> Self
         where
             T: ::std::convert::TryInto<::std::string::String>,
@@ -24455,6 +25322,16 @@ pub mod builder {
             self.request_id = value
                 .try_into()
                 .map_err(|e| format!("error converting supplied value for request_id: {e}"));
+            self
+        }
+        pub fn risk<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::option::Option<::std::string::String>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.risk = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for risk: {e}"));
             self
         }
         pub fn session_id<T>(mut self, value: T) -> Self
@@ -24494,13 +25371,19 @@ pub mod builder {
             value: ApprovalRequestParams,
         ) -> ::std::result::Result<Self, super::error::ConversionError> {
             Ok(Self {
+                access: value.access?,
                 allow_permanent: value.allow_permanent?,
                 allow_session: value.allow_session?,
                 choices: value.choices?,
                 command: value.command?,
                 description: value.description?,
                 gateway_session_id: value.gateway_session_id?,
+                host: value.host?,
+                kind: value.kind?,
+                label: value.label?,
+                path: value.path?,
                 request_id: value.request_id?,
+                risk: value.risk?,
                 session_id: value.session_id?,
                 smart_denied: value.smart_denied?,
                 tool_name: value.tool_name?,
@@ -24510,13 +25393,19 @@ pub mod builder {
     impl ::std::convert::From<super::ApprovalRequestParams> for ApprovalRequestParams {
         fn from(value: super::ApprovalRequestParams) -> Self {
             Self {
+                access: Ok(value.access),
                 allow_permanent: Ok(value.allow_permanent),
                 allow_session: Ok(value.allow_session),
                 choices: Ok(value.choices),
                 command: Ok(value.command),
                 description: Ok(value.description),
                 gateway_session_id: Ok(value.gateway_session_id),
+                host: Ok(value.host),
+                kind: Ok(value.kind),
+                label: Ok(value.label),
+                path: Ok(value.path),
                 request_id: Ok(value.request_id),
+                risk: Ok(value.risk),
                 session_id: Ok(value.session_id),
                 smart_denied: Ok(value.smart_denied),
                 tool_name: Ok(value.tool_name),
@@ -24534,6 +25423,10 @@ pub mod builder {
             ::std::option::Option<::std::string::String>,
             ::std::string::String,
         >,
+        reason: ::std::result::Result<
+            ::std::option::Option<::std::string::String>,
+            ::std::string::String,
+        >,
         request_id: ::std::result::Result<
             ::std::option::Option<::std::string::String>,
             ::std::string::String,
@@ -24546,6 +25439,7 @@ pub mod builder {
                 all: Ok(Default::default()),
                 choice: Ok(Default::default()),
                 profile: Ok(Default::default()),
+                reason: Ok(Default::default()),
                 request_id: Ok(Default::default()),
                 session_id: Err("no value supplied for session_id".to_string()),
             }
@@ -24582,6 +25476,16 @@ pub mod builder {
                 .map_err(|e| format!("error converting supplied value for profile: {e}"));
             self
         }
+        pub fn reason<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::option::Option<::std::string::String>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.reason = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for reason: {e}"));
+            self
+        }
         pub fn request_id<T>(mut self, value: T) -> Self
         where
             T: ::std::convert::TryInto<::std::option::Option<::std::string::String>>,
@@ -24612,6 +25516,7 @@ pub mod builder {
                 all: value.all?,
                 choice: value.choice?,
                 profile: value.profile?,
+                reason: value.reason?,
                 request_id: value.request_id?,
                 session_id: value.session_id?,
             })
@@ -24623,6 +25528,7 @@ pub mod builder {
                 all: Ok(value.all),
                 choice: Ok(value.choice),
                 profile: Ok(value.profile),
+                reason: Ok(value.reason),
                 request_id: Ok(value.request_id),
                 session_id: Ok(value.session_id),
             }
@@ -24672,12 +25578,17 @@ pub mod builder {
     pub struct ApprovalResult {
         all: ::std::result::Result<::std::option::Option<bool>, ::std::string::String>,
         choice: ::std::result::Result<super::ApprovalChoice, ::std::string::String>,
+        reason: ::std::result::Result<
+            ::std::option::Option<::std::string::String>,
+            ::std::string::String,
+        >,
     }
     impl ::std::default::Default for ApprovalResult {
         fn default() -> Self {
             Self {
                 all: Ok(Default::default()),
                 choice: Err("no value supplied for choice".to_string()),
+                reason: Ok(Default::default()),
             }
         }
     }
@@ -24702,6 +25613,16 @@ pub mod builder {
                 .map_err(|e| format!("error converting supplied value for choice: {e}"));
             self
         }
+        pub fn reason<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::option::Option<::std::string::String>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.reason = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for reason: {e}"));
+            self
+        }
     }
     impl ::std::convert::TryFrom<ApprovalResult> for super::ApprovalResult {
         type Error = super::error::ConversionError;
@@ -24711,6 +25632,7 @@ pub mod builder {
             Ok(Self {
                 all: value.all?,
                 choice: value.choice?,
+                reason: value.reason?,
             })
         }
     }
@@ -24719,6 +25641,7 @@ pub mod builder {
             Self {
                 all: Ok(value.all),
                 choice: Ok(value.choice),
+                reason: Ok(value.reason),
             }
         }
     }
@@ -27497,6 +28420,265 @@ pub mod builder {
         }
     }
     #[derive(Clone, Debug)]
+    pub struct BotDeliveryListParams {
+        profile: ::std::result::Result<
+            ::std::option::Option<::std::string::String>,
+            ::std::string::String,
+        >,
+    }
+    impl ::std::default::Default for BotDeliveryListParams {
+        fn default() -> Self {
+            Self {
+                profile: Ok(Default::default()),
+            }
+        }
+    }
+    impl BotDeliveryListParams {
+        pub fn profile<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::option::Option<::std::string::String>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.profile = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for profile: {e}"));
+            self
+        }
+    }
+    impl ::std::convert::TryFrom<BotDeliveryListParams> for super::BotDeliveryListParams {
+        type Error = super::error::ConversionError;
+        fn try_from(
+            value: BotDeliveryListParams,
+        ) -> ::std::result::Result<Self, super::error::ConversionError> {
+            Ok(Self {
+                profile: value.profile?,
+            })
+        }
+    }
+    impl ::std::convert::From<super::BotDeliveryListParams> for BotDeliveryListParams {
+        fn from(value: super::BotDeliveryListParams) -> Self {
+            Self {
+                profile: Ok(value.profile),
+            }
+        }
+    }
+    #[derive(Clone, Debug)]
+    pub struct BotDeliveryListResult {
+        deliveries:
+            ::std::result::Result<::std::vec::Vec<super::BotDeliveryRow>, ::std::string::String>,
+        sender: ::std::result::Result<::std::string::String, ::std::string::String>,
+    }
+    impl ::std::default::Default for BotDeliveryListResult {
+        fn default() -> Self {
+            Self {
+                deliveries: Err("no value supplied for deliveries".to_string()),
+                sender: Err("no value supplied for sender".to_string()),
+            }
+        }
+    }
+    impl BotDeliveryListResult {
+        pub fn deliveries<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::vec::Vec<super::BotDeliveryRow>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.deliveries = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for deliveries: {e}"));
+            self
+        }
+        pub fn sender<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::string::String>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.sender = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for sender: {e}"));
+            self
+        }
+    }
+    impl ::std::convert::TryFrom<BotDeliveryListResult> for super::BotDeliveryListResult {
+        type Error = super::error::ConversionError;
+        fn try_from(
+            value: BotDeliveryListResult,
+        ) -> ::std::result::Result<Self, super::error::ConversionError> {
+            Ok(Self {
+                deliveries: value.deliveries?,
+                sender: value.sender?,
+            })
+        }
+    }
+    impl ::std::convert::From<super::BotDeliveryListResult> for BotDeliveryListResult {
+        fn from(value: super::BotDeliveryListResult) -> Self {
+            Self {
+                deliveries: Ok(value.deliveries),
+                sender: Ok(value.sender),
+            }
+        }
+    }
+    #[derive(Clone, Debug)]
+    pub struct BotDeliveryRow {
+        delivery_id: ::std::result::Result<::std::string::String, ::std::string::String>,
+        error: ::std::result::Result<
+            ::std::option::Option<::std::string::String>,
+            ::std::string::String,
+        >,
+        preview: ::std::result::Result<::std::string::String, ::std::string::String>,
+        reason: ::std::result::Result<
+            ::std::option::Option<::std::string::String>,
+            ::std::string::String,
+        >,
+        since: ::std::result::Result<f64, ::std::string::String>,
+        state: ::std::result::Result<super::BotDeliveryState, ::std::string::String>,
+        target: ::std::result::Result<::std::string::String, ::std::string::String>,
+        target_handle: ::std::result::Result<::std::string::String, ::std::string::String>,
+        waiting_on: ::std::result::Result<
+            ::std::option::Option<::std::string::String>,
+            ::std::string::String,
+        >,
+    }
+    impl ::std::default::Default for BotDeliveryRow {
+        fn default() -> Self {
+            Self {
+                delivery_id: Err("no value supplied for delivery_id".to_string()),
+                error: Ok(Default::default()),
+                preview: Err("no value supplied for preview".to_string()),
+                reason: Ok(Default::default()),
+                since: Err("no value supplied for since".to_string()),
+                state: Err("no value supplied for state".to_string()),
+                target: Err("no value supplied for target".to_string()),
+                target_handle: Err("no value supplied for target_handle".to_string()),
+                waiting_on: Ok(Default::default()),
+            }
+        }
+    }
+    impl BotDeliveryRow {
+        pub fn delivery_id<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::string::String>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.delivery_id = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for delivery_id: {e}"));
+            self
+        }
+        pub fn error<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::option::Option<::std::string::String>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.error = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for error: {e}"));
+            self
+        }
+        pub fn preview<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::string::String>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.preview = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for preview: {e}"));
+            self
+        }
+        pub fn reason<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::option::Option<::std::string::String>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.reason = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for reason: {e}"));
+            self
+        }
+        pub fn since<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<f64>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.since = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for since: {e}"));
+            self
+        }
+        pub fn state<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<super::BotDeliveryState>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.state = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for state: {e}"));
+            self
+        }
+        pub fn target<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::string::String>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.target = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for target: {e}"));
+            self
+        }
+        pub fn target_handle<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::string::String>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.target_handle = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for target_handle: {e}"));
+            self
+        }
+        pub fn waiting_on<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::option::Option<::std::string::String>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.waiting_on = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for waiting_on: {e}"));
+            self
+        }
+    }
+    impl ::std::convert::TryFrom<BotDeliveryRow> for super::BotDeliveryRow {
+        type Error = super::error::ConversionError;
+        fn try_from(
+            value: BotDeliveryRow,
+        ) -> ::std::result::Result<Self, super::error::ConversionError> {
+            Ok(Self {
+                delivery_id: value.delivery_id?,
+                error: value.error?,
+                preview: value.preview?,
+                reason: value.reason?,
+                since: value.since?,
+                state: value.state?,
+                target: value.target?,
+                target_handle: value.target_handle?,
+                waiting_on: value.waiting_on?,
+            })
+        }
+    }
+    impl ::std::convert::From<super::BotDeliveryRow> for BotDeliveryRow {
+        fn from(value: super::BotDeliveryRow) -> Self {
+            Self {
+                delivery_id: Ok(value.delivery_id),
+                error: Ok(value.error),
+                preview: Ok(value.preview),
+                reason: Ok(value.reason),
+                since: Ok(value.since),
+                state: Ok(value.state),
+                target: Ok(value.target),
+                target_handle: Ok(value.target_handle),
+                waiting_on: Ok(value.waiting_on),
+            }
+        }
+    }
+    #[derive(Clone, Debug)]
     pub struct BotRelayDeliverParams {
         from_connection: ::std::result::Result<
             ::std::option::Option<::std::string::String>,
@@ -27510,6 +28692,7 @@ pub mod builder {
             ::std::option::Option<::std::string::String>,
             ::std::string::String,
         >,
+        id: ::std::result::Result<::std::string::String, ::std::string::String>,
         message: ::std::result::Result<::std::string::String, ::std::string::String>,
         profile: ::std::result::Result<::std::string::String, ::std::string::String>,
     }
@@ -27519,6 +28702,7 @@ pub mod builder {
                 from_connection: Ok(Default::default()),
                 from_handle: Ok(Default::default()),
                 from_profile: Ok(Default::default()),
+                id: Err("no value supplied for id".to_string()),
                 message: Err("no value supplied for message".to_string()),
                 profile: Err("no value supplied for profile".to_string()),
             }
@@ -27555,6 +28739,16 @@ pub mod builder {
                 .map_err(|e| format!("error converting supplied value for from_profile: {e}"));
             self
         }
+        pub fn id<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::string::String>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.id = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for id: {e}"));
+            self
+        }
         pub fn message<T>(mut self, value: T) -> Self
         where
             T: ::std::convert::TryInto<::std::string::String>,
@@ -27585,6 +28779,7 @@ pub mod builder {
                 from_connection: value.from_connection?,
                 from_handle: value.from_handle?,
                 from_profile: value.from_profile?,
+                id: value.id?,
                 message: value.message?,
                 profile: value.profile?,
             })
@@ -27596,6 +28791,7 @@ pub mod builder {
                 from_connection: Ok(value.from_connection),
                 from_handle: Ok(value.from_handle),
                 from_profile: Ok(value.from_profile),
+                id: Ok(value.id),
                 message: Ok(value.message),
                 profile: Ok(value.profile),
             }
@@ -27603,24 +28799,176 @@ pub mod builder {
     }
     #[derive(Clone, Debug)]
     pub struct BotRelayDeliverResult {
-        reply: ::std::result::Result<::std::string::String, ::std::string::String>,
+        admission_id: ::std::result::Result<
+            ::std::option::Option<::std::string::String>,
+            ::std::string::String,
+        >,
+        delivery_id: ::std::result::Result<::std::string::String, ::std::string::String>,
+        error: ::std::result::Result<
+            ::std::option::Option<::std::string::String>,
+            ::std::string::String,
+        >,
+        message: ::std::result::Result<::std::string::String, ::std::string::String>,
+        profile_home: ::std::result::Result<::std::string::String, ::std::string::String>,
+        reason: ::std::result::Result<
+            ::std::option::Option<::std::string::String>,
+            ::std::string::String,
+        >,
+        refused: ::std::result::Result<::std::option::Option<bool>, ::std::string::String>,
+        reply: ::std::result::Result<
+            ::std::option::Option<::std::string::String>,
+            ::std::string::String,
+        >,
+        retry_admission_id: ::std::result::Result<
+            ::std::option::Option<::std::string::String>,
+            ::std::string::String,
+        >,
+        session_id: ::std::result::Result<::std::string::String, ::std::string::String>,
+        status: ::std::result::Result<::std::string::String, ::std::string::String>,
+        target_state: ::std::result::Result<
+            ::std::option::Option<super::BotRelayDeliverResultTargetState>,
+            ::std::string::String,
+        >,
     }
     impl ::std::default::Default for BotRelayDeliverResult {
         fn default() -> Self {
             Self {
-                reply: Err("no value supplied for reply".to_string()),
+                admission_id: Ok(Default::default()),
+                delivery_id: Err("no value supplied for delivery_id".to_string()),
+                error: Ok(Default::default()),
+                message: Err("no value supplied for message".to_string()),
+                profile_home: Err("no value supplied for profile_home".to_string()),
+                reason: Ok(Default::default()),
+                refused: Ok(Default::default()),
+                reply: Ok(Default::default()),
+                retry_admission_id: Ok(Default::default()),
+                session_id: Err("no value supplied for session_id".to_string()),
+                status: Err("no value supplied for status".to_string()),
+                target_state: Ok(Default::default()),
             }
         }
     }
     impl BotRelayDeliverResult {
-        pub fn reply<T>(mut self, value: T) -> Self
+        pub fn admission_id<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::option::Option<::std::string::String>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.admission_id = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for admission_id: {e}"));
+            self
+        }
+        pub fn delivery_id<T>(mut self, value: T) -> Self
         where
             T: ::std::convert::TryInto<::std::string::String>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.delivery_id = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for delivery_id: {e}"));
+            self
+        }
+        pub fn error<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::option::Option<::std::string::String>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.error = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for error: {e}"));
+            self
+        }
+        pub fn message<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::string::String>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.message = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for message: {e}"));
+            self
+        }
+        pub fn profile_home<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::string::String>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.profile_home = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for profile_home: {e}"));
+            self
+        }
+        pub fn reason<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::option::Option<::std::string::String>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.reason = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for reason: {e}"));
+            self
+        }
+        pub fn refused<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::option::Option<bool>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.refused = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for refused: {e}"));
+            self
+        }
+        pub fn reply<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::option::Option<::std::string::String>>,
             T::Error: ::std::fmt::Display,
         {
             self.reply = value
                 .try_into()
                 .map_err(|e| format!("error converting supplied value for reply: {e}"));
+            self
+        }
+        pub fn retry_admission_id<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::option::Option<::std::string::String>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.retry_admission_id = value.try_into().map_err(|e| {
+                format!("error converting supplied value for retry_admission_id: {e}")
+            });
+            self
+        }
+        pub fn session_id<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::string::String>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.session_id = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for session_id: {e}"));
+            self
+        }
+        pub fn status<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::string::String>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.status = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for status: {e}"));
+            self
+        }
+        pub fn target_state<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<
+                    ::std::option::Option<super::BotRelayDeliverResultTargetState>,
+                >,
+            T::Error: ::std::fmt::Display,
+        {
+            self.target_state = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for target_state: {e}"));
             self
         }
     }
@@ -27630,14 +28978,36 @@ pub mod builder {
             value: BotRelayDeliverResult,
         ) -> ::std::result::Result<Self, super::error::ConversionError> {
             Ok(Self {
+                admission_id: value.admission_id?,
+                delivery_id: value.delivery_id?,
+                error: value.error?,
+                message: value.message?,
+                profile_home: value.profile_home?,
+                reason: value.reason?,
+                refused: value.refused?,
                 reply: value.reply?,
+                retry_admission_id: value.retry_admission_id?,
+                session_id: value.session_id?,
+                status: value.status?,
+                target_state: value.target_state?,
             })
         }
     }
     impl ::std::convert::From<super::BotRelayDeliverResult> for BotRelayDeliverResult {
         fn from(value: super::BotRelayDeliverResult) -> Self {
             Self {
+                admission_id: Ok(value.admission_id),
+                delivery_id: Ok(value.delivery_id),
+                error: Ok(value.error),
+                message: Ok(value.message),
+                profile_home: Ok(value.profile_home),
+                reason: Ok(value.reason),
+                refused: Ok(value.refused),
                 reply: Ok(value.reply),
+                retry_admission_id: Ok(value.retry_admission_id),
+                session_id: Ok(value.session_id),
+                status: Ok(value.status),
+                target_state: Ok(value.target_state),
             }
         }
     }
@@ -28787,221 +30157,11 @@ pub mod builder {
         }
     }
     #[derive(Clone, Debug)]
-    pub struct CanonicalBotDeliverResult {
-        admission_id: ::std::result::Result<
-            ::std::option::Option<::std::string::String>,
-            ::std::string::String,
-        >,
-        delivery_id: ::std::result::Result<::std::string::String, ::std::string::String>,
-        error: ::std::result::Result<
-            ::std::option::Option<::std::string::String>,
-            ::std::string::String,
-        >,
-        message: ::std::result::Result<::std::string::String, ::std::string::String>,
-        profile_home: ::std::result::Result<::std::string::String, ::std::string::String>,
-        reason: ::std::result::Result<
-            ::std::option::Option<::std::string::String>,
-            ::std::string::String,
-        >,
-        refused: ::std::result::Result<::std::option::Option<bool>, ::std::string::String>,
-        reply: ::std::result::Result<
-            ::std::option::Option<::std::string::String>,
-            ::std::string::String,
-        >,
-        retry_admission_id: ::std::result::Result<
-            ::std::option::Option<::std::string::String>,
-            ::std::string::String,
-        >,
-        session_id: ::std::result::Result<::std::string::String, ::std::string::String>,
-        status: ::std::result::Result<::std::string::String, ::std::string::String>,
-        target_state: ::std::result::Result<
-            ::std::option::Option<super::CanonicalBotDeliverResultTargetState>,
-            ::std::string::String,
-        >,
-    }
-    impl ::std::default::Default for CanonicalBotDeliverResult {
-        fn default() -> Self {
-            Self {
-                admission_id: Ok(Default::default()),
-                delivery_id: Err("no value supplied for delivery_id".to_string()),
-                error: Ok(Default::default()),
-                message: Err("no value supplied for message".to_string()),
-                profile_home: Err("no value supplied for profile_home".to_string()),
-                reason: Ok(Default::default()),
-                refused: Ok(Default::default()),
-                reply: Ok(Default::default()),
-                retry_admission_id: Ok(Default::default()),
-                session_id: Err("no value supplied for session_id".to_string()),
-                status: Err("no value supplied for status".to_string()),
-                target_state: Ok(Default::default()),
-            }
-        }
-    }
-    impl CanonicalBotDeliverResult {
-        pub fn admission_id<T>(mut self, value: T) -> Self
-        where
-            T: ::std::convert::TryInto<::std::option::Option<::std::string::String>>,
-            T::Error: ::std::fmt::Display,
-        {
-            self.admission_id = value
-                .try_into()
-                .map_err(|e| format!("error converting supplied value for admission_id: {e}"));
-            self
-        }
-        pub fn delivery_id<T>(mut self, value: T) -> Self
-        where
-            T: ::std::convert::TryInto<::std::string::String>,
-            T::Error: ::std::fmt::Display,
-        {
-            self.delivery_id = value
-                .try_into()
-                .map_err(|e| format!("error converting supplied value for delivery_id: {e}"));
-            self
-        }
-        pub fn error<T>(mut self, value: T) -> Self
-        where
-            T: ::std::convert::TryInto<::std::option::Option<::std::string::String>>,
-            T::Error: ::std::fmt::Display,
-        {
-            self.error = value
-                .try_into()
-                .map_err(|e| format!("error converting supplied value for error: {e}"));
-            self
-        }
-        pub fn message<T>(mut self, value: T) -> Self
-        where
-            T: ::std::convert::TryInto<::std::string::String>,
-            T::Error: ::std::fmt::Display,
-        {
-            self.message = value
-                .try_into()
-                .map_err(|e| format!("error converting supplied value for message: {e}"));
-            self
-        }
-        pub fn profile_home<T>(mut self, value: T) -> Self
-        where
-            T: ::std::convert::TryInto<::std::string::String>,
-            T::Error: ::std::fmt::Display,
-        {
-            self.profile_home = value
-                .try_into()
-                .map_err(|e| format!("error converting supplied value for profile_home: {e}"));
-            self
-        }
-        pub fn reason<T>(mut self, value: T) -> Self
-        where
-            T: ::std::convert::TryInto<::std::option::Option<::std::string::String>>,
-            T::Error: ::std::fmt::Display,
-        {
-            self.reason = value
-                .try_into()
-                .map_err(|e| format!("error converting supplied value for reason: {e}"));
-            self
-        }
-        pub fn refused<T>(mut self, value: T) -> Self
-        where
-            T: ::std::convert::TryInto<::std::option::Option<bool>>,
-            T::Error: ::std::fmt::Display,
-        {
-            self.refused = value
-                .try_into()
-                .map_err(|e| format!("error converting supplied value for refused: {e}"));
-            self
-        }
-        pub fn reply<T>(mut self, value: T) -> Self
-        where
-            T: ::std::convert::TryInto<::std::option::Option<::std::string::String>>,
-            T::Error: ::std::fmt::Display,
-        {
-            self.reply = value
-                .try_into()
-                .map_err(|e| format!("error converting supplied value for reply: {e}"));
-            self
-        }
-        pub fn retry_admission_id<T>(mut self, value: T) -> Self
-        where
-            T: ::std::convert::TryInto<::std::option::Option<::std::string::String>>,
-            T::Error: ::std::fmt::Display,
-        {
-            self.retry_admission_id = value.try_into().map_err(|e| {
-                format!("error converting supplied value for retry_admission_id: {e}")
-            });
-            self
-        }
-        pub fn session_id<T>(mut self, value: T) -> Self
-        where
-            T: ::std::convert::TryInto<::std::string::String>,
-            T::Error: ::std::fmt::Display,
-        {
-            self.session_id = value
-                .try_into()
-                .map_err(|e| format!("error converting supplied value for session_id: {e}"));
-            self
-        }
-        pub fn status<T>(mut self, value: T) -> Self
-        where
-            T: ::std::convert::TryInto<::std::string::String>,
-            T::Error: ::std::fmt::Display,
-        {
-            self.status = value
-                .try_into()
-                .map_err(|e| format!("error converting supplied value for status: {e}"));
-            self
-        }
-        pub fn target_state<T>(mut self, value: T) -> Self
-        where
-            T: ::std::convert::TryInto<
-                    ::std::option::Option<super::CanonicalBotDeliverResultTargetState>,
-                >,
-            T::Error: ::std::fmt::Display,
-        {
-            self.target_state = value
-                .try_into()
-                .map_err(|e| format!("error converting supplied value for target_state: {e}"));
-            self
-        }
-    }
-    impl ::std::convert::TryFrom<CanonicalBotDeliverResult> for super::CanonicalBotDeliverResult {
-        type Error = super::error::ConversionError;
-        fn try_from(
-            value: CanonicalBotDeliverResult,
-        ) -> ::std::result::Result<Self, super::error::ConversionError> {
-            Ok(Self {
-                admission_id: value.admission_id?,
-                delivery_id: value.delivery_id?,
-                error: value.error?,
-                message: value.message?,
-                profile_home: value.profile_home?,
-                reason: value.reason?,
-                refused: value.refused?,
-                reply: value.reply?,
-                retry_admission_id: value.retry_admission_id?,
-                session_id: value.session_id?,
-                status: value.status?,
-                target_state: value.target_state?,
-            })
-        }
-    }
-    impl ::std::convert::From<super::CanonicalBotDeliverResult> for CanonicalBotDeliverResult {
-        fn from(value: super::CanonicalBotDeliverResult) -> Self {
-            Self {
-                admission_id: Ok(value.admission_id),
-                delivery_id: Ok(value.delivery_id),
-                error: Ok(value.error),
-                message: Ok(value.message),
-                profile_home: Ok(value.profile_home),
-                reason: Ok(value.reason),
-                refused: Ok(value.refused),
-                reply: Ok(value.reply),
-                retry_admission_id: Ok(value.retry_admission_id),
-                session_id: Ok(value.session_id),
-                status: Ok(value.status),
-                target_state: Ok(value.target_state),
-            }
-        }
-    }
-    #[derive(Clone, Debug)]
     pub struct CanonicalClientIdentity {
+        kind: ::std::result::Result<
+            ::std::option::Option<::std::string::String>,
+            ::std::string::String,
+        >,
         name: ::std::result::Result<::std::string::String, ::std::string::String>,
         version: ::std::result::Result<
             ::std::option::Option<::std::string::String>,
@@ -29011,12 +30171,23 @@ pub mod builder {
     impl ::std::default::Default for CanonicalClientIdentity {
         fn default() -> Self {
             Self {
+                kind: Ok(Default::default()),
                 name: Err("no value supplied for name".to_string()),
                 version: Ok(Default::default()),
             }
         }
     }
     impl CanonicalClientIdentity {
+        pub fn kind<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::option::Option<::std::string::String>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.kind = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for kind: {e}"));
+            self
+        }
         pub fn name<T>(mut self, value: T) -> Self
         where
             T: ::std::convert::TryInto<::std::string::String>,
@@ -29044,6 +30215,7 @@ pub mod builder {
             value: CanonicalClientIdentity,
         ) -> ::std::result::Result<Self, super::error::ConversionError> {
             Ok(Self {
+                kind: value.kind?,
                 name: value.name?,
                 version: value.version?,
             })
@@ -29052,6 +30224,7 @@ pub mod builder {
     impl ::std::convert::From<super::CanonicalClientIdentity> for CanonicalClientIdentity {
         fn from(value: super::CanonicalClientIdentity) -> Self {
             Self {
+                kind: Ok(value.kind),
                 name: Ok(value.name),
                 version: Ok(value.version),
             }
@@ -29059,6 +30232,10 @@ pub mod builder {
     }
     #[derive(Clone, Debug)]
     pub struct CanonicalClientLabel {
+        kind: ::std::result::Result<
+            ::std::option::Option<::std::string::String>,
+            ::std::string::String,
+        >,
         name: ::std::result::Result<::std::string::String, ::std::string::String>,
         version: ::std::result::Result<
             ::std::option::Option<::std::string::String>,
@@ -29068,12 +30245,23 @@ pub mod builder {
     impl ::std::default::Default for CanonicalClientLabel {
         fn default() -> Self {
             Self {
+                kind: Ok(Default::default()),
                 name: Err("no value supplied for name".to_string()),
                 version: Ok(Default::default()),
             }
         }
     }
     impl CanonicalClientLabel {
+        pub fn kind<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::option::Option<::std::string::String>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.kind = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for kind: {e}"));
+            self
+        }
         pub fn name<T>(mut self, value: T) -> Self
         where
             T: ::std::convert::TryInto<::std::string::String>,
@@ -29101,6 +30289,7 @@ pub mod builder {
             value: CanonicalClientLabel,
         ) -> ::std::result::Result<Self, super::error::ConversionError> {
             Ok(Self {
+                kind: value.kind?,
                 name: value.name?,
                 version: value.version?,
             })
@@ -29109,6 +30298,7 @@ pub mod builder {
     impl ::std::convert::From<super::CanonicalClientLabel> for CanonicalClientLabel {
         fn from(value: super::CanonicalClientLabel) -> Self {
             Self {
+                kind: Ok(value.kind),
                 name: Ok(value.name),
                 version: Ok(value.version),
             }
@@ -30907,10 +32097,18 @@ pub mod builder {
     }
     #[derive(Clone, Debug)]
     pub struct CanonicalListParams {
+        cursor: ::std::result::Result<
+            ::std::option::Option<::std::string::String>,
+            ::std::string::String,
+        >,
         include_hidden: ::std::result::Result<bool, ::std::string::String>,
         limit: ::std::result::Result<i64, ::std::string::String>,
         picker: ::std::result::Result<bool, ::std::string::String>,
         profile: ::std::result::Result<
+            ::std::option::Option<::std::string::String>,
+            ::std::string::String,
+        >,
+        query: ::std::result::Result<
             ::std::option::Option<::std::string::String>,
             ::std::string::String,
         >,
@@ -30927,10 +32125,12 @@ pub mod builder {
     impl ::std::default::Default for CanonicalListParams {
         fn default() -> Self {
             Self {
+                cursor: Ok(Default::default()),
                 include_hidden: Ok(Default::default()),
                 limit: Ok(super::defaults::default_u64::<i64, 200>()),
                 picker: Ok(Default::default()),
                 profile: Ok(Default::default()),
+                query: Ok(Default::default()),
                 scope: Ok(super::defaults::canonical_list_params_scope()),
                 title: Ok(Default::default()),
                 workspace: Ok(Default::default()),
@@ -30938,6 +32138,16 @@ pub mod builder {
         }
     }
     impl CanonicalListParams {
+        pub fn cursor<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::option::Option<::std::string::String>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.cursor = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for cursor: {e}"));
+            self
+        }
         pub fn include_hidden<T>(mut self, value: T) -> Self
         where
             T: ::std::convert::TryInto<bool>,
@@ -30978,6 +32188,16 @@ pub mod builder {
                 .map_err(|e| format!("error converting supplied value for profile: {e}"));
             self
         }
+        pub fn query<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::option::Option<::std::string::String>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.query = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for query: {e}"));
+            self
+        }
         pub fn scope<T>(mut self, value: T) -> Self
         where
             T: ::std::convert::TryInto<super::Scope>,
@@ -31015,10 +32235,12 @@ pub mod builder {
             value: CanonicalListParams,
         ) -> ::std::result::Result<Self, super::error::ConversionError> {
             Ok(Self {
+                cursor: value.cursor?,
                 include_hidden: value.include_hidden?,
                 limit: value.limit?,
                 picker: value.picker?,
                 profile: value.profile?,
+                query: value.query?,
                 scope: value.scope?,
                 title: value.title?,
                 workspace: value.workspace?,
@@ -31028,10 +32250,12 @@ pub mod builder {
     impl ::std::convert::From<super::CanonicalListParams> for CanonicalListParams {
         fn from(value: super::CanonicalListParams) -> Self {
             Self {
+                cursor: Ok(value.cursor),
                 include_hidden: Ok(value.include_hidden),
                 limit: Ok(value.limit),
                 picker: Ok(value.picker),
                 profile: Ok(value.profile),
+                query: Ok(value.query),
                 scope: Ok(value.scope),
                 title: Ok(value.title),
                 workspace: Ok(value.workspace),
@@ -31040,6 +32264,10 @@ pub mod builder {
     }
     #[derive(Clone, Debug)]
     pub struct CanonicalListResult {
+        next_cursor: ::std::result::Result<
+            ::std::option::Option<::std::string::String>,
+            ::std::string::String,
+        >,
         scope: ::std::result::Result<super::Scope, ::std::string::String>,
         sessions: ::std::result::Result<
             ::std::vec::Vec<super::CanonicalSessionListRow>,
@@ -31049,12 +32277,23 @@ pub mod builder {
     impl ::std::default::Default for CanonicalListResult {
         fn default() -> Self {
             Self {
+                next_cursor: Ok(Default::default()),
                 scope: Err("no value supplied for scope".to_string()),
                 sessions: Err("no value supplied for sessions".to_string()),
             }
         }
     }
     impl CanonicalListResult {
+        pub fn next_cursor<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::option::Option<::std::string::String>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.next_cursor = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for next_cursor: {e}"));
+            self
+        }
         pub fn scope<T>(mut self, value: T) -> Self
         where
             T: ::std::convert::TryInto<super::Scope>,
@@ -31082,6 +32321,7 @@ pub mod builder {
             value: CanonicalListResult,
         ) -> ::std::result::Result<Self, super::error::ConversionError> {
             Ok(Self {
+                next_cursor: value.next_cursor?,
                 scope: value.scope?,
                 sessions: value.sessions?,
             })
@@ -31090,6 +32330,7 @@ pub mod builder {
     impl ::std::convert::From<super::CanonicalListResult> for CanonicalListResult {
         fn from(value: super::CanonicalListResult) -> Self {
             Self {
+                next_cursor: Ok(value.next_cursor),
                 scope: Ok(value.scope),
                 sessions: Ok(value.sessions),
             }
@@ -36658,19 +37899,131 @@ pub mod builder {
         }
     }
     #[derive(Clone, Debug)]
+    pub struct ClientActivityParams {
+        away: ::std::result::Result<bool, ::std::string::String>,
+        basis: ::std::result::Result<super::Basis, ::std::string::String>,
+        can_alert: ::std::result::Result<bool, ::std::string::String>,
+        idle_seconds: ::std::result::Result<f64, ::std::string::String>,
+        sessions:
+            ::std::result::Result<::std::vec::Vec<super::SessionsItem>, ::std::string::String>,
+    }
+    impl ::std::default::Default for ClientActivityParams {
+        fn default() -> Self {
+            Self {
+                away: Ok(Default::default()),
+                basis: Err("no value supplied for basis".to_string()),
+                can_alert: Ok(super::defaults::default_bool::<true>()),
+                idle_seconds: Err("no value supplied for idle_seconds".to_string()),
+                sessions: Err("no value supplied for sessions".to_string()),
+            }
+        }
+    }
+    impl ClientActivityParams {
+        pub fn away<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<bool>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.away = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for away: {e}"));
+            self
+        }
+        pub fn basis<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<super::Basis>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.basis = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for basis: {e}"));
+            self
+        }
+        pub fn can_alert<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<bool>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.can_alert = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for can_alert: {e}"));
+            self
+        }
+        pub fn idle_seconds<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<f64>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.idle_seconds = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for idle_seconds: {e}"));
+            self
+        }
+        pub fn sessions<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::vec::Vec<super::SessionsItem>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.sessions = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for sessions: {e}"));
+            self
+        }
+    }
+    impl ::std::convert::TryFrom<ClientActivityParams> for super::ClientActivityParams {
+        type Error = super::error::ConversionError;
+        fn try_from(
+            value: ClientActivityParams,
+        ) -> ::std::result::Result<Self, super::error::ConversionError> {
+            Ok(Self {
+                away: value.away?,
+                basis: value.basis?,
+                can_alert: value.can_alert?,
+                idle_seconds: value.idle_seconds?,
+                sessions: value.sessions?,
+            })
+        }
+    }
+    impl ::std::convert::From<super::ClientActivityParams> for ClientActivityParams {
+        fn from(value: super::ClientActivityParams) -> Self {
+            Self {
+                away: Ok(value.away),
+                basis: Ok(value.basis),
+                can_alert: Ok(value.can_alert),
+                idle_seconds: Ok(value.idle_seconds),
+                sessions: Ok(value.sessions),
+            }
+        }
+    }
+    #[derive(Clone, Debug)]
     pub struct ClientCapabilitiesParams {
+        client: ::std::result::Result<
+            ::std::option::Option<super::CanonicalClientIdentity>,
+            ::std::string::String,
+        >,
         desktop_local: ::std::result::Result<bool, ::std::string::String>,
         server_requests: ::std::result::Result<bool, ::std::string::String>,
     }
     impl ::std::default::Default for ClientCapabilitiesParams {
         fn default() -> Self {
             Self {
+                client: Ok(Default::default()),
                 desktop_local: Ok(Default::default()),
                 server_requests: Ok(Default::default()),
             }
         }
     }
     impl ClientCapabilitiesParams {
+        pub fn client<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::option::Option<super::CanonicalClientIdentity>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.client = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for client: {e}"));
+            self
+        }
         pub fn desktop_local<T>(mut self, value: T) -> Self
         where
             T: ::std::convert::TryInto<bool>,
@@ -36698,6 +38051,7 @@ pub mod builder {
             value: ClientCapabilitiesParams,
         ) -> ::std::result::Result<Self, super::error::ConversionError> {
             Ok(Self {
+                client: value.client?,
                 desktop_local: value.desktop_local?,
                 server_requests: value.server_requests?,
             })
@@ -36706,6 +38060,7 @@ pub mod builder {
     impl ::std::convert::From<super::ClientCapabilitiesParams> for ClientCapabilitiesParams {
         fn from(value: super::ClientCapabilitiesParams) -> Self {
             Self {
+                client: Ok(value.client),
                 desktop_local: Ok(value.desktop_local),
                 server_requests: Ok(value.server_requests),
             }
@@ -36714,6 +38069,7 @@ pub mod builder {
     #[derive(Clone, Debug)]
     pub struct ClientCapabilitiesResult {
         canonical_clarify_batch: ::std::result::Result<bool, ::std::string::String>,
+        client_activity: ::std::result::Result<bool, ::std::string::String>,
         declines_not_shown: ::std::result::Result<bool, ::std::string::String>,
         server_requests:
             ::std::result::Result<::std::vec::Vec<::std::string::String>, ::std::string::String>,
@@ -36722,6 +38078,7 @@ pub mod builder {
         fn default() -> Self {
             Self {
                 canonical_clarify_batch: Ok(Default::default()),
+                client_activity: Ok(Default::default()),
                 declines_not_shown: Ok(Default::default()),
                 server_requests: Err("no value supplied for server_requests".to_string()),
             }
@@ -36736,6 +38093,16 @@ pub mod builder {
             self.canonical_clarify_batch = value.try_into().map_err(|e| {
                 format!("error converting supplied value for canonical_clarify_batch: {e}")
             });
+            self
+        }
+        pub fn client_activity<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<bool>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.client_activity = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for client_activity: {e}"));
             self
         }
         pub fn declines_not_shown<T>(mut self, value: T) -> Self
@@ -36766,6 +38133,7 @@ pub mod builder {
         ) -> ::std::result::Result<Self, super::error::ConversionError> {
             Ok(Self {
                 canonical_clarify_batch: value.canonical_clarify_batch?,
+                client_activity: value.client_activity?,
                 declines_not_shown: value.declines_not_shown?,
                 server_requests: value.server_requests?,
             })
@@ -36775,6 +38143,7 @@ pub mod builder {
         fn from(value: super::ClientCapabilitiesResult) -> Self {
             Self {
                 canonical_clarify_batch: Ok(value.canonical_clarify_batch),
+                client_activity: Ok(value.client_activity),
                 declines_not_shown: Ok(value.declines_not_shown),
                 server_requests: Ok(value.server_requests),
             }
@@ -39645,6 +41014,10 @@ pub mod builder {
             ::std::option::Option<::std::vec::Vec<::std::string::String>>,
             ::std::string::String,
         >,
+        upstream_repo: ::std::result::Result<
+            ::std::option::Option<::std::string::String>,
+            ::std::string::String,
+        >,
     }
     impl ::std::default::Default for ConnectionOperationTarget {
         fn default() -> Self {
@@ -39684,6 +41057,7 @@ pub mod builder {
                 target_profile: Ok(Default::default()),
                 tier: Ok(Default::default()),
                 tools: Ok(Default::default()),
+                upstream_repo: Ok(Default::default()),
             }
         }
     }
@@ -40048,6 +41422,16 @@ pub mod builder {
                 .map_err(|e| format!("error converting supplied value for tools: {e}"));
             self
         }
+        pub fn upstream_repo<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::option::Option<::std::string::String>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.upstream_repo = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for upstream_repo: {e}"));
+            self
+        }
     }
     impl ::std::convert::TryFrom<ConnectionOperationTarget> for super::ConnectionOperationTarget {
         type Error = super::error::ConversionError;
@@ -40090,6 +41474,7 @@ pub mod builder {
                 target_profile: value.target_profile?,
                 tier: value.tier?,
                 tools: value.tools?,
+                upstream_repo: value.upstream_repo?,
             })
         }
     }
@@ -40131,6 +41516,7 @@ pub mod builder {
                 target_profile: Ok(value.target_profile),
                 tier: Ok(value.tier),
                 tools: Ok(value.tools),
+                upstream_repo: Ok(value.upstream_repo),
             }
         }
     }
@@ -50868,6 +52254,68 @@ pub mod builder {
         }
     }
     #[derive(Clone, Debug)]
+    pub struct GroupsChangedPayload {
+        broadcast_id: ::std::result::Result<
+            ::std::option::Option<::std::string::String>,
+            ::std::string::String,
+        >,
+        room_ids: ::std::result::Result<
+            ::std::option::Option<::std::vec::Vec<::std::string::String>>,
+            ::std::string::String,
+        >,
+    }
+    impl ::std::default::Default for GroupsChangedPayload {
+        fn default() -> Self {
+            Self {
+                broadcast_id: Ok(Default::default()),
+                room_ids: Ok(Default::default()),
+            }
+        }
+    }
+    impl GroupsChangedPayload {
+        pub fn broadcast_id<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::option::Option<::std::string::String>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.broadcast_id = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for broadcast_id: {e}"));
+            self
+        }
+        pub fn room_ids<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<
+                    ::std::option::Option<::std::vec::Vec<::std::string::String>>,
+                >,
+            T::Error: ::std::fmt::Display,
+        {
+            self.room_ids = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for room_ids: {e}"));
+            self
+        }
+    }
+    impl ::std::convert::TryFrom<GroupsChangedPayload> for super::GroupsChangedPayload {
+        type Error = super::error::ConversionError;
+        fn try_from(
+            value: GroupsChangedPayload,
+        ) -> ::std::result::Result<Self, super::error::ConversionError> {
+            Ok(Self {
+                broadcast_id: value.broadcast_id?,
+                room_ids: value.room_ids?,
+            })
+        }
+    }
+    impl ::std::convert::From<super::GroupsChangedPayload> for GroupsChangedPayload {
+        fn from(value: super::GroupsChangedPayload) -> Self {
+            Self {
+                broadcast_id: Ok(value.broadcast_id),
+                room_ids: Ok(value.room_ids),
+            }
+        }
+    }
+    #[derive(Clone, Debug)]
     pub struct GroupsContextParams {
         event_id: ::std::result::Result<::std::string::String, ::std::string::String>,
         lead_member_id: ::std::result::Result<
@@ -53856,6 +55304,7 @@ pub mod builder {
     }
     #[derive(Clone, Debug)]
     pub struct GroupsStateResult {
+        change_events: ::std::result::Result<::std::option::Option<bool>, ::std::string::String>,
         context:
             ::std::result::Result<::std::option::Option<super::RoomContext>, ::std::string::String>,
         driver_status: ::std::result::Result<
@@ -53867,6 +55316,7 @@ pub mod builder {
     impl ::std::default::Default for GroupsStateResult {
         fn default() -> Self {
             Self {
+                change_events: Ok(Default::default()),
                 context: Ok(Default::default()),
                 driver_status: Ok(Default::default()),
                 room: Err("no value supplied for room".to_string()),
@@ -53874,6 +55324,16 @@ pub mod builder {
         }
     }
     impl GroupsStateResult {
+        pub fn change_events<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::option::Option<bool>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.change_events = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for change_events: {e}"));
+            self
+        }
         pub fn context<T>(mut self, value: T) -> Self
         where
             T: ::std::convert::TryInto<::std::option::Option<super::RoomContext>>,
@@ -53911,6 +55371,7 @@ pub mod builder {
             value: GroupsStateResult,
         ) -> ::std::result::Result<Self, super::error::ConversionError> {
             Ok(Self {
+                change_events: value.change_events?,
                 context: value.context?,
                 driver_status: value.driver_status?,
                 room: value.room?,
@@ -53920,6 +55381,7 @@ pub mod builder {
     impl ::std::convert::From<super::GroupsStateResult> for GroupsStateResult {
         fn from(value: super::GroupsStateResult) -> Self {
             Self {
+                change_events: Ok(value.change_events),
                 context: Ok(value.context),
                 driver_status: Ok(value.driver_status),
                 room: Ok(value.room),
@@ -60271,6 +61733,7 @@ pub mod builder {
             ::std::string::String,
         >,
         partial: ::std::result::Result<::std::option::Option<bool>, ::std::string::String>,
+        paused: ::std::result::Result<::std::option::Option<bool>, ::std::string::String>,
         persisted_turn: ::std::result::Result<
             ::std::option::Option<super::PersistedTurn>,
             ::std::string::String,
@@ -60309,6 +61772,7 @@ pub mod builder {
                 error_surface: Ok(Default::default()),
                 failure_reason: Ok(Default::default()),
                 partial: Ok(Default::default()),
+                paused: Ok(Default::default()),
                 persisted_turn: Ok(Default::default()),
                 reasoning: Ok(Default::default()),
                 recoverable: Ok(Default::default()),
@@ -60372,6 +61836,16 @@ pub mod builder {
             self.partial = value
                 .try_into()
                 .map_err(|e| format!("error converting supplied value for partial: {e}"));
+            self
+        }
+        pub fn paused<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::option::Option<bool>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.paused = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for paused: {e}"));
             self
         }
         pub fn persisted_turn<T>(mut self, value: T) -> Self
@@ -60496,6 +61970,7 @@ pub mod builder {
                 error_surface: value.error_surface?,
                 failure_reason: value.failure_reason?,
                 partial: value.partial?,
+                paused: value.paused?,
                 persisted_turn: value.persisted_turn?,
                 reasoning: value.reasoning?,
                 recoverable: value.recoverable?,
@@ -60518,6 +61993,7 @@ pub mod builder {
                 error_surface: Ok(value.error_surface),
                 failure_reason: Ok(value.failure_reason),
                 partial: Ok(value.partial),
+                paused: Ok(value.paused),
                 persisted_turn: Ok(value.persisted_turn),
                 reasoning: Ok(value.reasoning),
                 recoverable: Ok(value.recoverable),
@@ -62740,6 +64216,272 @@ pub mod builder {
                 level: Ok(value.level),
                 text: Ok(value.text),
                 ttl_ms: Ok(value.ttl_ms),
+            }
+        }
+    }
+    #[derive(Clone, Debug)]
+    pub struct NousUsageBar {
+        kind: ::std::result::Result<super::NousUsageBarKind, ::std::string::String>,
+        remaining_usd: ::std::result::Result<f64, ::std::string::String>,
+        spent_usd: ::std::result::Result<f64, ::std::string::String>,
+        total_usd: ::std::result::Result<f64, ::std::string::String>,
+    }
+    impl ::std::default::Default for NousUsageBar {
+        fn default() -> Self {
+            Self {
+                kind: Err("no value supplied for kind".to_string()),
+                remaining_usd: Err("no value supplied for remaining_usd".to_string()),
+                spent_usd: Ok(super::defaults::nous_usage_bar_spent_usd()),
+                total_usd: Err("no value supplied for total_usd".to_string()),
+            }
+        }
+    }
+    impl NousUsageBar {
+        pub fn kind<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<super::NousUsageBarKind>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.kind = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for kind: {e}"));
+            self
+        }
+        pub fn remaining_usd<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<f64>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.remaining_usd = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for remaining_usd: {e}"));
+            self
+        }
+        pub fn spent_usd<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<f64>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.spent_usd = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for spent_usd: {e}"));
+            self
+        }
+        pub fn total_usd<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<f64>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.total_usd = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for total_usd: {e}"));
+            self
+        }
+    }
+    impl ::std::convert::TryFrom<NousUsageBar> for super::NousUsageBar {
+        type Error = super::error::ConversionError;
+        fn try_from(
+            value: NousUsageBar,
+        ) -> ::std::result::Result<Self, super::error::ConversionError> {
+            Ok(Self {
+                kind: value.kind?,
+                remaining_usd: value.remaining_usd?,
+                spent_usd: value.spent_usd?,
+                total_usd: value.total_usd?,
+            })
+        }
+    }
+    impl ::std::convert::From<super::NousUsageBar> for NousUsageBar {
+        fn from(value: super::NousUsageBar) -> Self {
+            Self {
+                kind: Ok(value.kind),
+                remaining_usd: Ok(value.remaining_usd),
+                spent_usd: Ok(value.spent_usd),
+                total_usd: Ok(value.total_usd),
+            }
+        }
+    }
+    #[derive(Clone, Debug)]
+    pub struct NousUsageDollars {
+        available: ::std::result::Result<bool, ::std::string::String>,
+        plan_bar: ::std::result::Result<
+            ::std::option::Option<super::NousUsageBar>,
+            ::std::string::String,
+        >,
+        plan_name: ::std::result::Result<
+            ::std::option::Option<::std::string::String>,
+            ::std::string::String,
+        >,
+        renews_at: ::std::result::Result<
+            ::std::option::Option<::std::string::String>,
+            ::std::string::String,
+        >,
+        renews_display: ::std::result::Result<
+            ::std::option::Option<::std::string::String>,
+            ::std::string::String,
+        >,
+        status: ::std::result::Result<::std::string::String, ::std::string::String>,
+        subscription_remaining_usd:
+            ::std::result::Result<::std::option::Option<f64>, ::std::string::String>,
+        topup_bar: ::std::result::Result<
+            ::std::option::Option<super::NousUsageBar>,
+            ::std::string::String,
+        >,
+        topup_remaining_usd:
+            ::std::result::Result<::std::option::Option<f64>, ::std::string::String>,
+        total_spendable_usd:
+            ::std::result::Result<::std::option::Option<f64>, ::std::string::String>,
+    }
+    impl ::std::default::Default for NousUsageDollars {
+        fn default() -> Self {
+            Self {
+                available: Err("no value supplied for available".to_string()),
+                plan_bar: Ok(Default::default()),
+                plan_name: Ok(Default::default()),
+                renews_at: Ok(Default::default()),
+                renews_display: Ok(Default::default()),
+                status: Ok(super::defaults::nous_usage_dollars_status()),
+                subscription_remaining_usd: Ok(Default::default()),
+                topup_bar: Ok(Default::default()),
+                topup_remaining_usd: Ok(Default::default()),
+                total_spendable_usd: Ok(Default::default()),
+            }
+        }
+    }
+    impl NousUsageDollars {
+        pub fn available<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<bool>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.available = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for available: {e}"));
+            self
+        }
+        pub fn plan_bar<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::option::Option<super::NousUsageBar>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.plan_bar = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for plan_bar: {e}"));
+            self
+        }
+        pub fn plan_name<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::option::Option<::std::string::String>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.plan_name = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for plan_name: {e}"));
+            self
+        }
+        pub fn renews_at<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::option::Option<::std::string::String>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.renews_at = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for renews_at: {e}"));
+            self
+        }
+        pub fn renews_display<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::option::Option<::std::string::String>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.renews_display = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for renews_display: {e}"));
+            self
+        }
+        pub fn status<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::string::String>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.status = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for status: {e}"));
+            self
+        }
+        pub fn subscription_remaining_usd<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::option::Option<f64>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.subscription_remaining_usd = value.try_into().map_err(|e| {
+                format!("error converting supplied value for subscription_remaining_usd: {e}")
+            });
+            self
+        }
+        pub fn topup_bar<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::option::Option<super::NousUsageBar>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.topup_bar = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for topup_bar: {e}"));
+            self
+        }
+        pub fn topup_remaining_usd<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::option::Option<f64>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.topup_remaining_usd = value.try_into().map_err(|e| {
+                format!("error converting supplied value for topup_remaining_usd: {e}")
+            });
+            self
+        }
+        pub fn total_spendable_usd<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::option::Option<f64>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.total_spendable_usd = value.try_into().map_err(|e| {
+                format!("error converting supplied value for total_spendable_usd: {e}")
+            });
+            self
+        }
+    }
+    impl ::std::convert::TryFrom<NousUsageDollars> for super::NousUsageDollars {
+        type Error = super::error::ConversionError;
+        fn try_from(
+            value: NousUsageDollars,
+        ) -> ::std::result::Result<Self, super::error::ConversionError> {
+            Ok(Self {
+                available: value.available?,
+                plan_bar: value.plan_bar?,
+                plan_name: value.plan_name?,
+                renews_at: value.renews_at?,
+                renews_display: value.renews_display?,
+                status: value.status?,
+                subscription_remaining_usd: value.subscription_remaining_usd?,
+                topup_bar: value.topup_bar?,
+                topup_remaining_usd: value.topup_remaining_usd?,
+                total_spendable_usd: value.total_spendable_usd?,
+            })
+        }
+    }
+    impl ::std::convert::From<super::NousUsageDollars> for NousUsageDollars {
+        fn from(value: super::NousUsageDollars) -> Self {
+            Self {
+                available: Ok(value.available),
+                plan_bar: Ok(value.plan_bar),
+                plan_name: Ok(value.plan_name),
+                renews_at: Ok(value.renews_at),
+                renews_display: Ok(value.renews_display),
+                status: Ok(value.status),
+                subscription_remaining_usd: Ok(value.subscription_remaining_usd),
+                topup_bar: Ok(value.topup_bar),
+                topup_remaining_usd: Ok(value.topup_remaining_usd),
+                total_spendable_usd: Ok(value.total_spendable_usd),
             }
         }
     }
@@ -67627,6 +69369,10 @@ pub mod builder {
             ::std::option::Option<super::PluginLiveNow>,
             ::std::string::String,
         >,
+        load_error: ::std::result::Result<
+            ::std::option::Option<::std::string::String>,
+            ::std::string::String,
+        >,
         missing_dependencies:
             ::std::result::Result<::std::vec::Vec<::std::string::String>, ::std::string::String>,
         missing_in: ::std::result::Result<
@@ -67642,6 +69388,7 @@ pub mod builder {
                 deferred: Ok(Default::default()),
                 key: Err("no value supplied for key".to_string()),
                 live_now: Ok(Default::default()),
+                load_error: Ok(Default::default()),
                 missing_dependencies: Ok(Default::default()),
                 missing_in: Ok(Default::default()),
                 name: Err("no value supplied for name".to_string()),
@@ -67699,6 +69446,16 @@ pub mod builder {
                 .map_err(|e| format!("error converting supplied value for live_now: {e}"));
             self
         }
+        pub fn load_error<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::option::Option<::std::string::String>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.load_error = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for load_error: {e}"));
+            self
+        }
         pub fn missing_dependencies<T>(mut self, value: T) -> Self
         where
             T: ::std::convert::TryInto<::std::vec::Vec<::std::string::String>>,
@@ -67740,6 +69497,7 @@ pub mod builder {
                 deferred: value.deferred?,
                 key: value.key?,
                 live_now: value.live_now?,
+                load_error: value.load_error?,
                 missing_dependencies: value.missing_dependencies?,
                 missing_in: value.missing_in?,
                 name: value.name?,
@@ -67753,9 +69511,154 @@ pub mod builder {
                 deferred: Ok(value.deferred),
                 key: Ok(value.key),
                 live_now: Ok(value.live_now),
+                load_error: Ok(value.load_error),
                 missing_dependencies: Ok(value.missing_dependencies),
                 missing_in: Ok(value.missing_in),
                 name: Ok(value.name),
+            }
+        }
+    }
+    #[derive(Clone, Debug)]
+    pub struct PluginCardDirectivePayload {
+        attrs: ::std::result::Result<
+            ::std::collections::HashMap<::std::string::String, ::std::string::String>,
+            ::std::string::String,
+        >,
+        name: ::std::result::Result<::std::string::String, ::std::string::String>,
+    }
+    impl ::std::default::Default for PluginCardDirectivePayload {
+        fn default() -> Self {
+            Self {
+                attrs: Ok(Default::default()),
+                name: Err("no value supplied for name".to_string()),
+            }
+        }
+    }
+    impl PluginCardDirectivePayload {
+        pub fn attrs<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<
+                    ::std::collections::HashMap<::std::string::String, ::std::string::String>,
+                >,
+            T::Error: ::std::fmt::Display,
+        {
+            self.attrs = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for attrs: {e}"));
+            self
+        }
+        pub fn name<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::string::String>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.name = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for name: {e}"));
+            self
+        }
+    }
+    impl ::std::convert::TryFrom<PluginCardDirectivePayload> for super::PluginCardDirectivePayload {
+        type Error = super::error::ConversionError;
+        fn try_from(
+            value: PluginCardDirectivePayload,
+        ) -> ::std::result::Result<Self, super::error::ConversionError> {
+            Ok(Self {
+                attrs: value.attrs?,
+                name: value.name?,
+            })
+        }
+    }
+    impl ::std::convert::From<super::PluginCardDirectivePayload> for PluginCardDirectivePayload {
+        fn from(value: super::PluginCardDirectivePayload) -> Self {
+            Self {
+                attrs: Ok(value.attrs),
+                name: Ok(value.name),
+            }
+        }
+    }
+    #[derive(Clone, Debug)]
+    pub struct PluginCardPayload {
+        card_id: ::std::result::Result<::std::string::String, ::std::string::String>,
+        directive: ::std::result::Result<
+            ::std::option::Option<super::PluginCardDirectivePayload>,
+            ::std::string::String,
+        >,
+        plugin_id: ::std::result::Result<::std::string::String, ::std::string::String>,
+        text: ::std::result::Result<::std::string::String, ::std::string::String>,
+    }
+    impl ::std::default::Default for PluginCardPayload {
+        fn default() -> Self {
+            Self {
+                card_id: Err("no value supplied for card_id".to_string()),
+                directive: Ok(Default::default()),
+                plugin_id: Err("no value supplied for plugin_id".to_string()),
+                text: Err("no value supplied for text".to_string()),
+            }
+        }
+    }
+    impl PluginCardPayload {
+        pub fn card_id<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::string::String>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.card_id = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for card_id: {e}"));
+            self
+        }
+        pub fn directive<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::option::Option<super::PluginCardDirectivePayload>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.directive = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for directive: {e}"));
+            self
+        }
+        pub fn plugin_id<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::string::String>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.plugin_id = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for plugin_id: {e}"));
+            self
+        }
+        pub fn text<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::string::String>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.text = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for text: {e}"));
+            self
+        }
+    }
+    impl ::std::convert::TryFrom<PluginCardPayload> for super::PluginCardPayload {
+        type Error = super::error::ConversionError;
+        fn try_from(
+            value: PluginCardPayload,
+        ) -> ::std::result::Result<Self, super::error::ConversionError> {
+            Ok(Self {
+                card_id: value.card_id?,
+                directive: value.directive?,
+                plugin_id: value.plugin_id?,
+                text: value.text?,
+            })
+        }
+    }
+    impl ::std::convert::From<super::PluginCardPayload> for PluginCardPayload {
+        fn from(value: super::PluginCardPayload) -> Self {
+            Self {
+                card_id: Ok(value.card_id),
+                directive: Ok(value.directive),
+                plugin_id: Ok(value.plugin_id),
+                text: Ok(value.text),
             }
         }
     }
@@ -71294,6 +73197,266 @@ pub mod builder {
         }
     }
     #[derive(Clone, Debug)]
+    pub struct ProfileCreateReceipt {
+        alias_collision: ::std::result::Result<
+            ::std::option::Option<::std::string::String>,
+            ::std::string::String,
+        >,
+        alias_path: ::std::result::Result<
+            ::std::option::Option<::std::string::String>,
+            ::std::string::String,
+        >,
+        channels_left_behind:
+            ::std::result::Result<::std::vec::Vec<::std::string::String>, ::std::string::String>,
+        cloned_plugins:
+            ::std::result::Result<::std::vec::Vec<::std::string::String>, ::std::string::String>,
+        display_path: ::std::result::Result<::std::string::String, ::std::string::String>,
+        launch_label: ::std::result::Result<::std::string::String, ::std::string::String>,
+        memory_provider: ::std::result::Result<
+            ::std::option::Option<::std::string::String>,
+            ::std::string::String,
+        >,
+        mirrored: ::std::result::Result<
+            ::std::collections::HashMap<
+                ::std::string::String,
+                super::ProfileCreateReceiptMirroredValue,
+            >,
+            ::std::string::String,
+        >,
+        path: ::std::result::Result<::std::string::String, ::std::string::String>,
+        served_now: ::std::result::Result<::std::option::Option<bool>, ::std::string::String>,
+        shared_channels:
+            ::std::result::Result<::std::vec::Vec<::std::string::String>, ::std::string::String>,
+        skills_opted_out: ::std::result::Result<bool, ::std::string::String>,
+        skills_synced: ::std::result::Result<::std::option::Option<i64>, ::std::string::String>,
+        source_label: ::std::result::Result<::std::string::String, ::std::string::String>,
+        warnings:
+            ::std::result::Result<::std::vec::Vec<::std::string::String>, ::std::string::String>,
+    }
+    impl ::std::default::Default for ProfileCreateReceipt {
+        fn default() -> Self {
+            Self {
+                alias_collision: Err("no value supplied for alias_collision".to_string()),
+                alias_path: Err("no value supplied for alias_path".to_string()),
+                channels_left_behind: Err("no value supplied for channels_left_behind".to_string()),
+                cloned_plugins: Err("no value supplied for cloned_plugins".to_string()),
+                display_path: Err("no value supplied for display_path".to_string()),
+                launch_label: Err("no value supplied for launch_label".to_string()),
+                memory_provider: Err("no value supplied for memory_provider".to_string()),
+                mirrored: Err("no value supplied for mirrored".to_string()),
+                path: Err("no value supplied for path".to_string()),
+                served_now: Err("no value supplied for served_now".to_string()),
+                shared_channels: Err("no value supplied for shared_channels".to_string()),
+                skills_opted_out: Err("no value supplied for skills_opted_out".to_string()),
+                skills_synced: Err("no value supplied for skills_synced".to_string()),
+                source_label: Err("no value supplied for source_label".to_string()),
+                warnings: Err("no value supplied for warnings".to_string()),
+            }
+        }
+    }
+    impl ProfileCreateReceipt {
+        pub fn alias_collision<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::option::Option<::std::string::String>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.alias_collision = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for alias_collision: {e}"));
+            self
+        }
+        pub fn alias_path<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::option::Option<::std::string::String>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.alias_path = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for alias_path: {e}"));
+            self
+        }
+        pub fn channels_left_behind<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::vec::Vec<::std::string::String>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.channels_left_behind = value.try_into().map_err(|e| {
+                format!("error converting supplied value for channels_left_behind: {e}")
+            });
+            self
+        }
+        pub fn cloned_plugins<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::vec::Vec<::std::string::String>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.cloned_plugins = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for cloned_plugins: {e}"));
+            self
+        }
+        pub fn display_path<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::string::String>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.display_path = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for display_path: {e}"));
+            self
+        }
+        pub fn launch_label<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::string::String>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.launch_label = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for launch_label: {e}"));
+            self
+        }
+        pub fn memory_provider<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::option::Option<::std::string::String>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.memory_provider = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for memory_provider: {e}"));
+            self
+        }
+        pub fn mirrored<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<
+                    ::std::collections::HashMap<
+                        ::std::string::String,
+                        super::ProfileCreateReceiptMirroredValue,
+                    >,
+                >,
+            T::Error: ::std::fmt::Display,
+        {
+            self.mirrored = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for mirrored: {e}"));
+            self
+        }
+        pub fn path<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::string::String>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.path = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for path: {e}"));
+            self
+        }
+        pub fn served_now<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::option::Option<bool>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.served_now = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for served_now: {e}"));
+            self
+        }
+        pub fn shared_channels<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::vec::Vec<::std::string::String>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.shared_channels = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for shared_channels: {e}"));
+            self
+        }
+        pub fn skills_opted_out<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<bool>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.skills_opted_out = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for skills_opted_out: {e}"));
+            self
+        }
+        pub fn skills_synced<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::option::Option<i64>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.skills_synced = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for skills_synced: {e}"));
+            self
+        }
+        pub fn source_label<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::string::String>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.source_label = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for source_label: {e}"));
+            self
+        }
+        pub fn warnings<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::vec::Vec<::std::string::String>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.warnings = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for warnings: {e}"));
+            self
+        }
+    }
+    impl ::std::convert::TryFrom<ProfileCreateReceipt> for super::ProfileCreateReceipt {
+        type Error = super::error::ConversionError;
+        fn try_from(
+            value: ProfileCreateReceipt,
+        ) -> ::std::result::Result<Self, super::error::ConversionError> {
+            Ok(Self {
+                alias_collision: value.alias_collision?,
+                alias_path: value.alias_path?,
+                channels_left_behind: value.channels_left_behind?,
+                cloned_plugins: value.cloned_plugins?,
+                display_path: value.display_path?,
+                launch_label: value.launch_label?,
+                memory_provider: value.memory_provider?,
+                mirrored: value.mirrored?,
+                path: value.path?,
+                served_now: value.served_now?,
+                shared_channels: value.shared_channels?,
+                skills_opted_out: value.skills_opted_out?,
+                skills_synced: value.skills_synced?,
+                source_label: value.source_label?,
+                warnings: value.warnings?,
+            })
+        }
+    }
+    impl ::std::convert::From<super::ProfileCreateReceipt> for ProfileCreateReceipt {
+        fn from(value: super::ProfileCreateReceipt) -> Self {
+            Self {
+                alias_collision: Ok(value.alias_collision),
+                alias_path: Ok(value.alias_path),
+                channels_left_behind: Ok(value.channels_left_behind),
+                cloned_plugins: Ok(value.cloned_plugins),
+                display_path: Ok(value.display_path),
+                launch_label: Ok(value.launch_label),
+                memory_provider: Ok(value.memory_provider),
+                mirrored: Ok(value.mirrored),
+                path: Ok(value.path),
+                served_now: Ok(value.served_now),
+                shared_channels: Ok(value.shared_channels),
+                skills_opted_out: Ok(value.skills_opted_out),
+                skills_synced: Ok(value.skills_synced),
+                source_label: Ok(value.source_label),
+                warnings: Ok(value.warnings),
+            }
+        }
+    }
+    #[derive(Clone, Debug)]
     pub struct ProfileMirrored {
         auth: ::std::result::Result<super::Auth, ::std::string::String>,
         env: ::std::result::Result<bool, ::std::string::String>,
@@ -72498,6 +74661,7 @@ pub mod builder {
     pub struct ProfilesCreateParams {
         clone_all: ::std::result::Result<super::CloneAll, ::std::string::String>,
         clone_channels: ::std::result::Result<super::CloneChannels, ::std::string::String>,
+        clone_config: ::std::result::Result<super::CloneConfig, ::std::string::String>,
         clone_from: ::std::result::Result<
             ::std::option::Option<::std::string::String>,
             ::std::string::String,
@@ -72522,17 +74686,20 @@ pub mod builder {
             ::std::option::Option<::std::string::String>,
             ::std::string::String,
         >,
+        report: ::std::result::Result<super::Report, ::std::string::String>,
         share_auth: ::std::result::Result<super::ShareAuth, ::std::string::String>,
         soul: ::std::result::Result<
             ::std::option::Option<::std::string::String>,
             ::std::string::String,
         >,
+        sync_imports: ::std::result::Result<super::SyncImports, ::std::string::String>,
     }
     impl ::std::default::Default for ProfilesCreateParams {
         fn default() -> Self {
             Self {
                 clone_all: Ok(super::defaults::profiles_create_params_clone_all()),
                 clone_channels: Ok(super::defaults::profiles_create_params_clone_channels()),
+                clone_config: Ok(super::defaults::profiles_create_params_clone_config()),
                 clone_from: Ok(Default::default()),
                 description: Ok(Default::default()),
                 mirror_credentials: Ok(super::defaults::profiles_create_params_mirror_credentials()),
@@ -72542,8 +74709,10 @@ pub mod builder {
                 no_skills: Ok(super::defaults::profiles_create_params_no_skills()),
                 profile: Ok(Default::default()),
                 provider: Ok(Default::default()),
+                report: Ok(super::defaults::profiles_create_params_report()),
                 share_auth: Ok(super::defaults::profiles_create_params_share_auth()),
                 soul: Ok(Default::default()),
+                sync_imports: Ok(super::defaults::profiles_create_params_sync_imports()),
             }
         }
     }
@@ -72566,6 +74735,16 @@ pub mod builder {
             self.clone_channels = value
                 .try_into()
                 .map_err(|e| format!("error converting supplied value for clone_channels: {e}"));
+            self
+        }
+        pub fn clone_config<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<super::CloneConfig>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.clone_config = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for clone_config: {e}"));
             self
         }
         pub fn clone_from<T>(mut self, value: T) -> Self
@@ -72658,6 +74837,16 @@ pub mod builder {
                 .map_err(|e| format!("error converting supplied value for provider: {e}"));
             self
         }
+        pub fn report<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<super::Report>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.report = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for report: {e}"));
+            self
+        }
         pub fn share_auth<T>(mut self, value: T) -> Self
         where
             T: ::std::convert::TryInto<super::ShareAuth>,
@@ -72678,6 +74867,16 @@ pub mod builder {
                 .map_err(|e| format!("error converting supplied value for soul: {e}"));
             self
         }
+        pub fn sync_imports<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<super::SyncImports>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.sync_imports = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for sync_imports: {e}"));
+            self
+        }
     }
     impl ::std::convert::TryFrom<ProfilesCreateParams> for super::ProfilesCreateParams {
         type Error = super::error::ConversionError;
@@ -72687,6 +74886,7 @@ pub mod builder {
             Ok(Self {
                 clone_all: value.clone_all?,
                 clone_channels: value.clone_channels?,
+                clone_config: value.clone_config?,
                 clone_from: value.clone_from?,
                 description: value.description?,
                 mirror_credentials: value.mirror_credentials?,
@@ -72696,8 +74896,10 @@ pub mod builder {
                 no_skills: value.no_skills?,
                 profile: value.profile?,
                 provider: value.provider?,
+                report: value.report?,
                 share_auth: value.share_auth?,
                 soul: value.soul?,
+                sync_imports: value.sync_imports?,
             })
         }
     }
@@ -72706,6 +74908,7 @@ pub mod builder {
             Self {
                 clone_all: Ok(value.clone_all),
                 clone_channels: Ok(value.clone_channels),
+                clone_config: Ok(value.clone_config),
                 clone_from: Ok(value.clone_from),
                 description: Ok(value.description),
                 mirror_credentials: Ok(value.mirror_credentials),
@@ -72715,8 +74918,10 @@ pub mod builder {
                 no_skills: Ok(value.no_skills),
                 profile: Ok(value.profile),
                 provider: Ok(value.provider),
+                report: Ok(value.report),
                 share_auth: Ok(value.share_auth),
                 soul: Ok(value.soul),
+                sync_imports: Ok(value.sync_imports),
             }
         }
     }
@@ -72727,7 +74932,13 @@ pub mod builder {
         name: ::std::result::Result<::std::string::String, ::std::string::String>,
         ok: ::std::result::Result<bool, ::std::string::String>,
         path: ::std::result::Result<::std::string::String, ::std::string::String>,
+        receipt: ::std::result::Result<
+            ::std::option::Option<super::ProfileCreateReceipt>,
+            ::std::string::String,
+        >,
         soul_written: ::std::result::Result<bool, ::std::string::String>,
+        warnings:
+            ::std::result::Result<::std::vec::Vec<::std::string::String>, ::std::string::String>,
     }
     impl ::std::default::Default for ProfilesCreateResult {
         fn default() -> Self {
@@ -72737,7 +74948,9 @@ pub mod builder {
                 name: Err("no value supplied for name".to_string()),
                 ok: Ok(super::defaults::default_bool::<true>()),
                 path: Err("no value supplied for path".to_string()),
+                receipt: Ok(Default::default()),
                 soul_written: Ok(Default::default()),
+                warnings: Ok(Default::default()),
             }
         }
     }
@@ -72792,6 +75005,16 @@ pub mod builder {
                 .map_err(|e| format!("error converting supplied value for path: {e}"));
             self
         }
+        pub fn receipt<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::option::Option<super::ProfileCreateReceipt>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.receipt = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for receipt: {e}"));
+            self
+        }
         pub fn soul_written<T>(mut self, value: T) -> Self
         where
             T: ::std::convert::TryInto<bool>,
@@ -72800,6 +75023,16 @@ pub mod builder {
             self.soul_written = value
                 .try_into()
                 .map_err(|e| format!("error converting supplied value for soul_written: {e}"));
+            self
+        }
+        pub fn warnings<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::vec::Vec<::std::string::String>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.warnings = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for warnings: {e}"));
             self
         }
     }
@@ -72814,7 +75047,9 @@ pub mod builder {
                 name: value.name?,
                 ok: value.ok?,
                 path: value.path?,
+                receipt: value.receipt?,
                 soul_written: value.soul_written?,
+                warnings: value.warnings?,
             })
         }
     }
@@ -72826,7 +75061,9 @@ pub mod builder {
                 name: Ok(value.name),
                 ok: Ok(value.ok),
                 path: Ok(value.path),
+                receipt: Ok(value.receipt),
                 soul_written: Ok(value.soul_written),
+                warnings: Ok(value.warnings),
             }
         }
     }
@@ -76395,6 +78632,181 @@ pub mod builder {
                 id: Ok(value.id),
                 name: Ok(value.name),
                 profile: Ok(value.profile),
+            }
+        }
+    }
+    #[derive(Clone, Debug)]
+    pub struct PromptCacheWindow {
+        confidence: ::std::result::Result<::std::string::String, ::std::string::String>,
+        coverage: ::std::result::Result<
+            ::std::collections::HashMap<::std::string::String, f64>,
+            ::std::string::String,
+        >,
+        estimated_until: ::std::result::Result<::std::option::Option<f64>, ::std::string::String>,
+        guaranteed_until: ::std::result::Result<::std::option::Option<f64>, ::std::string::String>,
+        learned: ::std::result::Result<
+            ::std::option::Option<::std::string::String>,
+            ::std::string::String,
+        >,
+        reason: ::std::result::Result<::std::string::String, ::std::string::String>,
+        refreshed_at: ::std::result::Result<::std::option::Option<f64>, ::std::string::String>,
+        tier: ::std::result::Result<
+            ::std::option::Option<::std::string::String>,
+            ::std::string::String,
+        >,
+        tier_pending: ::std::result::Result<bool, ::std::string::String>,
+        warming_off: ::std::result::Result<bool, ::std::string::String>,
+    }
+    impl ::std::default::Default for PromptCacheWindow {
+        fn default() -> Self {
+            Self {
+                confidence: Err("no value supplied for confidence".to_string()),
+                coverage: Ok(Default::default()),
+                estimated_until: Err("no value supplied for estimated_until".to_string()),
+                guaranteed_until: Err("no value supplied for guaranteed_until".to_string()),
+                learned: Ok(Default::default()),
+                reason: Err("no value supplied for reason".to_string()),
+                refreshed_at: Ok(Default::default()),
+                tier: Err("no value supplied for tier".to_string()),
+                tier_pending: Ok(Default::default()),
+                warming_off: Ok(Default::default()),
+            }
+        }
+    }
+    impl PromptCacheWindow {
+        pub fn confidence<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::string::String>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.confidence = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for confidence: {e}"));
+            self
+        }
+        pub fn coverage<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::collections::HashMap<::std::string::String, f64>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.coverage = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for coverage: {e}"));
+            self
+        }
+        pub fn estimated_until<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::option::Option<f64>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.estimated_until = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for estimated_until: {e}"));
+            self
+        }
+        pub fn guaranteed_until<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::option::Option<f64>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.guaranteed_until = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for guaranteed_until: {e}"));
+            self
+        }
+        pub fn learned<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::option::Option<::std::string::String>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.learned = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for learned: {e}"));
+            self
+        }
+        pub fn reason<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::string::String>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.reason = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for reason: {e}"));
+            self
+        }
+        pub fn refreshed_at<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::option::Option<f64>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.refreshed_at = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for refreshed_at: {e}"));
+            self
+        }
+        pub fn tier<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::option::Option<::std::string::String>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.tier = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for tier: {e}"));
+            self
+        }
+        pub fn tier_pending<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<bool>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.tier_pending = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for tier_pending: {e}"));
+            self
+        }
+        pub fn warming_off<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<bool>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.warming_off = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for warming_off: {e}"));
+            self
+        }
+    }
+    impl ::std::convert::TryFrom<PromptCacheWindow> for super::PromptCacheWindow {
+        type Error = super::error::ConversionError;
+        fn try_from(
+            value: PromptCacheWindow,
+        ) -> ::std::result::Result<Self, super::error::ConversionError> {
+            Ok(Self {
+                confidence: value.confidence?,
+                coverage: value.coverage?,
+                estimated_until: value.estimated_until?,
+                guaranteed_until: value.guaranteed_until?,
+                learned: value.learned?,
+                reason: value.reason?,
+                refreshed_at: value.refreshed_at?,
+                tier: value.tier?,
+                tier_pending: value.tier_pending?,
+                warming_off: value.warming_off?,
+            })
+        }
+    }
+    impl ::std::convert::From<super::PromptCacheWindow> for PromptCacheWindow {
+        fn from(value: super::PromptCacheWindow) -> Self {
+            Self {
+                confidence: Ok(value.confidence),
+                coverage: Ok(value.coverage),
+                estimated_until: Ok(value.estimated_until),
+                guaranteed_until: Ok(value.guaranteed_until),
+                learned: Ok(value.learned),
+                reason: Ok(value.reason),
+                refreshed_at: Ok(value.refreshed_at),
+                tier: Ok(value.tier),
+                tier_pending: Ok(value.tier_pending),
+                warming_off: Ok(value.warming_off),
             }
         }
     }
@@ -82270,6 +84682,132 @@ pub mod builder {
         }
     }
     #[derive(Clone, Debug)]
+    pub struct SessionAccountUsage {
+        lines: ::std::result::Result<::std::vec::Vec<::std::string::String>, ::std::string::String>,
+        nous_lines:
+            ::std::result::Result<::std::vec::Vec<::std::string::String>, ::std::string::String>,
+        nous_route: ::std::result::Result<bool, ::std::string::String>,
+        nous_usage: ::std::result::Result<
+            ::std::option::Option<super::NousUsageDollars>,
+            ::std::string::String,
+        >,
+    }
+    impl ::std::default::Default for SessionAccountUsage {
+        fn default() -> Self {
+            Self {
+                lines: Err("no value supplied for lines".to_string()),
+                nous_lines: Ok(Default::default()),
+                nous_route: Err("no value supplied for nous_route".to_string()),
+                nous_usage: Ok(Default::default()),
+            }
+        }
+    }
+    impl SessionAccountUsage {
+        pub fn lines<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::vec::Vec<::std::string::String>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.lines = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for lines: {e}"));
+            self
+        }
+        pub fn nous_lines<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::vec::Vec<::std::string::String>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.nous_lines = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for nous_lines: {e}"));
+            self
+        }
+        pub fn nous_route<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<bool>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.nous_route = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for nous_route: {e}"));
+            self
+        }
+        pub fn nous_usage<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::option::Option<super::NousUsageDollars>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.nous_usage = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for nous_usage: {e}"));
+            self
+        }
+    }
+    impl ::std::convert::TryFrom<SessionAccountUsage> for super::SessionAccountUsage {
+        type Error = super::error::ConversionError;
+        fn try_from(
+            value: SessionAccountUsage,
+        ) -> ::std::result::Result<Self, super::error::ConversionError> {
+            Ok(Self {
+                lines: value.lines?,
+                nous_lines: value.nous_lines?,
+                nous_route: value.nous_route?,
+                nous_usage: value.nous_usage?,
+            })
+        }
+    }
+    impl ::std::convert::From<super::SessionAccountUsage> for SessionAccountUsage {
+        fn from(value: super::SessionAccountUsage) -> Self {
+            Self {
+                lines: Ok(value.lines),
+                nous_lines: Ok(value.nous_lines),
+                nous_route: Ok(value.nous_route),
+                nous_usage: Ok(value.nous_usage),
+            }
+        }
+    }
+    #[derive(Clone, Debug)]
+    pub struct SessionAccountUsageParams {
+        session_id: ::std::result::Result<::std::string::String, ::std::string::String>,
+    }
+    impl ::std::default::Default for SessionAccountUsageParams {
+        fn default() -> Self {
+            Self {
+                session_id: Err("no value supplied for session_id".to_string()),
+            }
+        }
+    }
+    impl SessionAccountUsageParams {
+        pub fn session_id<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::string::String>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.session_id = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for session_id: {e}"));
+            self
+        }
+    }
+    impl ::std::convert::TryFrom<SessionAccountUsageParams> for super::SessionAccountUsageParams {
+        type Error = super::error::ConversionError;
+        fn try_from(
+            value: SessionAccountUsageParams,
+        ) -> ::std::result::Result<Self, super::error::ConversionError> {
+            Ok(Self {
+                session_id: value.session_id?,
+            })
+        }
+    }
+    impl ::std::convert::From<super::SessionAccountUsageParams> for SessionAccountUsageParams {
+        fn from(value: super::SessionAccountUsageParams) -> Self {
+            Self {
+                session_id: Ok(value.session_id),
+            }
+        }
+    }
+    #[derive(Clone, Debug)]
     pub struct SessionActivateParams {
         cols: ::std::result::Result<::std::option::Option<i64>, ::std::string::String>,
         omit_messages: ::std::result::Result<bool, ::std::string::String>,
@@ -84493,6 +87031,10 @@ pub mod builder {
         context_used: ::std::result::Result<i64, ::std::string::String>,
         estimated_total: ::std::result::Result<i64, ::std::string::String>,
         model: ::std::result::Result<::std::string::String, ::std::string::String>,
+        prompt_cache: ::std::result::Result<
+            ::std::option::Option<super::PromptCacheWindow>,
+            ::std::string::String,
+        >,
     }
     impl ::std::default::Default for SessionContextBreakdownResult {
         fn default() -> Self {
@@ -84506,6 +87048,7 @@ pub mod builder {
                 context_used: Err("no value supplied for context_used".to_string()),
                 estimated_total: Err("no value supplied for estimated_total".to_string()),
                 model: Err("no value supplied for model".to_string()),
+                prompt_cache: Ok(Default::default()),
             }
         }
     }
@@ -84600,6 +87143,16 @@ pub mod builder {
                 .map_err(|e| format!("error converting supplied value for model: {e}"));
             self
         }
+        pub fn prompt_cache<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::option::Option<super::PromptCacheWindow>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.prompt_cache = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for prompt_cache: {e}"));
+            self
+        }
     }
     impl ::std::convert::TryFrom<SessionContextBreakdownResult>
         for super::SessionContextBreakdownResult
@@ -84618,6 +87171,7 @@ pub mod builder {
                 context_used: value.context_used?,
                 estimated_total: value.estimated_total?,
                 model: value.model?,
+                prompt_cache: value.prompt_cache?,
             })
         }
     }
@@ -84633,6 +87187,7 @@ pub mod builder {
                 context_used: Ok(value.context_used),
                 estimated_total: Ok(value.estimated_total),
                 model: Ok(value.model),
+                prompt_cache: Ok(value.prompt_cache),
             }
         }
     }
@@ -87590,6 +90145,7 @@ pub mod builder {
             ::std::option::Option<::std::string::String>,
             ::std::string::String,
         >,
+        resume: ::std::result::Result<::std::option::Option<bool>, ::std::string::String>,
         session_id: ::std::result::Result<::std::string::String, ::std::string::String>,
     }
     impl ::std::default::Default for SessionInterruptParams {
@@ -87597,6 +90153,7 @@ pub mod builder {
             Self {
                 expected_hosted_task_id: Ok(Default::default()),
                 profile: Ok(Default::default()),
+                resume: Ok(Default::default()),
                 session_id: Err("no value supplied for session_id".to_string()),
             }
         }
@@ -87622,6 +90179,16 @@ pub mod builder {
                 .map_err(|e| format!("error converting supplied value for profile: {e}"));
             self
         }
+        pub fn resume<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::option::Option<bool>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.resume = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for resume: {e}"));
+            self
+        }
         pub fn session_id<T>(mut self, value: T) -> Self
         where
             T: ::std::convert::TryInto<::std::string::String>,
@@ -87641,6 +90208,7 @@ pub mod builder {
             Ok(Self {
                 expected_hosted_task_id: value.expected_hosted_task_id?,
                 profile: value.profile?,
+                resume: value.resume?,
                 session_id: value.session_id?,
             })
         }
@@ -87650,6 +90218,7 @@ pub mod builder {
             Self {
                 expected_hosted_task_id: Ok(value.expected_hosted_task_id),
                 profile: Ok(value.profile),
+                resume: Ok(value.resume),
                 session_id: Ok(value.session_id),
             }
         }
@@ -91336,6 +93905,7 @@ pub mod builder {
             ::std::result::Result<::std::option::Option<i64>, ::std::string::String>,
         input: ::std::result::Result<i64, ::std::string::String>,
         model: ::std::result::Result<::std::string::String, ::std::string::String>,
+        nous_route: ::std::result::Result<::std::option::Option<bool>, ::std::string::String>,
         output: ::std::result::Result<i64, ::std::string::String>,
         plan_gauge:
             ::std::result::Result<::std::option::Option<super::PlanGauge>, ::std::string::String>,
@@ -91367,6 +93937,7 @@ pub mod builder {
                 dev_credits_spent_micros: Ok(Default::default()),
                 input: Ok(Default::default()),
                 model: Ok(Default::default()),
+                nous_route: Ok(Default::default()),
                 output: Ok(Default::default()),
                 plan_gauge: Ok(Default::default()),
                 prompt: Ok(Default::default()),
@@ -91588,6 +94159,16 @@ pub mod builder {
                 .map_err(|e| format!("error converting supplied value for model: {e}"));
             self
         }
+        pub fn nous_route<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::option::Option<bool>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.nous_route = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for nous_route: {e}"));
+            self
+        }
         pub fn output<T>(mut self, value: T) -> Self
         where
             T: ::std::convert::TryInto<i64>,
@@ -91666,6 +94247,7 @@ pub mod builder {
                 dev_credits_spent_micros: value.dev_credits_spent_micros?,
                 input: value.input?,
                 model: value.model?,
+                nous_route: value.nous_route?,
                 output: value.output?,
                 plan_gauge: value.plan_gauge?,
                 prompt: value.prompt?,
@@ -91698,6 +94280,7 @@ pub mod builder {
                 dev_credits_spent_micros: Ok(value.dev_credits_spent_micros),
                 input: Ok(value.input),
                 model: Ok(value.model),
+                nous_route: Ok(value.nous_route),
                 output: Ok(value.output),
                 plan_gauge: Ok(value.plan_gauge),
                 prompt: Ok(value.prompt),
@@ -93786,6 +96369,158 @@ pub mod builder {
                 detail: Ok(value.detail),
                 kind: Ok(value.kind),
                 profile: Ok(value.profile),
+            }
+        }
+    }
+    #[derive(Clone, Debug)]
+    pub struct SharedMetricsDesktopLongFrameCount {
+        bucket: ::std::result::Result<super::Bucket, ::std::string::String>,
+        count: ::std::result::Result<i64, ::std::string::String>,
+    }
+    impl ::std::default::Default for SharedMetricsDesktopLongFrameCount {
+        fn default() -> Self {
+            Self {
+                bucket: Err("no value supplied for bucket".to_string()),
+                count: Err("no value supplied for count".to_string()),
+            }
+        }
+    }
+    impl SharedMetricsDesktopLongFrameCount {
+        pub fn bucket<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<super::Bucket>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.bucket = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for bucket: {e}"));
+            self
+        }
+        pub fn count<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<i64>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.count = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for count: {e}"));
+            self
+        }
+    }
+    impl ::std::convert::TryFrom<SharedMetricsDesktopLongFrameCount>
+        for super::SharedMetricsDesktopLongFrameCount
+    {
+        type Error = super::error::ConversionError;
+        fn try_from(
+            value: SharedMetricsDesktopLongFrameCount,
+        ) -> ::std::result::Result<Self, super::error::ConversionError> {
+            Ok(Self {
+                bucket: value.bucket?,
+                count: value.count?,
+            })
+        }
+    }
+    impl ::std::convert::From<super::SharedMetricsDesktopLongFrameCount>
+        for SharedMetricsDesktopLongFrameCount
+    {
+        fn from(value: super::SharedMetricsDesktopLongFrameCount) -> Self {
+            Self {
+                bucket: Ok(value.bucket),
+                count: Ok(value.count),
+            }
+        }
+    }
+    #[derive(Clone, Debug)]
+    pub struct SharedMetricsDesktopLongFramesParams {
+        day: ::std::result::Result<::std::string::String, ::std::string::String>,
+        frames: ::std::result::Result<
+            ::std::vec::Vec<super::SharedMetricsDesktopLongFrameCount>,
+            ::std::string::String,
+        >,
+        profile: ::std::result::Result<
+            ::std::option::Option<::std::string::String>,
+            ::std::string::String,
+        >,
+        visible_ms: ::std::result::Result<f64, ::std::string::String>,
+    }
+    impl ::std::default::Default for SharedMetricsDesktopLongFramesParams {
+        fn default() -> Self {
+            Self {
+                day: Err("no value supplied for day".to_string()),
+                frames: Ok(Default::default()),
+                profile: Ok(Default::default()),
+                visible_ms: Ok(
+                    super::defaults::shared_metrics_desktop_long_frames_params_visible_ms(),
+                ),
+            }
+        }
+    }
+    impl SharedMetricsDesktopLongFramesParams {
+        pub fn day<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::string::String>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.day = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for day: {e}"));
+            self
+        }
+        pub fn frames<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::vec::Vec<super::SharedMetricsDesktopLongFrameCount>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.frames = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for frames: {e}"));
+            self
+        }
+        pub fn profile<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<::std::option::Option<::std::string::String>>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.profile = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for profile: {e}"));
+            self
+        }
+        pub fn visible_ms<T>(mut self, value: T) -> Self
+        where
+            T: ::std::convert::TryInto<f64>,
+            T::Error: ::std::fmt::Display,
+        {
+            self.visible_ms = value
+                .try_into()
+                .map_err(|e| format!("error converting supplied value for visible_ms: {e}"));
+            self
+        }
+    }
+    impl ::std::convert::TryFrom<SharedMetricsDesktopLongFramesParams>
+        for super::SharedMetricsDesktopLongFramesParams
+    {
+        type Error = super::error::ConversionError;
+        fn try_from(
+            value: SharedMetricsDesktopLongFramesParams,
+        ) -> ::std::result::Result<Self, super::error::ConversionError> {
+            Ok(Self {
+                day: value.day?,
+                frames: value.frames?,
+                profile: value.profile?,
+                visible_ms: value.visible_ms?,
+            })
+        }
+    }
+    impl ::std::convert::From<super::SharedMetricsDesktopLongFramesParams>
+        for SharedMetricsDesktopLongFramesParams
+    {
+        fn from(value: super::SharedMetricsDesktopLongFramesParams) -> Self {
+            Self {
+                day: Ok(value.day),
+                frames: Ok(value.frames),
+                profile: Ok(value.profile),
+                visible_ms: Ok(value.visible_ms),
             }
         }
     }
@@ -108228,6 +110963,12 @@ pub mod defaults {
     pub(super) fn mcp_server_entry_transport() -> ::std::string::String {
         "stdio".to_string()
     }
+    pub(super) fn nous_usage_bar_spent_usd() -> f64 {
+        0.0_f64
+    }
+    pub(super) fn nous_usage_dollars_status() -> ::std::string::String {
+        "free".to_string()
+    }
     pub(super) fn onboarding_start_params_facts_source() -> super::OnboardingFactsSource {
         super::OnboardingFactsSource::Local
     }
@@ -108280,6 +111021,9 @@ pub mod defaults {
     pub(super) fn profiles_create_params_clone_channels() -> super::CloneChannels {
         super::CloneChannels::Null
     }
+    pub(super) fn profiles_create_params_clone_config() -> super::CloneConfig {
+        super::CloneConfig::Null
+    }
     pub(super) fn profiles_create_params_mirror_credentials() -> super::MirrorCredentials {
         super::MirrorCredentials::Null
     }
@@ -108289,8 +111033,14 @@ pub mod defaults {
     pub(super) fn profiles_create_params_no_skills() -> super::NoSkills {
         super::NoSkills::Null
     }
+    pub(super) fn profiles_create_params_report() -> super::Report {
+        super::Report::Null
+    }
     pub(super) fn profiles_create_params_share_auth() -> super::ShareAuth {
         super::ShareAuth::Null
+    }
+    pub(super) fn profiles_create_params_sync_imports() -> super::SyncImports {
+        super::SyncImports::Null
     }
     pub(super) fn profiles_list_params_include_sessions() -> super::IncludeSessions {
         super::IncludeSessions::Null
@@ -108330,6 +111080,9 @@ pub mod defaults {
     }
     pub(super) fn setup_beat_result_answer() -> super::Answer {
         super::Answer::Null
+    }
+    pub(super) fn shared_metrics_desktop_long_frames_params_visible_ms() -> f64 {
+        0_f64
     }
     pub(super) fn shared_metrics_desktop_mode_day_active_ms() -> f64 {
         0_f64

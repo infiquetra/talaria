@@ -579,6 +579,7 @@ pub async fn handshake_with(
         conn,
         1,
         client_capabilities::Params {
+            client: None,
             desktop_local: false,
             server_requests: true,
         },

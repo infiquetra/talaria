@@ -942,15 +942,6 @@ static SPECS: &[ChoiceSpec] = &[
         ],
     ),
     one(
-        "display.copy_shortcut",
-        &[
-            v("auto", "Platform default."),
-            v("ctrl_c", "Ctrl+C copies."),
-            v("ctrl_shift_c", "Ctrl+Shift+C copies."),
-            v("disabled", "No copy shortcut."),
-        ],
-    ),
-    one(
         "display.final_response_markdown",
         &[
             v("strip", "Remove Markdown from the final reply."),

@@ -1,4 +1,4 @@
-// Hermes v0.23.1 commit 3b421578588243f920886e6fe79a6faa87ea026e contract sha256 c2f48466a3e4fa98babceb066ab5d053d1573f0202146cd6e6fdb319ddd81f19
+// Hermes v0.23.5 commit a428f5344f777ccafe389c79d5b09384abef1437 contract sha256 958d300a402aa050a1b44769ce2e9828a18ce1b1c4414692a24c16de31164608
 pub mod legacy {
     pub mod agents_list {
         pub const NAME: &str = "agents.list";
@@ -110,6 +110,17 @@ pub mod legacy {
             type Result = Result;
         }
     }
+    pub mod bot_delivery_list {
+        pub const NAME: &str = "bot_delivery.list";
+        pub type Params = crate::schemas::BotDeliveryListParams;
+        pub type Result = crate::schemas::BotDeliveryListResult;
+        pub struct Marker;
+        impl crate::method::Method for Marker {
+            const NAME: &'static str = NAME;
+            type Params = Params;
+            type Result = Result;
+        }
+    }
     pub mod bot_relay_deliver {
         pub const NAME: &str = "bot_relay.deliver";
         pub type Params = crate::schemas::BotRelayDeliverParams;
@@ -180,6 +191,17 @@ pub mod legacy {
         pub const NAME: &str = "cli.exec";
         pub type Params = crate::schemas::CliExecParams;
         pub type Result = crate::schemas::CliExecResult;
+        pub struct Marker;
+        impl crate::method::Method for Marker {
+            const NAME: &'static str = NAME;
+            type Params = Params;
+            type Result = Result;
+        }
+    }
+    pub mod client_activity {
+        pub const NAME: &str = "client.activity";
+        pub type Params = crate::schemas::ClientActivityParams;
+        pub type Result = crate::schemas::EmptyResult;
         pub struct Marker;
         impl crate::method::Method for Marker {
             const NAME: &'static str = NAME;
@@ -2354,6 +2376,17 @@ pub mod legacy {
             type Result = Result;
         }
     }
+    pub mod shared_metrics_desktop_long_frames {
+        pub const NAME: &str = "shared_metrics.desktop_long_frames";
+        pub type Params = crate::schemas::SharedMetricsDesktopLongFramesParams;
+        pub type Result = crate::schemas::SharedMetricsDesktopDailyResult;
+        pub struct Marker;
+        impl crate::method::Method for Marker {
+            const NAME: &'static str = NAME;
+            type Params = Params;
+            type Result = Result;
+        }
+    }
     pub mod shared_metrics_desktop_onboarding {
         pub const NAME: &str = "shared_metrics.desktop_onboarding";
         pub type Params = crate::schemas::SharedMetricsDesktopOnboardingParams;
@@ -2920,7 +2953,7 @@ pub mod canonical {
     pub mod bot_relay_deliver {
         pub const NAME: &str = "bot_relay.deliver";
         pub type Params = crate::schemas::CanonicalBotDeliverParams;
-        pub type Result = crate::schemas::CanonicalBotDeliverResult;
+        pub type Result = crate::schemas::BotRelayDeliverResult;
         pub struct Marker;
         impl crate::method::Method for Marker {
             const NAME: &'static str = NAME;
@@ -2931,7 +2964,7 @@ pub mod canonical {
     pub mod bot_relay_settle {
         pub const NAME: &str = "bot_relay.settle";
         pub type Params = crate::schemas::CanonicalBotDeliverParams;
-        pub type Result = crate::schemas::CanonicalBotDeliverResult;
+        pub type Result = crate::schemas::BotRelayDeliverResult;
         pub struct Marker;
         impl crate::method::Method for Marker {
             const NAME: &'static str = NAME;
@@ -3251,6 +3284,17 @@ pub mod canonical {
         pub const NAME: &str = "runtime.describe";
         pub type Params = crate::schemas::RuntimeDescribeParams;
         pub type Result = crate::schemas::RuntimeDescribeResult;
+        pub struct Marker;
+        impl crate::method::Method for Marker {
+            const NAME: &'static str = NAME;
+            type Params = Params;
+            type Result = Result;
+        }
+    }
+    pub mod session_account_usage {
+        pub const NAME: &str = "session.account_usage";
+        pub type Params = crate::schemas::SessionAccountUsageParams;
+        pub type Result = crate::schemas::SessionAccountUsage;
         pub struct Marker;
         impl crate::method::Method for Marker {
             const NAME: &'static str = NAME;

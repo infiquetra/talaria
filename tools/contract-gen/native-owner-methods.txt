@@ -73,6 +73,7 @@ rollback.list
 rollback.restore
 rollback.session_diff
 runtime.describe
+session.account_usage
 session.active_list
 session.automation
 session.context_breakdown

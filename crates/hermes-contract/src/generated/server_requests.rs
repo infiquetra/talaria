@@ -1,4 +1,4 @@
-// Hermes v0.23.1 commit 3b421578588243f920886e6fe79a6faa87ea026e contract sha256 c2f48466a3e4fa98babceb066ab5d053d1573f0202146cd6e6fdb319ddd81f19
+// Hermes v0.23.5 commit a428f5344f777ccafe389c79d5b09384abef1437 contract sha256 958d300a402aa050a1b44769ce2e9828a18ce1b1c4414692a24c16de31164608
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
 pub enum ServerRequest {
     Approval(crate::schemas::ApprovalRequestParams),

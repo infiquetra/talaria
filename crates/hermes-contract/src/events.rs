@@ -243,6 +243,7 @@ notifications! {
     "error" => Error,
     "free_tier.challenge" => FreeTierChallenge,
     "gateway.ready" => GatewayReady,
+    "groups.changed" => GroupsChanged,
     "message.complete" => MessageComplete,
     "message.delta" => MessageDelta,
     "message.interim" => MessageInterim,
@@ -262,6 +263,7 @@ notifications! {
     "pet.generate.progress" => PetGenerateProgress,
     "pet.hatch.progress" => PetHatchProgress,
     "platforms.changed" => PlatformsChanged,
+    "plugin.card" => PluginCard,
     "preview.close" => PreviewClose,
     "preview.open" => PreviewOpen,
     "preview.restart.complete" => PreviewRestartComplete,
@@ -356,5 +358,188 @@ mod known_undrawn_tests {
             serde_json::json!({"type": AGENT_STEP, "session_id": "s", "payload": {"iteration": 1}});
         let frame = EventFrame::from_params(&params).unwrap();
         assert!(matches!(frame.notification, Notification::Unknown(_)));
+    }
+}
+
+/// Payloads shaped by the oldest supported Hermes and by the pinned one decode with the same
+/// generated types. The older shapes carry only the fields the v0.23.0 contract declares; the
+/// newer shapes follow the v0.23.5 producers named at each test.
+#[cfg(test)]
+mod supported_range_tests {
+    use super::*;
+    use crate::methods::{canonical, legacy};
+    use serde_json::json;
+
+    fn event(kind: &str, session: &str, payload: Value) -> EventFrame {
+        let params = serde_json::json!({"type": kind, "session_id": session, "seq": 4,
+            "replay_epoch": "epoch", "payload": payload});
+        EventFrame::from_params(&params).unwrap()
+    }
+
+    #[test]
+    fn oldest_supported_approval_shapes_decode_without_the_newer_card_fields() {
+        // v0.23.0 has no kind, path, access, host, label or risk on the approval request.
+        let request = ServerRequestFrame::from_request(&json!({
+            "jsonrpc": "2.0", "id": 17, "method": "approval",
+            "params": {"session_id": "s", "request_id": "approval-1", "command": "echo hello",
+                "description": "Run a command", "choices": ["once", "session", "deny"],
+                "allow_permanent": false, "allow_session": true}
+        }))
+        .unwrap();
+        let ServerRequest::Approval(params) = request.request else {
+            panic!("expected the approval server request")
+        };
+        assert_eq!(params.request_id, "approval-1");
+        assert_eq!((params.kind, params.path, params.host), (None, None, None));
+        let frame = event(
+            "approval.request",
+            "s",
+            json!({"prompt_id": "approval-1", "command": "echo hello", "choices": ["once", "deny"]}),
+        );
+        let Notification::ApprovalRequest(prompt) = frame.notification else {
+            panic!("approval.request must be typed")
+        };
+        assert_eq!(prompt.prompt_id, "approval-1");
+    }
+
+    #[test]
+    fn oldest_supported_usage_and_breakdown_decode_without_the_newer_fields() {
+        // v0.23.0 has no nous_route on session.usage and no prompt_cache on the breakdown.
+        let usage: legacy::session_usage::Result = serde_json::from_value(
+            json!({"model": "fixture", "input": 15, "output": 7, "total": 22, "calls": 1}),
+        )
+        .unwrap();
+        assert_eq!((usage.input, usage.output, usage.nous_route), (15, 7, None));
+        let frame = event("session.usage", "s", json!({"input_tokens": 15}));
+        let Notification::SessionUsage(live) = frame.notification else {
+            panic!("session.usage must be typed")
+        };
+        assert_eq!(live.input_tokens, Some(15));
+        let breakdown: legacy::session_context_breakdown::Result = serde_json::from_value(json!({
+            "categories": [], "context_max": 100, "context_percent": 25, "context_used": 25,
+            "estimated_total": 25, "context_estimated": true, "context_source": "estimate",
+            "model": "fixture", "context_files": []
+        }))
+        .unwrap();
+        assert_eq!(breakdown.context_used, 25);
+        assert!(breakdown.prompt_cache.is_none());
+    }
+
+    #[test]
+    fn oldest_supported_profile_creation_decodes_without_the_receipt() {
+        // v0.23.0 has no clone_config, report or sync_imports on the request, and returns no
+        // receipt or warnings. A request without the newer fields still decodes; Talaria builds
+        // its own request as plain JSON and never names them.
+        let params: legacy::profiles_create::Params =
+            serde_json::from_value(json!({"name": "sample"})).unwrap();
+        assert_eq!(params.name, "sample");
+        let created: legacy::profiles_create::Result = serde_json::from_value(json!({
+            "ok": true, "name": "sample", "path": "/profiles/sample", "soul_written": false,
+            "model_set": false, "mirrored": {}
+        }))
+        .unwrap();
+        assert_eq!(created.name, "sample");
+        assert!(created.receipt.is_none());
+        assert!(created.warnings.is_empty());
+    }
+
+    #[test]
+    fn the_capability_hello_sends_no_client_identity_field_when_unset() {
+        // A v0.23.0 gateway does not declare `client` on client.capabilities.
+        let params = legacy::client_capabilities::Params {
+            client: None,
+            desktop_local: false,
+            server_requests: true,
+        };
+        let sent = serde_json::to_value(&params).unwrap();
+        assert!(sent.get("client").is_none(), "{sent}");
+    }
+
+    #[test]
+    fn pinned_account_usage_decodes_both_dollar_bars() {
+        // Hermes v0.23.5 `gateway/session_usage.py::account_usage`.
+        let result: canonical::session_account_usage::Result = serde_json::from_value(json!({
+            "lines": ["Plan limits"], "nous_lines": ["Nous balance"], "nous_route": true,
+            "nous_usage": {"available": true, "status": "ok",
+                "plan_bar": {"kind": "plan", "remaining_usd": 4.0, "total_usd": 10.0},
+                "topup_bar": {"kind": "topup", "remaining_usd": 2.0, "total_usd": 3.0}}
+        }))
+        .unwrap();
+        let usage = result.nous_usage.unwrap();
+        assert_eq!(
+            usage.plan_bar.map(|bar| bar.kind),
+            Some(crate::schemas::NousUsageBarKind::Plan)
+        );
+        assert_eq!(
+            usage.topup_bar.map(|bar| bar.kind),
+            Some(crate::schemas::NousUsageBarKind::Topup)
+        );
+        // The usage bar's enum is new; the claim nudge keeps the name it had.
+        let nudge: crate::schemas::Kind = serde_json::from_value(json!("trial")).unwrap();
+        assert_eq!(nudge, crate::schemas::Kind::Trial);
+    }
+
+    #[test]
+    fn pinned_groups_changed_is_typed_with_and_without_rooms() {
+        // Hermes v0.23.5 `tui_gateway/change_watcher.py::_groups_changed_payload`: a broadcast
+        // with no session; `room_ids` is absent when something process-wide moved.
+        for payload in [
+            json!({"room_ids": ["room-1"], "broadcast_id": "epoch:1"}),
+            json!({"broadcast_id": "epoch:2"}),
+            json!({}),
+        ] {
+            let frame = event("groups.changed", "", payload.clone());
+            assert_eq!(frame.type_name(), Some("groups.changed"));
+            let Notification::GroupsChanged(decoded) = frame.notification else {
+                panic!("groups.changed must be typed: {payload}")
+            };
+            assert_eq!(serde_json::to_value(decoded).unwrap(), payload);
+        }
+        assert!(!is_known_undrawn("groups.changed"));
+    }
+
+    #[test]
+    fn pinned_plugin_card_is_typed_with_and_without_a_directive() {
+        // Hermes v0.23.5 `gateway/session_completion_notes.py`: the stored card descriptor plus
+        // the card text.
+        for payload in [
+            json!({"plugin_id": "example-plugin", "card_id": "card-1", "text": "Build finished"}),
+            json!({"plugin_id": "example-plugin", "card_id": "card-1", "text": "Build finished",
+                "directive": {"name": "open", "attrs": {"url": "https://example.invalid/a"}}}),
+        ] {
+            let frame = event("plugin.card", "s", payload.clone());
+            assert_eq!(frame.type_name(), Some("plugin.card"));
+            let Notification::PluginCard(decoded) = frame.notification else {
+                panic!("plugin.card must be typed: {payload}")
+            };
+            assert_eq!(serde_json::to_value(decoded).unwrap(), payload);
+        }
+        assert!(!is_known_undrawn("plugin.card"));
+        // A card that lacks a required field is refused by name, not passed on as unknown.
+        let params = json!({"type": "plugin.card", "session_id": "s", "payload": {"text": "x"}});
+        let error = EventFrame::from_params(&params).unwrap_err();
+        assert_eq!(error.event_type, "plugin.card");
+        assert_eq!(error.missing_fields, ["card_id", "plugin_id"]);
+    }
+
+    #[test]
+    fn pinned_relay_receipt_decodes_with_and_without_a_reply() {
+        // Hermes v0.23.5 `tui_gateway/contracts/groups_bot_relay.py`: the receipt names its
+        // delivery; `reply` is present only once the target answered.
+        let queued = json!({"status": "queued", "delivery_id": "d1",
+            "profile_home": "/profiles/sample", "session_id": "s", "admission_id": "admitted-1",
+            "message": "queued"});
+        let mut answered = queued.clone();
+        answered["status"] = json!("completed");
+        answered["reply"] = json!("done");
+        answered["target_state"] = json!("idle");
+        for receipt in [queued, answered] {
+            let legacy: legacy::bot_relay_deliver::Result =
+                serde_json::from_value(receipt.clone()).unwrap();
+            let canonical: canonical::bot_relay_deliver::Result =
+                serde_json::from_value(receipt.clone()).unwrap();
+            assert_eq!(legacy, canonical);
+            assert_eq!(serde_json::to_value(legacy).unwrap(), receipt);
+        }
     }
 }

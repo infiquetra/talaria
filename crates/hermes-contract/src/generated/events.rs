@@ -1,4 +1,4 @@
-// Hermes v0.23.1 commit 3b421578588243f920886e6fe79a6faa87ea026e contract sha256 c2f48466a3e4fa98babceb066ab5d053d1573f0202146cd6e6fdb319ddd81f19
+// Hermes v0.23.5 commit a428f5344f777ccafe389c79d5b09384abef1437 contract sha256 958d300a402aa050a1b44769ce2e9828a18ce1b1c4414692a24c16de31164608
 #![allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
 pub enum Notification {
@@ -24,6 +24,7 @@ pub enum Notification {
     Error(crate::schemas::ErrorPayload),
     FreeTierChallenge(crate::schemas::FreeTierChallengePayload),
     GatewayReady(crate::schemas::GatewayReadyPayload),
+    GroupsChanged(crate::schemas::GroupsChangedPayload),
     MessageComplete(crate::schemas::MessageCompletePayload),
     MessageDelta(crate::schemas::MessageDeltaPayload),
     MessageInterim(crate::schemas::MessageInterimPayload),
@@ -43,6 +44,7 @@ pub enum Notification {
     PetGenerateProgress(crate::schemas::PetGenerateProgressPayload),
     PetHatchProgress(crate::schemas::PetHatchProgressPayload),
     PlatformsChanged(crate::schemas::ChangeSignalPayload),
+    PluginCard(crate::schemas::PluginCardPayload),
     PreviewClose(crate::schemas::PreviewClosePayload),
     PreviewOpen(crate::schemas::PreviewOpenPayload),
     PreviewRestartComplete(crate::schemas::SideAgentCompletePayload),
@@ -143,6 +145,7 @@ pub const REQUIRED_FIELDS: &[(&str, &[&str])] = &[
         &["expires_in", "message", "required", "type", "url"],
     ),
     ("gateway.ready", &["change_events", "replay_epoch", "skin"]),
+    ("groups.changed", &[]),
     ("message.complete", &[]),
     ("message.delta", &["text"]),
     ("message.interim", &["already_streamed", "text"]),
@@ -165,6 +168,7 @@ pub const REQUIRED_FIELDS: &[(&str, &[&str])] = &[
     ("pet.generate.progress", &["count", "token"]),
     ("pet.hatch.progress", &["event"]),
     ("platforms.changed", &[]),
+    ("plugin.card", &["card_id", "plugin_id", "text"]),
     ("preview.close", &[]),
     ("preview.open", &["url"]),
     ("preview.restart.complete", &["task_id", "text"]),
