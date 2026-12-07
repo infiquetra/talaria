@@ -26,6 +26,7 @@ REJECTED_ROWS = (
     ("CanonicalPendingPrompt", "kind", "title"),
     ("CanonicalBotCancelResult", "status", "title"),
     ("ImageRenderResult", "mode", "title"),
+    ("NousUsageBar", "kind", "title"),
 )
 
 # The 13 const discriminator properties at the known union sites. preprocess_schemas

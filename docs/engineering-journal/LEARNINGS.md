@@ -2,6 +2,53 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-06 — Compare the oldest supported contract before moving the generation pin
+
+**Evidence.** Diffing the Hermes v0.23.0 contract against v0.23.5 by schema found one received
+type that gained required fields, `BotRelayDeliverResult`, and one request type whose unset
+newer fields serialize as `null`, `ProfilesCreateParams`. Talaria calls neither through the
+generated type: it never calls `bot_relay.deliver`, and it builds `profiles.create` as plain
+JSON. [Range decode tests](../../crates/hermes-contract/src/events.rs)
+
+**Mechanism.** The revision the bindings are generated from and the oldest gateway Talaria runs
+against are separate facts. Generation only proves the newest shape. A field that became
+required in a result fails to decode on an older gateway, and a v0.23.0 request schema forbids
+undeclared parameters, so a newly generated field that is always serialized would be refused
+there.
+
+**Generalizable rule.** Before moving the pin, list every received schema with newly required
+fields and every sent schema with new always-serialized fields since the oldest supported
+release, and confirm no caller uses them.
+
+## 2026-12-06 — An unknown-event test must use a name no contract can gain
+
+**Evidence.** Two tests used `groups.changed` as their unrecognised event. Hermes v0.23.2 added
+that notification, so both failed once the contract typed it.
+[Workflow view test](../../crates/talaria-workflow/tests/integration/progress_live.rs),
+[app test](../../crates/talaria-app/src/app.rs)
+
+**Mechanism.** The unknown-event diagnostic fires only for a type the decoder cannot name.
+Borrowing a plausible real name makes the test depend on which Hermes release the bindings came
+from.
+
+**Generalizable rule.** Name a made-up event (`future.unlisted`) in unknown-event tests, and
+test each newly typed event separately for the absence of the diagnostic.
+
+## 2026-12-06 — Disambiguate a colliding inline enum at the new site, not the old one
+
+**Evidence.** Unmodified generation from Hermes v0.23.2 and later stops with
+`inline string enum title collision: Kind`: the new usage bar's `plan|topup` shares a title
+with the claim nudge's `trial|connector`. Dropping the title at `NousUsageBar.kind` only
+yields a new `NousUsageBarKind` and leaves `Kind` unchanged.
+[Generator exceptions](../../tools/contract-gen/contract_gen.py)
+
+**Mechanism.** Typify names an inline enum from its title, falling back to the parent schema
+and property. Removing the title from the older site would rename an existing Rust type and
+every use of it.
+
+**Generalizable rule.** Resolve a generated-name collision by changing the newcomer, so no
+existing type name moves.
+
 ## 2026-11-29 — Record a heartbeat timeout before reconnecting
 
 **Evidence.** The heartbeat regression lets one silent connection reconnect,

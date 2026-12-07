@@ -20599,10 +20599,33 @@ mod workflow_wake_tests {
             },
         );
         assert_eq!(state.workflow_views.states[&run].footer, None);
+        // Typed events the view does not draw are not unknown, even for an owned session.
+        for params in [
+            serde_json::json!({"type":"groups.changed","session_id":"fixture-session",
+                "payload":{"room_ids":["room-1"],"broadcast_id":"epoch:1"}}),
+            serde_json::json!({"type":"plugin.card","session_id":"fixture-session",
+                "payload":{"plugin_id":"example-plugin","card_id":"card-1","text":"Build finished"}}),
+        ] {
+            let typed = hermes_contract::events::EventFrame::from_params(&params).unwrap();
+            let effects = workflow_input(
+                &mut state,
+                run.clone(),
+                ProgressInput::Gateway {
+                    session_id: "fixture-session".into(),
+                    event: typed.notification,
+                },
+            );
+            assert!(
+                !effects
+                    .iter()
+                    .any(|e| matches!(e, AppEffect::WorkflowLog(_))),
+                "{params}"
+            );
+        }
         let unknown = || ProgressInput::Gateway {
             session_id: "fixture-session".into(),
             event: hermes_contract::events::EventFrame::from_params(&serde_json::json!({
-                "type":"groups.changed","session_id":"fixture-session","payload":{}
+                "type":"future.unlisted","session_id":"fixture-session","payload":{}
             }))
             .unwrap()
             .notification,
@@ -20617,7 +20640,7 @@ mod workflow_wake_tests {
             .collect();
         assert_eq!(logged.len(), 1, "{logged:?}");
         assert!(
-            logged[0].contains("groups.changed") && logged[0].contains("reopen-run"),
+            logged[0].contains("future.unlisted") && logged[0].contains("reopen-run"),
             "{logged:?}"
         );
         assert_eq!(state.workflow_views.states[&run].footer, None);

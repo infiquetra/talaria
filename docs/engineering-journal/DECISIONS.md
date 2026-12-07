@@ -2,6 +2,22 @@
 
 > Repo-scoped tactical decisions with rationale and revisit conditions.
 
+## 2026-12-06
+
+### Drop the `display.copy_shortcut` choice list with the v0.23.5 contract
+
+Hermes v0.23.5 removed the `display.copy_shortcut` key, so the generator can no longer prove
+its value list from the pinned source. The extraction recipe and the hand-written list in
+`crates/talaria-core/src/settings/choices.rs` are both deleted. A gateway from v0.23.0 to
+v0.23.4 still has the key; there `/config` now falls back to the editor that gateway's own
+schema gives the key, because a key without an entry keeps the schema's editor.
+
+Keeping the hand-written list without its proof was rejected: the parity test reads the two
+side by side, and an unproven list is the drift the proof exists to prevent. Carrying a second
+proof file from an older Hermes revision was rejected as a second pin.
+
+Revisit if Hermes restores the key, or if choice lists become versioned by gateway release.
+
 ## 2026-12-01
 
 ### Use the standalone Flight Recorder core

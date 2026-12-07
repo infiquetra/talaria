@@ -1,4 +1,4 @@
-// Hermes v0.23.1 commit 3b421578588243f920886e6fe79a6faa87ea026e contract sha256 c2f48466a3e4fa98babceb066ab5d053d1573f0202146cd6e6fdb319ddd81f19
+// Hermes v0.23.5 commit a428f5344f777ccafe389c79d5b09384abef1437 contract sha256 958d300a402aa050a1b44769ce2e9828a18ce1b1c4414692a24c16de31164608
 pub const PROFILE_METHODS: &[&str] = &[
     "agents.list",
     "approval.pending",
@@ -10,6 +10,7 @@ pub const PROFILE_METHODS: &[&str] = &[
     "billing.keep_going_on_credits",
     "billing.state",
     "billing.step_up",
+    "bot_delivery.list",
     "bot_relay.cancel",
     "bot_relay.deliver",
     "bot_relay.outbox.drain",
@@ -203,6 +204,7 @@ pub const PROFILE_METHODS: &[&str] = &[
     "shared_metrics.desktop_dislike",
     "shared_metrics.desktop_feature_use",
     "shared_metrics.desktop_friction",
+    "shared_metrics.desktop_long_frames",
     "shared_metrics.desktop_onboarding",
     "shared_metrics.set",
     "shared_metrics.slash_command",
