@@ -14,8 +14,9 @@ pub fn in_child(name: &str) -> bool {
 }
 
 pub fn run_case(name: &str, variant: &str, make_script: impl FnOnce(&Path) -> Vec<Value>) {
-    let trace_case =
-        name.rsplit("::").next() == Some("failed_tool_then_recovery_stays_working_until_end");
+    // Release builds compile the trace writer out, so only a debug build can be held to a trace.
+    let trace_case = cfg!(debug_assertions)
+        && name.rsplit("::").next() == Some("failed_tool_then_recovery_stays_working_until_end");
     let builder = tempfile::Builder::new();
     #[cfg(unix)]
     let builder = {

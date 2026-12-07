@@ -8,7 +8,9 @@
 
 **Mechanism.** A file sync takes as long as the disk queue makes it take, so twenty of them inside a five-second window turn disk load into a protocol failure. A killed process loses its buffered trace, so the reader reports a missing closing file as `ACP_TRACE_INCOMPLETE <role>` instead of guessing; a process that exits through `std::process::exit` must drop the guard first, because `exit` runs no destructors. `flush_within` returns `false` for both a missed deadline and a dead writer, so asserting on it tested disk latency and hid the cause.
 
-**Generalizable rule.** Buffer test diagnostics in memory and publish them once, outside the measured exchange; check recorded output after the writer's fallible completion, and add a control that fails each check for its own reason.
+Review of PR #830 found that the rewritten redaction scan read events reserialized from the typed reader, which drops top-level fields it does not know; a copy of the recording with a forbidden value in such a field passed. The scan now reads the rows as written, and the typed events serve only the pair checks.
+
+**Generalizable rule.** Buffer test diagnostics in memory and publish them once, outside the measured exchange; check recorded output after the writer's fallible completion, scan for leaks in the bytes as written rather than a typed view of them, and add a control that fails each check for its own reason.
 
 ## 2026-12-06 — A loopback listener does not belong to the test until the test identifies its client
 
@@ -16,7 +18,9 @@
 
 **Mechanism.** The fixtures gave the first accepted connection the next scripted reply, or counted any request, or read "a connection arrived" as "the client called". Where the test builds both ends, the server half is now the connection that comes from the client half's own address. Where the client is a library, the fixture passes over only the bare root request, which that client never sends, answers it 404, and hands every other request to the script unchanged. The voice refusal check reads the request instead of timing `accept`, and returns an accept failure as an error.
 
-**Generalizable rule.** Match an accepted connection to the client the test started, by address or by request, before it consumes a scripted reply or a counter; never treat `accept` returning as proof of who called.
+Review of PR #830 found that the voice fixture passed over any bare `GET /`, including one carrying the relay client's ticket, so a worker that contacted the relay on the wrong route would have read as silent; a request with a ticket or credentials now counts as contact (`an_authenticated_root_request_counts_as_contact`).
+
+**Generalizable rule.** Match an accepted connection to the client the test started, by address or by request and its credentials, before it consumes a scripted reply or a counter; never treat `accept` returning as proof of who called.
 
 ## 2026-12-06 — A child started with an emptied environment writes its coverage profile wherever it starts
 
@@ -32,7 +36,9 @@
 
 **Mechanism.** The instrumented runtime writes the profile as the process ends. A kill that lands during that write leaves an empty or shortened file, and one such file fails the merge for the whole run. Production code that kills a child cannot be asked to care about coverage, so the fake `hc` that the client kills gets a destination inside its own temporary folder, set by its wrapper script. A harness that does the killing itself knows the process id: `discard_killed_profile` in the command-line and benchmark harnesses removes that process's file from the collector after the process is reaped, and leaves the file of a process that ended on its own.
 
-**Generalizable rule.** Whoever kills an instrumented child owns its profile: route it somewhere private beforehand, or delete it by process id after reaping. Never let a killed process write into the shared collector.
+Review of PR #830 found that the first version selected every file that began with the pattern's prefix and the process id, so `run-412.log` would have gone with `run-412-9001_0.profraw`; `profiles_of` now matches the whole file name, and `only_the_killed_process_loses_its_profile` keeps same-id `.log` and non-profile files as controls.
+
+**Generalizable rule.** Whoever kills an instrumented child owns its profile: route it somewhere private beforehand, or delete it by process id after reaping, matching the whole file name the pattern produces. Never let a killed process write into the shared collector.
 
 ## 2026-12-06 — Do not write a script from a test process that also starts other processes
 

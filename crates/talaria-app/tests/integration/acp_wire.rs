@@ -1099,6 +1099,8 @@ impl TracedAgent {
         names
     }
 
+    // Only the tests that need the trace writer close the agent this way.
+    #[cfg(debug_assertions)]
     fn end_input_and_wait(&mut self) -> std::process::ExitStatus {
         self.input = None;
         self.child.wait().expect("agent exit")
@@ -1118,7 +1120,8 @@ fn initialize() -> Value {
     json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})
 }
 
-#[cfg(unix)]
+// Release builds compile the trace writer out, so this needs debug assertions.
+#[cfg(all(unix, debug_assertions))]
 #[test]
 fn agent_trace_stays_in_memory_until_the_agent_ends() {
     let mut agent = TracedAgent::start(vec![
@@ -1182,7 +1185,8 @@ fn a_killed_agent_is_reported_as_an_incomplete_trace() {
     );
 }
 
-#[cfg(unix)]
+// Release builds compile the trace writer out, so this needs debug assertions.
+#[cfg(all(unix, debug_assertions))]
 #[test]
 fn an_agent_that_exits_with_a_status_still_publishes_its_trace() {
     let mut agent = TracedAgent::start(vec![
@@ -1198,7 +1202,8 @@ fn an_agent_that_exits_with_a_status_still_publishes_its_trace() {
     assert_eq!(trace.events, ["mock_write_begin", "mock_write_flushed"]);
 }
 
-#[cfg(unix)]
+// Release builds compile the trace writer out, so this needs debug assertions.
+#[cfg(all(unix, debug_assertions))]
 #[test]
 fn a_trace_past_its_bound_is_published_as_incomplete() {
     let mut script = vec![expect("initialize")];

@@ -43,21 +43,26 @@ pub fn discard_killed_profile(pid: u32) {
     }
 }
 
+/// One piece of an `LLVM_PROFILE_FILE` file name.
+enum Piece {
+    Text(char),
+    Pid,
+    Module,
+}
+
 /// The files `pid` wrote under an `LLVM_PROFILE_FILE` pattern: those in the pattern's folder
-/// whose names start as the pattern does with the process id filled in. A pattern that does
-/// not name the process, or names something else first, matches nothing.
+/// whose whole name is the pattern with `pid` for `%p` and a module signature for `%m` or
+/// `%<n>m`. A pattern without `%p`, with a specifier before it, or with any other specifier
+/// matches nothing, so a file the process did not write as a profile is never selected.
 fn profiles_of(pattern: &Path, pid: u32) -> Vec<PathBuf> {
-    let Some((before, _)) = pattern
+    let Some(pieces) = pattern
         .file_name()
         .and_then(|name| name.to_str())
-        .and_then(|name| name.split_once("%p"))
+        .and_then(name_pieces)
     else {
         return Vec::new();
     };
-    if before.contains('%') {
-        return Vec::new();
-    }
-    let prefix = format!("{before}{pid}");
+    let pid = pid.to_string();
     let Some(entries) = pattern.parent().and_then(|dir| std::fs::read_dir(dir).ok()) else {
         return Vec::new();
     };
@@ -66,10 +71,65 @@ fn profiles_of(pattern: &Path, pid: u32) -> Vec<PathBuf> {
         .filter(|path| {
             path.file_name()
                 .and_then(|name| name.to_str())
-                .and_then(|name| name.strip_prefix(&prefix))
-                .is_some_and(|rest| !rest.starts_with(|c: char| c.is_ascii_digit()))
+                .is_some_and(|name| name_matches(&pieces, name, &pid))
         })
         .collect()
+}
+
+/// The pieces of a pattern's file name, or `None` when the name cannot tell one process's
+/// profile from another's.
+fn name_pieces(name: &str) -> Option<Vec<Piece>> {
+    let mut pieces = Vec::new();
+    let mut chars = name.chars().peekable();
+    let mut named_pid = false;
+    while let Some(c) = chars.next() {
+        if c != '%' {
+            pieces.push(Piece::Text(c));
+            continue;
+        }
+        let mut numbered = false;
+        while chars.next_if(char::is_ascii_digit).is_some() {
+            numbered = true;
+        }
+        match chars.next()? {
+            '%' if !numbered => pieces.push(Piece::Text('%')),
+            'p' if !numbered => {
+                pieces.push(Piece::Pid);
+                named_pid = true;
+            }
+            'm' if named_pid => pieces.push(Piece::Module),
+            _ => return None,
+        }
+    }
+    named_pid.then_some(pieces)
+}
+
+/// Whether all of `name` is the pattern filled in with `pid`.
+fn name_matches(pieces: &[Piece], name: &str, pid: &str) -> bool {
+    match pieces.split_first() {
+        None => name.is_empty(),
+        Some((Piece::Text(c), rest)) => name
+            .strip_prefix(*c)
+            .is_some_and(|name| name_matches(rest, name, pid)),
+        Some((Piece::Pid, rest)) => name
+            .strip_prefix(pid)
+            .is_some_and(|name| name_matches(rest, name, pid)),
+        Some((Piece::Module, rest)) => (1..=name.len()).any(|end| {
+            name.is_char_boundary(end)
+                && is_module_signature(&name[..end])
+                && name_matches(rest, &name[end..], pid)
+        }),
+    }
+}
+
+/// A module signature as the runtime writes it: digits, then `_` and a pool index when the
+/// pattern numbers its pool.
+fn is_module_signature(text: &str) -> bool {
+    let digits = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+    match text.split_once('_') {
+        Some((signature, index)) => digits(signature) && digits(index),
+        None => digits(text),
+    }
 }
 
 pub(crate) struct Process {
@@ -252,6 +312,12 @@ mod coverage_profile_tests {
             "run-4120-9001_0.profraw",
             "run-41-9001_0.profraw",
             "other-412-9001_0.profraw",
+            // Files that share the prefix and process id but are not this pattern's profiles.
+            "run-412.log",
+            "run-412-9001_0.log",
+            "run-412-9001_0.profraw.log",
+            "run-412-crash.profraw",
+            "run-412-9001_0-extra.profraw",
         ] {
             std::fs::write(dir.path().join(name), b"profile").expect("profile");
         }
@@ -266,6 +332,9 @@ mod coverage_profile_tests {
             .collect();
         mine.sort();
         assert_eq!(mine, ["run-412-9001_0.profraw", "run-412-9002_3.profraw"]);
+        for kept in ["run-412.log", "run-412-9001_0.log", "run-412-crash.profraw"] {
+            assert!(dir.path().join(kept).is_file(), "{kept} is still there");
+        }
         // Without a process id in the name there is no telling whose file is whose.
         for unusable in ["run-%24m.profraw", "%24m-%p.profraw", "one-file.profraw"] {
             assert_eq!(

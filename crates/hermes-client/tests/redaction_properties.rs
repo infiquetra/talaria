@@ -25,8 +25,11 @@ struct Case {
     forbidden: [String; 3],
 }
 
-/// The finished recording: every event row, and every blob by its name.
+/// The finished recording: every event row as written, the same rows as typed events, and every
+/// blob by its name. The typed events drop fields the reader does not know, so redaction is
+/// checked on the rows as written and the pairs on the typed events.
 struct Bundle {
+    rows: Vec<String>,
     events: Vec<EventRecord>,
     blobs: BTreeMap<String, String>,
 }
@@ -34,9 +37,10 @@ struct Bundle {
 impl Bundle {
     fn read(folder: &Path) -> Self {
         let text = fs::read_to_string(folder.join("events.jsonl")).expect("events");
-        let events = text
-            .lines()
-            .map(|line| serde_json::from_str(line).expect("event"))
+        let rows: Vec<String> = text.lines().map(str::to_owned).collect();
+        let events = rows
+            .iter()
+            .map(|row| serde_json::from_str(row).expect("event"))
             .collect();
         let blobs = fs::read_dir(folder.join("blobs"))
             .expect("blob directory")
@@ -50,7 +54,11 @@ impl Bundle {
                 (name, fs::read_to_string(&path).expect("blob"))
             })
             .collect();
-        Self { events, blobs }
+        Self {
+            rows,
+            events,
+            blobs,
+        }
     }
 }
 
@@ -115,14 +123,14 @@ fn missing_pairs(bundle: &Bundle, cases: &[Case]) -> Vec<String> {
     missing
 }
 
-/// Every place a forbidden value appears: an event row or a blob, named.
+/// Every place a forbidden value appears: an event row as written, by its line number, or a
+/// blob, by its name.
 fn leaked_values(bundle: &Bundle, forbidden: &[&str]) -> Vec<String> {
     let mut leaks = Vec::new();
-    for event in &bundle.events {
-        let row = serde_json::to_string(event).expect("event row");
+    for (index, row) in bundle.rows.iter().enumerate() {
         for value in forbidden {
             if row.contains(value) {
-                leaks.push(format!("event {} holds {value}", event.seq));
+                leaks.push(format!("event row {} holds {value}", index + 1));
             }
         }
     }
@@ -134,6 +142,23 @@ fn leaked_values(bundle: &Bundle, forbidden: &[&str]) -> Vec<String> {
         }
     }
     leaks
+}
+
+/// Copies a finished recording into `to`, passing its first event row through `edit`.
+fn copy_recording(from: &Path, to: &Path, edit: impl FnOnce(&str) -> String) {
+    let text = fs::read_to_string(from.join("events.jsonl")).expect("events");
+    let mut rows: Vec<String> = text.lines().map(str::to_owned).collect();
+    rows[0] = edit(&rows[0]);
+    fs::write(to.join("events.jsonl"), rows.join("\n") + "\n").expect("copied events");
+    fs::create_dir(to.join("blobs")).expect("copied blob directory");
+    for entry in fs::read_dir(from.join("blobs")).expect("blob directory") {
+        let path = entry.expect("entry").path();
+        fs::copy(
+            &path,
+            to.join("blobs").join(path.file_name().expect("blob name")),
+        )
+        .expect("copied blob");
+    }
 }
 
 #[test]
@@ -308,15 +333,29 @@ fn secrets_tickets_and_url_bearer_paths_never_reach_flight_sink() {
     assert_eq!(missing_pairs(&leaking_blob, &cases), Vec::<String>::new());
 
     let mut leaking_event = Bundle::read(&folder);
-    leaking_event.events[0].attrs["note"] = json!(first.forbidden[0]);
+    let mut row: Value = serde_json::from_str(&leaking_event.rows[0]).expect("event row");
+    row["attrs"]["note"] = json!(first.forbidden[0]);
+    leaking_event.rows[0] = row.to_string();
     assert_eq!(
         leaked_values(&leaking_event, &generated),
-        [format!(
-            "event {} holds {}",
-            leaking_event.events[0].seq, first.forbidden[0]
-        )]
+        [format!("event row 1 holds {}", first.forbidden[0])]
     );
     assert_eq!(missing_pairs(&leaking_event, &cases), Vec::<String>::new());
+
+    // A value in a top-level field that the typed reader does not know is still in the file,
+    // so the scan reads the rows as written rather than the typed events.
+    let altered = tempfile::tempdir().expect("altered recording");
+    copy_recording(&folder, altered.path(), |row| {
+        let mut row: Value = serde_json::from_str(row).expect("event row");
+        row["unlisted_field"] = json!(first.forbidden[2]);
+        row.to_string()
+    });
+    let extra_field = Bundle::read(altered.path());
+    assert_eq!(
+        leaked_values(&extra_field, &generated),
+        [format!("event row 1 holds {}", first.forbidden[2])]
+    );
+    assert_eq!(missing_pairs(&extra_field, &cases), Vec::<String>::new());
 
     let events = bundle.events;
     let ws_reply = events

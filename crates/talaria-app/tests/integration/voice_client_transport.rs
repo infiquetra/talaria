@@ -32,14 +32,25 @@ const NOT_FOUND: &[u8] =
     b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
 
 /// A bare `GET /`: the unsolicited request that reaches loopback listeners on a shared host. The
-/// relay client only ever asks for `/api/audio/...`, so the request line tells the two apart.
+/// relay client asks for `/api/audio/...` and always sends its ticket, so a request with a
+/// ticket or other credentials is the client's even on the root route, and only an
+/// unauthenticated root request is passed over.
 fn is_root_probe(head: &[u8]) -> bool {
     let head = String::from_utf8_lossy(head);
-    let mut parts = head.lines().next().unwrap_or_default().split(' ');
-    parts.next() == Some("GET")
+    let mut lines = head.lines();
+    let mut parts = lines.next().unwrap_or_default().split(' ');
+    let bare_root = parts.next() == Some("GET")
         && parts.next() == Some("/")
         && parts.next().is_some_and(|v| v.starts_with("HTTP/1."))
-        && parts.next().is_none()
+        && parts.next().is_none();
+    bare_root
+        && !lines.any(|line| {
+            line.split_once(':').is_some_and(|(name, _)| {
+                let name = name.trim();
+                name.eq_ignore_ascii_case("x-hermes-gateway-ticket")
+                    || name.eq_ignore_ascii_case("authorization")
+            })
+        })
 }
 
 /// Reads until the blank line that ends the request head, or until the sender stops.
@@ -194,9 +205,37 @@ fn only_a_bare_root_get_counts_as_a_probe() {
         b"POST / HTTP/1.1\r\n\r\n",
         b"GET / HTTP/2\r\n\r\n",
         b"",
+        // The relay client's ticket identifies it, whatever route it asked for.
+        b"GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Hermes-Gateway-Ticket: fixture-ticket\r\n\r\n",
+        b"GET / HTTP/1.1\r\nx-hermes-gateway-ticket:fixture-ticket\r\n\r\n",
+        b"GET / HTTP/1.1\r\nAuthorization: Bearer fixture-ticket\r\n\r\n",
     ] {
         assert!(!is_root_probe(head), "{:?}", String::from_utf8_lossy(head));
     }
+}
+
+/// A root request that carries the relay client's ticket came from the client under test, so a
+/// worker that sent it did contact the relay even though it asked for the wrong route.
+#[tokio::test]
+async fn an_authenticated_root_request_counts_as_contact() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let mut client = tokio::net::TcpStream::connect(address).await.unwrap();
+    client
+        .write_all(
+            format!(
+                "GET / HTTP/1.1\r\nHost: {address}\r\nX-Hermes-Gateway-Ticket: fixture-ticket\r\n\r\n"
+            )
+            .as_bytes(),
+        )
+        .await
+        .unwrap();
+    let contact = relay_contact_within(&listener, Duration::from_secs(5))
+        .await
+        .expect("the relay listener could not accept")
+        .expect("a ticket-bearing request is contact");
+    assert!(contact.starts_with("GET / HTTP/1.1\r\n"), "{contact}");
+    drop(client);
 }
 
 #[tokio::test]
