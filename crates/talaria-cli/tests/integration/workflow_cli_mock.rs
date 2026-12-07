@@ -591,6 +591,199 @@ fn a_run_paused_from_the_command_line_admits_nothing_until_unpaused_and_then_run
     assert_eq!(fs::read_dir(&runs).unwrap().count(), 1);
 }
 
+fn git(repo: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(["-c", "user.name=Test", "-c", "user.email=test@example.invalid"])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "git {args:?}: {}", text(&out.stderr));
+    text(&out.stdout).trim().to_owned()
+}
+
+/// A run in `runs` that ended with `outcome` a moment after the start of 1970, with one clean
+/// agent worktree of `repo`. Returns the worktree's folder and its branch.
+fn ended_run_with_worktree(
+    runs: &Path,
+    repo: &Path,
+    number: u32,
+    outcome: &str,
+) -> (PathBuf, PathBuf, String) {
+    let id = folders::id(number);
+    let dir = folders::folder(
+        runs,
+        &id,
+        i64::from(number),
+        &[folders::started(&id), folders::finished(outcome)],
+    );
+    fs::write(dir.join("run.lock"), "").unwrap();
+    fs::write(dir.join("launch.json"), json!({"cwd": repo}).to_string()).unwrap();
+    fs::write(
+        dir.join("outcome.json"),
+        json!({"v":1,"outcome":outcome,"finished_at_ms":1,
+            "summary":{"completed":0,"failed":0,"skipped":0,"parked":0,"unfinished":0}})
+        .to_string(),
+    )
+    .unwrap();
+    let tree = talaria_workflow::worktree::GitWorktrees::new(dir.clone(), repo.to_owned(), id.clone())
+        .for_call(&"a".repeat(64), 0)
+        .unwrap();
+    (dir, tree, format!("talaria/wf/{id}/{}-0", "a".repeat(64)))
+}
+
+#[test]
+fn prune_shows_first_and_on_apply_keeps_whatever_changed_since_it_was_shown() {
+    let temp = tempfile::tempdir().unwrap();
+    let repo = temp.path().join("repo");
+    fs::create_dir(&repo).unwrap();
+    git(&repo, &["init", "-b", "main"]);
+    fs::write(repo.join(".gitignore"), "*.env\n").unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-m", "base"]);
+    let runs = temp.path().join("runs");
+    let (_, steady, steady_branch) = ended_run_with_worktree(&runs, &repo, 1, "completed");
+    let (taken_dir, taken, taken_branch) = ended_run_with_worktree(&runs, &repo, 2, "completed");
+    let (_, littered, littered_branch) = ended_run_with_worktree(&runs, &repo, 3, "completed");
+    let (_, failed, failed_branch) = ended_run_with_worktree(&runs, &repo, 4, "failed");
+    let saved = format!("{failed_branch}-saved");
+    git(&repo, &["branch", &saved, &failed_branch]);
+    let saved_tip = git(&repo, &["rev-parse", &saved]);
+    let has_branch = |name: &str| !git(&repo, &["branch", "--list", name]).is_empty();
+    let prune = |extra: &[&str]| {
+        let out = output(
+            command(temp.path(), "slow-wire.json")
+                .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+                .args(["workflow", "worktrees", "prune", "--runs-dir"])
+                .arg(&runs)
+                .args(extra),
+        );
+        assert!(out.status.success(), "{}", text(&out.stderr));
+        assert!(out.stderr.is_empty(), "{}", text(&out.stderr));
+        text(&out.stdout)
+    };
+    let entries = |body: &str| -> Vec<Value> {
+        let body: Value = serde_json::from_str(body).unwrap();
+        assert_eq!(body["warnings"], json!([]), "{body}");
+        body["entries"].as_array().unwrap().clone()
+    };
+    let of = |entries: &[Value], tree: &Path| -> Value {
+        entries
+            .iter()
+            .find(|row| row["path"] == tree.to_string_lossy().as_ref())
+            .unwrap_or_else(|| panic!("no entry for {}", tree.display()))
+            .clone()
+    };
+    let all_there = || {
+        for (tree, branch) in [
+            (&steady, &steady_branch),
+            (&taken, &taken_branch),
+            (&littered, &littered_branch),
+            (&failed, &failed_branch),
+        ] {
+            assert!(tree.exists() && has_branch(branch), "{}", tree.display());
+        }
+    };
+
+    // Without --apply, and with the explicit --dry-run, everything is decided and nothing goes.
+    for preview in [&[][..], &["--dry-run"]] {
+        let said = prune(preview);
+        assert!(
+            said.starts_with("Preview: nothing is changed. Run it again with --apply"),
+            "{said}"
+        );
+        for (tree, branch) in [
+            (&steady, &steady_branch),
+            (&taken, &taken_branch),
+            (&littered, &littered_branch),
+        ] {
+            assert!(
+                said.contains(&format!(
+                    "would remove {} (agent unknown) and branch {branch}\n",
+                    tree.display()
+                )),
+                "{said}"
+            );
+        }
+        assert!(
+            said.contains(&format!(
+                "kept {} (agent unknown): the run did not complete (status failed)\n",
+                failed.display()
+            )),
+            "{said}"
+        );
+        assert!(said.contains("Would remove 3, 1 kept, 0 failed. "), "{said}");
+        all_there();
+    }
+    let shown = entries(&prune(&["--json"]));
+    assert_eq!(shown.len(), 4);
+    for tree in [&steady, &taken, &littered] {
+        assert_eq!(of(&shown, tree)["action"], "would_remove");
+    }
+    all_there();
+
+    // After the preview a runner takes one run, and an ignored file appears in another's folder.
+    let runner = fs::File::options()
+        .read(true)
+        .write(true)
+        .open(taken_dir.join("run.lock"))
+        .unwrap();
+    runner.try_lock().unwrap();
+    fs::write(littered.join("local.env"), "KEY=1").unwrap();
+
+    let body = prune(&["--apply", "--json"]);
+    let applied = entries(&body);
+    assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["apply"], true);
+    assert_eq!(of(&applied, &steady)["action"], "removed");
+    assert!(!steady.exists() && !has_branch(&steady_branch));
+    let kept = of(&applied, &taken);
+    assert_eq!(kept["action"], "kept");
+    assert_eq!(kept["reasons"], json!(["a runner holds the run's lock"]));
+    let kept = of(&applied, &littered);
+    assert_eq!(kept["action"], "kept");
+    assert_eq!(
+        kept["reasons"],
+        json!(["holds 1 ignored file or folder that removal would delete (not verified build output)"])
+    );
+    let kept = of(&applied, &failed);
+    assert_eq!(kept["action"], "kept");
+    assert_eq!(kept["run_status"], "failed");
+    assert_eq!(kept["reasons"], json!(["the run did not complete (status failed)"]));
+    assert!(taken.exists() && has_branch(&taken_branch));
+    assert!(littered.join("local.env").exists() && has_branch(&littered_branch));
+
+    // Applying again removes nothing more, and says why each one stays.
+    let said = prune(&["--apply"]);
+    assert!(!said.contains("Preview"), "{said}");
+    assert!(
+        said.contains(&format!(
+            "kept {} (agent unknown): a runner holds the run's lock\n",
+            taken.display()
+        )),
+        "{said}"
+    );
+    assert!(said.contains("Removed 0, 3 kept, 0 failed. "), "{said}");
+    assert!(taken.exists() && littered.exists() && failed.exists());
+
+    // An age the runs have not reached keeps them even when nothing else does.
+    runner.unlock().unwrap();
+    fs::remove_file(littered.join("local.env")).unwrap();
+    let said = prune(&["--apply", "--older-than", "40000d"]);
+    assert!(said.contains("Removed 0, 3 kept, 0 failed. "), "{said}");
+    assert!(said.contains("only runs that finished at least 40000 days ago are pruned"), "{said}");
+
+    // Left alone, the two go. The failed run and its saved branch never do.
+    let said = prune(&["--apply"]);
+    assert!(said.contains("Removed 2, 1 kept, 0 failed. "), "{said}");
+    assert!(!taken.exists() && !has_branch(&taken_branch));
+    assert!(!littered.exists() && !has_branch(&littered_branch));
+    assert!(failed.exists() && has_branch(&failed_branch));
+    assert_eq!(git(&repo, &["rev-parse", &saved]), saved_tip);
+    let said = prune(&["--apply"]);
+    assert!(said.contains("Removed 0, 1 kept, 0 failed. "), "{said}");
+}
+
 #[cfg(unix)]
 #[test]
 fn a_held_launch_whose_runner_died_at_the_pipe_is_cleaned_up_without_waiting() {

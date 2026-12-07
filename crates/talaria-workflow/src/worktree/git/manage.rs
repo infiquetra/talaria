@@ -110,6 +110,18 @@ struct BranchPlan {
     kept: Vec<String>,
 }
 
+/// Which worktrees a removal takes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Rule {
+    /// Clean folders whose work the source checkout's HEAD contains.
+    Safe,
+    /// Everything inside the run's worktrees folder.
+    Force,
+    /// As `Safe`, and only a folder that still has its recorded branch checked out, so the
+    /// one branch a removal deletes is the branch the run made for that worktree.
+    OwnBranch,
+}
+
 fn plural(count: usize, noun: &str) -> String {
     format!("{count} {noun}{}", if count == 1 { "" } else { "s" })
 }
@@ -540,7 +552,44 @@ impl GitWorktrees {
             .into_iter()
             .map(|(file, side)| {
                 let (report, contained) = self.examine(&repo, &root, &side);
-                self.settle(&repo, &file, report, contained, force, dry_run)
+                let rule = if force { Rule::Force } else { Rule::Safe };
+                self.settle(&repo, &file, report, contained, rule, dry_run)
+            })
+            .collect())
+    }
+
+    /// Remove this run's worktrees as [`Self::clean_up`] does without `force`, for a removal
+    /// that covers many runs. `veto` is given the source repository and the worktree's branch
+    /// just before that worktree is examined, and any reason it returns keeps the worktree. A
+    /// folder that no longer has its recorded branch checked out is kept as well, so nothing
+    /// but the branch the run made for a worktree is ever deleted.
+    pub fn prune(
+        &self,
+        dry_run: bool,
+        veto: &mut dyn FnMut(&Path, &str) -> Vec<String>,
+    ) -> Result<Vec<CleanupEntry>, String> {
+        let mut state = self.lock();
+        let repo = self.repo(&mut state)?;
+        let root = self.worktrees_root()?;
+        Ok(self
+            .owned(&repo)
+            .into_iter()
+            .map(|(file, side)| {
+                let reasons = veto(&repo, &side.branch);
+                // Examined after the caller's checks, so the folder is judged as it is right
+                // before its removal.
+                let (report, contained) = self.examine(&repo, &root, &side);
+                if reasons.is_empty() {
+                    return self.settle(&repo, &file, report, contained, Rule::OwnBranch, dry_run);
+                }
+                CleanupEntry {
+                    worktree: report,
+                    action: CleanupAction::Kept,
+                    reasons,
+                    discarded: Vec::new(),
+                    deleted_branches: Vec::new(),
+                    kept_branches: Vec::new(),
+                }
             })
             .collect())
     }
@@ -551,9 +600,10 @@ impl GitWorktrees {
         sidecar: &Path,
         report: WorktreeReport,
         contained: bool,
-        force: bool,
+        rule: Rule,
         dry_run: bool,
     ) -> CleanupEntry {
+        let force = rule == Rule::Force;
         let entry = |report, action, reasons, discarded| CleanupEntry {
             worktree: report,
             action,
@@ -584,6 +634,16 @@ impl GitWorktrees {
                 return entry(report, CleanupAction::Kept, reasons, Vec::new());
             }
             switched = !force && !self.owns_folder(&report.path, repo, &report.branch);
+            if switched && rule == Rule::OwnBranch {
+                reasons.push(match &report.folder_branch {
+                    Some(branch) => format!(
+                        "the folder has branch {branch} checked out, not the branch the run made for it"
+                    ),
+                    None => "the folder does not have the branch the run made for it checked out"
+                        .to_string(),
+                });
+                return entry(report, CleanupAction::Kept, reasons, Vec::new());
+            }
         }
         if let Some(problem) = &report.problem {
             reasons.push(problem.clone());

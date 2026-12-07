@@ -147,14 +147,15 @@ removed; even a Git-known worktree from the same repository is refused without i
 
 ## Cleaning up from the command line
 
-Nothing removes a run's worktrees or branches automatically. Two commands do it on request:
+Nothing removes a run's worktrees or branches automatically. These commands work on request:
 
 ```bash
 talaria workflow worktrees list [<run-id>] [--json]
 talaria workflow worktrees remove <run-id> [--force] [--dry-run] [--json]
+talaria workflow worktrees prune [--apply | --dry-run] [--older-than <age>] [--json]
 ```
 
-Both take `--runs-dir`. The run's own sidecar records name the worktrees and `launch.json`
+All take `--runs-dir`. The run's own sidecar records name the worktrees and `launch.json`
 names the source checkout; labels come from the journal when it gives them. `list` covers one
 run, or every run in the runs directory when no id is given, and shows each agent worktree's
 run id, agent label, folder, branch, whether the folder still exists, how many files `git
@@ -230,6 +231,43 @@ Only a folder that resolves to the run's own `worktrees` directory and a branch 
 without any git command running in it, and a `worktrees` directory that is itself a link is
 refused. Git runs through the same hardened runner as the provider (`core.fsmonitor` and
 `core.untrackedCache` off, no optional locks).
+
+### Pruning old worktrees across runs
+
+`prune` covers every run in the runs directory. Without `--apply` it is a preview: it decides
+everything, prints one line per worktree (`would remove` or `kept` with the reason) and
+changes nothing; `--dry-run` asks for the same preview by name. `--apply` removes what still
+qualifies at that moment, so a worktree that changed after the preview is kept and the output
+says why. Applying again finds nothing more to remove. `--older-than` takes a whole number and
+a unit (`7d`, `36h`, `90m`) and defaults to `7d`. Prune takes no `--force`.
+
+A worktree is removed only when all of this holds:
+
+- Its run's status is `completed`. A run that failed, was aborted, completed with failures,
+  ran out of budget, is parked, interrupted, running, starting or unreadable keeps every
+  worktree.
+- No runner can be working on the run: no start lock is held, and prune itself takes `run.lock`
+  and holds it while it works on that run, for a preview too. A lock somebody else holds, a
+  missing `run.lock`, or a lock that cannot be tested keeps the run.
+- The run finished at least the asked age ago. The finish time is read under the lock from two
+  records that must both be there and agree that the run completed: the journal's last
+  `run_finished` line and `outcome.json`. The later of their two times counts. A missing or
+  unreadable record, a time of zero, or a time in the future keeps the run.
+- The folder passes the same checks as `remove` without `--force`: no changed or untracked
+  file, no ignored entry other than verified build output, and no commit the source checkout's
+  `HEAD` lacks. Verified build output is deleted with the folder and named in the output.
+- The folder still has the branch the run made for it checked out. A folder an agent switched
+  to another branch, or to no branch, is kept, so the only branch prune ever deletes is the
+  worktree's own `talaria/wf/<run-id>/<digest>-<occurrence>`, with `git branch -d`.
+- No saved branch exists for it (`…-saved`, `…-saved-2` and so on). Saved branches are never
+  deleted or moved.
+
+Each worktree is examined again immediately before its own removal, after the run's journal,
+`outcome.json` and lock file were checked for a change since the run was judged. `--json`
+prints `apply`, `older_than_seconds`, `warnings` and `entries`; an entry is a `remove` entry
+(`action`, `reasons`, `discarded`, `deleted_branches`) with the run's `run_status` and
+`finished_at_ms`. A run prune cannot look into, such as one without a readable `launch.json`,
+is named in `warnings` and left alone. The exit code is 1 only when a removal failed.
 
 ## Offline demonstration
 

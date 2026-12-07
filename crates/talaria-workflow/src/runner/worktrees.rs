@@ -8,13 +8,20 @@ use std::{
     fs::{self, File, OpenOptions},
     io,
     path::{Path, PathBuf},
+    time::Duration,
 };
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::runs::{RunStatus, runner_alive, summarize_run};
-use crate::worktree::{CleanupEntry, GitWorktrees, WorktreeReport};
+use super::{
+    files::OutcomeFile,
+    runs::{self, Fold, RunStatus, runner_alive, summarize_run},
+};
+use crate::{
+    journal::{JournalReader, Record, start_lock_held},
+    worktree::{CleanupAction, CleanupEntry, GitWorktrees, SAVED_SUFFIX, WorktreeReport},
+};
 
 /// Why a cleanup did not start.
 #[derive(Debug, PartialEq, Eq)]
@@ -100,6 +107,417 @@ pub fn list(run_dir: &Path) -> Result<Vec<WorktreeReport>, String> {
     let mut rows = provider(run_dir)?.inspect()?;
     label_all(run_dir, rows.iter_mut());
     Ok(rows)
+}
+
+/// What a bulk prune did with one worktree, or would do.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct PruneEntry {
+    #[serde(flatten)]
+    pub entry: CleanupEntry,
+    pub run_status: RunStatus,
+    /// When the run finished, for a completed run whose finish time could be read.
+    pub finished_at_ms: Option<i64>,
+}
+/// Every worktree a bulk prune looked at, and the runs it could not look into.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct PruneReport {
+    pub entries: Vec<PruneEntry>,
+    pub warnings: Vec<String>,
+}
+
+/// Across every run in `runs_dir`, remove the worktrees of runs that completed at least
+/// `older_than` ago, where the folder is clean and its work is already in the source
+/// checkout's HEAD. Everything else is kept, each entry with its reason. Unless `apply` is
+/// set nothing is changed and the entries say what would be removed.
+pub fn prune(runs_dir: &Path, older_than: Duration, apply: bool, now_ms: i64) -> PruneReport {
+    prune_observed(runs_dir, older_than, apply, now_ms, &mut |_| {})
+}
+
+/// [`prune`], calling `observe` with each worktree's branch when that worktree comes up, before
+/// the checks that decide its removal.
+fn prune_observed(
+    runs_dir: &Path,
+    older_than: Duration,
+    apply: bool,
+    now_ms: i64,
+    observe: &mut dyn FnMut(&str),
+) -> PruneReport {
+    let mut report = PruneReport::default();
+    let older_ms = i64::try_from(older_than.as_millis()).unwrap_or(i64::MAX);
+    let mut folders: Vec<PathBuf> = match fs::read_dir(runs_dir) {
+        Ok(entries) => entries.flatten().map(|entry| entry.path()).collect(),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => {
+            report
+                .warnings
+                .push(format!("cannot read {}: {e}", runs_dir.display()));
+            Vec::new()
+        }
+    };
+    folders.sort();
+    for dir in folders {
+        let Some(id) = dir.file_name().and_then(|name| name.to_str()) else {
+            continue;
+        };
+        if runs::is_run_folder(&dir) && has_worktrees(&dir) {
+            prune_run(&dir, id, older_ms, apply, now_ms, observe, &mut report);
+        }
+    }
+    report
+}
+
+/// A completed run old enough to prune, held so that no runner can start on it.
+struct Candidate {
+    lock: File,
+    finished_at_ms: i64,
+    journal: Option<Stamp>,
+    outcome: Vec<u8>,
+}
+/// What tells one state of a file from a later one.
+#[derive(PartialEq, Eq)]
+struct Stamp {
+    length: u64,
+    modified: Option<std::time::SystemTime>,
+}
+fn stamp(path: &Path) -> Option<Stamp> {
+    let meta = fs::metadata(path).ok()?;
+    Some(Stamp {
+        length: meta.len(),
+        modified: meta.modified().ok(),
+    })
+}
+/// Whether `path` still names the file `held` has open.
+#[cfg(unix)]
+fn same_file(held: &File, path: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match (held.metadata(), fs::metadata(path)) {
+        (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
+        _ => false,
+    }
+}
+#[cfg(not(unix))]
+fn same_file(_held: &File, path: &Path) -> bool {
+    path.is_file()
+}
+
+/// Why a whole run is left alone, and its finish time when that was read.
+struct Left {
+    reason: String,
+    finished_at_ms: Option<i64>,
+}
+impl Left {
+    fn because(reason: impl Into<String>) -> Self {
+        Self {
+            reason: reason.into(),
+            finished_at_ms: None,
+        }
+    }
+    fn undated(why: impl std::fmt::Display) -> Self {
+        Self::because(format!("the run's finish time cannot be read: {why}"))
+    }
+}
+
+/// Decide whether the run in `dir` may be pruned at all. A run that may be is returned with
+/// its lock held; every doubt leaves the run alone.
+fn judge(dir: &Path, older_ms: i64, now_ms: i64) -> (RunStatus, Result<Candidate, Left>) {
+    // Read the status before taking our own lock, which the status probe would see as a runner.
+    let summary = summarize_run(dir);
+    let status = summary.status;
+    (status, judge_completed(dir, &summary, older_ms, now_ms))
+}
+fn judge_completed(
+    dir: &Path,
+    summary: &runs::RunSummary,
+    older_ms: i64,
+    now_ms: i64,
+) -> Result<Candidate, Left> {
+    let status = summary.status;
+    match status {
+        RunStatus::Completed => {}
+        RunStatus::Running | RunStatus::Starting => {
+            return Err(Left::because(format!(
+                "a runner holds the run (status {})",
+                status.label()
+            )));
+        }
+        RunStatus::Unreadable => {
+            return Err(Left::because(format!(
+                "the run's record cannot be read, so Talaria cannot tell how it ended ({})",
+                summary.warning.as_deref().unwrap_or("status unreadable")
+            )));
+        }
+        _ => {
+            return Err(Left::because(format!(
+                "the run did not complete (status {})",
+                status.label()
+            )));
+        }
+    }
+    let unsure = |what: &str, error: io::Error, doing: &str| {
+        Left::because(format!(
+            "cannot {what} ({error}), so Talaria cannot tell that no runner is {doing}"
+        ))
+    };
+    match start_lock_held(dir) {
+        Ok(false) => {}
+        Ok(true) => return Err(Left::because("a runner is starting on the run")),
+        Err(e) => return Err(unsure("test the run's start lock", e, "starting on it")),
+    }
+    let lock = match OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(dir.join("run.lock"))
+    {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            return Err(Left::because(
+                "the run has no run.lock, so Talaria cannot tell that no runner is working on it",
+            ));
+        }
+        Err(e) => return Err(unsure("open the run's lock", e, "working on it")),
+    };
+    match lock.try_lock() {
+        Ok(()) => {}
+        Err(fs::TryLockError::WouldBlock) => {
+            return Err(Left::because("a runner holds the run's lock"));
+        }
+        Err(fs::TryLockError::Error(e)) => {
+            return Err(unsure("lock the run", e, "working on it"));
+        }
+    }
+    // The lock is held from here. What the summary said is read again under it, from the
+    // records themselves.
+    match read_held(dir, older_ms, now_ms) {
+        Ok((finished_at_ms, journal, outcome)) => Ok(Candidate {
+            lock,
+            finished_at_ms,
+            journal,
+            outcome,
+        }),
+        Err(left) => {
+            // Unlocked rather than only closed: a lock outlives its file's closing for as long
+            // as a child process that was being started at that moment still has the file.
+            let _ = File::unlock(&lock);
+            Err(left)
+        }
+    }
+}
+/// With the run's lock held: when the run in `dir` completed, and what its journal and outcome
+/// file looked like when that was read. An error says why the run is left alone.
+fn read_held(
+    dir: &Path,
+    older_ms: i64,
+    now_ms: i64,
+) -> Result<(i64, Option<Stamp>, Vec<u8>), Left> {
+    let journal_path = dir.join("journal.jsonl");
+    let journal = stamp(&journal_path);
+    let records = JournalReader::read_from(&journal_path, 0)
+        .map(|(records, _)| records)
+        .map_err(|e| Left::because(format!("the run's journal cannot be read: {e}")))?;
+    let fold = Fold::records(&records)
+        .map_err(|e| Left::because(format!("the run's journal cannot be read: {e}")))?;
+    if fold.terminal.as_deref() != Some("completed") {
+        return Err(Left::because(
+            "the run's journal no longer ends with a completed run",
+        ));
+    }
+    if fold.parked > 0 {
+        return Err(Left::because(if fold.parked == 1 {
+            "1 agent of the run is still waiting for an answer".to_string()
+        } else {
+            format!(
+                "{} agents of the run are still waiting for an answer",
+                fold.parked
+            )
+        }));
+    }
+    let journal_at = records
+        .iter()
+        .rev()
+        .find(|line| matches!(line.record, Record::RunFinished { .. }))
+        .map(|line| line.at_ms)
+        .ok_or_else(|| Left::undated("the journal has no finish record"))?;
+    let outcome = match fs::read(dir.join("outcome.json")) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            return Err(Left::undated("outcome.json is missing"));
+        }
+        Err(e) => return Err(Left::undated(format!("outcome.json cannot be read: {e}"))),
+    };
+    let file: OutcomeFile = serde_json::from_slice(&outcome)
+        .map_err(|e| Left::undated(format!("outcome.json cannot be read: {e}")))?;
+    if file.v != 1 {
+        return Err(Left::undated(format!(
+            "outcome.json has version {}, which this Talaria does not read",
+            file.v
+        )));
+    }
+    if file.outcome != "completed" {
+        return Err(Left::because(format!(
+            "the run's records disagree: outcome.json says {} where the journal says completed",
+            file.outcome
+        )));
+    }
+    if file.finished_at_ms <= 0 {
+        return Err(Left::undated("outcome.json carries no finish time"));
+    }
+    if journal_at <= 0 {
+        return Err(Left::undated("the journal's finish record carries no time"));
+    }
+    // The later of the two times: a run is never taken for older than either record says.
+    let finished_at_ms = journal_at.max(file.finished_at_ms);
+    if finished_at_ms > now_ms {
+        return Err(Left::undated("it is in the future"));
+    }
+    let age = now_ms - finished_at_ms;
+    if age < older_ms {
+        return Err(Left {
+            reason: format!(
+                "the run finished {} ago; only runs that finished at least {} ago are pruned",
+                span_text(age),
+                span_text(older_ms)
+            ),
+            finished_at_ms: Some(finished_at_ms),
+        });
+    }
+    Ok((finished_at_ms, journal, outcome))
+}
+
+impl Candidate {
+    /// What changed in the run folder since the run was judged. Anything here means the run
+    /// is no longer known to be the one that was judged, so its worktrees stay.
+    fn changes(&self, dir: &Path) -> Vec<String> {
+        let mut changes = Vec::new();
+        if !same_file(&self.lock, &dir.join("run.lock")) {
+            changes.push(
+                "the run's lock file was replaced, so the lock this prune holds no longer keeps a runner out"
+                    .to_string(),
+            );
+        }
+        if stamp(&dir.join("journal.jsonl")) != self.journal {
+            changes.push("the run's journal changed while its worktrees were pruned".to_string());
+        }
+        if fs::read(dir.join("outcome.json")).ok().as_deref() != Some(self.outcome.as_slice()) {
+            changes
+                .push("the run's outcome.json changed while its worktrees were pruned".to_string());
+        }
+        changes
+    }
+}
+
+/// The snapshot branches that hold work saved from the worktree whose own branch is `branch`.
+fn saved_branches(repo: &Path, run_id: &str, branch: &str) -> Result<Vec<String>, String> {
+    let under = format!("refs/heads/talaria/wf/{run_id}");
+    let output = crate::worktree::safe_git_command(
+        repo,
+        &[
+            "for-each-ref".as_ref(),
+            "--format=%(refname)".as_ref(),
+            under.as_ref(),
+        ],
+    )?
+    .output()
+    .map_err(|e| format!("cannot run git: {e}"))?;
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr)
+            .lines()
+            .next()
+            .unwrap_or("git for-each-ref failed")
+            .trim()
+            .to_string());
+    }
+    let saved = format!("{branch}{SAVED_SUFFIX}");
+    Ok(String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| line.strip_prefix("refs/heads/"))
+        .filter(|name| {
+            name.strip_prefix(saved.as_str())
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('-'))
+        })
+        .map(str::to_owned)
+        .collect())
+}
+
+fn prune_run(
+    dir: &Path,
+    id: &str,
+    older_ms: i64,
+    apply: bool,
+    now_ms: i64,
+    observe: &mut dyn FnMut(&str),
+    report: &mut PruneReport,
+) {
+    let (run_status, judged) = judge(dir, older_ms, now_ms);
+    let (mut entries, finished_at_ms) = match judged {
+        Err(left) => {
+            let entries = list(dir).map(|rows| {
+                rows.into_iter()
+                    .map(|worktree| CleanupEntry {
+                        worktree,
+                        action: CleanupAction::Kept,
+                        reasons: vec![left.reason.clone()],
+                        discarded: Vec::new(),
+                        deleted_branches: Vec::new(),
+                        kept_branches: Vec::new(),
+                    })
+                    .collect::<Vec<_>>()
+            });
+            (entries, left.finished_at_ms)
+        }
+        Ok(candidate) => {
+            let entries = provider(dir).and_then(|worktrees| {
+                worktrees.prune(!apply, &mut |repo, branch| {
+                    observe(branch);
+                    let mut reasons = candidate.changes(dir);
+                    match saved_branches(repo, id, branch) {
+                        Ok(saved) => reasons.extend(saved.into_iter().map(|name| {
+                            format!("saved branch {name} holds work an agent left uncommitted")
+                        })),
+                        Err(e) => reasons.push(format!(
+                            "cannot list the run's branches ({e}), so Talaria cannot tell that none holds saved work"
+                        )),
+                    }
+                    reasons
+                })
+            });
+            let _ = File::unlock(&candidate.lock);
+            (entries, Some(candidate.finished_at_ms))
+        }
+    };
+    match &mut entries {
+        Ok(entries) => label_all(dir, entries.iter_mut().map(|row| &mut row.worktree)),
+        Err(e) => report.warnings.push(format!("run {id}: {e}")),
+    }
+    report.entries.extend(
+        entries
+            .unwrap_or_default()
+            .into_iter()
+            .map(|entry| PruneEntry {
+                entry,
+                run_status,
+                finished_at_ms,
+            }),
+    );
+}
+
+/// A length of time in milliseconds as a person reads it, in its two largest units.
+pub fn span_text(ms: i64) -> String {
+    let minutes = ms.max(0) / 60_000;
+    let shown: Vec<String> = [
+        (minutes / 1440, "day"),
+        (minutes / 60 % 24, "hour"),
+        (minutes % 60, "minute"),
+    ]
+    .into_iter()
+    .filter(|(count, _)| *count > 0)
+    .take(2)
+    .map(|(count, unit)| format!("{count} {unit}{}", if count == 1 { "" } else { "s" }))
+    .collect();
+    if shown.is_empty() {
+        "less than a minute".to_string()
+    } else {
+        shown.join(" ")
+    }
 }
 
 /// Remove the run's worktrees as `GitWorktrees::clean_up` describes. A run that a runner holds
@@ -412,5 +830,867 @@ mod tests {
             .open(f.run.join("run.lock"))
             .unwrap();
         assert!(probe.try_lock().is_ok());
+    }
+}
+
+#[cfg(test)]
+mod prune_tests {
+    use super::*;
+    use crate::worktree::CleanupAction;
+    use std::{cell::Cell, ffi::OsStr, process::Command};
+
+    const DAY: i64 = 86_400_000;
+    const NOW: i64 = 400 * DAY;
+    const WEEK: Duration = Duration::from_secs(7 * 86_400);
+
+    fn git(dir: &Path, args: &[&str]) -> String {
+        let output = Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args([
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.invalid",
+            ])
+            .args(args.iter().map(OsStr::new))
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8_lossy(&output.stdout).trim().to_owned()
+    }
+
+    /// A source repository and a runs directory beside it.
+    struct Yard {
+        _temp: tempfile::TempDir,
+        repo: PathBuf,
+        runs: PathBuf,
+        made: Cell<u32>,
+    }
+    struct Run {
+        id: String,
+        dir: PathBuf,
+    }
+
+    fn summary() -> Value {
+        serde_json::json!({"completed":0,"failed":0,"skipped":0,"parked":0,"unfinished":0})
+    }
+    fn intent() -> Value {
+        serde_json::json!({"t":"call_intent","key":"a".repeat(32),"attempt":0,
+            "call_id":{"digest":"1".repeat(64),"occurrence":0},"label":"review",
+            "phase":null,"workflow_path":[],
+            "launch":{"profile":"fixture","model":"model","toolsets":[],"skills":[]},
+            "request_id":"wf:fixture:k"})
+    }
+    fn attention() -> Value {
+        serde_json::json!({"t":"call_attention","key":"a".repeat(32),"attempt":0,"episode":0,
+            "cause":"unknown","turn":0,"admission_id":"admission-0","execution_generation":1,
+            "detail":"receipt unknown"})
+    }
+    fn write_journal(dir: &Path, lines: &[(Value, i64)]) {
+        let mut text = String::new();
+        for (index, (record, at_ms)) in lines.iter().enumerate() {
+            let mut line = record.clone();
+            line["v"] = 1.into();
+            line["seq"] = (index + 1).into();
+            line["at_ms"] = (*at_ms).into();
+            text.push_str(&format!("{line}\n"));
+        }
+        fs::write(dir.join("journal.jsonl"), text).unwrap();
+    }
+    fn write_outcome(dir: &Path, outcome: &str, finished_at_ms: i64) {
+        fs::write(
+            dir.join("outcome.json"),
+            serde_json::json!({"v":1,"outcome":outcome,"finished_at_ms":finished_at_ms,
+                "summary":summary()})
+            .to_string(),
+        )
+        .unwrap();
+    }
+
+    impl Yard {
+        fn new() -> Self {
+            let temp = tempfile::tempdir().unwrap();
+            let repo = temp.path().join("repo");
+            fs::create_dir(&repo).unwrap();
+            git(&repo, &["init", "-b", "main"]);
+            fs::write(repo.join("base.txt"), "base\n").unwrap();
+            fs::write(repo.join(".gitignore"), "*.env\ntarget\n").unwrap();
+            git(&repo, &["add", "."]);
+            git(&repo, &["commit", "-m", "base"]);
+            let runs = temp.path().join("runs");
+            fs::create_dir(&runs).unwrap();
+            Self {
+                _temp: temp,
+                repo,
+                runs,
+                made: Cell::new(0),
+            }
+        }
+        /// A run folder whose journal holds a start and then `rest`.
+        fn run_with(&self, rest: &[(Value, i64)]) -> Run {
+            let number = self.made.get() + 1;
+            self.made.set(number);
+            let id = format!("01ARZ3NDEKTSV4RRFFQ69G5F{number:02}");
+            let dir = self.runs.join(&id);
+            fs::create_dir(&dir).unwrap();
+            fs::write(dir.join("run.lock"), "").unwrap();
+            fs::write(
+                dir.join("launch.json"),
+                serde_json::json!({"cwd": self.repo}).to_string(),
+            )
+            .unwrap();
+            fs::write(
+                dir.join("manifest.json"),
+                serde_json::json!({"v":1,"run_id":id,"created_at_ms":1000,
+                    "workflow":{"name":"fixture","script_sha256":"b".repeat(64)},"args":null,
+                    "started_at_ms":i64::from(number),"seed":7,"profile":"fixture",
+                    "on_unknown":"wait","talaria_version":"0.7.0","hermes":{},"roster":{},
+                    "approval_policy":{}})
+                .to_string(),
+            )
+            .unwrap();
+            let mut lines = vec![(
+                serde_json::json!({"t":"run_started","run_id":id,"script_sha256":"b".repeat(64)}),
+                1000,
+            )];
+            lines.extend(rest.iter().cloned());
+            write_journal(&dir, &lines);
+            Run { id, dir }
+        }
+        /// A run that ended with `outcome` this many days before [`NOW`], as both its journal
+        /// and its outcome file record it.
+        fn ended(&self, outcome: &str, days_ago: i64) -> Run {
+            let at = NOW - days_ago * DAY;
+            let run = self.run_with(&[(
+                serde_json::json!({"t":"run_finished","outcome":outcome,"summary":summary()}),
+                at,
+            )]);
+            write_outcome(&run.dir, outcome, at);
+            run
+        }
+        fn completed(&self, days_ago: i64) -> Run {
+            self.ended("completed", days_ago)
+        }
+        fn tree(&self, run: &Run, digit: char) -> PathBuf {
+            GitWorktrees::new(run.dir.clone(), self.repo.clone(), run.id.clone())
+                .for_call(&digit.to_string().repeat(64), 0)
+                .unwrap()
+        }
+        fn branch(run: &Run, digit: char) -> String {
+            format!("talaria/wf/{}/{}-0", run.id, digit.to_string().repeat(64))
+        }
+        fn sidecar(run: &Run, digit: char) -> PathBuf {
+            run.dir
+                .join("worktrees")
+                .join(format!("{}-0.json", digit.to_string().repeat(64)))
+        }
+        fn has_branch(&self, name: &str) -> bool {
+            !git(&self.repo, &["branch", "--list", name]).is_empty()
+        }
+        fn tip(&self, name: &str) -> String {
+            git(&self.repo, &["rev-parse", &format!("refs/heads/{name}")])
+        }
+        /// Save a snapshot branch for the worktree of `run`, as a failed agent's leftovers get.
+        fn save(&self, run: &Run, digit: char) -> String {
+            let branch = Self::branch(run, digit);
+            let saved = format!("{branch}{}", crate::worktree::SAVED_SUFFIX);
+            git(&self.repo, &["branch", &saved, &branch]);
+            saved
+        }
+        fn prune(&self, apply: bool) -> PruneReport {
+            prune(&self.runs, WEEK, apply, NOW)
+        }
+    }
+    fn hold(run: &Run) -> File {
+        let holder = File::options()
+            .read(true)
+            .write(true)
+            .open(run.dir.join("run.lock"))
+            .unwrap();
+        holder.try_lock().unwrap();
+        holder
+    }
+    /// Let a held lock go at once. Closing the file alone can leave it held for a moment,
+    /// while a child process another test is starting still has the file.
+    fn let_go(holder: File) {
+        holder.unlock().unwrap();
+    }
+    fn entry<'a>(report: &'a PruneReport, tree: &Path) -> &'a PruneEntry {
+        report
+            .entries
+            .iter()
+            .find(|e| e.entry.worktree.path == tree)
+            .unwrap_or_else(|| panic!("no entry for {}: {report:?}", tree.display()))
+    }
+    fn said(entry: &PruneEntry) -> String {
+        entry.entry.reasons.join("; ")
+    }
+    fn kept(report: &PruneReport, tree: &Path, why: &str) {
+        let entry = entry(report, tree);
+        assert_eq!(
+            entry.entry.action,
+            CleanupAction::Kept,
+            "{}: {entry:?}",
+            tree.display()
+        );
+        assert!(
+            said(entry).contains(why),
+            "wanted '{why}' in '{}'",
+            said(entry)
+        );
+    }
+
+    #[test]
+    fn only_old_clean_merged_worktrees_of_completed_runs_are_pruned_and_the_rest_say_why() {
+        let y = Yard::new();
+        let old = y.completed(8);
+        let old_tree = y.tree(&old, 'a');
+        let recent = y.completed(2);
+        let recent_tree = y.tree(&recent, 'a');
+        let dirty = y.completed(30);
+        let dirty_tree = y.tree(&dirty, 'a');
+        fs::write(dirty_tree.join("base.txt"), "edited\n").unwrap();
+        let untracked = y.completed(30);
+        let untracked_tree = y.tree(&untracked, 'a');
+        fs::write(untracked_tree.join("new.txt"), "x").unwrap();
+        let ignored = y.completed(30);
+        let ignored_tree = y.tree(&ignored, 'a');
+        fs::write(ignored_tree.join("local.env"), "KEY=1").unwrap();
+        let unmerged = y.completed(30);
+        let unmerged_tree = y.tree(&unmerged, 'a');
+        git(&unmerged_tree, &["commit", "--allow-empty", "-m", "work"]);
+        let failed = y.ended("failed", 30);
+        let failed_tree = y.tree(&failed, 'a');
+        let failed_saved = y.save(&failed, 'a');
+        let aborted = y.ended("aborted", 30);
+        let aborted_tree = y.tree(&aborted, 'a');
+        let aborted_saved = y.save(&aborted, 'a');
+        let with_failures = y.ended("completed_with_failures", 30);
+        let with_failures_tree = y.tree(&with_failures, 'a');
+        let over_budget = y.ended("budget_exhausted", 30);
+        let over_budget_tree = y.tree(&over_budget, 'a');
+        let parked = y.run_with(&[(intent(), 2000), (attention(), 3000)]);
+        let parked_tree = y.tree(&parked, 'a');
+        let interrupted = y.run_with(&[(intent(), 2000)]);
+        let interrupted_tree = y.tree(&interrupted, 'a');
+        let running = y.run_with(&[(intent(), 2000)]);
+        let running_tree = y.tree(&running, 'a');
+        let _runner = hold(&running);
+        let locked = y.completed(30);
+        let locked_tree = y.tree(&locked, 'a');
+        let _closing = hold(&locked);
+        let lockless = y.completed(30);
+        let lockless_tree = y.tree(&lockless, 'a');
+        fs::remove_file(lockless.dir.join("run.lock")).unwrap();
+        let no_outcome = y.completed(30);
+        let no_outcome_tree = y.tree(&no_outcome, 'a');
+        fs::remove_file(no_outcome.dir.join("outcome.json")).unwrap();
+        let torn_outcome = y.completed(30);
+        let torn_outcome_tree = y.tree(&torn_outcome, 'a');
+        fs::write(torn_outcome.dir.join("outcome.json"), "{\"v\":1,").unwrap();
+        let timeless = y.completed(30);
+        let timeless_tree = y.tree(&timeless, 'a');
+        write_outcome(&timeless.dir, "completed", 0);
+        let undated = y.run_with(&[(
+            serde_json::json!({"t":"run_finished","outcome":"completed","summary":summary()}),
+            0,
+        )]);
+        write_outcome(&undated.dir, "completed", NOW - 30 * DAY);
+        let undated_tree = y.tree(&undated, 'a');
+        let future = y.completed(-1);
+        let future_tree = y.tree(&future, 'a');
+        let disputed = y.completed(30);
+        let disputed_tree = y.tree(&disputed, 'a');
+        write_outcome(&disputed.dir, "failed", NOW - 30 * DAY);
+        let repaired = y.completed(30);
+        let repaired_tree = y.tree(&repaired, 'a');
+        let repaired_saved = y.save(&repaired, 'a');
+        let switched = y.completed(30);
+        let switched_tree = y.tree(&switched, 'a');
+        git(&switched_tree, &["switch", "-c", "agent-own"]);
+        let detached = y.completed(30);
+        let detached_tree = y.tree(&detached, 'a');
+        git(&detached_tree, &["switch", "--detach"]);
+        // The script returned while one agent still waited for an answer.
+        let at = NOW - 30 * DAY;
+        let waiting = y.run_with(&[
+            (intent(), 2000),
+            (attention(), 3000),
+            (
+                serde_json::json!({"t":"run_finished","outcome":"completed","summary":summary()}),
+                at,
+            ),
+        ]);
+        write_outcome(&waiting.dir, "completed", at);
+        let waiting_tree = y.tree(&waiting, 'a');
+        // A run that never used worktrees is not part of a prune at all.
+        let plain = y.completed(30);
+
+        let all = [
+            (&old, &old_tree),
+            (&recent, &recent_tree),
+            (&dirty, &dirty_tree),
+            (&untracked, &untracked_tree),
+            (&ignored, &ignored_tree),
+            (&unmerged, &unmerged_tree),
+            (&failed, &failed_tree),
+            (&aborted, &aborted_tree),
+            (&with_failures, &with_failures_tree),
+            (&over_budget, &over_budget_tree),
+            (&parked, &parked_tree),
+            (&interrupted, &interrupted_tree),
+            (&running, &running_tree),
+            (&locked, &locked_tree),
+            (&lockless, &lockless_tree),
+            (&no_outcome, &no_outcome_tree),
+            (&torn_outcome, &torn_outcome_tree),
+            (&timeless, &timeless_tree),
+            (&undated, &undated_tree),
+            (&future, &future_tree),
+            (&disputed, &disputed_tree),
+            (&repaired, &repaired_tree),
+            (&switched, &switched_tree),
+            (&detached, &detached_tree),
+            (&waiting, &waiting_tree),
+        ];
+        let saved = [&failed_saved, &aborted_saved, &repaired_saved];
+        let saved_tips: Vec<String> = saved.iter().map(|name| y.tip(name)).collect();
+        let intact = |skip: Option<&Path>| {
+            for (run, tree) in all {
+                if Some(tree.as_path()) == skip {
+                    continue;
+                }
+                assert!(tree.exists(), "{} is gone", tree.display());
+                assert!(y.has_branch(&Yard::branch(run, 'a')), "{}", run.id);
+                assert!(Yard::sidecar(run, 'a').exists(), "{}", run.id);
+            }
+            assert!(y.has_branch("agent-own"));
+            let tips: Vec<String> = saved.iter().map(|name| y.tip(name)).collect();
+            assert_eq!(tips, saved_tips, "a saved branch moved");
+        };
+        let check_kept = |report: &PruneReport| {
+            kept(
+                report,
+                &recent_tree,
+                "the run finished 2 days ago; only runs that finished at least 7 days ago are pruned",
+            );
+            kept(
+                report,
+                &dirty_tree,
+                "1 uncommitted changed file in the folder",
+            );
+            kept(
+                report,
+                &untracked_tree,
+                "1 uncommitted changed file in the folder",
+            );
+            kept(
+                report,
+                &ignored_tree,
+                "holds 1 ignored file or folder that removal would delete",
+            );
+            kept(
+                report,
+                &unmerged_tree,
+                "1 commit not contained in the source checkout's HEAD",
+            );
+            kept(
+                report,
+                &failed_tree,
+                "the run did not complete (status failed)",
+            );
+            kept(
+                report,
+                &aborted_tree,
+                "the run did not complete (status aborted)",
+            );
+            kept(
+                report,
+                &with_failures_tree,
+                "the run did not complete (status completed with failures)",
+            );
+            kept(
+                report,
+                &over_budget_tree,
+                "the run did not complete (status budget exhausted)",
+            );
+            kept(
+                report,
+                &parked_tree,
+                "the run did not complete (status parked)",
+            );
+            kept(
+                report,
+                &interrupted_tree,
+                "the run did not complete (status interrupted)",
+            );
+            kept(
+                report,
+                &running_tree,
+                "a runner holds the run (status running)",
+            );
+            kept(report, &locked_tree, "a runner holds the run's lock");
+            kept(
+                report,
+                &lockless_tree,
+                "the run has no run.lock, so Talaria cannot tell that no runner is working on it",
+            );
+            kept(
+                report,
+                &no_outcome_tree,
+                "the run's finish time cannot be read: outcome.json is missing",
+            );
+            kept(
+                report,
+                &torn_outcome_tree,
+                "the run's finish time cannot be read: outcome.json cannot be read",
+            );
+            kept(
+                report,
+                &timeless_tree,
+                "the run's finish time cannot be read: outcome.json carries no finish time",
+            );
+            kept(
+                report,
+                &undated_tree,
+                "the run's finish time cannot be read: the journal's finish record carries no time",
+            );
+            kept(
+                report,
+                &future_tree,
+                "the run's finish time cannot be read: it is in the future",
+            );
+            kept(
+                report,
+                &disputed_tree,
+                "outcome.json says failed where the journal says completed",
+            );
+            kept(
+                report,
+                &repaired_tree,
+                &format!("saved branch {repaired_saved} holds work an agent left uncommitted"),
+            );
+            kept(
+                report,
+                &switched_tree,
+                "the folder has branch agent-own checked out, not the branch the run made for it",
+            );
+            kept(
+                report,
+                &detached_tree,
+                "the folder does not have the branch the run made for it checked out",
+            );
+            kept(
+                report,
+                &waiting_tree,
+                "1 agent of the run is still waiting for an answer",
+            );
+            for entry in &report.entries {
+                if entry.entry.action == CleanupAction::Kept {
+                    assert!(
+                        entry.entry.reasons.iter().all(|reason| !reason.is_empty())
+                            && !entry.entry.reasons.is_empty(),
+                        "a kept entry without a reason: {entry:?}"
+                    );
+                }
+            }
+        };
+
+        // A preview decides everything and changes nothing.
+        let preview = y.prune(false);
+        assert!(preview.warnings.is_empty(), "{:?}", preview.warnings);
+        assert_eq!(preview.entries.len(), all.len());
+        let would = entry(&preview, &old_tree);
+        assert_eq!(would.entry.action, CleanupAction::WouldRemove, "{would:?}");
+        assert_eq!(would.entry.deleted_branches, [Yard::branch(&old, 'a')]);
+        assert_eq!(would.run_status, RunStatus::Completed);
+        assert_eq!(would.finished_at_ms, Some(NOW - 8 * DAY));
+        assert_eq!(would.entry.worktree.agent.as_deref(), None);
+        assert_eq!(
+            preview
+                .entries
+                .iter()
+                .filter(|e| e.entry.action != CleanupAction::Kept)
+                .count(),
+            1
+        );
+        check_kept(&preview);
+        assert_eq!(
+            entry(&preview, &recent_tree).finished_at_ms,
+            Some(NOW - 2 * DAY)
+        );
+        assert_eq!(entry(&preview, &failed_tree).run_status, RunStatus::Failed);
+        intact(None);
+        // The preview is the same however often it is asked for.
+        assert_eq!(y.prune(false), preview);
+        intact(None);
+
+        // Applying removes exactly what the preview named.
+        let applied = y.prune(true);
+        assert!(applied.warnings.is_empty(), "{:?}", applied.warnings);
+        assert_eq!(applied.entries.len(), all.len());
+        let removed = entry(&applied, &old_tree);
+        assert_eq!(removed.entry.action, CleanupAction::Removed, "{removed:?}");
+        assert!(!old_tree.exists());
+        assert!(!y.has_branch(&Yard::branch(&old, 'a')));
+        assert!(!Yard::sidecar(&old, 'a').exists());
+        check_kept(&applied);
+        intact(Some(&old_tree));
+        // Nothing else of the pruned run goes: its record of what happened stays readable.
+        assert!(old.dir.join("journal.jsonl").exists());
+        assert!(old.dir.join("outcome.json").exists());
+        assert!(plain.dir.join("journal.jsonl").exists());
+
+        // Applying again finds nothing to remove and changes nothing.
+        let again = y.prune(true);
+        assert_eq!(again.entries.len(), all.len() - 1);
+        assert!(
+            again
+                .entries
+                .iter()
+                .all(|e| e.entry.action == CleanupAction::Kept),
+            "{again:?}"
+        );
+        check_kept(&again);
+        intact(Some(&old_tree));
+        let kept_before: Vec<_> = applied
+            .entries
+            .iter()
+            .filter(|e| e.entry.action == CleanupAction::Kept)
+            .collect();
+        assert_eq!(again.entries.iter().collect::<Vec<_>>(), kept_before);
+    }
+
+    #[test]
+    fn build_output_goes_with_a_pruned_worktree_and_an_unproven_folder_keeps_it() {
+        let y = Yard::new();
+        // A build folder that carries the marker cargo writes into one.
+        let built = y.completed(30);
+        let built_tree = y.tree(&built, 'a');
+        fs::create_dir(built_tree.join("target")).unwrap();
+        fs::write(built_tree.join("target/CACHEDIR.TAG"), "x").unwrap();
+        fs::write(built_tree.join("target/out.bin"), "x").unwrap();
+        // A folder with the same name and nothing that shows what it is.
+        let unproven = y.completed(30);
+        let unproven_tree = y.tree(&unproven, 'a');
+        fs::create_dir(unproven_tree.join("target")).unwrap();
+        fs::write(unproven_tree.join("target/notes.txt"), "x").unwrap();
+
+        let preview = y.prune(false);
+        let would = entry(&preview, &built_tree);
+        assert_eq!(would.entry.action, CleanupAction::WouldRemove, "{would:?}");
+        assert_eq!(
+            would.entry.discarded,
+            ["1 verified build output folder deleted with the folder"]
+        );
+        kept(
+            &preview,
+            &unproven_tree,
+            "holds 1 ignored file or folder that removal would delete (not verified build output)",
+        );
+        assert!(built_tree.join("target/out.bin").exists());
+
+        let applied = y.prune(true);
+        let removed = entry(&applied, &built_tree);
+        assert_eq!(removed.entry.action, CleanupAction::Removed, "{removed:?}");
+        assert_eq!(removed.entry.discarded, would.entry.discarded);
+        assert!(!built_tree.exists());
+        kept(&applied, &unproven_tree, "not verified build output");
+        assert!(unproven_tree.join("target/notes.txt").exists());
+    }
+
+    #[test]
+    fn an_entry_carries_its_action_and_reasons_as_json() {
+        let y = Yard::new();
+        let old = y.completed(8);
+        let old_tree = y.tree(&old, 'a');
+        let recent = y.completed(2);
+        let recent_tree = y.tree(&recent, 'a');
+        let body = serde_json::to_value(y.prune(false)).unwrap();
+        let rows = body["entries"].as_array().unwrap();
+        let row = |tree: &Path| {
+            rows.iter()
+                .find(|row| row["path"] == tree.to_string_lossy().as_ref())
+                .unwrap()
+        };
+        let would = row(&old_tree);
+        assert_eq!(would["action"], "would_remove", "{would}");
+        assert_eq!(would["run_id"], old.id.as_str());
+        assert_eq!(would["run_status"], "completed");
+        assert_eq!(would["finished_at_ms"], NOW - 8 * DAY);
+        assert_eq!(would["reasons"], serde_json::json!([]));
+        assert_eq!(
+            would["deleted_branches"],
+            serde_json::json!([Yard::branch(&old, 'a')])
+        );
+        let kept = row(&recent_tree);
+        assert_eq!(kept["action"], "kept", "{kept}");
+        assert_eq!(
+            kept["reasons"],
+            serde_json::json!([
+                "the run finished 2 days ago; only runs that finished at least 7 days ago are pruned"
+            ])
+        );
+        assert_eq!(body["warnings"], serde_json::json!([]));
+    }
+
+    #[test]
+    fn a_shorter_age_prunes_younger_runs_and_no_age_prunes_every_completed_one() {
+        let y = Yard::new();
+        let recent = y.completed(2);
+        let recent_tree = y.tree(&recent, 'a');
+        let hour = Duration::from_secs(3600);
+        let fresh = y.run_with(&[(
+            serde_json::json!({"t":"run_finished","outcome":"completed","summary":summary()}),
+            NOW - 90 * 60_000,
+        )]);
+        write_outcome(&fresh.dir, "completed", NOW - 90 * 60_000);
+        let fresh_tree = y.tree(&fresh, 'a');
+
+        let report = prune(&y.runs, 3 * 24 * hour, true, NOW);
+        kept(
+            &report,
+            &recent_tree,
+            "the run finished 2 days ago; only runs that finished at least 3 days ago are pruned",
+        );
+        let report = prune(&y.runs, 36 * hour, true, NOW);
+        assert_eq!(
+            entry(&report, &recent_tree).entry.action,
+            CleanupAction::Removed
+        );
+        kept(
+            &report,
+            &fresh_tree,
+            "the run finished 1 hour 30 minutes ago; only runs that finished at least 1 day 12 hours ago are pruned",
+        );
+        let report = prune(&y.runs, Duration::ZERO, true, NOW);
+        assert_eq!(
+            entry(&report, &fresh_tree).entry.action,
+            CleanupAction::Removed
+        );
+        assert!(!fresh_tree.exists() && !recent_tree.exists());
+    }
+
+    #[test]
+    fn a_candidate_that_changes_between_the_preview_and_the_removal_is_kept_with_the_reason() {
+        let y = Yard::new();
+        let run = y.completed(30);
+        let tree = y.tree(&run, 'a');
+        let would = |report: &PruneReport| entry(report, &tree).entry.action;
+        assert_eq!(would(&y.prune(false)), CleanupAction::WouldRemove);
+
+        // A runner takes the run after the preview.
+        let runner = hold(&run);
+        kept(&y.prune(true), &tree, "a runner holds the run's lock");
+        assert!(tree.exists());
+        let_go(runner);
+
+        // An ignored file appears in the folder after the preview.
+        assert_eq!(would(&y.prune(false)), CleanupAction::WouldRemove);
+        fs::write(tree.join("local.env"), "KEY=1").unwrap();
+        kept(
+            &y.prune(true),
+            &tree,
+            "holds 1 ignored file or folder that removal would delete",
+        );
+        assert!(tree.join("local.env").exists());
+        fs::remove_file(tree.join("local.env")).unwrap();
+
+        // A saved branch appears after the preview.
+        assert_eq!(would(&y.prune(false)), CleanupAction::WouldRemove);
+        let saved = y.save(&run, 'a');
+        let tip = y.tip(&saved);
+        kept(
+            &y.prune(true),
+            &tree,
+            "holds work an agent left uncommitted",
+        );
+        assert!(tree.exists());
+        assert_eq!(y.tip(&saved), tip);
+        git(&y.repo, &["branch", "-D", &saved]);
+
+        // The run is resumed and fails after the preview.
+        assert_eq!(would(&y.prune(false)), CleanupAction::WouldRemove);
+        let ended = fs::read(run.dir.join("journal.jsonl")).unwrap();
+        let outcome = fs::read(run.dir.join("outcome.json")).unwrap();
+        write_journal(
+            &run.dir,
+            &[
+                (
+                    serde_json::json!({"t":"run_started","run_id":run.id,
+                        "script_sha256":"b".repeat(64)}),
+                    1000,
+                ),
+                (
+                    serde_json::json!({"t":"run_finished","outcome":"failed","summary":summary()}),
+                    NOW - 30 * DAY,
+                ),
+            ],
+        );
+        kept(
+            &y.prune(true),
+            &tree,
+            "the run did not complete (status failed)",
+        );
+        assert!(tree.exists());
+        fs::write(run.dir.join("journal.jsonl"), ended).unwrap();
+        fs::write(run.dir.join("outcome.json"), outcome).unwrap();
+
+        // Left alone, it goes.
+        assert_eq!(would(&y.prune(true)), CleanupAction::Removed);
+        assert!(!tree.exists());
+    }
+
+    /// Prune with `apply`, running `once` when the first worktree comes up for its checks.
+    fn prune_and(y: &Yard, once: impl FnOnce()) -> PruneReport {
+        let mut once = Some(once);
+        prune_observed(&y.runs, WEEK, true, NOW, &mut |_| {
+            if let Some(act) = once.take() {
+                act();
+            }
+        })
+    }
+
+    #[test]
+    fn each_worktree_is_examined_again_right_before_its_own_removal() {
+        let y = Yard::new();
+        let run = y.completed(30);
+        let (first, second) = (y.tree(&run, 'a'), y.tree(&run, 'b'));
+        // While the first worktree is being decided, the second one gains an ignored file.
+        let report = prune_and(&y, || {
+            fs::write(second.join("local.env"), "KEY=1").unwrap();
+        });
+        assert_eq!(entry(&report, &first).entry.action, CleanupAction::Removed);
+        kept(
+            &report,
+            &second,
+            "holds 1 ignored file or folder that removal would delete",
+        );
+        assert!(!first.exists());
+        assert!(second.join("local.env").exists());
+        assert!(y.has_branch(&Yard::branch(&run, 'b')));
+    }
+
+    #[test]
+    fn a_saved_branch_that_appears_while_pruning_keeps_its_worktree() {
+        let y = Yard::new();
+        let run = y.completed(30);
+        let (first, second) = (y.tree(&run, 'a'), y.tree(&run, 'b'));
+        let saved = Cell::new(None);
+        let report = prune_and(&y, || {
+            let name = y.save(&run, 'b');
+            saved.set(Some((y.tip(&name), name)));
+        });
+        let (tip, name) = saved.take().unwrap();
+        assert_eq!(entry(&report, &first).entry.action, CleanupAction::Removed);
+        kept(
+            &report,
+            &second,
+            &format!("saved branch {name} holds work an agent left uncommitted"),
+        );
+        assert!(second.exists());
+        assert_eq!(y.tip(&name), tip);
+    }
+
+    #[test]
+    fn a_run_whose_record_changes_while_pruning_keeps_every_worktree_still_there() {
+        // The journal grows: the run is no longer the one that was judged.
+        let y = Yard::new();
+        let run = y.completed(30);
+        let (first, second) = (y.tree(&run, 'a'), y.tree(&run, 'b'));
+        let report = prune_and(&y, || {
+            let mut journal = fs::read_to_string(run.dir.join("journal.jsonl")).unwrap();
+            journal.push_str(
+                &serde_json::json!({"v":1,"seq":3,"at_ms":NOW,"t":"run_resumed",
+                    "script_sha256":"b".repeat(64)})
+                .to_string(),
+            );
+            journal.push('\n');
+            fs::write(run.dir.join("journal.jsonl"), journal).unwrap();
+        });
+        for tree in [&first, &second] {
+            kept(
+                &report,
+                tree,
+                "the run's journal changed while its worktrees were pruned",
+            );
+            assert!(tree.exists());
+        }
+
+        // The outcome file changes.
+        let y = Yard::new();
+        let run = y.completed(30);
+        let (first, second) = (y.tree(&run, 'a'), y.tree(&run, 'b'));
+        let report = prune_and(&y, || write_outcome(&run.dir, "failed", NOW - 30 * DAY));
+        for tree in [&first, &second] {
+            kept(
+                &report,
+                tree,
+                "the run's outcome.json changed while its worktrees were pruned",
+            );
+            assert!(tree.exists());
+        }
+
+        // The lock file is replaced, so the lock this prune holds no longer guards the run.
+        #[cfg(unix)]
+        {
+            let y = Yard::new();
+            let run = y.completed(30);
+            let (first, second) = (y.tree(&run, 'a'), y.tree(&run, 'b'));
+            let report = prune_and(&y, || {
+                fs::remove_file(run.dir.join("run.lock")).unwrap();
+                fs::write(run.dir.join("run.lock"), "").unwrap();
+            });
+            for tree in [&first, &second] {
+                kept(&report, tree, "the run's lock file was replaced");
+                assert!(tree.exists());
+            }
+        }
+    }
+
+    #[test]
+    fn a_prune_frees_each_runs_lock_and_reports_a_run_it_cannot_look_into() {
+        let y = Yard::new();
+        let run = y.completed(30);
+        y.tree(&run, 'a');
+        let unreadable = y.completed(30);
+        y.tree(&unreadable, 'a');
+        fs::remove_file(unreadable.dir.join("launch.json")).unwrap();
+        for apply in [false, true] {
+            let report = y.prune(apply);
+            assert_eq!(
+                report.warnings,
+                [format!(
+                    "run {}: cannot read launch.json: No such file or directory (os error 2)",
+                    unreadable.id
+                )],
+            );
+            for run in [&run, &unreadable] {
+                let_go(hold(run));
+            }
+        }
+    }
+
+    #[test]
+    fn spans_are_written_in_their_two_largest_units() {
+        let minute = 60_000;
+        for (ms, text) in [
+            (0, "less than a minute"),
+            (59_999, "less than a minute"),
+            (minute, "1 minute"),
+            (90 * minute, "1 hour 30 minutes"),
+            (24 * 60 * minute, "1 day"),
+            (36 * 60 * minute, "1 day 12 hours"),
+            (7 * DAY, "7 days"),
+            (2 * DAY + 3 * 60 * minute + 10 * minute, "2 days 3 hours"),
+            (DAY + 5 * minute, "1 day 5 minutes"),
+        ] {
+            assert_eq!(span_text(ms), text, "{ms}");
+        }
     }
 }

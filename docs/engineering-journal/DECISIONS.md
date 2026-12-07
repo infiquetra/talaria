@@ -6232,6 +6232,16 @@ records read as a whole. Whole-stream compression would make a live reader
 depend on compressor state. Revisit the format if measured storage pressure
 warrants an independently readable block index.
 
+## 2026-12-07 — Bulk worktree prune shows first and is stricter than removing one run's worktrees
+
+**Decision.** `talaria workflow worktrees prune` changes nothing unless `--apply` is given, takes no `--force`, and removes a worktree only when its run's status is `completed`, no runner can be on the run (prune holds `run.lock` itself, and a missing or untestable lock keeps the run), the run finished at least the asked age ago (seven days unless `--older-than` says otherwise), the folder passes the unforced checks of `worktrees remove`, the folder still has the run's own branch checked out, and no saved branch exists for it. The finish time is the later of the journal's `run_finished` time and `outcome.json`'s, and both must be readable and agree that the run completed.
+
+**Why.** One command that covers every run cannot ask a person about each run, so every doubt has to keep the worktree and say why. A preview that is the default makes the destructive form the one that has to be typed. Requiring both finish records means a run with a damaged record is never treated as older than it may be.
+
+**Rejected.** Pruning automatically when a run ends: the worktrees exist to be reviewed after the run. A `--force` for prune: forcing is a decision about one run's work, which `worktrees remove <run> --force` already serves. Pruning failed, aborted or partly failed runs: their worktrees and saved branches are the evidence of what went wrong. Trusting one finish record alone: either can be missing or damaged by itself. Removing a folder an agent switched to another branch, as `worktrees remove` does when that branch is merged: it deletes a branch outside `talaria/wf/<run-id>/`, which a command that covers every run should never do. Keeping every worktree that holds ignored files: build folders are what makes old worktrees large, and the existing check that verifies a build folder before deleting it applies here unchanged.
+
+**Revisit when.** Operators report verified build output they wanted kept, saved branches get a lifetime of their own, or a run status other than `completed` turns out to be safe to prune.
+
 ## 2026-12-07 — The admission gate is a field of the run summary, present only while a runner holds the run
 
 **Decision.** `RunSummary` carries `gate`: `paused` while a pause request the runner honours is published, `open` otherwise, and absent (`null` in JSON) when no runner holds or is starting the run. `workflow list` prints `gate paused` after the status and prints nothing for an open gate. `workflow pause` and `workflow unpause` act only on a run a runner holds or is starting; a finished run and a run without a runner are refused, and a request found on a finished run is removed.

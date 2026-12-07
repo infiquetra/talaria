@@ -9946,6 +9946,14 @@ the way to the side effect; never substitute the currently focused object.
 
 **Generalizable rule.** Keep draft-grammar eligibility predicates in `talaria-core` and call the shared predicate from every app and CLI routing gate rather than duplicating string-prefix checks.
 
+## 2026-12-07 — A file lock released only by closing its file can stay held while another thread starts a child process
+
+**Evidence.** Issue #819. `prune_tests::a_candidate_that_changes_between_the_preview_and_the_removal_is_kept_with_the_reason` in `crates/talaria-workflow/src/runner/worktrees.rs` failed once in seven runs under `cargo test`: after the test dropped the file that held `run.lock`, the next prune still reported "a runner holds the run's lock". A standalone probe (four threads starting `true` in a loop while the main thread locks a file, closes it, reopens it and tries the lock) found the lock still held in 1,040 of 3,000 rounds when the file was only closed, and in 0 of 3,000 when it was unlocked first. With `File::unlock` before every close in the tests and on the early returns of `judge_completed`, 25 of 25 repeat runs of the 86 pause, prune and worktree unit tests passed.
+
+**Mechanism.** A file lock belongs to the open file, not to the descriptor that took it. A child process forked by any thread holds a copy of every descriptor until it replaces itself with the new program, and only then does close-on-exec drop the copy. Closing the file in the parent during that window leaves the lock held by the child's copy. The test binary runs tests on threads, and the worktree tests start `git` constantly, so the window is hit often.
+
+**Generalizable rule.** Release a file lock with an explicit unlock before closing the file; closing alone is not a release in a process that starts child processes from other threads.
+
 ## 2026-12-07 — A request file its reader clears exactly once needs a recheck by every writer
 
 **Evidence.** Issue #819. `request_pause` in `crates/talaria-workflow/src/runner/control.rs` and the test `gate_tests::a_run_that_ends_while_its_pause_is_written_keeps_no_request`, which ends the run between the publication of `control/pause.json` and the publisher's last check.
@@ -9953,3 +9961,11 @@ the way to the side effect; never substitute the currently focused object.
 **Mechanism.** A runner records the end of its run and then removes the pause and stop requests it can see, once (`clear_transient_controls` in `crates/talaria-workflow/src/runner/execute.rs`). A command that checks "is the run live" and then writes the request can pass its check before the end is recorded and write after the runner's one clean-up, which leaves a pause request on a finished run for ever. Checking first cannot close this, because the check and the write are two steps.
 
 **Generalizable rule.** When the reader of a shared request file cleans it up exactly once, every writer checks the state again after writing and takes its own request back when the reader has already gone.
+
+## 2026-12-07 — The run summary cannot be read while the reader holds the run's own lock
+
+**Evidence.** Issue #819. `judge` and `read_held` in `crates/talaria-workflow/src/runner/worktrees.rs`: the status comes from `summarize_run` before `run.lock` is taken, and what it said is then read again from `journal.jsonl` and `outcome.json` with the lock held. `prune_tests::a_run_whose_record_changes_while_pruning_keeps_every_worktree_still_there` changes each record, and replaces the lock file, between the judgment and a removal.
+
+**Mechanism.** `summarize_run` learns whether a runner is there by trying the run's lock, so a process that already holds the lock reads its own run as running. The status therefore has to be read first, without the lock, and a status read without the lock is stale by the time the lock is held. Reading the records a second time under the lock is what makes the judgment hold, and comparing them again before each removal covers a writer that does not honour the lock.
+
+**Generalizable rule.** A decision that will be acted on under a lock is made from what is read under that lock; a summary read before the lock only selects candidates.
