@@ -137,9 +137,42 @@ pub fn slow_fetch_git(dir: &Path, secs: u64) -> PathBuf {
 /// A wrapper that, on the first `worktree add`, creates the destination folder with a file in it,
 /// then runs git. Git accepts an empty existing folder, so the file is what makes it refuse.
 pub fn race_git(dir: &Path) -> PathBuf {
-    let body = r#"#!/bin/sh
+    race_git_with(dir, "race-git", true, CLAIM_FOLDER)
+}
+
+/// The same claim before every `worktree add`, so the one retry loses its folder as well.
+pub fn always_claimed_git(dir: &Path) -> PathBuf {
+    race_git_with(dir, "always-claimed-git", false, CLAIM_FOLDER)
+}
+
+/// A wrapper that, on the first `worktree add`, creates `branch` at `tip`, then runs git:
+/// another launch took the branch name after the names were listed.
+pub fn branch_race_git(dir: &Path, branch: &str, tip: &str) -> PathBuf {
+    let setup = format!("git branch -- '{branch}' '{tip}' >/dev/null 2>&1");
+    race_git_with(dir, "branch-race-git", true, &setup)
+}
+
+/// A wrapper that, on the first `worktree add`, checks `branch` out at `tip` in a new
+/// worktree at `elsewhere`, then runs git.
+pub fn checked_out_race_git(dir: &Path, branch: &str, tip: &str, elsewhere: &Path) -> PathBuf {
+    let setup = format!(
+        "git worktree add --no-track -b '{branch}' '{}' '{tip}' >/dev/null 2>&1",
+        elsewhere.display()
+    );
+    race_git_with(dir, "checked-out-race-git", true, &setup)
+}
+
+/// Claims the destination folder: `$dest` is the path the `worktree add` names.
+const CLAIM_FOLDER: &str = "mkdir -p -- \"$dest\"\n    : > \"$dest/.claimed\"";
+
+/// A wrapper that runs `setup` before a `worktree add`, then runs git. `setup` is shell text
+/// that may read `$dest`, the destination path. With `once`, only the first add runs it.
+fn race_git_with(dir: &Path, name: &str, once: bool, setup: &str) -> PathBuf {
+    let guard = if once { "[ ! -e \"$mark\" ]" } else { "true" };
+    let body = format!(
+        r#"#!/bin/sh
 mark="$0.once"
-if [ ! -e "$mark" ]; then
+if {guard}; then
   prev=""
   add=0
   for arg in "$@"; do
@@ -150,21 +183,21 @@ if [ ! -e "$mark" ]; then
   done
   if [ "$add" = 1 ]; then
     last=""
-    prev=""
+    dest=""
     for arg in "$@"; do
-      prev=$last
+      dest=$last
       last=$arg
     done
-    if [ -n "$prev" ]; then
-      mkdir -p -- "$prev"
-      : > "$prev/.claimed"
-    fi
     : > "$mark"
+    if [ -n "$dest" ]; then
+    {setup}
+    fi
   fi
 fi
 exec git "$@"
-"#;
-    write_script(dir, "race-git", body)
+"#
+    );
+    write_script(dir, name, &body)
 }
 
 fn version_ok(text: &str) -> bool {

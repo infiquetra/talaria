@@ -68,6 +68,27 @@ every use of it.
 **Generalizable rule.** Resolve a generated-name collision by changing the newcomer, so no
 existing type name moves.
 
+## 2026-12-06 — `git worktree add -b` creates the branch before it checks the folder
+
+**Evidence.** On Git 2.43.0, `git worktree add -b <branch> <path> <base>`
+against a folder that already holds a file exits 128 and leaves `<branch>`
+behind; `git worktree add --detach <path> <base>` exits 128 and creates
+nothing. `name_race_retries_once` and `name_race_lost_twice_leaves_no_branch`
+failed on the old code with the unused branch still listed.
+[Worktree tests](../../crates/talaria-app/tests/integration/worktree_git.rs) ·
+[creation](../../crates/talaria-app/src/worktree/prepare.rs)
+
+**Mechanism.** The retry assumed a refused add had written nothing, so it
+picked the next name and left the first branch in the repository. Adding the
+tree detached settles who owns the folder before any branch exists. The branch
+is then created inside the tree with `git switch -c`, which refuses a name that
+exists. A cleanup that deletes "its" branch when the tip equals the base commit
+would delete another launch's branch made at that same commit, so a lost branch
+name removes only the detached tree.
+
+**Generalizable rule.** Claim the contested resource first with a command that
+creates nothing else, and delete only what a later step can prove it created.
+
 ## 2026-11-29 — Record a heartbeat timeout before reconnecting
 
 **Evidence.** The heartbeat regression lets one silent connection reconnect,
