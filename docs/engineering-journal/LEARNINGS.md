@@ -2,6 +2,22 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-06 — Stop a background writer before measuring where its output ends
+
+**Evidence.** `runner_execute::resume_does_not_rerun_finished` failed on
+`assertion failed: attach < poll` in 22 of 1,800 runs built from `main` at `60041987`, with
+eight copies running at once. With the snapshot of sent frames taken after the first runner
+is stopped, 800 of 800 runs passed beside 9 failures in 800 runs from `main` under the same
+load ([runner_execute.rs](../../crates/talaria-workflow/tests/integration/runner_execute.rs)).
+
+**Mechanism.** The first runner asks for its turn's receipt every 20 ms until it is stopped.
+The test recorded how many frames had been sent, then stopped that runner, and read every
+later frame as the resumed runner's. A poll sent between those two steps looked like the
+resumed runner polling before it had reattached.
+
+**Generalizable rule.** Stop a background writer before measuring where its output ends;
+a snapshot taken while it still runs is not its last word.
+
 ## 2026-12-06 — Git before 2.53 reports an unborn nested repository in one line, and prints its name as it is
 
 **Evidence.** On Git 2.43.0, `LC_ALL=C git add --all --ignore-errors -- :/` over a worktree

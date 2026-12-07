@@ -1545,11 +1545,13 @@ fn resume_does_not_rerun_finished() {
         });
         let first = key_for(&folder, "first");
         let second = key_for(&folder, "second");
+        // The first runner polls for a receipt until it is stopped, so its frames are counted
+        // only once it has gone. Every frame after them is then the resumed runner's.
+        worker.kill();
         let before = h.wire.frames();
         assert_eq!(count_for(&before, "session.create", &first), 1);
         assert_eq!(count_for(&before, "prompt.submit", &first), 1);
         assert_eq!(count_for(&before, "session.create", &second), 1);
-        worker.kill();
         if drift {
             let staffing = fs::read_to_string(&h.staffing).unwrap().replacen(
                 "model = 'scripted-model'",
