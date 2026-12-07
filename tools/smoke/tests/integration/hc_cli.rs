@@ -3,7 +3,6 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -18,13 +17,23 @@ struct FakeHc {
 
 struct FakeHcBuilder {
     replies: BTreeMap<String, Vec<(&'static str, i32)>>,
+    private_profile: bool,
 }
 
 impl FakeHcBuilder {
     fn new() -> Self {
         Self {
             replies: BTreeMap::new(),
+            private_profile: false,
         }
+    }
+
+    /// For a fake the client is going to kill. A killed process can leave a coverage profile
+    /// cut short, which would spoil the whole run's merge, so this fake writes its profile
+    /// inside its own temporary folder instead of the run's collector.
+    fn killed_by_the_client(mut self) -> Self {
+        self.private_profile = true;
+        self
     }
 
     fn reply(mut self, command: &str, file: &'static str, status: i32) -> Self {
@@ -56,10 +65,23 @@ impl FakeHcBuilder {
 
         let wrapper = root.path().join("hc");
         let fake_exe = PathBuf::from(env!("CARGO_BIN_EXE_fake-hc"));
+        let profile = if self.private_profile {
+            let pattern = root.path().join("profiles").join("%p-%m.profraw");
+            format!(
+                "LLVM_PROFILE_FILE={}\nexport LLVM_PROFILE_FILE\n",
+                shell_quote(&pattern.to_string_lossy())
+            )
+        } else {
+            String::new()
+        };
+        // `exec` keeps the process id, so `pid` names the fake itself.
         let body = format!(
-            "#!/bin/sh\nFAKE_HC_DIR={} exec {} \"$@\"\n",
-            shell_quote(&state_dir.to_string_lossy()),
-            shell_quote(&fake_exe.to_string_lossy()),
+            "#!/bin/sh\nFAKE_HC_DIR={dir}\nexport FAKE_HC_DIR\n{profile}\
+             printf '%s' \"$$\" > \"$FAKE_HC_DIR/pid\"\n\
+             printf '%s' \"$LLVM_PROFILE_FILE\" > \"$FAKE_HC_DIR/profile-target\"\n\
+             exec {exe} \"$@\"\n",
+            dir = shell_quote(&state_dir.to_string_lossy()),
+            exe = shell_quote(&fake_exe.to_string_lossy()),
         );
         write_executable(&wrapper, &body);
 
@@ -87,17 +109,125 @@ impl FakeHc {
     fn env_log(&self) -> Vec<Vec<String>> {
         read_json_lines(&self.state_dir.join("env.log"))
     }
+
+    /// The process id of the last fake this wrapper started.
+    fn pid(&self) -> u32 {
+        fs::read_to_string(self.state_dir.join("pid"))
+            .expect("the wrapper recorded its process id")
+            .parse()
+            .expect("a process id")
+    }
+
+    /// Where the last fake was told to write its coverage profile; empty when nowhere.
+    fn profile_target(&self) -> String {
+        fs::read_to_string(self.state_dir.join("profile-target"))
+            .expect("the wrapper recorded its profile destination")
+    }
+}
+
+/// Whether a process with this id still exists.
+fn process_exists(pid: u32) -> bool {
+    Command::new("kill")
+        .args(["-0", &pid.to_string()])
+        .stderr(std::process::Stdio::null())
+        .status()
+        .expect("run kill -0")
+        .success()
+}
+
+/// The profiles one process left in the run's coverage collector, or `None` when this run is
+/// not collecting coverage. The collector is the folder of this process's own
+/// `LLVM_PROFILE_FILE`; a file belongs to `pid` when its name starts as the pattern does with
+/// the process id filled in.
+fn collector_profiles_of(pid: u32) -> Option<Vec<PathBuf>> {
+    let pattern = PathBuf::from(std::env::var_os("LLVM_PROFILE_FILE")?);
+    let name = pattern.file_name()?.to_str()?;
+    let (before, _) = name.split_once("%p")?;
+    if before.contains('%') {
+        return None;
+    }
+    let prefix = format!("{before}{pid}");
+    let mut found = Vec::new();
+    for entry in fs::read_dir(pattern.parent()?).ok()? {
+        let path = entry.ok()?.path();
+        let file = path.file_name()?.to_string_lossy().into_owned();
+        let next_is_digit = file
+            .strip_prefix(&prefix)
+            .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()));
+        if file.starts_with(&prefix) && !next_is_digit {
+            found.push(path);
+        }
+    }
+    Some(found)
+}
+
+/// The toolchain's `llvm-profdata`, when the component is installed.
+fn llvm_profdata() -> Option<PathBuf> {
+    let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
+    let output = Command::new(rustc)
+        .args(["--print", "target-libdir"])
+        .output()
+        .ok()?;
+    let libdir = PathBuf::from(String::from_utf8(output.stdout).ok()?.trim());
+    let tool = libdir.parent()?.join("bin").join("llvm-profdata");
+    tool.is_file().then_some(tool)
+}
+
+/// A fake that ended on its own left a profile the merge can read, in the collector.
+fn assert_collector_profile_is_readable(pid: u32) {
+    let Some(profiles) = collector_profiles_of(pid) else {
+        return;
+    };
+    assert!(
+        !profiles.is_empty(),
+        "process {pid} ended on its own and left no profile in the collector"
+    );
+    let Some(tool) = llvm_profdata() else {
+        return;
+    };
+    for profile in profiles {
+        let shown = Command::new(&tool)
+            .arg("show")
+            .arg(&profile)
+            .output()
+            .expect("run llvm-profdata");
+        assert!(
+            shown.status.success(),
+            "{}: {}",
+            profile.display(),
+            String::from_utf8_lossy(&shown.stderr)
+        );
+    }
 }
 
 fn shell_quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', "'\\''"))
 }
 
+/// Writes an executable script.
+///
+/// The file is written by a child process, never by this one. Tests run on many threads and
+/// each starts processes; a process started while this one held the script open for writing
+/// would inherit that handle for a moment, and running the script in that moment fails with
+/// "Text file busy".
 fn write_executable(path: &Path, body: &str) {
-    fs::write(path, body).expect("write executable");
-    let mut permissions = fs::metadata(path).expect("stat executable").permissions();
-    permissions.set_mode(0o755);
-    fs::set_permissions(path, permissions).expect("chmod executable");
+    use std::io::Write as _;
+    let mut writer = Command::new("/bin/sh")
+        .args(["-c", "cat > \"$1\" && chmod 755 \"$1\"", "sh"])
+        .arg(path)
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .expect("start the script writer");
+    writer
+        .stdin
+        .take()
+        .expect("script writer input")
+        .write_all(body.as_bytes())
+        .expect("write executable");
+    assert!(
+        writer.wait().expect("script writer").success(),
+        "write executable"
+    );
 }
 
 fn read_json_lines(path: &Path) -> Vec<Vec<String>> {
@@ -616,28 +746,86 @@ fn punctuation_and_utf8_use_framed_attach_without_enter() {
             fake.state_dir.join("connect-exited").exists(),
             "delivery must wait for EOF and child exit"
         );
+        // A fake that is not killed keeps writing to the run's collector.
+        assert_eq!(
+            fake.profile_target(),
+            std::env::var("LLVM_PROFILE_FILE").unwrap_or_default()
+        );
+        assert!(!process_exists(fake.pid()));
+        assert_collector_profile_is_readable(fake.pid());
     }
 }
 
 #[test]
 fn framed_input_rejects_failed_hello_attach_and_child_exit() {
-    for config in [
-        json!({ "hello_error": true }),
-        json!({ "framed": false }),
-        json!({ "attach_error": true }),
-        json!({ "exit_failure": true }),
+    // The client kills the fake on the first three: it refuses the reply while the fake is
+    // still running or on its way out. On the last the fake ends by itself with a failure.
+    for (config, killed, reason) in [
+        (
+            json!({ "hello_error": true }),
+            true,
+            "hc connect did not accept framed hello",
+        ),
+        (
+            json!({ "framed": false }),
+            true,
+            "hc connect did not accept framed hello",
+        ),
+        (json!({ "attach_error": true }), true, "hc terminal.attach"),
+        (
+            json!({ "exit_failure": true }),
+            false,
+            "hc connect: exit status",
+        ),
     ] {
-        let fake = FakeHc::builder().build();
+        let builder = FakeHc::builder();
+        let fake = if killed {
+            builder.killed_by_the_client().build()
+        } else {
+            builder.build()
+        };
         fs::write(fake.state_dir.join("connect.json"), config.to_string()).unwrap();
         let error = HcCli::new(fake.executable())
             .send_text(&PaneId("term_x".to_owned()), "@!_:?")
             .expect_err("failed connect must be reported");
-        assert!(
-            matches!(error, TermError::Parse(_) | TermError::Io(_)),
-            "{error:?}"
-        );
+        match (&error, killed) {
+            (TermError::Parse(text), true) | (TermError::Io(text), false) => {
+                assert!(text.contains(reason), "{config}: {text}");
+            }
+            _ => panic!("{config}: {error:?}"),
+        }
         assert_eq!(fake.log(), vec![args(&["connect"])]);
+        let pid = fake.pid();
+        assert!(!process_exists(pid), "{config}: the fake is still running");
+
+        let inherited = std::env::var("LLVM_PROFILE_FILE").unwrap_or_default();
+        if killed {
+            let target = fake.profile_target();
+            assert!(
+                Path::new(&target).starts_with(fake._root.path()),
+                "{config}: a fake that is killed must keep its profile to itself: {target:?}"
+            );
+            assert!(target.contains("%p") && target.contains("%m"), "{target:?}");
+            assert_eq!(
+                collector_profiles_of(pid).unwrap_or_default(),
+                Vec::<PathBuf>::new(),
+                "{config}: a killed fake left a profile in the collector"
+            );
+        } else {
+            assert_eq!(fake.profile_target(), inherited, "{config}");
+            assert_collector_profile_is_readable(pid);
+        }
     }
+}
+
+#[test]
+fn collector_profiles_are_matched_by_whole_process_id() {
+    // Process 12 must not claim the profile of process 123.
+    let Some(mine) = collector_profiles_of(std::process::id()) else {
+        return;
+    };
+    // This process has not ended, so it has written nothing yet.
+    assert_eq!(mine, Vec::<PathBuf>::new());
 }
 
 #[test]

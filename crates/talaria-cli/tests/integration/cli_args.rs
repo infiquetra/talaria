@@ -147,10 +147,16 @@ fn flags_help_and_neutralised_errors() {
         "the resume sentence appears {copies} times beside --resume"
     );
 
+    let coverage = crate::support::coverage_profile();
     let output = Command::new(env!("CARGO_BIN_EXE_talaria"))
         .arg("--bo\u{1b}[31mgus")
         .env_clear()
         .env("PATH", "/usr/bin:/bin")
+        .envs(
+            coverage
+                .iter()
+                .map(|profile| ("LLVM_PROFILE_FILE", profile)),
+        )
         .output()
         .expect("spawn");
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -171,6 +177,11 @@ fn flags_help_and_neutralised_errors() {
         .arg(&long)
         .env_clear()
         .env("PATH", "/usr/bin:/bin")
+        .envs(
+            coverage
+                .iter()
+                .map(|profile| ("LLVM_PROFILE_FILE", profile)),
+        )
         .output()
         .expect("spawn");
     let long_err = String::from_utf8_lossy(&long_output.stderr);

@@ -2,6 +2,38 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-06 — A child started with an emptied environment writes its coverage profile wherever it starts
+
+**Evidence.** Issue #812. Before the change, `cargo llvm-cov nextest -p smoke -p talaria-cli -p talaria-bench` left 88 `default_*.profraw` files in package directories (64 under `crates/talaria-cli`, 22 under `tools/bench`, 2 under `tools/smoke`). After forwarding the destination in every harness that calls `env_clear()`, five further runs left none. The issue attributed all 64 command-line profiles to the warm-up launch in `crates/talaria-cli/tests/support/mod.rs`; measuring one test module at a time showed 24 came from `tests/integration/workflow_lessons_cli.rs` and 2 from `tests/integration/cli_args.rs`, which the issue did not list. The destination rules are unit-tested in `tools/smoke/tests/support/mod.rs` (`child_profile_tests`), `crates/talaria-cli/tests/support/mod.rs` and `tools/bench/src/pty.rs` (`coverage_profile_tests`), and each harness has a test that names its own child by process id and looks for that child's profile where the tests were started.
+
+**Mechanism.** An instrumented program with no `LLVM_PROFILE_FILE` falls back to `default_%m_%p.profraw` in its working directory, so clearing the environment sends coverage to the package directory instead of the collector. The earlier guard in the smoke harness looked for the literal text `%m`, which the collector's numbered form `%24m` does not contain, so it also fell back. A relative pattern follows the child into whatever directory it changes to.
+
+**Generalizable rule.** Wherever a test clears a child's environment, pass on the coverage destination as an absolute path, and recognise specifiers by parsing them (`%p`, `%m`, `%<n>m`, with `%%` as a literal). Measure which test writes a stray file before trusting a report of where it came from.
+
+## 2026-12-06 — A process a test kills must not leave its coverage profile in the shared collector
+
+**Evidence.** Issue #812 named one case: the smoke test that makes the client kill a fake `hc`. Three instrumented runs on a busy host showed a second: `llvm-profdata show` rejected one profile in the first run and two in a later one, of 0 and 1,150,976 bytes where a whole one is 1,900,144, and every one had been written by the `talaria` binary. One belonged to a child that `captured()` in `crates/talaria-cli/tests/support/mod.rs` killed on its deadline (the test reported exit code `None`). After the change, three more runs, one of them with nine deadline failures at a load average near 35, left no unreadable profile among 4,919 to 6,556, and `cargo llvm-cov report` merged them.
+
+**Mechanism.** The instrumented runtime writes the profile as the process ends. A kill that lands during that write leaves an empty or shortened file, and one such file fails the merge for the whole run. Production code that kills a child cannot be asked to care about coverage, so the fake `hc` that the client kills gets a destination inside its own temporary folder, set by its wrapper script. A harness that does the killing itself knows the process id: `discard_killed_profile` in the command-line and benchmark harnesses removes that process's file from the collector after the process is reaped, and leaves the file of a process that ended on its own.
+
+**Generalizable rule.** Whoever kills an instrumented child owns its profile: route it somewhere private beforehand, or delete it by process id after reaping. Never let a killed process write into the shared collector.
+
+## 2026-12-06 — Do not write a script from a test process that also starts other processes
+
+**Evidence.** On the unmodified branch, 12 of 30 direct runs of the smoke `hc_cli` tests failed with `Text file busy (os error 26)` when the client ran a wrapper script the test had just written. After `write_executable` in `tools/smoke/tests/support/mod.rs` and `tools/smoke/tests/integration/hc_cli.rs` wrote the script through a child `sh`, 0 of 30 runs failed. `cargo nextest` hides the fault because it runs each test in its own process.
+
+**Mechanism.** Tests in one binary run on many threads. While one thread holds a new script open for writing, another thread starts a process; that child inherits the open handle until it replaces itself, and the kernel refuses to execute a file that anything holds open for writing. Closing the file in the writing thread does not help, because the inherited copy is still open.
+
+**Generalizable rule.** A test that writes an executable and then runs it must not hold the write handle in the multi-threaded test process: write it from a child process, or run those tests one process per test.
+
+## 2026-12-06 — A build started from inside a coverage run must not inherit the coverage wrapper
+
+**Evidence.** Issue #812. When the debug binary is stale, `debug_binary()` in `tools/bench/tests/integration/real_binary.rs` runs `cargo build -p talaria-cli` into the ordinary `target` folder. Started from a coverage run, that build inherited `RUSTC_WRAPPER`, which named `cargo-llvm-cov`, and its `__CARGO_LLVM_COV_*` settings. One forced run left 43 instrumented executables in `target/debug`, among them `talaria` and the `talaria-cli` build script. Later plain builds reused those build scripts, and each one wrote a `default_*.profraw` file into the folder it ran in. A plain `cargo test` left one in `crates/talaria-cli`, and a plain `cargo build` left two in the `ring` and `rustls` source folders of the cargo registry. Now the nested build removes those variables: the same forced run left no instrumented executable, and the plain build after it left no profile in the repository or the registry. `a_nested_build_drops_only_the_coverage_wrapper` failed against an empty placeholder and passes now.
+
+**Mechanism.** cargo-llvm-cov instruments through a compiler wrapper named in the environment, and a later build without the wrapper reused the instrumented build scripts instead of rebuilding them. A build script runs in its package's source folder, so an instrumented one with no `LLVM_PROFILE_FILE` writes its profile there; for a dependency that folder is the shared registry, which no repository check looks at.
+
+**Generalizable rule.** A test that starts cargo must remove the coverage wrapper variables or build into a folder of its own; instrumented output must never reach a target folder that plain builds share.
+
 ## 2026-12-06 — A start with an admission nobody named belongs only to an unnamed submit
 
 **Evidence.** A second viewer's prompt that this client first sees in `message.start` (the
@@ -38,6 +70,7 @@ refusal is never passed over, so one the screen never showed is drawn.
 **Generalizable rule.** When two producers describe the same fact in different words, give the
 fact a typed marker and match on the marker; never match on wording that a person could also
 produce.
+
 
 ## 2026-12-06 — A notice drawn from a live event needs the same body as its stored row
 

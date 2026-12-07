@@ -13,13 +13,57 @@ use std::process::Command;
 use smoke::{Paster, TmuxCli};
 use support::tmux_fake::TmuxFake;
 
-/// Runs the fake once with these arguments, without the wrapper environment.
+/// Runs the fake once with these arguments, without the wrapper environment. Only the coverage
+/// destination is passed on, so the fake never writes a profile into the package directory.
 fn call(fake: &TmuxFake, args: &[&str]) -> std::process::Output {
-    Command::new(&fake.wrapper)
+    call_with_pid(fake, args).0
+}
+
+/// [`call`], with the fake's process id. The wrapper replaces itself with the fake, so the id
+/// is the fake's own.
+fn call_with_pid(fake: &TmuxFake, args: &[&str]) -> (std::process::Output, u32) {
+    let child = Command::new(&fake.wrapper)
         .args(args)
         .env_clear()
-        .output()
-        .expect("run the fake tmux")
+        .env("LLVM_PROFILE_FILE", support::child_profile(&fake.dir))
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("run the fake tmux");
+    let pid = child.id();
+    (child.wait_with_output().expect("the fake tmux ends"), pid)
+}
+
+/// The coverage profiles a process left in `dir` under LLVM's default name, which ends in the
+/// process id. A child that was told where coverage goes leaves none.
+fn default_profiles_of(pid: u32, dir: &std::path::Path) -> Vec<PathBuf> {
+    let ending = format!("_{pid}.profraw");
+    fs::read_dir(dir)
+        .expect("read the folder")
+        .map(|entry| entry.expect("entry").path())
+        .filter(|path| {
+            path.file_name()
+                .is_some_and(|name| name.to_string_lossy().ends_with(&ending))
+        })
+        .collect()
+}
+
+/// Under a coverage run the fake is instrumented and writes a profile when it ends. Outside
+/// one this passes trivially.
+#[test]
+fn a_scrubbed_fake_leaves_no_profile_where_the_tests_were_started() {
+    let never = TmuxFake::with_env(&["FAKE_TMUX_NEVER_UP=1"]);
+    let (missing, pid) = call_with_pid(&never, &["has-session", "-t", "talaria-smoke-absent"]);
+    assert_eq!(missing.status.code(), Some(1));
+    let here = std::env::current_dir().expect("working directory");
+    for dir in [std::path::Path::new(env!("CARGO_MANIFEST_DIR")), &here] {
+        assert_eq!(
+            default_profiles_of(pid, dir),
+            Vec::<PathBuf>::new(),
+            "the fake wrote a profile into {}",
+            dir.display()
+        );
+    }
 }
 
 /// A scratch folder shaped like the run's, with a marker file path inside it.

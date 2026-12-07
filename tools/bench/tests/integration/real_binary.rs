@@ -6,6 +6,7 @@
 
 use crate::support;
 
+use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -37,6 +38,29 @@ fn target_dir(root: &Path) -> PathBuf {
         Some(dir) => root.join(dir),
         None => root.join("target"),
     }
+}
+
+/// The variables a coverage run sets so that cargo compiles through its instrumenting wrapper.
+///
+/// A build started from inside a coverage run inherits them and writes instrumented build
+/// scripts and binaries into the ordinary target folder. A later plain build reuses those build
+/// scripts, which then write profiles into the package folders they run in. A nested build
+/// removes these names so that it compiles plainly; any other wrapper is kept.
+fn coverage_wrapper_variables(
+    vars: impl IntoIterator<Item = (OsString, OsString)>,
+) -> Vec<OsString> {
+    vars.into_iter()
+        .filter(|(name, value)| {
+            let name = name.to_string_lossy();
+            name.starts_with("__CARGO_LLVM_COV")
+                || name.starts_with("CARGO_LLVM_COV")
+                || (name == "RUSTC_WRAPPER"
+                    && Path::new(value)
+                        .file_stem()
+                        .is_some_and(|stem| stem == "cargo-llvm-cov"))
+        })
+        .map(|(name, _)| name)
+        .collect()
 }
 
 fn inputs_not_newer(path: &Path, built: SystemTime) -> std::io::Result<bool> {
@@ -83,9 +107,14 @@ fn debug_binary() -> &'static Path {
         let root = support::workspace_root();
         let path = target_dir(&root).join("debug/talaria");
         if !binary_is_fresh(&path, &root) {
-            let output = Command::new(env!("CARGO"))
+            let mut build = Command::new(env!("CARGO"));
+            build
                 .args(["build", "-p", "talaria-cli"])
-                .current_dir(&root)
+                .current_dir(&root);
+            for name in coverage_wrapper_variables(std::env::vars_os()) {
+                build.env_remove(name);
+            }
+            let output = build
                 .output()
                 .expect("start cargo to build the debug talaria binary");
             assert!(
@@ -120,6 +149,14 @@ fn clean_env(home: &Path) -> Vec<(String, String)> {
     if let Some(path) = std::env::var_os("PATH") {
         env.push(("PATH".to_string(), path.to_string_lossy().into_owned()));
     }
+    // The binary starts in its private home with nothing inherited; without this its coverage
+    // profile would be written there, or beside the package, under LLVM's default name.
+    if let Some(profile) = talaria_bench::pty::coverage_profile() {
+        env.push((
+            "LLVM_PROFILE_FILE".to_string(),
+            profile.to_string_lossy().into_owned(),
+        ));
+    }
     env
 }
 
@@ -131,8 +168,12 @@ struct ChildGuard {
 
 impl Drop for ChildGuard {
     fn drop(&mut self) {
+        let running = matches!(self.child.try_wait(), Ok(None));
         let _ = self.child.kill();
         let _ = self.child.wait();
+        if let (true, Some(pid)) = (running, self.child.process_id()) {
+            talaria_bench::pty::discard_killed_profile(pid);
+        }
     }
 }
 
@@ -569,5 +610,82 @@ fn missing_fixture_in_a_terminal_exits_2_without_touching_it() {
         lines[0].contains(MISSING_FIXTURE),
         "the line should name the path as given: {:?}",
         lines[0]
+    );
+}
+
+/// Under a coverage run the measured program is instrumented and writes a profile when it
+/// ends. The harness starts it with an emptied environment in the directory the tests were
+/// started in, so it must be told where coverage goes. Outside a coverage run this passes
+/// trivially.
+#[test]
+fn measured_children_leave_no_profile_where_the_tests_were_started() {
+    let mut options =
+        talaria_bench::RunOptions::new(support::fake_tui_path(), support::test_budgets());
+    options.fixtures = support::templates_dir();
+    options.attempts = 1;
+    options.only = vec!["launch".to_string()];
+    let report = talaria_bench::run(&options).expect("the run completes and measures");
+    assert!(!report.child_pids.is_empty(), "the run started the program");
+    let here = std::env::current_dir().expect("working directory");
+    for pid in &report.child_pids {
+        let ending = format!("_{pid}.profraw");
+        for dir in [Path::new(env!("CARGO_MANIFEST_DIR")), here.as_path()] {
+            let left: Vec<PathBuf> = std::fs::read_dir(dir)
+                .expect("read the folder")
+                .map(|entry| entry.expect("entry").path())
+                .filter(|path| {
+                    path.file_name()
+                        .is_some_and(|name| name.to_string_lossy().ends_with(&ending))
+                })
+                .collect();
+            assert_eq!(
+                left,
+                Vec::<PathBuf>::new(),
+                "process {pid} wrote a profile into {}",
+                dir.display()
+            );
+        }
+    }
+}
+
+/// A build started from a coverage run compiles plainly into the ordinary target folder, so a
+/// later plain build cannot reuse an instrumented build script. Another wrapper is kept.
+#[test]
+fn a_nested_build_drops_only_the_coverage_wrapper() {
+    let vars = |pairs: &[(&str, &str)]| -> Vec<(OsString, OsString)> {
+        pairs
+            .iter()
+            .map(|(name, value)| (OsString::from(name), OsString::from(value)))
+            .collect()
+    };
+    let removed = coverage_wrapper_variables(vars(&[
+        ("PATH", "/usr/bin"),
+        ("RUSTC_WRAPPER", "/opt/cargo/bin/cargo-llvm-cov"),
+        ("__CARGO_LLVM_COV_RUSTC_WRAPPER", "1"),
+        (
+            "__CARGO_LLVM_COV_RUSTC_WRAPPER_RUSTFLAGS",
+            "-Cinstrument-coverage",
+        ),
+        ("CARGO_LLVM_COV", "1"),
+        ("CARGO_LLVM_COV_TARGET_DIR", "/work/target"),
+        ("CARGO_TARGET_DIR", "/work/target"),
+        ("LLVM_PROFILE_FILE", "/work/target/cov-%p-%m.profraw"),
+    ]));
+    assert_eq!(
+        removed,
+        [
+            "RUSTC_WRAPPER",
+            "__CARGO_LLVM_COV_RUSTC_WRAPPER",
+            "__CARGO_LLVM_COV_RUSTC_WRAPPER_RUSTFLAGS",
+            "CARGO_LLVM_COV",
+            "CARGO_LLVM_COV_TARGET_DIR",
+        ]
+        .map(OsString::from)
+    );
+    let kept = coverage_wrapper_variables(vars(&[("RUSTC_WRAPPER", "/usr/bin/sccache")]));
+    assert_eq!(
+        kept,
+        Vec::<OsString>::new(),
+        "a caching wrapper still applies"
     );
 }
