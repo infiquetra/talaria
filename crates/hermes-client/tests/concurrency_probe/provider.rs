@@ -120,6 +120,10 @@ async fn serve(
         .split_whitespace()
         .take(2)
         .eq(["POST", "/v1/chat/completions"]);
+    // A bare `GET /` is what an unrelated local sender asks a loopback listener. The gateway
+    // under measurement never asks for the root path, so it is refused without being counted
+    // against it.
+    let root_probe = first.split_whitespace().take(2).eq(["GET", "/"]);
     let mut len = 0;
     let mut chunked = false;
     let mut header_bytes = first.len();
@@ -146,7 +150,9 @@ async fn serve(
         }
     }
     if !valid_route {
-        counts.unexpected.fetch_add(1, Ordering::SeqCst);
+        if !root_probe {
+            counts.unexpected.fetch_add(1, Ordering::SeqCst);
+        }
         stream
             .get_mut()
             .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")

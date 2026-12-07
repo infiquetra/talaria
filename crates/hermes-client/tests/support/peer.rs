@@ -1,7 +1,8 @@
 //! Scripted JSON-RPC peer for the channel tests.
 //!
 //! `Peer::pair` is a loopback WebSocket over a plain `TcpStream`
-//! (`tokio_tungstenite::client_async`, not `connect_async`). Recorded replies and events are
+//! (`tokio_tungstenite::client_async`, not `connect_async`). The two halves are matched by the
+//! client's socket address, so a stray connection to the listener cannot become the server half. Recorded replies and events are
 //! copied from `crates/hermes-contract/tests/fixtures/live_two_turns.frames.jsonl`. No server
 //! request was recorded, so `server_request` follows the contract schemas (`SudoRequestParams`
 //! and the method name the test passes). A `request.cancel` event uses `RequestCancelPayload`.
@@ -90,13 +91,23 @@ impl Peer {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("loopback websocket pair failed");
+        Self::pair_on(listener).await
+    }
+
+    /// [`pair`](Self::pair) on a listener the caller bound.
+    ///
+    /// The server half is the accepted connection that comes from the client half's own
+    /// address. A loopback listener can receive connections nobody in the test opened; those
+    /// are dropped unanswered and never reach the handshake.
+    pub async fn pair_on(listener: tokio::net::TcpListener) -> (ConnectionParts, Self) {
         let address = listener
             .local_addr()
             .expect("loopback websocket pair failed");
+        let stream = TcpStream::connect(address)
+            .await
+            .expect("loopback websocket pair failed");
+        let client_address = stream.local_addr().expect("loopback websocket pair failed");
         let client = tokio::spawn(async move {
-            let stream = TcpStream::connect(address)
-                .await
-                .expect("loopback websocket pair failed");
             stream
                 .set_nodelay(true)
                 .expect("loopback websocket pair failed");
@@ -108,10 +119,15 @@ impl Peer {
             .expect("loopback websocket pair failed");
             socket
         });
-        let (server_stream, _) = listener
-            .accept()
-            .await
-            .expect("loopback websocket pair failed");
+        let server_stream = loop {
+            let (accepted, remote) = listener
+                .accept()
+                .await
+                .expect("loopback websocket pair failed");
+            if remote == client_address {
+                break accepted;
+            }
+        };
         server_stream
             .set_nodelay(true)
             .expect("loopback websocket pair failed");
@@ -365,5 +381,44 @@ fn deliver_text(text: &str, inbound: &mpsc::UnboundedSender<Incoming>, json_fram
         Err(_) => {
             let _ = inbound.send(Incoming::NotJson);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Peer;
+    use hermes_client::{CallOptions, Client};
+    use serde_json::json;
+    use tokio::io::AsyncWriteExt;
+    use tokio::net::{TcpListener, TcpStream};
+
+    /// A listener on a shared host can receive a root request nobody in the test sent. It must
+    /// not take the place of the client half.
+    #[tokio::test]
+    async fn an_unrelated_root_request_does_not_take_the_handshake() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
+        let address = listener.local_addr().expect("address");
+        let mut probe = TcpStream::connect(address).await.expect("probe");
+        probe
+            .write_all(format!("GET / HTTP/1.1\r\nHost: {address}\r\n\r\n").as_bytes())
+            .await
+            .expect("probe request");
+
+        let (parts, mut peer) = Peer::pair_on(listener).await;
+        let (client, _inbound) = Client::start(parts);
+        let caller = client.clone();
+        let call = tokio::spawn(async move {
+            caller
+                .call_raw("runtime.describe", json!({}), CallOptions::default())
+                .await
+        });
+        let request = peer.recv_json().await;
+        assert_eq!(request["method"], "runtime.describe");
+        peer.reply_ok(request["id"].clone(), json!({"paired": true}))
+            .await;
+        let reply = call.await.expect("call task").expect("reply");
+        assert_eq!(reply, json!({"paired": true}));
+        assert_eq!(peer.json_frames(), 1);
+        drop(probe);
     }
 }

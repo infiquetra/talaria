@@ -411,6 +411,21 @@ async fn request(provider: &LoopbackProvider, route: &str, body: Value) -> Strin
     .await
     .unwrap_or_else(|_| panic!("provider request timed out: {route}"))
 }
+/// A request with no body, as an unrelated local sender would make it.
+async fn get(provider: &LoopbackProvider, path: &str) -> String {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let mut stream = connect(provider).await;
+        stream
+            .write_all(format!("GET {path} HTTP/1.1\r\nHost: localhost\r\n\r\n").as_bytes())
+            .await
+            .unwrap();
+        let mut output = String::new();
+        stream.read_to_string(&mut output).await.unwrap();
+        output
+    })
+    .await
+    .unwrap_or_else(|_| panic!("provider request timed out: GET {path}"))
+}
 fn turn(role: &str) -> Value {
     json!({"stream":true,"messages":[{"role":role,"content":PROMPT}]})
 }
@@ -475,6 +490,46 @@ async fn provider_counts_concurrency() {
         "after the invalid route: {stats:?}"
     );
     assert_eq!(stats.turn_requests_peak_min, 0);
+}
+#[tokio::test]
+async fn root_requests_from_other_senders_are_not_unexpected_routes() {
+    let p = LoopbackProvider::start("ready").await.unwrap();
+    assert!(get(&p, "/").await.starts_with("HTTP/1.1 404"));
+    let (answer, during) = tokio::join!(
+        request(&p, "/v1/chat/completions", turn("user")),
+        get(&p, "/")
+    );
+    assert!(answer.ends_with("data: [DONE]\n\n"));
+    assert!(during.starts_with("HTTP/1.1 404"));
+    request(&p, "/v1/chat/completions", json!({"stream":false})).await;
+    assert!(get(&p, "/").await.starts_with("HTTP/1.1 404"));
+    let stats = p.stats().await;
+    assert_eq!(stats.unexpected_routes, 0, "root requests: {stats:?}");
+    assert_eq!(stats.turn_requests, 1);
+    assert_eq!(stats.aux_requests, 1);
+
+    // Every other wrong request still counts, whatever its method.
+    assert!(
+        request(&p, "/v1/other", json!({}))
+            .await
+            .starts_with("HTTP/1.1 404")
+    );
+    assert_eq!(p.stats().await.unexpected_routes, 1);
+    assert!(
+        get(&p, "/v1/chat/completions")
+            .await
+            .starts_with("HTTP/1.1 404")
+    );
+    assert_eq!(p.stats().await.unexpected_routes, 2);
+    assert!(
+        request(&p, "/", json!({}))
+            .await
+            .starts_with("HTTP/1.1 404")
+    );
+    let stats = p.stats().await;
+    assert_eq!(stats.unexpected_routes, 3, "a POST to the root: {stats:?}");
+    assert_eq!(stats.turn_requests, 1);
+    assert_eq!(stats.aux_requests, 1);
 }
 #[tokio::test]
 async fn provider_tool_round_trip() {

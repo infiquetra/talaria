@@ -2,6 +2,14 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-06 — A loopback listener does not belong to the test until the test identifies its client
+
+**Evidence.** Issue #813. On a shared host, unsolicited `GET / HTTP/1.1` requests reached test listeners bound to `127.0.0.1:0` and were taken for the client under test. Each fixture now has a test that sends that request before and during its scripted exchange: `crates/hermes-client/tests/integration/audio_relay.rs`, `crates/hermes-client/tests/support/peer.rs`, `crates/hermes-client/tests/concurrency_probe/offline.rs` and `crates/talaria-app/tests/integration/voice_client_transport.rs`. Each failed against the old fixture for the reason recorded in the earlier runs (route assertion, WebSocket handshake panic, `unexpected_routes: 3`, the 100 ms accept assertion) and passes now. A control in each file shows a wrong route from the real client is still reported.
+
+**Mechanism.** The fixtures gave the first accepted connection the next scripted reply, or counted any request, or read "a connection arrived" as "the client called". Where the test builds both ends, the server half is now the connection that comes from the client half's own address. Where the client is a library, the fixture passes over only the bare root request, which that client never sends, answers it 404, and hands every other request to the script unchanged. The voice refusal check reads the request instead of timing `accept`, and returns an accept failure as an error.
+
+**Generalizable rule.** Match an accepted connection to the client the test started, by address or by request, before it consumes a scripted reply or a counter; never treat `accept` returning as proof of who called.
+
 ## 2026-12-06 — A child started with an emptied environment writes its coverage profile wherever it starts
 
 **Evidence.** Issue #812. Before the change, `cargo llvm-cov nextest -p smoke -p talaria-cli -p talaria-bench` left 88 `default_*.profraw` files in package directories (64 under `crates/talaria-cli`, 22 under `tools/bench`, 2 under `tools/smoke`). After forwarding the destination in every harness that calls `env_clear()`, five further runs left none. The issue attributed all 64 command-line profiles to the warm-up launch in `crates/talaria-cli/tests/support/mod.rs`; measuring one test module at a time showed 24 came from `tests/integration/workflow_lessons_cli.rs` and 2 from `tests/integration/cli_args.rs`, which the issue did not list. The destination rules are unit-tested in `tools/smoke/tests/support/mod.rs` (`child_profile_tests`), `crates/talaria-cli/tests/support/mod.rs` and `tools/bench/src/pty.rs` (`coverage_profile_tests`), and each harness has a test that names its own child by process id and looks for that child's profile where the tests were started.

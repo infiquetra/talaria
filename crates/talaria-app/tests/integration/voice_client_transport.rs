@@ -28,19 +28,101 @@ fn relay(address: std::net::SocketAddr) -> AudioRelay {
     AudioRelay::Local(Arc::new(client))
 }
 
+const NOT_FOUND: &[u8] =
+    b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+
+/// A bare `GET /`: the unsolicited request that reaches loopback listeners on a shared host. The
+/// relay client only ever asks for `/api/audio/...`, so the request line tells the two apart.
+fn is_root_probe(head: &[u8]) -> bool {
+    let head = String::from_utf8_lossy(head);
+    let mut parts = head.lines().next().unwrap_or_default().split(' ');
+    parts.next() == Some("GET")
+        && parts.next() == Some("/")
+        && parts.next().is_some_and(|v| v.starts_with("HTTP/1."))
+        && parts.next().is_none()
+}
+
+/// Reads until the blank line that ends the request head, or until the sender stops.
+async fn read_head(stream: &mut tokio::net::TcpStream) -> std::io::Result<Vec<u8>> {
+    let mut received = Vec::new();
+    let mut buffer = [0; 4096];
+    while !received.windows(4).any(|w| w == b"\r\n\r\n") {
+        let n = stream.read(&mut buffer).await?;
+        if n == 0 {
+            break;
+        }
+        received.extend_from_slice(&buffer[..n]);
+    }
+    Ok(received)
+}
+
+/// The next connection from the relay client, with the bytes already read from it: the request
+/// head and whatever arrived with it. A root probe is answered 404 and passed over.
+async fn relay_connection(listener: &tokio::net::TcpListener) -> (tokio::net::TcpStream, Vec<u8>) {
+    loop {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let received = read_head(&mut stream).await.unwrap();
+        if !is_root_probe(&received) {
+            return (stream, received);
+        }
+        let _ = stream.write_all(NOT_FOUND).await;
+    }
+}
+
+/// The first request to reach the relay's listener within `window` that is not a root probe, or
+/// `None` when the relay was left alone. A connection that sends anything else, or nothing,
+/// counts as contact. A failure to accept is returned as an error, never read as silence.
+async fn relay_contact_within(
+    listener: &tokio::net::TcpListener,
+    window: Duration,
+) -> std::io::Result<Option<String>> {
+    let deadline = tokio::time::Instant::now() + window;
+    loop {
+        let Ok(accepted) = tokio::time::timeout_at(deadline, listener.accept()).await else {
+            return Ok(None);
+        };
+        let (mut stream, _) = accepted?;
+        let received = match tokio::time::timeout_at(deadline, read_head(&mut stream)).await {
+            Ok(received) => received?,
+            Err(_) => return Ok(Some("a connection that sent no complete request".into())),
+        };
+        if !is_root_probe(&received) {
+            return Ok(Some(String::from_utf8_lossy(&received).into_owned()));
+        }
+        let _ = stream.write_all(NOT_FOUND).await;
+    }
+}
+
+/// The fixture saw the probe and turned it away instead of leaving it queued.
+async fn assert_probe_refused(mut probe: tokio::net::TcpStream) {
+    let mut answer = String::new();
+    tokio::time::timeout(Duration::from_secs(5), probe.read_to_string(&mut answer))
+        .await
+        .expect("the fixture answers an unsolicited root request")
+        .unwrap();
+    assert!(answer.starts_with("HTTP/1.1 404 "), "{answer}");
+}
+
+/// Sends the unsolicited request seen on loopback listeners and leaves it waiting for its answer.
+async fn send_root_probe(address: std::net::SocketAddr) -> tokio::net::TcpStream {
+    let mut probe = tokio::net::TcpStream::connect(address).await.unwrap();
+    probe
+        .write_all(format!("GET / HTTP/1.1\r\nHost: {address}\r\nAccept: */*\r\n\r\n").as_bytes())
+        .await
+        .unwrap();
+    probe
+}
+
 #[tokio::test]
 async fn remote_worker_refuses_before_starting_helper_or_contacting_relay() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    // A request nobody in this test sent must not read as the worker contacting the relay.
+    let probe = send_root_probe(address).await;
     let dir = tempfile::tempdir().unwrap();
     let marker = dir.path().join("started");
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    let worker = ClientAudio::new(
-        dir.path().into(),
-        Some(relay(listener.local_addr().unwrap())),
-        true,
-        false,
-        tx,
-    );
+    let worker = ClientAudio::new(dir.path().into(), Some(relay(address)), true, false, tx);
     worker.capture(
         vec!["/usr/bin/touch".into(), marker.to_string_lossy().into()],
         "work".into(),
@@ -56,12 +138,65 @@ async fn remote_worker_refuses_before_starting_helper_or_contacting_relay() {
         })
     ));
     assert!(!marker.exists());
-    assert!(
-        tokio::time::timeout(Duration::from_millis(100), listener.accept())
-            .await
-            .is_err()
-    );
+    let contact = relay_contact_within(&listener, Duration::from_millis(100))
+        .await
+        .expect("the relay listener could not accept");
+    assert_eq!(contact, None, "the refused worker contacted the relay");
+    assert_probe_refused(probe).await;
     worker.close().await;
+}
+
+/// The check above is only worth something if a real relay call does register.
+#[tokio::test]
+async fn a_relay_call_counts_as_contact_and_a_root_probe_does_not() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let probe = send_root_probe(address).await;
+    let contact = relay_contact_within(&listener, Duration::from_millis(100))
+        .await
+        .expect("the relay listener could not accept");
+    assert_eq!(contact, None);
+    assert_probe_refused(probe).await;
+
+    let probe = send_root_probe(address).await;
+    let relay = relay(address);
+    let call = tokio::spawn(async move { relay.speak("work", "hello").await });
+    let contact = relay_contact_within(&listener, Duration::from_secs(5))
+        .await
+        .expect("the relay listener could not accept")
+        .expect("the relay call reaches the listener");
+    assert!(
+        contact.starts_with("POST /api/audio/speak?profile=work "),
+        "{contact}"
+    );
+    assert!(
+        contact
+            .to_ascii_lowercase()
+            .contains("x-hermes-gateway-ticket: fixture-ticket")
+    );
+    assert_probe_refused(probe).await;
+    call.abort();
+
+    let silent = tokio::net::TcpStream::connect(address).await.unwrap();
+    let contact = relay_contact_within(&listener, Duration::from_millis(100))
+        .await
+        .expect("the relay listener could not accept");
+    assert!(contact.is_some(), "an open connection is not silence");
+    drop(silent);
+}
+
+#[test]
+fn only_a_bare_root_get_counts_as_a_probe() {
+    assert!(is_root_probe(b"GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"));
+    for head in [
+        &b"POST /api/audio/speak?profile=work HTTP/1.1\r\n\r\n"[..],
+        b"GET /api/audio/speak HTTP/1.1\r\n\r\n",
+        b"POST / HTTP/1.1\r\n\r\n",
+        b"GET / HTTP/2\r\n\r\n",
+        b"",
+    ] {
+        assert!(!is_root_probe(head), "{:?}", String::from_utf8_lossy(head));
+    }
 }
 
 #[tokio::test]
@@ -85,30 +220,28 @@ async fn closing_a_queued_capture_does_not_start_the_helper() {
 async fn opted_in_worker_transcribes_capture_and_reports_to_application() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
+    let probe = send_root_probe(address).await;
     let peer = tokio::spawn(async move {
-        let (mut stream, _) = listener.accept().await.unwrap();
-        let mut received = Vec::new();
+        let (mut stream, mut received) = relay_connection(&listener).await;
+        let end = received
+            .windows(4)
+            .position(|w| w == b"\r\n\r\n")
+            .expect("request head");
+        let length: usize = String::from_utf8_lossy(&received[..end])
+            .lines()
+            .find_map(|line| {
+                line.to_ascii_lowercase()
+                    .strip_prefix("content-length:")
+                    .and_then(|n| n.trim().parse().ok())
+            })
+            .unwrap_or(0);
         let mut buffer = [0; 4096];
-        loop {
+        while received.len() < end + 4 + length {
             let n = stream.read(&mut buffer).await.unwrap();
             if n == 0 {
                 break;
             }
             received.extend_from_slice(&buffer[..n]);
-            if let Some(end) = received.windows(4).position(|w| w == b"\r\n\r\n") {
-                let headers = String::from_utf8_lossy(&received[..end]);
-                let length: usize = headers
-                    .lines()
-                    .find_map(|line| {
-                        line.to_ascii_lowercase()
-                            .strip_prefix("content-length:")
-                            .and_then(|n| n.trim().parse().ok())
-                    })
-                    .unwrap_or(0);
-                if received.len() >= end + 4 + length {
-                    break;
-                }
-            }
         }
         let request = String::from_utf8_lossy(&received);
         assert!(request.starts_with("POST /api/audio/transcribe?profile=work "));
@@ -161,6 +294,7 @@ async fn opted_in_worker_transcribes_capture_and_reports_to_application() {
     .unwrap();
     assert_eq!(text, "hello");
     peer.await.unwrap();
+    assert_probe_refused(probe).await;
     worker.close().await;
 }
 
@@ -253,11 +387,10 @@ async fn closing_worker_reaps_capture_without_sending_audio() {
             .status
             .success()
     );
-    assert!(
-        tokio::time::timeout(Duration::from_millis(100), listener.accept())
-            .await
-            .is_err()
-    );
+    let contact = relay_contact_within(&listener, Duration::from_millis(100))
+        .await
+        .expect("the relay listener could not accept");
+    assert_eq!(contact, None, "the cancelled capture sent audio");
 }
 
 #[tokio::test]
@@ -265,9 +398,7 @@ async fn closing_worker_reaps_active_playback() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let peer = tokio::spawn(async move {
-        let (mut stream, _) = listener.accept().await.unwrap();
-        let mut request = [0; 4096];
-        let _ = stream.read(&mut request).await.unwrap();
+        let (mut stream, _) = relay_connection(&listener).await;
         let body = r#"{"ok":true,"data_url":"data:audio/wav;base64,YXVkaW8="}"#;
         stream
             .write_all(
@@ -375,9 +506,7 @@ async fn closing_a_stalled_relay_does_not_block_future_capture() {
     let address = listener.local_addr().unwrap();
     let (entered, waiting) = tokio::sync::oneshot::channel();
     let peer = tokio::spawn(async move {
-        let (mut stream, _) = listener.accept().await.unwrap();
-        let mut buffer = [0; 4096];
-        let _ = stream.read(&mut buffer).await.unwrap();
+        let (_held, _) = relay_connection(&listener).await;
         let _ = entered.send(());
         tokio::time::sleep(Duration::from_secs(3)).await;
     });
@@ -436,13 +565,12 @@ async fn closing_stalled_synthesis_does_not_block_future_playback() {
     let address = listener.local_addr().unwrap();
     let (entered, waiting) = tokio::sync::oneshot::channel();
     let peer = tokio::spawn(async move {
-        let (mut first, _) = listener.accept().await.unwrap();
-        let mut buffer = [0; 4096];
-        let _ = first.read(&mut buffer).await.unwrap();
+        let (first, _) = relay_connection(&listener).await;
+        // Queued while the first synthesis is stalled, ahead of the second one.
+        let probe = send_root_probe(address).await;
         let _ = entered.send(());
         let _held = first;
-        let (mut second, _) = listener.accept().await.unwrap();
-        let _ = second.read(&mut buffer).await.unwrap();
+        let (mut second, _) = relay_connection(&listener).await;
         let body = r#"{"ok":true,"data_url":"data:audio/wav;base64,YXVkaW8="}"#;
         second
             .write_all(
@@ -454,6 +582,7 @@ async fn closing_stalled_synthesis_does_not_block_future_playback() {
             )
             .await
             .unwrap();
+        probe
     });
     let dir = tempfile::tempdir().unwrap();
     let marker = dir.path().join("player-started");
@@ -493,5 +622,5 @@ async fn closing_stalled_synthesis_does_not_block_future_playback() {
     .await
     .unwrap();
     worker.close().await;
-    peer.await.unwrap();
+    assert_probe_refused(peer.await.unwrap()).await;
 }
