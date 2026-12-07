@@ -9969,3 +9969,27 @@ the way to the side effect; never substitute the currently focused object.
 **Mechanism.** `summarize_run` learns whether a runner is there by trying the run's lock, so a process that already holds the lock reads its own run as running. The status therefore has to be read first, without the lock, and a status read without the lock is stale by the time the lock is held. Reading the records a second time under the lock is what makes the judgment hold, and comparing them again before each removal covers a writer that does not honour the lock.
 
 **Generalizable rule.** A decision that will be acted on under a lock is made from what is read under that lock; a summary read before the lock only selects candidates.
+
+## 2026-12-07 — `git worktree remove` deletes ignored files it never checked, so a clean check before it proves nothing
+
+**Evidence.** Review of PR #834 (issue #819). `remove_set_aside` in `crates/talaria-workflow/src/worktree/git/manage.rs` and the test `a_file_written_after_a_prune_examined_the_folder_is_not_deleted_with_it`, which failed against the first version of prune with the folder removed and the file gone.
+
+**Mechanism.** Without `--force`, `git worktree remove` looks for changed and untracked files and refuses when it finds any. It does not look at ignored files, and then deletes the whole folder. Prune examined the folder with `git status --ignored`, ran several more Git commands, and then called `git worktree remove`. A file Git ignores that an editor saved in between, an environment file for instance, went with the folder. No second check before the removal can close this, because the folder stays reachable by its path while the removal runs.
+
+**Generalizable rule.** Before a removal that deletes more than its own check covers, move the folder out of the path writers use, check it there, and remove it from there.
+
+## 2026-12-07 — A request written to a file is not in force until its reader reads it, so read it where it is enforced
+
+**Evidence.** Review of PR #834 (issue #819). `PausingGate::holds` in `crates/talaria-workflow/src/runner/control.rs` and the integration test `a_turn_freed_the_moment_pause_succeeds_lets_no_waiting_turn_start`, which failed six times out of six before the change with the waiting turn admitted.
+
+**Mechanism.** The runner copies `control/pause.json` into a flag in memory every 250 ms, and the admission gate looked only at the flag. `workflow pause` returned success as soon as the file was written. A turn that became free in the up to 250 ms before the next copy was admitted although the person had been told the run was paused. Waiting in the command for the runner to acknowledge would have fixed the report and left the same window for the progress view's pause key. The gate now reads the file itself each time it is about to admit a turn, through the one reader the runner's own copy uses, so the two cannot disagree for long.
+
+**Generalizable rule.** When a command reports a request as made, the code that enforces the request reads it at the moment of enforcement, not from a copy that is refreshed on a timer.
+
+## 2026-12-07 — A path joined through a folder the program did not check can leave the place it was meant for
+
+**Evidence.** Review of PR #834 (issue #819). `control_folder` and `remove_request` in `crates/talaria-workflow/src/progress/control.rs`, and the test `gate_tests::a_control_folder_that_is_a_link_is_never_written_through_or_cleared`. The first version of the two commands deleted a file outside the run when `control` was a link; the run that showed it is recorded in the PR.
+
+**Mechanism.** `run_dir.join("control").join("pause.json")` names a file inside the run only when `control` is a real folder. When it is a link, the operating system follows it, and removing "the run's pause request" removes a file wherever the link points. Clearing a request left on a finished run made this reachable from a command whose only argument is a run. The control folder is now required to be a folder of the run itself, the removal goes through a handle on that folder opened without following a link, and a request that is itself a link is refused and left where it is.
+
+**Generalizable rule.** Before writing or removing through a folder that anyone can replace, prove the folder is the real one, and where the system allows it act through a handle on it and not through its name.

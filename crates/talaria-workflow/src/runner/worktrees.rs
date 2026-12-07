@@ -119,10 +119,13 @@ pub struct PruneEntry {
     pub finished_at_ms: Option<i64>,
 }
 /// Every worktree a bulk prune looked at, and the runs it could not look into.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct PruneReport {
     pub entries: Vec<PruneEntry>,
     pub warnings: Vec<String>,
+    /// False when the runs directory itself could not be read. No entries then means that
+    /// nothing was looked at, not that there is nothing to prune.
+    pub complete: bool,
 }
 
 /// Across every run in `runs_dir`, remove the worktrees of runs that completed at least
@@ -142,12 +145,18 @@ fn prune_observed(
     now_ms: i64,
     observe: &mut dyn FnMut(&str),
 ) -> PruneReport {
-    let mut report = PruneReport::default();
+    let mut report = PruneReport {
+        entries: Vec::new(),
+        warnings: Vec::new(),
+        complete: true,
+    };
     let older_ms = i64::try_from(older_than.as_millis()).unwrap_or(i64::MAX);
     let mut folders: Vec<PathBuf> = match fs::read_dir(runs_dir) {
         Ok(entries) => entries.flatten().map(|entry| entry.path()).collect(),
+        // No runs directory yet: no run was ever started, so there is nothing to prune.
         Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
         Err(e) => {
+            report.complete = false;
             report
                 .warnings
                 .push(format!("cannot read {}: {e}", runs_dir.display()));
@@ -170,34 +179,35 @@ fn prune_observed(
 struct Candidate {
     lock: File,
     finished_at_ms: i64,
-    journal: Option<Stamp>,
-    outcome: Vec<u8>,
+    older_ms: i64,
+    now_ms: i64,
 }
-/// What tells one state of a file from a later one.
-#[derive(PartialEq, Eq)]
-struct Stamp {
-    length: u64,
-    modified: Option<std::time::SystemTime>,
-}
-fn stamp(path: &Path) -> Option<Stamp> {
-    let meta = fs::metadata(path).ok()?;
-    Some(Stamp {
-        length: meta.len(),
-        modified: meta.modified().ok(),
-    })
-}
-/// Whether `path` still names the file `held` has open.
+/// Whether `path` still names the file `held` has open. `None` where that cannot be told.
 #[cfg(unix)]
-fn same_file(held: &File, path: &Path) -> bool {
+fn same_file(held: &File, path: &Path) -> Option<bool> {
     use std::os::unix::fs::MetadataExt;
-    match (held.metadata(), fs::metadata(path)) {
+    Some(match (held.metadata(), fs::metadata(path)) {
         (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
         _ => false,
-    }
+    })
 }
+/// Only Unix gives a file an identity that can be compared. A file at the same path proves
+/// nothing: it may be a new lock that a runner holds.
 #[cfg(not(unix))]
-fn same_file(_held: &File, path: &Path) -> bool {
-    path.is_file()
+fn same_file(_held: &File, _path: &Path) -> Option<bool> {
+    None
+}
+/// Why a held lock no longer vouches for its run, given what [`same_file`] found.
+fn lock_doubt(same: Option<bool>) -> Option<&'static str> {
+    match same {
+        Some(true) => None,
+        Some(false) => Some(
+            "the run's lock file was replaced, so the lock this prune holds no longer keeps a runner out",
+        ),
+        None => Some(
+            "this system gives Talaria no way to tell whether the run's lock file was replaced, so the lock this prune holds may not keep a runner out",
+        ),
+    }
 }
 
 /// Why a whole run is left alone, and its finish time when that was read.
@@ -288,11 +298,11 @@ fn judge_completed(
     // The lock is held from here. What the summary said is read again under it, from the
     // records themselves.
     match read_held(dir, older_ms, now_ms) {
-        Ok((finished_at_ms, journal, outcome)) => Ok(Candidate {
+        Ok(finished_at_ms) => Ok(Candidate {
             lock,
             finished_at_ms,
-            journal,
-            outcome,
+            older_ms,
+            now_ms,
         }),
         Err(left) => {
             // Unlocked rather than only closed: a lock outlives its file's closing for as long
@@ -302,15 +312,10 @@ fn judge_completed(
         }
     }
 }
-/// With the run's lock held: when the run in `dir` completed, and what its journal and outcome
-/// file looked like when that was read. An error says why the run is left alone.
-fn read_held(
-    dir: &Path,
-    older_ms: i64,
-    now_ms: i64,
-) -> Result<(i64, Option<Stamp>, Vec<u8>), Left> {
+/// With the run's lock held: when the run in `dir` completed, read from its journal and its
+/// outcome file themselves. An error says why the run is left alone.
+fn read_held(dir: &Path, older_ms: i64, now_ms: i64) -> Result<i64, Left> {
     let journal_path = dir.join("journal.jsonl");
-    let journal = stamp(&journal_path);
     let records = JournalReader::read_from(&journal_path, 0)
         .map(|(records, _)| records)
         .map_err(|e| Left::because(format!("the run's journal cannot be read: {e}")))?;
@@ -380,7 +385,7 @@ fn read_held(
             finished_at_ms: Some(finished_at_ms),
         });
     }
-    Ok((finished_at_ms, journal, outcome))
+    Ok(finished_at_ms)
 }
 
 impl Candidate {
@@ -388,18 +393,19 @@ impl Candidate {
     /// is no longer known to be the one that was judged, so its worktrees stay.
     fn changes(&self, dir: &Path) -> Vec<String> {
         let mut changes = Vec::new();
-        if !same_file(&self.lock, &dir.join("run.lock")) {
-            changes.push(
-                "the run's lock file was replaced, so the lock this prune holds no longer keeps a runner out"
-                    .to_string(),
-            );
+        if let Some(doubt) = lock_doubt(same_file(&self.lock, &dir.join("run.lock"))) {
+            changes.push(doubt.to_string());
         }
-        if stamp(&dir.join("journal.jsonl")) != self.journal {
-            changes.push("the run's journal changed while its worktrees were pruned".to_string());
-        }
-        if fs::read(dir.join("outcome.json")).ok().as_deref() != Some(self.outcome.as_slice()) {
-            changes
-                .push("the run's outcome.json changed while its worktrees were pruned".to_string());
+        // The journal and the outcome file are read again in full and judged as they were the
+        // first time. Their size and time would not do: a replaced file can keep both.
+        match read_held(dir, self.older_ms, self.now_ms) {
+            Ok(finished_at_ms) if finished_at_ms == self.finished_at_ms => {}
+            Ok(_) => changes
+                .push("the run's finish time changed while its worktrees were pruned".to_string()),
+            Err(left) => changes.push(format!(
+                "the run's record changed while its worktrees were pruned: {}",
+                left.reason
+            )),
         }
         changes
     }
@@ -1607,7 +1613,7 @@ mod prune_tests {
             let mut journal = fs::read_to_string(run.dir.join("journal.jsonl")).unwrap();
             journal.push_str(
                 &serde_json::json!({"v":1,"seq":3,"at_ms":NOW,"t":"run_resumed",
-                    "script_sha256":"b".repeat(64)})
+                    "script_sha256":"b".repeat(64),"resume_count":1})
                 .to_string(),
             );
             journal.push('\n');
@@ -1617,7 +1623,7 @@ mod prune_tests {
             kept(
                 &report,
                 tree,
-                "the run's journal changed while its worktrees were pruned",
+                "the run's record changed while its worktrees were pruned: the run's journal no longer ends with a completed run",
             );
             assert!(tree.exists());
         }
@@ -1631,9 +1637,47 @@ mod prune_tests {
             kept(
                 &report,
                 tree,
-                "the run's outcome.json changed while its worktrees were pruned",
+                "the run's record changed while its worktrees were pruned: the run's records disagree: outcome.json says failed",
             );
             assert!(tree.exists());
+        }
+
+        // The journal is replaced by one of the same size, with the time of its last change
+        // put back. What it says is read again all the same, and it now says something else:
+        // first that the run finished too recently, then that it finished at another time.
+        for (finished, why) in [
+            (
+                NOW - DAY,
+                "the run's record changed while its worktrees were pruned: the run finished 1 day ago",
+            ),
+            (
+                NOW - 29 * DAY,
+                "the run's finish time changed while its worktrees were pruned",
+            ),
+        ] {
+            let y = Yard::new();
+            let run = y.completed(30);
+            let (first, second) = (y.tree(&run, 'a'), y.tree(&run, 'b'));
+            let journal = run.dir.join("journal.jsonl");
+            let report = prune_and(&y, || {
+                let before = fs::metadata(&journal).unwrap();
+                let was = format!("\"at_ms\":{}", NOW - 30 * DAY);
+                let now = format!("\"at_ms\":{finished}");
+                let text = fs::read_to_string(&journal).unwrap();
+                assert_eq!((text.matches(&was).count(), was.len()), (1, now.len()));
+                fs::write(&journal, text.replace(&was, &now)).unwrap();
+                let file = File::options().write(true).open(&journal).unwrap();
+                file.set_modified(before.modified().unwrap()).unwrap();
+                let after = fs::metadata(&journal).unwrap();
+                assert_eq!(
+                    (after.len(), after.modified().unwrap()),
+                    (before.len(), before.modified().unwrap())
+                );
+            });
+            for tree in [&first, &second] {
+                kept(&report, tree, why);
+                assert!(tree.exists());
+            }
         }
 
         // The lock file is replaced, so the lock this prune holds no longer guards the run.
@@ -1663,16 +1707,63 @@ mod prune_tests {
         fs::remove_file(unreadable.dir.join("launch.json")).unwrap();
         for apply in [false, true] {
             let report = y.prune(apply);
-            assert_eq!(
-                report.warnings,
-                [format!(
-                    "run {}: cannot read launch.json: No such file or directory (os error 2)",
-                    unreadable.id
-                )],
+            // The run and the file it lacks are named. What the system calls a missing file
+            // differs from one system and language to the next, so that part is not compared.
+            assert_eq!(report.warnings.len(), 1, "{:?}", report.warnings);
+            let named = format!("run {}: cannot read launch.json: ", unreadable.id);
+            assert!(
+                report.warnings[0].starts_with(&named) && report.warnings[0].len() > named.len(),
+                "{:?}",
+                report.warnings
             );
+            assert!(report.complete);
+            assert_eq!(report.entries.len(), 1);
             for run in [&run, &unreadable] {
                 let_go(hold(run));
             }
+        }
+    }
+
+    #[test]
+    fn a_runs_directory_that_cannot_be_read_is_not_an_empty_one() {
+        let temp = tempfile::tempdir().unwrap();
+        // No runs directory yet: nothing was ever started, which is a complete answer.
+        let none = prune(&temp.path().join("missing"), WEEK, true, NOW);
+        assert!(none.complete && none.entries.is_empty() && none.warnings.is_empty());
+
+        // A file where the runs directory belongs: nothing could be looked at.
+        let file = temp.path().join("runs");
+        fs::write(&file, "").unwrap();
+        for apply in [false, true] {
+            let report = prune(&file, WEEK, apply, NOW);
+            assert!(!report.complete && report.entries.is_empty());
+            assert_eq!(report.warnings.len(), 1);
+            let named = format!("cannot read {}: ", file.display());
+            assert!(
+                report.warnings[0].starts_with(&named),
+                "{:?}",
+                report.warnings
+            );
+        }
+    }
+
+    #[test]
+    fn a_lock_whose_identity_cannot_be_proved_keeps_the_run() {
+        assert_eq!(lock_doubt(Some(true)), None);
+        assert!(lock_doubt(Some(false)).unwrap().contains("was replaced"));
+        // What a system without comparable file identities reports: the run is kept.
+        assert!(lock_doubt(None).unwrap().contains("no way to tell"));
+        #[cfg(unix)]
+        {
+            let y = Yard::new();
+            let run = y.completed(30);
+            let lock = File::open(run.dir.join("run.lock")).unwrap();
+            assert_eq!(same_file(&lock, &run.dir.join("run.lock")), Some(true));
+            assert_eq!(
+                same_file(&lock, &run.dir.join("journal.jsonl")),
+                Some(false)
+            );
+            assert_eq!(same_file(&lock, &run.dir.join("missing")), Some(false));
         }
     }
 

@@ -2017,6 +2017,63 @@ fn gate_lines(folder: &Path) -> Vec<String> {
 }
 
 #[test]
+fn a_turn_freed_the_moment_pause_succeeds_lets_no_waiting_turn_start() {
+    use talaria_workflow::runner::runs::GateState;
+    let h = Harness::new(
+        "const first = await agent('hold first', {label:'first'}); const second = await agent('second', {label:'second'}); return [first, second];",
+    );
+    // Two turns may run at once, so only the gate can hold the second one back.
+    let staffing = fs::read_to_string(&h.staffing)
+        .unwrap()
+        .replace("max_in_flight = 1", "max_in_flight = 2");
+    fs::write(&h.staffing, staffing).unwrap();
+    let worker = Worker::start(Start::New(h.request()), services(&h.wire, true));
+    let folder = run_folder(&worker);
+    let id = folder.file_name().unwrap().to_string_lossy().into_owned();
+    wait_for(|| records(&folder).iter().any(|r| r["t"] == "turn_admitted"));
+    let first = key_for(&folder, "first");
+    let admitted = |key: &str| {
+        records(&folder)
+            .iter()
+            .filter(|r| r["t"] == "turn_admitted" && r["key"] == key)
+            .count()
+    };
+
+    // The first turn ends the moment the pause is reported, before the runner has looked at
+    // its control folder again. The pause already holds: the next turn is not admitted.
+    let paused = request_pause(&h.runs, &id, now_ms() as i64).unwrap();
+    assert_eq!((paused.gate, paused.changed), (GateState::Paused, true));
+    h.wire.release("hold first");
+    wait_for(|| {
+        records(&folder)
+            .iter()
+            .any(|r| r["t"] == "call_intent" && r["label"] == "second")
+    });
+    let second = key_for(&folder, "second");
+    thread::sleep(Duration::from_millis(600));
+    let frames = h.wire.frames();
+    assert_eq!(count_for(&frames, "prompt.submit", &first), 1);
+    assert_eq!(count_for(&frames, "session.create", &second), 0);
+    assert_eq!(count_for(&frames, "prompt.submit", &second), 0);
+    assert_eq!((admitted(&first), admitted(&second)), (1, 0));
+
+    assert!(request_unpause(&h.runs, &id).unwrap().changed);
+    assert_eq!(worker.finish().0.code, 0);
+    let frames = h.wire.frames();
+    for key in [&first, &second] {
+        assert_eq!(count_for(&frames, "prompt.submit", key), 1, "{key}");
+        assert_eq!(admitted(key), 1, "{key}");
+    }
+    assert_eq!(
+        gate_lines(&folder),
+        [
+            "runner: admission gate paused",
+            "runner: admission gate open"
+        ]
+    );
+}
+
+#[test]
 fn a_run_paused_by_its_id_finishes_the_admitted_turn_once_and_starts_the_waiting_turn_once() {
     use talaria_workflow::runner::runs::{GateState, RunStatus, summarize_run};
     let h = Harness::new(

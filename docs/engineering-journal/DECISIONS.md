@@ -6251,3 +6251,23 @@ warrants an independently readable block index.
 **Rejected.** A `paused` run status: it would hide whether the run is running, parked or starting, which the commands that act on a run need. A separate status command: the list already is the status view, in text and JSON. Accepting a pause for a run nobody runs, to take effect at the next resume: resume would have to stop clearing requests, which changes what a resume means.
 
 **Revisit when.** A resume is meant to honour a pause published before it, or a per-run status command is added.
+
+## 2026-12-07 — Prune removes a worktree from a set-aside name, and keeps everything where a lock file's identity cannot be proved
+
+**Decision.** `talaria workflow worktrees prune` moves a folder it has judged clean to `.<name>.removing` beside it with `git worktree move`, examines it again there, and removes it only if it is still clean; otherwise it moves the folder back and keeps it. An interrupted prune's set-aside folder is moved back by the next `--apply`. Before each worktree, prune reads the run's journal and `outcome.json` again in full. Where a file has no identity that can be compared (everywhere but Unix), prune cannot tell that the lock file it holds is still the run's, and keeps every worktree. `worktrees remove` for one run is unchanged.
+
+**Why.** `git worktree remove` deletes ignored files without checking them, so the last check has to happen where a save to the folder's path can no longer land. Moving with Git keeps Git's own record of the worktree right at every step, so a crash leaves a folder Git still knows about. Comparing a journal by size and time of change misses a replacement that keeps both, and reading it again costs one more read per worktree. A file that merely exists at the lock's path may be a new lock that a runner holds.
+
+**Rejected.** Checking the folder once more right before `git worktree remove` without moving it: the folder stays reachable while Git deletes it. Deleting only the files the check listed, by hand: it re-implements Git's removal, with its own risks around links and nested folders, for a gap the move already closes for writers that use the path. Applying the set-aside to `worktrees remove` as well: it is a change to a command this work does not own. Opening the lock file on Windows so that it cannot be replaced: the code could not be built or tested here.
+
+**Revisit when.** Talaria is built and tested on Windows, a writer that keeps the folder open turns out to matter in practice, or `worktrees remove` should get the same removal.
+
+## 2026-12-07 — A pause request that cannot be read is reported as an unknown gate, and nothing is read or removed through a link
+
+**Decision.** The gate in a run's summary is `unknown` when `control/pause.json` cannot be read: when it is a link, a folder, a named pipe or larger than a request, or when the control folder is itself a link. The runner holds no turn for such a file, and `pause` and `unpause` fail without touching it. A listing reads only `pause.json`, through a reader that takes regular files of at most 4096 bytes. A pause request left on a run no runner holds is removed while the command holds the run's lock.
+
+**Why.** A reader that cannot read the request does not know what the runner makes of it, and saying `open` would be a guess. Reading every file in the control folder let one odd entry hold a listing up. Holding the run's lock while a stale request is removed means a runner cannot start in that moment, so the request removed is never one that was just published for a new runner.
+
+**Rejected.** Treating an unreadable request as a pause: the runner and its gate would then disagree with every earlier release, and a file nobody can remove through Talaria would hold a run for ever. Removing a link named `pause.json`: unlinking it is harmless, but refusing every link is one rule that is easy to state and to test. Clearing a stale request without the lock: a resume and a second pause could both happen between the check and the removal.
+
+**Revisit when.** The runner should refuse to run with a control folder it cannot trust, or other control requests (`stop.json`, restarts) need the same binding to the run's own folder.

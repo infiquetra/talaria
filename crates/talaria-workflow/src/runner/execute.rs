@@ -1135,7 +1135,7 @@ async fn execute_inner(
     )
     .await
     .map_err(|e| e.to_string())?;
-    let gate = PausingGate::new(scheduler.clone());
+    let gate = PausingGate::for_run(scheduler.clone(), dir.path());
     gate.set_paused(RunControl::pending(&dir).pause.is_some());
     let original_launch: LaunchFile = files::read_json(&dir.path().join("launch.json"))
         .map_err(|e| format!("cannot read launch.json: {e}"))?;

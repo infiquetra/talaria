@@ -151,7 +151,8 @@ fn prune(args: PruneArgs) -> u8 {
     } else {
         prune_text(&report, args.apply, args.older_than)
     });
-    if failed { 1 } else { code }
+    // A runs directory that could not be read was not pruned, which is not a success.
+    if failed || !report.complete { 1 } else { code }
 }
 
 /// What a prune did or would do, one line per worktree and a closing count.
@@ -172,8 +173,14 @@ fn prune_text(report: &PruneReport, apply: bool, older_than: Duration) -> String
             .filter(|row| row.entry.action == action)
             .count()
     };
-    if report.entries.is_empty() {
-        text.push_str("No workflow worktrees found.\n");
+    if !report.complete {
+        text.push_str("Could not look for workflow worktrees, so nothing was pruned.\n");
+    } else if report.entries.is_empty() {
+        // A run whose worktrees could not be listed is named in a warning below; saying that
+        // none were found would be wrong then.
+        if report.warnings.is_empty() {
+            text.push_str("No workflow worktrees found.\n");
+        }
     } else {
         let which = if older_than.is_zero() {
             "completed runs".to_string()
@@ -203,6 +210,7 @@ fn prune_json(report: &PruneReport, apply: bool, older_than: Duration) -> Value 
         "older_than_seconds": older_than.as_secs(),
         "entries": report.entries,
         "warnings": report.warnings,
+        "complete": report.complete,
     })
 }
 
@@ -780,6 +788,21 @@ mod tests {
             }),
             0
         );
+        // One that is there and cannot be read was not pruned, and the command says so.
+        let file = temp.path().join("a-file");
+        fs::write(&file, "").unwrap();
+        let file = runs_arg(&file);
+        for extra in [&[][..], &["--apply"], &["--apply", "--json"]] {
+            let mut parts = vec!["--runs-dir", file.as_str()];
+            parts.extend(extra);
+            assert_eq!(
+                execute(WorktreesArgs {
+                    command: WorktreesCommand::Prune(prune_args(&parts)),
+                }),
+                1,
+                "{extra:?}"
+            );
+        }
     }
 
     #[test]
@@ -822,7 +845,11 @@ mod tests {
             )
         );
         // Nothing to look at is said plainly, in a preview and in an apply.
-        let empty = PruneReport::default();
+        let empty = PruneReport {
+            entries: Vec::new(),
+            warnings: Vec::new(),
+            complete: true,
+        };
         assert_eq!(
             prune_text(&empty, false, week),
             "Preview: nothing is changed. Run it again with --apply to remove what is listed as would remove.\nNo workflow worktrees found.\n"
@@ -830,6 +857,27 @@ mod tests {
         assert_eq!(
             prune_text(&empty, true, week),
             "No workflow worktrees found.\n"
+        );
+        // A runs directory that could not be read is not an empty one.
+        let unread = PruneReport {
+            entries: Vec::new(),
+            warnings: vec!["cannot read /runs: denied".into()],
+            complete: false,
+        };
+        assert_eq!(
+            prune_text(&unread, true, week),
+            "Could not look for workflow worktrees, so nothing was pruned.\nwarning: cannot read /runs: denied\n"
+        );
+        assert_eq!(prune_json(&unread, true, week)["complete"], false);
+        // Nor is a run whose worktrees could not be listed a run without any.
+        let unlisted = PruneReport {
+            entries: Vec::new(),
+            warnings: vec!["run OTHER: cannot read launch.json: gone".into()],
+            complete: true,
+        };
+        assert_eq!(
+            prune_text(&unlisted, true, week),
+            "warning: run OTHER: cannot read launch.json: gone\n"
         );
         // With no age asked for, the closing line does not name one.
         let text = prune_text(&report, false, Duration::ZERO);
@@ -851,6 +899,7 @@ mod tests {
         assert_eq!(body["apply"], false);
         assert_eq!(body["older_than_seconds"], 7 * DAY);
         assert_eq!(body["warnings"], serde_json::json!([]));
+        assert_eq!(body["complete"], true);
         let entries = body["entries"].as_array().unwrap();
         assert_eq!(entries.len(), 2);
         let (would, kept) = (&entries[0], &entries[1]);

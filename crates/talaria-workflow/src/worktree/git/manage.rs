@@ -122,6 +122,42 @@ enum Rule {
     OwnBranch,
 }
 
+/// Where a prune is with the removal of one folder. A test changes the folder at that point.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Moment {
+    /// Every check has passed and the folder is about to be removed.
+    Judged,
+    /// The folder has been moved out of reach and examined again there.
+    SetAside,
+}
+
+/// What became of a folder a prune set aside to remove.
+enum SetAside {
+    /// Removed, with this many verified build output folders in it.
+    Removed(usize),
+    /// Not as it was examined, so it was moved back, for these reasons.
+    Changed(Vec<String>),
+}
+
+/// Where a prune keeps a worktree's folder while it removes it: beside the folder, under a name
+/// no worktree has.
+fn aside(folder: &Path) -> PathBuf {
+    let mut name = OsString::from(".");
+    name.push(folder.file_name().unwrap_or_default());
+    name.push(".removing");
+    folder.with_file_name(name)
+}
+
+fn build_output_note(count: usize) -> Vec<String> {
+    if count == 0 {
+        return Vec::new();
+    }
+    vec![format!(
+        "{} deleted with the folder",
+        plural(count, "verified build output folder")
+    )]
+}
+
 fn plural(count: usize, noun: &str) -> String {
     format!("{count} {noun}{}", if count == 1 { "" } else { "s" })
 }
@@ -551,9 +587,9 @@ impl GitWorktrees {
             .owned(&repo)
             .into_iter()
             .map(|(file, side)| {
-                let (report, contained) = self.examine(&repo, &root, &side);
+                let examined = self.examine(&repo, &root, &side);
                 let rule = if force { Rule::Force } else { Rule::Safe };
-                self.settle(&repo, &file, report, contained, rule, dry_run)
+                self.settle(&repo, &file, examined, rule, dry_run, &mut |_, _| {})
             })
             .collect())
     }
@@ -568,6 +604,16 @@ impl GitWorktrees {
         dry_run: bool,
         veto: &mut dyn FnMut(&Path, &str) -> Vec<String>,
     ) -> Result<Vec<CleanupEntry>, String> {
+        self.prune_observed(dry_run, veto, &mut |_, _| {})
+    }
+
+    /// [`Self::prune`], calling `observe` with the folder at each [`Moment`] of its removal.
+    fn prune_observed(
+        &self,
+        dry_run: bool,
+        veto: &mut dyn FnMut(&Path, &str) -> Vec<String>,
+        observe: &mut dyn FnMut(Moment, &Path),
+    ) -> Result<Vec<CleanupEntry>, String> {
         let mut state = self.lock();
         let repo = self.repo(&mut state)?;
         let root = self.worktrees_root()?;
@@ -575,12 +621,15 @@ impl GitWorktrees {
             .owned(&repo)
             .into_iter()
             .map(|(file, side)| {
-                let reasons = veto(&repo, &side.branch);
+                let mut reasons = veto(&repo, &side.branch);
+                reasons.extend(Self::put_back(&repo, &root.join(side.call()), dry_run));
                 // Examined after the caller's checks, so the folder is judged as it is right
                 // before its removal.
                 let (report, contained) = self.examine(&repo, &root, &side);
                 if reasons.is_empty() {
-                    return self.settle(&repo, &file, report, contained, Rule::OwnBranch, dry_run);
+                    let rule = Rule::OwnBranch;
+                    let examined = (report, contained);
+                    return self.settle(&repo, &file, examined, rule, dry_run, observe);
                 }
                 CleanupEntry {
                     worktree: report,
@@ -598,10 +647,10 @@ impl GitWorktrees {
         &self,
         repo: &Path,
         sidecar: &Path,
-        report: WorktreeReport,
-        contained: bool,
+        (report, contained): (WorktreeReport, bool),
         rule: Rule,
         dry_run: bool,
+        observe: &mut dyn FnMut(Moment, &Path),
     ) -> CleanupEntry {
         let force = rule == Rule::Force;
         let entry = |report, action, reasons, discarded| CleanupEntry {
@@ -729,11 +778,8 @@ impl GitWorktrees {
             reasons.clear();
         } else if !reasons.is_empty() {
             return entry(report, CleanupAction::Kept, reasons, Vec::new());
-        } else if report.ignored_build_output > 0 {
-            discarded.push(format!(
-                "{} deleted with the folder",
-                plural(report.ignored_build_output, "verified build output folder")
-            ));
+        } else {
+            discarded = build_output_note(report.ignored_build_output);
         }
         let plan = if switched {
             match self.branch_plan(repo, sidecar, &report) {
@@ -771,13 +817,152 @@ impl GitWorktrees {
         if dry_run {
             return done(report, CleanupAction::WouldRemove, Vec::new(), discarded);
         }
+        observe(Moment::Judged, &report.path);
+        let mut gone = None;
+        if rule == Rule::OwnBranch && report.folder_exists {
+            match Self::remove_set_aside(repo, &report, observe) {
+                Ok(SetAside::Removed(build_output)) => {
+                    discarded = build_output_note(build_output);
+                    gone = Some(WorktreeReport {
+                        folder_exists: false,
+                        ..report.clone()
+                    });
+                }
+                Ok(SetAside::Changed(reasons)) => {
+                    return entry(report, CleanupAction::Kept, reasons, Vec::new());
+                }
+                Err(error) => {
+                    return entry(report, CleanupAction::Failed, vec![error], Vec::new());
+                }
+            }
+        }
         let result = match &plan {
             Some(plan) => self.delete_switched(repo, sidecar, &report, plan),
-            None => self.delete(repo, sidecar, &report, force),
+            None => self.delete(repo, sidecar, gone.as_ref().unwrap_or(&report), force),
         };
         match result {
             Ok(()) => done(report, CleanupAction::Removed, Vec::new(), discarded),
             Err(error) => entry(report, CleanupAction::Failed, vec![error], Vec::new()),
+        }
+    }
+
+    /// Put back a folder that a prune set aside and did not finish with, so that it is judged
+    /// where its record expects it. A reason is returned when the folder stays set aside.
+    fn put_back(repo: &Path, folder: &Path, dry_run: bool) -> Option<String> {
+        let held = aside(folder);
+        if !present(&held) {
+            return None;
+        }
+        let left = format!(
+            "a removal that did not finish left this worktree's folder at {}",
+            held.display()
+        );
+        if dry_run {
+            return Some(format!("{left}; prune --apply moves it back"));
+        }
+        if present(folder) {
+            return Some(format!("{left}, and another folder now has its place"));
+        }
+        checked(
+            repo,
+            &[
+                "worktree".as_ref(),
+                "move".as_ref(),
+                held.as_os_str(),
+                folder.as_os_str(),
+            ],
+        )
+        .err()
+        .map(|e| format!("{left}, and it cannot be moved back: {e}"))
+    }
+
+    /// Remove a folder a prune judged clean, without deleting anything that was not looked at.
+    ///
+    /// `git worktree remove` refuses a folder with changed or untracked files and deletes
+    /// whatever git ignores along with the rest, so an ignored file written after the folder
+    /// was examined would go with it. The folder is therefore first moved to a name beside its
+    /// own, which takes it away from anything that writes to its path, and examined again
+    /// there. It is removed only if it is still clean. Otherwise it is moved back and kept.
+    fn remove_set_aside(
+        repo: &Path,
+        report: &WorktreeReport,
+        observe: &mut dyn FnMut(Moment, &Path),
+    ) -> Result<SetAside, String> {
+        let held = aside(&report.path);
+        if present(&held) {
+            return Err(format!(
+                "{} is in the way of setting the folder aside to remove it",
+                held.display()
+            ));
+        }
+        let move_to = |from: &Path, to: &Path| {
+            checked(
+                repo,
+                &[
+                    "worktree".as_ref(),
+                    "move".as_ref(),
+                    from.as_os_str(),
+                    to.as_os_str(),
+                ],
+            )
+        };
+        move_to(&report.path, &held)
+            .map_err(|e| format!("cannot set the folder aside to remove it: {e}"))?;
+        let back = |why: String| match move_to(&held, &report.path) {
+            Ok(_) => why,
+            Err(e) => format!(
+                "{why}; the folder could not be moved back and is now at {}: {e}",
+                held.display()
+            ),
+        };
+        let examined = report.folder_head.as_ref().or(report.branch_tip.as_ref());
+        let mut changes = Vec::new();
+        match head_of(&held) {
+            Ok(head) if Some(&head) == examined => {}
+            Ok(head) => changes.push(format!("it now has commit {head} checked out")),
+            Err(error) => changes.push(format!("cannot read the folder's HEAD: {error}")),
+        }
+        // The last look at the folder. Nothing but the removal itself follows it.
+        let build_output = match folder_status(&held) {
+            Ok(status) => {
+                if status.changed > 0 {
+                    changes.push(plural(status.changed, "uncommitted changed file"));
+                }
+                let build_output = status.count(IgnoredKind::BuildOutput);
+                let other = status.ignored.len() - build_output;
+                if other > 0 {
+                    changes.push(format!(
+                        "{} that removal would delete (not verified build output)",
+                        plural(other, "ignored file or folder")
+                    ));
+                }
+                build_output
+            }
+            Err(error) => {
+                changes.push(format!("cannot read the folder's status: {error}"));
+                0
+            }
+        };
+        if !changes.is_empty() {
+            let why = format!(
+                "the folder changed after it was examined: {}",
+                changes.join("; ")
+            );
+            let why = back(why);
+            return if present(&held) {
+                Err(why)
+            } else {
+                Ok(SetAside::Changed(vec![why]))
+            };
+        }
+        observe(Moment::SetAside, &held);
+        let removed = checked(
+            repo,
+            &["worktree".as_ref(), "remove".as_ref(), held.as_os_str()],
+        );
+        match removed {
+            Ok(_) => Ok(SetAside::Removed(build_output)),
+            Err(e) => Err(back(format!("cannot remove the folder: {e}"))),
         }
     }
 
@@ -1373,6 +1558,190 @@ mod tests {
         let entry = f.provider.clean_up(false, false).unwrap().remove(0);
         assert_eq!(entry.action, CleanupAction::Removed, "{entry:?}");
         assert!(!tree.exists() && !f.has_branch(0));
+    }
+
+    /// Prune every worktree of the fixture, running `at` at each moment of each removal.
+    fn prune_and(f: &Fixture, at: &mut dyn FnMut(Moment, &Path)) -> Vec<CleanupEntry> {
+        f.provider
+            .prune_observed(false, &mut |_, _| Vec::new(), at)
+            .unwrap()
+    }
+
+    #[test]
+    fn a_file_written_after_a_prune_examined_the_folder_is_not_deleted_with_it() {
+        let f = fixture();
+        ignore_in_source(&f);
+        let tree = f.tree(0);
+        git(&f.repo, &["merge", "--ff-only", &f.branch(0)]);
+        // Every check has passed. An editor saves a file git ignores before the removal.
+        let rows = prune_and(&f, &mut |moment, folder| {
+            if moment == Moment::Judged {
+                fs::write(folder.join(".env"), "TOKEN=1").unwrap();
+            }
+        });
+        assert_eq!(rows[0].action, CleanupAction::Kept, "{:?}", rows[0]);
+        let why = rows[0].reasons.join("; ");
+        assert!(
+            why.contains("changed after it was examined")
+                && why.contains("1 ignored file or folder"),
+            "{why}"
+        );
+        assert_eq!(fs::read_to_string(tree.join(".env")).unwrap(), "TOKEN=1");
+        // The folder is back where it was, still a worktree on its own branch.
+        assert!(f.has_branch(0) && f.sidecar(0).exists());
+        assert!(f.provider.owns_folder(&tree, &f.repo, &f.branch(0)));
+        assert!(GitWorktrees::registered(&f.repo, &tree).unwrap());
+        assert_eq!(names_in(&f.run.join("worktrees")), names_of(0));
+        assert!(rows[0].deleted_branches.is_empty() && rows[0].discarded.is_empty());
+
+        // The same with an untracked file and with a change to a tracked one.
+        fs::remove_file(tree.join(".env")).unwrap();
+        for name in ["new.txt", "base.txt"] {
+            let rows = prune_and(&f, &mut |moment, folder| {
+                if moment == Moment::Judged {
+                    fs::write(folder.join(name), "edited").unwrap();
+                }
+            });
+            assert_eq!(rows[0].action, CleanupAction::Kept, "{name}: {:?}", rows[0]);
+            let why = rows[0].reasons.join("; ");
+            assert!(why.contains("1 uncommitted changed file"), "{name}: {why}");
+            assert_eq!(fs::read_to_string(tree.join(name)).unwrap(), "edited");
+            git(&tree, &["checkout", "--", "."]);
+            let _ = fs::remove_file(tree.join("new.txt"));
+        }
+
+        // Left alone, the folder goes.
+        let rows = prune_and(&f, &mut |_, _| {});
+        assert_eq!(rows[0].action, CleanupAction::Removed, "{:?}", rows[0]);
+        assert!(!tree.exists() && !f.has_branch(0) && !f.sidecar(0).exists());
+        assert!(names_in(&f.run.join("worktrees")).is_empty());
+    }
+
+    #[test]
+    fn a_write_to_the_folders_path_cannot_reach_a_folder_that_is_being_removed() {
+        let f = fixture();
+        ignore_in_source(&f);
+        let tree = f.tree(0);
+        git(&f.repo, &["merge", "--ff-only", &f.branch(0)]);
+        let mut refused = None;
+        let rows = prune_and(&f, &mut |moment, held| {
+            if moment == Moment::SetAside {
+                // The last look at the folder is over. A save to the path it had finds nothing
+                // there, and an editor that makes the folder again gets a new one.
+                assert_ne!(held, tree);
+                refused = fs::write(tree.join(".env"), "TOKEN=1")
+                    .err()
+                    .map(|e| e.kind());
+                fs::create_dir(&tree).unwrap();
+                fs::write(tree.join(".env"), "TOKEN=2").unwrap();
+            }
+        });
+        assert_eq!(refused, Some(std::io::ErrorKind::NotFound));
+        assert_eq!(rows[0].action, CleanupAction::Removed, "{:?}", rows[0]);
+        assert_eq!(fs::read_to_string(tree.join(".env")).unwrap(), "TOKEN=2");
+        assert!(!f.has_branch(0) && !f.sidecar(0).exists());
+        let call = format!("{}-0", "a".repeat(64));
+        assert_eq!(names_in(&f.run.join("worktrees")), [call]);
+    }
+
+    #[test]
+    fn a_folder_left_set_aside_by_a_removal_that_did_not_finish_is_put_back_and_judged() {
+        let f = fixture();
+        ignore_in_source(&f);
+        let tree = f.tree(0);
+        git(&f.repo, &["merge", "--ff-only", &f.branch(0)]);
+        let held = aside(&tree);
+        let set_aside = || {
+            git(
+                &f.repo,
+                &[
+                    "worktree",
+                    "move",
+                    tree.to_str().unwrap(),
+                    held.to_str().unwrap(),
+                ],
+            );
+        };
+        set_aside();
+        fs::write(held.join(".env"), "TOKEN=1").unwrap();
+
+        // A preview changes nothing and says where the folder is.
+        let preview = f.provider.prune(true, &mut |_, _| Vec::new()).unwrap();
+        assert_eq!(preview[0].action, CleanupAction::Kept);
+        assert!(
+            preview[0].reasons[0].contains("a removal that did not finish")
+                && preview[0].reasons[0].contains(".removing"),
+            "{:?}",
+            preview[0].reasons
+        );
+        assert!(held.exists() && !tree.exists());
+
+        // An apply moves it back first, then keeps it for the file it holds.
+        let rows = prune_and(&f, &mut |_, _| {});
+        assert_eq!(rows[0].action, CleanupAction::Kept, "{:?}", rows[0]);
+        assert!(
+            rows[0]
+                .reasons
+                .join(" ")
+                .contains("1 ignored file or folder")
+        );
+        assert_eq!(fs::read_to_string(tree.join(".env")).unwrap(), "TOKEN=1");
+        assert!(!held.exists());
+
+        // Something else has the folder's place: nothing is moved over it.
+        set_aside();
+        fs::create_dir(&tree).unwrap();
+        let rows = prune_and(&f, &mut |_, _| {});
+        assert_eq!(rows[0].action, CleanupAction::Kept, "{:?}", rows[0]);
+        assert!(
+            rows[0].reasons[0].contains("another folder now has its place"),
+            "{:?}",
+            rows[0].reasons
+        );
+        assert_eq!(fs::read_to_string(held.join(".env")).unwrap(), "TOKEN=1");
+        assert!(f.has_branch(0) && f.sidecar(0).exists());
+
+        // With the place free and the file gone, the next apply removes the worktree.
+        fs::remove_dir(&tree).unwrap();
+        fs::remove_file(held.join(".env")).unwrap();
+        let rows = prune_and(&f, &mut |_, _| {});
+        assert_eq!(rows[0].action, CleanupAction::Removed, "{:?}", rows[0]);
+        assert!(names_in(&f.run.join("worktrees")).is_empty());
+        assert!(!f.has_branch(0));
+    }
+
+    #[test]
+    fn a_commit_made_after_a_prune_examined_the_folder_keeps_it() {
+        let f = fixture();
+        let tree = f.tree(0);
+        let rows = prune_and(&f, &mut |moment, folder| {
+            if moment == Moment::Judged {
+                commit(folder, "late.txt");
+            }
+        });
+        assert_eq!(rows[0].action, CleanupAction::Kept, "{:?}", rows[0]);
+        assert!(
+            rows[0].reasons[0].contains("changed after it was examined")
+                && rows[0].reasons[0].contains("checked out"),
+            "{:?}",
+            rows[0].reasons
+        );
+        assert!(tree.join("late.txt").exists() && f.has_branch(0));
+        assert_eq!(names_in(&f.run.join("worktrees")), names_of(0));
+    }
+
+    fn names_in(folder: &Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+    /// The entries a worktrees folder holds for one worktree: its folder and its record.
+    fn names_of(occurrence: u32) -> Vec<String> {
+        let call = format!("{}-{occurrence}", "a".repeat(64));
+        vec![call.clone(), format!("{call}.json")]
     }
 
     fn ignore_in_source(f: &Fixture) {

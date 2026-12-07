@@ -360,12 +360,21 @@ the first request as it was written, and an unpause with no request changes noth
 `--json` each prints one object with `run_id`, `status`, `gate` (`paused` or `open`) and
 `changed`. They act on a run a runner holds. That includes a run that is still `starting`,
 whose runner reads the request before its first turn, and a parked run whose runner is still
-there. A finished run is refused with exit code 1 and keeps no request, even one somebody left
-there; so is a run no runner holds, which `workflow resume` starts with its gate open. An
-unknown run exits with code 2. `workflow list` shows `gate paused` after the status of a
-paused run, and each JSON row carries `gate` as `"paused"`, `"open"`, or `null` when no runner
-holds the run. Pausing does not change who may write the run: `workflow resume` refuses a run
-another runner holds exactly as before.
+there. A pause holds from the moment the command reports it: the runner reads the request
+file each time it is about to admit a turn, not only when it next looks at its control folder,
+so a turn that becomes free right after the command returns still waits. A finished run is
+refused with exit code 1 and keeps no request, even one somebody left there; so is a run no
+runner holds, which `workflow resume` starts with its gate open. An unknown run exits with
+code 2. `workflow list` shows `gate paused` after the status of a paused run, and each JSON row
+carries `gate` as `"paused"`, `"open"`, `"unknown"` when the request file cannot be read, or
+`null` when no runner holds the run. Pausing does not change who may write the run: `workflow
+resume` refuses a run another runner holds exactly as before.
+
+A request is written to, read from and removed from the run's own `control` folder only. When
+`control` or `pause.json` is a link, or anything other than a folder and a regular file,
+both commands fail with exit code 1 and neither the link nor what it points at is touched.
+When a pause was named by the run's folder instead of its id, the unpause command it prints
+carries the `--runs-dir` that folder is in.
 
 `workflow stop` writes `stop.json` and waits for confirmation. The runner cancels the engine,
 consumes the request, stops each targeted session once, then polls terminal receipts within

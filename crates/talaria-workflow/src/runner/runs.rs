@@ -102,6 +102,9 @@ pub enum GateState {
     Open,
     /// A pause request is published: turns already admitted finish, and no new one starts.
     Paused,
+    /// The pause request could not be read, so whether the runner holds new turns is not
+    /// known.
+    Unknown,
 }
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct RunSummary {
@@ -491,12 +494,15 @@ impl Fold {
     }
 }
 
-/// What the runner of the run in `path` reads its admission gate as.
+/// What the runner of the run in `path` reads its admission gate as. Only the pause request is
+/// read, so nothing else in the control folder can hold a listing up.
 fn gate_of(path: &Path) -> GateState {
-    if crate::progress::RunControl::pause_requested(path) {
-        GateState::Paused
-    } else {
-        GateState::Open
+    use crate::progress::{PauseFile, RunControl};
+    match RunControl::pause_file(path) {
+        PauseFile::Requested(_) => GateState::Paused,
+        // The runner holds no turn for a file it does not read as a pause.
+        PauseFile::Absent | PauseFile::Invalid(_) => GateState::Open,
+        PauseFile::Unreadable(_) => GateState::Unknown,
     }
 }
 fn unreadable(path: &Path, id: &str, warning: String) -> RunSummary {

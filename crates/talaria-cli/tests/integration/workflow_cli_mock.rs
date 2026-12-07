@@ -492,12 +492,30 @@ fn a_run_paused_from_the_command_line_admits_nothing_until_unpaused_and_then_run
     let published = fs::read(&request).unwrap();
     let again = gate("pause", false, id);
     assert!(again.status.success(), "{}", text(&again.stderr));
+    let runs_resolved = fs::canonicalize(&runs).unwrap();
+    let hint = format!(
+        "talaria workflow unpause --runs-dir {} {id}",
+        runs_resolved.display()
+    );
     assert_eq!(
         text(&again.stdout),
         format!(
-            "run {id} is already paused; talaria workflow unpause --runs-dir {} {id} lets new agent turns start. The run is still starting; its runner holds its first turn too\n",
-            runs.display()
+            "run {id} is already paused; {hint} lets new agent turns start. The run is still starting; its runner holds its first turn too\n"
         )
+    );
+    assert_eq!(fs::read(&request).unwrap(), published, "one request, kept");
+    // Named by its folder with no runs directory given, the run gets the same hint: the one
+    // that finds it, not one that looks in the default runs directory.
+    let by_folder = output(
+        command(temp.path(), "slow-wire.json")
+            .args(["workflow", "pause"])
+            .arg(&launch.folder),
+    );
+    assert!(by_folder.status.success(), "{}", text(&by_folder.stderr));
+    assert!(
+        text(&by_folder.stdout).contains(&hint),
+        "{}",
+        text(&by_folder.stdout)
     );
     assert_eq!(fs::read(&request).unwrap(), published, "one request, kept");
     let row = listed_row(temp.path(), &runs, id);
@@ -538,9 +556,16 @@ fn a_run_paused_from_the_command_line_admits_nothing_until_unpaused_and_then_run
     assert!(request.exists(), "the refused resume left the pause alone");
     assert_eq!(admitted(), 0);
 
-    // Unpausing lets the waiting turn start, once.
+    // Unpausing lets the waiting turn start, once. The command is the one the hint printed.
+    assert!(!hint.contains('\''), "the hint needs no shell to read: {hint}");
+    let printed: Vec<&str> = hint.split(' ').skip(1).collect();
+    let unpaused = output(
+        command(temp.path(), "slow-wire.json")
+            .args(&printed)
+            .arg("--json"),
+    );
     assert_eq!(
-        line(&gate("unpause", true, id)),
+        line(&unpaused),
         json!({"run_id": id, "status": "running", "gate": "open", "changed": true})
     );
     assert!(!request.exists());

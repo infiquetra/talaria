@@ -517,10 +517,10 @@ pub fn render_list(runs: &[runner::RunSummary], json_mode: bool) -> String {
         } else {
             String::new()
         };
-        let gate = if run.gate == Some(GateState::Paused) {
-            "  gate paused"
-        } else {
-            ""
+        let gate = match run.gate {
+            Some(GateState::Paused) => "  gate paused",
+            Some(GateState::Unknown) => "  gate unknown",
+            Some(GateState::Open) | None => "",
         };
         let tokens = run.tokens_spent.map_or_else(
             || "tokens -".into(),
@@ -1499,7 +1499,8 @@ fn gate_text(change: &GateChange, flag: &str) -> String {
             format!("run {id} is already paused; {unpause} lets new agent turns start")
         }
         (GateState::Open, true) => format!("unpaused run {id}: new agent turns can start again"),
-        (GateState::Open, false) => {
+        // A request reports the gate as paused or open, never as unknown.
+        (GateState::Open | GateState::Unknown, false) | (GateState::Unknown, true) => {
             format!("run {id} was not paused; new agent turns can start")
         }
     };
@@ -1508,6 +1509,12 @@ fn gate_text(change: &GateChange, flag: &str) -> String {
     }
     text.push('\n');
     text
+}
+/// The runs directory flag that makes a later command find the run of `change` by its id. It
+/// comes from where the run's folder is, which is not the configured runs directory when the
+/// run was named by a path.
+fn runs_flag_of(change: &GateChange) -> String {
+    custom_runs_dir_flag(change.run_dir.parent())
 }
 fn gate_json(change: &GateChange) -> Value {
     json!({
@@ -1526,10 +1533,7 @@ fn gate_command(args: GateArgs, pause: bool) -> u8 {
     };
     match result {
         Ok(change) if args.json => print(&format!("{}\n", gate_json(&change))),
-        Ok(change) => {
-            let flag = custom_runs_dir_flag(absolute(runs).ok().as_deref());
-            print(&gate_text(&change, &flag))
-        }
+        Ok(change) => print(&gate_text(&change, &runs_flag_of(&change))),
         Err(
             e @ GateError::Target(
                 runner::FindError::UnknownId { .. } | runner::FindError::NotAFolder { .. },
@@ -2243,6 +2247,7 @@ mod gate_command_tests {
             gate,
             changed,
             status,
+            run_dir: PathBuf::from("/runs").join(RUN),
         };
         let running = runner::RunStatus::Running;
         assert_eq!(
@@ -2293,6 +2298,7 @@ mod gate_command_tests {
             gate: GateState::Paused,
             changed: true,
             status: runner::RunStatus::Parked,
+            run_dir: PathBuf::from("/runs").join(RUN),
         });
         assert_eq!(
             line,
@@ -2303,6 +2309,7 @@ mod gate_command_tests {
             gate: GateState::Open,
             changed: false,
             status: runner::RunStatus::Starting,
+            run_dir: PathBuf::from("/runs").join(RUN),
         });
         assert_eq!(
             line,
@@ -2340,5 +2347,56 @@ mod gate_command_tests {
         assert_eq!(gate(runs.path(), "unpause", RUN, false), 0);
         assert!(!row(false).contains("gate"), "{}", row(false));
         assert_eq!(gate_of(row(true)), json!("open"));
+        // A request that cannot be read: the list says that it does not know.
+        fs::create_dir_all(run.join("control/pause.json")).unwrap();
+        assert!(
+            row(false).contains("  fixture  running  gate unknown  agents 0/0  "),
+            "{}",
+            row(false)
+        );
+        assert_eq!(gate_of(row(true)), json!("unknown"));
+    }
+
+    #[test]
+    fn the_unpause_hint_names_the_runs_directory_the_run_is_really_in() {
+        // The run was named by its folder, which is not in the configured runs directory.
+        let (runs, run) = runs_with(false);
+        let _runner = runner_of(&run);
+        let elsewhere = tempfile::tempdir().unwrap();
+        let change = request_pause(elsewhere.path(), &run.to_string_lossy(), 5).unwrap();
+        let resolved = fs::canonicalize(runs.path()).unwrap();
+        let flag = runs_flag_of(&change);
+        assert_eq!(flag, format!(" --runs-dir {}", resolved.display()));
+        let said = gate_text(&change, &flag);
+        assert!(
+            said.contains(&format!(
+                "talaria workflow unpause --runs-dir {} {RUN}",
+                resolved.display()
+            )),
+            "{said}"
+        );
+        // The command the hint gives finds the run and opens its gate.
+        assert_eq!(gate(&resolved, "unpause", RUN, false), 0);
+        assert!(!run.join("control/pause.json").exists());
+        // With the wrong runs directory, as the hint used to have it, the run is not found.
+        assert_eq!(gate(elsewhere.path(), "unpause", RUN, false), 2);
+    }
+
+    #[test]
+    fn a_control_folder_that_is_a_link_fails_the_command_and_touches_nothing() {
+        #[cfg(unix)]
+        {
+            let (runs, run) = runs_with(false);
+            let _runner = runner_of(&run);
+            let elsewhere = tempfile::tempdir().unwrap();
+            let file = elsewhere.path().join("pause.json");
+            fs::write(&file, "somebody else's file").unwrap();
+            std::os::unix::fs::symlink(elsewhere.path(), run.join("control")).unwrap();
+            for verb in ["pause", "unpause"] {
+                assert_eq!(gate(runs.path(), verb, RUN, false), 1, "{verb}");
+                assert_eq!(fs::read_to_string(&file).unwrap(), "somebody else's file");
+                assert_eq!(fs::read_dir(elsewhere.path()).unwrap().count(), 1, "{verb}");
+            }
+        }
     }
 }

@@ -262,12 +262,29 @@ A worktree is removed only when all of this holds:
 - No saved branch exists for it (`…-saved`, `…-saved-2` and so on). Saved branches are never
   deleted or moved.
 
-Each worktree is examined again immediately before its own removal, after the run's journal,
-`outcome.json` and lock file were checked for a change since the run was judged. `--json`
-prints `apply`, `older_than_seconds`, `warnings` and `entries`; an entry is a `remove` entry
-(`action`, `reasons`, `discarded`, `deleted_branches`) with the run's `run_status` and
-`finished_at_ms`. A run prune cannot look into, such as one without a readable `launch.json`,
-is named in `warnings` and left alone. The exit code is 1 only when a removal failed.
+Each worktree is examined again immediately before its own removal. Before that, the run's
+journal and `outcome.json` are read again in full and must still say what they said when the
+run was judged, and the lock file must still be the file prune holds. Where the system gives a
+file no identity to compare, which is everywhere but Unix, that last check cannot be made and
+prune keeps every worktree.
+
+Git's own `worktree remove` refuses a folder with changed or untracked files and deletes
+ignored ones without looking. So prune does not remove a folder where it stands. It moves the
+folder to `.<name>.removing` beside it, which takes it away from anything that saves to its
+path, examines it once more there, and removes it only if it is still clean. A folder that
+gained a file in the meantime is moved back and kept, with the reason. One gap is left: a
+program that already has the folder open, for instance as its working directory, can still
+create a file in it between that last look and the removal. If a prune is interrupted while a
+folder is set aside, the next `--apply` moves it back before judging it, and a preview names
+where it is.
+
+`--json` prints `apply`, `older_than_seconds`, `complete`, `warnings` and `entries`; an entry
+is a `remove` entry (`action`, `reasons`, `discarded`, `deleted_branches`) with the run's
+`run_status` and `finished_at_ms`. A run prune cannot look into, such as one without a
+readable `launch.json`, is named in `warnings` and left alone. A runs directory that does not
+exist has no runs, which is a complete answer. One that exists and cannot be read was not
+pruned: `complete` is false, the text says so in place of "No workflow worktrees found", and
+the exit code is 1. The exit code is also 1 when a removal failed, and 0 otherwise.
 
 ## Offline demonstration
 
