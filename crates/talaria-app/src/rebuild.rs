@@ -87,19 +87,7 @@ pub(crate) fn rebuild_after_rewind(
     });
     let cells = fresh.state.cells();
     let total = final_prefix(cells);
-    let mut position = 0;
-    let mut unseen: Vec<usize> = Vec::new();
-    for (index, cell) in cells[..total].iter().enumerate() {
-        match shown[position..].iter().position(|seen| {
-            seen == cell
-                || matches!((seen, cell), (Cell::User(a), Cell::User(b))
-                    if a.expanded_paste.is_some() || b.expanded_paste.is_some())
-                    && same_cell_content(seen, cell)
-        }) {
-            Some(offset) => position += offset + 1,
-            None => unseen.push(index),
-        }
-    }
+    let unseen = unseen_after_rewind(shown, &cells[..total]);
     let mut effects = Vec::new();
     if !notice.is_empty() {
         effects.push(AppEffect::CommitLines(notice));
@@ -157,6 +145,33 @@ pub(crate) fn rebuild_after_rewind(
         effects.push(AppEffect::Transcript(TranscriptAction::Changed));
     }
     effects
+}
+
+/// Indexes of the fresh cells that the shown cells do not already hold, matched in order. A
+/// stored refusal pairs with a shown refusal of the same turn, whatever the wording of either.
+fn unseen_after_rewind(shown: &[Cell], fresh: &[Cell]) -> Vec<usize> {
+    let mut position = 0;
+    let mut unseen: Vec<usize> = Vec::new();
+    for (index, cell) in fresh.iter().enumerate() {
+        let found = if is_refusal(cell) {
+            shown[position..]
+                .iter()
+                .take_while(|seen| !seen.starts_turn())
+                .position(is_refusal)
+        } else {
+            shown[position..].iter().position(|seen| {
+                seen == cell
+                    || matches!((seen, cell), (Cell::User(a), Cell::User(b))
+                        if a.expanded_paste.is_some() || b.expanded_paste.is_some())
+                        && same_cell_content(seen, cell)
+            })
+        };
+        match found {
+            Some(offset) => position += offset + 1,
+            None => unseen.push(index),
+        }
+    }
+    unseen
 }
 
 /// A live tool cell and its stored row are the same call when the tool, what it acted on and
@@ -493,6 +508,24 @@ mod refusal_matching_tests {
         let shown = [user(1, "q"), error(2, "refused", true), user(3, "next")];
         let fresh = [user(7, "q"), user(8, "next")];
         assert_eq!(prefix(&shown, &fresh), Some(2));
+    }
+
+    #[test]
+    fn a_rewind_keeps_a_shown_refusal_and_draws_one_from_another_turn() {
+        let shown = [
+            user(1, "q"),
+            error(2, "Provider declined the request.", true),
+            error(3, "unrelated local error", false),
+            user(4, "next"),
+        ];
+        // Outside refusals a rewind matches whole cells, ids included.
+        let fresh = [
+            user(1, "q"),
+            error(8, "Refused by the safety filter.", true),
+            user(4, "next"),
+            error(10, "Refused by the safety filter.", true),
+        ];
+        assert_eq!(super::unseen_after_rewind(&shown, &fresh), [3]);
     }
 
     #[test]
