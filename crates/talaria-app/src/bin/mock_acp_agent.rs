@@ -86,7 +86,8 @@ impl Mock {
         value
     }
 
-    fn scripted(&mut self, script: &str, input: &mut impl BufRead) -> io::Result<()> {
+    /// Runs the script. `Some(code)` is the exit status a script step asked for.
+    fn scripted(&mut self, script: &str, input: &mut impl BufRead) -> io::Result<Option<i32>> {
         for line in script.lines().filter(|line| !line.trim().is_empty()) {
             let step: Value = serde_json::from_str(line).map_err(io::Error::other)?;
             match step["kind"].as_str().unwrap_or("") {
@@ -139,15 +140,14 @@ impl Mock {
                 "mode" => self.mode = step["value"].as_str().unwrap_or("").to_owned(),
                 "exit" => {
                     if let Some(code) = step["code"].as_i64() {
-                        self.counts()?;
-                        std::process::exit(i32::try_from(code).unwrap_or(1));
+                        return Ok(Some(i32::try_from(code).unwrap_or(1)));
                     }
                     break;
                 }
                 _ => return Err(io::Error::other("unknown mock script step")),
             }
         }
-        Ok(())
+        Ok(None)
     }
 
     fn default_script(&mut self, input: &mut impl BufRead) -> io::Result<()> {
@@ -162,7 +162,7 @@ impl Mock {
 }
 
 fn main() -> io::Result<()> {
-    let _trace_guard = talaria_app::acp::trace_fixture_guard(true);
+    let trace_guard = talaria_app::acp::trace_fixture_guard(true);
     let mut mock = Mock {
         log: std::env::var_os("TALARIA_MOCK_ACP_LOG").map(PathBuf::from),
         new_count: 0,
@@ -179,8 +179,13 @@ fn main() -> io::Result<()> {
     let result = if let Some(path) = std::env::var_os("TALARIA_MOCK_ACP_SCRIPT") {
         mock.scripted(&fs::read_to_string(path)?, &mut input)
     } else {
-        mock.default_script(&mut input)
+        mock.default_script(&mut input).map(|()| None)
     };
     mock.counts()?;
-    result
+    if let Some(code) = result? {
+        // `exit` runs no destructors, so the buffered trace is published first.
+        drop(trace_guard);
+        std::process::exit(code);
+    }
+    Ok(())
 }

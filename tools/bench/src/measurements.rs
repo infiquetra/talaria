@@ -369,8 +369,12 @@ fn read_version(options: &RunOptions, report: &mut Report) {
     struct Guard(std::process::Child);
     impl Drop for Guard {
         fn drop(&mut self) {
+            let running = matches!(self.0.try_wait(), Ok(None));
             let _ = self.0.kill();
             let _ = self.0.wait();
+            if running {
+                crate::pty::discard_killed_profile(self.0.id());
+            }
         }
     }
     let Ok(home) = tempfile::tempdir() else {
@@ -386,6 +390,9 @@ fn read_version(options: &RunOptions, report: &mut Report) {
         .env("LANG", "C.UTF-8");
     if let Some(path) = std::env::var_os("PATH") {
         command.env("PATH", path);
+    }
+    if let Some(profile) = crate::pty::coverage_profile() {
+        command.env("LLVM_PROFILE_FILE", profile);
     }
     let Ok(child) = command
         .stdin(Stdio::null())

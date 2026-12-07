@@ -3,6 +3,7 @@
 
 #![allow(dead_code)]
 
+use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -26,6 +27,130 @@ fn search_path(prefix: Option<&Path>) -> String {
     }
 }
 
+/// Where a child started with an emptied environment should write its coverage profile: this
+/// process's own `LLVM_PROFILE_FILE`, made absolute. `None` when this run collects no coverage.
+///
+/// A child that is not told falls back to LLVM's default file name in whatever directory it
+/// starts in, and a relative pattern would follow the child into its own working directory.
+pub fn coverage_profile() -> Option<PathBuf> {
+    absolute_profile(
+        std::env::var_os("LLVM_PROFILE_FILE"),
+        std::env::current_dir().ok(),
+    )
+}
+
+fn absolute_profile(inherited: Option<OsString>, cwd: Option<PathBuf>) -> Option<PathBuf> {
+    let pattern = PathBuf::from(inherited.filter(|value| !value.is_empty())?);
+    if pattern.is_absolute() {
+        return Some(pattern);
+    }
+    cwd.filter(|cwd| cwd.is_absolute())
+        .map(|cwd| cwd.join(pattern))
+}
+
+/// Removes the coverage profile of a process this harness killed, once it has been reaped.
+///
+/// A process killed while it is ending can leave its profile cut short, and one such file
+/// makes the whole run's merge fail. Its counts are worth less than the merge, so whatever it
+/// left is dropped. A process that ended on its own keeps its profile. Does nothing when this
+/// run collects no coverage.
+pub fn discard_killed_profile(pid: u32) {
+    if let Some(pattern) = coverage_profile() {
+        for profile in profiles_of(&pattern, pid) {
+            let _ = std::fs::remove_file(profile);
+        }
+    }
+}
+
+/// One piece of an `LLVM_PROFILE_FILE` file name.
+enum Piece {
+    Text(char),
+    Pid,
+    Module,
+}
+
+/// The files `pid` wrote under an `LLVM_PROFILE_FILE` pattern: those in the pattern's folder
+/// whose whole name is the pattern with `pid` for `%p` and a module signature for `%m` or
+/// `%<n>m`. A pattern without `%p`, with a specifier before it, or with any other specifier
+/// matches nothing, so a file the process did not write as a profile is never selected.
+fn profiles_of(pattern: &Path, pid: u32) -> Vec<PathBuf> {
+    let Some(pieces) = pattern
+        .file_name()
+        .and_then(|name| name.to_str())
+        .and_then(name_pieces)
+    else {
+        return Vec::new();
+    };
+    let pid = pid.to_string();
+    let Some(entries) = pattern.parent().and_then(|dir| std::fs::read_dir(dir).ok()) else {
+        return Vec::new();
+    };
+    entries
+        .filter_map(|entry| Some(entry.ok()?.path()))
+        .filter(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name_matches(&pieces, name, &pid))
+        })
+        .collect()
+}
+
+/// The pieces of a pattern's file name, or `None` when the name cannot tell one process's
+/// profile from another's.
+fn name_pieces(name: &str) -> Option<Vec<Piece>> {
+    let mut pieces = Vec::new();
+    let mut chars = name.chars().peekable();
+    let mut named_pid = false;
+    while let Some(c) = chars.next() {
+        if c != '%' {
+            pieces.push(Piece::Text(c));
+            continue;
+        }
+        let mut numbered = false;
+        while chars.next_if(char::is_ascii_digit).is_some() {
+            numbered = true;
+        }
+        match chars.next()? {
+            '%' if !numbered => pieces.push(Piece::Text('%')),
+            'p' if !numbered => {
+                pieces.push(Piece::Pid);
+                named_pid = true;
+            }
+            'm' if named_pid => pieces.push(Piece::Module),
+            _ => return None,
+        }
+    }
+    named_pid.then_some(pieces)
+}
+
+/// Whether all of `name` is the pattern filled in with `pid`.
+fn name_matches(pieces: &[Piece], name: &str, pid: &str) -> bool {
+    match pieces.split_first() {
+        None => name.is_empty(),
+        Some((Piece::Text(c), rest)) => name
+            .strip_prefix(*c)
+            .is_some_and(|name| name_matches(rest, name, pid)),
+        Some((Piece::Pid, rest)) => name
+            .strip_prefix(pid)
+            .is_some_and(|name| name_matches(rest, name, pid)),
+        Some((Piece::Module, rest)) => (1..=name.len()).any(|end| {
+            name.is_char_boundary(end)
+                && is_module_signature(&name[..end])
+                && name_matches(rest, &name[end..], pid)
+        }),
+    }
+}
+
+/// A module signature as the runtime writes it: digits, then `_` and a pool index when the
+/// pattern numbers its pool.
+fn is_module_signature(text: &str) -> bool {
+    let digits = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+    match text.split_once('_') {
+        Some((signature, index)) => digits(signature) && digits(index),
+        None => digits(text),
+    }
+}
+
 /// Run the binary once before the first timed launch. Cargo links a new file for the binary on
 /// every run, and the operating system checks a new file when it first runs, which can add
 /// several hundred milliseconds to that one launch; the time bound is for the program, not
@@ -33,14 +158,40 @@ fn search_path(prefix: Option<&Path>) -> String {
 fn warm_up() {
     static WARM: Once = Once::new();
     WARM.call_once(|| {
-        let _ = Command::new(env!("CARGO_BIN_EXE_talaria"))
-            .arg("--version")
-            .env_clear()
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
+        let _ = warm_up_command().status();
     });
+}
+
+/// The warm-up launch. It runs in the directory the tests were started in, so it must be told
+/// where coverage goes or it leaves a profile there.
+fn warm_up_command() -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_talaria"));
+    command
+        .arg("--version")
+        .env_clear()
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    if let Some(profile) = coverage_profile() {
+        command.env("LLVM_PROFILE_FILE", profile);
+    }
+    command
+}
+
+/// The coverage profiles a process left in `dir` under LLVM's default name, which ends in the
+/// process id. A child that was told where coverage goes leaves none.
+pub fn default_profiles_of(pid: u32, dir: &Path) -> Vec<PathBuf> {
+    let ending = format!("_{pid}.profraw");
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    entries
+        .filter_map(|entry| Some(entry.ok()?.path()))
+        .filter(|path| {
+            path.file_name()
+                .is_some_and(|name| name.to_string_lossy().ends_with(&ending))
+        })
+        .collect()
 }
 
 /// The binary with no terminal: standard input is null, output and error are pipes.
@@ -57,7 +208,7 @@ pub fn talaria(args: &[&str], home: &Path) -> Command {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    if let Ok(profile) = std::env::var("LLVM_PROFILE_FILE") {
+    if let Some(profile) = coverage_profile() {
         command.env("LLVM_PROFILE_FILE", profile);
     }
     command
@@ -91,7 +242,9 @@ fn wait_child(child: &mut std::process::Child, limit: Duration) -> std::process:
         }
         if started.elapsed() > limit {
             let _ = child.kill();
-            return child.wait().expect("wait after kill");
+            let status = child.wait().expect("wait after kill");
+            discard_killed_profile(child.id());
+            return status;
         }
         std::thread::sleep(Duration::from_millis(20));
     }
@@ -220,7 +373,7 @@ impl Launch {
             self.hermes_home.as_ref().unwrap_or(&self.home),
         );
         command.env("TMPDIR", &self.home);
-        if let Ok(profile) = std::env::var("LLVM_PROFILE_FILE") {
+        if let Some(profile) = coverage_profile() {
             command.env("LLVM_PROFILE_FILE", profile);
         }
         for (key, value) in &self.extra_env {
@@ -410,8 +563,9 @@ impl Terminal {
                 };
             }
             if started.elapsed() > limit {
-                self.kill_all();
+                let killed = self.kill_all();
                 let status = self.child.wait().ok();
+                killed.into_iter().for_each(discard_killed_profile);
                 return Exit {
                     code: status.as_ref().map(portable_pty::ExitStatus::exit_code),
                     signal: status.and_then(|state| state.signal().map(str::to_string)),
@@ -469,24 +623,31 @@ impl Terminal {
             .collect()
     }
 
-    fn kill_all(&mut self) {
+    /// Kills the child and everything it started. Returns the process ids it killed.
+    fn kill_all(&mut self) -> Vec<u32> {
+        let mut killed = Vec::new();
         if let Some(pid) = self.pid {
             for descendant in descendants(pid) {
                 signal(descendant, "-KILL");
+                killed.push(descendant);
             }
+            killed.push(pid);
         }
         let _ = self.child.kill();
+        killed
     }
 }
 
 impl Drop for Terminal {
     fn drop(&mut self) {
         if matches!(self.child.try_wait(), Ok(None)) {
-            self.kill_all();
+            let killed = self.kill_all();
             let _ = self.child.wait();
+            killed.into_iter().for_each(discard_killed_profile);
         } else if let Some(pid) = self.pid {
             for descendant in descendants(pid) {
                 signal(descendant, "-KILL");
+                discard_killed_profile(descendant);
             }
         }
     }
@@ -608,4 +769,115 @@ pub fn signal(pid: u32, name: &str) {
     let _ = Command::new("/bin/kill")
         .args([name, &pid.to_string()])
         .status();
+}
+
+#[cfg(test)]
+mod coverage_profile_tests {
+    use super::absolute_profile;
+    use std::path::{Path, PathBuf};
+
+    fn resolve(inherited: Option<&str>, cwd: Option<&str>) -> Option<PathBuf> {
+        absolute_profile(inherited.map(Into::into), cwd.map(PathBuf::from))
+    }
+
+    #[test]
+    fn the_pattern_is_passed_on_absolute_with_its_specifiers_untouched() {
+        let absolute = "/cov/cli-%p-%24m-100%%.profraw";
+        assert_eq!(
+            resolve(Some(absolute), Some("/work")).as_deref(),
+            Some(Path::new(absolute))
+        );
+        assert_eq!(
+            resolve(
+                Some("cov/cli-%p-%24m-100%%.profraw"),
+                Some("/work/crates/talaria-cli")
+            )
+            .as_deref(),
+            Some(Path::new(
+                "/work/crates/talaria-cli/cov/cli-%p-%24m-100%%.profraw"
+            ))
+        );
+    }
+
+    /// Under a coverage run the binary is instrumented and writes a profile when it ends.
+    /// Outside one this passes trivially; the path rules above are tested either way.
+    #[test]
+    fn scrubbed_launches_leave_no_profile_where_the_tests_were_started() {
+        let package = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let here = std::env::current_dir().expect("working directory");
+        let home = tempfile::tempdir().expect("home");
+        let mut pids = Vec::new();
+        for mut command in [
+            super::warm_up_command(),
+            super::talaria(&["--version"], home.path()),
+        ] {
+            let mut child = command.spawn().expect("spawn talaria");
+            pids.push(child.id());
+            assert!(child.wait().expect("talaria exit").success());
+        }
+        for pid in pids {
+            for dir in [package, here.as_path(), home.path()] {
+                assert_eq!(
+                    super::default_profiles_of(pid, dir),
+                    Vec::<PathBuf>::new(),
+                    "process {pid} wrote a profile into {}",
+                    dir.display()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn only_the_killed_process_loses_its_profile() {
+        let dir = tempfile::tempdir().expect("collector");
+        let pattern = dir.path().join("run-%p-%24m.profraw");
+        for name in [
+            "run-412-9001_0.profraw",
+            "run-412-9002_3.profraw",
+            "run-4120-9001_0.profraw",
+            "run-41-9001_0.profraw",
+            "other-412-9001_0.profraw",
+            // Files that share the prefix and process id but are not this pattern's profiles.
+            "run-412.log",
+            "run-412-9001_0.log",
+            "run-412-9001_0.profraw.log",
+            "run-412-crash.profraw",
+            "run-412-9001_0-extra.profraw",
+        ] {
+            std::fs::write(dir.path().join(name), b"profile").expect("profile");
+        }
+        let mut mine: Vec<String> = super::profiles_of(&pattern, 412)
+            .iter()
+            .map(|path| {
+                path.file_name()
+                    .expect("name")
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        mine.sort();
+        assert_eq!(mine, ["run-412-9001_0.profraw", "run-412-9002_3.profraw"]);
+        for kept in ["run-412.log", "run-412-9001_0.log", "run-412-crash.profraw"] {
+            assert!(dir.path().join(kept).is_file(), "{kept} is still there");
+        }
+        // Without a process id in the name there is no telling whose file is whose.
+        for unusable in ["run-%24m.profraw", "%24m-%p.profraw", "one-file.profraw"] {
+            assert_eq!(
+                super::profiles_of(&dir.path().join(unusable), 412),
+                Vec::<PathBuf>::new(),
+                "{unusable}"
+            );
+        }
+    }
+
+    #[test]
+    fn nothing_is_passed_on_without_a_usable_destination() {
+        assert_eq!(resolve(None, Some("/work")), None);
+        assert_eq!(resolve(Some(""), Some("/work")), None);
+        assert_eq!(resolve(Some("relative-%p-%m.profraw"), None), None);
+        assert_eq!(
+            resolve(Some("relative-%p-%m.profraw"), Some("also/relative")),
+            None
+        );
+    }
 }

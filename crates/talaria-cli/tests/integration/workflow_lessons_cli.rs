@@ -6,14 +6,17 @@ use std::{
 };
 
 fn talaria(args: &[&str], home: &Path) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_talaria"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_talaria"));
+    command
         .args(args)
         .env_clear()
         .env("HOME", home)
         .env("TALARIA_CONFIG_DIR", home.join("cfg"))
-        .env("HERMES_HOME", home.join("no-hermes"))
-        .output()
-        .unwrap()
+        .env("HERMES_HOME", home.join("no-hermes"));
+    if let Some(profile) = crate::support::coverage_profile() {
+        command.env("LLVM_PROFILE_FILE", profile);
+    }
+    command.output().unwrap()
 }
 fn out(output: &Output) -> String {
     String::from_utf8(output.stdout.clone()).unwrap()

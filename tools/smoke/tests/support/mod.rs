@@ -16,9 +16,9 @@
 #![allow(dead_code)]
 
 use std::cell::Cell;
+use std::ffi::OsStr;
 use std::fs;
 use std::io::Read as _;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Mutex, MutexGuard};
@@ -1472,22 +1472,85 @@ fn shell_quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', "'\\''"))
 }
 
-fn child_profile(root: &Path) -> PathBuf {
-    std::env::var_os("LLVM_PROFILE_FILE")
-        .map(PathBuf::from)
-        .filter(|path| {
-            let pattern = path.to_string_lossy().replace("%%", "");
-            path.is_absolute() && pattern.contains("%p") && pattern.contains("%m")
-        })
-        .unwrap_or_else(|| root.join("profiles-%p-%m.profraw"))
+/// Where a child process of these tests writes its coverage profile: the pattern the test run
+/// itself was given when that pattern is safe to share, otherwise a private one under `root`.
+///
+/// The children run with an emptied environment, often in another directory. Without this
+/// they fall back to LLVM's default name and leave profiles in whatever directory they start in.
+pub fn child_profile(root: &Path) -> PathBuf {
+    resolve_child_profile(
+        std::env::var_os("LLVM_PROFILE_FILE").as_deref(),
+        std::env::current_dir().ok().as_deref(),
+        root,
+    )
+}
+
+/// [`child_profile`] without the process state: `inherited` is this process's
+/// `LLVM_PROFILE_FILE` and `cwd` its working directory.
+fn resolve_child_profile(inherited: Option<&OsStr>, cwd: Option<&Path>, root: &Path) -> PathBuf {
+    let fallback = || root.join("profiles-%p-%m.profraw");
+    let Some(pattern) = inherited.map(PathBuf::from) else {
+        return fallback();
+    };
+    // Children run at the same time and some are run many times. Only a pattern that names
+    // both the process and a merge pool keeps them from writing over each other.
+    if profile_specifiers(&pattern.to_string_lossy()) != (true, true) {
+        return fallback();
+    }
+    if pattern.is_absolute() {
+        return pattern;
+    }
+    match cwd {
+        Some(cwd) if cwd.is_absolute() => cwd.join(pattern),
+        _ => fallback(),
+    }
+}
+
+/// Whether an `LLVM_PROFILE_FILE` pattern names the process (`%p`) and a merge pool (`%m`, or
+/// numbered as in `%24m`). `%%` is a literal percent sign and starts no specifier.
+fn profile_specifiers(pattern: &str) -> (bool, bool) {
+    let (mut process, mut merge) = (false, false);
+    let mut rest = pattern;
+    while let Some(at) = rest.find('%') {
+        rest = &rest[at + 1..];
+        if let Some(after) = rest.strip_prefix('%') {
+            rest = after;
+        } else if rest.starts_with('p') {
+            process = true;
+        } else if rest
+            .trim_start_matches(|c: char| c.is_ascii_digit())
+            .starts_with('m')
+        {
+            merge = true;
+        }
+    }
+    (process, merge)
 }
 
 /// Writes an executable file.
+///
+/// The file is written by a child process, never by this one. Tests run on many threads and
+/// each starts processes; a process started while this one held the file open for writing
+/// would inherit that handle for a moment, and running the file in that moment fails with
+/// "Text file busy".
 pub fn write_executable(path: &Path, body: &str) {
-    fs::write(path, body).expect("write executable");
-    let mut permissions = fs::metadata(path).expect("stat executable").permissions();
-    permissions.set_mode(0o755);
-    fs::set_permissions(path, permissions).expect("chmod executable");
+    use std::io::Write as _;
+    let mut writer = Command::new("/bin/sh")
+        .args(["-c", "cat > \"$1\" && chmod 755 \"$1\"", "sh"])
+        .arg(path)
+        .stdin(Stdio::piped())
+        .spawn()
+        .expect("start the executable writer");
+    writer
+        .stdin
+        .take()
+        .expect("executable writer input")
+        .write_all(body.as_bytes())
+        .expect("write executable");
+    assert!(
+        writer.wait().expect("executable writer").success(),
+        "write executable"
+    );
 }
 
 /// A finished or captured process.
@@ -1945,5 +2008,93 @@ impl Drop for Running {
         }
         let _ = self.child.kill();
         let _ = self.child.wait();
+    }
+}
+
+#[cfg(test)]
+mod child_profile_tests {
+    use super::resolve_child_profile;
+    use std::ffi::OsStr;
+    use std::path::{Path, PathBuf};
+
+    const ROOT: &str = "/fixture/root";
+    const FALLBACK: &str = "/fixture/root/profiles-%p-%m.profraw";
+
+    fn resolve(inherited: Option<&str>, cwd: Option<&str>) -> PathBuf {
+        resolve_child_profile(
+            inherited.map(OsStr::new),
+            cwd.map(Path::new),
+            Path::new(ROOT),
+        )
+    }
+
+    #[test]
+    fn an_absolute_pattern_with_both_specifiers_is_passed_through_unchanged() {
+        for pattern in [
+            "/cov/run-%p-%m.profraw",
+            // cargo-llvm-cov numbers its merge pool.
+            "/cov/lane-%p-%24m.profraw",
+            "/cov/%1m/%p.profraw",
+            "/cov/%h-%p-%9m-%c.profraw",
+        ] {
+            assert_eq!(resolve(Some(pattern), Some("/work")), Path::new(pattern));
+        }
+    }
+
+    #[test]
+    fn an_escaped_percent_is_kept_and_is_not_a_specifier() {
+        let kept = "/cov/100%%-%p-%24m.profraw";
+        assert_eq!(resolve(Some(kept), Some("/work")), Path::new(kept));
+        // `%%p` and `%%24m` are the literal texts `%p` and `%24m`, not specifiers.
+        for literal in [
+            "/cov/%%p-%24m.profraw",
+            "/cov/%p-%%24m.profraw",
+            "/cov/%p-%%m.profraw",
+            "/cov/%%%%p-%m.profraw",
+        ] {
+            assert_eq!(resolve(Some(literal), Some("/work")), Path::new(FALLBACK));
+        }
+        let odd = "/cov/%%%p-%%%3m.profraw";
+        assert_eq!(resolve(Some(odd), Some("/work")), Path::new(odd));
+    }
+
+    #[test]
+    fn a_relative_pattern_is_anchored_to_the_directory_it_was_relative_to() {
+        assert_eq!(
+            resolve(Some("cov/run-%p-%24m.profraw"), Some("/work/tools/smoke")),
+            Path::new("/work/tools/smoke/cov/run-%p-%24m.profraw")
+        );
+        // A child that changes directory would otherwise write somewhere else.
+        assert!(resolve(Some("run-%p-%m.profraw"), Some("/work")).is_absolute());
+        // With no directory to anchor it, the private pattern is the only safe one.
+        assert_eq!(
+            resolve(Some("cov/run-%p-%24m.profraw"), None),
+            Path::new(FALLBACK)
+        );
+        assert_eq!(
+            resolve(Some("cov/run-%p-%24m.profraw"), Some("relative/cwd")),
+            Path::new(FALLBACK)
+        );
+    }
+
+    #[test]
+    fn a_missing_or_shared_file_pattern_falls_back_to_the_private_one() {
+        for inherited in [
+            None,
+            Some(""),
+            Some("/cov/one-file.profraw"),
+            Some("/cov/pid-only-%p.profraw"),
+            Some("/cov/pool-only-%24m.profraw"),
+            Some("/cov/%24-%p.profraw"),
+            Some("/cov/%p-%m%"),
+        ] {
+            let resolved = resolve(inherited, Some("/work"));
+            if inherited == Some("/cov/%p-%m%") {
+                // A trailing percent names nothing; the two real specifiers still count.
+                assert_eq!(resolved, Path::new("/cov/%p-%m%"));
+            } else {
+                assert_eq!(resolved, Path::new(FALLBACK), "{inherited:?}");
+            }
+        }
     }
 }

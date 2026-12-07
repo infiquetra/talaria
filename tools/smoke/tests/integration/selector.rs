@@ -31,7 +31,8 @@ fn run_phase1_with_env(harness: &Harness, herdr_arg: &Path, extra_env: &[(&str, 
         .env("HOME", harness.home_dir())
         .env("USER", harness.user())
         .env("LOGNAME", harness.user())
-        .env("TMPDIR", harness.tmp_dir());
+        .env("TMPDIR", harness.tmp_dir())
+        .env("LLVM_PROFILE_FILE", support::child_profile(harness.root()));
     for &(key, value) in extra_env {
         cmd.env(key, value);
     }
