@@ -867,10 +867,7 @@ fn on_refused(
         }
         QueueAction::SteerText => {
             let flight = take_steer_flight(state);
-            let fallback = matches!(
-                reason,
-                "stale_generation" | "execution_not_ready" | "unsupported_control"
-            );
+            let fallback = refused_before_delivery(reason);
             note(state, kind, text);
             match flight.text {
                 Some(text) if fallback => resubmit(state, &text, flight.submission_id),
@@ -1030,6 +1027,67 @@ fn steer_answer(
             state.queue.returned.push(text);
             Vec::new()
         }
+    }
+}
+
+/// A refusal reason that proves the running turn never received the steer.
+fn refused_before_delivery(reason: &str) -> bool {
+    matches!(
+        reason,
+        "stale_generation" | "execution_not_ready" | "unsupported_control"
+    )
+}
+
+/// What one answer to a typed steer says about the text it carried.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SteerDisposition {
+    /// The running turn has the text.
+    Delivered,
+    /// Hermes confirmed that the running turn does not have the text.
+    NotDelivered,
+    /// The text may or may not have arrived.
+    Uncertain,
+    /// The call was refused for a reason that says nothing about delivery.
+    Refused,
+    /// The call ended voice chat instead of carrying text.
+    VoiceStopped,
+}
+
+/// Classify an event that answers a typed steer. Any other event gives `None`.
+///
+/// The reducer applies these events to the session that holds the steer in flight. A caller
+/// that can no longer do that, because another session is in front, uses this to decide what
+/// happens to the text.
+pub fn steer_disposition(event: &Event) -> Option<SteerDisposition> {
+    match event {
+        Event::SteerResult(CanonicalCorrectionResult::CorrectionAck(ack)) => {
+            Some(match ack.status {
+                CanonicalCorrectionAckStatus::Queued | CanonicalCorrectionAckStatus::Redirected => {
+                    SteerDisposition::Delivered
+                }
+                CanonicalCorrectionAckStatus::Rejected if ack.delivered == Some(false) => {
+                    SteerDisposition::NotDelivered
+                }
+                CanonicalCorrectionAckStatus::Rejected => SteerDisposition::Uncertain,
+            })
+        }
+        Event::SteerResult(CanonicalCorrectionResult::VoiceStopped(_)) => {
+            Some(SteerDisposition::VoiceStopped)
+        }
+        Event::QueueCallRefused {
+            action: QueueAction::SteerText,
+            reason,
+            ..
+        } => Some(if refused_before_delivery(reason) {
+            SteerDisposition::NotDelivered
+        } else {
+            SteerDisposition::Refused
+        }),
+        Event::QueueCallUnknown {
+            action: QueueAction::SteerText,
+            ..
+        } => Some(SteerDisposition::Uncertain),
+        _ => None,
     }
 }
 

@@ -13,6 +13,7 @@ use ratatui::{
     style::Style,
     text::{Line, Span},
 };
+use talaria_app::prompts::{CorrectionPhase, CorrectionView};
 use talaria_core::session::{
     ConnectionCard, ConnectionChoice, PromptCell, PromptKey, PromptKind, PromptState,
     UsageLimitCard, is_answerable, recovered_limit_seconds,
@@ -31,6 +32,7 @@ use crate::theme::surfaces::{Token, ViewStyles, tokens as t};
 const LIMIT: usize = 16_384;
 const DRAWN_LINE_CAP: usize = 10;
 const MAX_RENDERED_CHOICES: usize = 16;
+const CORRECTION_ROW: &str = "deny and tell Hermes what to do instead";
 
 #[derive(Clone, PartialEq, Eq)]
 enum Identity {
@@ -67,6 +69,11 @@ struct Card {
     too_long: Option<usize>,
     sent: bool,
     sent_at: Option<Instant>,
+    /// The correction editor owns the keyboard. Its text is separate from the ordinary note.
+    correcting: bool,
+    correction: String,
+    /// A correction left this card and the application has not reported on it yet.
+    correction_locked: bool,
 }
 
 impl Card {
@@ -95,7 +102,28 @@ impl Card {
             too_long: None,
             sent: false,
             sent_at: None,
+            correcting: false,
+            correction: String::new(),
+            correction_locked: false,
         }
+    }
+
+    /// The open approval's key when Hermes offered a denial, which the correction row needs.
+    fn correctable(&self) -> Option<&PromptKey> {
+        match &self.content {
+            Content::Prompt(cell)
+                if cell.kind == PromptKind::Approval
+                    && cell.choices.iter().any(|choice| choice == "deny") =>
+            {
+                Some(&cell.key)
+            }
+            _ => None,
+        }
+    }
+
+    fn close_correction(&mut self) {
+        self.correcting = false;
+        self.correction.clear();
     }
 
     fn session(&self) -> Option<&str> {
@@ -123,6 +151,8 @@ impl Card {
                 self.secret.push(ch);
                 self.secret_chars += 1;
             }
+        } else if self.correcting {
+            self.correction.push_str(text);
         } else if self.field {
             self.text.push_str(text);
         }
@@ -224,6 +254,10 @@ pub struct PromptStack {
     stopping: HashSet<Option<String>>,
     /// A new usage-limit card took the top; the next `sync` or key starts its key guard.
     refocus: bool,
+    /// Only the main conversation stack offers the correction row.
+    corrections: bool,
+    /// Corrections the application is carrying, by approval.
+    pending: Vec<CorrectionView>,
 }
 
 /// The fields that decide whether the top card is still the same prompt.
@@ -288,7 +322,56 @@ impl PromptStack {
             focused_at: None,
             stopping: HashSet::new(),
             refocus: false,
+            corrections: false,
+            pending: Vec::new(),
         }
+    }
+
+    /// Offer the correction row on approvals that can be denied. Call it on the main
+    /// conversation stack only.
+    pub fn enable_corrections(&mut self) {
+        self.corrections = true;
+    }
+
+    /// Replace what the application reports about corrections in progress. A card that
+    /// locked itself when it sent a correction follows this report from here on.
+    pub fn set_corrections(&mut self, views: &[CorrectionView]) {
+        self.pending = views.to_vec();
+        for card in &mut self.cards {
+            card.correction_locked = false;
+            let waits_for_enter = card.correctable().is_some_and(|key| {
+                views.iter().any(|view| {
+                    view.key == *key
+                        && matches!(
+                            view.phase,
+                            CorrectionPhase::AwaitingDeny | CorrectionPhase::DenyFailed
+                        )
+                })
+            });
+            if waits_for_enter {
+                // The denial is not in flight, so Enter must reach the card again.
+                card.sent = false;
+            }
+        }
+    }
+
+    /// The state of a correction that has left the top card.
+    fn correction_phase(&self) -> Option<CorrectionPhase> {
+        let card = self.cards.first()?;
+        let key = card.correctable()?;
+        self.pending
+            .iter()
+            .find(|view| view.key == *key)
+            .map(|view| view.phase)
+            .or(card.correction_locked.then_some(CorrectionPhase::Sending))
+    }
+
+    /// Whether the top card offers the correction row.
+    fn offers_correction(&self) -> bool {
+        self.corrections
+            && self.cards.first().is_some_and(|card| {
+                card.correctable().is_some() && card.session() == self.foreground.as_deref()
+            })
     }
 
     /// Show, replace or remove the usage-limit card. `sync` keeps it; it sits after any prompt.
@@ -598,6 +681,15 @@ impl PromptStack {
     }
 
     pub fn handle_key(&mut self, key: Key, now: Instant) -> KeyOutcome {
+        self.route_key(key, now, true)
+    }
+
+    /// Route a key for a surface that borrows this stack and must not start a correction.
+    pub fn handle_key_without_correction(&mut self, key: Key, now: Instant) -> KeyOutcome {
+        self.route_key(key, now, false)
+    }
+
+    fn route_key(&mut self, key: Key, now: Instant, correction: bool) -> KeyOutcome {
         if !self.draft_empty || self.cards.is_empty() {
             return KeyOutcome::NotHandled;
         }
@@ -628,8 +720,49 @@ impl PromptStack {
         if self.stopping.contains(&session) {
             return result;
         }
+        if let Some(phase) = self.correction_phase() {
+            // A correction that has left the card owns it: nothing may edit, answer or stop
+            // the turn underneath it. Only a denial that is waiting for Enter takes a key.
+            let enter = key.code == KeyCode::Enter
+                && !(key.mods.ctrl
+                    || key.mods.alt
+                    || key.mods.shift
+                    || key.mods.super_key
+                    || key.mods.other);
+            let waiting = matches!(
+                phase,
+                CorrectionPhase::AwaitingDeny | CorrectionPhase::DenyFailed
+            );
+            if correction && waiting && enter && self.ready(now) && !self.cards[0].answering() {
+                let card = &mut self.cards[0];
+                let key = card.correctable().cloned();
+                card.sent = true;
+                if let (Some(key), KeyOutcome::Consumed { intent, .. }) = (key, &mut result) {
+                    *intent = Some(PromptIntent::Approve {
+                        key,
+                        choice: "deny".into(),
+                        note: None,
+                    });
+                }
+            }
+            return result;
+        }
+        let offers_correction = correction && self.offers_correction();
+        if !offers_correction {
+            let card = &mut self.cards[0];
+            card.close_correction();
+            if let Content::Prompt(cell) = &card.content
+                && cell.kind == PromptKind::Approval
+            {
+                let last = shown_approval_choices(&cell.choices)
+                    .len()
+                    .saturating_sub(1);
+                card.selected = card.selected.min(last);
+            }
+        }
         if control_c {
             let card = &mut self.cards[0];
+            card.close_correction();
             let intent = match &card.content {
                 _ if card.masked() && !card.sent => card.masked_answer(true),
                 Content::Prompt(cell) if cell.kind == PromptKind::Clarify && !card.answering() => {
@@ -703,7 +836,38 @@ impl PromptStack {
                     .into_iter()
                     .map(str::to_owned)
                     .collect();
-                if card.field {
+                let correction_row = choices.len();
+                if card.correcting {
+                    match key.code {
+                        // Shift+Tab is the approvals toggle's key; the card keeps its state.
+                        KeyCode::Tab | KeyCode::Esc
+                            if !(key.mods.shift && key.code == KeyCode::Tab) =>
+                        {
+                            card.close_correction();
+                            None
+                        }
+                        KeyCode::Enter => {
+                            let text = card.correction.trim().to_owned();
+                            if text.is_empty() {
+                                None
+                            } else {
+                                let key = cell.key.clone();
+                                card.close_correction();
+                                card.correction_locked = true;
+                                Some(PromptIntent::CorrectApproval { key, text })
+                            }
+                        }
+                        KeyCode::Backspace => {
+                            card.correction.pop();
+                            None
+                        }
+                        KeyCode::Char(ch) if !ch.is_control() => {
+                            card.correction.push(ch);
+                            None
+                        }
+                        _ => None,
+                    }
+                } else if card.field {
                     match key.code {
                         // Shift+Tab is the approvals toggle's key; the card keeps its state.
                         KeyCode::Tab | KeyCode::Esc
@@ -733,8 +897,28 @@ impl PromptStack {
                             None
                         }
                         KeyCode::Down => {
-                            card.selected =
-                                (card.selected + 1).min(choices.len().saturating_sub(1));
+                            let last = if offers_correction {
+                                correction_row
+                            } else {
+                                choices.len().saturating_sub(1)
+                            };
+                            card.selected = (card.selected + 1).min(last);
+                            None
+                        }
+                        KeyCode::Tab | KeyCode::Enter
+                            if offers_correction
+                                && card.selected == correction_row
+                                && !key.mods.shift =>
+                        {
+                            card.correcting = true;
+                            None
+                        }
+                        KeyCode::Char(ch @ '1'..='9')
+                            if offers_correction
+                                && ch as usize - '1' as usize == correction_row =>
+                        {
+                            card.selected = correction_row;
+                            card.correcting = true;
                             None
                         }
                         KeyCode::Tab if !key.mods.shift => {
@@ -781,10 +965,22 @@ impl PromptStack {
     }
 
     pub fn handle_paste(&mut self, text: &str, now: Instant) -> KeyOutcome {
+        self.route_paste(text, now, true)
+    }
+
+    /// Route a paste for a surface that borrows this stack and must not start a correction.
+    pub fn handle_paste_without_correction(&mut self, text: &str, now: Instant) -> KeyOutcome {
+        self.route_paste(text, now, false)
+    }
+
+    fn route_paste(&mut self, text: &str, now: Instant, correction: bool) -> KeyOutcome {
         if !self.draft_empty || self.cards.is_empty() {
             return KeyOutcome::NotHandled;
         }
-        if self.ready(now) {
+        if !(correction && self.offers_correction()) {
+            self.cards[0].close_correction();
+        }
+        if self.correction_phase().is_none() && self.ready(now) {
             let card = &mut self.cards[0];
             if !card.answering() && !self.stopping.contains(&card.session().map(str::to_owned)) {
                 card.insert(text);
@@ -809,6 +1005,7 @@ impl PromptStack {
             pane: OnceCell::new(),
             hits: Cell::new(None),
             key_hints: true,
+            correction: true,
         })
     }
 
@@ -867,6 +1064,9 @@ impl PromptStack {
             }
             Content::UsageLimit(_) => "Esc dismiss",
             _ if card.masked() => "Type the requested value\nEnter submit\nEsc cancel",
+            Content::Prompt(cell) if cell.kind == PromptKind::Approval && card.correcting => {
+                "Type what Hermes should do instead\nEnter deny and send\nEsc or Tab return to choices"
+            }
             Content::Prompt(cell) if cell.kind == PromptKind::Approval && card.field => {
                 "Type a note\nEnter submit the selected answer\nEsc or Tab return to choices"
             }
@@ -1062,9 +1262,16 @@ pub struct PromptSection<'a> {
     pane: OnceCell<(u16, QuestionPane)>,
     hits: Cell<Option<QuestionRows>>,
     key_hints: bool,
+    correction: bool,
 }
 
 impl PromptSection<'_> {
+    /// Draw the card for a surface that cannot start a correction: no row and no editor.
+    pub fn without_correction(mut self) -> Self {
+        self.correction = false;
+        self
+    }
+
     pub(crate) fn without_key_hints(mut self) -> Self {
         self.key_hints = false;
         self
@@ -1226,6 +1433,18 @@ impl PromptSection<'_> {
                         add_choice(rows, card.selected, index, label, width)
                     });
                 }
+                let correction_row = self.correction && stack.offers_correction();
+                if correction_row {
+                    let index = choices.len();
+                    let token = if card.selected == index {
+                        t::DIALOG_SELECTION
+                    } else {
+                        t::DIALOG_BUTTON
+                    };
+                    rows.append(token, |rows| {
+                        add_choice(rows, card.selected, index, CORRECTION_ROW, width)
+                    });
+                }
                 if cell.choices.len() > choices.len() {
                     rows.add(
                         t::DIALOG_MUTED,
@@ -1237,10 +1456,35 @@ impl PromptSection<'_> {
                         add_field(rows, "note (sent after the answer) ", &card.text, width);
                     });
                 }
-                format!(
-                    "1-{} choose · Enter confirm · Esc deny · Tab note · Ctrl+C deny and stop",
-                    choices.len()
-                )
+                if correction_row && card.correcting {
+                    rows.append(t::DIALOG_INPUT, |rows| {
+                        add_field(rows, "tell Hermes: ", &card.correction, width);
+                    });
+                }
+                if !correction_row {
+                    format!(
+                        "1-{} choose · Enter confirm · Esc deny · Tab note · Ctrl+C deny and stop",
+                        choices.len()
+                    )
+                } else if card.correcting {
+                    "Enter deny and send · Esc/Tab back".into()
+                } else {
+                    let total = choices.len() + 1;
+                    let tab = if card.selected == choices.len() {
+                        "Tab edit correction"
+                    } else {
+                        "Tab note"
+                    };
+                    if total > 9 {
+                        format!(
+                            "↑/↓ select ({total} rows) · 1-9 choose · Enter confirm · Esc deny · {tab} · Ctrl+C deny and stop"
+                        )
+                    } else {
+                        format!(
+                            "↑/↓ select · 1-{total} choose · Enter confirm · Esc deny · {tab} · Ctrl+C deny and stop"
+                        )
+                    }
+                }
             }
             Content::Prompt(cell) => {
                 if let Some(question) = &cell.question {
@@ -1274,6 +1518,16 @@ impl PromptSection<'_> {
             } else {
                 "Send or clear your draft to answer".into()
             }
+        } else if let Some(phase) = stack.correction_phase().filter(|_| {
+            // A denial in flight reads like any other answer in flight.
+            !matches!(&card.content, Content::Prompt(cell) if matches!(cell.state, PromptState::Answering(_)))
+        }) {
+            match phase {
+                CorrectionPhase::Sending | CorrectionPhase::Denying => "sending the correction…",
+                CorrectionPhase::AwaitingDeny => "Enter to deny",
+                CorrectionPhase::DenyFailed => "Denial failed · Enter retry deny",
+            }
+            .into()
         } else if let Content::Prompt(cell) = &card.content {
             if let PromptState::Answering(choice) = &cell.state {
                 format!("sending {choice}…")

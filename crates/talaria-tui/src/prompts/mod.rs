@@ -53,6 +53,12 @@ pub enum PromptIntent {
         target: MaskedTarget,
         value: MaskedValue,
     },
+    /// Deny the approval and tell Hermes what to do instead. Only the main conversation
+    /// card offers it. The text is trimmed and never blank.
+    CorrectApproval {
+        key: PromptKey,
+        text: String,
+    },
     /// The usage-limit card: switch to its model and retry, or dismiss it.
     UsageLimit {
         confirm: bool,
@@ -74,6 +80,10 @@ impl fmt::Debug for PromptIntent {
             Self::Clarify { answer, .. } => f
                 .debug_struct("Clarify")
                 .field("answer_chars", &answer.chars().count())
+                .finish(),
+            Self::CorrectApproval { text, .. } => f
+                .debug_struct("CorrectApproval")
+                .field("text_chars", &text.chars().count())
                 .finish(),
             Self::Masked { value, .. } => f
                 .debug_struct("Masked")

@@ -1,0 +1,9 @@
+Approval needed
+$ rm -rf .pytest_cache
+recursive delete
+› 1. once
+  2. session
+  3. always
+  4. deny
+  5. deny and tell Hermes what to do instead
+↑/↓ select · 1-5 choose · Enter confirm · Esc deny · Tab note · Ctrl+C deny and stop

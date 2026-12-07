@@ -122,6 +122,7 @@ use crate::mutation::MutationClient;
 use crate::panes::{CommandRunner, PaneEnv, PaneOutcome, PaneSettings};
 use crate::peek::FleetSink;
 use crate::permissions::PermissionsService;
+use crate::prompts::{CorrectionPhase, CorrectionView};
 use crate::prompts::{
     LiveMaskedTarget, MaskedRequestInfo, MaskedTarget, PromptService, ServerRequestPolicy,
     policy_for,
@@ -346,6 +347,11 @@ pub enum UserAction {
         choice: String,
         note: Option<String>,
     },
+    /// The main approval card asked to deny the tool and tell Hermes what to do instead.
+    CorrectApproval {
+        key: PromptKey,
+        text: String,
+    },
     /// A clarification card was answered.
     Clarify {
         key: PromptKey,
@@ -420,6 +426,8 @@ pub struct View<'a> {
     pub layout: &'a talaria_core::layout::LayoutState,
     /// The usage-limit card, while its session is the one in front.
     pub usage_limit: Option<&'a UsageLimitCard>,
+    /// Corrections in progress on the open session's approvals.
+    pub corrections: Vec<CorrectionView>,
     pub menu_fleet_enabled: bool,
     pub menu_remote_gateway: bool,
     pub kanban: Option<&'a talaria_core::kanban::KanbanBoardState>,
@@ -1079,6 +1087,12 @@ pub struct AppState {
     retry: BTreeMap<String, (RowKey, String)>,
     /// Failed retries waiting to return to their original session's composer.
     retry_returns: BTreeMap<RowKey, VecDeque<String>>,
+    /// Corrections typed on an approval card that have not finished, by approval.
+    corrections: std::collections::HashMap<PromptKey, PendingCorrection>,
+    /// Correction text owed back to a session that is not in front.
+    correction_returns: BTreeMap<RowKey, VecDeque<String>>,
+    /// Counts corrections, so a late completion cannot match a newer one.
+    correction_attempts: u64,
     /// What each session's context readings mean.
     pub context: ContextTracker,
     /// The mutation requests kept for an exact resend.
@@ -1402,6 +1416,9 @@ impl AppState {
             keys_waiting: false,
             retry: BTreeMap::new(),
             retry_returns: BTreeMap::new(),
+            corrections: std::collections::HashMap::new(),
+            correction_returns: BTreeMap::new(),
+            correction_attempts: 0,
             context: ContextTracker::new(),
             ledger,
             context_blocks: HeldBlocks::new(),
@@ -1500,6 +1517,7 @@ impl AppState {
         View {
             layout: &self.layout,
             usage_limit: usage_limit_in_front(self),
+            corrections: correction_views(self),
             menu_fleet_enabled: self.fleet_enabled,
             menu_remote_gateway: self.remote_gateway,
             acp_agents: &self.acp_agents,
@@ -2143,6 +2161,18 @@ pub enum AppMessage {
         notices: Vec<String>,
         masked: Option<Vec<MaskedRequestInfo>>,
     },
+    /// The steer that carried a correction finished.
+    CorrectionSteerDone {
+        op: CorrectionOp,
+        events: Vec<Event>,
+    },
+    /// The prompt that carried an undelivered correction finished its first call.
+    CorrectionSubmitDone {
+        op: CorrectionOp,
+        submission_id: String,
+        outcome: ExecuteOutcome,
+        events: Vec<Event>,
+    },
     Recovered(Result<OpenedSession, OpenError>),
     /// A key while Talaria is in the foreground. Issue #223 routes the open palette here.
     ForegroundKey(UserAction),
@@ -2524,6 +2554,17 @@ pub enum AppEffect {
     },
     /// One queue call through the queue service. Issue #232.
     Queue(Effect),
+    /// The steer that carries a correction. Its completion names the correction.
+    CorrectionSteer {
+        op: CorrectionOp,
+        effect: Effect,
+    },
+    /// The prompt that carries a correction no running turn took. Its completion names
+    /// the correction.
+    CorrectionSubmit {
+        op: CorrectionOp,
+        effect: Effect,
+    },
     /// A prompt handed back by the queue, for an empty composer. Issue #232.
     OfferDraft(String),
     /// Clear the matching composer contents after a draft action is accepted.
@@ -4421,6 +4462,13 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
             effects.extend(submit_done(state, submission_id, outcome));
             effects
         }
+        AppMessage::CorrectionSteerDone { op, events } => correction_steer_done(state, op, events),
+        AppMessage::CorrectionSubmitDone {
+            op,
+            submission_id,
+            outcome,
+            events,
+        } => correction_submit_done(state, op, submission_id, outcome, events),
         AppMessage::InterruptDone { outcome, notices } => {
             let mut effects = Vec::new();
             if let Some(key) = state.fleet_fg_stop.take() {
@@ -5053,6 +5101,7 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
         // Newly decoded snapshots first meet the application's clock here.
         redraw |= opened.state.queue.observe_time(state.now_ms);
     }
+    effects.extend(reconcile_corrections(state));
     // A prompt the queue handed back goes to an empty composer; the rest stay as notices.
     if let Some(text) = state
         .opened
@@ -7762,7 +7811,20 @@ fn user_action(state: &mut AppState, action: UserAction) -> Vec<AppEffect> {
                 None,
             )
         }
+        UserAction::CorrectApproval { key, text } => correct_approval(state, key, text),
         UserAction::Approve { key, choice, note } => {
+            if state
+                .corrections
+                .get(&key)
+                .is_some_and(|pending| !pending.retired)
+            {
+                // A correction owns this approval. Only its denial may follow, on Enter.
+                return if choice == "deny" {
+                    deny_after_correction(state, &key, true)
+                } else {
+                    Vec::new()
+                };
+            }
             let Some(opened) = state.opened.as_mut() else {
                 return Vec::new();
             };
@@ -10066,6 +10128,954 @@ fn queue_line(state: &mut AppState, command: QueueCommand) -> Vec<AppEffect> {
             ),
             None => vec![notice_lines(text)],
         },
+    }
+}
+
+/// The transcript line above correction text that Hermes may not have received.
+const CORRECTION_RETURNED: &str =
+    "Hermes may not have received your correction, so its text is shown here:";
+
+/// One correction typed on an approval card: the connection, session and approval it was
+/// typed for. It holds no text, so it can travel with a call and come back.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CorrectionOp {
+    connection_generation: u64,
+    /// The session that owns the text until Hermes takes it.
+    origin: RowKey,
+    key: PromptKey,
+    attempt: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CorrectionStage {
+    /// `session.steer` is in flight.
+    Steering,
+    /// The text went out as a prompt and that call is in flight.
+    Submitting,
+    /// The text attempt finished after the operator looked away.
+    AwaitingDeny,
+    /// The denial is in flight.
+    Denying,
+    /// Hermes did not take the denial.
+    DenyFailed,
+}
+
+/// A correction between Enter on the card and the settled denial.
+struct PendingCorrection {
+    op: CorrectionOp,
+    /// What the operator typed, until Hermes takes it or it is handed back.
+    text: String,
+    steer_submission: Option<SubmissionId>,
+    fallback_submission: Option<String>,
+    /// The operator looked away from this approval, so nothing more is sent without Enter.
+    focus_left: bool,
+    /// Another session took the front, so this session's queue state was rebuilt.
+    away: bool,
+    /// The approval can no longer be denied by this correction. The entry stays only until
+    /// its call reports, so the text is not lost.
+    retired: bool,
+    stage: CorrectionStage,
+}
+
+// The typed text is private. Diagnostics get its length and nothing else.
+impl std::fmt::Debug for PendingCorrection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PendingCorrection")
+            .field("op", &self.op)
+            .field("text_chars", &self.text.chars().count())
+            .field("steer_submission", &self.steer_submission)
+            .field("fallback_submission", &self.fallback_submission)
+            .field("focus_left", &self.focus_left)
+            .field("away", &self.away)
+            .field("retired", &self.retired)
+            .field("stage", &self.stage)
+            .finish()
+    }
+}
+
+/// What the approval card needs to know about corrections on the session in front.
+fn correction_views(state: &AppState) -> Vec<CorrectionView> {
+    let front = foreground_row(state);
+    state
+        .corrections
+        .values()
+        .filter(|pending| !pending.retired && Some(&pending.op.origin) == front.as_ref())
+        .map(|pending| CorrectionView {
+            key: pending.op.key.clone(),
+            phase: match pending.stage {
+                CorrectionStage::Steering | CorrectionStage::Submitting => CorrectionPhase::Sending,
+                CorrectionStage::AwaitingDeny => CorrectionPhase::AwaitingDeny,
+                CorrectionStage::Denying => CorrectionPhase::Denying,
+                CorrectionStage::DenyFailed => CorrectionPhase::DenyFailed,
+            },
+        })
+        .collect()
+}
+
+/// Whether the session in front still shows this approval open with a denial on offer,
+/// for the turn it was raised in.
+fn correction_denial_open(state: &AppState, key: &PromptKey) -> bool {
+    state.opened.as_ref().is_some_and(|opened| {
+        opened.session_id == key.session_id.as_str()
+            && opened
+                .state
+                .execution_generation()
+                .is_none_or(|generation| generation == key.execution_generation)
+            && opened.state.open_prompts().any(|prompt| {
+                prompt.key == *key
+                    && prompt.kind == PromptKind::Approval
+                    && prompt.state == PromptState::Open
+                    && prompt.choices.iter().any(|choice| choice == "deny")
+            })
+    })
+}
+
+/// Whether the session and connection a correction was typed on are still the ones in front.
+fn correction_in_front(state: &AppState, op: &CorrectionOp) -> bool {
+    state.connection_generation == op.connection_generation
+        && foreground_row(state).as_ref() == Some(&op.origin)
+}
+
+/// Hand correction text back to the session it was typed in: a copy on the screen, then an
+/// offer to the composer, which takes it only when empty. Text for a session that is not in
+/// front waits for that session.
+fn return_correction(state: &mut AppState, origin: &RowKey, text: String) -> Vec<AppEffect> {
+    if text.is_empty() {
+        return Vec::new();
+    }
+    if foreground_row(state).as_ref() != Some(origin) {
+        state
+            .correction_returns
+            .entry(origin.clone())
+            .or_default()
+            .push_back(text);
+        return Vec::new();
+    }
+    // Lines, not a transcript cell: a session that has just come back to the front draws
+    // them after its history, where a cell added during the switch would be skipped.
+    vec![
+        notice_lines(&format!("{CORRECTION_RETURNED}\n{text}")),
+        AppEffect::OfferDraft(text),
+    ]
+}
+
+/// Name the correction on the calls that carry its text, so their replies come back to it.
+fn mark_correction_calls(effects: Vec<AppEffect>, op: &CorrectionOp) -> Vec<AppEffect> {
+    effects
+        .into_iter()
+        .map(|effect| match effect {
+            AppEffect::Queue(effect @ Effect::Steer { .. }) => AppEffect::CorrectionSteer {
+                op: op.clone(),
+                effect,
+            },
+            AppEffect::Send(effect @ Effect::SendPrompt { .. }) => AppEffect::CorrectionSubmit {
+                op: op.clone(),
+                effect,
+            },
+            other => other,
+        })
+        .collect()
+}
+
+/// Start a correction: send the text first, as a steer when a turn is running and as a
+/// prompt otherwise. The denial follows once that call reports.
+fn correct_approval(state: &mut AppState, key: PromptKey, text: String) -> Vec<AppEffect> {
+    let text = text.trim().to_owned();
+    if text.is_empty() {
+        return Vec::new();
+    }
+    let Some(origin) = foreground_row(state) else {
+        return vec![AppEffect::OfferDraft(text)];
+    };
+    if state.corrections.contains_key(&key) || !correction_denial_open(state, &key) {
+        // The approval moved on while the text was typed. Nothing is sent or denied.
+        return return_correction(state, &origin, text);
+    }
+    let mut ids = QueueIds {
+        launch_id: state.launch_id.clone(),
+        counter: Arc::clone(&state.counter),
+    };
+    let Some(opened) = state.opened.as_mut() else {
+        return Vec::new();
+    };
+    // The text is sent as typed. Paste labels and the composer's draft belong to the composer.
+    let produced = update_queue(
+        &mut opened.state,
+        QueueIntent::SteerText(text.clone()),
+        &mut ids,
+    );
+    let steering = produced
+        .iter()
+        .any(|effect| matches!(effect, Effect::Steer { .. }));
+    let fallback_submission = produced.iter().find_map(|effect| match effect {
+        Effect::SendPrompt { submission_id, .. } => Some(submission_id.clone()),
+        _ => None,
+    });
+    if !steering && fallback_submission.is_none() {
+        // The queue is busy with another call. It kept the text and wrote its own notice.
+        return route(state, produced, None);
+    }
+    let steer_submission = if steering {
+        opened
+            .state
+            .queue
+            .in_flight
+            .as_ref()
+            .and_then(|flight| flight.submission_id.clone())
+    } else {
+        None
+    };
+    state.correction_attempts += 1;
+    let op = CorrectionOp {
+        connection_generation: state.connection_generation,
+        origin,
+        key: key.clone(),
+        attempt: state.correction_attempts,
+    };
+    state.corrections.insert(
+        key,
+        PendingCorrection {
+            op: op.clone(),
+            text,
+            steer_submission,
+            fallback_submission,
+            focus_left: false,
+            away: false,
+            retired: false,
+            stage: if steering {
+                CorrectionStage::Steering
+            } else {
+                CorrectionStage::Submitting
+            },
+        },
+    );
+    mark_correction_calls(route(state, produced, None), &op)
+}
+
+/// The steer that carried a correction reported. Settle the text first, then the denial.
+fn correction_steer_done(
+    state: &mut AppState,
+    op: CorrectionOp,
+    events: Vec<Event>,
+) -> Vec<AppEffect> {
+    let Some(pending) = state
+        .corrections
+        .get(&op.key)
+        .filter(|pending| pending.op == op && pending.stage == CorrectionStage::Steering)
+    else {
+        return Vec::new();
+    };
+    let steer_submission = pending.steer_submission.clone();
+    let may_send = !pending.focus_left && !pending.retired;
+    let in_front = correction_in_front(state, &op);
+    // The reply belongs to the steer this session still holds in flight. A session that
+    // left the front and came back has a rebuilt queue and no such flight.
+    let holds_flight = in_front
+        && steer_submission.is_some()
+        && state.opened.as_ref().is_some_and(|opened| {
+            opened.state.queue.in_flight.as_ref().is_some_and(|flight| {
+                flight.action == QueueAction::SteerText && flight.submission_id == steer_submission
+            })
+        });
+    let disposition = events
+        .iter()
+        .find_map(talaria_core::queue::steer_disposition)
+        .unwrap_or(talaria_core::queue::SteerDisposition::Uncertain);
+    let text = state
+        .corrections
+        .get_mut(&op.key)
+        .map(|pending| std::mem::take(&mut pending.text))
+        .unwrap_or_default();
+    let mut effects = Vec::new();
+    use talaria_core::queue::SteerDisposition;
+    match disposition {
+        SteerDisposition::NotDelivered => {
+            if holds_flight && let Some(opened) = state.opened.as_mut() {
+                opened.state.queue.in_flight = None;
+            }
+            let resend = steer_submission
+                .filter(|_| holds_flight && may_send && correction_denial_open(state, &op.key));
+            if let Some(id) = resend {
+                // Hermes confirmed the running turn does not have the text, so it goes out
+                // once as the next prompt. The denial waits for that call.
+                effects.extend(reduce(
+                    state,
+                    Event::Notice {
+                        kind: NoticeKind::System,
+                        text: "The running turn could not take the correction. It is queued as the next prompt."
+                            .into(),
+                    },
+                ));
+                let sent = mark_correction_calls(
+                    reduce(
+                        state,
+                        Event::Submit {
+                            text: text.clone(),
+                            display: text.clone(),
+                            submission_id: id.0.clone(),
+                            attachments: Vec::new(),
+                        },
+                    ),
+                    &op,
+                );
+                let dispatched = sent
+                    .iter()
+                    .any(|effect| matches!(effect, AppEffect::CorrectionSubmit { .. }));
+                effects.extend(sent);
+                if dispatched {
+                    if let Some(pending) = state.corrections.get_mut(&op.key) {
+                        pending.text = text;
+                        pending.fallback_submission = Some(id.0);
+                        pending.stage = CorrectionStage::Submitting;
+                    }
+                    return effects;
+                }
+            }
+            effects.extend(return_correction(state, &op.origin, text));
+        }
+        _ if holds_flight => {
+            // The session's own reducer writes the usual steer notices and closes the segment.
+            for event in events {
+                effects.extend(reduce(state, event));
+            }
+            let returned = state
+                .opened
+                .as_mut()
+                .map(|opened| opened.state.queue.take_returned())
+                .unwrap_or_default();
+            for text in returned {
+                effects.extend(return_correction(state, &op.origin, text));
+            }
+        }
+        SteerDisposition::Uncertain | SteerDisposition::Refused => {
+            effects.extend(return_correction(state, &op.origin, text));
+        }
+        SteerDisposition::Delivered | SteerDisposition::VoiceStopped => {}
+    }
+    effects.extend(correction_text_settled(state, &op.key));
+    effects
+}
+
+/// The prompt that carried a correction reported its first call.
+fn correction_submit_done(
+    state: &mut AppState,
+    op: CorrectionOp,
+    submission_id: String,
+    outcome: ExecuteOutcome,
+    events: Vec<Event>,
+) -> Vec<AppEffect> {
+    let Some(pending) = state.corrections.get_mut(&op.key).filter(|pending| {
+        pending.op == op
+            && pending.stage == CorrectionStage::Submitting
+            && pending.fallback_submission.as_deref() == Some(submission_id.as_str())
+    }) else {
+        return Vec::new();
+    };
+    let text = std::mem::take(&mut pending.text);
+    let away = pending.away;
+    let mut effects = Vec::new();
+    if correction_in_front(state, &op) && !away {
+        // The session still holds this prompt, so its ordinary bookkeeping applies. A lost
+        // reply stays with the queue's own reconcile, which keeps the text.
+        for event in events {
+            effects.extend(reduce(state, event));
+        }
+        let refused = matches!(outcome, ExecuteOutcome::Refused { .. });
+        effects.extend(submit_done(state, submission_id, outcome));
+        if refused {
+            effects.extend(return_correction(state, &op.origin, text));
+        }
+    } else {
+        state.voice_submissions.remove(&submission_id);
+        if matches!(
+            outcome,
+            ExecuteOutcome::Refused { .. } | ExecuteOutcome::OutcomeUnknown
+        ) {
+            effects.extend(return_correction(state, &op.origin, text));
+        }
+    }
+    effects.extend(correction_text_settled(state, &op.key));
+    effects
+}
+
+/// The text attempt is over. Deny now when the operator is still looking at the same open
+/// approval. Otherwise wait for Enter, or drop a correction whose approval moved on.
+fn correction_text_settled(state: &mut AppState, key: &PromptKey) -> Vec<AppEffect> {
+    let Some(pending) = state.corrections.get_mut(key) else {
+        return Vec::new();
+    };
+    if pending.retired {
+        state.corrections.remove(key);
+        return Vec::new();
+    }
+    pending.stage = CorrectionStage::AwaitingDeny;
+    if pending.focus_left {
+        return Vec::new();
+    }
+    deny_after_correction(state, key, false)
+}
+
+/// Send the one denial a correction owes, for the approval it was typed on. `asked` is true
+/// when the operator pressed Enter on a card that waits for it.
+fn deny_after_correction(state: &mut AppState, key: &PromptKey, asked: bool) -> Vec<AppEffect> {
+    let Some(pending) = state.corrections.get(key) else {
+        return Vec::new();
+    };
+    let waiting = matches!(
+        pending.stage,
+        CorrectionStage::AwaitingDeny | CorrectionStage::DenyFailed
+    );
+    let op = pending.op.clone();
+    if !waiting
+        || pending.retired
+        || (pending.focus_left && !asked)
+        || !correction_in_front(state, &op)
+        || !correction_denial_open(state, key)
+    {
+        return Vec::new();
+    }
+    let Some(opened) = state.opened.as_mut() else {
+        return Vec::new();
+    };
+    let produced = talaria_core::session::update(
+        &mut opened.state,
+        Event::AnswerApproval {
+            key: key.clone(),
+            choice: "deny".into(),
+        },
+    );
+    if let Some(pending) = state.corrections.get_mut(key) {
+        pending.stage = CorrectionStage::Denying;
+    }
+    // The correction went out as its own call, so the denial carries no note.
+    route(state, produced, None)
+}
+
+/// Keep every pending correction true to what is in front after any change: note a look
+/// away, retire a correction whose approval or connection moved on, see a failed denial,
+/// and hand back text whose session has returned.
+fn reconcile_corrections(state: &mut AppState) -> Vec<AppEffect> {
+    if state.corrections.is_empty() && state.correction_returns.is_empty() {
+        return Vec::new();
+    }
+    let front = foreground_row(state);
+    let other_surface =
+        state.fleet.is_some() || state.configure.as_ref().is_some_and(|c| !c.is_closed());
+    let keys: Vec<PromptKey> = state.corrections.keys().cloned().collect();
+    for key in keys {
+        let Some(pending) = state.corrections.get(&key) else {
+            continue;
+        };
+        let stage = pending.stage;
+        let mut retire = pending.op.connection_generation != state.connection_generation;
+        let in_front = front.as_ref() == Some(&pending.op.origin);
+        let mut failed = false;
+        if !retire && in_front {
+            let opened = state.opened.as_ref();
+            let prompt = opened
+                .and_then(|opened| opened.state.open_prompts().find(|prompt| prompt.key == key));
+            let superseded = opened
+                .and_then(|opened| opened.state.execution_generation())
+                .is_some_and(|generation| generation != key.execution_generation);
+            match prompt {
+                None => retire = true,
+                Some(_) if superseded => retire = true,
+                Some(prompt) if prompt.state == PromptState::Open => {
+                    retire = !prompt.choices.iter().any(|choice| choice == "deny");
+                    failed = stage == CorrectionStage::Denying;
+                }
+                // Something else is already answering it.
+                Some(_) => retire = stage != CorrectionStage::Denying,
+            }
+        }
+        let Some(pending) = state.corrections.get_mut(&key) else {
+            continue;
+        };
+        if !in_front {
+            pending.focus_left = true;
+            pending.away = true;
+        } else if other_surface {
+            pending.focus_left = true;
+        }
+        if retire {
+            if matches!(
+                stage,
+                CorrectionStage::Steering | CorrectionStage::Submitting
+            ) {
+                pending.retired = true;
+            } else {
+                state.corrections.remove(&key);
+            }
+        } else if failed {
+            pending.stage = CorrectionStage::DenyFailed;
+        }
+    }
+    let mut effects = Vec::new();
+    if let Some(front) = front
+        && let Some(texts) = state.correction_returns.remove(&front)
+    {
+        for text in texts {
+            effects.extend(return_correction(state, &front, text));
+        }
+    }
+    effects
+}
+
+#[cfg(test)]
+mod correction_tests {
+    use super::*;
+
+    const TEXT: &str = "use the staging table";
+
+    fn key() -> PromptKey {
+        PromptKey {
+            session_id: SessionId::new("session"),
+            prompt_id: "approval".into(),
+            execution_generation: 5,
+        }
+    }
+
+    fn opened(running: bool) -> AppState {
+        let snapshot: hermes_contract::schemas::CanonicalSnapshot = serde_json::from_value(json!({
+            "session_id": "session",
+            "stored_session_id": "stored",
+            "messages": [],
+            "message_count": 0,
+            "running": running,
+            "authority_epoch": 1,
+            "replay_epoch": "epoch-1",
+            "last_sequence": 1,
+            "subscription_id": "sub",
+            "revision": 1,
+            "execution_generation": 5,
+            "pending": [],
+            "prompts": [{
+                "kind": "approval",
+                "prompt_id": "approval",
+                "execution_generation": 5,
+                "choices": ["once", "deny"],
+                "command": "ls"
+            }],
+            "info": {"desktop_protocol": "1"},
+        }))
+        .expect("snapshot");
+        let mut state = AppState::new("launch");
+        state.profile = "fixture".into();
+        state.fleet_enabled = true;
+        update(
+            &mut state,
+            AppMessage::Link(LinkEvent::State(LinkState::Connected { generation: 1 })),
+        );
+        update(
+            &mut state,
+            AppMessage::Opened {
+                opened: OpenedSession::from_snapshot(snapshot),
+                notice: None,
+            },
+        );
+        state
+    }
+
+    fn correct(state: &mut AppState) -> Vec<AppEffect> {
+        update(
+            state,
+            AppMessage::User(UserAction::CorrectApproval {
+                key: key(),
+                text: format!("  {TEXT}  "),
+            }),
+        )
+    }
+
+    fn steer_op(effects: &[AppEffect]) -> CorrectionOp {
+        let steers: Vec<&CorrectionOp> = effects
+            .iter()
+            .filter_map(|effect| match effect {
+                AppEffect::CorrectionSteer {
+                    op,
+                    effect: Effect::Steer { text, .. },
+                } if text == TEXT => Some(op),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            steers.len(),
+            1,
+            "exactly one steer carries the trimmed text"
+        );
+        steers[0].clone()
+    }
+
+    fn submit_of(effects: &[AppEffect]) -> (CorrectionOp, String) {
+        let submits: Vec<(CorrectionOp, String)> = effects
+            .iter()
+            .filter_map(|effect| match effect {
+                AppEffect::CorrectionSubmit {
+                    op,
+                    effect:
+                        Effect::SendPrompt {
+                            text,
+                            submission_id,
+                            ..
+                        },
+                } if text == TEXT => Some((op.clone(), submission_id.clone())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(submits.len(), 1, "exactly one prompt carries the text");
+        submits[0].clone()
+    }
+
+    fn denials(effects: &[AppEffect]) -> usize {
+        effects
+            .iter()
+            .filter(|effect| match effect {
+                AppEffect::Respond {
+                    effect:
+                        Effect::RespondApproval {
+                            key: got, choice, ..
+                        },
+                    note,
+                } => {
+                    assert_eq!((got, choice.as_str()), (&key(), "deny"));
+                    assert!(note.is_none(), "the denial carries no note");
+                    true
+                }
+                _ => false,
+            })
+            .count()
+    }
+
+    fn calls(effects: &[AppEffect]) -> usize {
+        effects
+            .iter()
+            .filter(|effect| {
+                matches!(
+                    effect,
+                    AppEffect::Respond { .. }
+                        | AppEffect::Interrupt(_)
+                        | AppEffect::Send(_)
+                        | AppEffect::Queue(_)
+                        | AppEffect::CorrectionSteer { .. }
+                        | AppEffect::CorrectionSubmit { .. }
+                )
+            })
+            .count()
+    }
+
+    fn offers(effects: &[AppEffect]) -> usize {
+        effects
+            .iter()
+            .filter(|effect| matches!(effect, AppEffect::OfferDraft(text) if text == TEXT))
+            .count()
+    }
+
+    fn shown(effects: &[AppEffect]) -> usize {
+        effects
+            .iter()
+            .filter(|effect| {
+                matches!(effect, AppEffect::CommitLines(lines)
+                    if lines.iter().any(|line| line.contains(TEXT)))
+            })
+            .count()
+    }
+
+    fn steer_ack(status: &str, delivered: Option<bool>) -> Event {
+        let mut ack = json!({
+            "status": status, "text": TEXT, "execution_generation": 5, "authority_epoch": 1,
+        });
+        if let Some(delivered) = delivered {
+            ack["delivered"] = json!(delivered);
+        }
+        Event::SteerResult(serde_json::from_value(ack).expect("a steer acknowledgement"))
+    }
+
+    fn steer_done(state: &mut AppState, op: &CorrectionOp, event: Event) -> Vec<AppEffect> {
+        update(
+            state,
+            AppMessage::CorrectionSteerDone {
+                op: op.clone(),
+                events: vec![event],
+            },
+        )
+    }
+
+    fn phase(state: &AppState) -> Option<CorrectionPhase> {
+        state.view().corrections.first().map(|view| view.phase)
+    }
+
+    #[test]
+    fn a_delivered_steer_is_followed_by_one_denial_and_no_other_call() {
+        for status in ["queued", "redirected"] {
+            let mut state = opened(true);
+            let sent = correct(&mut state);
+            let op = steer_op(&sent);
+            assert_eq!(calls(&sent), 1, "{status}: only the steer goes out first");
+            assert_eq!(phase(&state), Some(CorrectionPhase::Sending));
+            let done = steer_done(&mut state, &op, steer_ack(status, None));
+            assert_eq!((denials(&done), calls(&done)), (1, 1), "{status}");
+            assert_eq!((offers(&done), shown(&done)), (0, 0), "{status}");
+            assert_eq!(phase(&state), Some(CorrectionPhase::Denying));
+            // A repeated completion finds nothing left to do.
+            let again = steer_done(&mut state, &op, steer_ack(status, None));
+            assert_eq!(
+                calls(&again),
+                0,
+                "{status}: a second completion sends nothing"
+            );
+        }
+    }
+
+    #[test]
+    fn an_unconfirmed_or_refused_steer_returns_the_text_once_and_still_denies_once() {
+        let outcomes = [
+            ("plain rejection", steer_ack("rejected", None)),
+            (
+                "not connected",
+                Event::QueueCallRefused {
+                    action: QueueAction::SteerText,
+                    admission_id: None,
+                    reason: "not_connected".into(),
+                    detail: None,
+                },
+            ),
+            (
+                "lost reply",
+                Event::QueueCallUnknown {
+                    action: QueueAction::SteerText,
+                    admission_id: None,
+                    submission_id: None,
+                },
+            ),
+        ];
+        for (name, event) in outcomes {
+            let mut state = opened(true);
+            let op = steer_op(&correct(&mut state));
+            let done = steer_done(&mut state, &op, event);
+            assert_eq!(
+                (denials(&done), calls(&done)),
+                (1, 1),
+                "{name}: deny, no resend"
+            );
+            assert_eq!(
+                (offers(&done), shown(&done)),
+                (1, 1),
+                "{name}: text back once"
+            );
+        }
+    }
+
+    #[test]
+    fn a_steer_hermes_did_not_deliver_is_sent_once_as_a_prompt_before_the_denial() {
+        let outcomes = [
+            ("delivered false", steer_ack("rejected", Some(false))),
+            (
+                "stale generation",
+                Event::QueueCallRefused {
+                    action: QueueAction::SteerText,
+                    admission_id: None,
+                    reason: "stale_generation".into(),
+                    detail: None,
+                },
+            ),
+        ];
+        for (name, event) in outcomes {
+            for refused in [false, true] {
+                let mut state = opened(true);
+                let op = steer_op(&correct(&mut state));
+                let done = steer_done(&mut state, &op, event.clone());
+                let (submit_op, id) = submit_of(&done);
+                assert_eq!(submit_op, op, "{name}");
+                assert_eq!(
+                    (denials(&done), calls(&done)),
+                    (0, 1),
+                    "{name}: submit first"
+                );
+                assert_eq!(phase(&state), Some(CorrectionPhase::Sending), "{name}");
+                let outcome = if refused {
+                    ExecuteOutcome::Refused {
+                        reason: "permission_denied".into(),
+                    }
+                } else {
+                    ExecuteOutcome::Sent
+                };
+                let finish = |state: &mut AppState| {
+                    update(
+                        state,
+                        AppMessage::CorrectionSubmitDone {
+                            op: op.clone(),
+                            submission_id: id.clone(),
+                            outcome: outcome.clone(),
+                            events: Vec::new(),
+                        },
+                    )
+                };
+                let settled = finish(&mut state);
+                assert_eq!((denials(&settled), calls(&settled)), (1, 1), "{name}");
+                let back = usize::from(refused);
+                assert_eq!((offers(&settled), shown(&settled)), (back, back), "{name}");
+                assert_eq!(calls(&finish(&mut state)), 0, "{name}: completes once");
+            }
+        }
+    }
+
+    #[test]
+    fn with_no_turn_running_the_text_goes_out_as_a_prompt_and_the_denial_follows_it() {
+        let mut state = opened(false);
+        let sent = correct(&mut state);
+        let (op, id) = submit_of(&sent);
+        assert_eq!(calls(&sent), 1, "no steer and no denial yet");
+        let settled = update(
+            &mut state,
+            AppMessage::CorrectionSubmitDone {
+                op,
+                submission_id: id,
+                outcome: ExecuteOutcome::Sent,
+                events: Vec::new(),
+            },
+        );
+        assert_eq!((denials(&settled), calls(&settled)), (1, 1));
+    }
+
+    #[test]
+    fn a_pending_correction_refuses_every_answer_but_its_own_denial() {
+        let mut state = opened(true);
+        let op = steer_op(&correct(&mut state));
+        let answer = |state: &mut AppState, choice: &str| {
+            update(
+                state,
+                AppMessage::User(UserAction::Approve {
+                    key: key(),
+                    choice: choice.into(),
+                    note: Some("a note".into()),
+                }),
+            )
+        };
+        // While the steer is in flight nothing may answer, not even a denial.
+        assert_eq!(calls(&answer(&mut state, "once")), 0);
+        assert_eq!(calls(&answer(&mut state, "deny")), 0);
+        // A second correction for the same approval sends nothing and keeps its text.
+        let second = correct(&mut state);
+        assert_eq!((calls(&second), offers(&second), shown(&second)), (0, 1, 1));
+
+        // The operator opens the fleet view, so the reply must not deny on its own.
+        update(&mut state, AppMessage::User(UserAction::FleetOpen));
+        assert!(state.view().fleet.is_some());
+        update(
+            &mut state,
+            AppMessage::User(UserAction::Fleet(
+                talaria_core::fleet_view::FleetViewInput::Escape,
+            )),
+        );
+        assert!(state.view().fleet.is_none());
+        let done = steer_done(&mut state, &op, steer_ack("queued", None));
+        assert_eq!(calls(&done), 0, "looking away stops the automatic denial");
+        assert_eq!(phase(&state), Some(CorrectionPhase::AwaitingDeny));
+        assert_eq!(calls(&answer(&mut state, "once")), 0, "allow stays closed");
+        let denied = answer(&mut state, "deny");
+        assert_eq!((denials(&denied), calls(&denied)), (1, 1));
+        assert_eq!(phase(&state), Some(CorrectionPhase::Denying));
+        assert_eq!(
+            calls(&answer(&mut state, "deny")),
+            0,
+            "one denial in flight"
+        );
+
+        // Hermes refuses the denial: the approval reopens for a deny-only retry.
+        update(
+            &mut state,
+            AppMessage::PromptDone {
+                events: vec![Event::AnswerFailed { key: key() }],
+                notices: Vec::new(),
+                masked: None,
+            },
+        );
+        assert_eq!(phase(&state), Some(CorrectionPhase::DenyFailed));
+        assert_eq!(calls(&answer(&mut state, "once")), 0);
+        let retried = answer(&mut state, "deny");
+        assert_eq!((denials(&retried), calls(&retried)), (1, 1));
+    }
+
+    #[test]
+    fn a_settled_approval_retires_the_correction_and_a_late_reply_denies_nothing() {
+        for (name, event, back) in [
+            ("delivered", steer_ack("queued", None), 0),
+            ("not delivered", steer_ack("rejected", Some(false)), 1),
+            ("uncertain", steer_ack("rejected", None), 1),
+        ] {
+            let mut state = opened(true);
+            let op = steer_op(&correct(&mut state));
+            // Another viewer answers the approval first.
+            let frame = json!({"jsonrpc": "2.0", "method": "event", "params": {
+                "type": "approval.settled", "session_id": "session", "seq": 2,
+                "replay_epoch": "epoch-1", "authority_epoch": 1, "execution_generation": 5,
+                "payload": {"prompt_id": "approval", "execution_generation": 5},
+            }})
+            .to_string();
+            let hermes_client::Decoded::Inbound(item) = hermes_client::decode_frame(
+                hermes_client::Generation(1),
+                frame.as_bytes(),
+                &mut |_| panic!("not a server request"),
+            ) else {
+                panic!("the settlement frame did not decode");
+            };
+            update(
+                &mut state,
+                AppMessage::Link(LinkEvent::Inbound {
+                    item,
+                    replayed: false,
+                }),
+            );
+            assert!(
+                !state
+                    .view()
+                    .state
+                    .unwrap()
+                    .open_prompts()
+                    .any(|p| p.key == key()),
+                "{name}: the approval settled elsewhere"
+            );
+            assert_eq!(phase(&state), None, "{name}: the card is released");
+            let done = steer_done(&mut state, &op, event);
+            assert_eq!(calls(&done), 0, "{name}: no denial and no resend");
+            assert_eq!((offers(&done), shown(&done)), (back, back), "{name}");
+            assert!(state.corrections.is_empty(), "{name}");
+        }
+    }
+
+    #[test]
+    fn pending_correction_debug_counts_characters_and_never_prints_the_text() {
+        let text = "private correction 東京🦀";
+        let pending = PendingCorrection {
+            op: CorrectionOp {
+                connection_generation: 1,
+                origin: RowKey {
+                    profile: "fixture".into(),
+                    session_id: "session".into(),
+                },
+                key: PromptKey {
+                    session_id: SessionId::new("session"),
+                    prompt_id: "approval".into(),
+                    execution_generation: 5,
+                },
+                attempt: 1,
+            },
+            text: text.into(),
+            steer_submission: Some(SubmissionId("steer-1".into())),
+            fallback_submission: None,
+            focus_left: false,
+            away: false,
+            retired: false,
+            stage: CorrectionStage::Steering,
+        };
+        assert_ne!(text.chars().count(), text.len());
+        let direct = format!("{pending:?}");
+        let nested = format!("{:#?}", Some(vec![pending]));
+        for diagnostic in [direct, nested] {
+            assert!(diagnostic.contains(&format!("text_chars: {}", text.chars().count())));
+            assert!(!diagnostic.contains("private correction"));
+            assert!(!diagnostic.contains("東京"));
+            assert!(!diagnostic.contains('🦀'));
+        }
     }
 }
 
@@ -12972,7 +13982,7 @@ struct Executor {
     started: Instant,
     /// Prompts go through one worker, one call at a time, so they reach the gateway in the
     /// order they were submitted.
-    prompts: mpsc::UnboundedSender<(SessionService, Effect)>,
+    prompts: mpsc::UnboundedSender<(SessionService, Effect, Option<CorrectionOp>)>,
     model_files: mpsc::UnboundedSender<ModelFileJob>,
     /// The side connection: the listing, the picker renames and the exports.
     side: Arc<Mutex<DirectoryService>>,
@@ -12990,23 +14000,40 @@ enum ModelFileJob {
 
 impl Executor {
     fn new(sender: mpsc::UnboundedSender<AppMessage>) -> Self {
-        let (prompts, mut queue) = mpsc::unbounded_channel::<(SessionService, Effect)>();
+        let (prompts, mut queue) =
+            mpsc::unbounded_channel::<(SessionService, Effect, Option<CorrectionOp>)>();
         let results = sender.clone();
         tokio::spawn(async move {
-            while let Some((service, effect)) = queue.recv().await {
+            while let Some((service, effect, correction)) = queue.recv().await {
                 let Effect::SendPrompt { submission_id, .. } = &effect else {
                     continue;
                 };
                 let submission_id = submission_id.clone();
                 let (outcome, receipt) = service.execute_with_receipt(effect).await;
                 // The queue ledger matches this prompt's cell by its admission (#232).
-                if let Some(result) = receipt {
-                    let event = Event::QueueCallResult {
-                        action: QueueAction::Submit,
-                        admission_id: None,
-                        submission_id: Some(SubmissionId(submission_id.clone())),
-                        result,
-                    };
+                let receipt = receipt.map(|result| Event::QueueCallResult {
+                    action: QueueAction::Submit,
+                    admission_id: None,
+                    submission_id: Some(SubmissionId(submission_id.clone())),
+                    result,
+                });
+                if let Some(op) = correction {
+                    // A correction's prompt reports to the session that sent it, which may
+                    // no longer be the one in front.
+                    if results
+                        .send(AppMessage::CorrectionSubmitDone {
+                            op,
+                            submission_id,
+                            outcome,
+                            events: receipt.into_iter().collect(),
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
+                    continue;
+                }
+                if let Some(event) = receipt {
                     let _ = results.send(AppMessage::PromptDone {
                         events: vec![event],
                         notices: Vec::new(),
@@ -13094,6 +14121,33 @@ impl Executor {
                     masked: None,
                 });
             }
+        });
+    }
+
+    /// The steer that carries a correction. Its events come back with the correction's
+    /// name, so they reach the session that sent it and no other.
+    fn correction_call(
+        &self,
+        client: Option<hermes_client::Client>,
+        op: CorrectionOp,
+        effect: Effect,
+    ) {
+        let sender = self.sender.clone();
+        tokio::spawn(async move {
+            let events = match client {
+                Some(client) => {
+                    QueueService::new(client, op.key.session_id.clone())
+                        .run(effect)
+                        .await
+                }
+                None => vec![Event::QueueCallRefused {
+                    action: QueueAction::SteerText,
+                    admission_id: None,
+                    reason: "not_connected".into(),
+                    detail: None,
+                }],
+            };
+            let _ = sender.send(AppMessage::CorrectionSteerDone { op, events });
         });
     }
 
@@ -15206,7 +16260,7 @@ fn apply<S: Screen>(
                 let Some(service) = state.service.clone() else {
                     continue;
                 };
-                let _ = executor.prompts.send((service, effect));
+                let _ = executor.prompts.send((service, effect, None));
             }
             AppEffect::Side { key, effect } => {
                 let client = state
@@ -15294,6 +16348,43 @@ fn apply<S: Screen>(
                     continue;
                 };
                 executor.queue_call(client, SessionId::new(&opened.session_id), effect);
+            }
+            AppEffect::CorrectionSteer { op, effect } => {
+                let client = state
+                    .service
+                    .as_ref()
+                    .and_then(SessionService::client)
+                    .cloned();
+                executor.correction_call(client, op, effect);
+            }
+            AppEffect::CorrectionSubmit { op, effect } => {
+                let Effect::SendPrompt {
+                    session_id,
+                    submission_id,
+                    ..
+                } = &effect
+                else {
+                    continue;
+                };
+                let submission_id = submission_id.clone();
+                state
+                    .voice_submissions
+                    .insert(submission_id.clone(), session_id.as_str().to_owned());
+                match state.service.clone() {
+                    Some(service) => {
+                        let _ = executor.prompts.send((service, effect, Some(op)));
+                    }
+                    None => {
+                        let _ = executor.sender.send(AppMessage::CorrectionSubmitDone {
+                            op,
+                            submission_id,
+                            outcome: ExecuteOutcome::Refused {
+                                reason: "not_connected".into(),
+                            },
+                            events: Vec::new(),
+                        });
+                    }
+                }
             }
             AppEffect::AnswerMasked { target, value } => {
                 let Some(prompts) = &state.prompts else {

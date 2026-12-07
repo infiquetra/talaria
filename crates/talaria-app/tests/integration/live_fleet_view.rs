@@ -533,6 +533,12 @@ async fn live_answer_approval_from_peek() {
     };
     let card = match intent {
         PromptIntent::Approve { key, choice, note } => CardAnswer::Approve { key, choice, note },
+        PromptIntent::CorrectApproval { .. } => {
+            fail(
+                NAME_ANSWER,
+                "a peek started a correction, which only the main card may",
+            );
+        }
         PromptIntent::Clarify { .. }
         | PromptIntent::Masked { .. }
         | PromptIntent::Connect { .. }
