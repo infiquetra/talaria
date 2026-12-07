@@ -843,6 +843,74 @@ fn runs_scan_announces_start_once_and_finish_once() {
 }
 
 #[test]
+fn a_starting_run_is_announced_as_started_and_followed_to_its_end() {
+    use talaria_workflow::runner::RunStatus;
+    let id = session();
+    let mut service = on();
+    service.arm(&id, "fixture", 1_000, 50);
+    let _ = service.scan_due(50);
+    // The run folder exists and its runner has not opened the journal yet.
+    let starting = [run_row(
+        "run-0001",
+        "fixture",
+        2_000,
+        RunStatus::Starting,
+        0,
+    )];
+    let first = service.on_runs(&starting, 100, Some("Alt+W"));
+    assert_eq!(
+        notices(&first),
+        [
+            "Workflow run started: review-branch (run-0001). Press Alt+W or type /workflows to see its agents."
+        ],
+        "a starting run is under way: it is not announced as over"
+    );
+    assert_eq!(
+        service.active_run(&id).map(|r| r.status),
+        Some(RunStatus::Starting)
+    );
+    // Going on to run is not news, and the run is still the active one.
+    let running = [run_row("run-0001", "fixture", 2_000, RunStatus::Running, 1)];
+    let _ = service.scan_due(2_100);
+    assert!(notices(&service.on_runs(&running, 2_200, Some("Alt+W"))).is_empty());
+    assert_eq!(service.active_run(&id).map(|r| r.agents_finished), Some(1));
+    let done = [run_row(
+        "run-0001",
+        "fixture",
+        2_000,
+        RunStatus::Completed,
+        10,
+    )];
+    let _ = service.scan_due(4_200);
+    assert_eq!(
+        notices(&service.on_runs(&done, 4_300, Some("Alt+W"))),
+        [
+            "Workflow run completed: review-branch (run-0001). Press Alt+W or type /workflows to see the result."
+        ]
+    );
+    // A runner that dies while starting is reported once, as an interrupted run.
+    let mut service = on();
+    service.arm(&id, "fixture", 1_000, 50);
+    let _ = service.scan_due(50);
+    let _ = service.on_runs(&starting, 100, Some("Alt+W"));
+    let dead = [run_row(
+        "run-0001",
+        "fixture",
+        2_000,
+        RunStatus::Interrupted,
+        0,
+    )];
+    let _ = service.scan_due(2_100);
+    assert_eq!(
+        notices(&service.on_runs(&dead, 2_200, Some("Alt+W"))),
+        [
+            "Workflow run interrupted: review-branch (run-0001). Press Alt+W or type /workflows to see the result."
+        ]
+    );
+    assert!(service.active_run(&id).is_none());
+}
+
+#[test]
 fn a_run_its_budget_stopped_is_announced_as_such() {
     use talaria_workflow::runner::RunStatus;
     let id = session();

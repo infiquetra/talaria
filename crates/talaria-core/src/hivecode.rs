@@ -610,9 +610,10 @@ pub mod notice {
         };
         match (end, run, &script) {
             (_, Some(run), _) => {
-                let active = matches!(run.status, "running" | "parked");
+                let active = matches!(run.status, "running" | "starting" | "parked");
                 let state = match run.status {
                     "running" => "is running".to_owned(),
+                    "starting" => "is starting".to_owned(),
                     "parked" => "is waiting for an answer".to_owned(),
                     other => run_outcome(other).to_owned(),
                 };

@@ -4,6 +4,31 @@
 
 ## 2026-12-06
 
+### A new workflow run is `starting` while a start lock is held
+
+A new run's folder has always existed, with an empty journal and a free journal lock, before
+the runner that will write it has opened the journal, and that is exactly what an abandoned
+run looks like. On Unix the process that creates the folder now locks `start.lock` in it
+first and passes the locked file to a detached runner as its standard input; the runner
+unlocks it once it holds the journal lock. A listing that finds the start lock held reports
+`starting` and reads nothing else in the folder but the manifest. A folder that has only a
+held start lock is listed too, under its folder name, with the time its run id was made.
+
+Rejected: a process id file, which survives its process and can name a reused id; a startup
+pipe, which needs one more descriptor passed to the child, when `std::process::Command` offers
+only the three standard streams and the route past that, `pre_exec`, is `unsafe`, which the
+workspace forbids; leaving the
+run out of the list until its manifest exists, which hides a live run from `workflow list`
+and from a `workflow resume` that would otherwise open a second writer. Standard input was
+free to use: a detached runner had the null device there and never read it.
+
+The scope is Unix. Elsewhere nothing is locked and `starting` is never reported, as before.
+A resumed run is not covered either: between a detached resume and its child's journal lock
+it still lists as `interrupted`.
+
+**Revisit when.** Talaria ships for a platform without `flock`, the standard library gains a
+safe way to pass another descriptor to a child, or a resumed run's window proves to matter.
+
 ### Mark a safety refusal with a field on the notice cell
 
 `NoticeCell` gains `refusal: bool`, true only for the notice that explains a safety refusal,

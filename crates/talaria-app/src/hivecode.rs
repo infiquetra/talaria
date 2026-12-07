@@ -127,7 +127,10 @@ impl RunWatch {
 }
 
 fn is_active(status: RunStatus) -> bool {
-    matches!(status, RunStatus::Running | RunStatus::Parked)
+    matches!(
+        status,
+        RunStatus::Running | RunStatus::Starting | RunStatus::Parked
+    )
 }
 
 /// A routed prompt's turn while the agent builds a workflow.
@@ -859,7 +862,8 @@ impl HivecodeService {
                 if before.is_none() && row.started_at_ms < watch.since_ms {
                     continue;
                 }
-                // A folder whose runner has not taken its lock yet reads as interrupted.
+                // Where a starting run is not told apart (off Unix, or a resumed run), a folder
+                // whose runner has not taken its lock yet reads as interrupted.
                 if before.is_none() && row.status == RunStatus::Interrupted {
                     continue;
                 }

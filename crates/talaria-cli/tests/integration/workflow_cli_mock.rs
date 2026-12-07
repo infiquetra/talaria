@@ -184,6 +184,206 @@ fn detach_outlives_parent() {
     assert_eq!(actual, expected);
 }
 
+/// Kills a detached runner outright, with no chance to write anything. A runner that has
+/// already gone is not an error.
+#[cfg(unix)]
+fn kill_runner(folder: &Path) {
+    use rustix::process::{Pid, Signal, kill_process};
+    let pid = fs::read(folder.join("runner.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .and_then(|owner| owner["pid"].as_u64())
+        .and_then(|pid| i32::try_from(pid).ok())
+        .and_then(Pid::from_raw);
+    if let Some(pid) = pid {
+        let _ = kill_process(pid, Signal::KILL);
+    }
+}
+
+/// The status `workflow list --json` gives the run, read fresh.
+#[cfg(unix)]
+fn listed_status(home: &Path, runs: &Path, id: &str) -> String {
+    let out = output(
+        command(home, "signal-wire.json")
+            .args(["workflow", "list", "--json", "--runs-dir"])
+            .arg(runs),
+    );
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let rows: Value = serde_json::from_slice(&out.stdout).unwrap();
+    rows.as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["run_id"] == id)
+        .unwrap_or_else(|| panic!("run {id} is not listed: {rows}"))["status"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+/// One detached run whose two processes are each held where they read the roster. The roster
+/// is a named pipe of the run's own: a process that opens it waits until the test writes, so
+/// the launching command and then its runner each go on only when let through. A runner reads
+/// the roster once when it starts, before it opens the journal.
+#[cfg(unix)]
+struct HeldLaunch {
+    id: String,
+    folder: PathBuf,
+    let_one_through: Option<std::sync::mpsc::Sender<()>>,
+    feeder: Option<thread::JoinHandle<()>>,
+}
+#[cfg(unix)]
+impl HeldLaunch {
+    /// Start `workflow run --detach`, let the launching command through, and return once it
+    /// has exited. Its runner is then alive and waits for the roster.
+    fn start(home: &Path, runs: &Path, name: &str) -> Self {
+        let roster = home.join(name);
+        assert!(
+            Command::new("mkfifo")
+                .arg(&roster)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let (let_one_through, waiting) = std::sync::mpsc::channel::<()>();
+        let pipe = roster.clone();
+        let feeder = thread::spawn(move || {
+            let roster = fs::read(fixture("roster.json")).unwrap();
+            for () in waiting {
+                use std::io::Write;
+                // Opening the pipe waits until a reader has opened it.
+                let mut writer = fs::OpenOptions::new().write(true).open(&pipe).unwrap();
+                writer.write_all(&roster).unwrap();
+            }
+        });
+        let mut child = command(home, "signal-wire.json")
+            .env("TALARIA_WORKFLOW_MOCK_ROSTER", &roster)
+            .args([
+                "workflow",
+                "run",
+                "--detach",
+                "--json",
+                "--profile",
+                "fixture",
+                "--runs-dir",
+            ])
+            .arg(runs)
+            .arg(fixture("scripts/two.js"))
+            .spawn()
+            .unwrap();
+        let_one_through.send(()).unwrap();
+        wait_for(|| child.try_wait().unwrap().is_some());
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success(), "{}", text(&out.stderr));
+        let row: Value = serde_json::from_slice(&out.stdout).unwrap();
+        Self {
+            id: row["run_id"].as_str().unwrap().to_owned(),
+            folder: PathBuf::from(row["run_dir"].as_str().unwrap()),
+            let_one_through: Some(let_one_through),
+            feeder: Some(feeder),
+        }
+    }
+    /// Let the waiting runner read its roster and go on to open the journal.
+    fn let_runner_through(&self) {
+        self.let_one_through.as_ref().unwrap().send(()).unwrap();
+    }
+}
+#[cfg(unix)]
+impl Drop for HeldLaunch {
+    fn drop(&mut self) {
+        // A runner still held at the pipe would wait there for ever.
+        kill_runner(&self.folder);
+        self.let_one_through.take();
+        if let Some(feeder) = self.feeder.take() {
+            let _ = feeder.join();
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_detached_run_lists_as_starting_until_its_runner_opens_the_journal() {
+    let temp = tempfile::tempdir().unwrap();
+    let runs = temp.path().join("runs");
+    let first = HeldLaunch::start(temp.path(), &runs, "first-roster.pipe");
+    let second = HeldLaunch::start(temp.path(), &runs, "second-roster.pipe");
+
+    // Both launching commands have exited. Each runner is alive and has not opened its
+    // journal: it waits for the roster. Neither run is taken for an abandoned one.
+    let out = output(
+        command(temp.path(), "signal-wire.json")
+            .args(["workflow", "list", "--json", "--runs-dir"])
+            .arg(&runs),
+    );
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let rows: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let rows = rows.as_array().unwrap();
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    for launch in [&first, &second] {
+        let row = rows.iter().find(|row| row["run_id"] == launch.id).unwrap();
+        assert_eq!(row["status"], "starting", "{row}");
+        assert_eq!(row["name"], "two", "{row}");
+        assert!(row["warning"].is_null(), "{row}");
+    }
+    let out = output(
+        command(temp.path(), "signal-wire.json")
+            .args(["workflow", "list", "--runs-dir"])
+            .arg(&runs),
+    );
+    assert!(out.status.success(), "{}", text(&out.stderr));
+    let listed = text(&out.stdout);
+    for launch in [&first, &second] {
+        let line = listed
+            .lines()
+            .find(|line| line.starts_with(launch.id.as_str()))
+            .unwrap_or_else(|| panic!("run {} is not listed: {listed}", launch.id));
+        assert!(line.contains("  starting  "), "{line}");
+    }
+    assert!(!listed.contains("interrupted"), "{listed}");
+    for launch in [&first, &second] {
+        assert!(
+            records(&launch.folder).is_empty(),
+            "the journal is not open yet"
+        );
+    }
+
+    // A second writer is refused while the first is still on its way to the journal.
+    let out = output(
+        command(temp.path(), "signal-wire.json")
+            .args(["workflow", "resume", "--runs-dir"])
+            .arg(&runs)
+            .arg(&first.id),
+    );
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
+    assert!(
+        text(&out.stderr).contains(&format!(
+            "run {} is still starting in another runner",
+            first.id
+        )),
+        "{}",
+        text(&out.stderr)
+    );
+    assert!(records(&first.folder).is_empty());
+
+    // A runner that dies before it opens the journal leaves an interrupted run at once.
+    kill_runner(&second.folder);
+    wait_for(|| listed_status(temp.path(), &runs, &second.id) == "interrupted");
+    assert_eq!(listed_status(temp.path(), &runs, &first.id), "starting");
+
+    // The other runner gets its roster, opens the journal and takes the writer lock: running.
+    first.let_runner_through();
+    wait_for(|| {
+        records(&first.folder)
+            .iter()
+            .any(|r| r["t"] == "turn_admitted")
+    });
+    assert_eq!(listed_status(temp.path(), &runs, &first.id), "running");
+    assert_eq!(listed_status(temp.path(), &runs, &second.id), "interrupted");
+
+    // A runner that dies after it opened the journal still leaves an interrupted run.
+    kill_runner(&first.folder);
+    wait_for(|| listed_status(temp.path(), &runs, &first.id) == "interrupted");
+}
+
 #[test]
 fn a_draft_with_the_workflow_extension_runs() {
     let temp = tempfile::tempdir().unwrap();

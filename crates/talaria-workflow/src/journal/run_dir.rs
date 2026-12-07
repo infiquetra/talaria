@@ -36,6 +36,13 @@ impl RunId {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+    /// The time the id was made, in milliseconds since the epoch: its first ten characters.
+    pub fn created_at_ms(&self) -> i64 {
+        self.0.bytes().take(10).fold(0_i64, |ms, byte| {
+            let digit = ALPHABET.iter().position(|a| *a == byte).unwrap_or(0);
+            (ms << 5) | digit as i64
+        })
+    }
 }
 impl Default for RunId {
     fn default() -> Self {
@@ -128,6 +135,81 @@ pub struct Manifest {
     pub roster: Value,
     pub approval_policy: Value,
 }
+/// The file in a run folder whose lock says the run is starting: its folder exists, and the
+/// runner that will write its journal has not opened the journal yet.
+pub const START_LOCK: &str = "start.lock";
+
+/// The lock on a new run's `start.lock`. The process that creates the run folder takes it; a
+/// detached runner inherits it as its standard input, because a lock belongs to the open file
+/// and not to the process. Whoever holds it lets it go once the journal is open, and the
+/// operating system lets it go if that process dies first, so a run never stays `starting`
+/// after its runner is gone.
+#[derive(Debug)]
+pub struct StartLock(Option<File>);
+impl StartLock {
+    /// Create `start.lock` in a new run folder and lock it. A reader that is testing the lock
+    /// at this instant holds it only for that test, so this waits for it instead of failing.
+    #[cfg(unix)]
+    fn take(run_dir: &Path) -> std::io::Result<Self> {
+        let file = private_file(&run_dir.join(START_LOCK), true)?;
+        file.lock()?;
+        Ok(Self(Some(file)))
+    }
+    /// The start lock a detached runner was given as its standard input, or `None` when
+    /// standard input is anything other than this run folder's `start.lock`.
+    #[cfg(unix)]
+    pub fn inherited(run_dir: &Path) -> Option<Self> {
+        use std::os::{fd::AsFd, unix::fs::MetadataExt};
+        let expected = fs::metadata(run_dir.join(START_LOCK)).ok()?;
+        let file = File::from(std::io::stdin().as_fd().try_clone_to_owned().ok()?);
+        let given = file.metadata().ok()?;
+        (given.dev() == expected.dev() && given.ino() == expected.ino()).then(|| Self(Some(file)))
+    }
+    /// Let the lock go: the run stops listing as `starting`.
+    pub fn release(self) {}
+    /// Hand the locked file to a child process as its standard input. Nothing is unlocked: the
+    /// child holds the lock from the moment it is spawned.
+    pub(crate) fn into_stdin(mut self) -> std::process::Stdio {
+        match self.0.take() {
+            Some(file) => std::process::Stdio::from(file),
+            None => std::process::Stdio::null(),
+        }
+    }
+}
+impl Drop for StartLock {
+    fn drop(&mut self) {
+        // Closing the file would not be enough: a runner that inherited the lock as its
+        // standard input keeps that descriptor open for as long as it lives.
+        if let Some(file) = self.0.take() {
+            let _ = file.unlock();
+        }
+    }
+}
+/// Whether a process holds the run folder's start lock now. A missing file means no. Read
+/// access is enough to test the lock.
+pub(crate) fn start_lock_held(run_dir: &Path) -> std::io::Result<bool> {
+    #[cfg(unix)]
+    {
+        let file = match File::open(run_dir.join(START_LOCK)) {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(e) => return Err(e),
+        };
+        match file.try_lock_shared() {
+            Ok(()) => {
+                let _ = file.unlock();
+                Ok(false)
+            }
+            Err(fs::TryLockError::WouldBlock) => Ok(true),
+            Err(fs::TryLockError::Error(e)) => Err(e),
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = run_dir;
+        Ok(false)
+    }
+}
 #[derive(Clone, Debug)]
 pub struct RunDir {
     path: PathBuf,
@@ -141,6 +223,24 @@ impl RunDir {
     ) -> Result<Self, JournalError> {
         Self::create_with_id(parent, RunId::new(), manifest, source)
     }
+    /// Create the run folder as [`RunDir::create`] does, holding its start lock from the moment
+    /// the folder exists. While the returned lock, or a process it was handed to, holds it,
+    /// the run lists as `starting`. The caller releases it once the run's journal is open.
+    #[cfg(unix)]
+    pub fn create_starting(
+        parent: &Path,
+        manifest: NewManifest,
+        source: &str,
+    ) -> Result<(Self, StartLock), JournalError> {
+        let (dir, lock) = Self::build(parent, RunId::new(), manifest, source, true)?;
+        match lock {
+            Some(lock) => Ok((dir, lock)),
+            // `build` returns a lock whenever it is asked for one.
+            None => Err(JournalError::Io(std::io::Error::other(
+                "the start lock was not taken",
+            ))),
+        }
+    }
     #[doc(hidden)]
     pub fn create_with_id(
         parent: &Path,
@@ -148,6 +248,15 @@ impl RunDir {
         new: NewManifest,
         source: &str,
     ) -> Result<Self, JournalError> {
+        Self::build(parent, id, new, source, false).map(|(dir, _)| dir)
+    }
+    fn build(
+        parent: &Path,
+        id: RunId,
+        new: NewManifest,
+        source: &str,
+        starting: bool,
+    ) -> Result<(Self, Option<StartLock>), JournalError> {
         for (field, value) in [
             ("args", new.args.as_ref()),
             ("hermes", Some(&new.hermes)),
@@ -187,6 +296,13 @@ impl RunDir {
         }
         let dir = Self { path, manifest };
         let result = (|| {
+            // The start lock is the first file in the folder, so no reader ever finds the
+            // folder without it and takes the new run for an abandoned one.
+            let lock = if starting {
+                Some(StartLock::take(&dir.path)?)
+            } else {
+                None
+            };
             for sub in ["scripts", "blobs", "resolutions"] {
                 private_dir(&dir.path.join(sub))?;
             }
@@ -197,13 +313,15 @@ impl RunDir {
             let bytes = serde_json::to_vec(&dir.manifest).map_err(super::io_error)?;
             atomic_replace(&dir.path.join("manifest.json"), &bytes)?;
             sync_dir(parent)?;
-            Ok::<_, JournalError>(())
+            Ok::<_, JournalError>(lock)
         })();
-        if let Err(e) = result {
-            let _ = fs::remove_dir_all(&dir.path);
-            return Err(e);
+        match result {
+            Ok(lock) => Ok((dir, lock)),
+            Err(e) => {
+                let _ = fs::remove_dir_all(&dir.path);
+                Err(e)
+            }
         }
-        Ok(dir)
     }
     pub fn open(path: &Path) -> Result<Self, JournalError> {
         let manifest: Manifest = serde_json::from_slice(&fs::read(path.join("manifest.json"))?)

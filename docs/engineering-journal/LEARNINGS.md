@@ -25,6 +25,65 @@ name starts with a double quote.
 **Generalizable rule.** Parse a tool's diagnostics from what each supported version actually
 prints, captured from a real run, and test every version's form on its own.
 
+## 2026-12-06 — A file lock belongs to the open file, so a child can inherit it and a reader's test can block its taker
+
+**Evidence.** Issue #817: a new detached run listed as `interrupted` until its child took the
+journal lock. The run folder now holds a `start.lock` that the launcher locks and hands to the
+child as standard input.
+`a_detached_run_lists_as_starting_until_its_runner_opens_the_journal` holds two real runners
+before they open the journal and reads `starting`, then `interrupted` for the one killed
+there and `running` for the other
+([workflow_cli_mock.rs](../../crates/talaria-cli/tests/integration/workflow_cli_mock.rs));
+`a_detached_runner_that_dies_while_starting_leaves_an_interrupted_run_under_a_live_launcher`
+covers a launcher that lives on
+([runner_execute.rs](../../crates/talaria-workflow/tests/integration/runner_execute.rs)).
+
+**Mechanism.** `File::lock` on Unix is `flock`, which locks the open file description. A
+child that receives that description keeps the lock after the parent closes its own
+descriptor, and the kernel frees it when the last holder exits, so no process id has to be
+trusted. Three details follow. `std::process::Command` owns the file given as standard input,
+so the launcher's copy stays open until the `Command` is dropped. The child's descriptor 0
+stays open for its whole life, so closing a duplicate does not unlock: the child must call
+`unlock`. A reader tests the lock by taking it shared for an instant, so the launcher must
+take it with the waiting `lock`, because `try_lock` can lose to a reader and fail a healthy
+launch.
+
+**Generalizable rule.** To show that a process is alive without trusting its id, give it a
+locked file to hold; unlock it explicitly, and take it with a waiting lock wherever readers
+probe the same file.
+
+## 2026-12-06 — Two readers on one named pipe cannot be let through one at a time
+
+**Evidence.** The first draft of the detached `starting` test held both launches on one named
+pipe that stood in for the roster file. The write meant for the second launching command went
+to the first run's waiting runner instead, the second command never got its roster, and the
+test ran for ten minutes until it was stopped. One pipe per launch fixed it
+([workflow_cli_mock.rs](../../crates/talaria-cli/tests/integration/workflow_cli_mock.rs)).
+
+**Mechanism.** Opening a pipe for writing completes as soon as any reader has it open, and
+the bytes go to whichever reader reads first. Nothing ties a write to the reader it was meant
+for.
+
+**Generalizable rule.** When a test pauses real processes on a named pipe, give each process
+its own pipe and bound every wait on a child.
+
+## 2026-12-06 — A test filter that matches nothing passes
+
+**Evidence.** `cargo test -p talaria-cli --test integration -- workflow_cli_mock` printed
+`running 0 tests` and exited 0 with 157 tests filtered out. The file
+`workflow_cli_mock.rs` is included into the `workflow_cli` module only under the
+`workflow-mock` feature
+([workflow_cli.rs](../../crates/talaria-cli/tests/integration/workflow_cli.rs)), so its tests
+are named `workflow_cli::...` and exist only with
+`cargo test -p talaria-cli --features workflow-mock --test integration -- workflow_cli::`.
+
+**Mechanism.** A filter is matched against test names, not file names, and Cargo reports
+success when nothing matches. A file pulled in with `include!` under a feature contributes
+neither its file name nor, without the feature, any test.
+
+**Generalizable rule.** Read the count of tests a verification command ran before taking its
+exit code as evidence.
+
 ## 2026-12-06 — Diagnostics on a timed path must not wait for the disk, and a bounded flush is not a correctness check
 
 **Evidence.** Issue #814. The recovery test in `crates/talaria-app/tests/integration/acp_wire.rs` timed out in five of ten workspace runs because the application and the scripted agent each created and synced one file per trace event inside the timed exchange. `crates/talaria-app/src/acp/fixture_trace.rs` now keeps at most 32 events in memory and publishes one file per process when its guard drops; `agent_trace_stays_in_memory_until_the_agent_ends` failed before the change with four files present mid-exchange. In `crates/hermes-client/tests/redaction_properties.rs` the per-case `assert!(writer.flush_within(Duration::from_secs(2)))` failed two of ten runs without reading the recording; the test now finishes the writer once, reports its error, and checks all 32 request and reply pairs and every event and blob. Its run time fell from 8.58 s to 1.74 s on the same host.

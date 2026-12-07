@@ -390,6 +390,33 @@ fn the_line_left_behind_says_how_the_build_ended() {
             ),
             "Hivecode built the workflow in 3m 20s: fix-parser failed (1 agent).",
         ),
+        // A run whose runner has not opened its journal yet is under way, not over.
+        (
+            notice::authoring_ended(
+                &running,
+                AuthoringEnd::Completed,
+                200_000,
+                Some(RunFacts {
+                    status: "starting",
+                    agents: 0,
+                    ..run
+                }),
+            ),
+            "Hivecode built the workflow in 3m 20s: fix-parser is starting.",
+        ),
+        (
+            notice::authoring_ended(
+                &running,
+                AuthoringEnd::Completed,
+                200_000,
+                Some(RunFacts {
+                    status: "starting",
+                    agents: 1,
+                    ..run
+                }),
+            ),
+            "Hivecode built the workflow in 3m 20s: fix-parser is starting (1 agent so far).",
+        ),
         // A run stopped by its budget says so in the run watcher's words.
         (
             notice::authoring_ended(

@@ -51,6 +51,7 @@ Each run folder holds:
 |---|---|
 | `manifest.json` | Immutable run identity, inputs, timestamp, seed, profile, policy, and roster snapshot. |
 | `journal.jsonl`, `run.lock` | Durable records and the journal's single-writer lock. |
+| `start.lock` | Unix only. Locked from the moment a new run's folder exists until its runner has opened the journal; while it is held the run lists as `starting`. The file stays behind, unlocked, and means nothing after that. |
 | `scripts/`, `blobs/`, `resolutions/` | Journal-owned content and parked-call answers. |
 | `launch.json` | Original script path and folder, absolute working folder, and saved-workflow folder. |
 | `outcome.json` | Latest completed execution's result, failure detail, or abort reason; a `budget_exhausted` run keeps its result and the budget reason; a `completed_with_failures` run keeps its result and a `failed_agents` list, and any run with agents Hermes stopped at their step cap lists them in `cut_short_agents`. Both lists hold `label` and `reason` and come right after `outcome`. |
@@ -107,10 +108,18 @@ An agent that omits `toolsets` receives no tools. Name the required toolsets in 
 to grant them; an explicit list takes precedence over the runner's empty default.
 
 `--detach` creates the folder after preflight, then starts the current executable in its own
-process group with null standard input and output appended to `runner.log`. The parent prints
-the run id and returns. The child reads the stored script, rather than reopening the original
-script path, takes the journal lock, rebuilds its routes, and executes. The hidden child-entry
-flags are internal lifecycle plumbing and are excluded from help.
+process group with output appended to `runner.log`. The parent prints the run id and returns.
+The child reads the stored script, rather than reopening the original script path, takes the
+journal lock, rebuilds its routes, and executes. The hidden child-entry flags are internal
+lifecycle plumbing and are excluded from help.
+
+On Unix the process that creates a run folder locks `start.lock` in it before any other file
+exists, and the child's standard input is that locked file instead of the null device. A lock
+belongs to the open file, so the child holds it from the moment it is spawned, and the parent
+closes its own copy at once. The child lets the lock go as soon as it holds the journal lock;
+if it dies first, the operating system lets it go. A foreground run holds and releases the
+same lock inside its one process. No process id is consulted. Elsewhere there is no start
+lock: standard input is the null device and a run is never listed as `starting`.
 With `--record`, the parent flushes its preflight segment before the child appends through
 the same recorder implementation. The resulting log keeps one header and increasing counters.
 
@@ -364,9 +373,15 @@ operator abort through `resolve` records `operator-abort`.
 
 `list` reads only files and briefly probes existing locks without creating them. It sorts
 newest first, breaks timestamp ties by run id, and applies `--limit` in both output modes.
-It folds executions: a new `run_resumed` clears a previous terminal status. Otherwise the
-precedence is terminal outcome, unresolved parked calls (including a call answered with
-`use-reply` that still waits for its reply), held writer lock, then interrupted.
+It folds executions: a new `run_resumed` clears a previous terminal status. A held start lock
+comes first and gives `starting`: the run's folder exists and a live process is on its way to
+opening the journal, so nothing else in the folder is read except the manifest, and the writer
+lock is not probed. Before the manifest exists such a row carries the folder's name as its
+run id, the name `(starting)`, and the time its run id was made. Otherwise the precedence is
+terminal outcome, unresolved parked calls (including a call answered with `use-reply` that
+still waits for its reply), held writer lock, then interrupted. A runner that dies while
+starting frees the start lock, so the next listing says `interrupted`. `workflow resume`
+refuses a run that is still starting, as it refuses one whose writer lock is held.
 Folders with run artifacts but corrupt or missing files produce one `unreadable` row with
 an explicit warning; unrelated folders are ignored. Unreadable top-level directories fail
 instead of appearing to be empty histories.
