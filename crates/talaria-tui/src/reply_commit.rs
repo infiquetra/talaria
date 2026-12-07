@@ -223,6 +223,7 @@ fn notice_lines(text: &str, render: &dyn CellLines, width: u16) -> Vec<Line<'sta
             text: text.to_owned(),
             detail: None,
             body: None,
+            refusal: false,
         }),
         width,
     )

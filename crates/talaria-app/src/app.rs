@@ -14395,6 +14395,7 @@ fn apply<S: Screen>(
                     text: format!("Scheduled jobs: {text}"),
                     detail: None,
                     body: None,
+                    refusal: false,
                 })]);
             }
             AppEffect::CronFrame => {
@@ -15078,6 +15079,7 @@ fn apply<S: Screen>(
                         text,
                         detail: None,
                         body: None,
+                        refusal: false,
                     })]);
                 }
                 ModelsEffect::SaveFile(saved) => {

@@ -758,21 +758,27 @@ fn complete(state: &mut SessionState, payload: &Value) {
                     add_assistant(state, reply.to_owned(), true, false, false);
                 }
             }
-            let text = if unknown {
-                "Hermes ended the turn with a status this version of Talaria does not recognise."
+            let detail = payload["error_surface"]
+                .as_object()
+                .map(|value| Value::Object(value.clone()));
+            if !unknown && safety_refusal(payload) {
+                // The readable text explains the refusal; `error` holds only the provider's code
+                // and detail. A partial text is the answer, already drawn above.
+                let text = nonblank(payload, "text")
+                    .filter(|_| payload["partial"] != Value::Bool(true))
+                    .unwrap_or(super::cell::SAFETY_REFUSAL_NOTICE);
+                state.refusal_notice(text.to_owned(), detail);
             } else {
-                nonblank(payload, "error")
-                    .or_else(|| nonblank(payload, "text"))
-                    .or_else(|| nonblank(payload, "failure_reason"))
-                    .unwrap_or("Hermes could not finish the turn.")
-            };
-            state.notice(
-                NoticeKind::Error,
-                text.to_owned(),
-                payload["error_surface"]
-                    .as_object()
-                    .map(|value| Value::Object(value.clone())),
-            );
+                let text = if unknown {
+                    "Hermes ended the turn with a status this version of Talaria does not recognise."
+                } else {
+                    nonblank(payload, "error")
+                        .or_else(|| nonblank(payload, "text"))
+                        .or_else(|| nonblank(payload, "failure_reason"))
+                        .unwrap_or("Hermes could not finish the turn.")
+                };
+                state.notice(NoticeKind::Error, text.to_owned(), detail);
+            }
         }
     }
     if let Some(text) = nonblank(payload, "warning") {
@@ -951,4 +957,107 @@ fn string(payload: &Value, key: &str) -> Option<String> {
 }
 fn nonblank<'a>(payload: &'a Value, key: &str) -> Option<&'a str> {
     payload[key].as_str().filter(|text| !text.trim().is_empty())
+}
+
+/// A failed completion the model's safety filter refused. The session authority names it in
+/// `failure_reason`; the standalone gateway only in the `error_surface` code.
+fn safety_refusal(payload: &Value) -> bool {
+    const REFUSED: &str = "content_policy_blocked";
+    payload["failure_reason"].as_str() == Some(REFUSED)
+        || payload["error_surface"]["code"].as_str() == Some(REFUSED)
+}
+
+#[cfg(test)]
+mod safety_refusal_tests {
+    use crate::session::{Cell, Effect, Event, NoticeCell, SessionId, SessionState, update};
+    use hermes_contract::events::EventFrame;
+    use serde_json::{Value, json};
+
+    const SESSION: &str = "refusal-session";
+
+    fn event(seq: u64, name: &str, payload: Value) -> Event {
+        let raw = json!({"type": name, "session_id": SESSION, "seq": seq,
+            "replay_epoch": "epoch", "execution_generation": 1, "payload": payload});
+        let frame = EventFrame::from_params(&raw).expect("session envelope");
+        Event::Session {
+            session_id: SessionId::new(SESSION),
+            frame,
+            raw,
+        }
+    }
+
+    /// The failure notices a turn ending with `payload` draws, and the effects of its completion.
+    fn failed(payload: Value) -> (Vec<NoticeCell>, Vec<Effect>) {
+        let mut state = SessionState::empty(SessionId::new(SESSION));
+        update(&mut state, event(1, "message.start", json!({})));
+        let effects = update(&mut state, event(2, "message.complete", payload));
+        let notices = state
+            .cells()
+            .iter()
+            .filter_map(|cell| match cell {
+                Cell::Notice(notice) => Some(notice.clone()),
+                _ => None,
+            })
+            .collect();
+        (notices, effects)
+    }
+
+    #[test]
+    fn a_descriptor_only_refusal_without_text_shows_the_stored_sentence() {
+        let surface =
+            json!({"layer": "provider", "code": "content_policy_blocked", "retryable": false});
+        let (notices, effects) = failed(json!({"status": "error", "error_surface": surface}));
+        let [notice] = notices.as_slice() else {
+            panic!("expected one notice: {notices:?}")
+        };
+        assert!(notice.refusal);
+        assert_eq!(notice.text, super::super::cell::SAFETY_REFUSAL_NOTICE);
+        assert_eq!(
+            notice.detail,
+            Some(surface),
+            "the descriptor stays with the notice"
+        );
+        assert!(effects.is_empty(), "a refusal is never retried");
+    }
+
+    #[test]
+    fn a_refusal_named_only_by_its_failure_reason_keeps_its_readable_text() {
+        let (notices, effects) = failed(json!({"status": "error",
+            "text": "The provider declined this request.",
+            "failure_reason": "content_policy_blocked"}));
+        let [notice] = notices.as_slice() else {
+            panic!("expected one notice: {notices:?}")
+        };
+        assert!(notice.refusal);
+        assert_eq!(notice.text, "The provider declined this request.");
+        assert_eq!(notice.detail, None);
+        assert!(effects.is_empty());
+    }
+
+    #[test]
+    fn other_failures_keep_their_own_order_and_are_never_tagged() {
+        for (payload, text) in [
+            (
+                json!({"status": "error", "error": "rate limited", "text": "partial"}),
+                "rate limited",
+            ),
+            (
+                json!({"status": "error", "text": "legacy failure text"}),
+                "legacy failure text",
+            ),
+            (
+                json!({"status": "error", "failure_reason": "provider_unavailable",
+                    "error_surface": {"layer": "provider", "code": "provider_unavailable",
+                        "retryable": true}}),
+                "provider_unavailable",
+            ),
+        ] {
+            let (notices, _) = failed(payload);
+            let [notice] = notices.as_slice() else {
+                panic!("expected one notice: {notices:?}")
+            };
+            assert!(!notice.refusal, "{text}");
+            assert_eq!(notice.text, text);
+        }
+    }
 }

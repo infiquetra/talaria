@@ -217,9 +217,15 @@ fn snapshot_typed_kinds_stay_user_cells() {
         {"role": "user", "text": "a refused ask", "display_kind": "content_refused"},
         {"role": "user", "text": "plain words"},
     ]));
+    // A refused ask stays a user cell; its explanation follows as a separate notice.
     assert_eq!(
         shown(&state),
-        ["> /review the diff", "> a refused ask", "> plain words"]
+        [
+            "> /review the diff",
+            "> a refused ask",
+            "· This message was refused by the model's safety filter — try a different query.",
+            "> plain words"
+        ]
     );
 }
 

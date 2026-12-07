@@ -20,6 +20,25 @@ whose start it was; a wrong guess keeps the cell already drawn and frees the adm
 order to a local item that already holds a different id, and keep any guess revisable until the
 message that names the owner arrives.
 
+## 2026-12-06 — A live and a stored safety refusal pair by tag, not by text
+
+**Evidence.** The live refusal shows the completion's `text` (for example `⚠️ … safety filter
+rejected the request`), while the reopened row shows Hermes's stored notice (`This message was
+refused by the model's safety filter — try a different query.`). Comparing them as notices
+reprinted the transcript after a gap, and comparing only by wording would let a local error with
+the same words count as the refusal. [Gap recovery](../../crates/talaria-app/src/rebuild.rs),
+[tag](../../crates/talaria-core/src/session/cell.rs)
+
+**Mechanism.** Hermes soft-deletes a refused turn and keeps only its user row, tagged
+`content_refused` with the notice in `display_metadata`. Gap recovery skipped every notice
+without a body as this client's own, so the stored refusal looked new. Tagging both refusal
+notices lets recovery pair them while ignoring text and the live-only error descriptor. A stored
+refusal is never passed over, so one the screen never showed is drawn.
+
+**Generalizable rule.** When two producers describe the same fact in different words, give the
+fact a typed marker and match on the marker; never match on wording that a person could also
+produce.
+
 ## 2026-12-06 — A notice drawn from a live event needs the same body as its stored row
 
 **Evidence.** Hermes v0.23.5 publishes a plugin card as `plugin.card` and also stores it as a

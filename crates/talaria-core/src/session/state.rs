@@ -482,6 +482,19 @@ impl SessionState {
             text,
             detail,
             body: None,
+            refusal: false,
+        }));
+    }
+
+    /// The error notice that explains a safety refusal, tagged so gap recovery can pair it.
+    pub(crate) fn refusal_notice(&mut self, text: String, detail: Option<serde_json::Value>) {
+        self.cells.push(Cell::Notice(NoticeCell {
+            id: self.next_id(),
+            kind: NoticeKind::Error,
+            text,
+            detail,
+            body: None,
+            refusal: true,
         }));
     }
 
@@ -498,6 +511,7 @@ impl SessionState {
             text,
             detail: None,
             body,
+            refusal: false,
         }));
     }
 

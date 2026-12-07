@@ -260,5 +260,6 @@ fn notice(state: &mut SessionState, kind: NoticeKind, text: String) {
         text,
         detail: None,
         body: None,
+        refusal: false,
     }));
 }

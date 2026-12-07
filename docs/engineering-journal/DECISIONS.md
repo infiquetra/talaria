@@ -4,6 +4,21 @@
 
 ## 2026-12-06
 
+### Mark a safety refusal with a field on the notice cell
+
+`NoticeCell` gains `refusal: bool`, true only for the notice that explains a safety refusal,
+whether it came from the failed completion or from the stored `content_refused` row. Gap
+recovery counts such notices as stored and pairs a shown refusal only with a stored one.
+
+Rejected: reusing `detail` (it carries the raw error descriptor and decides the usage-limit
+card, and a stored row has none); reusing `body` (it would display, and the live and stored
+wording differ); a set of cell ids beside the cells (it splits one fact across two places);
+matching by text (a local error with the same words would count). The field adds
+`refusal: false` to every other notice literal, including tests in other crates.
+
+Revisit when Hermes stores the live refusal text unchanged, or when another notice needs a
+stored counterpart; then a small enum of notice origins may serve better than a second flag.
+
 ### Accept the one-turn-early draw of an unnamed submit
 
 When this client's prompt has no receipt yet and another viewer's prompt starts in the same
