@@ -21,7 +21,7 @@ use crate::{
     },
     journal::{
         AdmissionGate, AdmissionState, GatewayPort, JournalNotice, JournaledBackend, NewManifest,
-        OnUnknown, RetryPolicy, RunDir, RunJournal,
+        OnUnknown, RetryPolicy, RunDir, RunJournal, StartLock,
     },
     progress::RunControl,
     schedule::{MoneySource, Scheduler, SchedulerConfig, Spend},
@@ -214,6 +214,9 @@ pub struct PreparedRun {
     services: RunnerServices,
     preflight: Preflight,
     restart_keys: Vec<String>,
+    /// Held from the moment a new run's folder exists until its journal is open, so the run
+    /// lists as starting in between. A resumed run has none.
+    start_lock: Option<StartLock>,
 }
 struct Preflight {
     table: StaffingTable,
@@ -398,7 +401,12 @@ async fn prepare(
         output.diagnostic(e.to_string());
         1
     })?;
-    let dir = RunDir::create(&req.runs_dir, manifest, &source).map_err(|e| {
+    #[cfg(unix)]
+    let created = RunDir::create_starting(&req.runs_dir, manifest, &source)
+        .map(|(dir, lock)| (dir, Some(lock)));
+    #[cfg(not(unix))]
+    let created = RunDir::create(&req.runs_dir, manifest, &source).map(|dir| (dir, None));
+    let (dir, start_lock) = created.map_err(|e| {
         output.diagnostic(e.to_string());
         1
     })?;
@@ -414,6 +422,7 @@ async fn prepare(
         services,
         preflight,
         restart_keys: Vec::new(),
+        start_lock,
     })
 }
 
@@ -441,6 +450,21 @@ pub async fn prepare_new_with_args(
         output.exit(1)
     })?;
     prepare(req, args, services, &mut output)
+        .await
+        .map_err(|code| output.exit(code))
+}
+/// Prepare a new run with the given services, as [`prepare_new`] does with the real ones.
+pub async fn prepare_new_with_services(
+    req: &RunRequest,
+    services: RunnerServices,
+    out: &mut dyn FnMut(&RunnerEvent),
+) -> Result<PreparedRun, RunExit> {
+    let mut output = Output {
+        out,
+        problems: Vec::new(),
+        run_id: None,
+    };
+    prepare(req, Some(req.args.clone()), services, &mut output)
         .await
         .map_err(|code| output.exit(code))
 }
@@ -535,6 +559,18 @@ async fn resume(
             output.diagnostic(e.to_string());
             2
         })?;
+        // A run that is still starting has a live writer that has not taken the journal lock
+        // yet; the lock probe below would find that lock free and open a second writer.
+        if crate::journal::start_lock_held(&path).map_err(|e| {
+            output.diagnostic(format!("lock probe failed: {e}"));
+            1
+        })? {
+            output.diagnostic(format!(
+                "run {} is still starting in another runner",
+                path.file_name().unwrap_or_default().to_string_lossy()
+            ));
+            return Err(1);
+        }
         let dir = RunDir::open(&path).map_err(|e| {
             output.diagnostic(e.to_string());
             2
@@ -704,6 +740,7 @@ async fn resume(
             services,
             preflight,
             restart_keys: pending_restarts.into_iter().collect(),
+            start_lock: None,
         }))
     }
     .await;
@@ -834,6 +871,13 @@ pub async fn run_child_with_options(
     options: ChildOptions,
     out: &mut dyn FnMut(&RunnerEvent),
 ) -> RunExit {
+    // The process that launched this runner holds the run's start lock and passed it on as
+    // standard input. It is taken over before anything else, so it is let go on every way out
+    // of here: when the journal is open, or when the launch fails before that.
+    #[cfg(unix)]
+    let start_lock = StartLock::inherited(&run_dir);
+    #[cfg(not(unix))]
+    let start_lock = None;
     let mut output = Output {
         out,
         problems: Vec::new(),
@@ -896,6 +940,7 @@ pub async fn run_child_with_options(
                 snapshot,
             },
             restart_keys: Vec::new(),
+            start_lock,
         })
     }
     .await;
@@ -915,7 +960,7 @@ pub async fn run_child_with_options(
 }
 
 pub fn spawn_detached(
-    prepared: PreparedRun,
+    mut prepared: PreparedRun,
     executable: &Path,
     extra_args: &[String],
 ) -> std::io::Result<u32> {
@@ -933,36 +978,45 @@ pub fn spawn_detached(
         use std::os::unix::fs::PermissionsExt;
         log.set_permissions(fs::Permissions::from_mode(0o600))?;
     }
-    let mut command = Command::new(executable);
-    if let Some(writer) = hermes_client::record::flight()
-        && let Some(id) = writer.id()
-    {
-        command.env("TALARIA_PARENT_FLIGHT_ID", id);
-    } else if std::env::args_os()
-        .skip(1)
-        .take_while(|arg| arg != "--")
-        .any(|arg| arg == "--no-flight")
-    {
-        command.arg("--no-flight");
-    }
-    command
-        .args(["workflow", "run", "--foreground-child", "--run-dir"])
-        .arg(prepared.dir.path())
-        .args(extra_args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::from(log.try_clone()?))
-        .stderr(Stdio::from(log));
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        command.process_group(0);
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x00000008 | 0x00000200);
-    }
-    let mut child = command.spawn()?;
+    // The child gets the run's start lock as its standard input and holds it until its journal
+    // is open. The command keeps this process's copy of that file, so it lives only inside
+    // this block: once the child exists, the lock is the child's alone, and a child that dies
+    // frees it however long this process goes on.
+    let mut child = {
+        let mut command = Command::new(executable);
+        if let Some(writer) = hermes_client::record::flight()
+            && let Some(id) = writer.id()
+        {
+            command.env("TALARIA_PARENT_FLIGHT_ID", id);
+        } else if std::env::args_os()
+            .skip(1)
+            .take_while(|arg| arg != "--")
+            .any(|arg| arg == "--no-flight")
+        {
+            command.arg("--no-flight");
+        }
+        command
+            .args(["workflow", "run", "--foreground-child", "--run-dir"])
+            .arg(prepared.dir.path())
+            .args(extra_args)
+            .stdin(match prepared.start_lock.take() {
+                Some(lock) => lock.into_stdin(),
+                None => Stdio::null(),
+            })
+            .stdout(Stdio::from(log.try_clone()?))
+            .stderr(Stdio::from(log));
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            command.process_group(0);
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x00000008 | 0x00000200);
+        }
+        command.spawn()?
+    };
     let pid = child.id();
     files::write_json(
         &prepared.dir.path().join("runner.json"),
@@ -1035,10 +1089,15 @@ async fn execute_inner(
         services,
         preflight,
         restart_keys,
+        start_lock,
     } = prepared;
     let (journal, _, warnings) = RunJournal::open(dir, &source)
         .await
         .map_err(|e| e.to_string())?;
+    // The journal's writer lock is held from here on, so the run lists as running.
+    if let Some(lock) = start_lock {
+        lock.release();
+    }
     let journal = Arc::new(journal);
     let dir = journal.dir().clone();
     if child {
@@ -1584,6 +1643,10 @@ async fn settle_stop(
         Err(e) => return vec![format!("journal unavailable: {e}")],
     };
     let deadline = tokio::time::Instant::now() + bound;
+    // The sessions whose stop is confirmed and journaled are ended in Hermes while the others
+    // are still being confirmed, so a gateway that does not answer one end holds up nothing
+    // else. Each end gives up at the stop's deadline.
+    let mut ending = tokio::task::JoinSet::new();
     let mut pending = Vec::new();
     for target in targets {
         let attached = tokio::time::timeout_at(
@@ -1636,6 +1699,20 @@ async fn settle_stop(
                     {
                         // The settlement names the run's stop itself; its note is used up.
                         let _ = journal.dir().clear_agent_stop(&target.key);
+                        // Only now, with the stop on disk, is the session ended. A settlement
+                        // that could not be written ends nothing, and neither does a stop
+                        // that was not confirmed: a later resume still has to read that turn.
+                        let (journal, port) = (journal.clone(), port.clone());
+                        ending.spawn(async move {
+                            crate::journal::end_session_or_note(
+                                &journal,
+                                &port,
+                                target.profile,
+                                target.session_id,
+                                deadline,
+                            )
+                            .await;
+                        });
                     }
                 }
                 _ => remaining.push(target),
@@ -1646,6 +1723,9 @@ async fn settle_stop(
             tokio::time::sleep_until((tokio::time::Instant::now() + poll).min(deadline)).await;
         }
     }
+    // Every end has answered, been refused or run out of time before the caller closes the
+    // journal, so a note about one that failed is still written.
+    while ending.join_next().await.is_some() {}
     uncertain.extend(pending.into_iter().map(|t| t.session_id));
     uncertain
 }

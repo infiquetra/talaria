@@ -10,7 +10,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::{
-    journal::{JournalError, JournalReader, Manifest, RecordLine},
+    journal::{JournalError, JournalReader, Manifest, RecordLine, START_LOCK, start_lock_held},
     tokens::{CacheTracker, recover_stored_cache},
 };
 
@@ -48,6 +48,9 @@ pub fn workflows_dir(explicit: Option<&Path>) -> PathBuf {
 #[serde(rename_all = "snake_case")]
 pub enum RunStatus {
     Running,
+    /// The run folder exists and a live process is about to open its journal. Reported on Unix
+    /// only; elsewhere a run goes straight to `Running`.
+    Starting,
     Parked,
     Completed,
     /// The script returned, but at least one agent failed.
@@ -60,8 +63,8 @@ pub enum RunStatus {
     Unreadable,
 }
 impl RunStatus {
-    /// Whether the run reached a recorded end. Running, parked, interrupted and unreadable runs
-    /// have not: their agents may still be working or may be resumed.
+    /// Whether the run reached a recorded end. Running, starting, parked, interrupted and
+    /// unreadable runs have not: their agents may still be working or may be resumed.
     pub fn is_finished(self) -> bool {
         matches!(
             self,
@@ -75,6 +78,7 @@ impl RunStatus {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Running => "running",
+            Self::Starting => "starting",
             Self::Parked => "parked",
             Self::Completed => "completed",
             Self::CompletedWithFailures => "completed_with_failures",
@@ -276,10 +280,12 @@ pub enum FindError {
 }
 
 pub(crate) fn is_run_folder(path: &Path) -> bool {
+    // A start lock marks a run folder only where start locks are taken.
     path.is_dir()
-        && ["manifest.json", "journal.jsonl", "run.lock"]
+        && (["manifest.json", "journal.jsonl", "run.lock"]
             .iter()
             .any(|name| path.join(name).exists())
+            || (cfg!(unix) && path.join(START_LOCK).exists()))
 }
 pub fn find_run(runs_dir: &Path, id_or_path: &str) -> Result<PathBuf, FindError> {
     let target = Path::new(id_or_path);
@@ -302,10 +308,13 @@ pub fn find_run(runs_dir: &Path, id_or_path: &str) -> Result<PathBuf, FindError>
     }
 }
 
-/// Whether a runner holds the run lock now. A free or missing lock means no runner.
-/// Read access is enough to test the lock, so a viewer that cannot write the run folder
-/// still gets an answer.
+/// Whether a runner holds the run lock now, or is starting and about to take it. A free or
+/// missing lock means no runner. Read access is enough to test the lock, so a viewer that
+/// cannot write the run folder still gets an answer.
 pub fn runner_alive(dir: &Path) -> io::Result<bool> {
+    if start_lock_held(dir)? {
+        return Ok(true);
+    }
     let file = match File::open(dir.join("run.lock")) {
         Ok(file) => file,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
@@ -489,7 +498,40 @@ fn unreadable(path: &Path, id: &str, warning: String) -> RunSummary {
         attention: RunAttention::default(),
     }
 }
+/// The row of a run whose start lock is held: a live process made the folder and has not
+/// opened the journal yet. Nothing else in the folder is settled, so only the manifest is read,
+/// and the run lock is not probed. Before the manifest exists the row carries the folder's
+/// name and the time its run id was made.
+fn starting(path: &Path, id: &str) -> RunSummary {
+    let manifest = fs::read(path.join("manifest.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Manifest>(&bytes).ok())
+        .filter(|manifest| manifest.v == 1);
+    let mut row = unreadable(path, id, String::new());
+    row.status = RunStatus::Starting;
+    row.warning = None;
+    match manifest {
+        Some(manifest) => {
+            row.run_id = manifest.run_id.as_str().into();
+            row.name = manifest.workflow.name;
+            row.profile = manifest.profile;
+            row.started_at_ms = manifest.started_at_ms;
+        }
+        None => {
+            row.name = "(starting)".into();
+            row.started_at_ms = crate::journal::RunId::parse(id)
+                .map(|id| id.created_at_ms())
+                .unwrap_or_default();
+        }
+    }
+    row
+}
 fn summarize(path: &Path, id: &str, read_local_cache: bool) -> RunSummary {
+    // A lock that cannot be tested is not taken for a held one: the checks below then say
+    // what is wrong with the folder.
+    if start_lock_held(path).unwrap_or(false) {
+        return starting(path, id);
+    }
     let bytes = match fs::read(path.join("manifest.json")) {
         Ok(bytes) => bytes,
         Err(e) if e.kind() == io::ErrorKind::NotFound => {

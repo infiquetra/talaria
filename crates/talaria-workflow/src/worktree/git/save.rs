@@ -113,48 +113,83 @@ fn listed(paths: &[String], shown: usize, separator: &str) -> String {
     text
 }
 
-/// The paths `git add --ignore-errors` reports it could not read, from its untranslated
-/// error output: "error: unable to index file '<path>'" and "warning: could not open directory
-/// '<path>/'". A name can hold a newline, so a path ends at a quote that closes its line and is
-/// followed by the next message or the end.
+/// One message `git add --ignore-errors` writes about a path it left out: the text before the
+/// path's opening quote, the text that follows its closing quote, and whether that text ends
+/// the line.
+struct Skipped {
+    opening: &'static str,
+    after_quote: &'static str,
+    ends_line: bool,
+}
+/// The untranslated messages. A nested repository with no commit gets the first on every Git;
+/// Git 2.53 and later adds the second for the same folder.
+const SKIPPED: [Skipped; 3] = [
+    Skipped {
+        opening: "error: '",
+        after_quote: " does not have a commit checked out",
+        ends_line: true,
+    },
+    Skipped {
+        opening: "error: unable to index file '",
+        after_quote: "",
+        ends_line: true,
+    },
+    // The directory warning goes on after the quote (": Permission denied").
+    Skipped {
+        opening: "warning: could not open directory '",
+        after_quote: ": ",
+        ends_line: false,
+    },
+];
+/// How every message git writes here starts.
+const MESSAGE_STARTS: [&str; 3] = ["error: ", "warning: ", "fatal: "];
+
+/// The paths `git add --ignore-errors` reports it could not read, each once, in the order git
+/// first named them, from its untranslated error output. Git prints a name as it is, with no
+/// escaping, and a name can hold a quote or a newline, so a path ends at a quote that closes
+/// its message and is followed by the next message or the end. A line inside a name is part
+/// of the name even when it starts as git's messages do (`warning: draft`). Only a name that
+/// holds a line opening one of the messages in [`SKIPPED`] cannot be told from two messages,
+/// and is not recognised.
 fn unreadable_paths(stderr: &str) -> Vec<String> {
-    const OPENINGS: [&str; 2] = [
-        "error: unable to index file '",
-        "warning: could not open directory '",
-    ];
     let mut found = Vec::new();
     let mut rest = stderr;
-    while let Some((at, opening)) = OPENINGS
+    while let Some((at, form)) = SKIPPED
         .iter()
-        .filter_map(|opening| rest.find(opening).map(|at| (at, *opening)))
-        .min()
+        .filter_map(|form| rest.find(form.opening).map(|at| (at, form)))
+        .min_by_key(|(at, _)| *at)
     {
-        let after = &rest[at + opening.len()..];
+        let after = &rest[at + form.opening.len()..];
         let mut end = None;
         let mut from = 0;
         while let Some(quote) = after[from..].find('\'') {
             let quote = from + quote;
-            let tail = &after[quote + 1..];
+            from = quote + 1;
+            let Some(tail) = after[quote + 1..].strip_prefix(form.after_quote) else {
+                continue;
+            };
             let line_end = tail.find('\n').unwrap_or(tail.len());
             let next = tail.get(line_end + 1..).unwrap_or("");
-            // The directory warning goes on after the quote (": Permission denied").
-            let closes = if opening.starts_with("warning") {
-                tail.starts_with(": ")
-            } else {
-                line_end == 0
-            };
-            if closes
-                && (next.is_empty()
-                    || ["error: ", "warning: ", "fatal: "]
-                        .iter()
-                        .any(|p| next.starts_with(p)))
+            if (!form.ends_line || line_end == 0)
+                && (next.is_empty() || MESSAGE_STARTS.iter().any(|p| next.starts_with(p)))
             {
                 end = Some(quote);
                 break;
             }
-            from = quote + 1;
         }
-        let Some(end) = end else { break };
+        // A quote that closes a later message about a skipped path is not this one's: that
+        // message opens on a line between. Any other line between is part of the name.
+        let end = end.filter(|end| {
+            !after[..*end]
+                .split('\n')
+                .skip(1)
+                .any(|line| SKIPPED.iter().any(|form| line.starts_with(form.opening)))
+        });
+        let Some(end) = end else {
+            // Some other message that opens the same way; the ones after it are still read.
+            rest = after;
+            continue;
+        };
         let path = after[..end].trim_end_matches('/');
         if !path.is_empty() && !found.iter().any(|p| p == path) {
             found.push(path.to_owned());
@@ -595,6 +630,150 @@ mod tests {
         let saved = save_uncommitted(&tree, "agent-saved", "m").unwrap();
         assert_eq!(saved.branch, None);
         assert_eq!(saved.skipped, vec!["nested".to_string()]);
+    }
+
+    #[test]
+    fn an_unborn_nested_repository_is_named_once_whichever_git_reports_it() {
+        // Git before 2.53 prints one line for a nested repository with no commit.
+        assert_eq!(
+            unreadable_paths("error: 'nested/' does not have a commit checked out\n"),
+            vec!["nested"]
+        );
+        // Git 2.53 and later adds a second line for the same folder.
+        assert_eq!(
+            unreadable_paths(
+                "error: 'nested/' does not have a commit checked out\n\
+                 error: unable to index file 'nested/'\n"
+            ),
+            vec!["nested"]
+        );
+        // Several folders, old and new forms mixed, keep the order git reported them in.
+        assert_eq!(
+            unreadable_paths(
+                "error: 'b/' does not have a commit checked out\n\
+                 error: 'a/deep/' does not have a commit checked out\n\
+                 error: unable to index file 'a/deep/'\n\
+                 warning: could not open directory 'locked/': Permission denied\n\
+                 error: 'b/' does not have a commit checked out\n"
+            ),
+            vec!["b", "a/deep", "locked"]
+        );
+    }
+
+    #[test]
+    fn an_unborn_nested_repository_with_an_odd_name_is_read_as_git_printed_it() {
+        // Git prints these names as they are, between single quotes, with no escaping: the
+        // lines below are what Git 2.43 wrote for folders with these names.
+        let stderr = "error: 'qu'ote/' does not have a commit checked out\n\
+            error: 'tab\tx/' does not have a commit checked out\n\
+            error: 'we\"ird\\\nname/' does not have a commit checked out\n\
+            error: '\"quoted\\040name\"/' does not have a commit checked out\n";
+        assert_eq!(
+            unreadable_paths(stderr),
+            vec!["qu'ote", "tab\tx", "we\"ird\\\nname", "\"quoted\\040name\""]
+        );
+        // A name that itself holds the message's wording still ends at the real closing quote.
+        assert_eq!(
+            unreadable_paths(
+                "error: 'a' does not have a commit checked out/' does not have a commit checked out\n"
+            ),
+            vec!["a' does not have a commit checked out"]
+        );
+        // Another error that opens the same way names no skipped path and hides none after it.
+        assert_eq!(
+            unreadable_paths(
+                "error: 'x' is not something git can add\n\
+                 error: 'nested/' does not have a commit checked out\n"
+            ),
+            vec!["nested"]
+        );
+    }
+
+    #[test]
+    fn a_name_whose_second_line_reads_like_a_git_message_is_kept_whole() {
+        // What Git 2.43 wrote for a folder named `docs`, a newline, `warning: draft`.
+        assert_eq!(
+            unreadable_paths("error: 'docs\nwarning: draft/' does not have a commit checked out\n"),
+            vec!["docs\nwarning: draft"]
+        );
+        // Git 2.53 names the same folder a second time.
+        assert_eq!(
+            unreadable_paths(
+                "error: 'docs\nwarning: draft/' does not have a commit checked out\n\
+                 error: unable to index file 'docs\nwarning: draft/'\n"
+            ),
+            vec!["docs\nwarning: draft"]
+        );
+        // The same holds for the other ways a message starts, and among other folders.
+        assert_eq!(
+            unreadable_paths(
+                "error: 'a/' does not have a commit checked out\n\
+                 error: 'notes\nerror: old\nfatal: gone/' does not have a commit checked out\n\
+                 error: unable to index file 'notes\nerror: old\nfatal: gone/'\n\
+                 warning: could not open directory 'locked\nwarning: x/': Permission denied\n\
+                 error: 'b/' does not have a commit checked out\n"
+            ),
+            vec![
+                "a",
+                "notes\nerror: old\nfatal: gone",
+                "locked\nwarning: x",
+                "b"
+            ]
+        );
+        // Only a line that opens one of git's messages about a skipped path starts a new one.
+        assert_eq!(
+            unreadable_paths(
+                "error: 'x' is not something git can add\n\
+                 warning: could not open directory 'locked/': Permission denied\n"
+            ),
+            vec!["locked"]
+        );
+    }
+
+    // These names cannot be made on Windows; the parser cases above cover them everywhere.
+    #[cfg(unix)]
+    #[test]
+    fn real_git_names_each_odd_unborn_nested_repository_once() {
+        let (_temp, repo, tree) = fixture();
+        fs::write(tree.join("work.txt"), "kept\n").unwrap();
+        let names = [
+            "nested",
+            "qu'ote",
+            "we\"ird\\\nname",
+            "docs\nwarning: draft",
+        ];
+        for name in names {
+            let nested = tree.join(name);
+            fs::create_dir(&nested).unwrap();
+            git(&nested, &["init", "-q"]);
+        }
+        let saved = save_uncommitted(&tree, "agent-saved", "saved work").unwrap();
+        let mut skipped = saved.skipped.clone();
+        skipped.sort();
+        let mut expected: Vec<String> = names.iter().map(|n| (*n).to_owned()).collect();
+        expected.sort();
+        assert_eq!(skipped, expected);
+        // The commit's message names each folder once, with its newline made visible.
+        let branch = saved.branch.clone().expect("the readable work is saved");
+        let body = git(&repo, &["log", "-1", "--format=%B", &branch]);
+        let shown = [
+            "nested",
+            "qu'ote",
+            "we\"ird\\\\nname",
+            "docs\\nwarning: draft",
+        ];
+        for line in shown {
+            assert_eq!(body.lines().filter(|l| *l == line).count(), 1, "{body}");
+        }
+        // So does the note the journal gets.
+        let note = saved.skipped_note().unwrap();
+        assert!(note.starts_with("git could not read 4 paths"), "{note}");
+        for name in shown {
+            assert_eq!(note.matches(name).count(), 1, "{note}");
+        }
+        let files = git(&repo, &["ls-tree", "-r", "--name-only", &branch]);
+        assert_eq!(files.lines().filter(|f| *f == "work.txt").count(), 1);
+        assert!(!files.contains("nested"), "{files}");
     }
 
     #[test]

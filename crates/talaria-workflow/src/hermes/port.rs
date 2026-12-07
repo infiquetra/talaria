@@ -5,8 +5,8 @@ use super::{
     wire::{Cursor, LinkWireFactory, Wire, WireError, WireFactory},
 };
 use crate::journal::{
-    AdmissionState, CreateSession, GatewayPort, PortError, Receipt, RouteSweep, SessionBound,
-    SubmitTurn,
+    AdmissionState, CreateSession, GatewayPort, NOT_ATTACHED, PortError, Receipt, RouteSweep,
+    SessionBound, SubmitTurn,
 };
 use crate::tokens::{SESSION_CACHE_READ_KEY, matching_cache_read};
 use futures::future::BoxFuture;
@@ -853,7 +853,7 @@ impl GatewayPort for HermesPort {
                 .filter(|id| !id.is_empty())
                 .ok_or_else(|| {
                     refusal(
-                        "not_attached",
+                        NOT_ATTACHED,
                         None,
                         Some("session.detach: this connection holds no subscription".into()),
                     )

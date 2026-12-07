@@ -279,6 +279,227 @@ fn runner_alive_reads_a_lock_the_viewer_cannot_write() {
     assert!(!runner_alive(temp.path()).unwrap(), "a free read-only lock");
 }
 
+#[cfg(unix)]
+fn new_manifest(started_at_ms: i64) -> talaria_workflow::journal::NewManifest {
+    talaria_workflow::journal::NewManifest {
+        workflow_name: "fixture".into(),
+        args: None,
+        started_at_ms,
+        seed: 0,
+        profile: "fixture".into(),
+        on_unknown: talaria_workflow::journal::OnUnknown::Wait,
+        talaria_version: "test".into(),
+        build: Default::default(),
+        hermes: Value::Null,
+        roster: Value::Null,
+        approval_policy: Value::Null,
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_new_run_is_starting_until_its_start_lock_is_let_go() {
+    use std::os::unix::fs::PermissionsExt;
+    use talaria_workflow::{
+        journal::RunDir,
+        runner::{discover_runs_since, find_run, runs::runner_alive},
+    };
+    let temp = tempfile::tempdir().unwrap();
+    let (dir, lock) = RunDir::create_starting(temp.path(), new_manifest(700), "return 1;").unwrap();
+    let id = dir.run_id().as_str().to_owned();
+    // The whole folder is there, journal and run lock included, and nothing has opened the
+    // journal. Without the start lock this is what an abandoned run looks like.
+    assert!(dir.path().join("journal.jsonl").exists());
+    assert!(dir.path().join("run.lock").exists());
+    let mode = fs::metadata(dir.path().join("start.lock"))
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o600);
+    let rows = discover_runs(temp.path());
+    assert_eq!(rows.len(), 1);
+    let row = &rows[0];
+    assert_eq!(row.status, RunStatus::Starting);
+    assert_eq!(
+        (row.run_id.as_str(), row.name.as_str(), row.profile.as_str()),
+        (id.as_str(), "fixture", "fixture")
+    );
+    assert_eq!(row.started_at_ms, 700);
+    assert_eq!(
+        (row.agents_finished, row.agents_total_known, row.parked),
+        (0, 0, 0)
+    );
+    assert!(row.warning.is_none());
+    assert!(!row.status.is_finished());
+    assert_eq!(serde_json::to_value(row).unwrap()["status"], "starting");
+    // The check that runs on a timer sees it too, and a viewer takes its runner for alive.
+    assert_eq!(
+        discover_runs_since(temp.path(), 700)[0].status,
+        RunStatus::Starting
+    );
+    assert!(runner_alive(dir.path()).unwrap());
+    assert_eq!(
+        find_run(temp.path(), &id).unwrap(),
+        dir.path().canonicalize().unwrap()
+    );
+    // Testing the lock leaves it held: a second look says the same.
+    assert_eq!(discover_runs(temp.path())[0].status, RunStatus::Starting);
+
+    // The runner opens the journal and takes the writer lock before it lets the start lock go.
+    let writer = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(dir.path().join("run.lock"))
+        .unwrap();
+    writer.try_lock().unwrap();
+    assert_eq!(discover_runs(temp.path())[0].status, RunStatus::Starting);
+    lock.release();
+    assert_eq!(discover_runs(temp.path())[0].status, RunStatus::Running);
+    assert!(runner_alive(dir.path()).unwrap());
+    // From here on the folder is read as any other: a writer that goes away leaves it
+    // interrupted, and the start lock file left behind changes nothing.
+    writer.unlock().unwrap();
+    assert!(dir.path().join("start.lock").exists());
+    assert_eq!(discover_runs(temp.path())[0].status, RunStatus::Interrupted);
+    assert!(!runner_alive(dir.path()).unwrap());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_start_lock_that_is_dropped_without_being_released_is_let_go_too() {
+    use talaria_workflow::journal::RunDir;
+    let temp = tempfile::tempdir().unwrap();
+    let (_dir, lock) = RunDir::create_starting(temp.path(), new_manifest(1), "return 1;").unwrap();
+    assert_eq!(discover_runs(temp.path())[0].status, RunStatus::Starting);
+    // A launch that fails after the folder was made drops what it held.
+    drop(lock);
+    assert_eq!(discover_runs(temp.path())[0].status, RunStatus::Interrupted);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_starting_run_with_no_manifest_yet_is_listed_under_its_folder_name() {
+    use talaria_workflow::{journal::RunId, runner::discover_runs_since};
+    let temp = tempfile::tempdir().unwrap();
+    let before = i64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis(),
+    )
+    .unwrap();
+    let id = RunId::new();
+    let made = id.created_at_ms();
+    assert!((before..before + 60_000).contains(&made), "{made} {before}");
+    let dir = temp.path().join(id.as_str());
+    fs::create_dir(&dir).unwrap();
+    let lock = fs::File::create(dir.join("start.lock")).unwrap();
+    lock.try_lock().unwrap();
+    let rows = discover_runs(temp.path());
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].status, RunStatus::Starting);
+    assert_eq!(rows[0].run_id, id.as_str());
+    assert_eq!(rows[0].name, "(starting)");
+    assert_eq!(rows[0].profile, "");
+    // The time comes from the run id, so the row sorts and filters as a new run.
+    assert_eq!(rows[0].started_at_ms, made);
+    assert!(rows[0].warning.is_none());
+    assert_eq!(discover_runs_since(temp.path(), before).len(), 1);
+    // A folder whose name is not a run id has no time to give.
+    let odd = temp.path().join("not-a-run-id");
+    fs::create_dir(&odd).unwrap();
+    let odd_lock = fs::File::create(odd.join("start.lock")).unwrap();
+    odd_lock.try_lock().unwrap();
+    let rows = discover_runs(temp.path());
+    let row = rows
+        .iter()
+        .find(|row| row.run_id == "not-a-run-id")
+        .unwrap();
+    assert_eq!((row.status, row.started_at_ms), (RunStatus::Starting, 0));
+    // Once nothing holds the lock, a folder with no manifest is what it always was.
+    lock.unlock().unwrap();
+    let rows = discover_runs(temp.path());
+    let row = rows.iter().find(|row| row.run_id == id.as_str()).unwrap();
+    assert_eq!(row.status, RunStatus::Unreadable);
+    assert_eq!(row.warning.as_deref(), Some("missing manifest.json"));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_named_pipe_where_the_start_lock_goes_does_not_hold_a_listing_up() {
+    use talaria_workflow::runner::runs::runner_alive;
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path().join("piped");
+    fs::create_dir(&dir).unwrap();
+    // Opening a named pipe to read waits for a writer, and none ever comes.
+    assert!(
+        Command::new("mkfifo")
+            .arg(dir.join("start.lock"))
+            .status()
+            .unwrap()
+            .success()
+    );
+    let runs = temp.path().to_owned();
+    let (done, answer) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let rows = discover_runs(&runs);
+        let alive = runner_alive(&runs.join("piped"));
+        let _ = done.send((rows, alive));
+    });
+    let (rows, alive) = answer
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .expect("the listing waited on the named pipe");
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].status, RunStatus::Unreadable);
+    assert_eq!(rows[0].warning.as_deref(), Some("missing manifest.json"));
+    assert!(!alive.unwrap());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_where_the_start_lock_goes_is_not_followed_to_another_files_lock() {
+    use talaria_workflow::runner::runs::runner_alive;
+    let temp = tempfile::tempdir().unwrap();
+    // Some other file, held locked by a live process.
+    let elsewhere = temp.path().join("elsewhere.lock");
+    let held = fs::File::create(&elsewhere).unwrap();
+    held.try_lock().unwrap();
+    let runs = temp.path().join("runs");
+    let dir = runs.join("linked");
+    fs::create_dir_all(&dir).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, dir.join("start.lock")).unwrap();
+    let rows = discover_runs(&runs);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].status, RunStatus::Unreadable);
+    assert_eq!(rows[0].warning.as_deref(), Some("missing manifest.json"));
+    assert!(!runner_alive(&dir).unwrap());
+}
+
+#[test]
+fn a_run_folder_made_before_start_locks_is_read_as_before() {
+    use talaria_workflow::runner::runs::runner_alive;
+    let temp = tempfile::tempdir().unwrap();
+    let a = "a".repeat(32);
+    let run_id = id(1);
+    let dir = folder(temp.path(), &run_id, 100, &[started(&run_id), intent(&a)]);
+    assert!(!dir.join("start.lock").exists());
+    assert_eq!(discover_runs(temp.path())[0].status, RunStatus::Interrupted);
+    assert!(!runner_alive(&dir).unwrap());
+    let lock = fs::File::create(dir.join("run.lock")).unwrap();
+    lock.try_lock().unwrap();
+    assert_eq!(discover_runs(temp.path())[0].status, RunStatus::Running);
+    assert!(runner_alive(&dir).unwrap());
+    lock.unlock().unwrap();
+    write_records(&dir, &[started(&run_id), intent(&a), attention(&a)]);
+    assert_eq!(discover_runs(temp.path())[0].status, RunStatus::Parked);
+    write_records(&dir, &[started(&run_id), finished("completed")]);
+    assert_eq!(discover_runs(temp.path())[0].status, RunStatus::Completed);
+    assert!(
+        !dir.join("start.lock").exists(),
+        "reading a run makes no start lock"
+    );
+}
+
 #[test]
 fn discover_tolerates_unreadable_folders() {
     let temp = tempfile::tempdir().unwrap();

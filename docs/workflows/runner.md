@@ -51,6 +51,7 @@ Each run folder holds:
 |---|---|
 | `manifest.json` | Immutable run identity, inputs, timestamp, seed, profile, policy, and roster snapshot. |
 | `journal.jsonl`, `run.lock` | Durable records and the journal's single-writer lock. |
+| `start.lock` | Unix only. Locked from the moment a new run's folder exists until its runner has opened the journal; while it is held the run lists as `starting`. The file stays behind, unlocked, and means nothing after that. |
 | `scripts/`, `blobs/`, `resolutions/` | Journal-owned content and parked-call answers. |
 | `launch.json` | Original script path and folder, absolute working folder, and saved-workflow folder. |
 | `outcome.json` | Latest completed execution's result, failure detail, or abort reason; a `budget_exhausted` run keeps its result and the budget reason; a `completed_with_failures` run keeps its result and a `failed_agents` list, and any run with agents Hermes stopped at their step cap lists them in `cut_short_agents`. Both lists hold `label` and `reason` and come right after `outcome`. |
@@ -107,10 +108,21 @@ An agent that omits `toolsets` receives no tools. Name the required toolsets in 
 to grant them; an explicit list takes precedence over the runner's empty default.
 
 `--detach` creates the folder after preflight, then starts the current executable in its own
-process group with null standard input and output appended to `runner.log`. The parent prints
-the run id and returns. The child reads the stored script, rather than reopening the original
-script path, takes the journal lock, rebuilds its routes, and executes. The hidden child-entry
-flags are internal lifecycle plumbing and are excluded from help.
+process group with output appended to `runner.log`. The parent prints the run id and returns.
+The child reads the stored script, rather than reopening the original script path, takes the
+journal lock, rebuilds its routes, and executes. The hidden child-entry flags are internal
+lifecycle plumbing and are excluded from help.
+
+On Unix the process that creates a run folder puts a locked `start.lock` in it before any
+other file a listing looks for. The file is locked under a temporary name and only then given
+its name, so a listing never finds a start lock that nobody holds. A listing tests the lock
+only on a plain file: a named pipe or a link at that path is not a start lock. The child's
+standard input is the locked file instead of the null device. A lock
+belongs to the open file, so the child holds it from the moment it is spawned, and the parent
+closes its own copy at once. The child lets the lock go as soon as it holds the journal lock;
+if it dies first, the operating system lets it go. A foreground run holds and releases the
+same lock inside its one process. No process id is consulted. Elsewhere there is no start
+lock: standard input is the null device and a run is never listed as `starting`.
 With `--record`, the parent flushes its preflight segment before the child appends through
 the same recorder implementation. The resulting log keeps one header and increasing counters.
 
@@ -349,6 +361,23 @@ the 30-second settlement bound. It journals an aborted finish and atomically wri
 `stopped-unconfirmed`. Consuming a request or accepting an interrupt alone is not proof of
 settlement.
 
+Each session whose stop is confirmed is then left as a finished agent's session is: once its
+`turn_settled` record is on disk, the runner sends one `session.detach` naming its own
+subscription and the end reason `workflow_agent_done`, so Hermes ends the session once no
+other viewer holds it instead of keeping it until its orphan grace period runs out. A
+settlement that could not be written sends no detach. A session whose stop was not confirmed
+is never detached, because a later resume still has to read its turn. The detach waits no
+longer than the stop's own settlement bound, and always ends before the journal closes; one
+the gateway refuses or does not answer in that time is noted as one journal log line and
+leaves the outcome `aborted` with reason `stopped`. Sessions are detached while the others
+are still being confirmed, so one detach that gets no answer holds up nothing else.
+
+A later `workflow resume` runs a stopped agent again in a new session. Before it does, it
+looks at the stopped session once more for work still running there, and gives up the
+subscription that look opened. If it could not follow the session again it holds no
+subscription there, sends no detach, and notes nothing. It never names a subscription that is
+not its own, so another window showing that session keeps it.
+
 The waiting command succeeds only after the file is consumed, the journal records an aborted
 finish, and a fresh outcome file confirms `stopped`. Its default timeout is 35 seconds;
 `--timeout 0` polls once. Timeout or an unconfirmed outcome prints
@@ -364,9 +393,15 @@ operator abort through `resolve` records `operator-abort`.
 
 `list` reads only files and briefly probes existing locks without creating them. It sorts
 newest first, breaks timestamp ties by run id, and applies `--limit` in both output modes.
-It folds executions: a new `run_resumed` clears a previous terminal status. Otherwise the
-precedence is terminal outcome, unresolved parked calls (including a call answered with
-`use-reply` that still waits for its reply), held writer lock, then interrupted.
+It folds executions: a new `run_resumed` clears a previous terminal status. A held start lock
+comes first and gives `starting`: the run's folder exists and a live process is on its way to
+opening the journal, so nothing else in the folder is read except the manifest, and the writer
+lock is not probed. Before the manifest exists such a row carries the folder's name as its
+run id, the name `(starting)`, and the time its run id was made. Otherwise the precedence is
+terminal outcome, unresolved parked calls (including a call answered with `use-reply` that
+still waits for its reply), held writer lock, then interrupted. A runner that dies while
+starting frees the start lock, so the next listing says `interrupted`. `workflow resume`
+refuses a run that is still starting, as it refuses one whose writer lock is held.
 Folders with run artifacts but corrupt or missing files produce one `unreadable` row with
 an explicit warning; unrelated folders are ignored. Unreadable top-level directories fail
 instead of appearing to be empty histories.

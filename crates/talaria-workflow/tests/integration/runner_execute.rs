@@ -61,6 +61,10 @@ struct WireState {
     resumed: Vec<String>,
     /// The connection drops and comes back on the first receipt read for this session.
     reconnect_at: Option<String>,
+    /// Every `session.resume` is refused, as for a session the gateway no longer has.
+    refuse_resumes: bool,
+    /// Subscriptions other clients hold, by session. A detach that names one takes it away.
+    viewers: BTreeMap<String, BTreeSet<String>>,
 }
 #[derive(Clone)]
 struct Session {
@@ -102,6 +106,33 @@ impl CountingWireFactory {
     }
     fn resumed(&self) -> Vec<String> {
         self.inner.lock().unwrap().resumed.clone()
+    }
+    /// The next runner connects anew: the gateway gives it subscriptions of its own.
+    fn next_connection(&self) {
+        let mut state = self.inner.lock().unwrap();
+        state.generation = state.generation.max(1) + 1;
+    }
+    fn refuse_resumes(&self) {
+        self.inner.lock().unwrap().refuse_resumes = true;
+    }
+    /// Another client follows the session with a subscription of its own.
+    fn attach_viewer(&self, session_id: &str, subscription_id: &str) {
+        self.inner
+            .lock()
+            .unwrap()
+            .viewers
+            .entry(session_id.into())
+            .or_default()
+            .insert(subscription_id.into());
+    }
+    fn viewers(&self, session_id: &str) -> Vec<String> {
+        self.inner
+            .lock()
+            .unwrap()
+            .viewers
+            .get(session_id)
+            .map(|held| held.iter().cloned().collect())
+            .unwrap_or_default()
     }
     fn hold_stops(&self) {
         self.hold_stop.store(true, Ordering::SeqCst);
@@ -278,6 +309,13 @@ impl Wire for CountingWire {
                         data: json!({"reason":"not_found"}),
                     });
                 }
+                "session.resume" if state.refuse_resumes => {
+                    return Err(WireError::Refused {
+                        code: 4001,
+                        message: "refused".into(),
+                        data: json!({"reason":"not_found"}),
+                    });
+                }
                 "session.resume" => {
                     let id = params["session_id"].as_str().unwrap();
                     let mut value = snapshot(id, &state.sessions[id], state.generation);
@@ -395,6 +433,11 @@ impl Wire for CountingWire {
                 }
                 "session.detach" => {
                     let id = params["session_id"].as_str().unwrap();
+                    if let Some(named) = params["subscription_id"].as_str()
+                        && let Some(held) = state.viewers.get_mut(id)
+                    {
+                        held.remove(named);
+                    }
                     json!({"session_id":id,"subscription_id":params["subscription_id"],
                         "detached":!state.stale_subscriptions
                             && params["subscription_id"] == subscription(id, state.generation).as_str()})
@@ -595,7 +638,7 @@ impl Worker {
     fn finish(mut self) -> (RunExit, Vec<Value>) {
         let result = self
             .exit
-            .recv_timeout(Duration::from_secs(12))
+            .recv_timeout(budget(Duration::from_secs(12)))
             .expect("runner did not finish");
         self.abort.take();
         self.thread.take().unwrap().join().unwrap();
@@ -617,8 +660,18 @@ impl Drop for Worker {
         }
     }
 }
+/// How long a test waits for something that takes `base` on an uninstrumented build. A build
+/// instrumented for coverage runs several times slower, and many of its binaries run at once.
+/// Only how long a test is willing to wait is stretched: the bounds the runner itself is given
+/// (the settle bound and the receipt poll) are what the tests check, and stay as they are.
+fn budget(base: Duration) -> Duration {
+    stretched(base, std::env::var_os("LLVM_PROFILE_FILE").is_some())
+}
+fn stretched(base: Duration, instrumented: bool) -> Duration {
+    if instrumented { base * 4 } else { base }
+}
 fn wait_for(mut condition: impl FnMut() -> bool) {
-    let until = Instant::now() + Duration::from_secs(10);
+    let until = Instant::now() + budget(Duration::from_secs(10));
     while !condition() {
         assert!(Instant::now() < until, "condition timed out");
         thread::sleep(Duration::from_millis(20));
@@ -1491,11 +1544,13 @@ fn resume_does_not_rerun_finished() {
         });
         let first = key_for(&folder, "first");
         let second = key_for(&folder, "second");
+        // The first runner polls for a receipt until it is stopped, so its frames are counted
+        // only once it has gone. Every frame after them is then the resumed runner's.
+        worker.kill();
         let before = h.wire.frames();
         assert_eq!(count_for(&before, "session.create", &first), 1);
         assert_eq!(count_for(&before, "prompt.submit", &first), 1);
         assert_eq!(count_for(&before, "session.create", &second), 1);
-        worker.kill();
         if drift {
             let staffing = fs::read_to_string(&h.staffing).unwrap().replacen(
                 "model = 'scripted-model'",
@@ -1583,7 +1638,7 @@ fn stop_confirms_settlement() {
                 == 2
         });
         let target = folder.file_name().unwrap().to_string_lossy().into_owned();
-        let stop = request_stop(&h.runs, &target, Duration::from_secs(5));
+        let stop = request_stop(&h.runs, &target, budget(Duration::from_secs(5)));
         assert_eq!(
             stop,
             if unconfirmed {
@@ -1635,6 +1690,62 @@ fn stop_confirms_settlement() {
             1
         );
         assert!(!folder.join("control/stop.json").exists());
+        // Each session whose stop was confirmed is ended in Hermes once, with the runner's
+        // own subscription, after the stop that settled it. A stop that was not confirmed
+        // ends nothing: a later resume still has to read that turn.
+        let detaches: Vec<(usize, &Frame)> = frames
+            .iter()
+            .enumerate()
+            .filter(|(_, f)| f.method == "session.detach")
+            .collect();
+        if unconfirmed {
+            assert!(detaches.is_empty(), "{detaches:?}");
+        } else {
+            let mut ended: Vec<&str> = detaches
+                .iter()
+                .map(|(_, f)| f.params["session_id"].as_str().unwrap())
+                .collect();
+            ended.sort_unstable();
+            assert_eq!(ended, ["session-1", "session-2"]);
+            for (at, detach) in &detaches {
+                let session = detach.params["session_id"].as_str().unwrap();
+                assert_eq!(detach.params.len(), 3, "{detach:?}");
+                assert_eq!(
+                    detach.params["subscription_id"],
+                    subscription(session, 1).as_str()
+                );
+                assert_eq!(detach.params["end_reason"], "workflow_agent_done");
+                let stopped = frames
+                    .iter()
+                    .position(|f| {
+                        matches!(f.method.as_str(), "session.interrupt" | "prompt.cancel")
+                            && f.params["session_id"] == session
+                    })
+                    .unwrap();
+                assert!(stopped < *at, "the session was ended before it was stopped");
+            }
+        }
+        assert!(
+            !records(&folder).iter().any(|r| r["event"]["message"]
+                .as_str()
+                .is_some_and(|m| m.contains("not ended"))),
+            "an end the gateway accepted, or one never sent, is not reported"
+        );
+        // A second stop finds the run finished and sends nothing more.
+        assert_eq!(
+            request_stop(&h.runs, &target, budget(Duration::from_secs(5))),
+            StopExit::AlreadyFinished {
+                outcome: "aborted".into()
+            }
+        );
+        assert_eq!(
+            h.wire
+                .frames()
+                .iter()
+                .filter(|f| f.method == "session.detach")
+                .count(),
+            detaches.len()
+        );
         // The runner noted each stop before sending it. A settlement it confirmed used its
         // note up; one it could not confirm keeps the note naming the stopped turn, so the
         // next execution still knows the stop was the run's.
@@ -1673,7 +1784,7 @@ fn a_run_stop_that_was_not_sent_leaves_no_note_behind() {
     let target = folder.file_name().unwrap().to_string_lossy().into_owned();
     let worker = Worker::start(Start::Resume(h.resume(&target)), services(&h.wire, true));
     wait_for(|| records(&folder).iter().any(|r| r["t"] == "run_resumed"));
-    let stop = request_stop(&h.runs, &target, Duration::from_secs(5));
+    let stop = request_stop(&h.runs, &target, budget(Duration::from_secs(5)));
     assert_eq!(stop, StopExit::Unconfirmed);
     let (exit, _) = worker.finish();
     assert_eq!(exit.code, 3, "{:?}", exit.problems);
@@ -1683,6 +1794,176 @@ fn a_run_stop_that_was_not_sent_leaves_no_note_behind() {
         .and_then(|r| r["key"].as_str().map(str::to_owned))
         .unwrap();
     assert_eq!(RunDir::open(&folder).unwrap().agent_stop(&key), None);
+}
+
+/// A stopped run, resumed. `attached` says whether the resumed runner can follow the stopped
+/// agent's session again. Returns the harness, the run folder and the resumed runner's exit.
+fn stop_then_resume(attached: bool) -> (Harness, PathBuf, RunExit) {
+    let h = Harness::new("return await agent('hold worker', {label:'worker'});");
+    let worker = Worker::start(Start::New(h.request()), services(&h.wire, true));
+    let folder = run_folder(&worker);
+    wait_for(|| records(&folder).iter().any(|r| r["t"] == "turn_admitted"));
+    let target = folder.file_name().unwrap().to_string_lossy().into_owned();
+    assert_eq!(
+        request_stop(&h.runs, &target, budget(Duration::from_secs(5))),
+        StopExit::Stopped
+    );
+    assert_eq!(worker.finish().0.code, 3);
+    // Someone else is looking at the stopped agent's session when the run is resumed.
+    h.wire.attach_viewer("session-1", "viewer-subscription");
+    h.wire.next_connection();
+    if !attached {
+        h.wire.refuse_resumes();
+    }
+    let worker = Worker::start(Start::Resume(h.resume(&target)), services(&h.wire, true));
+    // The stopped agent runs again in a session of its own.
+    wait_for(|| {
+        records(&folder)
+            .iter()
+            .filter(|r| r["t"] == "turn_admitted")
+            .count()
+            == 2
+    });
+    h.wire.release("hold worker");
+    let (exit, _) = worker.finish();
+    (h, folder, exit)
+}
+fn detaches_of(h: &Harness) -> Vec<(String, String)> {
+    h.wire
+        .frames()
+        .iter()
+        .filter(|f| f.method == "session.detach")
+        .map(|f| {
+            (
+                f.params["session_id"].as_str().unwrap().to_owned(),
+                f.params["subscription_id"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect()
+}
+fn not_ended_notes(folder: &Path) -> Vec<String> {
+    records(folder)
+        .iter()
+        .filter_map(|r| r["event"]["message"].as_str().map(str::to_owned))
+        .filter(|m| m.contains("not ended"))
+        .collect()
+}
+
+#[test]
+fn a_resume_after_a_stop_gives_up_only_the_subscription_the_resumed_runner_opened() {
+    let (h, folder, exit) = stop_then_resume(true);
+    assert_eq!(exit.code, 0, "{:?}", exit.problems);
+    // The stop ended the session with the first runner's subscription. The resumed runner
+    // looked at the session again before running the agent anew, and gave up the subscription
+    // that look opened. The new attempt's session is ended as any finished agent's is.
+    assert_eq!(
+        detaches_of(&h),
+        [
+            ("session-1".to_owned(), subscription("session-1", 1)),
+            ("session-1".to_owned(), subscription("session-1", 2)),
+            ("session-2".to_owned(), subscription("session-2", 2)),
+        ]
+    );
+    // The other viewer's subscription was never named, and nothing closed the session.
+    assert_eq!(h.wire.viewers("session-1"), ["viewer-subscription"]);
+    assert!(!h.wire.frames().iter().any(|f| f.method == "session.close"));
+    assert_eq!(not_ended_notes(&folder), Vec::<String>::new());
+}
+
+#[test]
+fn a_resumed_runner_that_follows_no_session_sends_no_detach_and_reports_none() {
+    let (h, folder, exit) = stop_then_resume(false);
+    assert_eq!(exit.code, 0, "{:?}", exit.problems);
+    // The resumed runner could not follow the stopped session again, so it holds nothing
+    // there to give up: the stop's own detach is the only one that session ever gets, and
+    // nothing is reported as left open.
+    assert_eq!(
+        detaches_of(&h),
+        [
+            ("session-1".to_owned(), subscription("session-1", 1)),
+            ("session-2".to_owned(), subscription("session-2", 2)),
+        ]
+    );
+    assert_eq!(h.wire.viewers("session-1"), ["viewer-subscription"]);
+    assert_eq!(not_ended_notes(&folder), Vec::<String>::new());
+}
+
+#[test]
+fn waits_stretch_under_coverage_and_the_runners_own_bounds_do_not() {
+    assert_eq!(
+        stretched(Duration::from_secs(10), true),
+        Duration::from_secs(40)
+    );
+    assert_eq!(
+        stretched(Duration::from_secs(12), true),
+        Duration::from_secs(48)
+    );
+    assert_eq!(
+        stretched(Duration::from_secs(10), false),
+        Duration::from_secs(10)
+    );
+    let instrumented = std::env::var_os("LLVM_PROFILE_FILE").is_some();
+    assert_eq!(
+        budget(Duration::from_secs(5)),
+        stretched(Duration::from_secs(5), instrumented)
+    );
+    // The bounds under test are fixed, instrumented or not.
+    let h = Harness::new("return 1;");
+    assert_eq!(h.request().settle_bound, Duration::from_millis(600));
+    assert_eq!(h.request().receipt_poll, Duration::from_millis(20));
+    assert_eq!(h.resume("run").settle_bound, Duration::from_millis(600));
+    assert_eq!(h.resume("run").receipt_poll, Duration::from_millis(20));
+}
+
+/// The process that launches a detached run may live on long after it. Once the runner
+/// exists, only the runner holds the run's start lock, so a runner that dies before it opens
+/// the journal leaves an interrupted run however long its launcher lives.
+#[cfg(unix)]
+#[test]
+fn a_detached_runner_that_dies_while_starting_leaves_an_interrupted_run_under_a_live_launcher() {
+    use rustix::process::{Pid, Signal, kill_process};
+    use std::os::unix::fs::PermissionsExt;
+    use talaria_workflow::runner::{
+        RunStatus, discover_runs,
+        execute::{prepare_new_with_services, spawn_detached},
+        runs::runner_alive,
+    };
+
+    let h = Harness::new("return 1;");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let prepared = runtime
+        .block_on(prepare_new_with_services(
+            &h.request(),
+            services(&h.wire, true),
+            &mut |_| {},
+        ))
+        .unwrap_or_else(|exit| panic!("{:?}", exit.problems));
+    let folder = prepared.dir.path().to_owned();
+    let status = || {
+        let rows = discover_runs(&h.runs);
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        rows[0].status
+    };
+    // The folder exists and nothing has opened its journal: the launcher holds the lock.
+    assert_eq!(status(), RunStatus::Starting);
+    assert!(runner_alive(&folder).unwrap());
+    // A stand-in for the runner: it takes what it is given as standard input and waits.
+    let runner = h.root.join("runner.sh");
+    fs::write(&runner, "#!/bin/sh\nexec sleep 600\n").unwrap();
+    fs::set_permissions(&runner, fs::Permissions::from_mode(0o755)).unwrap();
+    let pid = spawn_detached(prepared, &runner, &[]).unwrap();
+    // The launcher (this test) is still here and holds nothing; the runner holds the lock.
+    assert_eq!(status(), RunStatus::Starting);
+    kill_process(
+        Pid::from_raw(i32::try_from(pid).unwrap()).unwrap(),
+        Signal::KILL,
+    )
+    .unwrap();
+    wait_for(|| status() == RunStatus::Interrupted);
+    assert!(!runner_alive(&folder).unwrap());
 }
 
 #[test]
@@ -2038,7 +2319,7 @@ fn stop_reports_a_run_the_budget_ended_while_waiting() {
     let stop = request_stop(
         dir.path(),
         dir.path().to_str().unwrap(),
-        Duration::from_secs(5),
+        budget(Duration::from_secs(5)),
     );
     finisher.join().unwrap();
     assert_eq!(
@@ -2814,7 +3095,11 @@ fn parallel_waiters_are_queued_and_cancelled_by_stop() {
         .filter(|a| a.state == AgentState::Queued)
         .map(|a| a.key.clone())
         .collect();
-    let stop = request_stop(&h.runs, folder.to_str().unwrap(), Duration::from_secs(5));
+    let stop = request_stop(
+        &h.runs,
+        folder.to_str().unwrap(),
+        budget(Duration::from_secs(5)),
+    );
     assert_eq!(stop, StopExit::Stopped);
     let (exit, _) = worker.finish();
     assert_eq!(exit.code, 3);
@@ -2849,7 +3134,7 @@ fn paused_runner_journals_the_gate_once_and_its_lock_keeps_the_view_answered() {
     let (dir, mut view, mut offset) = progress_view(&folder);
     write_pause(&folder);
     let start = Instant::now();
-    let until = start + Duration::from_secs(12);
+    let until = start + budget(Duration::from_secs(12));
     let mut released = false;
     while Instant::now() < until {
         if !released && start.elapsed() >= Duration::from_millis(400) {

@@ -2,6 +2,189 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-06 — A call to a Unix-only function must be gated where it is called
+
+**Evidence.** `StartLock::take` carried `#[cfg(unix)]`, and `RunDir::build` called it behind
+a runtime `if starting`, so no platform but Unix could compile the crate. CI builds Linux and
+macOS only and passed. Review traced it from source. It was then reproduced on Linux by making
+every `cfg(unix)` in the crate false and every `cfg(not(unix))` true and running
+`cargo check -p talaria-workflow --lib --tests`: one error, `E0599` at the call. With the call
+gated the same check exits 0
+([run_dir.rs](../../crates/talaria-workflow/src/journal/run_dir.rs)).
+
+**Mechanism.** A runtime condition removes nothing at compile time: both arms are compiled on
+every platform. That check stands in for a missing runner only in part: code under
+`cfg(windows)` and the Windows standard library are still never compiled by it.
+
+**Generalizable rule.** Gate a call with the same `cfg` as the function it calls, and when CI
+has no runner for a platform, type-check that platform's configuration by flipping the `cfg`.
+
+## 2026-12-06 — Lock a marker file before it has its name
+
+**Evidence.** The start lock was created as `start.lock` and locked a moment later. Review
+paused the creating process between those two steps and the listing reported the new run as
+`unreadable`, `missing manifest.json`. The file is now created under a temporary name, locked,
+and renamed; `a_start_lock_is_held_before_a_reader_can_find_it` stops in that same interval
+and finds no run listed, then `starting` from the rename on
+([run_dir.rs](../../crates/talaria-workflow/src/journal/run_dir.rs)). The lock is also tested
+on a plain file only: with a named pipe at `start.lock` the listing waited for a writer, and
+with a link there it reported another file's lock; both failed first in
+[runner_runs.rs](../../crates/talaria-workflow/tests/integration/runner_runs.rs).
+
+**Mechanism.** Creating a file and locking it are two system calls, and a reader can run
+between them. A lock belongs to the open file and stays with it through a rename, and a
+rename is one step, so the name first appears on a file that is already locked.
+
+**Generalizable rule.** Publish a lock file by renaming it into place after it is locked, and
+open a path that others can fill without following a link or waiting on a pipe.
+
+## 2026-12-06 — A line inside a file name is not a new message because it starts like one
+
+**Evidence.** A nested repository named `docs`, a newline, `warning: draft` vanished from the
+skipped paths on Git 2.43.0 and 2.53.0: no note, nothing in the commit message. The parser
+ended a name at any line starting `error: `, `warning: ` or `fatal: `. It now ends one only
+where a line opens one of the messages it reads, and
+`a_name_whose_second_line_reads_like_a_git_message_is_kept_whole` and the real-Git test cover
+both outputs ([save.rs](../../crates/talaria-workflow/src/worktree/git/save.rs)).
+
+**Mechanism.** Git prints the name raw, so its lines are indistinguishable from other output
+by a prefix alone. Only a name holding the complete opening of one of the parsed messages is
+still ambiguous, and that case is left unrecognised.
+
+**Generalizable rule.** When a tool prints an unescaped name inside a message, delimit by the
+complete message forms you parse, never by a generic line prefix.
+
+## 2026-12-06 — Stop a background writer before measuring where its output ends
+
+**Evidence.** `runner_execute::resume_does_not_rerun_finished` failed on
+`assertion failed: attach < poll` in 22 of 1,800 runs built from `main` at `60041987`, with
+eight copies running at once. With the snapshot of sent frames taken after the first runner
+is stopped, 800 of 800 runs passed beside 9 failures in 800 runs from `main` under the same
+load ([runner_execute.rs](../../crates/talaria-workflow/tests/integration/runner_execute.rs)).
+
+**Mechanism.** The first runner asks for its turn's receipt every 20 ms until it is stopped.
+The test recorded how many frames had been sent, then stopped that runner, and read every
+later frame as the resumed runner's. A poll sent between those two steps looked like the
+resumed runner polling before it had reattached.
+
+**Generalizable rule.** Stop a background writer before measuring where its output ends;
+a snapshot taken while it still runs is not its last word.
+
+## 2026-12-06 — Git before 2.53 reports an unborn nested repository in one line, and prints its name as it is
+
+**Evidence.** On Git 2.43.0, `LC_ALL=C git add --all --ignore-errors -- :/` over a worktree
+holding nested repositories with no commit wrote exactly one line for each and exited 1:
+`error: 'nested/' does not have a commit checked out`. Issue #815 records that Git 2.53 and
+later add `error: unable to index file 'nested/'` after it (upstream Git commit `6fe288bfbc`);
+that second line was the only form the parser knew, so the save reported nothing skipped on
+the older Git and `a_path_git_cannot_read_is_left_out_and_everything_else_is_saved` failed
+there. Git 2.53.0, built from source during review, printed both lines for the same folder,
+and the save tests pass against it.
+The same run with folders named `qu'ote`, a name holding a tab, and a name holding a double
+quote, a backslash and a newline printed each name raw between the single quotes, with no
+C-style quoting. The parser and its tests are in
+[save.rs](../../crates/talaria-workflow/src/worktree/git/save.rs).
+
+**Mechanism.** These diagnostics write the name as it is; they do not go through the quoting
+that `git status` and `git ls-files` apply to odd names (observed, not read from Git's
+source). A parser test that feeds both lines together passes on every Git and hides the older
+Git's single line. Unquoting a name that was never quoted would misname a folder whose real
+name starts with a double quote.
+
+**Generalizable rule.** Parse a tool's diagnostics from what each supported version actually
+prints, captured from a real run, and test every version's form on its own.
+
+## 2026-12-06 — A file lock belongs to the open file, so a child can inherit it and a reader's test can block its taker
+
+**Evidence.** Issue #817: a new detached run listed as `interrupted` until its child took the
+journal lock. The run folder now holds a `start.lock` that the launcher locks and hands to the
+child as standard input.
+`a_detached_run_lists_as_starting_until_its_runner_opens_the_journal` holds two real runners
+before they open the journal and reads `starting`, then `interrupted` for the one killed
+there and `running` for the other
+([workflow_cli_mock.rs](../../crates/talaria-cli/tests/integration/workflow_cli_mock.rs));
+`a_detached_runner_that_dies_while_starting_leaves_an_interrupted_run_under_a_live_launcher`
+covers a launcher that lives on
+([runner_execute.rs](../../crates/talaria-workflow/tests/integration/runner_execute.rs)).
+
+**Mechanism.** `File::lock` on Unix is `flock`, which locks the open file description. A
+child that receives that description keeps the lock after the parent closes its own
+descriptor, and the kernel frees it when the last holder exits, so no process id has to be
+trusted. Three details follow. `std::process::Command` owns the file given as standard input,
+so the launcher's copy stays open until the `Command` is dropped. The child's descriptor 0
+stays open for its whole life, so closing a duplicate does not unlock: the child must call
+`unlock`. A reader tests the lock by taking it shared for an instant, so the launcher must
+take it with the waiting `lock`, because `try_lock` can lose to a reader and fail a healthy
+launch.
+
+**Generalizable rule.** To show that a process is alive without trusting its id, give it a
+locked file to hold; unlock it explicitly, and take it with a waiting lock wherever readers
+probe the same file.
+
+## 2026-12-06 — Two readers on one named pipe cannot be let through one at a time
+
+**Evidence.** The first draft of the detached `starting` test held both launches on one named
+pipe that stood in for the roster file. The write meant for the second launching command went
+to the first run's waiting runner instead, the second command never got its roster, and the
+test ran for ten minutes until it was stopped. One pipe per launch fixed it
+([workflow_cli_mock.rs](../../crates/talaria-cli/tests/integration/workflow_cli_mock.rs)).
+
+**Mechanism.** Opening a pipe for writing completes as soon as any reader has it open, and
+the bytes go to whichever reader reads first. Nothing ties a write to the reader it was meant
+for.
+
+Opening the pipe to write is a wait as well: it lasts until a reader has the pipe open, and
+for ever once that reader has died. Review found the fixture's cleanup joining a thread stuck
+there. The fixture now opens the pipe without waiting (`ENXIO` while no reader has it) and
+tries again until a reader is there, the fixture is dropped or a minute has passed. It also
+kills its runner once only, from a process id it read at launch: a number read again after
+the process has gone may belong to another process.
+
+**Generalizable rule.** When a test pauses real processes on a named pipe, give each process
+its own pipe and bound every wait on a child, the open of the pipe included.
+
+## 2026-12-06 — A session is ended only after the record that explains its end is on disk, and a failed end must not hold up the others
+
+**Evidence.** Issue #818 measured a confirmed `workflow stop` that sent no `session.detach`:
+Hermes kept the stopped session open for about 300 seconds and then ended it as
+`ws_orphan_reap`. The stop now sends one detach for each
+session after that session's `turn_settled` record is written
+([execute.rs](../../crates/talaria-workflow/src/runner/execute.rs),
+[durable.rs](../../crates/talaria-workflow/src/journal/durable.rs)). The independent tests in
+[v096_workflow_lifecycle.rs](../../crates/talaria-workflow/tests/v096_workflow_lifecycle.rs)
+read the journal at the moment the detach reaches the gateway. Removing the rule for a runner
+that holds no subscription made
+`a_resumed_runner_that_follows_no_session_sends_no_detach_and_reports_none` fail with the note
+`session.detach: this connection holds no subscription`.
+
+**Mechanism.** The detaches run as tasks beside the loop that confirms the other sessions,
+each bounded by the stop's deadline and all joined before the journal closes. Waited on in
+line, one detach the gateway never answers would use up the deadline and leave sessions that
+did settle recorded as unconfirmed. A resumed runner asked to end a session it never followed
+again has no subscription to give up; the port refuses before sending anything, and reporting
+that as a session left open would be false.
+
+**Generalizable rule.** Order a teardown call after the durable record it depends on, run it
+beside the remaining work under the same deadline, and tell "nothing of mine to release"
+apart from a release that failed.
+
+## 2026-12-06 — A test filter that matches nothing passes
+
+**Evidence.** `cargo test -p talaria-cli --test integration -- workflow_cli_mock` printed
+`running 0 tests` and exited 0 with 157 tests filtered out. The file
+`workflow_cli_mock.rs` is included into the `workflow_cli` module only under the
+`workflow-mock` feature
+([workflow_cli.rs](../../crates/talaria-cli/tests/integration/workflow_cli.rs)), so its tests
+are named `workflow_cli::...` and exist only with
+`cargo test -p talaria-cli --features workflow-mock --test integration -- workflow_cli::`.
+
+**Mechanism.** A filter is matched against test names, not file names, and Cargo reports
+success when nothing matches. A file pulled in with `include!` under a feature contributes
+neither its file name nor, without the feature, any test.
+
+**Generalizable rule.** Read the count of tests a verification command ran before taking its
+exit code as evidence.
+
 ## 2026-12-06 — Diagnostics on a timed path must not wait for the disk, and a bounded flush is not a correctness check
 
 **Evidence.** Issue #814. The recovery test in `crates/talaria-app/tests/integration/acp_wire.rs` timed out in five of ten workspace runs because the application and the scripted agent each created and synced one file per trace event inside the timed exchange. `crates/talaria-app/src/acp/fixture_trace.rs` now keeps at most 32 events in memory and publishes one file per process when its guard drops; `agent_trace_stays_in_memory_until_the_agent_ends` failed before the change with four files present mid-exchange. In `crates/hermes-client/tests/redaction_properties.rs` the per-case `assert!(writer.flush_within(Duration::from_secs(2)))` failed two of ten runs without reading the recording; the test now finishes the writer once, reports its error, and checks all 32 request and reply pairs and every event and blob. Its run time fell from 8.58 s to 1.74 s on the same host.
