@@ -152,6 +152,12 @@ struct Authoring {
     interactive_plan: bool,
 }
 
+pub(crate) struct AuthoringFinished {
+    pub submission_id: String,
+    pub end: AuthoringEnd,
+    pub line: Option<String>,
+}
+
 /// A script an earlier routed turn wrote and asked to start, and how long building it took.
 #[derive(Debug, Clone)]
 struct Carried {
@@ -428,13 +434,13 @@ impl HivecodeService {
     }
     /// Follow the routed turn: note when it starts, and when it ends give the one line it
     /// leaves in the transcript.
-    pub fn observe_authoring(
+    pub(crate) fn observe_authoring(
         &mut self,
         session: &SessionId,
         cells: &[Cell],
         turn: &TurnState,
         now_ms: u64,
-    ) -> Option<String> {
+    ) -> Option<AuthoringFinished> {
         let running = *turn == TurnState::Running;
         let queue = self.authoring.get_mut(session)?;
         let Some(started_ms) = queue.front()?.started_ms else {
@@ -461,15 +467,24 @@ impl HivecodeService {
         if queue.is_empty() {
             self.authoring.remove(session);
         }
-        let at = authoring.cell(cells)?;
         let end = match turn {
             TurnState::Finished(TurnOutcome::Completed) => AuthoringEnd::Completed,
             TurnState::Finished(TurnOutcome::Interrupted) => AuthoringEnd::Interrupted,
             _ => AuthoringEnd::Failed,
         };
+        let finish = |line| {
+            Some(AuthoringFinished {
+                submission_id: authoring.submission_id.clone(),
+                end,
+                line,
+            })
+        };
         if authoring.interactive_plan && end == AuthoringEnd::Completed {
-            return None;
+            return finish(None);
         }
+        let Some(at) = authoring.cell(cells) else {
+            return finish(None);
+        };
         let progress = authoring.progress(cells, at);
         let elapsed_ms = authoring.elapsed_ms(started_ms, now_ms);
         // A script written and not started waits for the person's answer: the next routed turn
@@ -510,7 +525,7 @@ impl HivecodeService {
                 self.ended_interrupted.insert(session.clone());
             }
         }
-        Some(line)
+        finish(Some(line))
     }
     /// The building block, while the routed turn runs and no run it started is tracked: from
     /// then on the run dock shows in its place.

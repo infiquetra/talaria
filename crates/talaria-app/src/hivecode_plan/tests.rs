@@ -383,17 +383,47 @@ fn failed_publication_cannot_replace_the_last_valid_review() {
     let (_dir, mut planner, owner) = fixture();
     let (_, first) = publish(&mut planner, &owner);
     key(&mut planner, &owner, InputCode::Char('c'));
-    let (path, _) = route(&mut planner, &owner);
+    let (path, text) = route(&mut planner, &owner);
+    planner.submitted(&owner, &text, "draft-turn");
     std::fs::write(
         path,
         serde_json::to_vec(&document(&owner.session_id)).unwrap(),
     )
     .unwrap();
-    planner.reject_publication(&owner);
+    assert!(matches!(
+        planner.turn_finished(&owner, "draft-turn", false),
+        Reply::None
+    ));
     assert!(matches!(planner.load(&owner, false), Reply::None));
     assert!(matches!(planner.load(&owner, true), Reply::Redraw));
     let Surface::Edit(view) = planner.view(&owner).unwrap() else {
         panic!("expected previous plan")
     };
     assert_eq!(view.revision, revision(&first));
+}
+
+#[test]
+fn an_earlier_turn_cannot_open_or_reject_the_next_draft() {
+    let (_dir, mut planner, owner) = fixture();
+    let (_, old) = route(&mut planner, &owner);
+    let (path, new) = route(&mut planner, &owner);
+    planner.submitted(&owner, &new, "next-turn");
+    planner.submitted(&owner, &old, "previous-turn");
+    std::fs::write(
+        &path,
+        serde_json::to_vec(&document(&owner.session_id)).unwrap(),
+    )
+    .unwrap();
+
+    assert!(matches!(
+        planner.turn_finished(&owner, "previous-turn", false),
+        Reply::None
+    ));
+    assert!(matches!(
+        planner.turn_finished(&owner, "previous-turn", true),
+        Reply::None
+    ));
+    assert!(planner.view(&owner).is_none());
+    let load = job(planner.turn_finished(&owner, "next-turn", true));
+    assert!(matches!(finish(&mut planner, &owner, load), Reply::Redraw));
 }

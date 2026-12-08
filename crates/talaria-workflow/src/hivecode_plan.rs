@@ -166,6 +166,10 @@ impl HivecodePlan {
             .collect();
         let meta = json!({"name": self.name, "description":self.description, "phases": phases});
         let mut script = format!("export const meta = {meta};\n");
+        // Keep the approved inputs inside the same hashed source as the runner calls. The
+        // manifest's copy is for display and cannot change the inputs on detach or resume.
+        let nodes = serde_json::to_string(&self.nodes).map_err(|e| e.to_string())?;
+        script.push_str(&format!("const nodes = {nodes};\n"));
         script.push_str(include_str!("hivecode_plan.js"));
         for i in order {
             let node = &self.nodes[i];

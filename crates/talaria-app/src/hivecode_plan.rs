@@ -74,6 +74,7 @@ struct Binding {
 
 struct Draft {
     binding: Binding,
+    submission_id: Option<String>,
     review: Option<Review>,
     busy: bool,
     approved: Option<String>,
@@ -224,12 +225,47 @@ impl Planner {
                     owner: owner.clone(),
                     path,
                 },
+                submission_id: None,
                 review: previous,
                 busy: false,
                 approved: None,
                 rejected: false,
             },
         );
+    }
+
+    /// Match the original handoff, not a later draft submitted while this one resolves.
+    pub(crate) fn submitted(&mut self, owner: &RowKey, text: &str, submission_id: &str) {
+        if let Some(draft) = self.drafts.get_mut(owner)
+            && talaria_core::hivecode::has_plan_instruction(text)
+            && text.contains(&format!(
+                "Publish the plan only to {}",
+                path_argument(&draft.binding.path)
+            ))
+        {
+            draft.submission_id = Some(submission_id.to_owned());
+        }
+    }
+
+    pub(crate) fn turn_finished(
+        &mut self,
+        owner: &RowKey,
+        submission_id: &str,
+        completed: bool,
+    ) -> Reply {
+        let Some(draft) = self
+            .drafts
+            .get_mut(owner)
+            .filter(|draft| draft.submission_id.as_deref() == Some(submission_id))
+        else {
+            return Reply::None;
+        };
+        draft.submission_id = None;
+        if !completed {
+            draft.rejected = true;
+            return Reply::None;
+        }
+        self.load(owner, false)
     }
 
     pub(crate) fn load(&mut self, owner: &RowKey, reopen: bool) -> Reply {
@@ -264,17 +300,6 @@ impl Planner {
             reopen,
             previous: draft.review.is_some(),
         })
-    }
-
-    pub(crate) fn reject_publication(&mut self, owner: &RowKey) {
-        if let Some(draft) = self.drafts.get_mut(owner)
-            && draft
-                .review
-                .as_ref()
-                .is_none_or(|review| review.source.path != draft.binding.path)
-        {
-            draft.rejected = true;
-        }
     }
 
     pub(crate) fn input(&mut self, owner: &RowKey, input: Input) -> Reply {
@@ -444,12 +469,14 @@ impl Planner {
     }
 
     pub(crate) fn refused(&mut self, submission_id: &str) {
-        if let Some(draft) = self
-            .drafts
-            .values_mut()
-            .find(|draft| draft.approved.as_deref() == Some(submission_id))
-        {
-            draft.approved = None;
+        for draft in self.drafts.values_mut() {
+            if draft.approved.as_deref() == Some(submission_id) {
+                draft.approved = None;
+            }
+            if draft.submission_id.as_deref() == Some(submission_id) {
+                draft.submission_id = None;
+                draft.rejected = true;
+            }
         }
     }
 }
@@ -529,7 +556,7 @@ impl Review {
         let hint = if self.editor.dirty {
             "Describe changes to revise the saved plan. Use /hivecode plan to reopen and save your edits."
         } else {
-            "Type yes to approve this revision, describe changes to revise it, or use /hivecode plan to open the planner."
+            "Type yes to approve this revision or describe changes to revise it. Use /hivecode plan to inspect the full prompts and expected results."
         };
         let mut lines = vec![title];
         if !self.editor.dirty {
@@ -540,8 +567,13 @@ impl Review {
                     format!(" · after {}", node.depends_on.join(", "))
                 };
                 lines.push(format!(
-                    "{} ({}) · {} on {} · {} effort{after}",
-                    node.title, node.id, node.model, node.provider, node.effort
+                    "{} ({}) · {} on {} · {} effort · tools: {}{after}",
+                    node.title,
+                    node.id,
+                    node.model,
+                    node.provider,
+                    node.effort,
+                    node.toolsets.join(", ")
                 ));
             }
         }

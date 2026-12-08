@@ -33,7 +33,7 @@ Use G to switch between the map and the form at the current assignment.
 
 Press Esc to return to chat. Describe the change you want there, or use `/hivecode plan` to
 reopen the draft. For example, ask Hivecode to split a test assignment or change its reviewer's
-model. Hivecode starts from your last saved edits and reopens the graph when it publishes
+model. Hivecode starts from your last saved edits and reopens the planner when it publishes
 the revision, including when you originally chose chat review.
 Refresh an older installed workflow skill with `/hivecode reinstall` to load the planner
 instructions. A remote gateway keeps its workflow files on the gateway host.
@@ -43,6 +43,9 @@ The draft is a `.plan.json` file. To check a draft without starting any subagent
 `plan_revision`. To launch that revision, use
 `talaria workflow run <plan-path> --plan-revision <revision> --profile <profile>`.
 If anyone edits the file after review, check the updated draft and approve it again.
+The revision verifies the bytes, not who approved them. The lead must still wait for the
+operator's explicit approval for each run. Anyone who can run the local command can calculate
+the digest, and a worktree separates edits but does not sandbox the assigned tools.
 
 Open the running workflow and select an assignment to inspect it before its agent starts.
 Press `d` for the full prompt, expected result, prerequisite assignments, tools and staffing.

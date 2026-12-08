@@ -5280,16 +5280,28 @@ fn authoring_effects(state: &mut AppState) -> Vec<AppEffect> {
         return Vec::new();
     };
     let session = SessionId::new(opened.session_id.clone());
-    state
-        .hivecode
-        .observe_authoring(
-            &session,
-            opened.state.cells(),
-            opened.state.turn(),
-            state.now_ms,
-        )
+    let finished = state.hivecode.observe_authoring(
+        &session,
+        opened.state.cells(),
+        opened.state.turn(),
+        state.now_ms,
+    );
+    let Some(finished) = finished else {
+        return Vec::new();
+    };
+    let mut effects = finished
+        .line
         .map(|line| vec![notice_lines(&line), AppEffect::Redraw])
-        .unwrap_or_default()
+        .unwrap_or_default();
+    if let Some(owner) = plan_owner(state) {
+        let reply = state.planner.turn_finished(
+            &owner,
+            &finished.submission_id,
+            finished.end == talaria_core::hivecode::authoring::AuthoringEnd::Completed,
+        );
+        effects.extend(planner_reply(state, reply));
+    }
+    effects
 }
 
 fn attention_snapshot(state: &AppState) -> crate::comforts::AttentionSnapshot {
@@ -6784,7 +6796,7 @@ fn local_effect(
     }
     if action == LocalAction::Hivecode {
         if argument.trim().eq_ignore_ascii_case("plan") {
-            return load_hivecode_plan(state, true);
+            return open_hivecode_plan(state);
         }
         if argument.trim().eq_ignore_ascii_case("off")
             && let Some(owner) = plan_owner(state)
@@ -8329,20 +8341,18 @@ fn plan_owner(state: &AppState) -> Option<RowKey> {
     foreground_row(state)
 }
 
-fn load_hivecode_plan(state: &mut AppState, reopen: bool) -> Vec<AppEffect> {
-    if reopen && turn_running(state) {
+fn open_hivecode_plan(state: &mut AppState) -> Vec<AppEffect> {
+    if turn_running(state) {
         return vec![notice_lines(
             "Wait for the lead's turn to finish before opening the plan.",
         )];
     }
     let reply = if let Some(owner) = plan_owner(state) {
-        state.planner.load(&owner, reopen)
-    } else if reopen {
+        state.planner.load(&owner, true)
+    } else {
         crate::hivecode_plan::Reply::Notice(
             "Hivecode plan review needs an attached local session.".into(),
         )
-    } else {
-        crate::hivecode_plan::Reply::None
     };
     planner_reply(state, reply)
 }
@@ -8432,6 +8442,9 @@ fn apply_hivecode(
             Action::Notice(text) => effects.push(notice_lines(&text)),
             Action::SubmitCommand { text, display, .. } => {
                 let submission_id = state.next_submission_id();
+                if let Some(owner) = plan_owner(state) {
+                    state.planner.submitted(&owner, &text, &submission_id);
+                }
                 // Every routed prompt, whole skill or reminder, watches for the run it may start.
                 if let Some(opened) = state.opened.as_ref() {
                     let session = SessionId::new(opened.session_id.clone());
@@ -11958,8 +11971,6 @@ fn link_event(state: &mut AppState, event: LinkEvent) -> Vec<AppEffect> {
                 })
                 .flatten();
                 let turn_running = *opened.state.turn() == TurnState::Running;
-                let published = *opened.state.turn()
-                    == TurnState::Finished(talaria_core::session::TurnOutcome::Completed);
                 // The same key `foreground_row` gives, built here while the session is borrowed.
                 let row = RowKey {
                     profile: state
@@ -12032,11 +12043,6 @@ fn link_event(state: &mut AppState, event: LinkEvent) -> Vec<AppEffect> {
                     },
                 ));
                 if completed {
-                    if published {
-                        effects.extend(load_hivecode_plan(state, false));
-                    } else if let Some(owner) = plan_owner(state) {
-                        state.planner.reject_publication(&owner);
-                    }
                     // Hermes pushes no event when an approval setting changes, so a finished
                     // turn reads both again (#237).
                     effects.extend(permissions(
@@ -22031,7 +22037,8 @@ mod hivecode_visibility_tests {
         let mut state = opened("session");
         state.planner.setup(home.path()).unwrap();
         turn_on(&mut state, "session");
-        let dispatched = enter(&mut state, "Fix the parser");
+        let typed = "Fix the parser";
+        let dispatched = enter(&mut state, typed);
         let command = dispatched
             .iter()
             .find_map(|effect| match effect {
@@ -22050,6 +22057,17 @@ mod hivecode_visibility_tests {
                  "model":"m", "provider":"p", "effort":"medium", "toolsets":["file"], "depends_on":[]}
             ]
         })).unwrap();
+        update(
+            &mut state,
+            AppMessage::HivecodeDone {
+                session: SessionId::new("session"),
+                original_text: typed.into(),
+                restore_text: None,
+                outcome: Ok(
+                    json!({"type":"skill", "name":"talaria-workflows", "message":expanded(command.strip_prefix("/talaria-workflows ").unwrap())}),
+                ),
+            },
+        );
         std::fs::write(path, &bytes).unwrap();
         let complete = turn(&mut state, "complete");
         let job = complete

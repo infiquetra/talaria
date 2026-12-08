@@ -63,6 +63,18 @@ fn publish_plan(
         })
         .expect("new session-bound draft destination");
     std::fs::write(path, document.to_string()).unwrap();
+    // The mock admits each new prompt under a different id. Replay the recorded
+    // turn with that id so a second prompt does not look like the first turn.
+    let admission = format!("adm-{}", nth + 1);
+    let frames = ["message.start", "message.complete"]
+        .into_iter()
+        .map(|kind| {
+            let mut frame = fixture_event(Fixture::PlainAnswer, kind);
+            frame["params"]["admission_id"] = json!(admission);
+            frame
+        })
+        .collect();
+    gateway.queue_replay_after("prompt.submit", frames);
     gateway.release("prompt.submit");
     path.to_path_buf()
 }
@@ -79,13 +91,6 @@ fn open_review_choice(
     snapshot["prompts"] = json!([]);
     snapshot["running"] = json!(false);
     gateway.set_resume_snapshot(snapshot);
-    gateway.replay_after(
-        "prompt.submit",
-        vec![
-            fixture_event(Fixture::PlainAnswer, "message.start"),
-            fixture_event(Fixture::PlainAnswer, "message.complete"),
-        ],
-    );
     let mut terminal = Launch::new(home.path())
         .size(38, 136)
         .args(&["--hivecode", "--resume", &id, "--profile", "fixture"])

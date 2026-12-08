@@ -341,6 +341,31 @@ fn request_script(
     })?;
     Ok((source, parsed))
 }
+
+fn stored_script(
+    dir: &RunDir,
+    hash: &str,
+    output: &mut Output<'_>,
+) -> Result<(String, ParsedScript), i32> {
+    let path = dir.path().join("scripts").join(format!("{hash}.js"));
+    if !path.is_file() {
+        output.diagnostic(format!(
+            "stored script for run {} is missing: scripts/{hash}.js",
+            dir.run_id().as_str()
+        ));
+        return Err(2);
+    }
+    let result = read_script(&path, output)?;
+    if dir.manifest().approval_policy["hivecode_plan"] == true
+        && crate::hivecode_plan::revision(result.0.as_bytes())
+            != dir.manifest().workflow.script_sha256
+    {
+        output.diagnostic("the stored Hivecode plan script changed after approval");
+        return Err(2);
+    }
+    Ok(result)
+}
+
 async fn prepare(
     req: &RunRequest,
     args: Option<Value>,
@@ -599,6 +624,10 @@ async fn resume(
             2
         })?;
         output.run_id = Some(dir.run_id().as_str().into());
+        if req.script.is_some() && dir.manifest().approval_policy["hivecode_plan"] == true {
+            output.diagnostic("resume the approved Hivecode plan without a replacement script");
+            return Err(2);
+        }
         let mut probe = runs::probe_lock(&path).map_err(|e| {
             output.diagnostic(format!("lock probe failed: {e}"));
             1
@@ -679,10 +708,6 @@ async fn resume(
             return Ok(None);
         }
         let (source, parsed) = if let Some(script) = &req.script {
-            if dir.manifest().approval_policy["hivecode_plan"] == true {
-                output.diagnostic("resume the approved Hivecode plan without a replacement script");
-                return Err(2);
-            }
             let result = read_script(script, &mut output)?;
             dir.store_script(&result.0).map_err(|e| {
                 output.diagnostic(e.to_string());
@@ -693,15 +718,7 @@ async fn resume(
             let hash = fold
                 .latest_script
                 .unwrap_or_else(|| dir.manifest().workflow.script_sha256.clone());
-            let path = path.join("scripts").join(format!("{hash}.js"));
-            if !path.is_file() {
-                output.diagnostic(format!(
-                    "stored script for run {} is missing: scripts/{hash}.js",
-                    dir.run_id().as_str()
-                ));
-                return Err(2);
-            }
-            read_script(&path, &mut output)?
+            stored_script(&dir, &hash, &mut output)?
         };
         let mut launch: LaunchFile =
             files::read_json(&dir.path().join("launch.json")).map_err(|e| {
@@ -927,12 +944,8 @@ pub async fn run_child_with_options(
                 2
             })?;
         }
-        let (source, parsed) = read_script(
-            &dir.path()
-                .join("scripts")
-                .join(format!("{}.js", dir.manifest().workflow.script_sha256)),
-            &mut output,
-        )?;
+        let (source, parsed) =
+            stored_script(&dir, &dir.manifest().workflow.script_sha256, &mut output)?;
         let services = services::production_recording(
             options.record.as_deref(),
             &dir.manifest().profile,

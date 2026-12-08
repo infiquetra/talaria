@@ -35,6 +35,8 @@ only needs an answer. When the operator approves a specific revision, pass that 
 `workflow run <plan-path> --plan-revision <digest>` using the profile, budget, and background
 execution rules in the main skill. For approval in chat, include the SHA-256 hash of the draft's
 exact bytes in the proposal and retain it for the run. A changed draft requires a new review.
+Checking the draft or computing its hash does not count as approval. Never supply a revision
+the operator has not approved, substitute a script for a plan, or reuse an earlier approval.
 
 Use tiers only after roster validation. Each reader is told not to edit, and every code worker gets a separate worktree. A null result means that agent failed: name it in the final result or retry it, and never drop it silently. Any schema field a script tests or branches on lists its allowed words with `enum`, and the prompt names the same words (see "Status words" in script-api.md). Leave `maxTurns` out of every call. A new project folder outside a git repository first needs one unisolated agent that runs `git init` and an initial commit; see "New project" in script-api.md.
 

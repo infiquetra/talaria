@@ -1,4 +1,3 @@
-const nodes = args.hivecode_plan.nodes;
 const tasks = new Map();
 function schedule(node, run) {
   const parents = node.depends_on.map(id => tasks.get(id));
