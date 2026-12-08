@@ -1,5 +1,5 @@
 //! Windowed alternate-screen progress presentation. Untrusted content stays literal.
-mod map;
+pub(crate) mod map;
 mod overview;
 
 use crate::{activity::FRAME_MS, checklist::cut_to_width, history::sanitize, theme::Motion};
@@ -417,7 +417,11 @@ impl WorkflowView {
         } else if state.evidence.is_some() {
             " Workflow evidence "
         } else if details.is_some() {
-            "Workflow agent details"
+            if state.selected_assignment().is_some() {
+                "Planned assignment"
+            } else {
+                "Workflow agent details"
+            }
         } else if overview.is_some() {
             " Workflow run "
         } else {
@@ -920,6 +924,30 @@ fn agent_preview(state: &ProgressState, agent: &AgentNode) -> Vec<String> {
 }
 
 fn detail_lines(state: &ProgressState, width: u16) -> Vec<String> {
+    if let Some(node) = state.selected_assignment() {
+        return [
+            node.title.clone(),
+            format!("Node {}", node.id),
+            format!(
+                "Model {} on {} · {} effort",
+                node.model, node.provider, node.effort
+            ),
+            format!(
+                "Prerequisites: {}",
+                if node.depends_on.is_empty() {
+                    "none".into()
+                } else {
+                    node.depends_on.join(", ")
+                }
+            ),
+            format!("Tools: {}", node.toolsets.join(", ")),
+            format!("Assignment: {}", node.prompt),
+            format!("Expected result: {}", node.expected_result),
+        ]
+        .into_iter()
+        .flat_map(|line| crate::history::word_wrapped(&line, width))
+        .collect();
+    }
     let Some(agent) = selected_agent(state) else {
         return Vec::new();
     };
@@ -1294,6 +1322,11 @@ fn node_line(s: &ProgressState, node: &NodeKey) -> String {
             .iter()
             .find(|p| &p.workflow_path == path && &p.title == title)
             .map(|p| {
+                if let Some(node) = &p.assignment
+                    && p.counts.total == 0
+                {
+                    return format!("{} · not started · {} · {}", title, node.model, node.effort);
+                }
                 format!(
                     "{} · agents {}/{}{}",
                     title,
@@ -1470,7 +1503,7 @@ pub fn picker_row(row: &talaria_workflow::runner::RunSummary) -> String {
     )
 }
 
-fn workflow_block<'a>(
+pub(crate) fn workflow_block<'a>(
     title: &'static str,
     theme: &WorkflowTheme,
     styles: Option<&'a crate::theme::surfaces::ViewStyles>,

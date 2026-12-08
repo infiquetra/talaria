@@ -21,6 +21,26 @@ fn homebrew_uses_the_reference_greens_for_the_draft_and_distinct_inks_for_focus(
 }
 
 #[test]
+fn homebrew_distinguishes_the_planning_roles_and_fills_the_focused_card() {
+    let resolved = support::resolve(Some(&builtin("homebrew").unwrap()));
+    for (token, ink) in [
+        ("workflow.plan.assignment", Color::Rgb(125, 211, 252)),
+        ("workflow.plan.join", Color::Rgb(214, 214, 0)),
+        ("workflow.plan.reference", Color::Rgb(214, 92, 255)),
+    ] {
+        assert_eq!(resolved.elements[token].fg, Some(ink));
+    }
+    let focus = resolved.elements["workflow.plan.focused"];
+    assert!(
+        focus
+            .add_modifier
+            .contains(ratatui::style::Modifier::REVERSED)
+    );
+    assert_eq!(focus.fg, Some(Color::Rgb(57, 255, 20)));
+    assert_eq!(focus.bg, Some(Color::Rgb(30, 30, 30)));
+}
+
+#[test]
 fn homebrew_uses_the_reference_purples_in_inline_and_workspace_cells() {
     use ratatui::{
         buffer::Buffer,

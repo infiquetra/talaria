@@ -518,6 +518,21 @@ microphone; a start that failed with 5025 may have.
 **Generalizable rule.** Confirm a release only from the reply that states it;
 keep every other reply, error and silence as its own unconfirmed outcome.
 
+## 2026-11-29 — A chat approval must identify the plan it reviews
+
+**Evidence** `crates/talaria-app/src/hivecode_plan/tests.rs` covers approval after
+the lead rewrites a draft, an unanswered revision request, and two profiles
+with the same session identifier.
+
+**Mechanism** Talaria gives each request its own draft path and checks the
+session identifier in the file. Local edits save to a separate file named for
+its content digest. Both review modes send the lead the approved path and the
+digest of the exact bytes. Asking for a revision clears the chat approval
+prompt while keeping the last valid draft available for review.
+
+**Generalizable rule** Bind approval to the bytes the operator reviewed and
+clear the approval prompt when the conversation moves back to drafting.
+
 ## 2026-11-29 — Record a heartbeat timeout before reconnecting
 
 **Evidence.** The heartbeat regression lets one silent connection reconnect,

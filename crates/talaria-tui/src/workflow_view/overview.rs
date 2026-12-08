@@ -367,15 +367,32 @@ pub(super) fn draw_inspector(
                     .map(|log| ("Latest workflow log", log.as_str()))
             }
             NodeKey::Phase { path, title } => {
-                if let Some(phase) = state
+                let phase = state
                     .progress
                     .phases
                     .iter()
-                    .find(|p| &p.workflow_path == path && &p.title == title)
-                {
+                    .find(|p| &p.workflow_path == path && &p.title == title);
+                if let Some(node) = phase.and_then(|p| p.assignment.as_ref()) {
+                    fields.push(("Model", node.model.clone()));
+                    fields.push(("Provider", node.provider.clone()));
+                    fields.push(("Effort", node.effort.clone()));
+                    fields.push((
+                        "Depends on",
+                        if node.depends_on.is_empty() {
+                            "None".into()
+                        } else {
+                            node.depends_on.join(", ")
+                        },
+                    ));
+                    fields.push(("Expected", node.expected_result.clone()));
+                    fields.push(("Tools", node.toolsets.join(", ")));
+                    Some(("Assignment", node.prompt.as_str()))
+                } else if let Some(phase) = phase {
                     fields.extend(count_fields(&phase.counts));
+                    None
+                } else {
+                    None
                 }
-                None
             }
             NodeKey::Child(path) => {
                 let mut counts = Counts::default();

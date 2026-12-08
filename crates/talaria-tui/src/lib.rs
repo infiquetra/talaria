@@ -17,6 +17,7 @@ pub mod fleet_view;
 mod footer;
 pub mod history;
 pub mod history_search;
+pub mod hivecode_plan;
 pub mod kanban_view;
 pub mod keys;
 pub mod launch_dialog;

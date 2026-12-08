@@ -72,6 +72,16 @@ impl RunProgress {
     pub fn from_records(manifest: &Manifest, lines: &[RecordLine]) -> Self {
         let mut result = Self::empty(manifest.workflow.name.clone());
         result.run.run_id = manifest.run_id.as_str().to_owned();
+        if manifest.approval_policy["hivecode_plan"] == true
+            && let Some(value) = manifest.args.as_ref().and_then(|a| a.get("hivecode_plan"))
+            && let Ok(plan) =
+                serde_json::from_value::<crate::hivecode_plan::HivecodePlan>(value.clone())
+        {
+            for node in plan.nodes {
+                let i = result.phase(&[], &node.title);
+                result.phases[i].assignment = Some(node);
+            }
+        }
         for line in lines {
             result.apply_inner(line);
         }
@@ -139,6 +149,7 @@ impl RunProgress {
         self.phase_indices.insert(id, i);
         self.phases.push(PhaseNode {
             title: title.into(),
+            assignment: None,
             workflow_path: path.to_vec(),
             agents: vec![],
             counts: Counts::default(),

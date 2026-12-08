@@ -6,6 +6,48 @@ uses the roster to choose configured tiers or models, proposes a workflow, asks 
 yes for that run, then runs it with the Talaria workflow runner. Trivial requests can be answered
 directly. A previous yes never authorizes another run.
 
+### Review and run a plan
+
+A Hivecode plan records each subagent's assignment, expected result, tools, model, provider
+and reasoning effort. A node's dependencies name the assignments whose results it will receive.
+Independent assignments can run concurrently within the runner's staffing limits.
+
+With a local gateway, Hivecode prepares the assignments before the review choice opens.
+Select **Auto-plan in chat** to review the lead's proposal in the conversation and type
+`yes` to approve that revision. Press **G** to open the graphical branch map, or select
+**Open populated planner** to use the form editor. In the form, Left and Right move between
+assignments. The overview lists each assignment with its
+prerequisites. Use Enter to edit a field, Ctrl+N to add an assignment or Ctrl+D to remove
+one. Ctrl+S saves edits. Ctrl+A followed by Enter approves the saved revision for one run.
+
+The branch map connects prerequisite assignments to the work that depends on them.
+The selected card has a solid highlight and a `>` beside its name. In Homebrew,
+assignments are cyan, joins with multiple prerequisites (`⋈`) are yellow, and
+references to a shared assignment (`↗`) are magenta.
+Up and Down select a card at the same level. Left folds a branch or moves to its parent.
+Right expands a branch or follows its first child. For an assignment with several
+prerequisites, each additional branch has a reference card. Right on a reference takes
+you to the shared assignment. The inspector shows the selected assignment's staffing,
+instructions, and dependencies. Enter opens its fields and Esc returns to the map.
+Use G to switch between the map and the form at the current assignment.
+
+Press Esc to return to chat. Describe the change you want there, or use `/hivecode plan` to
+reopen the draft. For example, ask Hivecode to split a test assignment or change its reviewer's
+model. Hivecode starts from your last saved edits and reopens the graph when it publishes
+the revision, including when you originally chose chat review.
+Refresh an older installed workflow skill with `/hivecode reinstall` to load the planner
+instructions. A remote gateway keeps its workflow files on the gateway host.
+
+The draft is a `.plan.json` file. To check a draft without starting any subagent, use
+`talaria workflow check <plan-path> --json`. The report includes the reviewed file's
+`plan_revision`. To launch that revision, use
+`talaria workflow run <plan-path> --plan-revision <revision> --profile <profile>`.
+If anyone edits the file after review, check the updated draft and approve it again.
+
+Open the running workflow and select an assignment to inspect it before its agent starts.
+Press `d` for the full prompt, expected result, prerequisite assignments, tools and staffing.
+The run keeps the approved assignments when you leave the view or resume the run later.
+
 Install the skill explicitly into a profile:
 
 ```sh
@@ -210,7 +252,8 @@ slash commands, and shell commands keep their existing behavior.
 The first routed prompt of a session in this Talaria process becomes
 `/talaria-workflows <original text>` on the normal command service. Only a skill directive named
 `talaria-workflows` is submitted, and Hermes's message, the whole skill with the request at its
-end, is sent byte for byte. Errors and collisions send no prompt and restore the original
+end, is sent byte for byte. On local sessions the request also gives the lead the draft path
+and the session that owns it. Errors and collisions send no prompt and restore the original
 composer text. Inner tabs and newlines remain in the message. Later routed prompts in the same
 conversation skip the command service: they send the typed text after one model-facing line
 saying that the workflow mode is on and the skill already loaded in the conversation applies.
@@ -260,7 +303,7 @@ as sent, and while one still waits in the queue the next routed prompt names the
 The line is for the model only: it never shows on screen, live or replayed, in the queue
 preview, or in an edit.
 
-The lead uses a listed built-in path or writes a draft script named `<name>.workflow` in the
+For script-based workflows, the lead uses a listed built-in path or writes a draft script named `<name>.workflow` in the
 drafts folder. The `.workflow` extension keeps Hermes's file-write lint, which checks `.js`
 files with `node --check` and flags the top-level `return` every workflow script ends with as
 `Illegal return statement`, from reporting an error on every draft; `talaria workflow run`
@@ -283,5 +326,5 @@ is a separate checkout, not a sandbox. Keep credentials out of script arguments 
 
 Talaria uses several configured models and providers through staffing tiers. Its toggle is
 `/hivecode` and `--hivecode`, rather than Claude Code's effort setting. A Hermes skill guides
-the lead, and the detached runner owns durable execution. Script structure is checked by the
-engine, while planning quality and asking before each run depend on the lead following the skill.
+the lead, and the detached runner owns durable execution. The engine checks script structure.
+For a Hivecode plan file, the runner also checks that its contents match the approved revision.

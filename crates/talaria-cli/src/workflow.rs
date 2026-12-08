@@ -156,7 +156,7 @@ pub enum WorkflowCommand {
     Roster(crate::workflow_roster::RosterArgs),
     /// List, show, install or check the workflows that ship with Talaria.
     Builtins(builtins::BuiltinArgs),
-    /// Start a workflow run from a script or a named workflow.
+    /// Start a workflow run from a script, a named workflow or an approved Hivecode plan.
     Run(RunArgs),
     /// Continue a run that stopped, using its saved journal.
     Resume(ResumeArgs),
@@ -222,6 +222,9 @@ pub struct CompileArgs {
 }
 #[derive(Clone, Debug, Args)]
 pub struct RunArgs {
+    /// SHA-256 of the reviewed .plan.json file, required when launching a Hivecode plan.
+    #[arg(long, conflicts_with_all = ["foreground_child", "args", "args_file"])]
+    pub plan_revision: Option<String>,
     #[arg(value_name="SCRIPT",value_parser=required_path,required_unless_present="foreground_child",conflicts_with="foreground_child")]
     pub script: Option<PathBuf>,
     #[arg(long, conflicts_with = "foreground_child")]
@@ -1737,6 +1740,28 @@ async fn run_command(args: RunArgs) -> u8 {
         ]);
     }
     let req = RunRequest {
+        approved_plan: if talaria_workflow::hivecode_plan::is_plan_path(&script) {
+            let Some(approved) = args.plan_revision.as_deref() else {
+                return fail(
+                    "review the plan and supply its --plan-revision before starting",
+                    2,
+                );
+            };
+            match talaria_workflow::hivecode_plan::read(&script) {
+                Ok((plan, revision)) if approved == revision => Some(Box::new(plan)),
+                Ok(_) => {
+                    return fail(
+                        "this plan changed after approval; review the current revision",
+                        2,
+                    );
+                }
+                Err(e) => return fail(e, 2),
+            }
+        } else if args.plan_revision.is_some() {
+            return fail("--plan-revision requires a .plan.json file", 2);
+        } else {
+            None
+        },
         script,
         args: input,
         profile: args.profile,

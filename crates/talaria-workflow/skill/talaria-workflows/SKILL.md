@@ -10,7 +10,7 @@ metadata:
     profile: "@@TALARIA_PROFILE@@"
 ---
 
-Use workflows for substantive changes, reviews, research, or parallel debugging. For trivial requests, answer directly.
+Use workflows for substantive changes, reviews, research, or parallel debugging. For trivial requests, answer directly. When Talaria supplies a Hivecode plan file, read the "Hivecode planner" section of references/examples.md. Follow that draft and approval flow in place of script authoring.
 
 Read the staffing and paths:
 

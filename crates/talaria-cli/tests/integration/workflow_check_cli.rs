@@ -18,6 +18,44 @@ fn talaria(args: &[&str], home: &Path) -> Output {
 }
 
 #[test]
+fn hivecode_plan_checks_all_nodes_and_refuses_changed_or_unapproved_drafts() {
+    use serde_json::json;
+    let t = tempfile::tempdir().unwrap();
+    let file = t.path().join("review.plan.json");
+    let path = file.to_str().unwrap();
+    let mut plan = json!({"name":"review","session_id":"fixture-session","description":"Review output","nodes":[
+        {"id":"read","title":"Read","prompt":"Read the input","expected_result":"Summary",
+         "depends_on":[],"model":"m","provider":"p","effort":"low","toolsets":["todo"]}
+    ]});
+    fs::write(path, plan.to_string()).unwrap();
+    let check = talaria(&["workflow", "check", path, "--json"], t.path());
+    let report: Value = serde_json::from_slice(&check.stdout).unwrap();
+    assert_eq!(report["probe"]["agent_calls"], 1, "{report}");
+    let revision = report["plan_revision"].as_str().unwrap();
+    assert_eq!(revision.len(), 64);
+    for args in [
+        vec!["workflow", "run", path],
+        vec!["workflow", "run", path, "--plan-revision", revision],
+    ] {
+        plan["nodes"][0]["effort"] = json!("high");
+        fs::write(path, plan.to_string()).unwrap();
+        let run = talaria(&args, t.path());
+        assert_eq!(run.status.code(), Some(2));
+        let diagnostic = String::from_utf8_lossy(&run.stderr);
+        assert!(
+            diagnostic.contains("--plan-revision") || diagnostic.contains("changed after approval"),
+            "{diagnostic}"
+        );
+    }
+    plan["nodes"][0]["depends_on"] = json!(["read"]);
+    fs::write(path, plan.to_string()).unwrap();
+    let check = talaria(&["workflow", "check", path], t.path());
+    assert_eq!(check.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&check.stdout).contains("cycle"));
+    assert!(!t.path().join("cfg/runs").exists());
+}
+
+#[test]
 fn every_workflow_subcommand_has_a_help_line() {
     let command = talaria_cli::workflow::WorkflowArgs::command();
     for sub in command.get_subcommands().filter(|s| s.get_name() != "help") {

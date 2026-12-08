@@ -69,6 +69,52 @@ fn manifest() -> Manifest {
     .expect("manifest")
 }
 
+#[test]
+fn future_assignment_is_selectable_before_the_runner_admits_its_agent() {
+    use talaria_workflow::progress::live::{NodeKey, ProgressInput, ProgressKey, update};
+    let mut m = manifest();
+    m.approval_policy["hivecode_plan"] = true.into();
+    m.args = Some(
+        serde_json::json!({"hivecode_plan":{"name":"sample","description":"Prepare then review","nodes":[
+            {"id":"prepare","title":"Prepare","prompt":"Prepare a sample","expected_result":"Sample",
+             "depends_on":[],"toolsets":["todo"],"model":"small","provider":"fixture","effort":"low"},
+            {"id":"review","title":"Review sample","prompt":"Inspect the sample","expected_result":"List confirmed findings",
+             "depends_on":["prepare"],"toolsets":["todo"],"model":"review-model","provider":"fixture","effort":"high"}
+        ]}}),
+    );
+    let mut state = ProgressState::blank(&m);
+    let selection = NodeKey::Phase {
+        path: vec![],
+        title: "Review sample".into(),
+    };
+    update(
+        &mut state,
+        ProgressInput::Key(ProgressKey::SelectNode(selection.clone())),
+    );
+    assert_eq!(state.selection, selection);
+    let wide = paint(&state, 135, 35);
+    for text in [
+        "Not started",
+        "review-model",
+        "List confirmed findings",
+        "Inspect the sample",
+    ] {
+        assert!(wide.contains(text), "{text}: {wide}");
+    }
+    update(&mut state, ProgressInput::Key(ProgressKey::Details));
+    let narrow = paint(&state, 62, 15);
+    for text in [
+        "review-model on fixture",
+        "high effort",
+        "Prerequisites: prepare",
+        "List confirmed findings",
+    ] {
+        assert!(narrow.contains(text), "{text}: {narrow}");
+    }
+    update(&mut state, ProgressInput::Key(ProgressKey::CloseView));
+    assert_eq!(state.selection, selection);
+}
+
 fn review_lines() -> Vec<RecordLine> {
     let key = "11111111111111111111111111111111";
     let call_id = CallId {

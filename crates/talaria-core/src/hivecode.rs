@@ -35,7 +35,7 @@ pub fn follow_up_with_model(typed: &str, names: Option<&str>) -> String {
 /// What the person typed, when `text` is what a routed prompt sent the model: the whole skill
 /// with the request at its end, or the reminder in front of it. `None` for any other text.
 pub fn typed_text(text: &str) -> Option<&str> {
-    request_text(text).map(|request| split_session_model(request).0)
+    request_text(text).map(without_routing_details)
 }
 /// The `<model> on <provider>` a routed prompt named in its session model line, if it has one.
 pub fn sent_session_model(text: &str) -> Option<&str> {
@@ -59,6 +59,19 @@ fn request_text(text: &str) -> Option<&str> {
 }
 /// The label of the line a routed prompt ends with to name the session's model and provider.
 const SESSION_MODEL_LABEL: &str = "Session model: ";
+const PLAN_INSTRUCTION_START: &str = "[Talaria Hivecode planner]";
+const PLAN_INSTRUCTION_END: &str = "[/Talaria Hivecode planner]";
+
+/// Add the interactive planner's handoff while keeping the session model line last.
+pub fn with_plan_instruction(text: &str, instruction: &str) -> String {
+    let (request, model) = split_session_model(text);
+    let mut routed =
+        format!("{request}\n\n{PLAN_INSTRUCTION_START} {instruction} {PLAN_INSTRUCTION_END}");
+    if let Some(model) = model {
+        routed.push_str(&format!("\n{SESSION_MODEL_LABEL}{model}"));
+    }
+    routed
+}
 /// The session's `<model> on <provider>`, when both names are usable in the session model line:
 /// neither empty nor holding a control character.
 pub fn session_model_names(session_model: Option<(&str, &str)>) -> Option<String> {
@@ -68,11 +81,22 @@ pub fn session_model_names(session_model: Option<(&str, &str)>) -> Option<String
         .all(|name| !name.trim().is_empty() && !name.chars().any(char::is_control))
         .then(|| format!("{model} on {provider}"))
 }
-/// `text` without the model-facing `Session model: <model> on <provider>` line a routed prompt
-/// ends with. Hermes replays a request with its line breaks folded to spaces, so the line may
-/// follow a space instead of a line break.
-fn without_session_model(text: &str) -> &str {
-    split_session_model(text).0
+/// Whether the routed prompt asked the lead to publish a session-bound plan.
+pub fn has_plan_instruction(text: &str) -> bool {
+    request_text(text)
+        .is_some_and(|request| split_plan_instruction(split_session_model(request).0).is_some())
+}
+
+/// Remove the model-facing suffixes. Hermes may fold line breaks to spaces in a replay.
+fn without_routing_details(text: &str) -> &str {
+    let request = split_session_model(text).0;
+    split_plan_instruction(request).unwrap_or(request)
+}
+
+fn split_plan_instruction(request: &str) -> Option<&str> {
+    let instruction = request.trim_end().strip_suffix(PLAN_INSTRUCTION_END)?;
+    let (typed, _) = instruction.rsplit_once(PLAN_INSTRUCTION_START)?;
+    Some(typed.trim_end())
 }
 /// `text` split into what comes before its session model line and the names that line gives.
 fn split_session_model(text: &str) -> (&str, Option<&str>) {
@@ -104,7 +128,7 @@ pub fn replayed_request(text: &str) -> Option<&str> {
     if !rest.starts_with(char::is_whitespace) {
         return None;
     }
-    Some(without_session_model(rest.trim())).filter(|request| !request.is_empty())
+    Some(without_routing_details(rest.trim())).filter(|request| !request.is_empty())
 }
 /// `typed` with the model-facing part of `sent` in front, so an edited routed prompt stays
 /// routed. Any other `sent` gives `typed` alone.
@@ -665,7 +689,7 @@ pub mod notice {
     /// Names the routed request in an error Talaria words for a slash command.
     pub const REQUEST: &str = "the workflow request";
     pub const NO_SESSION: &str = "No session to set hivecode on.";
-    pub const USAGE: &str = "Usage: /hivecode [on|off|status|reinstall]";
+    pub const USAGE: &str = "Usage: /hivecode [on|off|status|reinstall|plan]";
     /// The longest name or path a notice shows; a longer one keeps its end.
     const NAME_LIMIT: usize = 40;
     /// The longest reason from a file or a gateway a notice shows; a longer one keeps its start.

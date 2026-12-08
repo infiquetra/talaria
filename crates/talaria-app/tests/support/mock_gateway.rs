@@ -3472,13 +3472,29 @@ fn slash_result(method: &str, params: &Value, turn_running: bool) -> Value {
                 })
             } else if name == "talaria-workflows" {
                 let rows = include_str!("../../../../fixtures/frames/p5-09-hivecode-skill.jsonl");
-                rows.lines()
+                let mut reply = rows
+                    .lines()
                     .filter_map(|line| serde_json::from_str::<Value>(line).ok())
                     .find_map(|row| {
                         let result = &row["frame"]["result"];
                         (result["type"] == "skill").then(|| result.clone())
                     })
-                    .expect("synthetic skill reply")
+                    .expect("synthetic skill reply");
+                // A planner request has a per-request destination. Hermes includes the
+                // supplied skill arguments after its stable instruction marker.
+                if command.contains("[Talaria Hivecode planner]") {
+                    let body = reply["message"]
+                        .as_str()
+                        .unwrap()
+                        .split_once("\n\n")
+                        .unwrap()
+                        .0;
+                    reply["message"] = json!(format!(
+                        "{body}\n\nThe user has provided the following instruction alongside the skill invocation: {}",
+                        command[name.len()..].trim()
+                    ));
+                }
+                reply
             } else if name == "fixture-skill-1" {
                 json!({
                     "type": "skill",

@@ -1,5 +1,41 @@
 # Complete workflow examples
 
+## Hivecode planner
+
+For a routed Hivecode request with a plan file, read the roster. Break the objective into
+assignments with verifiable results. Identify the input each assignment needs, the files it owns
+and which assignments can proceed independently. Choose a model, provider and reasoning effort
+for each subagent from the available roster. Use the least expensive suitable assignment.
+Include implementation, tests or independent review when the objective calls for them.
+Give file readers explicit read-only instructions. Workers that change files must return their
+commit and branch. A dependent worker needs the predecessor's commit in its own worktree.
+Put that instruction in its prompt. Keep all work within the operator's request.
+
+Write a complete JSON draft to the file named by Talaria. Each id stays stable across revisions.
+Use a unique phase title per node. The name is a short filename-safe workflow name.
+For example:
+
+```json
+{"name":"review-parser","description":"Check parser compatibility","nodes":[
+  {"id":"survey","title":"Survey the parser","prompt":"Read the parser and existing tests without editing files. Identify the accepted input forms.","expected_result":"List each input form and its source location.","model":"<roster model>","provider":"<roster provider>","effort":"low","toolsets":["file"],"depends_on":[]},
+  {"id":"assess","title":"Assess compatibility","prompt":"Use the survey to identify compatibility risks.","expected_result":"A finding and supporting evidence for each risk.","model":"<roster model>","provider":"<roster provider>","effort":"high","toolsets":["todo"],"depends_on":["survey"]}
+]}
+```
+
+Use actual model and provider names. Choose tools from file, terminal, web and todo. Each node
+receives the results from its dependencies. Check the draft with `workflow check <plan-path> --json`
+and keep the returned `plan_revision`.
+Present the complete assignment and staffing summary. Offer to handle planning in chat or open
+the populated planner. Either path needs explicit approval for execution. Return from the turn
+so Talaria can present the draft.
+
+For a chat revision, reread the file first to pick up operator edits. Preserve unaffected fields
+and ids, validate the revised graph, and present it for fresh approval. A question about a plan
+only needs an answer. When the operator approves a specific revision, pass that exact digest with
+`workflow run <plan-path> --plan-revision <digest>` using the profile, budget, and background
+execution rules in the main skill. For approval in chat, include the SHA-256 hash of the draft's
+exact bytes in the proposal and retain it for the run. A changed draft requires a new review.
+
 Use tiers only after roster validation. Each reader is told not to edit, and every code worker gets a separate worktree. A null result means that agent failed: name it in the final result or retry it, and never drop it silently. Any schema field a script tests or branches on lists its allowed words with `enum`, and the prompt names the same words (see "Status words" in script-api.md). Leave `maxTurns` out of every call. A new project folder outside a git repository first needs one unisolated agent that runs `git init` and an initial commit; see "New project" in script-api.md.
 
 ## Review through three lenses

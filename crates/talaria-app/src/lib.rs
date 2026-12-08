@@ -65,4 +65,5 @@ pub mod doctor;
 
 pub mod hivecode;
 pub mod hivecode_files;
+pub mod hivecode_plan;
 pub mod voice;

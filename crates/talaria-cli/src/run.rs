@@ -63,7 +63,7 @@ use talaria_core::providers::{ProvidersEffect, ProvidersView};
 use talaria_core::queue::{AdmissionId, QueueIntent, QueueView};
 use talaria_core::review::{ReviewFocus, ReviewKey, ReviewView};
 use talaria_core::session::{
-    AssistantCell, Cell, CellId, PromptCell, PromptKind, ReasoningCell, SessionState,
+    AssistantCell, Cell, CellId, PromptCell, PromptKind, PromptState, ReasoningCell, SessionState,
     TurnState as SessionTurn, copy_below,
 };
 use talaria_core::subagents::{Clock as SubagentClock, FinishedBatch};
@@ -169,6 +169,7 @@ pub enum ScreenInput {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Overlay {
     WorkflowProgress,
+    HivecodePlan,
     Kanban,
     Cron,
     /// The live screen, with no overlay.
@@ -209,6 +210,7 @@ impl Overlay {
     fn flight_name(self) -> &'static str {
         match self {
             Self::WorkflowProgress => "workflow",
+            Self::HivecodePlan => "hivecode_plan",
             Self::Kanban => "kanban",
             Self::Cron => "cron",
             Self::Live => "composer",
@@ -1903,6 +1905,22 @@ impl TuiScreen {
             && self.composer.is_empty()
     }
 
+    fn plan_takes_keys(&self, view: &View<'_>) -> bool {
+        view.hivecode_plan.is_some()
+            && matches!(self.overlay, Overlay::Live | Overlay::HivecodePlan)
+            && self.prompts.section().is_none()
+            && view.masked.is_empty()
+            && !view.state.is_some_and(|state| {
+                state.open_prompts().any(|prompt| {
+                    prompt.state == PromptState::Open && prompt.kind != PromptKind::ServerRequest
+                })
+            })
+            && !view.pager_open
+            && view.rewind.is_none()
+            && self.search.is_none()
+            && !self.terminal.is_released()
+    }
+
     /// The open `/theme`, `/skin` or `/effort` selector takes every key before the composer,
     /// unless history search or a prompt card has them.
     fn selector_takes_keys(&self, view: &View<'_>) -> bool {
@@ -2929,6 +2947,7 @@ impl TuiScreen {
     fn flight_surface(&self, view: &View<'_>) -> &'static str {
         match () {
             _ if self.overlay == Overlay::FocusHelp => "focus_help",
+            _ if self.plan_takes_keys(view) => "hivecode_plan",
             _ if view.kanban.is_some() => "kanban",
             _ if self.cron.is_some()
                 && self.mcp_view.is_none()
@@ -3271,6 +3290,43 @@ impl TuiScreen {
         prefix: &mut Vec<UserAction>,
     ) -> Vec<UserAction> {
         use crossterm::event::Event;
+        if self.plan_takes_keys(view) && !matches!(event, Event::Resize(..)) {
+            use talaria_app::hivecode_plan::Input;
+            let fits = talaria_tui::hivecode_plan::fits(self.terminal.screen_area());
+            let input = match event {
+                Event::Key(raw) if fits || raw.code == crossterm::event::KeyCode::Esc => {
+                    input_key(&raw).map(Input::Key)
+                }
+                Event::Paste(text) if fits => Some(Input::Paste(text)),
+                Event::Mouse(mouse) if fits && view.layout.mouse => {
+                    use crossterm::event::{KeyCode, KeyEvent, MouseButton, MouseEventKind};
+                    view.hivecode_plan
+                        .as_ref()
+                        .filter(|plan| plan.shows_graph())
+                        .and_then(|plan| match mouse.kind {
+                            MouseEventKind::Down(MouseButton::Left) => {
+                                talaria_tui::hivecode_plan::graph_hit(
+                                    plan,
+                                    self.terminal.screen_area(),
+                                    (mouse.column, mouse.row).into(),
+                                )
+                                .map(Input::SelectGraphRow)
+                            }
+                            MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
+                                let code = if mouse.kind == MouseEventKind::ScrollUp {
+                                    KeyCode::Up
+                                } else {
+                                    KeyCode::Down
+                                };
+                                input_key(&KeyEvent::from(code)).map(Input::Key)
+                            }
+                            _ => None,
+                        })
+                }
+                _ => None,
+            };
+            return input.map(UserAction::HivecodePlan).into_iter().collect();
+        }
         if let Event::Key(raw) = &event
             && let Some(actions) = self.overlay_control(Key::from(*raw), view)
         {
@@ -5471,6 +5527,28 @@ impl Screen for TuiScreen {
             return;
         }
         self.close_overlay(Overlay::Kanban);
+        if view.hivecode_plan.is_some() {
+            self.sync_prompts(view, Instant::now());
+        }
+        if self.plan_takes_keys(view)
+            && let Some(plan) = &view.hivecode_plan
+        {
+            self.open_overlay(Overlay::HivecodePlan);
+            let draw = |area, buf: &mut ratatui::buffer::Buffer| {
+                talaria_tui::hivecode_plan::draw(plan, area, buf, &self.theme.views)
+            };
+            if plan.shows_graph() {
+                let _ = self
+                    .terminal
+                    .draw_navigation_overlay(view.layout.mouse, |area, buf| {
+                        draw(area, buf);
+                    });
+            } else {
+                let _ = self.terminal.draw_overlay_with_cursor(draw);
+            }
+            return;
+        }
+        self.close_overlay(Overlay::HivecodePlan);
         if let Some(picker) = view.workflow_picker {
             self.open_overlay(Overlay::WorkflowProgress);
             let theme = self.theme.views.workflow_theme();

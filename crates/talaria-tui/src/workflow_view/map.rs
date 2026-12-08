@@ -19,8 +19,8 @@ const ROW_PITCH: u16 = CARD_HEIGHT + 1;
 const COLUMN_GAP: u16 = 4;
 const MIN_CARD_WIDTH: u16 = 19;
 
-struct Node<'a> {
-    key: &'a NodeKey,
+struct Node<'a, K> {
+    key: &'a K,
     parent: Option<usize>,
     children: Vec<usize>,
     level: u16,
@@ -28,7 +28,7 @@ struct Node<'a> {
     last_leaf: usize,
 }
 
-impl Node<'_> {
+impl<K> Node<'_, K> {
     fn lane(&self) -> usize {
         self.first_leaf + (self.last_leaf - self.first_leaf) / 2
     }
@@ -36,10 +36,11 @@ impl Node<'_> {
 
 /// Graph coordinates are derived from the visible hierarchy once per input or draw.
 /// Each leaf owns a lane and every ancestor sits at the center of its descendant lanes.
-pub(super) struct Map<'a> {
+pub(crate) struct Map<'a, K = NodeKey> {
     panel: Rect,
     canvas: Rect,
-    nodes: Vec<Node<'a>>,
+    nodes: Vec<Node<'a, K>>,
+    selected: Option<usize>,
     first_lane: usize,
     lanes: usize,
     lane_count: usize,
@@ -51,17 +52,9 @@ pub(super) struct Map<'a> {
 
 impl<'a> Map<'a> {
     pub(super) fn new(panel: Rect, state: &ProgressState, rows: &'a [VisibleNode]) -> Self {
-        let inner = Block::bordered().inner(panel);
-        let canvas = Rect::new(
-            inner.x + 1,
-            inner.y + 1,
-            inner.width.saturating_sub(2),
-            inner.height.saturating_sub(2),
-        );
-        let mut nodes: Vec<Node<'_>> = Vec::with_capacity(rows.len());
         let mut ancestors: Vec<usize> = Vec::new();
         let mut seen = HashMap::with_capacity(rows.len());
-        for (index, row) in rows.iter().enumerate() {
+        let parents = rows.iter().enumerate().map(|(index, row)| {
             while ancestors
                 .last()
                 .is_some_and(|&i| rows[i].depth >= row.depth)
@@ -88,6 +81,32 @@ impl<'a> Map<'a> {
                 }
                 _ => ancestors.last().copied(),
             };
+            ancestors.push(index);
+            seen.insert(&row.key, index);
+            (&row.key, parent)
+        });
+        let selected = rows.iter().position(|row| row.key == state.selection);
+        Self::from_parents(panel, parents, selected, MIN_CARD_WIDTH)
+    }
+}
+
+impl<'a, K> Map<'a, K> {
+    /// Each item is a distinct visible row and the index of its parent in this traversal.
+    pub(crate) fn from_parents(
+        panel: Rect,
+        parents: impl ExactSizeIterator<Item = (&'a K, Option<usize>)>,
+        selected: Option<usize>,
+        min_card_width: u16,
+    ) -> Self {
+        let inner = Block::bordered().inner(panel);
+        let canvas = Rect::new(
+            inner.x + 1,
+            inner.y + 1,
+            inner.width.saturating_sub(2),
+            inner.height.saturating_sub(2),
+        );
+        let mut nodes: Vec<Node<'_, K>> = Vec::with_capacity(parents.len());
+        for (index, (key, parent)) in parents.enumerate() {
             let level = if let Some(parent) = parent {
                 nodes[parent].children.push(index);
                 nodes[parent].level.saturating_add(1)
@@ -95,15 +114,13 @@ impl<'a> Map<'a> {
                 0
             };
             nodes.push(Node {
-                key: &row.key,
+                key,
                 parent,
                 children: Vec::new(),
                 level,
                 first_leaf: usize::MAX,
                 last_leaf: 0,
             });
-            ancestors.push(index);
-            seen.insert(&row.key, index);
         }
         let mut lanes = 0;
         for node in &mut nodes {
@@ -126,9 +143,9 @@ impl<'a> Map<'a> {
             .unwrap_or(0)
             .saturating_add(1);
         let level_count =
-            ((canvas.width + COLUMN_GAP) / (MIN_CARD_WIDTH + COLUMN_GAP)).clamp(1, levels);
+            ((canvas.width + COLUMN_GAP) / (min_card_width + COLUMN_GAP)).clamp(1, levels);
         let lane_count = usize::from((canvas.height + 1) / ROW_PITCH);
-        let focus = nodes.iter().find(|node| node.key == &state.selection);
+        let focus = selected.and_then(|index| nodes.get(index));
         let first_level = focus.map_or(0, |node| {
             node.level
                 .saturating_sub(level_count.saturating_sub(2))
@@ -144,6 +161,7 @@ impl<'a> Map<'a> {
             panel,
             canvas,
             nodes,
+            selected,
             first_lane,
             lanes,
             lane_count,
@@ -175,7 +193,7 @@ impl<'a> Map<'a> {
         Some(self.canvas.y + u16::try_from(index).ok()? * ROW_PITCH)
     }
 
-    fn card_rect(&self, node: &Node<'_>) -> Option<Rect> {
+    fn card_rect(&self, node: &Node<'_, K>) -> Option<Rect> {
         Some(Rect::new(
             self.x(node.level)?,
             self.y(node.lane())?,
@@ -184,15 +202,18 @@ impl<'a> Map<'a> {
         ))
     }
 
+    pub(crate) fn hit(&self, position: Position) -> Option<usize> {
+        self.nodes.iter().position(|node| {
+            self.card_rect(node)
+                .is_some_and(|area| area.contains(position))
+        })
+    }
+}
+
+impl Map<'_> {
     pub(super) fn click(&self, position: Position) -> Option<ProgressKey> {
-        self.nodes
-            .iter()
-            .filter(|node| node.key != &NodeKey::Run)
-            .find(|node| {
-                self.card_rect(node)
-                    .is_some_and(|area| area.contains(position))
-            })
-            .map(|node| ProgressKey::SelectNode(node.key.clone()))
+        let key = self.nodes[self.hit(position)?].key;
+        (key != &NodeKey::Run).then(|| ProgressKey::SelectNode(key.clone()))
     }
 
     pub(super) fn vertical_key(&self, selection: &NodeKey, key: ProgressKey) -> ProgressKey {
@@ -225,38 +246,105 @@ impl<'a> Map<'a> {
         styles: Option<&ViewStyles>,
         buf: &mut Buffer,
     ) {
+        let single = (self.nodes.len() == 1).then(|| {
+            if state.collapsed.contains(&NodeKey::Run) {
+                "everything is collapsed · → expands".to_owned()
+            } else if state.filter != Default::default() {
+                format!(
+                    "no agents match the {} filter · f changes it",
+                    state.filter.as_str()
+                )
+            } else {
+                "No agents recorded".into()
+            }
+        });
+        self.draw_tree(
+            |_, key| {
+                let row = Row::of(state, key);
+                let selected = key == &state.selection && key != &NodeKey::Run;
+                let tone = row.tone.style(theme, styles);
+                let border = if selected {
+                    let tint = styles
+                        .filter(|view| view.active() && view.color())
+                        .and(theme.selected.bg)
+                        .or(theme.normal.fg);
+                    Style {
+                        fg: tint,
+                        ..Style::default()
+                    }
+                    .add_modifier(Modifier::BOLD)
+                } else {
+                    tone
+                };
+                Card {
+                    label: row.label,
+                    status: row.status,
+                    selected,
+                    collapsed: state.collapsed.contains(key),
+                    base: theme.normal,
+                    border,
+                    detail: tone,
+                }
+            },
+            single.as_deref(),
+            theme,
+            styles,
+            buf,
+        );
+    }
+}
+
+pub(crate) struct Card {
+    pub(crate) label: String,
+    pub(crate) status: String,
+    pub(crate) selected: bool,
+    pub(crate) collapsed: bool,
+    pub(crate) base: Style,
+    pub(crate) border: Style,
+    pub(crate) detail: Style,
+}
+
+impl<K> Map<'_, K> {
+    pub(crate) fn draw_tree(
+        &self,
+        card: impl Fn(usize, &K) -> Card,
+        single: Option<&str>,
+        theme: &WorkflowTheme,
+        styles: Option<&ViewStyles>,
+        buf: &mut Buffer,
+    ) {
         let block = workflow_block(" Branch map ", theme, styles).border_style(theme.muted);
         let inner = block.inner(self.panel);
         block.render(self.panel, buf);
-        let step = |index: usize| Row::of(state, self.nodes[index].key);
-        let mut focus = self
-            .nodes
-            .iter()
-            .position(|node| node.key == &state.selection);
+        let mut focus = self.selected;
         let mut path = Vec::new();
+        let mut width = 0;
+        let limit = usize::from(inner.width);
         while let Some(index) = focus {
-            path.push(step(index).label);
+            let label = card(index, self.nodes[index].key).label;
+            width += unicode_width::UnicodeWidthStr::width(label.as_str());
+            if !path.is_empty() && width > limit {
+                // Make room for the omitted ancestors without losing the focused label.
+                if width - unicode_width::UnicodeWidthStr::width(label.as_str()) + 1 > limit
+                    && path.len() > 1
+                {
+                    path.pop();
+                }
+                path.push("…".into());
+                break;
+            }
+            path.push(label);
+            width += 3; // The breadcrumb separator.
             focus = self.nodes[index].parent;
         }
         path.reverse();
-        let mut crumb = path.join(" / ");
-        if unicode_width::UnicodeWidthStr::width(crumb.as_str()) > usize::from(inner.width) {
-            while path.len() > 1 {
-                path.remove(0);
-                crumb = format!("… / {}", path.join(" / "));
-                if unicode_width::UnicodeWidthStr::width(crumb.as_str()) <= usize::from(inner.width)
-                {
-                    break;
-                }
-            }
-        }
-        put(inner, 0, &crumb, theme.muted, buf);
+        put(inner, 0, &path.join(" / "), theme.muted, buf);
         for node in &self.nodes {
             self.draw_edges(node, theme, styles, buf);
         }
-        for node in &self.nodes {
+        for (index, node) in self.nodes.iter().enumerate() {
             if let Some(area) = self.card_rect(node) {
-                self.draw_card(state, node, area, theme, styles, buf);
+                self.draw_card(card(index, node.key), node, area, theme, styles, buf);
             }
         }
         let mut overflow = Vec::new();
@@ -280,21 +368,11 @@ impl<'a> Map<'a> {
                 theme.muted,
                 buf,
             );
-        } else if self.nodes.len() == 1 {
-            let message = if state.collapsed.contains(&NodeKey::Run) {
-                "everything is collapsed · → expands".to_owned()
-            } else if state.filter != Default::default() {
-                format!(
-                    "no agents match the {} filter · f changes it",
-                    state.filter.as_str()
-                )
-            } else {
-                "No agents recorded".into()
-            };
+        } else if let Some(message) = single {
             put(
                 inner,
                 inner.height.saturating_sub(1),
-                &message,
+                message,
                 theme.muted,
                 buf,
             );
@@ -303,54 +381,34 @@ impl<'a> Map<'a> {
 
     fn draw_card(
         &self,
-        state: &ProgressState,
-        node: &Node<'_>,
+        card: Card,
+        node: &Node<'_, K>,
         area: Rect,
         theme: &WorkflowTheme,
         styles: Option<&ViewStyles>,
         buf: &mut Buffer,
     ) {
-        let row = Row::of(state, node.key);
-        let selected = node.key == &state.selection && node.key != &NodeKey::Run;
-        let tone = row.tone.style(theme, styles);
-        let label_style = theme.normal.add_modifier(Modifier::BOLD);
-        let border_style = if selected {
-            let tint = styles
-                .filter(|view| view.active() && view.color())
-                .and(theme.selected.bg)
-                .or(theme.normal.fg);
-            Style {
-                fg: tint,
-                ..Style::default()
-            }
-            .add_modifier(Modifier::BOLD)
-        } else {
-            tone
-        };
-        let prefix = if selected { "> " } else { "" };
-        let fold = if state.collapsed.contains(node.key) {
-            "▸ "
-        } else {
-            ""
-        };
-        let label = clean(&format!(" {prefix}{fold}{} ", row.label), area.width - 2);
+        let prefix = if card.selected { "> " } else { "" };
+        let fold = if card.collapsed { "▸ " } else { "" };
+        let label = clean(&format!(" {prefix}{fold}{} ", card.label), area.width - 2);
         let block = workflow_block("", theme, styles)
-            .title(Line::styled(label, label_style))
-            .border_style(border_style);
+            .style(card.base)
+            .title(Line::styled(label, card.base.add_modifier(Modifier::BOLD)))
+            .border_style(card.border);
         let inner = block.inner(area);
         block.render(area, buf);
-        put(inner, 0, &format!(" {}", row.status), tone, buf);
+        put(inner, 0, &format!(" {}", card.status), card.detail, buf);
         if node.parent.is_some() && self.x(node.level - 1).is_some() {
-            set(buf, area.x, area.y + 1, "┤", border_style, styles);
+            set(buf, area.x, area.y + 1, "┤", card.border, styles);
         }
         if !node.children.is_empty() && self.x(node.level.saturating_add(1)).is_some() {
-            set(buf, area.right() - 1, area.y + 1, "├", border_style, styles);
+            set(buf, area.right() - 1, area.y + 1, "├", card.border, styles);
         }
     }
 
     fn draw_edges(
         &self,
-        node: &Node<'_>,
+        node: &Node<'_, K>,
         theme: &WorkflowTheme,
         styles: Option<&ViewStyles>,
         buf: &mut Buffer,
@@ -489,6 +547,9 @@ impl Row {
                     .find(|p| &p.workflow_path == path && &p.title == title);
                 let (status, tone) = phase.map_or(("Phase".to_owned(), Muted), |phase| {
                     let c = &phase.counts;
+                    if phase.assignment.is_some() && c.total == 0 {
+                        return ("◇ Not started".into(), Muted);
+                    }
                     let attention = c.failed + c.needs_you + c.ended;
                     let mark = if attention > 0 { "!" } else { "◇" };
                     (
