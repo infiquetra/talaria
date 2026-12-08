@@ -3,8 +3,9 @@
 #![allow(clippy::too_many_lines)]
 
 use talaria_core::model_roles::{
-    ApplyStep, AssignScopeView, Assignment, AuxSlot, EffortChange, Loaded, ModelRolesState,
-    RolesEffect, RolesInput, RolesKey, RouteCatalog, RouteProvider, Section, stale_helpers,
+    ApplyReply, ApplyStep, AssignOutcome, AssignScopeView, AuxSlot, EffortChange, Loaded,
+    ModelRolesState, RolesEffect, RolesInput, RolesKey, RouteCatalog, RouteProvider, Section,
+    stale_helpers,
 };
 
 fn slot(task: &str, provider: &str, local_endpoint: bool) -> AuxSlot {
@@ -171,31 +172,25 @@ fn stale_reset_is_per_slot() {
         section: Section::Helpers,
         reads: Vec::new(),
     });
-    let effects = state.update(RolesInput::Key(RolesKey::Enter));
-    let assigns: Vec<&Assignment> = effects
-        .iter()
-        .filter_map(|effect| match effect {
-            RolesEffect::Assign { assignment, .. } => Some(assignment),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(assigns.len(), 2, "only the stale slots are reset");
-    assert!(
-        assigns
-            .iter()
-            .all(|item| item.scope == AssignScopeView::Auxiliary)
+    let mut effects = state.update(RolesInput::Key(RolesKey::Enter));
+    for task in ["vision", "approval"] {
+        let [RolesEffect::Assign { step, assignment }] = effects.as_slice() else {
+            panic!("expected a single assignment for {task}, got {effects:?}");
+        };
+        assert_eq!(assignment.task, task);
+        assert_eq!(assignment.scope, AssignScopeView::Auxiliary);
+        assert_eq!(assignment.provider, "auto");
+        assert!(assignment.model.is_empty());
+        assert_eq!(assignment.reasoning_effort, EffortChange::Inherit);
+        effects = state.update(RolesInput::Applied {
+            step: step.clone(),
+            reply: ApplyReply::Assigned(AssignOutcome::Auxiliary),
+        });
+    }
+    assert_eq!(
+        effects,
+        [RolesEffect::ReadBack {
+            section: Section::Helpers
+        }]
     );
-    assert!(
-        assigns
-            .iter()
-            .all(|item| item.provider == "auto" && item.model.is_empty())
-    );
-    assert!(
-        assigns
-            .iter()
-            .all(|item| item.reasoning_effort == EffortChange::Inherit)
-    );
-    assert!(assigns.iter().all(|item| item.task != "__reset__"));
-    let tasks: Vec<&str> = assigns.iter().map(|item| item.task.as_str()).collect();
-    assert_eq!(tasks, vec!["vision", "approval"]);
 }

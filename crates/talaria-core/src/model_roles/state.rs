@@ -213,7 +213,7 @@ pub(super) enum Mode {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum JobStatus {
     Queued,
-    Held,
+    InFlight,
     Saved,
     Unknown,
     Failed,

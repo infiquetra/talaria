@@ -2,6 +2,24 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-08 — Save helper model assignments one at a time
+
+**Evidence.** The model roles page stayed on `Applying...` after two assignments requested
+confirmation and the user answered one. The regression in
+[`model_roles_flow.rs`](../../crates/talaria-app/tests/integration/model_roles_flow.rs)
+reproduced the missing second prompt. It now checks both prompts, the order and confirmation
+flag of every write, the saved result, and Escape returning to Profiles.
+
+**Mechanism.** The reducer returned every helper write together. The executor could deliver a
+second confirmation while the first was still on screen. Answering the visible prompt retried
+the first waiting job, then the page waited for another answer with no prompt showing.
+[`flow.rs`](../../crates/talaria-core/src/model_roles/flow.rs) now sends the next assignment in
+display order only after the current one succeeds. Declining or failing stops the batch and
+reads back the profile.
+
+**Generalizable rule.** When any write in a batch can require its own consent, wait for its
+outcome before issuing the next write.
+
 ## 2026-12-07 — Dropping a test server's socket does not always tell the client, so end the stream first
 
 **Evidence.** `fallback_submit_completion_returns_rejected_or_lost_text_to_its_origin_once`

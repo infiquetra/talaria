@@ -21,6 +21,23 @@ pub(super) fn load_effects() -> Vec<RolesEffect> {
     ]
 }
 
+impl Run {
+    /// Send one helper at a time. A confirmation or failure pauses the remaining writes.
+    fn next_helper(&mut self) -> Option<RolesEffect> {
+        let job = self
+            .jobs
+            .iter_mut()
+            .find(|job| job.status == JobStatus::Queued)?;
+        job.status = JobStatus::InFlight;
+        Some(RolesEffect::Assign {
+            step: ApplyStep::Helper {
+                task: job.task.clone(),
+            },
+            assignment: job.assignment.clone(),
+        })
+    }
+}
+
 impl ModelRolesState {
     pub(super) fn reload(&mut self) -> Vec<RolesEffect> {
         self.link = super::state::Link::Connected;
@@ -266,21 +283,14 @@ impl ModelRolesState {
                 }
             }
             Section::Helpers => {
-                let mut effects = Vec::new();
                 for assignment in self.helper_assignments() {
                     run.jobs.push(Job {
                         task: assignment.task.clone(),
-                        assignment: assignment.clone(),
+                        assignment,
                         status: JobStatus::Queued,
                     });
-                    effects.push(RolesEffect::Assign {
-                        step: ApplyStep::Helper {
-                            task: assignment.task.clone(),
-                        },
-                        assignment,
-                    });
                 }
-                effects
+                run.next_helper().into_iter().collect()
             }
             Section::Fallbacks => vec![RolesEffect::PutConfig {
                 step: ApplyStep::Fallbacks,
@@ -408,58 +418,24 @@ impl ModelRolesState {
                 },
                 None,
             ),
-            status: JobStatus::Queued,
+            status: JobStatus::InFlight,
         });
         run.jobs.len() - 1
     }
 
     fn helper_applied(&mut self, task: &str, reply: ApplyReply) -> Vec<RolesEffect> {
         let index = self.job_index(task);
-        if let ApplyReply::Assigned(AssignOutcome::ConfirmRequired { message }) = reply {
-            if let Some(run) = self.run.as_mut() {
-                for (position, job) in run.jobs.iter_mut().enumerate() {
-                    if position == index {
-                        job.status = JobStatus::Confirm;
-                    } else if position > index && job.status == JobStatus::Queued {
-                        job.status = JobStatus::Held;
-                    }
-                }
-            }
-            self.mode = Mode::Prompt(Prompt::Confirm { message });
-            return Vec::new();
-        }
-        if let Some(job) = self.run.as_mut().and_then(|run| run.jobs.get_mut(index)) {
-            job.status = JobStatus::Saved;
-        }
-        self.helper_progress()
-    }
-
-    /// After a slot is saved: send the slots that were held back, or read back when all are done.
-    fn helper_progress(&mut self) -> Vec<RolesEffect> {
         let Some(run) = self.run.as_mut() else {
             return Vec::new();
         };
-        if run
-            .jobs
-            .iter()
-            .any(|job| matches!(job.status, JobStatus::Confirm | JobStatus::Queued))
-        {
+        if let ApplyReply::Assigned(AssignOutcome::ConfirmRequired { message }) = reply {
+            run.jobs[index].status = JobStatus::Confirm;
+            self.mode = Mode::Prompt(Prompt::Confirm { message });
             return Vec::new();
         }
-        if !run.failed && run.jobs.iter().any(|job| job.status == JobStatus::Held) {
-            let mut effects = Vec::new();
-            for job in &mut run.jobs {
-                if job.status == JobStatus::Held {
-                    job.status = JobStatus::Queued;
-                    effects.push(RolesEffect::Assign {
-                        step: ApplyStep::Helper {
-                            task: job.task.clone(),
-                        },
-                        assignment: job.assignment.clone(),
-                    });
-                }
-            }
-            return effects;
+        run.jobs[index].status = JobStatus::Saved;
+        if let Some(next) = run.next_helper() {
+            return vec![next];
         }
         vec![RolesEffect::ReadBack {
             section: Section::Helpers,
@@ -487,7 +463,7 @@ impl ModelRolesState {
         let unknown = list(&[JobStatus::Unknown]);
         let rest = list(&[
             JobStatus::Queued,
-            JobStatus::Held,
+            JobStatus::InFlight,
             JobStatus::Failed,
             JobStatus::Confirm,
         ]);
@@ -556,12 +532,11 @@ impl ModelRolesState {
         }
         lines.extend(write_lines(error));
         self.notice = lines;
-        if matches!(self.mode, Mode::Applying | Mode::Prompt(_)) {
-            self.mode = Mode::Browse;
-        }
         if read_back {
+            self.mode = Mode::Applying;
             vec![RolesEffect::ReadBack { section }]
         } else {
+            self.mode = Mode::Browse;
             self.run = None;
             Vec::new()
         }
@@ -594,7 +569,7 @@ impl ModelRolesState {
             && let Some(run) = self.run.as_mut()
         {
             let job = &mut run.jobs[index];
-            job.status = JobStatus::Queued;
+            job.status = JobStatus::InFlight;
             job.assignment.confirmed = true;
             return vec![RolesEffect::Assign {
                 step: ApplyStep::Helper {
@@ -616,9 +591,9 @@ impl ModelRolesState {
     }
 
     pub(super) fn confirm_no(&mut self) -> Vec<RolesEffect> {
-        self.mode = Mode::Browse;
         let has_jobs = self.run.as_ref().is_some_and(|run| !run.jobs.is_empty());
         if !has_jobs {
+            self.mode = Mode::Browse;
             self.run = None;
             return Vec::new();
         }
@@ -630,6 +605,7 @@ impl ModelRolesState {
                 }
             }
         }
+        self.mode = Mode::Applying;
         self.notice = vec![self.helper_summary()];
         vec![RolesEffect::ReadBack {
             section: Section::Helpers,
