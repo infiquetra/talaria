@@ -49,6 +49,8 @@ const APPROVAL_POLICY_SOURCE: &str = "workflow agents' turns are sent as finite 
 
 pub struct RunRequest {
     pub script: PathBuf,
+    /// The in-memory draft whose exact bytes the operator approved before launch.
+    pub approved_plan: Option<Box<crate::hivecode_plan::HivecodePlan>>,
     pub args: Value,
     pub profile: String,
     /// The model and provider the calling session runs on, as `(model, provider)`; it stands in
@@ -322,13 +324,55 @@ fn seed(started_at_ms: i64, source: &str) -> u64 {
     first.copy_from_slice(&bytes[..8]);
     u64::from_be_bytes(first)
 }
+fn request_script(
+    req: &RunRequest,
+    output: &mut Output<'_>,
+) -> Result<(String, ParsedScript), i32> {
+    let Some(plan) = &req.approved_plan else {
+        return read_script(&req.script, output);
+    };
+    let source = plan.script().map_err(|e| {
+        output.diagnostic(e);
+        2
+    })?;
+    let parsed = engine::parse_script(&source).map_err(|e| {
+        output.diagnostic(e.to_string());
+        2
+    })?;
+    Ok((source, parsed))
+}
+
+fn stored_script(
+    dir: &RunDir,
+    hash: &str,
+    output: &mut Output<'_>,
+) -> Result<(String, ParsedScript), i32> {
+    let path = dir.path().join("scripts").join(format!("{hash}.js"));
+    if !path.is_file() {
+        output.diagnostic(format!(
+            "stored script for run {} is missing: scripts/{hash}.js",
+            dir.run_id().as_str()
+        ));
+        return Err(2);
+    }
+    let result = read_script(&path, output)?;
+    if dir.manifest().approval_policy["hivecode_plan"] == true
+        && crate::hivecode_plan::revision(result.0.as_bytes())
+            != dir.manifest().workflow.script_sha256
+    {
+        output.diagnostic("the stored Hivecode plan script changed after approval");
+        return Err(2);
+    }
+    Ok(result)
+}
+
 async fn prepare(
     req: &RunRequest,
     args: Option<Value>,
     services: RunnerServices,
     output: &mut Output<'_>,
 ) -> Result<PreparedRun, i32> {
-    let (source, parsed) = read_script(&req.script, output)?;
+    let (source, parsed) = request_script(req, output)?;
     let table = staffing(req.staffing.as_deref(), output)?;
     let preflight = preflight(
         table,
@@ -384,9 +428,13 @@ async fn prepare(
         workflows_dir,
     };
     let started_at_ms = files::now_ms();
+    let mut approval_policy = json!({"mode":"finite-only","source":APPROVAL_POLICY_SOURCE});
+    if req.approved_plan.is_some() {
+        approval_policy["hivecode_plan"] = true.into();
+    }
     let manifest = NewManifest {
         workflow_name: parsed.meta.name.clone(),
-        args,
+        args: req.approved_plan.as_ref().map(|p| p.arguments()).or(args),
         started_at_ms,
         seed: seed(started_at_ms, &source),
         profile: req.profile.clone(),
@@ -395,7 +443,7 @@ async fn prepare(
         build: req.build.clone(),
         hermes: json!({"describe":describe}),
         roster: preflight.snapshot.clone(),
-        approval_policy: json!({"mode":"finite-only","source":APPROVAL_POLICY_SOURCE}),
+        approval_policy,
     };
     files::private_dir(&req.runs_dir).map_err(|e| {
         output.diagnostic(e.to_string());
@@ -442,7 +490,7 @@ pub async fn prepare_new_with_args(
         problems: Vec::new(),
         run_id: None,
     };
-    if let Err(code) = read_script(&req.script, &mut output) {
+    if let Err(code) = request_script(req, &mut output) {
         return Err(output.exit(code));
     }
     let services = services::production(req.record.as_deref(), &req.profile).map_err(|e| {
@@ -482,7 +530,7 @@ pub async fn run_new_with_args(
         problems: Vec::new(),
         run_id: None,
     };
-    if let Err(code) = read_script(&req.script, &mut output) {
+    if let Err(code) = request_script(&req, &mut output) {
         return output.exit(code);
     }
     let services = match services::production(req.record.as_deref(), &req.profile) {
@@ -576,6 +624,10 @@ async fn resume(
             2
         })?;
         output.run_id = Some(dir.run_id().as_str().into());
+        if req.script.is_some() && dir.manifest().approval_policy["hivecode_plan"] == true {
+            output.diagnostic("resume the approved Hivecode plan without a replacement script");
+            return Err(2);
+        }
         let mut probe = runs::probe_lock(&path).map_err(|e| {
             output.diagnostic(format!("lock probe failed: {e}"));
             1
@@ -666,15 +718,7 @@ async fn resume(
             let hash = fold
                 .latest_script
                 .unwrap_or_else(|| dir.manifest().workflow.script_sha256.clone());
-            let path = path.join("scripts").join(format!("{hash}.js"));
-            if !path.is_file() {
-                output.diagnostic(format!(
-                    "stored script for run {} is missing: scripts/{hash}.js",
-                    dir.run_id().as_str()
-                ));
-                return Err(2);
-            }
-            read_script(&path, &mut output)?
+            stored_script(&dir, &hash, &mut output)?
         };
         let mut launch: LaunchFile =
             files::read_json(&dir.path().join("launch.json")).map_err(|e| {
@@ -900,12 +944,8 @@ pub async fn run_child_with_options(
                 2
             })?;
         }
-        let (source, parsed) = read_script(
-            &dir.path()
-                .join("scripts")
-                .join(format!("{}.js", dir.manifest().workflow.script_sha256)),
-            &mut output,
-        )?;
+        let (source, parsed) =
+            stored_script(&dir, &dir.manifest().workflow.script_sha256, &mut output)?;
         let services = services::production_recording(
             options.record.as_deref(),
             &dir.manifest().profile,

@@ -306,6 +306,10 @@ workflow.text|text||Workflow normal row
 workflow.selected|selection||Workflow selected row
 workflow.metadata|muted||Workflow detail
 workflow.warning|warning||Workflow warning
+workflow.plan.assignment|accent||Planned assignment
+workflow.plan.join|primary||Assignment with multiple prerequisites
+workflow.plan.reference|attention||Reference to a shared assignment
+workflow.plan.focused|primary|bold,reverse|Focused planning card
 cron.heading|primary|bold|Scheduled-job heading
 cron.accent|accent||Scheduled-job action
 cron.warning|warning||Scheduled-job status or banner

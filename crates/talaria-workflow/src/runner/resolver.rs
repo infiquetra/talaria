@@ -25,7 +25,7 @@ impl FilesystemResolver {
         self
     }
 }
-const MAX_SCRIPT_BYTES: u64 = 1024 * 1024;
+pub(crate) const MAX_SCRIPT_BYTES: u64 = 1024 * 1024;
 
 fn unreadable(error: io::Error) -> ResolveError {
     if error.kind() == io::ErrorKind::NotFound {
@@ -35,7 +35,7 @@ fn unreadable(error: io::Error) -> ResolveError {
     }
 }
 
-pub(super) fn read_script(path: &Path) -> Result<String, ResolveError> {
+pub(crate) fn read_script(path: &Path) -> Result<String, ResolveError> {
     let before = fs::metadata(path).map_err(unreadable)?;
     if !before.is_file() || before.len() > MAX_SCRIPT_BYTES {
         return Err(ResolveError::Unreadable(

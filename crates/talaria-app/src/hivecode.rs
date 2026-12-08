@@ -148,6 +148,14 @@ struct Authoring {
     started_ms: Option<u64>,
     /// What an earlier turn left waiting for approval, once this turn started after it.
     carried: Option<Carried>,
+    /// Completion is shown by the plan review or the lead's chat response.
+    interactive_plan: bool,
+}
+
+pub(crate) struct AuthoringFinished {
+    pub submission_id: String,
+    pub end: AuthoringEnd,
+    pub line: Option<String>,
 }
 
 /// A script an earlier routed turn wrote and asked to start, and how long building it took.
@@ -395,6 +403,7 @@ impl HivecodeService {
         typed: &str,
         cells: usize,
         wall_ms: i64,
+        interactive_plan: bool,
     ) {
         self.ended_interrupted.remove(session);
         self.interrupt_answered.remove(session);
@@ -408,6 +417,7 @@ impl HivecodeService {
                 since_wall_ms: wall_ms,
                 started_ms: None,
                 carried: None,
+                interactive_plan,
             });
     }
     /// The submission was refused, so its prompt starts no turn.
@@ -424,13 +434,13 @@ impl HivecodeService {
     }
     /// Follow the routed turn: note when it starts, and when it ends give the one line it
     /// leaves in the transcript.
-    pub fn observe_authoring(
+    pub(crate) fn observe_authoring(
         &mut self,
         session: &SessionId,
         cells: &[Cell],
         turn: &TurnState,
         now_ms: u64,
-    ) -> Option<String> {
+    ) -> Option<AuthoringFinished> {
         let running = *turn == TurnState::Running;
         let queue = self.authoring.get_mut(session)?;
         let Some(started_ms) = queue.front()?.started_ms else {
@@ -457,11 +467,23 @@ impl HivecodeService {
         if queue.is_empty() {
             self.authoring.remove(session);
         }
-        let at = authoring.cell(cells)?;
         let end = match turn {
             TurnState::Finished(TurnOutcome::Completed) => AuthoringEnd::Completed,
             TurnState::Finished(TurnOutcome::Interrupted) => AuthoringEnd::Interrupted,
             _ => AuthoringEnd::Failed,
+        };
+        let finish = |line| {
+            Some(AuthoringFinished {
+                submission_id: authoring.submission_id.clone(),
+                end,
+                line,
+            })
+        };
+        if authoring.interactive_plan && end == AuthoringEnd::Completed {
+            return finish(None);
+        }
+        let Some(at) = authoring.cell(cells) else {
+            return finish(None);
         };
         let progress = authoring.progress(cells, at);
         let elapsed_ms = authoring.elapsed_ms(started_ms, now_ms);
@@ -503,7 +525,7 @@ impl HivecodeService {
                 self.ended_interrupted.insert(session.clone());
             }
         }
-        Some(line)
+        finish(Some(line))
     }
     /// The building block, while the routed turn runs and no run it started is tracked: from
     /// then on the run dock shows in its place.
@@ -638,7 +660,34 @@ impl HivecodeService {
         request: &str,
         session_model: Option<(&str, &str)>,
     ) -> Option<Vec<Action>> {
-        match route_submit_with_request(draft, request, self.state.is_on(session), session_model) {
+        self.route_submit(session, draft, request, session_model, false)
+    }
+
+    /// Returning from the planner keeps feedback in Hivecode even for a one-shot request.
+    pub(crate) fn revise_plan(
+        &self,
+        session: &SessionId,
+        draft: &str,
+        request: &str,
+        session_model: Option<(&str, &str)>,
+    ) -> Option<Vec<Action>> {
+        self.route_submit(session, draft, request, session_model, true)
+    }
+
+    fn route_submit(
+        &self,
+        session: &SessionId,
+        draft: &str,
+        request: &str,
+        session_model: Option<(&str, &str)>,
+        revision: bool,
+    ) -> Option<Vec<Action>> {
+        match route_submit_with_request(
+            draft,
+            request,
+            revision || self.state.is_on(session),
+            session_model,
+        ) {
             SubmitRoute::Plain => None,
             SubmitRoute::Workflow {
                 command_line,

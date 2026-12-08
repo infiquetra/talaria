@@ -516,6 +516,7 @@ impl Harness {
     fn request(&self) -> RunRequest {
         RunRequest {
             script: self.source.clone(),
+            approved_plan: None,
             args: Value::Null,
             profile: "fixture".into(),
             session_model: None,
@@ -731,6 +732,98 @@ fn write_pause(dir: &Path) {
         format!("{{\"v\":1,\"kind\":\"pause\",\"at_ms\":{}}}", now_ms()),
     )
     .unwrap();
+}
+
+fn approved_hivecode_plan() -> talaria_workflow::hivecode_plan::HivecodePlan {
+    serde_json::from_value(json!({
+        "name":"review-change","description":"Survey then review",
+        "nodes":[
+            {"id":"review","title":"Review","prompt":"Review the survey","expected_result":"Findings",
+             "depends_on":["survey"],"model":"scripted-model","provider":"scripted","effort":"high","toolsets":["todo"]},
+            {"id":"survey","title":"Survey","prompt":"hold the survey","expected_result":"Survey summary",
+             "depends_on":[],"model":"scripted-model","provider":"scripted","effort":"low","toolsets":["todo"]}
+        ]
+    })).unwrap()
+}
+
+#[test]
+fn hivecode_plan_shows_future_staffing_and_executes_the_approved_dependencies() {
+    use talaria_workflow::progress::Tail;
+    let h = Harness::new("throw new Error('must use approved assignments');");
+    let mut req = h.request();
+    let plan = approved_hivecode_plan();
+    req.approved_plan = Some(Box::new(plan.clone()));
+    let worker = Worker::start(Start::New(req), services(&h.wire, true));
+    let folder = run_folder(&worker);
+    wait_for(|| h.wire.frames().iter().any(|f| f.method == "prompt.submit"));
+    let dir = RunDir::open(&folder).unwrap();
+    let (progress, _) = Tail::open(&dir).unwrap();
+    let review = progress
+        .phases
+        .iter()
+        .find(|phase| phase.title == "Review")
+        .unwrap();
+    assert_eq!(review.assignment.as_ref(), Some(&plan.nodes[0]));
+    assert!(review.agents.is_empty());
+    h.wire.release("Survey summary");
+    let (exit, events) = worker.finish();
+    assert_eq!(exit.code, 0, "{events:?}");
+    let frames = h.wire.frames();
+    let inputs: Vec<_> = frames
+        .iter()
+        .filter(|f| f.method == "prompt.submit")
+        .collect();
+    assert_eq!(inputs.len(), 2);
+    assert!(
+        inputs[1].params["text"]
+            .as_str()
+            .unwrap()
+            .contains(r#"{"survey":"READY"}"#)
+    );
+    let efforts: Vec<_> = frames
+        .iter()
+        .filter(|f| f.method == "session.create")
+        .map(|f| f.params["reasoning"].clone())
+        .collect();
+    assert_eq!(efforts, [json!("low"), json!("high")]);
+}
+
+#[test]
+fn hivecode_plan_resume_refuses_both_explicit_and_on_disk_script_replacements() {
+    let h = Harness::new("return 'replacement';");
+    let mut req = h.request();
+    let replacement = req.script.clone();
+    req.approved_plan = Some(Box::new(approved_hivecode_plan()));
+    let worker = Worker::start(Start::New(req), services(&h.wire, true));
+    let folder = run_folder(&worker);
+    wait_for(|| records(&folder).iter().any(|r| r["t"] == "turn_admitted"));
+    worker.kill();
+    let target = folder.file_name().unwrap().to_str().unwrap();
+    let mut resume = h.resume(target);
+    resume.script = Some(replacement.clone());
+    let sent = h.wire.frames().len();
+    let (exit, _) = Worker::start(Start::Resume(resume), services(&h.wire, true)).finish();
+    assert_eq!(exit.code, 2);
+    assert!(
+        exit.problems
+            .iter()
+            .any(|p| p.contains("without a replacement"))
+    );
+
+    let run = RunDir::open(&folder).unwrap();
+    let stored = folder
+        .join("scripts")
+        .join(format!("{}.js", run.manifest().workflow.script_sha256));
+    fs::copy(replacement, &stored).unwrap();
+    let (exit, _) =
+        Worker::start(Start::Resume(h.resume(target)), services(&h.wire, true)).finish();
+    assert_eq!(exit.code, 2);
+    assert!(
+        exit.problems
+            .iter()
+            .any(|p| p.contains("changed after approval"))
+    );
+    assert_eq!(h.wire.frames().len(), sent);
 }
 
 #[test]

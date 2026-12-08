@@ -37,9 +37,15 @@ pub struct AuthoringProgress {
 impl AuthoringProgress {
     /// The step in plain words.
     pub fn label(&self) -> &'static str {
+        let plan = self
+            .script
+            .as_deref()
+            .is_some_and(|file| file.ends_with(".plan.json"));
         match self.stage {
             AuthoringStage::Planning | AuthoringStage::ProjectFiles => "planning the workflow",
+            AuthoringStage::Writing if plan => "drafting the assignments",
             AuthoringStage::Writing => "writing the workflow script",
+            AuthoringStage::Checking if plan => "checking the plan",
             AuthoringStage::Checking => "checking the script",
             AuthoringStage::Waiting if self.script.is_some() => "waiting for your approval",
             AuthoringStage::Waiting => "waiting for your answer",
@@ -179,6 +185,7 @@ fn names_script(progress: &AuthoringProgress, text: &str) -> bool {
 fn script_name(path: &str) -> Option<String> {
     let path = path.trim_matches(|c: char| c == '"' || c == '\'' || c == '`');
     let name = path.rsplit(['/', '\\']).next()?;
-    let draft = path.contains("/drafts/") && name.ends_with(".js");
+    let draft =
+        path.contains("/drafts/") && (name.ends_with(".js") || name.ends_with(".plan.json"));
     (!name.is_empty() && (name.ends_with(".workflow") || draft)).then(|| name.to_owned())
 }

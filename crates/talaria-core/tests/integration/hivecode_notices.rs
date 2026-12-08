@@ -225,7 +225,10 @@ fn reinstall_confirms_in_one_line() {
         notice::reinstall_remote("fixture")
             .ends_with("talaria workflow skill install --force --profile fixture")
     );
-    assert_eq!(notice::USAGE, "Usage: /hivecode [on|off|status|reinstall]");
+    assert_eq!(
+        notice::USAGE,
+        "Usage: /hivecode [on|off|status|reinstall|plan]"
+    );
 }
 
 #[test]

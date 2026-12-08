@@ -220,6 +220,7 @@ pub enum LinkView {
 #[derive(strum::IntoStaticStr)]
 #[strum(serialize_all = "snake_case")]
 pub enum UserAction {
+    HivecodePlan(crate::hivecode_plan::Input),
     /// In a workflow agent's session opened from the run view: go back to the session the
     /// person came from and open the run view again.
     WorkflowAgentBack,
@@ -526,6 +527,7 @@ pub struct View<'a> {
     /// The background counters the status line shows.
     pub fleet_counts: StatusCounts,
     pub hivecode: bool,
+    pub hivecode_plan: Option<crate::hivecode_plan::Surface<'a>>,
     /// The foreground session's active workflow run, for the dock line and the status bar.
     pub workflow_run: Option<&'a talaria_workflow::runner::RunSummary>,
     /// What the journal says about the foreground session, when it is a workflow agent's.
@@ -912,6 +914,7 @@ pub struct AppState {
     /// Where workflow runs live, for finding the run a session's folder names.
     pub(crate) workflow_runs_dir: PathBuf,
     pub hivecode: crate::hivecode::HivecodeService,
+    planner: crate::hivecode_plan::Planner,
     hivecode_requests: std::collections::HashMap<SessionId, u64>,
     /// Where the per-session switch is saved; none in tests.
     hivecode_file: Option<crate::hivecode_files::ModeFile>,
@@ -1382,6 +1385,7 @@ impl AppState {
             choice: None,
             skin_preview: None,
             hivecode: crate::hivecode::HivecodeService::default(),
+            planner: crate::hivecode_plan::Planner::default(),
             hivecode_requests: std::collections::HashMap::new(),
             hivecode_file: None,
             hivecode_saves: 0,
@@ -1664,6 +1668,7 @@ impl AppState {
                     .collect()
             }),
             fleet_counts: self.status_counts,
+            hivecode_plan: plan_owner(self).and_then(|owner| self.planner.view(&owner)),
             hivecode: self.hivecode.status_input(
                 self.opened
                     .as_ref()
@@ -2016,6 +2021,7 @@ pub enum AppMessage {
         restore_text: Option<String>,
         outcome: Result<Value, talaria_core::commands::ErrorView>,
     },
+    HivecodePlan(crate::hivecode_plan::Finished),
     HivecodeNotice {
         text: String,
     },
@@ -2630,6 +2636,7 @@ pub enum AppEffect {
         action: crate::hivecode::Action,
         request_id: u64,
     },
+    HivecodePlan(crate::hivecode_plan::Job),
     /// Read the local runs folder for runs that started at or after `since_ms`.
     HivecodeScan {
         since_ms: i64,
@@ -3715,6 +3722,7 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
         AppMessage::Connectors { .. }
         | AppMessage::Tick { .. }
         | AppMessage::HivecodeRuns { .. }
+        | AppMessage::HivecodePlan(_)
         | AppMessage::BackgroundDone { .. }
         | AppMessage::DoctorFacts(_)
         | AppMessage::DoctorRestart(_)
@@ -4452,6 +4460,9 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
             outcome,
         } => {
             let mut effects = Vec::new();
+            if matches!(outcome, ExecuteOutcome::Refused { .. }) {
+                state.planner.refused(&submission_id);
+            }
             if let Some((_, key)) = state.fleet_fg_reply.take_if(|(id, _)| *id == submission_id) {
                 let outcome = crate::fleet_actions::reply_outcome(&outcome, None);
                 effects.extend(fleet_input(
@@ -4665,6 +4676,11 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
             }
         }
         AppMessage::HivecodeNotice { text } => vec![notice_lines(&text)],
+        AppMessage::HivecodePlan(finished) => {
+            let owner = plan_owner(state);
+            let reply = state.planner.finish(owner.as_ref(), finished);
+            planner_reply(state, reply)
+        }
         AppMessage::ConfigFindings { profile, findings } => {
             if profile != state.profile {
                 return Vec::new();
@@ -5264,16 +5280,28 @@ fn authoring_effects(state: &mut AppState) -> Vec<AppEffect> {
         return Vec::new();
     };
     let session = SessionId::new(opened.session_id.clone());
-    state
-        .hivecode
-        .observe_authoring(
-            &session,
-            opened.state.cells(),
-            opened.state.turn(),
-            state.now_ms,
-        )
+    let finished = state.hivecode.observe_authoring(
+        &session,
+        opened.state.cells(),
+        opened.state.turn(),
+        state.now_ms,
+    );
+    let Some(finished) = finished else {
+        return Vec::new();
+    };
+    let mut effects = finished
+        .line
         .map(|line| vec![notice_lines(&line), AppEffect::Redraw])
-        .unwrap_or_default()
+        .unwrap_or_default();
+    if let Some(owner) = plan_owner(state) {
+        let reply = state.planner.turn_finished(
+            &owner,
+            &finished.submission_id,
+            finished.end == talaria_core::hivecode::authoring::AuthoringEnd::Completed,
+        );
+        effects.extend(planner_reply(state, reply));
+    }
+    effects
 }
 
 fn attention_snapshot(state: &AppState) -> crate::comforts::AttentionSnapshot {
@@ -6767,6 +6795,14 @@ fn local_effect(
         return workflow_command(state, &argument);
     }
     if action == LocalAction::Hivecode {
+        if argument.trim().eq_ignore_ascii_case("plan") {
+            return open_hivecode_plan(state);
+        }
+        if argument.trim().eq_ignore_ascii_case("off")
+            && let Some(owner) = plan_owner(state)
+        {
+            state.planner.discard(&owner);
+        }
         let session = state
             .opened
             .as_ref()
@@ -7361,6 +7397,13 @@ fn cd_input(state: &mut AppState, input: CdInput) -> Vec<AppEffect> {
 
 fn user_action(state: &mut AppState, action: UserAction) -> Vec<AppEffect> {
     match action {
+        UserAction::HivecodePlan(input) => {
+            let Some(owner) = plan_owner(state) else {
+                return Vec::new();
+            };
+            let reply = state.planner.input(&owner, input);
+            planner_reply(state, reply)
+        }
         UserAction::VoiceRecord if state.client_voice_config.backend == "client-bridge" => {
             if state.switching {
                 return Vec::new();
@@ -8291,6 +8334,102 @@ fn hivecode_actions(state: &mut AppState, actions: Vec<crate::hivecode::Action>)
     apply_hivecode(state, actions, true)
 }
 
+fn plan_owner(state: &AppState) -> Option<RowKey> {
+    if state.switching || state.session_gone || state.link_failed || state.remote_gateway {
+        return None;
+    }
+    foreground_row(state)
+}
+
+fn open_hivecode_plan(state: &mut AppState) -> Vec<AppEffect> {
+    if turn_running(state) {
+        return vec![notice_lines(
+            "Wait for the lead's turn to finish before opening the plan.",
+        )];
+    }
+    let reply = if let Some(owner) = plan_owner(state) {
+        state.planner.load(&owner, true)
+    } else {
+        crate::hivecode_plan::Reply::Notice(
+            "Hivecode plan review needs an attached local session.".into(),
+        )
+    };
+    planner_reply(state, reply)
+}
+
+fn planner_reply(state: &mut AppState, reply: crate::hivecode_plan::Reply) -> Vec<AppEffect> {
+    use crate::hivecode_plan::Reply;
+    match reply {
+        Reply::None => Vec::new(),
+        Reply::Redraw => vec![AppEffect::Redraw],
+        Reply::Notice(text) => vec![notice_lines(&text), AppEffect::Redraw],
+        Reply::Chat(lines) => {
+            let mut effects: Vec<_> = lines.iter().map(|line| notice_lines(line)).collect();
+            effects.push(AppEffect::Redraw);
+            effects
+        }
+        Reply::Job(job) => vec![AppEffect::HivecodePlan(job), AppEffect::Redraw],
+        Reply::Approve { path, digest } => {
+            let Some(owner) = plan_owner(state) else {
+                return Vec::new();
+            };
+            if turn_running(state) {
+                return vec![
+                    notice_lines(
+                        "Wait for the lead's current turn to finish before approving the plan.",
+                    ),
+                    AppEffect::Redraw,
+                ];
+            }
+            let text = crate::hivecode_plan::approval_text(&path, &digest);
+            let submission_id = state.next_submission_id();
+            state.planner.approved(&owner, submission_id.clone());
+            let session = SessionId::new(owner.session_id);
+            state.hivecode.arm(
+                &session,
+                &owner.profile,
+                (state.wall_s * 1000.0) as i64,
+                state.now_ms,
+            );
+            let mut effects = reduce(
+                state,
+                Event::SubmitCommand {
+                    display: text.clone(),
+                    text,
+                    submission_id,
+                },
+            );
+            effects.push(AppEffect::Redraw);
+            effects
+        }
+    }
+}
+
+fn intercept_hivecode(
+    state: &AppState,
+    session: &SessionId,
+    draft: &str,
+    request: &str,
+) -> Option<Vec<crate::hivecode::Action>> {
+    let model = session_model(state);
+    let model = model
+        .as_ref()
+        .map(|(model, provider)| (model.as_str(), provider.as_str()));
+    if plan_owner(state).is_some_and(|owner| state.planner.is_revision(&owner)) {
+        state.hivecode.revise_plan(session, draft, request, model)
+    } else {
+        state
+            .hivecode
+            .intercept_submit_with_model(session, draft, request, model)
+    }
+}
+
+fn bind_hivecode_plan(state: &mut AppState, actions: &mut [crate::hivecode::Action]) {
+    if let Some(owner) = plan_owner(state) {
+        state.planner.route(&owner, actions);
+    }
+}
+
 fn apply_hivecode(
     state: &mut AppState,
     actions: Vec<crate::hivecode::Action>,
@@ -8303,6 +8442,9 @@ fn apply_hivecode(
             Action::Notice(text) => effects.push(notice_lines(&text)),
             Action::SubmitCommand { text, display, .. } => {
                 let submission_id = state.next_submission_id();
+                if let Some(owner) = plan_owner(state) {
+                    state.planner.submitted(&owner, &text, &submission_id);
+                }
                 // Every routed prompt, whole skill or reminder, watches for the run it may start.
                 if let Some(opened) = state.opened.as_ref() {
                     let session = SessionId::new(opened.session_id.clone());
@@ -8324,6 +8466,7 @@ fn apply_hivecode(
                         &display,
                         cells,
                         since_ms,
+                        talaria_core::hivecode::has_plan_instruction(&text),
                     );
                 }
                 effects.extend(reduce(
@@ -10063,6 +10206,13 @@ fn submit_line(state: &mut AppState, text: String) -> Vec<AppEffect> {
         Slash::Nothing => return Vec::new(),
         Slash::NotSlash => {}
     }
+    let ready = !turn_running(state);
+    if let Some(owner) = plan_owner(state)
+        && let Some(reply) = state.planner.chat_approval(&owner, &text, ready)
+    {
+        clear_submitted_draft(state);
+        return planner_reply(state, reply);
+    }
     if let Some(session) = state
         .opened
         .as_ref()
@@ -10074,19 +10224,11 @@ fn submit_line(state: &mut AppState, text: String) -> Vec<AppEffect> {
             return hivecode_actions(state, actions);
         }
         hivecode_note_conversation(state, &session);
-        let session_model = session_model(state);
         let request = match state.attachments.expand_pastes(&text) {
             Ok(request) => request,
             Err(notice) => return vec![notice_lines(&notice), AppEffect::LoadDraft(text)],
         };
-        if let Some(actions) = state.hivecode.intercept_submit_with_model(
-            &session,
-            &text,
-            &request,
-            session_model
-                .as_ref()
-                .map(|(model, provider)| (model.as_str(), provider.as_str())),
-        ) {
+        if let Some(mut actions) = intercept_hivecode(state, &session, &text, &request) {
             // A prompt sent with the reminder goes straight to Hermes, like a plain one.
             if actions
                 .iter()
@@ -10100,6 +10242,7 @@ fn submit_line(state: &mut AppState, text: String) -> Vec<AppEffect> {
                 }
                 clear_submitted_draft(state);
             }
+            bind_hivecode_plan(state, &mut actions);
             let mut effects = hivecode_actions(state, actions);
             // A routed prompt checks the local setup on the side; the prompt does not wait.
             if state.hivecode.status_input(Some(&session))
@@ -12408,24 +12551,17 @@ fn opened_session(
                 continue;
             }
             hivecode_note_conversation(state, &session);
-            let session_model = session_model(state);
             let held_payload = state
                 .held_attachments
                 .front()
                 .filter(|payload| payload.expanded.display == text);
             let request =
                 held_payload.map_or(text.as_str(), |payload| payload.expanded.text.as_str());
-            if let Some(actions) = state.hivecode.intercept_submit_with_model(
-                &session,
-                &text,
-                request,
-                session_model
-                    .as_ref()
-                    .map(|(model, provider)| (model.as_str(), provider.as_str())),
-            ) {
+            if let Some(mut actions) = intercept_hivecode(state, &session, &text, request) {
                 if held_payload.is_some() {
                     state.held_attachments.pop_front();
                 }
+                bind_hivecode_plan(state, &mut actions);
                 effects.extend(apply_hivecode(state, actions, false));
                 continue;
             }
@@ -16595,6 +16731,9 @@ fn apply<S: Screen>(
                 });
             }
             AppEffect::Quit => state.quitting = true,
+            AppEffect::HivecodePlan(job) => {
+                executor.send_later(async move { AppMessage::HivecodePlan(job.run().await) });
+            }
             AppEffect::Hivecode { action, request_id } => match action {
                 crate::hivecode::Action::FetchCatalog {
                     session,
@@ -18637,6 +18776,13 @@ async fn run_inner<S: Screen>(
     // The per-session switch saved by earlier runs; an unreadable file starts empty and is
     // replaced by the next change.
     if let Some(home) = talaria_workflow::staffing::talaria_home() {
+        if !setup.remote_gateway
+            && let Err(error) = state.planner.setup(&home)
+        {
+            setup.notices.push(format!(
+                "Cannot open the Hivecode planner's draft folder: {error}"
+            ));
+        }
         let path = home.join(crate::hivecode_files::MODE_FILE);
         if let Ok(mut saved) = crate::hivecode_files::ModeFile::read(&path) {
             let now_ms = std::time::SystemTime::now()
@@ -21882,6 +22028,88 @@ mod hivecode_visibility_tests {
         turn_on(&mut state, "session");
         let effects = submit(&mut state, "fix the parser".into());
         assert!(lines(&effects).is_empty(), "{effects:?}");
+    }
+
+    #[tokio::test]
+    async fn local_chat_turn_opens_a_hivecode_plan_and_sends_the_exact_chat_approval() {
+        use crate::hivecode_plan::{Input, Surface};
+        let home = tempfile::tempdir().unwrap();
+        let mut state = opened("session");
+        state.planner.setup(home.path()).unwrap();
+        turn_on(&mut state, "session");
+        let typed = "Fix the parser";
+        let dispatched = enter(&mut state, typed);
+        let command = dispatched
+            .iter()
+            .find_map(|effect| match effect {
+                AppEffect::Hivecode {
+                    action: crate::hivecode::Action::RunCommand { command_line, .. },
+                    ..
+                } => Some(command_line),
+                _ => None,
+            })
+            .unwrap();
+        let (_, path) = command.split_once("Publish the plan only to \"").unwrap();
+        let (path, _) = path.split_once('"').unwrap();
+        let bytes = serde_json::to_vec(&json!({
+            "session_id":"session", "name":"parser", "description":"Fix the parser", "nodes":[
+                {"id":"fix", "title":"Fix parser", "prompt":"Implement the fix", "expected_result":"Patch",
+                 "model":"m", "provider":"p", "effort":"medium", "toolsets":["file"], "depends_on":[]}
+            ]
+        })).unwrap();
+        update(
+            &mut state,
+            AppMessage::HivecodeDone {
+                session: SessionId::new("session"),
+                original_text: typed.into(),
+                restore_text: None,
+                outcome: Ok(
+                    json!({"type":"skill", "name":"talaria-workflows", "message":expanded(command.strip_prefix("/talaria-workflows ").unwrap())}),
+                ),
+            },
+        );
+        std::fs::write(path, &bytes).unwrap();
+        let complete = turn(&mut state, "complete");
+        let job = complete
+            .into_iter()
+            .find_map(|effect| match effect {
+                AppEffect::HivecodePlan(job) => Some(job),
+                _ => None,
+            })
+            .unwrap();
+        update(&mut state, AppMessage::HivecodePlan(job.run().await));
+        assert!(matches!(
+            state.view().hivecode_plan,
+            Some(Surface::Choose { .. })
+        ));
+        let chat = update(
+            &mut state,
+            AppMessage::User(UserAction::HivecodePlan(Input::Key(InputKey {
+                code: InputCode::Char('c'),
+                ctrl: false,
+                alt: false,
+                shift: false,
+                super_key: false,
+                other: false,
+            }))),
+        );
+        let revision = talaria_workflow::hivecode_plan::revision(&bytes);
+        assert!(lines(&chat).iter().any(|line| line.contains(&revision)));
+        let approve = enter(&mut state, "yes");
+        assert!(sent(&approve).is_empty());
+        let job = approve
+            .into_iter()
+            .find_map(|effect| match effect {
+                AppEffect::HivecodePlan(job) => Some(job),
+                _ => None,
+            })
+            .unwrap();
+        let effects = update(&mut state, AppMessage::HivecodePlan(job.run().await));
+        let sent = sent(&effects);
+        assert_eq!(sent.len(), 1);
+        assert!(sent[0].contains("approve this Hivecode workflow for this run"));
+        assert!(sent[0].contains(&format!("--plan-revision {revision}")));
+        assert!(state.view().hivecode_plan.is_none());
     }
 
     /// A frame from Hermes for the open session, numbered after the last one.

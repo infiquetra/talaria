@@ -62,6 +62,9 @@ fg = "$palette.muted"
 [elements."tool.title"]
 fg = "$palette.accent"
 
+[elements."workflow.plan.join"]
+fg = "#d6d600"
+
 [elements."tool.shell.operator"]
 fg = "$palette.attention"
 

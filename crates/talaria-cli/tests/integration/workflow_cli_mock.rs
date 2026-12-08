@@ -57,6 +57,41 @@ fn records(dir: &Path) -> Vec<Value> {
 }
 
 #[test]
+fn an_approved_hivecode_plan_runs_detached_after_the_draft_is_removed() {
+    let temp = tempfile::tempdir().unwrap();
+    let draft = temp.path().join("review.plan.json");
+    let runs = temp.path().join("runs");
+    let plan = json!({"name":"recorded-plan","description":"Check a recorded result","nodes":[
+        {"id":"review","title":"Review","prompt":"Read the fixture","expected_result":"Result",
+         "model":"scripted-model","provider":"scripted","effort":"high","toolsets":["todo"],"depends_on":[]}
+    ]});
+    fs::write(&draft, plan.to_string()).unwrap();
+    let check = output(command(temp.path(), "slow-wire.json").args(["workflow", "check", "--json"]).arg(&draft));
+    assert!(check.status.success(), "{}", text(&check.stdout));
+    let check: Value = serde_json::from_slice(&check.stdout).unwrap();
+    let digest = check["plan_revision"].as_str().unwrap();
+    let launch = output(
+        command(temp.path(), "slow-wire.json")
+            .args(["workflow", "run", "--detach", "--json", "--profile", "fixture", "--plan-revision", digest, "--runs-dir"])
+            .arg(&runs)
+            .arg(&draft),
+    );
+    assert!(launch.status.success(), "{} {}", text(&launch.stdout), text(&launch.stderr));
+    let launch: Value = serde_json::from_slice(&launch.stdout).unwrap();
+    assert_eq!(launch["detached"], true);
+    let folder = PathBuf::from(launch["run_dir"].as_str().unwrap());
+    fs::remove_file(draft).unwrap();
+    wait_for(|| records(&folder).iter().any(|r| r["t"] == "run_finished"));
+    let result = output(command(temp.path(), "slow-wire.json")
+        .args(["workflow", "result", "--json", "--runs-dir"]).arg(&runs)
+        .arg(launch["run_id"].as_str().unwrap()));
+    assert!(result.status.success(), "{} {}", text(&result.stdout), text(&result.stderr));
+    let result: Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(result["outcome"], "completed");
+    assert_eq!(result["result"], json!({"review":"READY"}));
+}
+
+#[test]
 fn detach_outlives_parent() {
     let temp = tempfile::tempdir().unwrap();
     let runs = temp.path().join("runs");

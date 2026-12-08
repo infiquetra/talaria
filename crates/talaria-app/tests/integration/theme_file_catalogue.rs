@@ -4,12 +4,12 @@ use talaria_app::theme_file::{PALETTE_SLOTS, ROLES, area_background, catalogue};
 #[test]
 fn catalogue_is_complete_and_self_consistent() {
     let entries = catalogue();
-    assert_eq!(entries.len(), 328);
+    assert_eq!(entries.len(), 332);
     assert_eq!(PALETTE_SLOTS.len(), 12);
     assert_eq!(PALETTE_SLOTS.iter().collect::<BTreeSet<_>>().len(), 12);
     assert_eq!(ROLES.iter().collect::<BTreeSet<_>>().len(), 14);
     let names: BTreeSet<_> = entries.iter().map(|entry| entry.token).collect();
-    assert_eq!(names.len(), 328);
+    assert_eq!(names.len(), 332);
     let reserved: BTreeSet<_> = entries
         .iter()
         .filter(|entry| entry.reserved)

@@ -107,9 +107,17 @@ fn read_input(
     }
 }
 
-fn prepare(args: &CheckArgs) -> Result<(String, CheckOptions), String> {
+fn prepare(args: &CheckArgs) -> Result<(String, CheckOptions, Option<String>), String> {
     let workflows_dir = runner::workflows_dir(args.workflows_dir.as_deref());
-    let (source, path) = read_input(args, &workflows_dir)?;
+    let plan = if talaria_workflow::hivecode_plan::is_plan_path(&args.script) {
+        Some(talaria_workflow::hivecode_plan::read(&args.script)?)
+    } else {
+        None
+    };
+    let (source, path) = match &plan {
+        Some((p, _)) => (p.script()?, args.script.clone()),
+        None => read_input(args, &workflows_dir)?,
+    };
     let input = match (&args.args, &args.args_file) {
         (Some(text), _) => Some(text.clone()),
         (_, Some(path)) => Some(
@@ -122,6 +130,11 @@ fn prepare(args: &CheckArgs) -> Result<(String, CheckOptions), String> {
         .map(|text| serde_json::from_str(&text))
         .transpose()
         .map_err(|e| format!("invalid workflow arguments JSON: {e}"))?;
+    if plan.is_some() && input.is_some() {
+        return Err("a Hivecode plan includes its own inputs".into());
+    }
+    let revision = plan.as_ref().map(|(_, revision)| revision.clone());
+    let input = plan.map(|(p, _)| p.arguments()).or(input);
     let table_path = args.staffing.clone().unwrap_or_else(|| {
         StaffingTable::default_path(
             &staffing::talaria_home().unwrap_or_else(runner::runs::configuration_dir),
@@ -145,12 +158,19 @@ fn prepare(args: &CheckArgs) -> Result<(String, CheckOptions), String> {
             cwd,
             staffing: table,
         },
+        revision,
     ))
 }
 
 pub async fn execute(args: CheckArgs) -> u8 {
     let report = match prepare(&args) {
-        Ok((source, options)) => script_check::check_script(&source, &options).await,
+        Ok((source, options, revision)) => {
+            let mut report = script_check::check_script(&source, &options).await;
+            if report.ok {
+                report.plan_revision = revision;
+            }
+            report
+        }
         Err(message) => script_check::input_problem(message),
     };
     if args.json {
@@ -163,6 +183,9 @@ pub async fn execute(args: CheckArgs) -> u8 {
         }
     } else {
         print!("{}", render_text(&args.script.to_string_lossy(), &report));
+        if let Some(revision) = &report.plan_revision {
+            println!("Plan revision {revision}");
+        }
     }
     if report.ok { 0 } else { 2 }
 }

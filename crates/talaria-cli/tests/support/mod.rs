@@ -476,6 +476,23 @@ impl Terminal {
         lock(&self.parser).screen().contents()
     }
 
+    pub fn screen(&self) -> vt100::Screen {
+        lock(&self.parser).screen().clone()
+    }
+
+    pub fn resize(&self, rows: u16, cols: u16) {
+        let mut parser = lock(&self.parser);
+        parser.screen_mut().set_size(rows, cols);
+        self.master
+            .resize(PtySize {
+                rows,
+                cols,
+                pixel_width: 0,
+                pixel_height: 0,
+            })
+            .expect("resize test terminal");
+    }
+
     /// Every row the terminal holds, oldest first: the scrollback rows, then the screen's rows,
     /// each trimmed on the right.
     pub fn history_and_screen(&self) -> Vec<String> {

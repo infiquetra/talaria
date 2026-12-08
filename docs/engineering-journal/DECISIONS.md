@@ -101,6 +101,36 @@ existing direct users of the `cc` build helper against the 0.9.5 baseline.
 Revisit the pin when adopting an upstream release. Run the tests for legacy
 bundles, fixture replay and dependency boundaries before changing it.
 
+## 2026-11-29
+
+### Show a shared assignment on each incoming branch of the Hivecode plan
+
+The planner uses the workflow branch map's navigation. It expands each assignment once
+and shows a reference card under each additional prerequisite. Following a reference
+selects the same editable assignment. Duplicating the full branch beneath every
+prerequisite would repeat all later work at each join. Drawing only the first incoming
+edge would hide a real dependency. Revisit if the workflow view gains a layout that
+can draw several incoming edges to a single card directly.
+
+The planner colors cards by dependency role. A join carries a `⋈` mark and a reference
+carries a `↗` mark. The current card uses reverse video across its whole rectangle so
+the keyboard target stays visible in monochrome. A thin outline in Homebrew's selection
+background blended into the panel. Revisit the fill if the planner gains multiple selection.
+
+### Execute the Hivecode assignments the operator reviewed
+
+The planner keeps each assignment, dependency, expected result, model, provider and reasoning
+effort together in the draft. Approval identifies the exact file contents. The runner checks
+that revision, translates the in-memory assignments into ordinary workflow calls, and stores
+the plan in the run manifest. The workflow view can then show a future assignment when no
+session exists for it yet.
+
+We considered recovering assignments by inspecting a proposed workflow script. A script can
+choose its next call from an earlier agent's response, so one trial execution can miss calls.
+The editable plan declares those dependencies before execution. Earlier results become inputs
+when the dependent assignment starts. Revisit this representation if the operator needs to
+authorize conditional assignments or revise the graph after execution begins.
+
 ## 2026-11-28
 
 ### Security re-decisions: bearer values in recorded URL paths, and how the status command is stopped

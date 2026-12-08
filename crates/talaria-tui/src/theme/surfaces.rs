@@ -318,6 +318,10 @@ pub mod tokens {
     pub const WORKFLOW_SELECTED: Token = Token("workflow.selected");
     pub const WORKFLOW_METADATA: Token = Token("workflow.metadata");
     pub const WORKFLOW_WARNING: Token = Token("workflow.warning");
+    pub const WORKFLOW_PLAN_ASSIGNMENT: Token = Token("workflow.plan.assignment");
+    pub const WORKFLOW_PLAN_JOIN: Token = Token("workflow.plan.join");
+    pub const WORKFLOW_PLAN_REFERENCE: Token = Token("workflow.plan.reference");
+    pub const WORKFLOW_PLAN_FOCUSED: Token = Token("workflow.plan.focused");
     pub const CRON_HEADING: Token = Token("cron.heading");
     pub const CRON_ACCENT: Token = Token("cron.accent");
     pub const CRON_WARNING: Token = Token("cron.warning");
@@ -350,6 +354,13 @@ pub struct ViewStyles {
     divider: talaria_app::theme_file::DividerPreset,
 }
 
+pub(crate) struct PlanCardStyles {
+    pub assignment: Style,
+    pub join: Style,
+    pub reference: Style,
+    pub focused: Style,
+}
+
 impl Default for ViewStyles {
     fn default() -> Self {
         Self {
@@ -362,6 +373,24 @@ impl Default for ViewStyles {
 }
 
 impl ViewStyles {
+    pub(crate) fn plan_cards(&self) -> PlanCardStyles {
+        PlanCardStyles {
+            assignment: self.style(
+                tokens::WORKFLOW_PLAN_ASSIGNMENT,
+                Style::new().fg(Color::Cyan),
+            ),
+            join: self.style(tokens::WORKFLOW_PLAN_JOIN, Style::new().fg(Color::Yellow)),
+            reference: self.style(
+                tokens::WORKFLOW_PLAN_REFERENCE,
+                Style::new().fg(Color::Magenta),
+            ),
+            focused: self.style(
+                tokens::WORKFLOW_PLAN_FOCUSED,
+                Style::new().add_modifier(Modifier::REVERSED),
+            ),
+        }
+    }
+
     pub(super) fn without_color() -> Self {
         Self {
             color: false,

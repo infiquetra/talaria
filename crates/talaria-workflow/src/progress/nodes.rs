@@ -129,6 +129,7 @@ pub struct RunNode {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PhaseNode {
     pub title: String,
+    pub assignment: Option<crate::hivecode_plan::PlanNode>,
     pub workflow_path: Vec<String>,
     pub agents: Vec<String>,
     pub counts: Counts,

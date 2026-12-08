@@ -20,6 +20,23 @@ reads back the profile.
 **Generalizable rule.** When any write in a batch can require its own consent, wait for its
 outcome before issuing the next write.
 
+## 2026-12-08 — Keep a reviewed plan bound to its prompt and its saved execution
+
+**Evidence.** `an_earlier_turn_cannot_open_or_reject_the_next_draft` delivers both
+outcomes for an earlier turn after the next draft exists. The planner only opens the
+draft when the matching prompt completes. In the runner,
+`hivecode_plan_resume_refuses_both_explicit_and_on_disk_script_replacements`
+checks that neither a replacement argument nor changed stored source causes another
+gateway call.
+
+**Mechanism.** The handoff path identifies the draft and the submission identifier
+identifies the turn allowed to publish it. For execution, the compiled script contains
+the reviewed inputs, and a detached or resumed runner checks its saved hash before
+using it. The manifest's copy of the assignments is for display.
+
+**Generalizable rule.** Bind asynchronous review and execution to the exact request and
+contents at each handoff.
+
 ## 2026-12-07 — Dropping a test server's socket does not always tell the client, so end the stream first
 
 **Evidence.** `fallback_submit_completion_returns_rejected_or_lost_text_to_its_origin_once`
@@ -517,6 +534,21 @@ microphone; a start that failed with 5025 may have.
 
 **Generalizable rule.** Confirm a release only from the reply that states it;
 keep every other reply, error and silence as its own unconfirmed outcome.
+
+## 2026-11-29 — A chat approval must identify the plan it reviews
+
+**Evidence** `crates/talaria-app/src/hivecode_plan/tests.rs` covers approval after
+the lead rewrites a draft, an unanswered revision request, and two profiles
+with the same session identifier.
+
+**Mechanism** Talaria gives each request its own draft path and checks the
+session identifier in the file. Local edits save to a separate file named for
+its content digest. Both review modes send the lead the approved path and the
+digest of the exact bytes. Asking for a revision clears the chat approval
+prompt while keeping the last valid draft available for review.
+
+**Generalizable rule** Bind approval to the bytes the operator reviewed and
+clear the approval prompt when the conversation moves back to drafting.
 
 ## 2026-11-29 — Record a heartbeat timeout before reconnecting
 

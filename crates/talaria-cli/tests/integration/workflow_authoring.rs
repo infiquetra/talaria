@@ -36,6 +36,322 @@ fn wait_for(terminal: &support::Terminal, limit: Duration, check: impl Fn(&str) 
     }
 }
 
+/// Feed a draft back through the same path a lead writing its plan in the gateway uses.
+/// Holding the submission lets the test publish the draft before the recorded turn ends.
+fn publish_plan(
+    gateway: &StandaloneGateway,
+    nth: usize,
+    home: &std::path::Path,
+    document: &serde_json::Value,
+) -> std::path::PathBuf {
+    let request = gateway
+        .wait_request("prompt.submit", nth, Duration::from_secs(10))
+        .expect("the routed planning request");
+    let text = request.params["text"].as_str().unwrap();
+    let drafts = home
+        .join(".talaria/drafts")
+        .canonicalize()
+        .expect("draft directory");
+    let path = text
+        .split('"')
+        .map(std::path::Path::new)
+        .find(|path| {
+            path.file_name()
+                .is_some_and(|s| s.to_string_lossy().ends_with(".plan.json"))
+                && path.parent().and_then(|p| p.canonicalize().ok()).as_ref() == Some(&drafts)
+                && !path.exists()
+        })
+        .expect("new session-bound draft destination");
+    std::fs::write(path, document.to_string()).unwrap();
+    // The mock admits each new prompt under a different id. Replay the recorded
+    // turn with that id so a second prompt does not look like the first turn.
+    let admission = format!("adm-{}", nth + 1);
+    let frames = ["message.start", "message.complete"]
+        .into_iter()
+        .map(|kind| {
+            let mut frame = fixture_event(Fixture::PlainAnswer, kind);
+            frame["params"]["admission_id"] = json!(admission);
+            frame
+        })
+        .collect();
+    gateway.queue_replay_after("prompt.submit", frames);
+    gateway.release("prompt.submit");
+    path.to_path_buf()
+}
+
+fn open_review_choice(
+    home: &tempfile::TempDir,
+    gateway: &StandaloneGateway,
+) -> (support::Terminal, std::path::PathBuf) {
+    let limit = Duration::from_secs(10);
+    let id = format!("local-5ee5a130{}", "1".repeat(56));
+    let mut snapshot = mock_gateway::recorded_resume_snapshot();
+    snapshot["session_id"] = json!(id);
+    snapshot["stored_session_id"] = json!(id);
+    snapshot["prompts"] = json!([]);
+    snapshot["running"] = json!(false);
+    gateway.set_resume_snapshot(snapshot);
+    let mut terminal = Launch::new(home.path())
+        .size(38, 136)
+        .args(&["--hivecode", "--resume", &id, "--profile", "fixture"])
+        .answer_queries()
+        .spawn();
+    assert!(terminal.wait_for_text("── Resumed: ", limit));
+    gateway.hold("prompt.submit");
+    terminal.type_keys("Plan a parser compatibility review");
+    assert!(terminal.wait_for_text("parser compatibility", limit));
+    std::thread::sleep(Duration::from_millis(250));
+    terminal.type_keys("\r");
+    let document = json!({"session_id":id,"name":"check-parser","description":"Assess parser compatibility","nodes":[
+        {"id":"inspect","title":"Inspect parser","prompt":"Inspect parser examples","expected_result":"List examples",
+         "model":"survey-model","provider":"fixture","effort":"low","toolsets":["file"],"depends_on":[]},
+        {"id":"review","title":"Review examples","prompt":"Assess the examples","expected_result":"Summarize compatibility",
+         "model":"review-model","provider":"fixture","effort":"medium","toolsets":["todo"],"depends_on":["inspect"]},
+        {"id":"inputs","title":"Check inputs","prompt":"Check input coverage","expected_result":"List input gaps",
+         "model":"survey-model","provider":"fixture","effort":"low","toolsets":["file"],"depends_on":["inspect"]},
+        {"id":"summary","title":"Write summary","prompt":"Summarize both reviews","expected_result":"A combined report",
+         "model":"review-model","provider":"fixture","effort":"medium","toolsets":["todo"],"depends_on":["review","inputs"]}
+    ]});
+    let draft = publish_plan(gateway, 0, home.path(), &document);
+    assert!(
+        terminal.wait_for_text("Choose how to review", limit),
+        "{}",
+        terminal.screen_text()
+    );
+    (terminal, draft)
+}
+
+#[test]
+fn hivecode_chat_review_approves_the_displayed_revision() {
+    let limit = Duration::from_secs(10);
+    let home = temp_home();
+    let gateway = StandaloneGateway::start(home.path());
+    let (mut terminal, draft) = open_review_choice(&home, &gateway);
+    terminal.type_keys("c");
+    assert!(
+        terminal.wait_for_text("Type yes to approve", limit),
+        "{}",
+        terminal.screen_text()
+    );
+    assert_eq!(gateway.requests("prompt.submit").len(), 1);
+    terminal.type_keys("yes");
+    std::thread::sleep(Duration::from_millis(250));
+    terminal.type_keys("\r");
+    let approved = gateway
+        .wait_request("prompt.submit", 1, limit)
+        .expect("approval from chat");
+    let digest = talaria_workflow::hivecode_plan::revision(&std::fs::read(draft).unwrap());
+    assert!(
+        approved.params["text"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("--plan-revision {digest}"))
+    );
+}
+
+/// The complete card, including its blank cells and edge junctions, carries focus.
+fn assert_focused_card(screen: &vt100::Screen, id: &str) {
+    let (_, width) = screen.size();
+    let marker = format!("> {id} ");
+    let (row, line) = screen
+        .rows(0, width)
+        .enumerate()
+        .find(|(_, line)| line.contains(&marker))
+        .expect("focused card title");
+    let (before, after) = line.split_once(&marker).unwrap();
+    let left = before.rfind(['┌', '╭', '╔', '+']).unwrap();
+    let right = after.find(['┐', '╮', '╗', '+']).unwrap();
+    let x = before[..left].chars().count();
+    let end = before.chars().count() + marker.chars().count() + after[..right].chars().count();
+    for y in row..row + 3 {
+        for col in x..=end {
+            assert!(
+                screen.cell(y as u16, col as u16).unwrap().inverse(),
+                "unhighlighted cell ({col}, {y}) in {id}"
+            );
+        }
+    }
+    let inverted = (0..screen.size().0)
+        .flat_map(|y| (0..width).map(move |x| screen.cell(y, x).unwrap()))
+        .filter(|cell| cell.inverse())
+        .count();
+    assert_eq!(inverted, (end - x + 1) * 3, "only {id} is highlighted");
+}
+
+#[test]
+fn graph_review_opens_an_assignment_and_returns_to_its_card() {
+    let limit = Duration::from_secs(10);
+    let home = temp_home();
+    std::fs::write(
+        home.path().join(".talaria/config.toml"),
+        "[fleet]\nenabled = false\n[ui]\nmouse = true\n[theme]\nfile = 'homebrew'\ncolors = 'truecolor'\n",
+    )
+    .unwrap();
+    let gateway = StandaloneGateway::start(home.path());
+    let (mut terminal, _) = open_review_choice(&home, &gateway);
+    terminal.type_keys("g");
+    assert!(
+        terminal.wait_for_text("Branch map", limit),
+        "{}",
+        terminal.screen_text()
+    );
+    assert!(terminal.screen_text().contains("Inspector"));
+    assert_focused_card(&terminal.screen(), "check-parser");
+    terminal.type_keys("\x1b[C\x1b[C\x1b[B");
+    assert!(
+        terminal.wait_for_text("Check input coverage", limit),
+        "{}",
+        terminal.screen_text()
+    );
+    let frame = terminal.screen_text();
+    assert_focused_card(&terminal.screen(), "inputs");
+    assert!(
+        frame.contains("Check inputs")
+            && frame.contains("⋈ Write summary")
+            && frame.contains("↗ Reference"),
+        "{frame}"
+    );
+    terminal.type_keys("\r");
+    assert!(terminal.wait_for_text("Assignment ID", limit));
+    terminal.type_keys("\x1b");
+    assert!(terminal.wait_for_text("Branch map", limit));
+    assert!(terminal.screen_text().contains("Check input coverage"));
+    assert_focused_card(&terminal.screen(), "inputs");
+    let frame = terminal.screen_text();
+    let (x, y) = frame
+        .lines()
+        .enumerate()
+        .find_map(|(row, line)| {
+            line.split_once("Review examples")
+                .map(|(before, _)| (before.chars().count() + 1, row + 1))
+        })
+        .expect("visible sibling card");
+    terminal.type_keys(&format!("\x1b[<0;{x};{y}M\x1b[<0;{x};{y}m"));
+    assert!(
+        terminal.wait_for_text("Assess the examples", limit),
+        "{}",
+        terminal.screen_text()
+    );
+    assert_focused_card(&terminal.screen(), "review");
+    terminal.type_keys("\x01");
+    assert!(terminal.wait_for_text("Approve this saved revision", limit));
+    terminal.type_keys("\x1b");
+    assert!(terminal.wait_for_text("Branch map", limit));
+    terminal.resize(12, 43);
+    assert!(terminal.wait_for_text("→", limit));
+    terminal.type_keys("g");
+    assert!(terminal.wait_for_text("Assignment ID", limit));
+    terminal.type_keys("g");
+    assert!(terminal.wait_for_text("Branch map", limit));
+    terminal.resize(38, 136);
+    assert!(terminal.wait_for_text("Assess the examples", limit));
+    assert_eq!(gateway.requests("prompt.submit").len(), 1);
+}
+
+#[test]
+fn graph_focus_follows_a_reference_without_color() {
+    let home = temp_home();
+    std::fs::write(
+        home.path().join(".talaria/config.toml"),
+        "[fleet]\nenabled = false\n[theme]\nfile = 'homebrew'\ncolors = 'none'\n",
+    )
+    .unwrap();
+    let gateway = StandaloneGateway::start(home.path());
+    let (mut terminal, _) = open_review_choice(&home, &gateway);
+    let limit = Duration::from_secs(10);
+    terminal.type_keys("g");
+    assert!(terminal.wait_for_text("Branch map", limit));
+    terminal.type_keys("\x1b[C\x1b[C\x1b[B\x1b[C");
+    assert!(terminal.wait_for_text("Reference · summary", limit));
+    let screen = terminal.screen();
+    assert_focused_card(&screen, "summary");
+    let (height, width) = screen.size();
+    assert!((0..height).all(|y| (0..width).all(|x| {
+        let cell = screen.cell(y, x).unwrap();
+        cell.fgcolor() == vt100::Color::Default && cell.bgcolor() == vt100::Color::Default
+    })));
+    terminal.type_keys("\x1b[C");
+    assert!(terminal.wait_for_text("Assignment · summary", limit));
+    assert_focused_card(&terminal.screen(), "summary");
+}
+
+#[test]
+fn hivecode_planner_round_trip_in_the_terminal() {
+    let limit = Duration::from_secs(10);
+    let home = temp_home();
+    let gateway = StandaloneGateway::start(home.path());
+    let (mut terminal, _) = open_review_choice(&home, &gateway);
+    terminal.type_keys("p");
+    assert!(
+        terminal.wait_for_text("Inspect parser", limit),
+        "{}",
+        terminal.screen_text()
+    );
+    // Change the survey model in the editor, then ask chat to change a different assignment.
+    terminal.type_keys("\x1b[C\x1b[B\x1b[B\x1b[B\x1b[B\r-edited\r\x13");
+    assert!(
+        terminal.wait_for_text("Saved.", limit),
+        "{}",
+        terminal.screen_text()
+    );
+    terminal.type_keys("\x1b");
+    assert!(
+        terminal.wait_for_text("/hivecode plan", limit),
+        "{}",
+        terminal.screen_text()
+    );
+    gateway.hold("prompt.submit");
+    terminal.type_keys("Give the reviewer high effort and rename it Review contracts");
+    assert!(terminal.wait_for_text("Give the reviewer high effort", limit));
+    std::thread::sleep(Duration::from_millis(250));
+    terminal.type_keys("\r");
+    let request = gateway
+        .wait_request("prompt.submit", 1, limit)
+        .expect("plan revision request");
+    let baseline = request.params["text"]
+        .as_str()
+        .unwrap()
+        .split('"')
+        .map(std::path::Path::new)
+        .find(|path| path.to_string_lossy().ends_with(".plan.json") && path.is_file())
+        .expect("saved baseline for the requested correction");
+    let mut document: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(baseline).unwrap()).unwrap();
+    assert_eq!(document["nodes"][0]["model"], "survey-model-edited");
+    document["nodes"][1]["title"] = json!("Review contracts");
+    document["nodes"][1]["effort"] = json!("high");
+    let revised = publish_plan(&gateway, 1, home.path(), &document);
+    assert!(
+        terminal.wait_for_text("Hivecode planner · check-parser", limit),
+        "{}",
+        terminal.screen_text()
+    );
+    terminal.type_keys("\x1b[H");
+    assert!(
+        terminal.wait_for_text("Review contracts", limit),
+        "{}",
+        terminal.screen_text()
+    );
+    terminal.type_keys("\x01");
+    assert!(
+        terminal.wait_for_text("Approve this saved revision", limit),
+        "{}",
+        terminal.screen_text()
+    );
+    terminal.type_keys("\r");
+    let approval = gateway
+        .wait_request("prompt.submit", 2, limit)
+        .unwrap_or_else(|| panic!("approval was not submitted: {}", terminal.screen_text()));
+    let digest = talaria_workflow::hivecode_plan::revision(&std::fs::read(&revised).unwrap());
+    let text = approval.params["text"].as_str().unwrap();
+    assert!(
+        text.contains(&format!("--plan-revision {digest}")),
+        "{text}"
+    );
+    terminal.type_keys("\x03");
+    let _ = terminal.finish(limit);
+}
+
 #[test]
 fn building_block_shows_each_step_and_leaves_one_line_when_stopped() {
     let home = temp_home();

@@ -290,6 +290,17 @@ impl ProgressState {
             _ => None,
         }
     }
+    pub fn selected_assignment(&self) -> Option<&crate::hivecode_plan::PlanNode> {
+        let NodeKey::Phase { path, title } = &self.selection else {
+            return None;
+        };
+        self.progress
+            .phases
+            .iter()
+            .find(|p| &p.title == title && &p.workflow_path == path)?
+            .assignment
+            .as_ref()
+    }
     /// Agents that need an answer or ended with work that may require intervention.
     pub fn agent_needs_attention(agent: &super::AgentNode) -> bool {
         agent.state.needs_you()
@@ -1639,7 +1650,9 @@ fn key_input(s: &mut ProgressState, key: ProgressKey) -> Vec<ProgressEffect> {
             }
         }
         ProgressKey::NextAttention => s.next_attention(),
-        ProgressKey::Details if s.selected_agent_key().is_some() => {
+        ProgressKey::Details
+            if s.selected_agent_key().is_some() || s.selected_assignment().is_some() =>
+        {
             s.detail_offset = Some(0);
             s.revision += 1;
         }

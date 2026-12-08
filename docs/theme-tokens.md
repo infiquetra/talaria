@@ -317,6 +317,10 @@ for the format, layering, constraints and current drawing coverage.
 | `workflow.selected` | selection | none | Workflow selected row | defined |
 | `workflow.metadata` | muted | none | Workflow detail | defined |
 | `workflow.warning` | warning | none | Workflow warning | defined |
+| `workflow.plan.assignment` | accent | none | Planned assignment | defined |
+| `workflow.plan.join` | primary | none | Assignment with multiple prerequisites | defined |
+| `workflow.plan.reference` | attention | none | Reference to a shared assignment | defined |
+| `workflow.plan.focused` | primary | bold, reverse | Focused planning card | defined |
 | `cron.heading` | primary | bold | Scheduled-job heading | defined |
 | `cron.accent` | accent | none | Scheduled-job action | defined |
 | `cron.warning` | warning | none | Scheduled-job status or banner | defined |

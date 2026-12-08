@@ -88,6 +88,9 @@ pub struct Probe {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct CheckReport {
     pub version: u32,
+    /// Hash of the exact draft that passed the plan check.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plan_revision: Option<String>,
     pub ok: bool,
     pub name: Option<String>,
     pub description: Option<String>,
@@ -104,6 +107,7 @@ impl CheckReport {
     fn new() -> Self {
         Self {
             version: 1,
+            plan_revision: None,
             ok: false,
             name: None,
             description: None,

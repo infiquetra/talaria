@@ -1,0 +1,778 @@
+//! Session-bound Hivecode draft handoffs and the exact bytes approved by the operator.
+mod editor;
+mod graph;
+#[cfg(test)]
+mod tests;
+
+pub use editor::{Confirmation, Editor, Field};
+pub use graph::{GraphRow, PlanGraph};
+
+use editor::Decision;
+use rustix::fs::{Mode as FileMode, OFlags, open, openat};
+use serde_json::Value;
+use std::{
+    collections::HashMap,
+    fs::File,
+    io::{self, Read, Write},
+    path::{Path, PathBuf},
+};
+use talaria_core::{directory::rows::RowKey, hivecode::with_plan_instruction};
+use talaria_workflow::hivecode_plan::{HivecodePlan, PlanDocument, revision};
+
+use crate::{
+    app::{InputCode, InputKey},
+    hivecode::Action,
+};
+
+const MAX_BYTES: u64 = 1024 * 1024;
+
+pub enum Input {
+    Key(InputKey),
+    Paste(String),
+    SelectGraphRow(usize),
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Mode {
+    #[default]
+    Chat,
+    Editor,
+    Graph,
+}
+
+pub enum Surface<'a> {
+    Choose {
+        plan: &'a HivecodePlan,
+        selected: Mode,
+    },
+    Edit(View<'a>),
+}
+
+impl Surface<'_> {
+    pub fn shows_graph(&self) -> bool {
+        matches!(self, Self::Edit(view) if view.editor.graph().is_some() && view.editor.confirmation().is_none())
+    }
+}
+
+pub struct View<'a> {
+    pub editor: &'a Editor,
+    pub revision: &'a str,
+    pub busy: bool,
+}
+
+#[derive(Default)]
+pub(crate) struct Planner {
+    dir: Option<PathBuf>,
+    drafts: HashMap<RowKey, Draft>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Binding {
+    owner: RowKey,
+    path: PathBuf,
+}
+
+struct Draft {
+    binding: Binding,
+    submission_id: Option<String>,
+    review: Option<Review>,
+    busy: bool,
+    approved: Option<String>,
+    rejected: bool,
+}
+
+struct Review {
+    source: Snapshot,
+    saved: Snapshot,
+    editor: Editor,
+    open: bool,
+    mode: Option<Mode>,
+    selected_mode: Mode,
+    chat_presented: bool,
+}
+
+#[derive(Clone)]
+struct Snapshot {
+    path: PathBuf,
+    revision: String,
+}
+
+pub struct Job {
+    binding: Binding,
+    operation: Operation,
+}
+
+enum Operation {
+    Load {
+        reopen: bool,
+        previous: bool,
+    },
+    Save {
+        source: Snapshot,
+        plan: HivecodePlan,
+    },
+    Approve {
+        source: Snapshot,
+        saved: Snapshot,
+    },
+}
+
+pub struct Finished {
+    binding: Binding,
+    result: Result<Outcome, String>,
+}
+
+enum Outcome {
+    Loaded {
+        plan: HivecodePlan,
+        source: Snapshot,
+        reopen: bool,
+    },
+    Absent,
+    ReopenPrevious(Option<String>),
+    Saved(Snapshot),
+    Approved(Snapshot),
+}
+
+pub(crate) enum Reply {
+    None,
+    Redraw,
+    Notice(String),
+    Chat(Vec<String>),
+    Job(Job),
+    Approve { path: PathBuf, digest: String },
+}
+
+impl Planner {
+    pub(crate) fn setup(&mut self, home: &Path) -> io::Result<()> {
+        let dir = std::path::absolute(talaria_workflow::roster_envelope::drafts_dir(home)?)?;
+        if dir.to_str().is_none() {
+            return Err(io::Error::other(
+                "the Hivecode draft directory is not UTF-8",
+            ));
+        }
+        open_dir(&dir)?;
+        self.dir = Some(dir);
+        Ok(())
+    }
+
+    pub(crate) fn view(&self, owner: &RowKey) -> Option<Surface<'_>> {
+        let draft = self.drafts.get(owner)?;
+        let review = draft.review.as_ref().filter(|review| review.open)?;
+        Some(if review.mode.is_none() {
+            Surface::Choose {
+                plan: review.editor.plan(),
+                selected: review.selected_mode,
+            }
+        } else {
+            Surface::Edit(View {
+                editor: &review.editor,
+                revision: &review.saved.revision,
+                busy: draft.busy,
+            })
+        })
+    }
+
+    pub(crate) fn is_revision(&self, owner: &RowKey) -> bool {
+        self.drafts.get(owner).is_some_and(|draft| {
+            draft.approved.is_none() && draft.review.as_ref().is_some_and(|review| !review.open)
+        })
+    }
+
+    pub(crate) fn discard(&mut self, owner: &RowKey) {
+        self.drafts.remove(owner);
+    }
+
+    pub(crate) fn route(&mut self, owner: &RowKey, actions: &mut [Action]) {
+        let Some(dir) = &self.dir else { return };
+        let Some(text) = actions.iter_mut().find_map(|action| match action {
+            Action::RunCommand { command_line, .. } => Some(command_line),
+            Action::SubmitCommand { text, .. } => Some(text),
+            _ => None,
+        }) else {
+            return;
+        };
+        let path = dir.join(format!(
+            "{}.plan.json",
+            crate::commands::fresh_submission_id()
+        ));
+        let revision_request = self.is_revision(owner);
+        let mut previous = self
+            .drafts
+            .remove(owner)
+            .and_then(|draft| draft.review)
+            .filter(|_| revision_request);
+        if let Some(review) = previous.as_mut() {
+            review.chat_presented = false;
+        }
+        let mode = previous.as_ref().map_or_else(
+            || "Request type: new. Answer trivial or conversational requests directly in chat. For any workflow request, including a match for an existing workflow, publish a complete plan with every assignment filled in. Use a matching workflow as a starting point where appropriate. Talaria will let the operator choose review in chat or in the planner. Ask in chat if the request type or requirements are unclear.".to_owned(),
+            |review| format!(
+                "Request type: revise. Use the saved plan at {} (SHA-256 {}) as the baseline and apply this chat feedback. Ask in chat if the changes are unclear.",
+                path_argument(&review.saved.path), review.saved.revision,
+            ),
+        );
+        let session_id = Value::String(owner.session_id.clone());
+        let target = path_argument(&path);
+        let instruction = format!(
+            "{mode} Publish the plan only to {target} with top-level session_id {session_id} alongside name, description, and nodes. Write the complete JSON to a temporary file in the same directory and rename it to the target before ending the turn. In chat, summarize the assignments, dependencies, staffing and estimated cost. Wait for the operator's explicit approval of a path and SHA-256 revision before using workflow run <plan-path> --plan-revision <sha256>."
+        );
+        *text = with_plan_instruction(text, &instruction);
+        self.drafts.insert(
+            owner.clone(),
+            Draft {
+                binding: Binding {
+                    owner: owner.clone(),
+                    path,
+                },
+                submission_id: None,
+                review: previous,
+                busy: false,
+                approved: None,
+                rejected: false,
+            },
+        );
+    }
+
+    /// Match the original handoff, not a later draft submitted while this one resolves.
+    pub(crate) fn submitted(&mut self, owner: &RowKey, text: &str, submission_id: &str) {
+        if let Some(draft) = self.drafts.get_mut(owner)
+            && talaria_core::hivecode::has_plan_instruction(text)
+            && text.contains(&format!(
+                "Publish the plan only to {}",
+                path_argument(&draft.binding.path)
+            ))
+        {
+            draft.submission_id = Some(submission_id.to_owned());
+        }
+    }
+
+    pub(crate) fn turn_finished(
+        &mut self,
+        owner: &RowKey,
+        submission_id: &str,
+        completed: bool,
+    ) -> Reply {
+        let Some(draft) = self
+            .drafts
+            .get_mut(owner)
+            .filter(|draft| draft.submission_id.as_deref() == Some(submission_id))
+        else {
+            return Reply::None;
+        };
+        draft.submission_id = None;
+        if !completed {
+            draft.rejected = true;
+            return Reply::None;
+        }
+        self.load(owner, false)
+    }
+
+    pub(crate) fn load(&mut self, owner: &RowKey, reopen: bool) -> Reply {
+        let Some(draft) = self
+            .drafts
+            .get_mut(owner)
+            .filter(|draft| draft.approved.is_none())
+        else {
+            return if reopen {
+                Reply::Notice("This session has no Hivecode plan to open.".into())
+            } else {
+                Reply::None
+            };
+        };
+        if draft.busy {
+            return Reply::None;
+        }
+        if draft.rejected {
+            if !reopen {
+                return Reply::None;
+            }
+            let Some(review) = draft.review.as_mut() else {
+                return Reply::Notice(
+                    "The lead's last turn did not publish a reviewable plan.".into(),
+                );
+            };
+            return review.reopen_previous(Some(
+                "The lead's last turn did not finish. Showing the previous plan.".into(),
+            ));
+        }
+        draft.start(Operation::Load {
+            reopen,
+            previous: draft.review.is_some(),
+        })
+    }
+
+    pub(crate) fn input(&mut self, owner: &RowKey, input: Input) -> Reply {
+        let Some(draft) = self
+            .drafts
+            .get_mut(owner)
+            .filter(|draft| !draft.busy && draft.approved.is_none())
+        else {
+            return Reply::None;
+        };
+        let Some(review) = draft.review.as_mut().filter(|review| review.open) else {
+            return Reply::None;
+        };
+        if review.mode.is_none() {
+            return review.choose(input);
+        }
+        let decision = match input {
+            Input::Key(key) => review.editor.key(key),
+            Input::SelectGraphRow(row) => {
+                review.editor.select_graph_row(row);
+                Decision::None
+            }
+            Input::Paste(text) => {
+                review.editor.paste(&text);
+                Decision::None
+            }
+        };
+        let operation = match decision {
+            Decision::None => return Reply::Redraw,
+            Decision::Chat => {
+                return review.present_in_chat();
+            }
+            Decision::Save if !review.editor.dirty => {
+                review.editor.status =
+                    Some("Plan already saved. Ctrl+A reviews this revision for approval.".into());
+                return Reply::Redraw;
+            }
+            Decision::Save => Operation::Save {
+                source: review.source.clone(),
+                plan: review.editor.plan.clone(),
+            },
+            Decision::Approve => review.approval(),
+        };
+        review.editor.status = None;
+        draft.start(operation)
+    }
+
+    /// A bare yes approves the revision Talaria showed in chat.
+    pub(crate) fn chat_approval(
+        &mut self,
+        owner: &RowKey,
+        text: &str,
+        ready: bool,
+    ) -> Option<Reply> {
+        if !text
+            .trim()
+            .trim_end_matches(['.', '!'])
+            .eq_ignore_ascii_case("yes")
+        {
+            return None;
+        }
+        let draft = self
+            .drafts
+            .get_mut(owner)
+            .filter(|draft| draft.approved.is_none())?;
+        let review = draft
+            .review
+            .as_ref()
+            .filter(|review| review.chat_presented && !review.open)?;
+        if !ready || draft.busy {
+            return Some(Reply::Notice(
+                "Wait for the lead's current turn to finish before approving the plan.".into(),
+            ));
+        }
+        if review.editor.dirty {
+            return Some(Reply::Notice(
+                "Use /hivecode plan and Ctrl+S to save your edits before approving.".into(),
+            ));
+        }
+        let operation = review.approval();
+        Some(draft.start(operation))
+    }
+
+    pub(crate) fn finish(&mut self, foreground: Option<&RowKey>, finished: Finished) -> Reply {
+        let current = Some(&finished.binding.owner) == foreground;
+        let Some(draft) = self
+            .drafts
+            .get_mut(&finished.binding.owner)
+            .filter(|draft| draft.binding == finished.binding && draft.busy)
+        else {
+            return Reply::None;
+        };
+        draft.busy = false;
+        match finished.result {
+            Ok(Outcome::Absent) => Reply::None,
+            Ok(Outcome::ReopenPrevious(error)) => {
+                if let Some(review) = draft.review.as_mut().filter(|_| current) {
+                    review.reopen_previous(error)
+                } else {
+                    Reply::None
+                }
+            }
+            Ok(Outcome::Loaded {
+                plan,
+                source,
+                reopen,
+            }) => {
+                if let Some(review) = draft.review.as_mut() {
+                    if review.source.path == source.path
+                        && review.source.revision == source.revision
+                    {
+                        if reopen && current {
+                            review.mode = Some(Mode::Editor);
+                            review.open = true;
+                        }
+                        return if reopen && current {
+                            Reply::Redraw
+                        } else {
+                            Reply::None
+                        };
+                    }
+                    review.source = source.clone();
+                    review.saved = source;
+                    review.editor.refresh(plan);
+                    review.chat_presented = false;
+                    review.mode = Some(Mode::Editor);
+                    review.open = current;
+                    return if current { Reply::Redraw } else { Reply::None };
+                }
+                draft.review = Some(Review::new(plan, source, current, reopen));
+                if current { Reply::Redraw } else { Reply::None }
+            }
+            Ok(Outcome::Saved(saved)) => {
+                if let Some(review) = draft.review.as_mut() {
+                    review.saved = saved;
+                    review.editor.dirty = false;
+                    review.editor.status =
+                        Some("Saved. Ctrl+A reviews this revision for approval.".into());
+                }
+                if current { Reply::Redraw } else { Reply::None }
+            }
+            Ok(Outcome::Approved(saved)) if current => Reply::Approve {
+                path: saved.path,
+                digest: saved.revision,
+            },
+            Ok(Outcome::Approved(_)) => Reply::None,
+            Err(error) => {
+                if let Some(review) = draft.review.as_mut().filter(|review| review.open) {
+                    review.editor.status = Some(error);
+                    if current { Reply::Redraw } else { Reply::None }
+                } else if current {
+                    Reply::Notice(error)
+                } else {
+                    Reply::None
+                }
+            }
+        }
+    }
+
+    pub(crate) fn approved(&mut self, owner: &RowKey, submission_id: String) {
+        if let Some(draft) = self.drafts.get_mut(owner) {
+            draft.approved = Some(submission_id);
+            if let Some(review) = draft.review.as_mut() {
+                review.open = false;
+            }
+        }
+    }
+
+    pub(crate) fn refused(&mut self, submission_id: &str) {
+        for draft in self.drafts.values_mut() {
+            if draft.approved.as_deref() == Some(submission_id) {
+                draft.approved = None;
+            }
+            if draft.submission_id.as_deref() == Some(submission_id) {
+                draft.submission_id = None;
+                draft.rejected = true;
+            }
+        }
+    }
+}
+
+impl Review {
+    fn new(plan: HivecodePlan, source: Snapshot, current: bool, reopen: bool) -> Self {
+        Self {
+            source: source.clone(),
+            saved: source,
+            editor: Editor::new(plan),
+            open: current,
+            mode: reopen.then_some(Mode::Editor),
+            selected_mode: Mode::Chat,
+            chat_presented: false,
+        }
+    }
+
+    fn choose(&mut self, input: Input) -> Reply {
+        use InputCode::*;
+        let Input::Key(key) = input else {
+            return Reply::None;
+        };
+        if key.ctrl || key.alt || key.super_key || key.other {
+            return Reply::None;
+        }
+        let mode = match key.code {
+            Up | Down | Left | Right | Tab => {
+                let back = matches!(key.code, Up | Left) || key.shift;
+                self.selected_mode = match (self.selected_mode, back) {
+                    (Mode::Chat, false) | (Mode::Graph, true) => Mode::Editor,
+                    (Mode::Editor, false) | (Mode::Chat, true) => Mode::Graph,
+                    _ => Mode::Chat,
+                };
+                return Reply::Redraw;
+            }
+            Char('c') | Esc => Mode::Chat,
+            Char('p') => Mode::Editor,
+            Char('g' | 'G') => Mode::Graph,
+            Enter => self.selected_mode,
+            _ => return Reply::None,
+        };
+        self.mode = Some(mode);
+        match mode {
+            Mode::Chat => self.present_in_chat(),
+            Mode::Editor => Reply::Redraw,
+            Mode::Graph => {
+                self.editor.open_graph();
+                Reply::Redraw
+            }
+        }
+    }
+
+    fn approval(&self) -> Operation {
+        Operation::Approve {
+            source: self.source.clone(),
+            saved: self.saved.clone(),
+        }
+    }
+
+    fn reopen_previous(&mut self, error: Option<String>) -> Reply {
+        self.open = true;
+        self.mode = Some(Mode::Editor);
+        self.editor.status = error.or_else(|| Some("Showing the last published plan.".into()));
+        Reply::Redraw
+    }
+
+    fn present_in_chat(&mut self) -> Reply {
+        self.open = false;
+        self.chat_presented = true;
+        let plan = self.editor.plan();
+        let title = format!(
+            "Hivecode plan {} · {} assignments",
+            plan.name,
+            plan.nodes.len()
+        );
+        let saved = format!("Saved plan revision (SHA-256) {}", self.saved.revision);
+        let hint = if self.editor.dirty {
+            "Describe changes to revise the saved plan. Use /hivecode plan to reopen and save your edits."
+        } else {
+            "Type yes to approve this revision or describe changes to revise it. Use /hivecode plan to inspect the full prompts and expected results."
+        };
+        let mut lines = vec![title];
+        if !self.editor.dirty {
+            for node in &plan.nodes {
+                let after = if node.depends_on.is_empty() {
+                    String::new()
+                } else {
+                    format!(" · after {}", node.depends_on.join(", "))
+                };
+                lines.push(format!(
+                    "{} ({}) · {} on {} · {} effort · tools: {}{after}",
+                    node.title,
+                    node.id,
+                    node.model,
+                    node.provider,
+                    node.effort,
+                    node.toolsets.join(", ")
+                ));
+            }
+        }
+        lines.extend([saved, hint.to_owned()]);
+        Reply::Chat(lines)
+    }
+}
+
+impl Draft {
+    fn start(&mut self, operation: Operation) -> Reply {
+        self.busy = true;
+        Reply::Job(Job {
+            binding: self.binding.clone(),
+            operation,
+        })
+    }
+}
+
+fn path_argument(path: &Path) -> String {
+    Value::String(path.to_string_lossy().into_owned()).to_string()
+}
+
+pub(crate) fn approval_text(path: &Path, digest: &str) -> String {
+    let command_path = shell_words::quote(&path.to_string_lossy()).into_owned();
+    format!(
+        "Yes, I approve this Hivecode workflow for this run. Approved plan path: {}\nApproved SHA-256 revision: {digest}\nUse workflow run {command_path} --plan-revision {digest}, with the agreed profile and budget.",
+        path_argument(path),
+    )
+}
+
+impl Job {
+    pub(crate) async fn run(self) -> Finished {
+        let binding = self.binding.clone();
+        let result = tokio::task::spawn_blocking(move || self.execute())
+            .await
+            .unwrap_or_else(|_| {
+                Err("Hivecode could not finish reading or writing the plan.".into())
+            });
+        Finished { binding, result }
+    }
+
+    fn execute(self) -> Result<Outcome, String> {
+        let path = &self.binding.path;
+        let parent = path.parent().ok_or("Hivecode draft folder is missing.")?;
+        let dir = open_dir(parent)
+            .map_err(|error| format!("Cannot open the Hivecode draft folder: {error}"))?;
+        let read = |path: &Path| read_bytes(&dir, path);
+        let session = self.binding.owner.session_id.as_str();
+        match self.operation {
+            Operation::Load { reopen, previous } => {
+                let bytes = match read(path) {
+                    Ok(bytes) => bytes,
+                    Err(error) if error.kind() == io::ErrorKind::NotFound && !reopen => {
+                        return Ok(Outcome::Absent);
+                    }
+                    Err(error) if error.kind() == io::ErrorKind::NotFound && previous => {
+                        return Ok(Outcome::ReopenPrevious(None));
+                    }
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                        return Err("The lead has not published a plan for this request.".into());
+                    }
+                    Err(error) if reopen && previous => {
+                        return Ok(Outcome::ReopenPrevious(Some(format!(
+                            "Cannot read the new draft: {error}"
+                        ))));
+                    }
+                    Err(error) => return Err(format!("Cannot read the Hivecode draft: {error}")),
+                };
+                let plan = match decode(&bytes, session) {
+                    Ok(plan) => plan,
+                    Err(error) if reopen && previous => {
+                        return Ok(Outcome::ReopenPrevious(Some(error)));
+                    }
+                    Err(error) => return Err(error),
+                };
+                Ok(Outcome::Loaded {
+                    plan,
+                    source: Snapshot {
+                        path: path.clone(),
+                        revision: revision(&bytes),
+                    },
+                    reopen,
+                })
+            }
+            Operation::Save { source, plan } => {
+                verify_source(&dir, &source)?;
+                plan.validate()?;
+                let mut document =
+                    serde_json::to_value(&plan).map_err(|error| error.to_string())?;
+                document["session_id"] = Value::String(session.to_owned());
+                let bytes =
+                    serde_json::to_vec_pretty(&document).map_err(|error| error.to_string())?;
+                snapshot(&dir, &source.path, &bytes).map(Outcome::Saved)
+            }
+            Operation::Approve { source, saved } => {
+                let current = verify_source(&dir, &source)?;
+                let bytes = if saved.path == source.path {
+                    current
+                } else {
+                    read(&saved.path)
+                        .map_err(|error| format!("Cannot read the saved draft: {error}"))?
+                };
+                if revision(&bytes) != saved.revision {
+                    return Err(
+                        "The saved plan changed on disk. Save a fresh revision before approval."
+                            .into(),
+                    );
+                }
+                decode(&bytes, session)?;
+                snapshot(&dir, &source.path, &bytes).map(Outcome::Approved)
+            }
+        }
+    }
+}
+
+fn verify_source(dir: &File, source: &Snapshot) -> Result<Vec<u8>, String> {
+    let bytes = read_bytes(dir, &source.path)
+        .map_err(|error| format!("Cannot read the published plan: {error}"))?;
+    if revision(&bytes) != source.revision {
+        return Err("The lead published a different revision. Return to chat and use /hivecode plan to review it.".into());
+    }
+    Ok(bytes)
+}
+
+fn decode(bytes: &[u8], session: &str) -> Result<HivecodePlan, String> {
+    let document: PlanDocument = serde_json::from_slice(bytes)
+        .map_err(|error| format!("Invalid Hivecode draft: {error}"))?;
+    if document.session_id.as_deref() != Some(session) {
+        return Err("The published Hivecode draft belongs to another session.".into());
+    }
+    document.plan.validate()?;
+    Ok(document.plan)
+}
+
+fn open_dir(path: &Path) -> io::Result<File> {
+    Ok(open(
+        path,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        FileMode::empty(),
+    )
+    .map(File::from)?)
+}
+
+fn read_bytes(dir: &File, path: &Path) -> io::Result<Vec<u8>> {
+    let name = path
+        .file_name()
+        .ok_or_else(|| io::Error::other("missing draft file name"))?;
+    let file = File::from(openat(
+        dir,
+        name,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        FileMode::empty(),
+    )?);
+    let meta = file.metadata()?;
+    if !meta.is_file() || meta.len() > MAX_BYTES {
+        return Err(io::Error::other(
+            "expected a regular plan file of at most 1 MiB",
+        ));
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_BYTES + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_BYTES {
+        return Err(io::Error::other("the plan exceeds 1 MiB"));
+    }
+    Ok(bytes)
+}
+
+fn snapshot(dir: &File, source: &Path, bytes: &[u8]) -> Result<Snapshot, String> {
+    if bytes.len() as u64 > MAX_BYTES {
+        return Err("The plan exceeds 1 MiB.".into());
+    }
+    let revision = revision(bytes);
+    let name = source
+        .file_name()
+        .and_then(|s| s.to_str())
+        .and_then(|name| name.strip_suffix(".plan.json"))
+        .ok_or("Invalid Hivecode draft file name.")?;
+    let path = source.with_file_name(format!("{name}.{revision}.plan.json"));
+    let write = || -> io::Result<()> {
+        let parent = source
+            .parent()
+            .ok_or_else(|| io::Error::other("missing draft folder"))?;
+        let mut file = tempfile::NamedTempFile::new_in(parent)?;
+        file.write_all(bytes)?;
+        file.as_file().sync_all()?;
+        match file.persist_noclobber(&path) {
+            Ok(_) => Ok(()),
+            Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+            Err(error) => Err(error.error),
+        }
+    };
+    write().map_err(|error| format!("Cannot save the Hivecode plan: {error}"))?;
+    if read_bytes(dir, &path).map_err(|error| format!("Cannot verify the saved plan: {error}"))?
+        != bytes
+    {
+        return Err(
+            "The revision file already contains different bytes. Ask for a new draft in chat."
+                .into(),
+        );
+    }
+    Ok(Snapshot { path, revision })
+}
