@@ -33,11 +33,19 @@ impl ModelRolesState {
         if help_was_open && key == RolesKey::Escape {
             return Vec::new();
         }
-        self.notice.clear();
-        match key {
-            RolesKey::Reload => return self.key_reload(),
-            RolesKey::Review => return self.key_review(),
-            _ => {}
+        if !matches!(self.mode, Mode::Applying) {
+            self.notice.clear();
+        }
+        // A save owns its confirmation and read-back until they finish.
+        if !matches!(
+            self.mode,
+            Mode::Applying | Mode::Prompt(Prompt::Confirm { .. })
+        ) {
+            match key {
+                RolesKey::Reload => return self.key_reload(),
+                RolesKey::Review => return self.key_review(),
+                _ => {}
+            }
         }
         let mode = std::mem::replace(&mut self.mode, Mode::Browse);
         match mode {
@@ -55,13 +63,9 @@ impl ModelRolesState {
     }
 
     fn key_reload(&mut self) -> Vec<RolesEffect> {
-        match &mut self.mode {
-            Mode::Applying => return Vec::new(),
-            Mode::Picker(picker) => {
-                picker.refreshing = true;
-                return vec![RolesEffect::LoadCatalog { refresh: true }];
-            }
-            _ => {}
+        if let Mode::Picker(picker) = &mut self.mode {
+            picker.refreshing = true;
+            return vec![RolesEffect::LoadCatalog { refresh: true }];
         }
         if let Some(section) = self.pending_section() {
             self.mode = Mode::Prompt(Prompt::Pending {
@@ -75,9 +79,6 @@ impl ModelRolesState {
     }
 
     fn key_review(&mut self) -> Vec<RolesEffect> {
-        if matches!(self.mode, Mode::Applying) {
-            return Vec::new();
-        }
         self.mode = Mode::Browse;
         let section = self.section;
         self.open_review(section, Then::Nothing)

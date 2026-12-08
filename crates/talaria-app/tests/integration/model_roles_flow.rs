@@ -39,13 +39,18 @@ struct Held {
 fn serve_dashboard(gateway: &StandaloneGateway) {
     let held = Arc::new(Mutex::new(Held {
         main: ("alpha-cloud".to_owned(), "alpha-small".to_owned()),
-        tasks: vec![json!({
-            "task": "vision",
-            "provider": "auto",
-            "model": "",
-            "base_url": "",
-            "reasoning_effort": null,
-        })],
+        tasks: ["vision", "approval"]
+            .into_iter()
+            .map(|task| {
+                json!({
+                    "task": task,
+                    "provider": "auto",
+                    "model": "",
+                    "base_url": "",
+                    "reasoning_effort": null,
+                })
+            })
+            .collect(),
         moa: json!({
             "default_preset": "first",
             "active_preset": "",
@@ -105,6 +110,11 @@ fn serve_dashboard(gateway: &StandaloneGateway) {
             );
         }
         let task = body["task"].as_str().unwrap_or_default().to_owned();
+        if model == "alpha-large" && body["confirm_expensive_model"] != true {
+            return (200, json!({
+                "ok": false, "confirm_required": true, "confirm_message": format!("Confirm {task}")
+            }));
+        }
         for slot in &mut held.tasks {
             if slot["task"] == task.as_str() {
                 slot["provider"] = json!(provider);
@@ -431,6 +441,59 @@ fn helpers_tab_saves_a_route_and_effort_for_another_profile() {
     flow.review_and_save("Helpers", &["beta-one", "low"]);
     flow.assert_writes_ticketed_for_the_page(&[("POST", "/api/model/set")]);
     flow.assert_no_socket_naming_the_page();
+}
+
+#[test]
+fn consecutive_helper_confirmations_finish_and_escape_returns_to_profiles() {
+    let mut flow = Flow::open();
+    flow.key(RolesKey::Section(Section::Helpers));
+    for label in ["Vision", "Approval"] {
+        flow.select(label);
+        flow.key(RolesKey::Enter);
+        flow.choose_route("Alpha Cloud", "alpha-large");
+    }
+    flow.key(RolesKey::Review);
+    flow.key(RolesKey::Enter);
+    let mut prompts = Vec::new();
+    for task in ["vision", "approval"] {
+        flow.key(RolesKey::Reload);
+        flow.key(RolesKey::Review);
+        let Some(ModalView::Prompt { lines }) = flow.page().modal else {
+            panic!("expected a confirmation for {task}");
+        };
+        prompts.push(lines[0].clone());
+        flow.key(RolesKey::Char('y'));
+    }
+    assert_eq!(prompts, ["Confirm vision", "Confirm approval"]);
+    assert!(flow.page().notice.iter().any(|line| line == SAVED));
+    let writes: Vec<Value> = flow
+        .gateway
+        .configure_rest_recorded()
+        .into_iter()
+        .filter(|r| r.path == "/api/model/set")
+        .map(|r| serde_json::from_slice(&r.body).expect("model assignment"))
+        .collect();
+    let attempts: Vec<_> = writes
+        .iter()
+        .map(|body| {
+            (
+                body["task"].as_str().unwrap(),
+                body["confirm_expensive_model"] == true,
+            )
+        })
+        .collect();
+    assert_eq!(
+        attempts,
+        [
+            ("vision", false),
+            ("vision", true),
+            ("approval", false),
+            ("approval", true)
+        ]
+    );
+    flow.key(RolesKey::Escape);
+    assert!(flow.state.profiles.is_open());
+    assert!(flow.state.view().model_roles.is_none());
 }
 
 #[test]

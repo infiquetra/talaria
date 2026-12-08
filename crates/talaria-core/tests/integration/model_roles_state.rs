@@ -455,11 +455,11 @@ fn helper_confirm_flow() {
         }),
     });
     let declined = state.update(RolesInput::Key(RolesKey::Char('n')));
-    assert!(
-        declined.is_empty()
-            || declined
-                .iter()
-                .any(|effect| matches!(effect, RolesEffect::ReadBack { .. }))
+    assert_eq!(
+        declined,
+        [RolesEffect::ReadBack {
+            section: Section::Helpers
+        }]
     );
     let text = shown(&state);
     assert!(text.contains("Saved: vision. Not saved: approval, mcp."));
@@ -577,22 +577,31 @@ fn stale_offer_is_its_own_apply() {
         section: Section::Helpers,
         reads: Vec::new(),
     });
-    let effects = state.update(RolesInput::Key(RolesKey::Enter));
-    let tasks: Vec<&str> = effects
-        .iter()
-        .filter_map(|effect| match effect {
+    let mut effects = state.update(RolesInput::Key(RolesKey::Enter));
+    for expected in ["vision", "approval"] {
+        let [
             RolesEffect::Assign {
                 step: ApplyStep::Helper { task },
                 assignment,
-            } => {
-                assert_eq!(assignment.provider, "auto");
-                assert!(assignment.model.is_empty());
-                Some(task.as_str())
-            }
-            _ => None,
-        })
-        .collect();
-    assert_eq!(tasks, vec!["vision", "approval"]);
+            },
+        ] = effects.as_slice()
+        else {
+            panic!("expected a single assignment for {expected}");
+        };
+        assert_eq!(task, expected);
+        assert_eq!(assignment.provider, "auto");
+        assert!(assignment.model.is_empty());
+        effects = state.update(RolesInput::Applied {
+            step: ApplyStep::Helper { task: task.clone() },
+            reply: ApplyReply::Assigned(AssignOutcome::Auxiliary),
+        });
+    }
+    assert_eq!(
+        effects,
+        [RolesEffect::ReadBack {
+            section: Section::Helpers
+        }]
+    );
 }
 
 #[test]
