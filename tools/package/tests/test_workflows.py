@@ -619,9 +619,15 @@ class WorkflowTests(unittest.TestCase):
         with TemporaryDirectory() as tmp:
             directory = Path(tmp)
             write_script(directory / "brew", 'echo "$*" >> brew-calls\nexit 23\n')
-            write_script(directory / "talaria", "echo 'talaria 1.2.3'\n")
+            write_script(
+                directory / "talaria",
+                "printf 'talaria 1.2.3\\nhermes: tested against v0.23.1 (12345678)\\n'\n",
+            )
             result = _shell_step(install, directory, {})
             calls = (directory / "brew-calls").read_text().splitlines()
+            reported = _shell_step(version, directory, {})
+            self.assertEqual(reported.returncode, 0, reported.stdout)
+            self.assertEqual((directory / "output").read_text().splitlines(), ["version=1.2.3"])
         self.assertIn("install infiquetra/talaria/talaria", calls, result.stdout)
         self.assertNotEqual(result.returncode, 0, result.stdout)
 

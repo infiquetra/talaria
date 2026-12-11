@@ -1,0 +1,88 @@
+name: Homebrew install smoke
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 6 * * *"
+
+permissions:
+  contents: read
+
+jobs:
+  install:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Read final releases in publication order
+        id: releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" |
+            jq -ser '
+              [.[][] | select(.draft == false and .prerelease == false)
+               | select(.tag_name | test("^v[0-9]+\\.[0-9]+\\.[0-9]+\\z"))]
+              | sort_by(.published_at) | reverse
+              | if length == 0 then error("No published final Talaria release") else . end
+              | "latest=" + (.[0].tag_name | ltrimstr("v")),
+                "previous=" + (.[1].tag_name // "" | ltrimstr("v")),
+                "published_at=" + (.[0].published_at | fromdateiso8601 | todateiso8601)
+            ' >> "$GITHUB_OUTPUT"
+
+      - name: Locate Homebrew on Linux
+        if: runner.os == 'Linux'
+        run: |
+          if ! command -v brew >/dev/null; then
+            test -x /home/linuxbrew/.linuxbrew/bin/brew
+            echo /home/linuxbrew/.linuxbrew/bin >> "$GITHUB_PATH"
+          fi
+
+      - name: Install Talaria from the public tap
+        run: |
+          if ! brew install infiquetra/talaria/talaria; then
+            echo "::error::Homebrew install failed for infiquetra/talaria/talaria."
+            exit 1
+          fi
+
+      - name: Read the installed Talaria version
+        id: installed
+        run: |
+          output="$(talaria --version)"
+          first_line="${output%%$'\n'*}"
+          if [[ ! "$first_line" =~ ^talaria\ ([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
+            echo "::error::Unexpected version output from the installed Talaria binary."
+            exit 1
+          fi
+          echo "version=${BASH_REMATCH[1]}" >> "$GITHUB_OUTPUT"
+
+      - name: Compare installed and published versions
+        env:
+          INSTALLED: ${{ steps.installed.outputs.version }}
+          LATEST_FINAL: ${{ steps.releases.outputs.latest }}
+          PREVIOUS_FINAL: ${{ steps.releases.outputs.previous }}
+          PUBLISHED_AT: ${{ steps.releases.outputs.published_at }}
+        run: |
+          python3 - <<'PY'
+          import os
+          from datetime import datetime, timedelta, timezone
+
+          installed = os.environ["INSTALLED"]
+          latest = os.environ["LATEST_FINAL"]
+          if installed == latest:
+              print(f"Homebrew installed the latest final Talaria release, {latest}.")
+          else:
+              published = datetime.strptime(os.environ["PUBLISHED_AT"], "%Y-%m-%dT%H:%M:%SZ")
+              age = datetime.now(timezone.utc) - published.replace(tzinfo=timezone.utc)
+              versions = f"Homebrew installed {installed}. The latest final release is {latest}."
+              if installed == os.environ["PREVIOUS_FINAL"] and timedelta(0) <= age < timedelta(days=1):
+                  print(f"::warning::{versions} Within the 24-hour grace window for a pending tap PR.")
+              else:
+                  print(f"::error::{versions} Check the Homebrew tap update.")
+                  raise SystemExit(1)
+          PY
