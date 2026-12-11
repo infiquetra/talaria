@@ -6,8 +6,7 @@
 //! recordings) omits all conversation, tool argument/result, tool identifier, and provider
 //! strings, exporting structural metadata only.
 
-use std::borrow::Cow;
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::io::Write;
 
 use flight_recorder::{
@@ -17,7 +16,7 @@ use flight_recorder::{
 };
 use serde_json::{Map, Value, json};
 
-use crate::flight::{FlightCmdError, resolve_wire_frame};
+use crate::flight::{FlightCmdError, resolve_recording_frames};
 use crate::flight_diff::{extract_usage_metrics_from_frame, round_cost, tool_name};
 use crate::flight_fork::{find_mark_index, turn_event_indices};
 
@@ -45,18 +44,14 @@ pub(crate) fn build_cases(
         ));
     }
 
-    let frames: Vec<Option<Cow<'_, Value>>> = recording
-        .events
-        .iter()
-        .map(|event| resolve_wire_frame(&recording.dir, event))
-        .collect::<Result<_, _>>()?;
+    let frames = resolve_recording_frames(recording)?;
 
     let scrub = options.scrub_content || recording.manifest.mode != FlightMode::Full;
     let slices = select_slices(recording, &frames, options)?;
     let mut cases = Vec::with_capacity(slices.len());
 
     for slice in slices {
-        let case = build_case(recording, &frames, &slice, scrub);
+        let case = build_case(recording, &frames, &slice, scrub)?;
         cases.push(redact_value(case));
     }
 
@@ -81,6 +76,7 @@ pub(crate) fn write_jsonl(writer: &mut impl Write, cases: &[Value]) -> Result<()
 struct CaseSlice {
     anchor_seq: u64,
     indices: Vec<usize>,
+    explicit_anchor: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -92,7 +88,7 @@ struct SessionScope {
 
 fn select_slices(
     recording: &Recording,
-    frames: &[Option<Cow<'_, Value>>],
+    frames: &[Vec<Value>],
     options: &EvalOptions<'_>,
 ) -> Result<Vec<CaseSlice>, FlightCmdError> {
     if options.around_error {
@@ -107,6 +103,7 @@ fn select_slices(
         return Ok(vec![CaseSlice {
             anchor_seq,
             indices,
+            explicit_anchor: true,
         }]);
     }
 
@@ -119,6 +116,7 @@ fn select_slices(
         return Ok(vec![CaseSlice {
             anchor_seq,
             indices,
+            explicit_anchor: true,
         }]);
     }
 
@@ -132,6 +130,7 @@ fn select_slices(
         return Ok(vec![CaseSlice {
             anchor_seq: recording.events[last_idx].seq,
             indices,
+            explicit_anchor: false,
         }]);
     }
 
@@ -156,6 +155,7 @@ fn select_slices(
         return Ok(vec![CaseSlice {
             anchor_seq: recording.events[last_idx].seq,
             indices,
+            explicit_anchor: true,
         }]);
     }
 
@@ -175,6 +175,7 @@ fn select_slices(
                 slices.push(CaseSlice {
                     anchor_seq: recording.events[last_idx].seq,
                     indices,
+                    explicit_anchor: false,
                 });
             }
         }
@@ -190,6 +191,7 @@ fn select_slices(
     Ok(vec![CaseSlice {
         anchor_seq,
         indices,
+        explicit_anchor: false,
     }])
 }
 
@@ -204,6 +206,7 @@ fn ordered_turn_spans(events: &[EventRecord]) -> Vec<CaseSlice> {
                 slices.push(CaseSlice {
                     anchor_seq: events[last_idx].seq,
                     indices: prev,
+                    explicit_anchor: false,
                 });
             }
             current = Some(vec![idx]);
@@ -213,6 +216,7 @@ fn ordered_turn_spans(events: &[EventRecord]) -> Vec<CaseSlice> {
                 slices.push(CaseSlice {
                     anchor_seq: event.seq,
                     indices: span,
+                    explicit_anchor: false,
                 });
             }
         } else if let Some(span) = current.as_mut() {
@@ -225,6 +229,7 @@ fn ordered_turn_spans(events: &[EventRecord]) -> Vec<CaseSlice> {
         slices.push(CaseSlice {
             anchor_seq: events[last_idx].seq,
             indices: span,
+            explicit_anchor: false,
         });
     }
     slices
@@ -249,19 +254,19 @@ fn ordered_turn_ids(events: &[EventRecord]) -> Vec<String> {
 
 fn enclosing_turn_up_to(
     events: &[EventRecord],
-    frames: &[Option<Cow<'_, Value>>],
+    frames: &[Vec<Value>],
     anchor_idx: usize,
 ) -> Vec<usize> {
-    let anchor_sid = event_session_id(&events[anchor_idx], frames[anchor_idx].as_deref());
+    let anchor_sids = event_session_ids(&events[anchor_idx], &frames[anchor_idx]);
+    let anchor_sid = (anchor_sids.len() == 1)
+        .then(|| anchor_sids.iter().next().cloned())
+        .flatten();
     let start_idx = (0..=anchor_idx)
         .rev()
         .find(|&idx| {
             events[idx].event_name == "turn.started"
-                && match (
-                    &anchor_sid,
-                    event_session_id(&events[idx], frames[idx].as_deref()),
-                ) {
-                    (Some(want), Some(have)) => want == &have,
+                && match (&anchor_sid, event_session_ids(&events[idx], &frames[idx])) {
+                    (Some(want), have) if !have.is_empty() => have.contains(want),
                     _ => true,
                 }
         })
@@ -321,33 +326,126 @@ fn event_session_id(event: &EventRecord, frame: Option<&Value>) -> Option<String
         .map(str::to_owned)
 }
 
+fn event_session_ids(event: &EventRecord, frames: &[Value]) -> BTreeSet<String> {
+    let mut ids = BTreeSet::new();
+    if frames.is_empty() {
+        if let Some(sid) = event_session_id(event, None) {
+            ids.insert(sid);
+        }
+    } else {
+        for frame in frames {
+            if let Some(sid) = event_session_id(event, Some(frame)) {
+                ids.insert(sid);
+            }
+        }
+    }
+    ids
+}
+
 fn resolve_session_scope(
     recording: &Recording,
-    frames: &[Option<Cow<'_, Value>>],
+    frames: &[Vec<Value>],
     slice: &CaseSlice,
-) -> SessionScope {
+) -> Result<SessionScope, FlightCmdError> {
     let mut scope = SessionScope::default();
 
-    // 1. Prefer the anchor event itself if it is non-background and names a session.
+    // 1. Always inspect the anchor event first. When an explicit range or anchor ends on a
+    //    peek/fleet/side event that identifies its session, pin the scope to that exact session
+    //    rather than skipping it and falling back to an unrelated foreground turn.
     if let Some(&anchor_idx) = slice.indices.last() {
         let ev = &recording.events[anchor_idx];
-        if !is_background_role(event_role(ev))
-            && let Some(sid) = event_session_id(ev, frames[anchor_idx].as_deref())
-        {
-            scope.session_id = Some(sid);
+        let sids = event_session_ids(ev, &frames[anchor_idx]);
+        if sids.len() > 1 {
+            return Err(FlightCmdError::msg(format!(
+                "ambiguous selection: anchor sequence {} references multiple sessions ({}).",
+                slice.anchor_seq,
+                sids.into_iter().collect::<Vec<_>>().join(", ")
+            )));
+        }
+        if let Some(sid) = sids.into_iter().next() {
+            if slice.explicit_anchor || !is_background_role(event_role(ev)) {
+                scope.session_id = Some(sid);
+                scope.conn_id = event_conn_id(ev).map(str::to_owned);
+                scope.role = event_role(ev).map(str::to_owned);
+            }
+        } else if slice.explicit_anchor && is_background_role(event_role(ev)) {
             scope.conn_id = event_conn_id(ev).map(str::to_owned);
             scope.role = event_role(ev).map(str::to_owned);
+            if let Some(want_conn) = scope.conn_id.as_deref() {
+                let mut conn_sids = BTreeSet::new();
+                for (idx, item) in recording.events.iter().enumerate() {
+                    if item.seq > slice.anchor_seq {
+                        break;
+                    }
+                    if event_conn_id(item) == Some(want_conn) {
+                        conn_sids.extend(event_session_ids(item, &frames[idx]));
+                    }
+                }
+                if conn_sids.len() > 1 {
+                    return Err(FlightCmdError::msg(format!(
+                        "ambiguous selection: background connection '{want_conn}' at sequence {} spans multiple sessions.",
+                        slice.anchor_seq
+                    )));
+                }
+                if let Some(sid) = conn_sids.into_iter().next() {
+                    scope.session_id = Some(sid);
+                } else {
+                    return Err(FlightCmdError::msg(format!(
+                        "ambiguous selection: background anchor sequence {} does not identify a session.",
+                        slice.anchor_seq
+                    )));
+                }
+            } else {
+                return Err(FlightCmdError::msg(format!(
+                    "ambiguous selection: background anchor sequence {} does not identify a session.",
+                    slice.anchor_seq
+                )));
+            }
         }
     }
 
-    // 2. Otherwise search the slice in reverse, preferring non-background events.
+    // 2. When an explicit range/anchor ends on an untagged non-background event, refuse if the
+    //    slice itself spans multiple sessions; otherwise pin to the single session found.
+    if scope.session_id.is_none() && slice.explicit_anchor {
+        let mut fg_sids = BTreeSet::new();
+        let mut all_sids = BTreeSet::new();
+        for &idx in &slice.indices {
+            let ev = &recording.events[idx];
+            let sids = event_session_ids(ev, &frames[idx]);
+            if !is_background_role(event_role(ev)) {
+                fg_sids.extend(sids.iter().cloned());
+            }
+            all_sids.extend(sids);
+        }
+        if fg_sids.len() > 1 {
+            return Err(FlightCmdError::msg(format!(
+                "ambiguous selection: range ending at sequence {} spans multiple sessions ({}); narrow the range or use --turn.",
+                slice.anchor_seq,
+                fg_sids.into_iter().collect::<Vec<_>>().join(", ")
+            )));
+        }
+        if let Some(sid) = fg_sids.into_iter().next() {
+            scope.session_id = Some(sid);
+        } else if all_sids.len() > 1 {
+            return Err(FlightCmdError::msg(format!(
+                "ambiguous selection: range ending at sequence {} spans multiple sessions ({}); narrow the range or use --turn.",
+                slice.anchor_seq,
+                all_sids.into_iter().collect::<Vec<_>>().join(", ")
+            )));
+        } else if let Some(sid) = all_sids.into_iter().next() {
+            scope.session_id = Some(sid);
+        }
+    }
+
+    // 3. For turn-based slices whose anchor lacked a session, search the slice in reverse,
+    //    preferring non-background events, then falling back to any session in the slice.
     if scope.session_id.is_none() {
         for &idx in slice.indices.iter().rev() {
             let ev = &recording.events[idx];
             if is_background_role(event_role(ev)) {
                 continue;
             }
-            if let Some(sid) = event_session_id(ev, frames[idx].as_deref()) {
+            if let Some(sid) = event_session_ids(ev, &frames[idx]).into_iter().next() {
                 scope.session_id = Some(sid);
                 scope.conn_id = event_conn_id(ev).map(str::to_owned);
                 scope.role = event_role(ev).map(str::to_owned);
@@ -356,11 +454,10 @@ fn resolve_session_scope(
         }
     }
 
-    // 3. Fall back to any event in the slice (e.g. a slice explicitly over a side/peek session).
     if scope.session_id.is_none() {
         for &idx in slice.indices.iter().rev() {
             let ev = &recording.events[idx];
-            if let Some(sid) = event_session_id(ev, frames[idx].as_deref()) {
+            if let Some(sid) = event_session_ids(ev, &frames[idx]).into_iter().next() {
                 scope.session_id = Some(sid);
                 scope.conn_id = event_conn_id(ev).map(str::to_owned);
                 scope.role = event_role(ev).map(str::to_owned);
@@ -369,14 +466,14 @@ fn resolve_session_scope(
         }
     }
 
-    // 4. If still unknown (e.g. untagged window), look backward to the latest foreground session
-    //    at or before anchor_seq.
+    // 4. If still unknown (e.g. untagged window or bookmark), look backward to the latest
+    //    foreground session at or before anchor_seq.
     if scope.session_id.is_none() {
         for (idx, ev) in recording.events.iter().enumerate().rev() {
             if ev.seq > slice.anchor_seq || is_background_role(event_role(ev)) {
                 continue;
             }
-            if let Some(sid) = event_session_id(ev, frames[idx].as_deref()) {
+            if let Some(sid) = event_session_ids(ev, &frames[idx]).into_iter().next() {
                 scope.session_id = Some(sid);
                 scope.conn_id = event_conn_id(ev).map(str::to_owned);
                 scope.role = event_role(ev).map(str::to_owned);
@@ -393,13 +490,10 @@ fn resolve_session_scope(
             if is_background_role(event_role(ev)) && !is_background_role(scope.role.as_deref()) {
                 continue;
             }
-            let sid_ok = match (
-                &scope.session_id,
-                event_session_id(ev, frames[idx].as_deref()),
-            ) {
-                (Some(want), Some(have)) => want == &have,
-                (None, _) => true,
-                (Some(_), None) => false,
+            let sids = event_session_ids(ev, &frames[idx]);
+            let sid_ok = match &scope.session_id {
+                Some(want) => sids.contains(want),
+                None => true,
             };
             if sid_ok && let Some(conn) = event_conn_id(ev) {
                 scope.conn_id = Some(conn.to_owned());
@@ -411,19 +505,12 @@ fn resolve_session_scope(
         }
     }
 
-    scope
+    Ok(scope)
 }
 
 fn matches_scope(event: &EventRecord, frame: Option<&Value>, scope: &SessionScope) -> bool {
     let ev_role = event_role(event);
     let target_bg = is_background_role(scope.role.as_deref());
-    if is_background_role(ev_role) && !target_bg {
-        return false;
-    }
-    if target_bg && ev_role.is_some() && ev_role != scope.role.as_deref() {
-        return false;
-    }
-
     let ev_sid = event_session_id(event, frame);
     let ev_conn = event_conn_id(event);
     let is_wire = matches!(
@@ -433,29 +520,42 @@ fn matches_scope(event: &EventRecord, frame: Option<&Value>, scope: &SessionScop
 
     if let Some(target_sid) = scope.session_id.as_deref() {
         match ev_sid.as_deref() {
+            // Once a session_id is pinned, any event explicitly naming that session belongs to
+            // that conversation (including earlier foreground turns for a peek/fleet anchor),
+            // while events naming any other session are strictly excluded.
             Some(sid) => {
                 if sid != target_sid {
                     return false;
                 }
-                if target_bg
-                    && let (Some(want_conn), Some(have_conn)) = (scope.conn_id.as_deref(), ev_conn)
-                {
-                    return want_conn == have_conn;
+                if !target_bg && is_background_role(ev_role) {
+                    return false;
                 }
                 true
             }
             None => {
+                if is_background_role(ev_role) != target_bg {
+                    return false;
+                }
+                if target_bg && ev_role.is_some() && ev_role != scope.role.as_deref() {
+                    return false;
+                }
                 if is_wire {
                     scope.conn_id.is_some() && ev_conn == scope.conn_id.as_deref()
                 } else {
                     match (scope.conn_id.as_deref(), ev_conn) {
                         (Some(want), Some(have)) => want == have,
-                        _ => true,
+                        _ => !target_bg,
                     }
                 }
             }
         }
     } else {
+        if is_background_role(ev_role) && !target_bg {
+            return false;
+        }
+        if target_bg && ev_role.is_some() && ev_role != scope.role.as_deref() {
+            return false;
+        }
         match (scope.conn_id.as_deref(), ev_conn) {
             (Some(want), Some(have)) => want == have,
             _ => true,
@@ -465,14 +565,14 @@ fn matches_scope(event: &EventRecord, frame: Option<&Value>, scope: &SessionScop
 
 fn build_case(
     recording: &Recording,
-    frames: &[Option<Cow<'_, Value>>],
+    frames: &[Vec<Value>],
     slice: &CaseSlice,
     scrub: bool,
-) -> Value {
+) -> Result<Value, FlightCmdError> {
     let flight_id = &recording.manifest.flight_id;
     let anchor_seq = slice.anchor_seq;
     let case_id = format!("{flight_id}-seq-{anchor_seq}");
-    let scope = resolve_session_scope(recording, frames, slice);
+    let scope = resolve_session_scope(recording, frames, slice)?;
 
     let slice_set: HashSet<usize> = slice.indices.iter().copied().collect();
     let first_slice_seq = slice
@@ -482,57 +582,66 @@ fn build_case(
         .unwrap_or(anchor_seq);
 
     // Conversation prefix: only prompts/replies belonging to the selected session/connection up
-    // to anchor_seq (never pulling in another session or peek/fleet traffic).
+    // to anchor_seq (never pulling in another session or unrelated peek/fleet traffic).
     let mut conversation_prefix = Vec::new();
     let mut turn_counter = 0u64;
     for (idx, event) in recording.events.iter().enumerate() {
         if event.seq > anchor_seq {
             break;
         }
-        let frame = frames[idx].as_deref();
-        if !matches_scope(event, frame, &scope) {
-            continue;
-        }
-        if event.event_name == "turn.started" {
-            turn_counter += 1;
-        }
         let in_slice = slice_set.contains(&idx);
-        if let Some(prompt_text) = extract_user_prompt(event, frame) {
-            if scrub {
-                conversation_prefix.push(json!({
-                    "role": "user",
-                    "turn": turn_counter,
-                    "scrubbed": true,
-                }));
-            } else {
-                conversation_prefix.push(json!({
-                    "role": "user",
-                    "turn": turn_counter,
-                    "text": prompt_text,
-                }));
+        let event_frames: Vec<Option<&Value>> = if frames[idx].is_empty() {
+            vec![None]
+        } else {
+            frames[idx].iter().map(Some).collect()
+        };
+        let mut counted_turn = false;
+        for frame in event_frames {
+            if !matches_scope(event, frame, &scope) {
+                continue;
             }
-        } else if !in_slice
-            && event.seq < first_slice_seq
-            && let Some(reply_text) = extract_assistant_reply(event, frame)
-        {
-            if scrub {
-                conversation_prefix.push(json!({
-                    "role": "assistant",
-                    "turn": turn_counter,
-                    "scrubbed": true,
-                }));
-            } else {
-                conversation_prefix.push(json!({
-                    "role": "assistant",
-                    "turn": turn_counter,
-                    "text": reply_text,
-                }));
+            if event.event_name == "turn.started" && !counted_turn {
+                turn_counter += 1;
+                counted_turn = true;
+            }
+            if let Some(prompt_text) = extract_user_prompt(event, frame) {
+                if scrub {
+                    conversation_prefix.push(json!({
+                        "role": "user",
+                        "turn": turn_counter,
+                        "scrubbed": true,
+                    }));
+                } else {
+                    conversation_prefix.push(json!({
+                        "role": "user",
+                        "turn": turn_counter,
+                        "text": prompt_text,
+                    }));
+                }
+            } else if !in_slice
+                && event.seq < first_slice_seq
+                && let Some(reply_text) = extract_assistant_reply(event, frame)
+            {
+                if scrub {
+                    conversation_prefix.push(json!({
+                        "role": "assistant",
+                        "turn": turn_counter,
+                        "scrubbed": true,
+                    }));
+                } else {
+                    conversation_prefix.push(json!({
+                        "role": "assistant",
+                        "turn": turn_counter,
+                        "text": reply_text,
+                    }));
+                }
             }
         }
     }
 
     // Tool trajectory and outcome inside the selected slice, strictly scoped to the session.
-    let mut tool_calls: Vec<ToolEntry> = Vec::new();
+    let mut wire_tool_calls: Vec<ToolEntry> = Vec::new();
+    let mut scrubbed_tool_calls: Vec<ToolEntry> = Vec::new();
     let mut status: Option<String> = None;
     let mut outcome: Option<String> = None;
     let mut final_reply: Option<String> = None;
@@ -549,131 +658,191 @@ fn build_case(
 
     for &idx in &slice.indices {
         let event = &recording.events[idx];
-        let frame = frames[idx].as_deref();
-        if !matches_scope(event, frame, &scope) {
-            continue;
-        }
-        scoped_event_count += 1;
-        if event.event_name == "turn.settled" {
-            saw_terminal = true;
-        }
-        if is_error_event(event) {
-            error_count += 1;
-        }
-        if let Some(frame) = frame
-            && event.event_name == "wire.ws.inbound"
-        {
-            if let Some(usage) = extract_usage_metrics_from_frame(frame) {
-                if let Some(tokens) = usage.total_tokens
-                    && (usage.authoritative || !authoritative_tokens)
-                {
-                    total_tokens = Some(tokens);
-                    if usage.authoritative {
-                        authoritative_tokens = true;
-                    }
-                }
-                if let Some(cost) = usage.cost_usd
-                    && (usage.authoritative || !authoritative_cost)
-                {
-                    cost_usd = Some(round_cost(cost));
-                    if usage.authoritative {
-                        authoritative_cost = true;
-                    }
-                }
-                if let Some(m) = usage.model {
-                    model = Some(m);
-                }
-                if let Some(p) = usage.provider {
-                    provider = Some(p);
-                }
+        let event_frames: Vec<Option<&Value>> = if frames[idx].is_empty() {
+            vec![None]
+        } else {
+            frames[idx].iter().map(Some).collect()
+        };
+        let mut counted_event = false;
+
+        for frame in event_frames {
+            if !matches_scope(event, frame, &scope) {
+                continue;
             }
-            if frame.get("method").and_then(Value::as_str) == Some("event")
-                && let Some(params) = frame.get("params")
-            {
-                let kind = params.get("type").and_then(Value::as_str).unwrap_or("");
-                let payload = params.get("payload").unwrap_or(&Value::Null);
-                match kind {
-                    "tool.start" => {
-                        let tool_id = payload
-                            .get("tool_call_id")
-                            .or_else(|| payload.get("tool_id"))
-                            .and_then(Value::as_str)
-                            .map(str::to_owned);
-                        tool_calls.push(ToolEntry {
-                            step: tool_calls.len() + 1,
-                            tool: tool_name(payload).unwrap_or_else(|| "tool".into()),
-                            tool_id,
-                            args: payload.get("args").map(redact_json_value),
-                            result: None,
-                            completed: false,
-                            is_error: false,
-                        });
-                    }
-                    "tool.complete" => {
-                        let tool_id = payload
-                            .get("tool_call_id")
-                            .or_else(|| payload.get("tool_id"))
-                            .and_then(Value::as_str);
-                        let is_err = payload
-                            .get("is_error")
-                            .and_then(Value::as_bool)
-                            .unwrap_or(false);
-                        if is_err {
-                            error_count += 1;
-                        }
-                        let redacted_result = payload.get("result").map(redact_json_value);
-                        let matched = tool_calls.iter_mut().rev().find(|entry| {
-                            !entry.completed
-                                && tool_id.is_none_or(|id| entry.tool_id.as_deref() == Some(id))
-                        });
-                        if let Some(entry) = matched {
-                            entry.completed = true;
-                            entry.is_error = is_err;
-                            entry.result = redacted_result;
-                        } else {
-                            tool_calls.push(ToolEntry {
-                                step: tool_calls.len() + 1,
-                                tool: tool_name(payload).unwrap_or_else(|| "tool".into()),
-                                tool_id: tool_id.map(str::to_owned),
+            if !counted_event {
+                scoped_event_count += 1;
+                counted_event = true;
+                if event.event_name == "turn.settled" {
+                    saw_terminal = true;
+                }
+                if is_error_event(event) {
+                    error_count += 1;
+                }
+                // Consume allowlisted structural activity on app.message so scrubbed bundles
+                // preserve tool trajectories when wire payloads were stripped.
+                if event.event_name == "app.message"
+                    && let Some(mk) = event.attrs.get("message_kind").and_then(Value::as_str)
+                {
+                    match mk {
+                        "tool.start" => {
+                            scrubbed_tool_calls.push(ToolEntry {
+                                step: scrubbed_tool_calls.len() + 1,
+                                tool: "tool".into(),
+                                tool_id: None,
                                 args: None,
-                                result: redacted_result,
-                                completed: true,
-                                is_error: is_err,
+                                result: None,
+                                completed: false,
+                                is_error: is_error_event(event),
                             });
                         }
+                        "tool.complete" => {
+                            let is_err = is_error_event(event);
+                            if let Some(entry) =
+                                scrubbed_tool_calls.iter_mut().rev().find(|e| !e.completed)
+                            {
+                                entry.completed = true;
+                                entry.is_error |= is_err;
+                            } else {
+                                scrubbed_tool_calls.push(ToolEntry {
+                                    step: scrubbed_tool_calls.len() + 1,
+                                    tool: "tool".into(),
+                                    tool_id: None,
+                                    args: None,
+                                    result: None,
+                                    completed: true,
+                                    is_error: is_err,
+                                });
+                            }
+                        }
+                        "message.complete" => {
+                            saw_terminal = true;
+                        }
+                        _ => {}
                     }
-                    "message.complete" => {
-                        saw_terminal = true;
-                        if payload.get("partial").and_then(Value::as_bool) == Some(true) {
-                            saw_partial = true;
+                }
+            }
+
+            if let Some(frame) = frame
+                && event.event_name == "wire.ws.inbound"
+            {
+                if let Some(usage) = extract_usage_metrics_from_frame(frame) {
+                    if let Some(tokens) = usage.total_tokens
+                        && (usage.authoritative || !authoritative_tokens)
+                    {
+                        total_tokens = Some(tokens);
+                        if usage.authoritative {
+                            authoritative_tokens = true;
                         }
-                        status = payload
-                            .get("status")
-                            .and_then(Value::as_str)
-                            .map(str::to_owned);
-                        outcome = payload
-                            .get("outcome")
-                            .and_then(Value::as_str)
-                            .map(str::to_owned);
-                        if status.as_deref() == Some("partial") {
-                            saw_partial = true;
-                        }
-                        if status.as_deref() == Some("error")
-                            || outcome.as_deref() == Some("failed")
-                        {
-                            error_count += 1;
-                        }
-                        final_reply = payload
-                            .get("text")
-                            .or_else(|| payload.get("content"))
-                            .and_then(Value::as_str)
-                            .map(str::to_owned);
                     }
-                    _ => {}
+                    if let Some(cost) = usage.cost_usd
+                        && (usage.authoritative || !authoritative_cost)
+                    {
+                        cost_usd = Some(round_cost(cost));
+                        if usage.authoritative {
+                            authoritative_cost = true;
+                        }
+                    }
+                    if let Some(m) = usage.model {
+                        model = Some(m);
+                    }
+                    if let Some(p) = usage.provider {
+                        provider = Some(p);
+                    }
+                }
+                if frame.get("method").and_then(Value::as_str) == Some("event")
+                    && let Some(params) = frame.get("params")
+                {
+                    let kind = params.get("type").and_then(Value::as_str).unwrap_or("");
+                    let payload = params.get("payload").unwrap_or(&Value::Null);
+                    match kind {
+                        "tool.start" => {
+                            let tool_id = payload
+                                .get("tool_call_id")
+                                .or_else(|| payload.get("tool_id"))
+                                .and_then(Value::as_str)
+                                .map(str::to_owned);
+                            wire_tool_calls.push(ToolEntry {
+                                step: wire_tool_calls.len() + 1,
+                                tool: tool_name(payload).unwrap_or_else(|| "tool".into()),
+                                tool_id,
+                                args: payload.get("args").map(redact_json_value),
+                                result: None,
+                                completed: false,
+                                is_error: false,
+                            });
+                        }
+                        "tool.complete" => {
+                            let tool_id = payload
+                                .get("tool_call_id")
+                                .or_else(|| payload.get("tool_id"))
+                                .and_then(Value::as_str);
+                            let is_err = payload
+                                .get("is_error")
+                                .and_then(Value::as_bool)
+                                .unwrap_or(false);
+                            if is_err {
+                                error_count += 1;
+                            }
+                            let redacted_result = payload.get("result").map(redact_json_value);
+                            let matched = wire_tool_calls.iter_mut().rev().find(|entry| {
+                                !entry.completed
+                                    && tool_id.is_none_or(|id| entry.tool_id.as_deref() == Some(id))
+                            });
+                            if let Some(entry) = matched {
+                                entry.completed = true;
+                                entry.is_error = is_err;
+                                entry.result = redacted_result;
+                            } else {
+                                wire_tool_calls.push(ToolEntry {
+                                    step: wire_tool_calls.len() + 1,
+                                    tool: tool_name(payload).unwrap_or_else(|| "tool".into()),
+                                    tool_id: tool_id.map(str::to_owned),
+                                    args: None,
+                                    result: redacted_result,
+                                    completed: true,
+                                    is_error: is_err,
+                                });
+                            }
+                        }
+                        "message.complete" => {
+                            saw_terminal = true;
+                            if payload.get("partial").and_then(Value::as_bool) == Some(true) {
+                                saw_partial = true;
+                            }
+                            status = payload
+                                .get("status")
+                                .and_then(Value::as_str)
+                                .map(str::to_owned);
+                            outcome = payload
+                                .get("outcome")
+                                .and_then(Value::as_str)
+                                .map(str::to_owned);
+                            if status.as_deref() == Some("partial") {
+                                saw_partial = true;
+                            }
+                            if status.as_deref() == Some("error")
+                                || outcome.as_deref() == Some("failed")
+                            {
+                                error_count += 1;
+                            }
+                            final_reply = payload
+                                .get("text")
+                                .or_else(|| payload.get("content"))
+                                .and_then(Value::as_str)
+                                .map(str::to_owned);
+                        }
+                        _ => {}
+                    }
                 }
             }
         }
     }
+
+    let tool_calls = if !wire_tool_calls.is_empty() {
+        wire_tool_calls
+    } else {
+        scrubbed_tool_calls
+    };
 
     let observed_tool_trajectory: Vec<Value> = tool_calls
         .iter()
@@ -762,7 +931,7 @@ fn build_case(
     }
     rubric_hints.push(format!("observed_tool_calls:{}", tool_calls.len()));
 
-    json!({
+    Ok(json!({
         "case_id": case_id,
         "source_flight_id": flight_id,
         "anchor_seq": anchor_seq,
@@ -770,7 +939,7 @@ fn build_case(
         "observed_tool_trajectory": observed_tool_trajectory,
         "observed_outcome": Value::Object(outcome_obj),
         "rubric_hints": rubric_hints,
-    })
+    }))
 }
 
 struct ToolEntry {

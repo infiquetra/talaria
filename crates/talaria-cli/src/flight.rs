@@ -15,8 +15,7 @@ use flight_recorder::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
-    borrow::Cow,
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     env, fmt, fs,
     io::{self, BufRead, BufReader, Write},
     path::{Path, PathBuf},
@@ -394,6 +393,52 @@ fn recording(root: &Path, select: Select) -> Result<Recording, FlightError> {
     Recording::open(dir, m)
 }
 
+const SCRUBBED_NUMERIC_KEYS: &[&str] = &[
+    "cols",
+    "rows",
+    "col",
+    "row",
+    "len_after",
+    "duration_ms",
+    "span_ms",
+    "chunk_count",
+    "byte_count",
+    "bytes",
+    "count",
+    "dropped_count",
+    "snapshot_seq",
+    "exit_code",
+    "http_status",
+    "stdout_bytes",
+    "stderr_bytes",
+    "stdout_total_bytes",
+    "stderr_total_bytes",
+    "generation",
+];
+
+const SCRUBBED_BOOL_KEYS: &[&str] = &[
+    "incognito",
+    "unexpected",
+    "stdout_truncated",
+    "stderr_truncated",
+    "has_backtrace",
+];
+
+const SCRUBBED_STRING_KEYS: &[&str] = &[
+    "action",
+    "message_kind",
+    "overlay",
+    "error_kind",
+    "role",
+    "kind",
+    "outcome",
+    "level",
+    "signal",
+    "reason",
+];
+
+/// Structural projection written by `flight_recorder::scrub::write_bundle(..., true, ...)`.
+/// Never carries `notices`, `blob_refs`, or arbitrary un-allowlisted attributes.
 #[derive(Deserialize)]
 struct ScrubbedEventRow {
     seq: u64,
@@ -409,17 +454,91 @@ struct ScrubbedEventRow {
     #[serde(default)]
     effects: Vec<Value>,
     #[serde(default)]
-    notices: Vec<Value>,
-    #[serde(default)]
     errors: Vec<Value>,
-    #[serde(default)]
-    blob_refs: Vec<String>,
     #[serde(default)]
     request_id: Option<String>,
 }
 
+fn project_scrubbed_attrs(event_name: &str, raw: &Value) -> Value {
+    let mut out = serde_json::Map::new();
+    let Some(obj) = raw.as_object() else {
+        return Value::Object(out);
+    };
+    for &key in SCRUBBED_NUMERIC_KEYS {
+        if let Some(val) = obj.get(key).filter(|v| v.is_u64() || v.is_i64()) {
+            out.insert(key.to_owned(), val.clone());
+        }
+    }
+    if event_name == "wire.http.response"
+        && let Some(status) = obj.get("status").filter(|v| v.is_u64())
+    {
+        out.insert("status".to_owned(), status.clone());
+    }
+    for &key in SCRUBBED_BOOL_KEYS {
+        if let Some(val) = obj.get(key).and_then(Value::as_bool) {
+            out.insert(key.to_owned(), Value::Bool(val));
+        }
+    }
+    for &key in SCRUBBED_STRING_KEYS {
+        if let Some(val) = obj.get(key).and_then(Value::as_str)
+            && !val.is_empty()
+        {
+            out.insert(key.to_owned(), Value::String(val.to_owned()));
+        }
+    }
+    if event_name == "runtime.panic"
+        && let Some(loc) = obj.get("location").and_then(Value::as_object)
+        && let (Some(line), Some(column)) = (
+            loc.get("line").and_then(Value::as_u64),
+            loc.get("column").and_then(Value::as_u64),
+        )
+    {
+        out.insert(
+            "location".to_owned(),
+            json!({"line": line, "column": column}),
+        );
+    }
+    Value::Object(out)
+}
+
+fn project_scrubbed_error(raw: &Value) -> Option<Value> {
+    let obj = raw.as_object()?;
+    let mut out = serde_json::Map::new();
+    for key in ["code", "status", "line", "column", "span_id"] {
+        if let Some(val) = obj.get(key).filter(|v| v.is_u64() || v.is_i64()) {
+            out.insert(key.to_owned(), val.clone());
+        }
+    }
+    if let Some(kind) = obj.get("kind").and_then(Value::as_str) {
+        out.insert("kind".to_owned(), Value::String(kind.to_owned()));
+    }
+    if let Some(stack) = obj.get("stack").and_then(Value::as_array) {
+        let frames: Vec<Value> = stack
+            .iter()
+            .filter_map(|frame| {
+                let mut f = serde_json::Map::new();
+                for key in ["line", "column"] {
+                    if let Some(val) = frame.get(key).filter(|v| v.is_u64() || v.is_i64()) {
+                        f.insert(key.to_owned(), val.clone());
+                    }
+                }
+                (!f.is_empty()).then_some(Value::Object(f))
+            })
+            .collect();
+        out.insert("stack".to_owned(), Value::Array(frames));
+    }
+    Some(Value::Object(out))
+}
+
 impl From<ScrubbedEventRow> for EventRecord {
     fn from(row: ScrubbedEventRow) -> Self {
+        let attrs = project_scrubbed_attrs(&row.event_name, &row.attrs);
+        let effects = row.effects.into_iter().filter(|v| v.is_string()).collect();
+        let errors = row
+            .errors
+            .iter()
+            .filter_map(project_scrubbed_error)
+            .collect();
         Self {
             seq: row.seq,
             ts_ms: row.ts_ms,
@@ -427,11 +546,11 @@ impl From<ScrubbedEventRow> for EventRecord {
             span_id: row.span_id,
             event_name: row.event_name,
             severity: row.severity,
-            attrs: row.attrs,
-            effects: row.effects,
-            notices: row.notices,
-            errors: row.errors,
-            blob_refs: row.blob_refs,
+            attrs,
+            effects,
+            notices: Vec::new(),
+            errors,
+            blob_refs: Vec::new(),
             request_id: row.request_id,
         }
     }
@@ -489,34 +608,217 @@ pub(crate) fn open_structural_recording(
     ))
 }
 
-/// Resolve a recorded wire frame from inline `attrs["frame"]` or a digest-referenced blob in
-/// `<recording_dir>/blobs/<digest>`, verifying the SHA-256 digest via `flight_recorder::blobs`.
-pub(crate) fn resolve_wire_frame<'a>(
-    recording_dir: &Path,
-    event: &'a EventRecord,
-) -> Result<Option<Cow<'a, Value>>, FlightCmdError> {
-    if !matches!(
-        event.event_name.as_str(),
-        "wire.ws.inbound" | "wire.ws.outbound"
-    ) {
-        return Ok(None);
+/// Whether a recorded wire event carried a raw frame (inline or blob-referenced) before
+/// replay deduplication.
+pub(crate) fn event_had_wire_payload(event: &EventRecord) -> bool {
+    event
+        .attrs
+        .get("frame")
+        .is_some_and(|v| v.is_object() || v.is_array())
+        || !event.blob_refs.is_empty()
+}
+
+pub(crate) fn jsonrpc_id_key(id: Option<&Value>) -> Option<String> {
+    match id? {
+        Value::String(text) if !text.is_empty() => Some(format!("s:{text}")),
+        Value::Number(num) => Some(format!("n:{num}")),
+        _ => None,
     }
-    if let Some(frame) = event.attrs.get("frame").filter(|value| value.is_object()) {
-        return Ok(Some(Cow::Borrowed(frame)));
-    }
-    if event.blob_refs.is_empty() {
-        return Ok(None);
-    }
-    let blobs_dir = recording_dir.join("blobs");
-    for digest in &event.blob_refs {
-        let bytes = flight_recorder::blobs::read(&blobs_dir, digest)?;
-        if let Ok(value) = serde_json::from_slice::<Value>(&bytes)
-            && value.is_object()
-        {
-            return Ok(Some(Cow::Owned(value)));
+}
+
+pub(crate) fn wire_conn_key(event: &EventRecord) -> String {
+    let conn = event
+        .attrs
+        .get("conn_id")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let role = event
+        .attrs
+        .get("role")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    format!("{conn}\0{role}")
+}
+
+fn push_unpacked_frames(raw: Value, out: &mut Vec<Value>) {
+    match raw {
+        Value::Object(map) => out.push(Value::Object(map)),
+        Value::Array(items) => {
+            for item in items {
+                if item.is_object() {
+                    out.push(item);
+                }
+            }
         }
+        _ => {}
     }
-    Ok(None)
+}
+
+fn dedup_stream_event(frame: &Value, seen: &mut HashSet<(String, String, u64)>) -> bool {
+    let Some(params) = frame.get("params") else {
+        return true;
+    };
+    let sid = params
+        .get("session_id")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            params
+                .pointer("/payload/session_id")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+        });
+    let epoch = params
+        .get("replay_epoch")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty());
+    let seq = params.get("seq").and_then(Value::as_u64);
+    match (sid, epoch, seq) {
+        (Some(sid), Some(epoch), Some(seq)) => seen.insert((sid.to_owned(), epoch.to_owned(), seq)),
+        _ => true,
+    }
+}
+
+/// Resolve every recorded wire frame across `recording.events` in arrival order:
+/// - reads inline objects and JSON-RPC batch arrays from `attrs["frame"]`;
+/// - verifies SHA-256 digests via `flight_recorder::blobs::read` for blob-backed objects and
+///   batch arrays;
+/// - unpacks nested gateway events inside `session.events.since` replies (when not truncated or
+///   requiring a snapshot);
+/// - deduplicates inbound gateway events across live delivery, batches, and replay windows by
+///   `(session_id, replay_epoch, seq)`.
+pub(crate) fn resolve_recording_frames(
+    recording: &Recording,
+) -> Result<Vec<Vec<Value>>, FlightCmdError> {
+    let blobs_dir = recording.dir.join("blobs");
+    let mut seen_stream_events: HashSet<(String, String, u64)> = HashSet::new();
+    let mut since_req_sessions: HashMap<(String, String), String> = HashMap::new();
+    let mut resolved = Vec::with_capacity(recording.events.len());
+
+    for event in &recording.events {
+        if !matches!(
+            event.event_name.as_str(),
+            "wire.ws.inbound" | "wire.ws.outbound"
+        ) {
+            resolved.push(Vec::new());
+            continue;
+        }
+
+        let mut raw_frames = Vec::new();
+        if let Some(frame) = event
+            .attrs
+            .get("frame")
+            .filter(|v| v.is_object() || v.is_array())
+        {
+            push_unpacked_frames(frame.clone(), &mut raw_frames);
+        } else if !event.blob_refs.is_empty() {
+            for digest in &event.blob_refs {
+                let bytes = flight_recorder::blobs::read(&blobs_dir, digest)?;
+                if let Ok(value) = serde_json::from_slice::<Value>(&bytes) {
+                    push_unpacked_frames(value, &mut raw_frames);
+                }
+            }
+        }
+
+        let conn_key = wire_conn_key(event);
+        if event.event_name == "wire.ws.outbound" {
+            for frame in &raw_frames {
+                if let Some(id_key) = jsonrpc_id_key(frame.get("id")) {
+                    let key = (conn_key.clone(), id_key);
+                    if frame.get("method").and_then(Value::as_str) == Some("session.events.since")
+                        && let Some(sid) = frame
+                            .pointer("/params/session_id")
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.is_empty())
+                    {
+                        since_req_sessions.insert(key, sid.to_owned());
+                    } else {
+                        since_req_sessions.remove(&key);
+                    }
+                }
+            }
+            resolved.push(raw_frames);
+            continue;
+        }
+
+        let is_since_attr =
+            event.attrs.get("method").and_then(Value::as_str) == Some("session.events.since");
+        let mut unpacked = Vec::with_capacity(raw_frames.len());
+        for frame in raw_frames {
+            let req_sid = jsonrpc_id_key(frame.get("id"))
+                .and_then(|id_key| since_req_sessions.remove(&(conn_key.clone(), id_key)));
+            if let Some(result) = frame.get("result").filter(|v| v.is_object())
+                && let Some(events_arr) = result.get("events").and_then(Value::as_array)
+                && (is_since_attr
+                    || req_sid.is_some()
+                    || events_arr
+                        .iter()
+                        .any(|item| item.get("type").and_then(Value::as_str).is_some()))
+            {
+                let truncated = result.get("truncated").and_then(Value::as_bool) == Some(true);
+                let snapshot_required =
+                    result.get("snapshot_required").and_then(Value::as_bool) == Some(true);
+                if truncated || snapshot_required || events_arr.is_empty() {
+                    unpacked.push(frame);
+                    continue;
+                }
+                let result_epoch = result
+                    .get("replay_epoch")
+                    .or_else(|| result.get("epoch"))
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty());
+                let fallback_sid = result
+                    .get("session_id")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .or(req_sid.as_deref());
+                for item in events_arr {
+                    let Some(mut obj) = item.as_object().cloned() else {
+                        continue;
+                    };
+                    if obj.get("type").and_then(Value::as_str).is_none() {
+                        continue;
+                    }
+                    if obj
+                        .get("replay_epoch")
+                        .and_then(Value::as_str)
+                        .is_none_or(str::is_empty)
+                        && let Some(epoch) = result_epoch
+                    {
+                        obj.insert("replay_epoch".into(), Value::String(epoch.to_owned()));
+                    }
+                    if obj
+                        .get("session_id")
+                        .and_then(Value::as_str)
+                        .is_none_or(str::is_empty)
+                        && let Some(sid) = fallback_sid
+                    {
+                        obj.insert("session_id".into(), Value::String(sid.to_owned()));
+                    }
+                    let wrapped = json!({
+                        "jsonrpc": "2.0",
+                        "method": "event",
+                        "params": Value::Object(obj),
+                    });
+                    if dedup_stream_event(&wrapped, &mut seen_stream_events) {
+                        unpacked.push(wrapped);
+                    }
+                }
+                continue;
+            }
+
+            if frame.get("method").and_then(Value::as_str) == Some("event") {
+                if dedup_stream_event(&frame, &mut seen_stream_events) {
+                    unpacked.push(frame);
+                }
+            } else {
+                unpacked.push(frame);
+            }
+        }
+        resolved.push(unpacked);
+    }
+
+    Ok(resolved)
 }
 
 fn output_path(root: &Path, path: &Path) -> Result<PathBuf, FlightError> {

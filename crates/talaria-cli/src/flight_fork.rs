@@ -3,8 +3,7 @@
 //! Uses only typed Hermes gateway calls (`SessionService::open` and `MutationClient::send`
 //! with `session.mutate` `branch` + `through_message_id`, plus optional `model` mutation).
 
-use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, IsTerminal};
 use std::path::{Path, PathBuf};
@@ -17,7 +16,7 @@ use talaria_app::mutation::MutationClient;
 use talaria_app::sessions::{OpenError, SessionService};
 use talaria_core::mutation::{MutationLedger, MutationOutcome};
 
-use crate::flight::{FlightCmdError, resolve_wire_frame};
+use crate::flight::{FlightCmdError, jsonrpc_id_key, resolve_recording_frames, wire_conn_key};
 
 /// Parsed CLI options for `talaria flight fork`.
 #[derive(Debug, Clone)]
@@ -247,17 +246,36 @@ async fn branch_on_gateway(
     };
 
     if let Some(model_id) = model.map(str::trim).filter(|value| !value.is_empty()) {
+        // Hermes increments the parent's revision on branch and creates the child with its own
+        // initial revision and execution generation. Read the child's own fences via session.resume
+        // rather than adopting the parent's branch receipt fences.
+        let child_opened = match service
+            .open(SessionRequest::ById {
+                session_id: child_id.clone(),
+            })
+            .await
+        {
+            Ok(child_opened) => child_opened,
+            Err(error) => {
+                let _ = service.detach(&opened).await;
+                connection.link.close().await;
+                let attach = attach_command_for(&launch.profile, &child_id);
+                let detail = map_open_error(&child_id, error);
+                return Err(FlightCmdError::msg(format!(
+                    "fork created child session '{child_id}' (attach with `{attach}`), but reading child fences for model switch to '{model_id}' failed: {detail}"
+                )));
+            }
+        };
         ledger.fences_mut(&child_id).adopt(
-            branch_receipt.get("revision").and_then(Value::as_i64),
-            branch_receipt
-                .get("execution_generation")
-                .and_then(Value::as_i64),
+            Some(child_opened.revision),
+            Some(child_opened.execution_generation),
         );
         let mut model_payload = Map::new();
         model_payload.insert("model".to_owned(), Value::String(model_id.to_owned()));
-        if let Err(error) =
-            send_fenced_mutation(&mutation, &mut ledger, &child_id, "model", model_payload).await
-        {
+        let model_result =
+            send_fenced_mutation(&mutation, &mut ledger, &child_id, "model", model_payload).await;
+        let _ = service.detach(&child_opened).await;
+        if let Err(error) = model_result {
             let _ = service.detach(&opened).await;
             connection.link.close().await;
             let attach = attach_command_for(&launch.profile, &child_id);
@@ -350,6 +368,135 @@ fn is_background_role(event: &EventRecord) -> bool {
     )
 }
 
+#[derive(Debug, Default)]
+struct SessionForkState {
+    current_row_id: Option<i64>,
+    previous_row_id: Option<i64>,
+    awaiting_new_turn_persistence: bool,
+    expected_submission_id: Option<String>,
+    expected_admission_id: Option<String>,
+}
+
+impl SessionForkState {
+    fn retire_current_row(&mut self) {
+        if let Some(prev) = self.current_row_id.take() {
+            self.previous_row_id = Some(self.previous_row_id.map_or(prev, |old| old.max(prev)));
+        }
+    }
+
+    fn start_turn(&mut self) {
+        self.retire_current_row();
+        self.awaiting_new_turn_persistence = false;
+        self.expected_submission_id = None;
+        self.expected_admission_id = None;
+    }
+
+    fn record_prompt_submit(&mut self, submission_id: Option<String>) {
+        self.retire_current_row();
+        self.awaiting_new_turn_persistence = true;
+        self.expected_submission_id = submission_id;
+        self.expected_admission_id = None;
+    }
+
+    fn apply_snapshot(&mut self, result: &Value) {
+        if !is_session_snapshot(result) {
+            return;
+        }
+        // Never treat a resume snapshot's last stored row as the current turn's anchor when a
+        // turn is running, pending, truncated, or awaiting persistence of a new prompt.
+        let running = result.get("running").and_then(Value::as_bool) == Some(true);
+        let has_pending = result
+            .get("pending")
+            .and_then(Value::as_array)
+            .is_some_and(|items| !items.is_empty());
+        let messages_omitted =
+            result.get("messages_omitted").and_then(Value::as_bool) == Some(true);
+        if running || has_pending || messages_omitted || self.awaiting_new_turn_persistence {
+            self.current_row_id = None;
+            return;
+        }
+        match extract_snapshot_row_id(result) {
+            Some(Some(row_id)) => {
+                if self.previous_row_id.is_some_and(|prev| row_id <= prev) {
+                    self.current_row_id = None;
+                } else {
+                    self.current_row_id = Some(row_id);
+                }
+            }
+            Some(None) => {
+                self.current_row_id = None;
+            }
+            None => {}
+        }
+    }
+
+    fn apply_completion(&mut self, params: &Value) {
+        let payload = params.get("payload").unwrap_or(&Value::Null);
+        let event_admission = payload
+            .get("admission_id")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty())
+            .or_else(|| {
+                params
+                    .get("admission_id")
+                    .and_then(Value::as_str)
+                    .filter(|id| !id.is_empty())
+            });
+        let persisted_sub = payload
+            .pointer("/persisted_turn/submission_id")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty());
+        let event_sub = persisted_sub
+            .or_else(|| {
+                payload
+                    .get("submission_id")
+                    .and_then(Value::as_str)
+                    .filter(|id| !id.is_empty())
+            })
+            .or_else(|| {
+                params
+                    .get("submission_id")
+                    .and_then(Value::as_str)
+                    .filter(|id| !id.is_empty())
+            });
+
+        if let Some(want_sub) = self.expected_submission_id.as_deref() {
+            let matched = match event_sub {
+                Some(have_sub) => have_sub == want_sub,
+                None => {
+                    self.expected_admission_id.is_some()
+                        && event_admission == self.expected_admission_id.as_deref()
+                }
+            };
+            if !matched {
+                // Completion belongs to an earlier or unproven submission: refuse rather than
+                // binding an earlier turn's row to the active prompt.
+                self.current_row_id = None;
+                return;
+            }
+        } else if let (Some(want_adm), Some(have_adm)) =
+            (self.expected_admission_id.as_deref(), event_admission)
+            && want_adm != have_adm
+        {
+            self.current_row_id = None;
+            return;
+        }
+
+        let Some(row_id) = extract_persisted_turn_row_id(payload) else {
+            self.current_row_id = None;
+            return;
+        };
+        if self.previous_row_id.is_some_and(|prev| row_id <= prev) {
+            self.current_row_id = None;
+            return;
+        }
+        self.current_row_id = Some(row_id);
+        self.awaiting_new_turn_persistence = false;
+        self.expected_submission_id = None;
+        self.expected_admission_id = None;
+    }
+}
+
 fn resolve_fork_plan(
     recording: &Recording,
     options: &ForkOptions,
@@ -365,13 +512,8 @@ fn resolve_fork_plan(
         ));
     }
 
-    let frames: Vec<Option<Cow<'_, Value>>> = recording
-        .events
-        .iter()
-        .map(|event| resolve_wire_frame(&recording.dir, event))
-        .collect::<Result<_, _>>()?;
-
-    let has_wire_payload = frames.iter().any(Option::is_some);
+    let frames = resolve_recording_frames(recording)?;
+    let has_wire_payload = frames.iter().any(|items| !items.is_empty());
     if !has_wire_payload {
         return Err(FlightCmdError::msg(
             "cannot fork a scrubbed recording: transcript content payloads were removed.",
@@ -379,9 +521,22 @@ fn resolve_fork_plan(
     }
 
     let anchor_idx = resolve_anchor_index(recording, options)?;
-    let anchor_seq = recording.events[anchor_idx].seq;
+    let anchor_event = &recording.events[anchor_idx];
+    let anchor_seq = anchor_event.seq;
 
-    let mut session_rows: HashMap<String, Option<i64>> = HashMap::new();
+    if is_background_role(anchor_event) {
+        let role = anchor_event
+            .attrs
+            .get("role")
+            .and_then(Value::as_str)
+            .unwrap_or("background");
+        return Err(FlightCmdError::msg(format!(
+            "cannot fork at sequence {anchor_seq}: event belongs to a background '{role}' stream rather than a proven foreground session anchor."
+        )));
+    }
+
+    let mut session_states: HashMap<String, SessionForkState> = HashMap::new();
+    let mut prompt_submit_reqs: HashMap<(String, String), String> = HashMap::new();
     let mut last_foreground_session: Option<String> = None;
     let mut active_turn_session: Option<String> = None;
 
@@ -392,63 +547,96 @@ fn resolve_fork_plan(
         if is_background_role(event) {
             continue;
         }
-        let frame = frames[idx].as_deref();
+        let event_frames = &frames[idx];
+        let conn_key = wire_conn_key(event);
 
         match event.event_name.as_str() {
             "turn.started" => {
-                if let Some(sid) = extract_event_session_id(event, frame) {
-                    session_rows.insert(sid.clone(), None);
+                if let Some(sid) = extract_event_session_id(event, event_frames.first()) {
+                    session_states.entry(sid.clone()).or_default().start_turn();
                     last_foreground_session = Some(sid.clone());
                     active_turn_session = Some(sid);
                 } else if let Some(sid) = last_foreground_session.clone() {
-                    session_rows.insert(sid.clone(), None);
+                    session_states.entry(sid.clone()).or_default().start_turn();
                     active_turn_session = Some(sid);
                 }
             }
             "turn.settled" => {
-                if let Some(sid) = extract_event_session_id(event, frame) {
+                if let Some(sid) = extract_event_session_id(event, event_frames.first()) {
                     last_foreground_session = Some(sid);
                 }
                 active_turn_session = None;
             }
             "wire.ws.outbound" => {
-                if let Some(frame) = frame {
+                for frame in event_frames {
+                    let req_key = jsonrpc_id_key(frame.get("id")).map(|id| (conn_key.clone(), id));
                     if frame.get("method").and_then(Value::as_str) == Some("prompt.submit") {
                         if let Some(sid) = frame_session_id(frame) {
-                            session_rows.insert(sid.clone(), None);
+                            let sub_id = frame
+                                .pointer("/params/submission_id")
+                                .or_else(|| frame.pointer("/params/input_id"))
+                                .and_then(Value::as_str)
+                                .filter(|id| !id.is_empty())
+                                .map(str::to_owned);
+                            if let Some(key) = req_key {
+                                prompt_submit_reqs.insert(key, sid.clone());
+                            }
+                            session_states
+                                .entry(sid.clone())
+                                .or_default()
+                                .record_prompt_submit(sub_id);
                             last_foreground_session = Some(sid);
                         }
-                    } else if let Some(sid) = frame_session_id(frame) {
-                        last_foreground_session = Some(sid);
+                    } else {
+                        if let Some(key) = req_key {
+                            prompt_submit_reqs.remove(&key);
+                        }
+                        if let Some(sid) = frame_session_id(frame) {
+                            last_foreground_session = Some(sid);
+                        }
                     }
                 }
             }
             "wire.ws.inbound" => {
-                if let Some(frame) = frame {
+                for frame in event_frames {
                     if let Some(result) = frame.get("result") {
-                        if let Some(sid) = result_session_id(result) {
+                        let req_sid = jsonrpc_id_key(frame.get("id"))
+                            .and_then(|id| prompt_submit_reqs.remove(&(conn_key.clone(), id)));
+                        if let Some(sid) = result_session_id(result).or(req_sid) {
                             last_foreground_session = Some(sid.clone());
-                            if let Some(row_outcome) = extract_snapshot_row_id(result) {
-                                session_rows.insert(sid, row_outcome);
+                            let state = session_states.entry(sid).or_default();
+                            if is_session_snapshot(result) {
+                                state.apply_snapshot(result);
+                            } else if state.awaiting_new_turn_persistence
+                                && let Some(adm_id) = result
+                                    .get("admission_id")
+                                    .and_then(Value::as_str)
+                                    .filter(|id| !id.is_empty())
+                            {
+                                state.expected_admission_id = Some(adm_id.to_owned());
                             }
+                        }
+                    } else if frame.get("error").is_some() {
+                        if let Some(id) = jsonrpc_id_key(frame.get("id")) {
+                            prompt_submit_reqs.remove(&(conn_key.clone(), id));
                         }
                     } else if frame.get("method").and_then(Value::as_str) == Some("event") {
                         let params = frame.get("params").unwrap_or(&Value::Null);
                         let kind = params.get("type").and_then(Value::as_str);
                         let sid = frame_session_id(frame);
                         if kind == Some("message.complete") {
-                            let row_id = params
-                                .get("payload")
-                                .and_then(extract_persisted_turn_row_id);
                             if let Some(sid) = sid {
                                 last_foreground_session = Some(sid.clone());
-                                session_rows.insert(sid, row_id);
+                                session_states
+                                    .entry(sid)
+                                    .or_default()
+                                    .apply_completion(params);
                             } else if let Some(sid) = active_turn_session
                                 .clone()
                                 .or_else(|| last_foreground_session.clone())
                             {
                                 // An unlabelled completion cannot be safely bound to an earlier row.
-                                session_rows.insert(sid, None);
+                                session_states.entry(sid).or_default().current_row_id = None;
                             }
                         } else if let Some(sid) = sid {
                             last_foreground_session = Some(sid);
@@ -469,14 +657,33 @@ fn resolve_fork_plan(
         }
     }
 
-    let anchor_event = &recording.events[anchor_idx];
-    let target_session_id = if !is_background_role(anchor_event) {
-        extract_event_session_id(anchor_event, frames[anchor_idx].as_deref())
-    } else {
-        None
+    let anchor_sids: BTreeSet<String> = {
+        let mut set = BTreeSet::new();
+        if frames[anchor_idx].is_empty() {
+            if let Some(sid) = extract_event_session_id(anchor_event, None) {
+                set.insert(sid);
+            }
+        } else {
+            for frame in &frames[anchor_idx] {
+                if let Some(sid) = extract_event_session_id(anchor_event, Some(frame)) {
+                    set.insert(sid);
+                }
+            }
+        }
+        set
+    };
+    if anchor_sids.len() > 1 {
+        return Err(FlightCmdError::msg(format!(
+            "cannot fork at sequence {anchor_seq}: anchor references multiple sessions ({}).",
+            anchor_sids.into_iter().collect::<Vec<_>>().join(", ")
+        )));
     }
-    .or(active_turn_session)
-    .or(last_foreground_session);
+
+    let target_session_id = anchor_sids
+        .into_iter()
+        .next()
+        .or(active_turn_session)
+        .or(last_foreground_session);
 
     let Some(source_session_id) = target_session_id else {
         return Err(FlightCmdError::msg(format!(
@@ -484,7 +691,10 @@ fn resolve_fork_plan(
         )));
     };
 
-    let Some(through_message_id) = session_rows.get(&source_session_id).copied().flatten() else {
+    let Some(through_message_id) = session_states
+        .get(&source_session_id)
+        .and_then(|state| state.current_row_id)
+    else {
         return Err(FlightCmdError::msg(format!(
             "cannot prove a stored message anchor mapping for session '{source_session_id}' at sequence {anchor_seq}: no verified durable message id belongs to that session and turn."
         )));
@@ -656,6 +866,15 @@ fn extract_event_session_id(event: &EventRecord, frame: Option<&Value>) -> Optio
         .and_then(Value::as_str)
         .filter(|value| !value.is_empty())
         .map(str::to_owned)
+}
+
+fn is_session_snapshot(result: &Value) -> bool {
+    result.get("messages").is_some_and(Value::is_array)
+        || result.get("display_messages").is_some_and(Value::is_array)
+        || result
+            .get("messages_omitted")
+            .and_then(Value::as_bool)
+            .is_some()
 }
 
 /// Extract a durable row id from a `session.resume` / `session.create` snapshot result.
