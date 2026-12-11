@@ -3,8 +3,8 @@ $ rm -rf .pytest_cache
 Recursively removes the pytest cache directory and everything below it; this can
 not be undone.
 Hermes denies this after 300 s without an answer.
-› 1. once
-  2. session
-  3. always
-  4. deny
+› 1. Allow once
+  2. Allow 'Recursively removes the pytest cache directory…' for this session
+  3. Always allow 'Recursively remove…' in this profile (saved to Hermes config)
+  4. Deny
 1-4 choose · Enter confirm · Esc deny · Tab note · Ctrl+C deny and stop

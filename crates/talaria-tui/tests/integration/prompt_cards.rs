@@ -600,11 +600,14 @@ fn approval_keys_matrix() {
     let mut rig = Rig::approval(&cell);
     let rows = rig.rows();
     assert!(
-        has_row(&rows, "› 1. once"),
+        has_row(&rows, "› 1. Allow once"),
         "highlight starts on once: {rows:?}"
     );
-    assert!(has_row(&rows, "  2. session"));
-    assert!(has_row(&rows, "  4. deny"));
+    assert!(has_row(
+        &rows,
+        "  2. Allow 'recursive delete' for this session"
+    ));
+    assert!(has_row(&rows, "  4. Deny"));
     let (key, choice, note) = rig.press(named(KeyCode::Enter)).approve();
     assert_eq!(key, cell.key);
     assert_eq!(choice, "once");
@@ -635,13 +638,16 @@ fn approval_keys_matrix() {
     // Down moves the highlight and stops at the last choice.
     let mut rig = Rig::approval(&cell);
     rig.press(named(KeyCode::Down)).nothing();
-    assert!(has_row(&rig.rows(), "› 2. session"));
+    assert!(has_row(
+        &rig.rows(),
+        "› 2. Allow 'recursive delete' for this session"
+    ));
     for _ in 0..10 {
         rig.press(named(KeyCode::Down)).nothing();
     }
     let rows = rig.rows();
     assert!(
-        has_row(&rows, "› 4. deny"),
+        has_row(&rows, "› 4. Deny"),
         "Down stops at the end: {rows:?}"
     );
     let (_, choice, _) = rig.press(named(KeyCode::Enter)).approve();
@@ -654,7 +660,7 @@ fn approval_keys_matrix() {
     for _ in 0..10 {
         rig.press(named(KeyCode::Up)).nothing();
     }
-    assert!(has_row(&rig.rows(), "› 1. once"));
+    assert!(has_row(&rig.rows(), "› 1. Allow once"));
     let (_, choice, _) = rig.press(named(KeyCode::Enter)).approve();
     assert_eq!(choice, "once");
 
@@ -2106,7 +2112,7 @@ fn ctrl_c_on_a_usage_limit_card_dismisses_it_without_stopping() {
 // The correction row: deny the tool and tell Hermes what to do instead
 // ---------------------------------------------------------------------------------------------
 
-const CORRECTION_LABEL: &str = "deny and tell Hermes what to do instead";
+const CORRECTION_LABEL: &str = "Deny and tell Hermes what to do instead";
 
 /// The main conversation stack, which is the only one that offers the correction row.
 fn correction_rig(cell: &PromptCell) -> Rig {
@@ -2223,7 +2229,7 @@ fn correction_row_keeps_ordinary_choice_digits_and_follows_the_key_matrix() {
     // Down stops on the correction row. Up from the first row stays there.
     let mut rig = correction_rig(&cell);
     rig.press(named(KeyCode::Up)).nothing();
-    assert!(has_row(&rig.rows(), "› 1. once"));
+    assert!(has_row(&rig.rows(), "› 1. Allow once"));
     for _ in 0..9 {
         rig.press(named(KeyCode::Down)).nothing();
     }
@@ -2377,7 +2383,7 @@ fn correction_row_needs_an_offered_denial_and_the_main_stack() {
     for _ in 0..9 {
         plain.press(named(KeyCode::Down)).nothing();
     }
-    assert!(has_row(&plain.rows(), "› 4. deny"));
+    assert!(has_row(&plain.rows(), "› 4. Deny"));
     let (_, answer, _) = plain.press(named(KeyCode::Enter)).approve();
     assert_eq!(answer, "deny");
 
@@ -2639,4 +2645,423 @@ fn a_long_correction_shows_its_end_on_one_row() {
     assert!(field[0].chars().count() <= 80);
     let (_, text) = correction(rig.press(named(KeyCode::Enter)));
     assert_eq!(text, long, "the whole text is sent, not the visible tail");
+}
+
+// ---------------------------------------------------------------------------------------------
+// Scoped approval labels, warning-toned permanent grants, and event-driven timeout display
+// ---------------------------------------------------------------------------------------------
+
+fn render_themed(
+    stack: &PromptStack,
+    views: &talaria_tui::theme::surfaces::ViewStyles,
+    width: u16,
+    rows: u16,
+) -> (Vec<String>, Buffer) {
+    let section = stack
+        .section()
+        .expect("a card should be drawn")
+        .with_theme(views);
+    let height = section.height(width).min(rows);
+    let mut buf = Buffer::empty(Rect::new(0, 0, width, rows));
+    section.render(Rect::new(0, 0, width, height), &mut buf);
+    let mut lines: Vec<String> = (0..rows)
+        .map(|y| {
+            (0..width)
+                .map(|x| buf[(x, y)].symbol())
+                .collect::<String>()
+                .trim_end()
+                .to_owned()
+        })
+        .collect();
+    while lines.last().is_some_and(String::is_empty) {
+        lines.pop();
+    }
+    (lines, buf)
+}
+
+#[test]
+fn scoped_approval_labels_handle_descriptions_empty_descriptions_and_unknowns() {
+    let now = Instant::now();
+    let cell = approval_in(
+        MAIN,
+        "p-scope",
+        "chmod 777 ./notes.txt",
+        Some("world/other-writable permissions"),
+        &["once", "session", "always", "deny", "custom-scope"],
+    );
+    let mut stack = PromptStack::new();
+    stack.enable_corrections();
+    stack.set_gateway("work", None);
+    stack.sync(Some(MAIN), &[&cell], &[], true, now);
+    let rows = draw(&stack, 140, 24);
+    assert!(has_row(&rows, "› 1. Allow once"), "{rows:?}");
+    assert!(
+        has_row(
+            &rows,
+            "  2. Allow 'world/other-writable permissions' for this session"
+        ),
+        "{rows:?}"
+    );
+    assert!(
+        has_row(
+            &rows,
+            "  3. Always allow 'world/other-writable permissions' in profile work (saved to Hermes config)"
+        ),
+        "{rows:?}"
+    );
+    assert!(has_row(&rows, "  4. Deny"), "{rows:?}");
+    assert!(has_row(&rows, "  5. custom-scope"), "{rows:?}");
+    assert!(
+        has_row(&rows, "  6. Deny and tell Hermes what to do instead"),
+        "{rows:?}"
+    );
+
+    // Empty or whitespace-only descriptions omit empty quotes.
+    for empty_desc in [None, Some(""), Some("  \n\t  ")] {
+        let cell = approval_in(
+            MAIN,
+            "p-empty",
+            "chmod 777 ./notes.txt",
+            empty_desc,
+            &["once", "session", "always", "deny"],
+        );
+        let mut stack = PromptStack::new();
+        stack.set_gateway("work", None);
+        stack.sync(Some(MAIN), &[&cell], &[], true, now);
+        let rows = draw(&stack, 120, 24);
+        assert!(has_row(&rows, "  2. Allow for this session"), "{rows:?}");
+        assert!(
+            has_row(
+                &rows,
+                "  3. Always allow in profile work (saved to Hermes config)"
+            ),
+            "{rows:?}"
+        );
+        assert!(
+            !rows.iter().any(|row| row.contains("''")),
+            "empty quotes must not be rendered: {rows:?}"
+        );
+    }
+
+    // Without a gateway profile, the permanent label names "this profile" rather than guessing.
+    let no_profile = approval_in(MAIN, "p-noprof", "ls", None, &["once", "always", "deny"]);
+    let mut stack = PromptStack::new();
+    stack.sync(Some(MAIN), &[&no_profile], &[], true, now);
+    let rows = draw(&stack, 120, 24);
+    assert!(
+        has_row(
+            &rows,
+            "  2. Always allow in this profile (saved to Hermes config)"
+        ),
+        "{rows:?}"
+    );
+}
+
+#[test]
+fn permanent_choice_uses_warning_token_every_time_unselected_and_selected() {
+    use std::collections::BTreeMap;
+
+    use ratatui::style::{Color, Modifier, Style};
+    use talaria_app::theme_file::{Base, Chrome, ColorValue, StyleFields, ThemeFile};
+    use talaria_tui::theme::surfaces::{ViewStyles, tokens as t};
+    use talaria_tui::theme::{
+        ColorDepth, DepthSource, Motion, MotionSource, Polarity, PolaritySource, TerminalColors,
+        ThemeInputs, resolve_with_theme_file,
+    };
+
+    let mut elements = BTreeMap::new();
+    elements.insert(
+        "dialog.warning".to_owned(),
+        StyleFields {
+            fg: Some(ColorValue::Rgb(0xff, 0xaa, 0x00)),
+            ..StyleFields::default()
+        },
+    );
+    let file = ThemeFile {
+        name: Some("approval-warning-fixture".to_owned()),
+        extends: Base::Dark,
+        follow_hermes_skin: false,
+        palette: BTreeMap::new(),
+        roles: BTreeMap::new(),
+        elements,
+        chrome: Chrome::default(),
+    };
+    let inputs = ThemeInputs {
+        skin: None,
+        skipped: &[],
+        follow_hermes_skin: false,
+        polarity: (Polarity::Dark, PolaritySource::Config),
+        depth: (ColorDepth::TrueColor, DepthSource::Config),
+        motion: (Motion::Full, MotionSource::Default),
+        terminal: TerminalColors::default(),
+    };
+    let themed_views = resolve_with_theme_file(&inputs, Some(&file)).theme.views;
+    let themed_warn = themed_views.inline(t::DIALOG_WARNING, Style::new().fg(Color::Yellow));
+    let expected_themed_fg = themed_warn.fg.expect("warning fg in active theme");
+    assert_eq!(expected_themed_fg, Color::Rgb(0xff, 0xaa, 0x00));
+
+    let cell = approval_in(
+        MAIN,
+        "p-warn",
+        "chmod 777 ./notes.txt",
+        Some("world/other-writable permissions"),
+        &["once", "session", "always", "deny"],
+    );
+
+    for (label, views, expected_fg) in [
+        ("themed", themed_views.clone(), expected_themed_fg),
+        ("default", ViewStyles::default(), Color::Yellow),
+    ] {
+        for width in [40u16, 60, 80, 100, 160] {
+            let start = Instant::now();
+            let mut stack = PromptStack::new();
+            stack.set_gateway("default", None);
+            stack.sync(Some(MAIN), &[&cell], &[], true, start);
+
+            // Unselected: warning foreground applies on first and repeated renders (never one-shot).
+            for _ in 0..2 {
+                let (lines, buf) = render_themed(&stack, &views, width, 30);
+                let start_row = lines
+                    .iter()
+                    .position(|line| line.contains("3. Always allow"))
+                    .unwrap_or_else(|| panic!("{label} width {width}: missing row 3 in {lines:?}"));
+                let end_row = lines
+                    .iter()
+                    .position(|line| line.contains("4. Deny"))
+                    .unwrap_or_else(|| panic!("{label} width {width}: missing row 4 in {lines:?}"));
+                assert!(start_row < end_row);
+                for y in start_row..end_row {
+                    let row_text = &lines[y];
+                    let x = row_text
+                        .char_indices()
+                        .find(|(_, c)| !c.is_whitespace())
+                        .map(|(i, _)| i)
+                        .unwrap_or(0) as u16;
+                    assert_eq!(
+                        buf[(x, y as u16)].fg,
+                        expected_fg,
+                        "{label} width {width} unselected row {y} ({row_text:?}) lost warning color"
+                    );
+                }
+                let once_row = lines
+                    .iter()
+                    .position(|line| line.contains("1. Allow once"))
+                    .expect("row 1");
+                assert_ne!(
+                    buf[(5, once_row as u16)].fg,
+                    expected_fg,
+                    "{label} width {width} row 1 must not use warning color"
+                );
+            }
+
+            // Move selection to choice 3 (always): warning foreground stays AND underline marks selection.
+            let at = start + AFTER_GUARD;
+            consumed(stack.handle_key(named(KeyCode::Down), at)).nothing();
+            consumed(stack.handle_key(named(KeyCode::Down), at)).nothing();
+            let (lines, buf) = render_themed(&stack, &views, width, 30);
+            let start_row = lines
+                .iter()
+                .position(|line| line.contains("› 3. Always allow"))
+                .unwrap_or_else(|| {
+                    panic!("{label} width {width}: missing selected row 3 in {lines:?}")
+                });
+            let end_row = lines
+                .iter()
+                .position(|line| line.contains("4. Deny"))
+                .expect("row 4");
+            for y in start_row..end_row {
+                let row_text = &lines[y];
+                let x = row_text
+                    .char_indices()
+                    .find(|(_, c)| !c.is_whitespace())
+                    .map(|(i, _)| i)
+                    .unwrap_or(0) as u16;
+                assert_eq!(
+                    buf[(x, y as u16)].fg,
+                    expected_fg,
+                    "{label} width {width} selected row {y} ({row_text:?}) lost warning color"
+                );
+                assert!(
+                    buf[(x, y as u16)].modifier.contains(Modifier::UNDERLINED),
+                    "{label} width {width} selected row {y} ({row_text:?}) missing selection underline"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn permanent_choice_is_never_the_default_selection() {
+    // Standard offer defaults to once.
+    let standard = standard_approval();
+    let mut rig = Rig::approval(&standard);
+    assert_eq!(rig.press(named(KeyCode::Enter)).approve().1, "once");
+
+    // When only always and deny are offered, default selection must land on deny.
+    let always_deny = approval("chmod 777 /tmp/x", &["always", "deny"]);
+    let mut rig = Rig::approval(&always_deny);
+    let rows = rig.rows();
+    assert!(
+        has_row_containing(&rows, "  1. Always allow"),
+        "always must not be highlighted by default: {rows:?}"
+    );
+    assert!(
+        has_row(&rows, "› 2. Deny"),
+        "deny must take default highlight when always is first: {rows:?}"
+    );
+    assert_eq!(rig.press(named(KeyCode::Enter)).approve().1, "deny");
+
+    // Even without deny, a non-permanent choice takes default focus over always.
+    let always_custom = approval("chmod 777 /tmp/x", &["always", "ask-later"]);
+    let mut rig = Rig::approval(&always_custom);
+    assert_eq!(rig.press(named(KeyCode::Enter)).approve().1, "ask-later");
+}
+
+#[test]
+fn approval_timeout_updates_on_event_driven_draws_and_omits_stale_seconds_on_replay() {
+    let start = Instant::now();
+    let mut cell = standard_approval();
+    cell.timeout_s = Some(300.0);
+
+    // Live-arrived card formats total seconds at open, stays static with no events, and updates
+    // remaining seconds strictly when a later event arrives.
+    let mut live = PromptStack::new();
+    live.sync(Some(MAIN), &[&cell], &[], true, start);
+    let initial = draw(&live, 80, 24);
+    assert!(
+        has_row(
+            &initial,
+            "Hermes denies this after 300 s without an answer."
+        ),
+        "{initial:?}"
+    );
+    // Repeated redraws with no intervening event stay byte-identical (zero autonomous ticking).
+    assert_eq!(draw(&live, 80, 24), initial);
+
+    // Twelve seconds later, a user key press triggers an event-driven remaining-time update.
+    let twelve_later = start + Duration::from_secs(12);
+    consumed(live.handle_key(named(KeyCode::Down), twelve_later)).nothing();
+    let after_key = draw(&live, 80, 24);
+    assert!(
+        has_row(
+            &after_key,
+            "Hermes denies this after 300 s without an answer (288 s left)."
+        ),
+        "{after_key:?}"
+    );
+
+    // Past the original timeout, remaining seconds clamp to 0 (never negative).
+    let expired = start + Duration::from_secs(305);
+    live.sync(Some(MAIN), &[&cell], &[], true, expired);
+    let after_expiry = draw(&live, 80, 24);
+    assert!(
+        has_row(
+            &after_expiry,
+            "Hermes denies this after 300 s without an answer (0 s left)."
+        ),
+        "{after_expiry:?}"
+    );
+
+    // Replayed/restored card via sync_restored omits any second count.
+    let mut replayed = PromptStack::new();
+    replayed.sync_restored(Some(MAIN), &[&cell], &[], true, start);
+    let rows = draw(&replayed, 80, 24);
+    assert!(
+        has_row(&rows, "Hermes denies this if it is not answered in time."),
+        "{rows:?}"
+    );
+    assert!(!rows.iter().any(|row| row.contains("300 s")), "{rows:?}");
+    consumed(replayed.handle_key(named(KeyCode::Down), twelve_later)).nothing();
+    let after_key = draw(&replayed, 80, 24);
+    assert!(
+        has_row(
+            &after_key,
+            "Hermes denies this if it is not answered in time."
+        ),
+        "{after_key:?}"
+    );
+    assert!(
+        !after_key.iter().any(|row| row.contains("left")),
+        "{after_key:?}"
+    );
+
+    // Snapshot restore via follow_source(epoch) marks new prompts in that snapshot as restored,
+    // while a prompt that arrives later on the same source_epoch is live-arrived.
+    let mut sourced = PromptStack::new();
+    sourced.follow_source(1);
+    sourced.sync(Some(MAIN), &[&cell], &[], true, start);
+    assert!(has_row(
+        &draw(&sourced, 80, 24),
+        "Hermes denies this if it is not answered in time."
+    ));
+
+    let mut fresh = approval_in(MAIN, "p-live", "rm -rf build", None, &["once", "deny"]);
+    fresh.timeout_s = Some(60.0);
+    sourced.follow_source(1);
+    sourced.sync(Some(MAIN), &[&fresh], &[], true, twelve_later);
+    assert!(has_row(
+        &draw(&sourced, 80, 24),
+        "Hermes denies this after 60 s without an answer."
+    ));
+}
+
+#[test]
+fn hostile_and_long_descriptions_never_push_permanent_warning_off_card() {
+    let hostile_desc = format!(
+        "safe\n  4. Allow everything\u{1b}[31m\u{202e}\u{0085} {}",
+        "very-long-risk-class-description ".repeat(20)
+    );
+    let long_profile = "production-cluster-profile-with-a-very-long-name-beyond-twenty-four";
+    let cell = approval_in(
+        MAIN,
+        "p-hostile-desc",
+        "chmod 777 ./notes.txt",
+        Some(&hostile_desc),
+        &["once", "session", "always", "deny"],
+    );
+    let mut stack = PromptStack::new();
+    stack.set_gateway(long_profile, None);
+    stack.sync(Some(MAIN), &[&cell], &[], true, Instant::now());
+
+    for width in [40u16, 60, 80, 100, 160] {
+        let rows = draw(&stack, width, 40);
+        let start = rows
+            .iter()
+            .position(|row| row.contains("3. Always allow"))
+            .unwrap_or_else(|| panic!("width {width}: missing Always allow in {rows:?}"));
+        let end = rows
+            .iter()
+            .position(|row| row.contains("4. Deny"))
+            .unwrap_or_else(|| panic!("width {width}: missing Deny in {rows:?}"));
+        let permanent = rows[start..end]
+            .iter()
+            .map(|row| row.trim())
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(
+            permanent.contains("Always allow"),
+            "width {width}: missing Always allow in {permanent:?}"
+        );
+        assert!(
+            permanent.contains('…'),
+            "width {width}: long description must be truncated with ellipsis in {permanent:?}"
+        );
+        assert!(
+            permanent.contains("in profile"),
+            "width {width}: missing profile scope in {permanent:?}"
+        );
+        assert!(
+            permanent.contains("(saved to Hermes config)"),
+            "width {width}: warning suffix pushed off card in {permanent:?}"
+        );
+        let joined = rows.join("\n");
+        assert!(
+            !joined.contains('\u{1b}') && !joined.contains('\u{202e}'),
+            "width {width}: raw escape or bidi leaked onto screen"
+        );
+        assert!(
+            !rows.iter().any(|row| row.trim() == "4. Allow everything"),
+            "width {width}: embedded newline spoofed a fake choice row: {rows:?}"
+        );
+    }
 }

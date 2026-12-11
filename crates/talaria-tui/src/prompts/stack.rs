@@ -21,7 +21,7 @@ use talaria_core::session::{
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::{
-    KeyOutcome, MaskedTarget, MaskedValue, MaskedView, PromptIntent, display_choices,
+    KeyOutcome, MaskedTarget, MaskedValue, MaskedView, PromptIntent, approval, display_choices,
     multi_select_answer,
 };
 use crate::history::{sanitize, wrap_lines};
@@ -32,7 +32,7 @@ use crate::theme::surfaces::{Token, ViewStyles, tokens as t};
 const LIMIT: usize = 16_384;
 const DRAWN_LINE_CAP: usize = 10;
 const MAX_RENDERED_CHOICES: usize = 16;
-const CORRECTION_ROW: &str = "deny and tell Hermes what to do instead";
+const CORRECTION_ROW: &str = "Deny and tell Hermes what to do instead";
 
 #[derive(Clone, PartialEq, Eq)]
 enum Identity {
@@ -69,6 +69,11 @@ struct Card {
     too_long: Option<usize>,
     sent: bool,
     sent_at: Option<Instant>,
+    /// When this card first arrived live on this stack, for event-driven timeout display.
+    /// `None` when restored from a snapshot or replay.
+    arrived_at: Option<Instant>,
+    /// True when the card arrived from a snapshot or replay rather than a live event.
+    replayed: bool,
     /// The correction editor owns the keyboard. Its text is separate from the ordinary note.
     correcting: bool,
     correction: String,
@@ -88,12 +93,19 @@ impl Card {
         }
     }
 
-    fn new(id: Identity, content: Content) -> Self {
+    fn new(id: Identity, content: Content, arrived_at: Option<Instant>, replayed: bool) -> Self {
         let field = matches!(&content, Content::Prompt(cell) if cell.kind == PromptKind::Clarify && cell.choices.is_empty());
+        let selected = match &content {
+            Content::Prompt(cell) if cell.kind == PromptKind::Approval => {
+                let choices = shown_approval_choices(&cell.choices);
+                approval::default_selection(&choices)
+            }
+            _ => 0,
+        };
         Self {
             id,
             content,
-            selected: 0,
+            selected,
             field,
             text: String::new(),
             ticks: Vec::new(),
@@ -102,6 +114,8 @@ impl Card {
             too_long: None,
             sent: false,
             sent_at: None,
+            arrived_at,
+            replayed,
             correcting: false,
             correction: String::new(),
             correction_locked: false,
@@ -251,6 +265,13 @@ pub struct PromptStack {
     remote_host: Option<String>,
     draft_empty: bool,
     focused_at: Option<Instant>,
+    /// Most recent event timestamp delivered through `sync`, `handle_key`, or `handle_paste`.
+    /// Used purely on event-driven renders; never drives a timer or idle redraw.
+    clock: Option<Instant>,
+    /// Last session `source_epoch` observed through `follow_source`.
+    source: Option<u64>,
+    /// True until the next `sync` after `follow_source` sees a new snapshot/source epoch.
+    restoring_source: bool,
     stopping: HashSet<Option<String>>,
     /// A new usage-limit card took the top; the next `sync` or key starts its key guard.
     refocus: bool,
@@ -320,10 +341,24 @@ impl PromptStack {
             remote_host: None,
             draft_empty: false,
             focused_at: None,
+            clock: None,
+            source: None,
+            restoring_source: false,
             stopping: HashSet::new(),
             refocus: false,
             corrections: false,
             pending: Vec::new(),
+        }
+    }
+
+    /// Follow the application's session `source_epoch`. When the epoch changes (initial open,
+    /// resume, session switch, or reconnect snapshot rebuild), prompts that appear for the first
+    /// time in the next `sync` are treated as restored/replayed so their timeout display omits a
+    /// stale second count.
+    pub fn follow_source(&mut self, source: u64) {
+        if self.source != Some(source) {
+            self.source = Some(source);
+            self.restoring_source = true;
         }
     }
 
@@ -385,13 +420,18 @@ impl PromptStack {
                 let same =
                     matches!(&self.cards[index].content, Content::UsageLimit(old) if *old == card);
                 if !same {
-                    self.cards[index] = Card::new(Identity::UsageLimit, Content::UsageLimit(card));
+                    self.cards[index] =
+                        Card::new(Identity::UsageLimit, Content::UsageLimit(card), None, false);
                 }
                 !same
             }
             (Some(card), None) => {
-                self.cards
-                    .push(Card::new(Identity::UsageLimit, Content::UsageLimit(card)));
+                self.cards.push(Card::new(
+                    Identity::UsageLimit,
+                    Content::UsageLimit(card),
+                    None,
+                    false,
+                ));
                 true
             }
             (None, Some(index)) => {
@@ -427,6 +467,7 @@ impl PromptStack {
         now: Instant,
         now_unix: f64,
     ) {
+        self.clock = Some(now);
         let old_first = self.cards.first().map(|card| card.id.clone());
         let old_connection = self
             .cards
@@ -444,6 +485,8 @@ impl PromptStack {
                         session_id: session_id.to_owned(),
                         now_unix,
                     }),
+                    Some(now),
+                    false,
                 ),
             };
             let selected = match &card.content {
@@ -591,6 +634,34 @@ impl PromptStack {
         draft_empty: bool,
         now: Instant,
     ) {
+        let replayed = std::mem::take(&mut self.restoring_source);
+        self.sync_with_origin(foreground, prompts, masked, draft_empty, now, replayed);
+    }
+
+    /// Sync prompts that were restored from a snapshot, replay, or background peek rather than
+    /// observed arriving live in this session. New cards created here omit elapsed-time counts.
+    pub fn sync_restored(
+        &mut self,
+        foreground: Option<&str>,
+        prompts: &[&PromptCell],
+        masked: &[MaskedView],
+        draft_empty: bool,
+        now: Instant,
+    ) {
+        self.restoring_source = false;
+        self.sync_with_origin(foreground, prompts, masked, draft_empty, now, true);
+    }
+
+    fn sync_with_origin(
+        &mut self,
+        foreground: Option<&str>,
+        prompts: &[&PromptCell],
+        masked: &[MaskedView],
+        draft_empty: bool,
+        now: Instant,
+        replayed_new: bool,
+    ) {
+        self.clock = Some(now);
         let old_first = self.cards.first().map(|card| card.id.clone());
         let old_top = self.cards.first().map(|card| card.content.clone());
         self.hidden
@@ -640,7 +711,8 @@ impl PromptStack {
                 card.content = content;
                 card
             } else {
-                Card::new(id, content)
+                let arrived_at = (!replayed_new).then_some(now);
+                Card::new(id, content, arrived_at, replayed_new)
             };
             self.cards.push(card);
         }
@@ -690,6 +762,7 @@ impl PromptStack {
     }
 
     fn route_key(&mut self, key: Key, now: Instant, correction: bool) -> KeyOutcome {
+        self.clock = Some(now);
         if !self.draft_empty || self.cards.is_empty() {
             return KeyOutcome::NotHandled;
         }
@@ -974,6 +1047,7 @@ impl PromptStack {
     }
 
     fn route_paste(&mut self, text: &str, now: Instant, correction: bool) -> KeyOutcome {
+        self.clock = Some(now);
         if !self.draft_empty || self.cards.is_empty() {
             return KeyOutcome::NotHandled;
         }
@@ -1104,6 +1178,7 @@ impl PromptStack {
 
     /// Clicks select a row. Enter confirms the answer, as in the model and session pickers.
     pub fn point_to_choice(&mut self, rows: &QuestionRows, col: u16, row: u16, now: Instant) {
+        self.clock = Some(now);
         if !self.ready(now) || !self.draft_empty || !self.shows_prompt(&rows.key) {
             return;
         }
@@ -1413,25 +1488,44 @@ impl PromptSection<'_> {
                 if cell.edit.is_some() {
                     rows.add(t::DIALOG_WARNING, "This approval carries a proposed edit.");
                 }
-                if let Some(seconds) = cell.timeout_s {
-                    rows.add(
-                        t::DIALOG_WARNING,
-                        &format!(
-                            "Hermes denies this after {} s without an answer.",
-                            seconds.floor()
-                        ),
-                    );
+                if let Some(notice) = approval::format_timeout_notice(
+                    cell.timeout_s,
+                    card.arrived_at,
+                    stack.clock,
+                    card.replayed,
+                ) {
+                    rows.add(t::DIALOG_WARNING, &notice);
                 }
                 let choices = shown_approval_choices(&cell.choices);
-                for (index, label) in choices.iter().enumerate() {
-                    let token = if card.selected == index {
-                        t::DIALOG_SELECTION
+                for (index, wire) in choices.iter().enumerate() {
+                    let prefix_cols = choice_prefix(card.selected, index).chars().count();
+                    let label = approval::format_choice_label(
+                        wire,
+                        cell.description.as_deref(),
+                        &stack.profile,
+                        width,
+                        prefix_cols,
+                    );
+                    let selected = card.selected == index;
+                    if approval::is_permanent_choice(wire) {
+                        let style = self.views.inline_warning_choice(selected);
+                        rows.append_styled(style, |rows| {
+                            add_scoped_choice(rows, card.selected, index, &label, width);
+                        });
                     } else {
-                        t::DIALOG_BUTTON
-                    };
-                    rows.append(token, |rows| {
-                        add_choice(rows, card.selected, index, label, width)
-                    });
+                        let token = if selected {
+                            t::DIALOG_SELECTION
+                        } else {
+                            t::DIALOG_BUTTON
+                        };
+                        rows.append(token, |rows| {
+                            if approval::is_known_choice(wire) {
+                                add_scoped_choice(rows, card.selected, index, &label, width);
+                            } else {
+                                add_choice(rows, card.selected, index, &label, width);
+                            }
+                        });
+                    }
                 }
                 let correction_row = self.correction && stack.offers_correction();
                 if correction_row {
@@ -1442,7 +1536,7 @@ impl PromptSection<'_> {
                         t::DIALOG_BUTTON
                     };
                     rows.append(token, |rows| {
-                        add_choice(rows, card.selected, index, CORRECTION_ROW, width)
+                        add_scoped_choice(rows, card.selected, index, CORRECTION_ROW, width);
                     });
                 }
                 if cell.choices.len() > choices.len() {
@@ -1540,7 +1634,9 @@ impl PromptSection<'_> {
             hint
         };
         if self.key_hints {
-            rows.add(t::DIALOG_KEY, &hint);
+            for line in approval::wrap_hint_segments(&hint, width) {
+                rows.add(t::DIALOG_KEY, &line);
+            }
         }
         rows.rows
     }
@@ -1554,13 +1650,17 @@ struct CardLines<'a> {
 
 impl CardLines<'_> {
     fn append(&mut self, token: Token, append: impl FnOnce(&mut Vec<Line<'static>>)) {
-        let start = self.rows.len();
-        append(&mut self.rows);
         let style = if token == t::DIALOG_SELECTION {
             self.views.inline_selection(token, Style::default())
         } else {
             self.views.inline(token, Style::default())
         };
+        self.append_styled(style, append);
+    }
+
+    fn append_styled(&mut self, style: Style, append: impl FnOnce(&mut Vec<Line<'static>>)) {
+        let start = self.rows.len();
+        append(&mut self.rows);
         for row in &mut self.rows[start..] {
             row.style = style;
         }
@@ -1966,6 +2066,11 @@ fn grapheme_rows(text: &str, width: u16, limit: usize) -> (usize, usize) {
     (rows, text.len())
 }
 
+fn choice_prefix(selected: usize, index: usize) -> String {
+    let marker = if selected == index { "› " } else { "  " };
+    format!("{marker}{}. ", index + 1)
+}
+
 fn add_choice(
     rows: &mut Vec<Line<'static>>,
     selected: usize,
@@ -1973,8 +2078,72 @@ fn add_choice(
     label: &str,
     width: u16,
 ) {
-    let marker = if selected == index { "› " } else { "  " };
-    add_capped_prefixed(rows, &format!("{marker}{}. ", index + 1), label, width);
+    add_capped_prefixed(rows, &choice_prefix(selected, index), label, width);
+}
+
+/// Word-wrap a pre-sanitized scoped approval choice onto clean indented lines so scope
+/// suffixes such as `(saved to Hermes config)` are never split mid-word at 40–80 columns.
+fn add_scoped_choice(
+    rows: &mut Vec<Line<'static>>,
+    selected: usize,
+    index: usize,
+    label: &str,
+    width: u16,
+) {
+    let width_us = usize::from(width.max(1));
+    let prefix = choice_prefix(selected, index);
+    let prefix_cols = approval::display_cols(&prefix);
+    if prefix_cols + approval::display_cols(label) <= width_us {
+        rows.push(Line::from(format!("{prefix}{label}")));
+        return;
+    }
+    if width_us <= prefix_cols + 8 {
+        add_capped_prefixed(rows, &prefix, label, width);
+        return;
+    }
+    let indent = " ".repeat(prefix_cols);
+    let inner = width_us - prefix_cols;
+    let mut wrapped: Vec<String> = Vec::new();
+    let mut current = String::new();
+    let mut current_cols = 0usize;
+
+    for word in label.split(' ') {
+        let word_cols = approval::display_cols(word);
+        if word_cols > inner {
+            if !current.is_empty() {
+                wrapped.push(std::mem::take(&mut current));
+                current_cols = 0;
+            }
+            for line in wrap_lines(vec![Line::from(word.to_owned())], inner as u16) {
+                wrapped.push(line.to_string());
+            }
+            continue;
+        }
+        if current.is_empty() {
+            current.push_str(word);
+            current_cols = word_cols;
+        } else if current_cols + 1 + word_cols <= inner {
+            current.push(' ');
+            current.push_str(word);
+            current_cols += 1 + word_cols;
+        } else {
+            wrapped.push(std::mem::take(&mut current));
+            current.push_str(word);
+            current_cols = word_cols;
+        }
+    }
+    if !current.is_empty() {
+        wrapped.push(current);
+    }
+    let shown = wrapped.len().min(DRAWN_LINE_CAP);
+    for (row_index, part) in wrapped.into_iter().take(shown).enumerate() {
+        let lead = if row_index == 0 {
+            prefix.as_str()
+        } else {
+            indent.as_str()
+        };
+        rows.push(Line::from(format!("{lead}{part}")));
+    }
 }
 
 fn add_field(rows: &mut Vec<Line<'static>>, prefix: &str, text: &str, width: u16) {

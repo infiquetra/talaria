@@ -1580,7 +1580,7 @@ fn sync_peek_cards(
 ) {
     let open: Vec<&PromptCell> = frame.state.open_prompts().collect();
     stack.set_gateway(frame.key.profile.as_str(), frame.gateway_host.as_deref());
-    stack.sync(
+    stack.sync_restored(
         Some(frame.key.session_id.as_str()),
         &open,
         &masked_views(&frame.masked),
@@ -2660,6 +2660,7 @@ impl TuiScreen {
             .unwrap_or_default();
         self.prompts.set_usage_limit(view.usage_limit.cloned());
         self.prompts.set_corrections(&view.corrections);
+        self.prompts.follow_source(view.source_epoch);
         self.prompts.sync(
             view.session_id,
             &open,

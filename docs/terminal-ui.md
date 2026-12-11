@@ -53,6 +53,20 @@ from the list. A chat draft keeps its focus when a question arrives. Send or cle
 draft to answer. With mouse navigation enabled, click or scroll over the choices to move
 the highlight. Enter confirms the answer.
 
+When Hermes pauses a flagged command for approval, the approval card names the scope of
+each offered option: `Allow once`, `Allow '<description>' for this session`,
+`Always allow '<description>' in profile <name> (saved to Hermes config)`,
+`Deny`, and `Deny and tell Hermes what to do instead` (omitting empty quotes when no
+description is supplied, and preserving any unknown wire choice verbatim). The permanent
+`Always allow` option is always drawn in the warning style (`dialog.warning`) whether
+unselected or selected, and is never the default selection. Long descriptions are sanitized
+and truncated with an ellipsis inside the option label so the scope and persistence warning
+stay visible on narrow terminals. Key hints wrap only on ` · ` boundaries. When Hermes
+includes a timeout, live-arrived cards show the timeout and update remaining seconds strictly
+on event-driven redraws (with zero idle timer frames), while cards restored from a snapshot,
+replay, or background peek display the static notice `Hermes denies this if it is not
+answered in time.` instead of a potentially stale second count.
+
 Use `/layout mouse` to toggle pointer navigation for this session. To enable it at
 startup, set `mouse = true` under `[ui]` in Talaria's configuration. The wheel
 scrolls the transcript and moves the selection in the workflow, model and session

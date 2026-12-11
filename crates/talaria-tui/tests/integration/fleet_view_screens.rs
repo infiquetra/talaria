@@ -773,8 +773,8 @@ fn peek_panel_tail_card_and_outcome() {
         "\u{2713} compile \u{b7} fixture \u{b7} ollama-cloud/minimax-m3.1-flash \u{b7} completed now".to_owned(),
         "Approval needed".to_owned(),
         "$ rm -rf ./talaria-peek-probe".to_owned(),
-        "\u{203a} 1. once".to_owned(),
-        "  2. deny".to_owned(),
+        "\u{203a} 1. Allow once".to_owned(),
+        "  2. Deny".to_owned(),
         "\u{2713} completed".to_owned(),
     ];
     let stack = approval_stack();
@@ -993,7 +993,7 @@ fn peek_approval_card_clause_follows_focus() {
         24,
     );
     let body = &actual[..actual.len() - 1];
-    assert!(body.iter().any(|line| line.contains("2. deny")));
+    assert!(body.iter().any(|line| line.contains("2. Deny")));
     assert!(!body.iter().any(|line| line.contains("Enter confirm")));
     let footer = actual.last().expect("footer row");
     assert_eq!(
@@ -1047,7 +1047,7 @@ fn peek_approval_card_clause_follows_focus() {
         80,
         24,
     );
-    assert!(actual.iter().any(|line| line.contains("2. deny")));
+    assert!(actual.iter().any(|line| line.contains("2. Deny")));
     assert!(actual.last().unwrap().contains("type to filter"));
     assert!(!actual.join("\n").contains("Enter confirm"));
     assert!(!actual.join("\n").contains("Esc deny"));
@@ -1083,7 +1083,7 @@ fn peek_approval_card_clause_follows_focus() {
         80,
         24,
     );
-    assert!(actual.iter().any(|line| line.contains("2. deny")));
+    assert!(actual.iter().any(|line| line.contains("2. Deny")));
     assert!(actual.last().unwrap().contains("enter send"));
     assert!(!actual.join("\n").contains("Enter confirm"));
     assert!(!actual.join("\n").contains("Esc deny"));

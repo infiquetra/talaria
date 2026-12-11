@@ -211,3 +211,114 @@ fn prompt_cards_render_oversized_fields_with_a_line_cap() {
         "hidden choices had no marker: {lines:?}"
     );
 }
+
+#[test]
+fn approval_60_column_hints_wrap_strictly_on_separator_boundaries() {
+    let now = Instant::now();
+    let mut cell = approval("chmod 777 ./notes.txt", "world/other-writable permissions");
+    cell.choices = vec![
+        "once".to_owned(),
+        "session".to_owned(),
+        "always".to_owned(),
+        "deny".to_owned(),
+    ];
+
+    for (with_correction, segments) in [
+        (
+            false,
+            vec![
+                "1-4 choose",
+                "Enter confirm",
+                "Esc deny",
+                "Tab note",
+                "Ctrl+C deny and stop",
+            ],
+        ),
+        (
+            true,
+            vec![
+                "↑/↓ select",
+                "1-5 choose",
+                "Enter confirm",
+                "Esc deny",
+                "Tab note",
+                "Ctrl+C deny and stop",
+            ],
+        ),
+    ] {
+        let mut stack = PromptStack::new();
+        if with_correction {
+            stack.enable_corrections();
+        }
+        stack.set_gateway("default", None);
+        stack.sync(Some(MAIN), &[&cell], &[], true, now);
+
+        for width in [60u16, 80] {
+            let (_, lines, _) = draw_at(&stack, width);
+            let after_last_choice = lines
+                .iter()
+                .rposition(|line| {
+                    if with_correction {
+                        line.contains("Deny and tell Hermes")
+                    } else {
+                        line.contains("4. Deny")
+                    }
+                })
+                .expect("last choice row");
+            let hint_rows = &lines[after_last_choice + 1..];
+            assert!(
+                !hint_rows.is_empty(),
+                "width {width} correction={with_correction}: missing hint rows in {lines:?}"
+            );
+            for row in hint_rows {
+                assert!(
+                    !row.starts_with('·') && !row.ends_with('·'),
+                    "width {width}: dangling separator in {row:?}"
+                );
+                assert!(
+                    row.chars().count() <= usize::from(width),
+                    "width {width}: hint row exceeded width: {row:?}"
+                );
+            }
+            for segment in &segments {
+                assert!(
+                    hint_rows.iter().any(|row| row.contains(segment)),
+                    "width {width} correction={with_correction}: segment {segment:?} was split across rows {hint_rows:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn approval_huge_description_stays_bounded_and_keeps_permanent_warning() {
+    let huge = "world-writable-".repeat(500_000);
+    let mut cell = approval("chmod 777 ./notes.txt", &huge);
+    cell.choices = vec![
+        "once".to_owned(),
+        "session".to_owned(),
+        "always".to_owned(),
+        "deny".to_owned(),
+    ];
+    let mut stack = PromptStack::new();
+    stack.set_gateway("default", None);
+    stack.sync(Some(MAIN), &[&cell], &[], true, Instant::now());
+
+    for width in [40u16, 60, 80, 100] {
+        let (height, lines, elapsed) = draw_at(&stack, width);
+        assert!(
+            height <= LINE_BUDGET,
+            "width {width}: drew {height} lines (> {LINE_BUDGET})"
+        );
+        assert!(elapsed < TIME_BUDGET, "width {width}: took {elapsed:?}");
+        let joined = lines
+            .iter()
+            .map(|line| line.trim())
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(
+            joined.contains("Always allow") && joined.contains("(saved to Hermes config)"),
+            "width {width}: missing permanent warning in {lines:?}"
+        );
+    }
+}

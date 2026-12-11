@@ -313,6 +313,10 @@ Typing `/` in the composer opens the slash command palette under the composer. A
 | Mcp copy | C | Use mcp copy. | `mcp_copy` |
 | Mcp paste redirect | P | Use mcp paste redirect. | `mcp_paste_redirect` |
 
+## Approval card controls
+
+When a command approval card has focus (with an empty composer draft and after its 250 ms accidental-keypress guard), `Up` and `Down` move the highlight across the offered scoped options, `Enter` confirms the highlighted choice, digits `1`–`9` pick the numbered option directly (with `5` opening the correction editor when the deny-and-correct row is shown), `Tab` toggles the optional follow-up note or opens the correction editor when highlighted, `Esc` sends `deny` (or backs out of the note/correction editor), and `Ctrl+C` interrupts the turn immediately without waiting for the guard. Wire decision values sent to Hermes (`once`, `session`, `always`, `deny`) are unchanged, and the permanent `always` choice is never the default selection.
+
 ## Keys that do not reach Talaria
 
 On macOS, F1 and F2 may be taken by the system. Nested Herdr can take Ctrl+B, and terminal flow control can take Ctrl+S. Three existing form and commit bindings use Ctrl+S; rebind them if the terminal intercepts it.
