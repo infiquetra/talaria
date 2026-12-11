@@ -172,28 +172,38 @@ selectors are mutually exclusive; `--at-mark` accepts `latest`, a sequence
 number, a one-based bookmark index, or a bookmark label.
 
 If `--model <id>` is given, Talaria applies a fenced `session.mutate` `model`
-update to the forked child session. With `--json`, the command prints one
+update to the forked child session; if that model switch is refused after the
+child session was already created, the error reports the created child session
+identifier and attach command. With `--json`, the command prints one
 object containing `forked_session_id`, `source_flight_id`, `fork_seq`, and
 `attach_command`. Passing `--open` attaches the interactive terminal client
 directly to the child session and requires an interactive terminal (TTY).
 
 `fork` refuses metadata-only recordings, content-scrubbed recordings, anchors
-that cannot be mapped to a recorded durable message identifier, and missing
-live source sessions before mutating anything on the gateway.
+that cannot be mapped to a recorded durable message identifier bound to the
+source session and selected turn (including incomplete `persisted_turn`
+records), and missing live source sessions before mutating anything on the
+gateway. Large wire frames stored in `blobs/` (> 4,096 bytes) are read through
+checksum-verified blob storage.
 
 ### Structural diff
 
 `talaria flight diff <flight-a> <flight-b> [--include-content] [--json]`
 compares two recordings deterministically across turns, events, errors, tool
 call sequences, model and provider routing, duration, total tokens, and
-estimated cost.
+estimated cost (reading authoritative `message.complete.usage` and
+`session.usage`, including digest-referenced blob frames and content-scrubbed
+event streams). Unavailable usage measurements appear as `null` in JSON (`-` in
+Markdown) rather than zero so missing counters are distinguished from measured
+zero.
 
 By default, `diff` prints aggregate tables, deltas (`B - A`), and the first
 structural divergence without disclosing raw prompt text, tool arguments, tool
-results, or assistant replies. Changes that affect only private text while
-leaving structure, routing, errors, and usage intact report `first_divergence`
-as `null`. Pass `--include-content` to include redacted text snippets on the
-diverging step.
+results, or assistant replies; divergence explanations are derived from redacted
+fields and sanitized for terminal output. Changes that affect only private text
+while leaving structure, routing, errors, and usage intact report
+`first_divergence` as `null`. Pass `--include-content` to include redacted text
+snippets on the diverging step in both JSON and Markdown output.
 
 ### Evaluation export
 
@@ -201,11 +211,15 @@ diverging step.
 writes deterministic JSON Lines evaluation cases to a new file outside the
 flight store (existing files are never overwritten). Each line is one JSON
 object with `case_id`, `source_flight_id`, `anchor_seq`, `conversation_prefix`,
-`observed_tool_trajectory`, `observed_outcome`, and `rubric_hints`.
+`observed_tool_trajectory`, `observed_outcome`, and `rubric_hints`, scoped to
+the selected conversation session and reading both inline and blob-backed wire
+frames. Slices without a terminal event are labeled `partial` / `incomplete`
+rather than `complete`.
 
-Every exported string and object key passes unconditionally through
-`flight_recorder::redact::redact_text`, including prompts, tool arguments, tool
-results, assistant replies, and rubric hints. Passing `--scrub-content` (or
-exporting a metadata-only flight) omits conversation text, tool arguments and
-results, tool identifiers, and provider names, exporting structural fields
-only.
+Exported structured payloads preserve key-aware redaction through
+`flight_recorder::redact::redact_json_value` and pass every exported string and
+object key through `flight_recorder::redact::redact_text`, including prompts,
+tool arguments, tool results, assistant replies, and rubric hints. Passing
+`--scrub-content` (or exporting a metadata-only or content-scrubbed flight)
+omits conversation text, tool arguments and results, tool identifiers, and
+provider names, exporting structural fields only.

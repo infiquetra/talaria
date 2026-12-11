@@ -6,14 +6,30 @@
 
 use std::fmt::Write as _;
 
-use flight_recorder::{EventRecord, Severity, query::Recording, redact::redact_text};
+use flight_recorder::{
+    EventRecord, Severity,
+    query::Recording,
+    redact::{redact_json_value, redact_text},
+};
 use serde_json::{Value, json};
+
+use crate::flight::{FlightCmdError, resolve_wire_frame};
 
 /// Deterministic structural comparison between two recordings.
 #[derive(Debug, Clone)]
 pub(crate) struct DiffReport {
     pub json: Value,
     pub markdown: String,
+}
+
+/// Usage measurements extracted from `message.complete` (authoritative) or `session.usage`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct UsageReading {
+    pub total_tokens: Option<u64>,
+    pub cost_usd: Option<f64>,
+    pub model: Option<String>,
+    pub provider: Option<String>,
+    pub authoritative: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,31 +68,31 @@ impl StructuralStep {
         obj.insert("seq".into(), json!(self.seq));
         obj.insert("kind".into(), json!(self.kind));
         if let Some(tool) = &self.tool {
-            obj.insert("tool".into(), json!(redact_text(tool)));
+            obj.insert("tool".into(), json!(tool));
         }
         if self.is_error {
             obj.insert("is_error".into(), json!(true));
         }
         if let Some(status) = &self.status {
-            obj.insert("status".into(), json!(redact_text(status)));
+            obj.insert("status".into(), json!(status));
         }
         if let Some(outcome) = &self.outcome {
-            obj.insert("outcome".into(), json!(redact_text(outcome)));
+            obj.insert("outcome".into(), json!(outcome));
         }
         if let Some(model) = &self.model {
-            obj.insert("model".into(), json!(redact_text(model)));
+            obj.insert("model".into(), json!(model));
         }
         if let Some(provider) = &self.provider {
-            obj.insert("provider".into(), json!(redact_text(provider)));
+            obj.insert("provider".into(), json!(provider));
         }
         if let Some(method) = &self.rpc_method {
-            obj.insert("method".into(), json!(redact_text(method)));
+            obj.insert("method".into(), json!(method));
         }
         if let Some(level) = &self.level {
-            obj.insert("level".into(), json!(redact_text(level)));
+            obj.insert("level".into(), json!(level));
         }
         if include_content && let Some(content) = &self.redacted_content {
-            obj.insert("content".into(), json!(redact_text(content)));
+            obj.insert("content".into(), json!(content));
         }
         Value::Object(obj)
     }
@@ -128,8 +144,8 @@ struct FlightProfile {
     error_count: u64,
     exit_code: Option<i32>,
     duration_ms: u64,
-    total_tokens: u64,
-    cost_usd: f64,
+    total_tokens: Option<u64>,
+    cost_usd: Option<f64>,
     models: Vec<String>,
     providers: Vec<String>,
     tools: Vec<String>,
@@ -137,12 +153,14 @@ struct FlightProfile {
 }
 
 impl FlightProfile {
-    fn from_recording(recording: &Recording) -> Self {
+    fn from_recording(recording: &Recording) -> Result<Self, FlightCmdError> {
         let mut current_turn = 0u64;
         let mut turn_count = 0u64;
         let mut error_count = 0u64;
-        let mut total_tokens = 0u64;
-        let mut cost_usd = 0.0f64;
+        let mut total_tokens: Option<u64> = None;
+        let mut cost_usd: Option<f64> = None;
+        let mut authoritative_tokens_in_turn = false;
+        let mut authoritative_cost_in_turn = false;
         let mut models = Vec::new();
         let mut providers = Vec::new();
         let mut tools = Vec::new();
@@ -157,35 +175,59 @@ impl FlightProfile {
                     .and_then(Value::as_str)
                     .and_then(|value| value.parse::<u64>().ok())
                     .unwrap_or(turn_count);
+                authoritative_tokens_in_turn = false;
+                authoritative_cost_in_turn = false;
             }
 
-            let step = extract_step(event, current_turn);
+            let frame = resolve_wire_frame(&recording.dir, event)?;
+            let step = extract_step(event, frame.as_deref(), current_turn);
             if step.is_error {
                 error_count += 1;
             }
             if step.kind == "tool.start"
                 && let Some(tool) = &step.tool
             {
-                tools.push(redact_text(tool));
+                tools.push(tool.clone());
             }
-            if let Some(model) = &step.model {
-                let clean = redact_text(model);
-                if !models.contains(&clean) {
-                    models.push(clean);
-                }
+            if let Some(model) = &step.model
+                && !models.contains(model)
+            {
+                models.push(model.clone());
             }
-            if let Some(provider) = &step.provider {
-                let clean = redact_text(provider);
-                if !providers.contains(&clean) {
-                    providers.push(clean);
-                }
+            if let Some(provider) = &step.provider
+                && !providers.contains(provider)
+            {
+                providers.push(provider.clone());
             }
-            if let Some((tokens, cost)) = extract_usage_metrics(event) {
-                if let Some(tokens) = tokens {
-                    total_tokens = tokens;
+            if let Some(frame) = frame.as_deref()
+                && event.event_name == "wire.ws.inbound"
+                && let Some(usage) = extract_usage_metrics_from_frame(frame)
+            {
+                if let Some(tokens) = usage.total_tokens
+                    && (usage.authoritative || !authoritative_tokens_in_turn)
+                {
+                    total_tokens = Some(tokens);
+                    if usage.authoritative {
+                        authoritative_tokens_in_turn = true;
+                    }
                 }
-                if let Some(cost) = cost {
-                    cost_usd = cost;
+                if let Some(cost) = usage.cost_usd
+                    && (usage.authoritative || !authoritative_cost_in_turn)
+                {
+                    cost_usd = Some(round_cost(cost));
+                    if usage.authoritative {
+                        authoritative_cost_in_turn = true;
+                    }
+                }
+                if let Some(model) = usage.model
+                    && !models.contains(&model)
+                {
+                    models.push(model);
+                }
+                if let Some(provider) = usage.provider
+                    && !providers.contains(&provider)
+                {
+                    providers.push(provider);
                 }
             }
             steps.push(step);
@@ -202,7 +244,7 @@ impl FlightProfile {
             .and_then(|v| v.as_str().map(str::to_owned))
             .unwrap_or_else(|| "full".into());
 
-        Self {
+        Ok(Self {
             flight_id: recording.manifest.flight_id.clone(),
             mode,
             turns: turn_count,
@@ -211,12 +253,12 @@ impl FlightProfile {
             exit_code: recording.manifest.exit_code,
             duration_ms,
             total_tokens,
-            cost_usd: round_cost(cost_usd),
+            cost_usd,
             models,
             providers,
             tools,
             steps,
-        }
+        })
     }
 
     fn summary_json(&self) -> Value {
@@ -238,9 +280,13 @@ impl FlightProfile {
 }
 
 /// Compare baseline recording `a` against candidate recording `b`.
-pub(crate) fn compare(a: &Recording, b: &Recording, include_content: bool) -> DiffReport {
-    let profile_a = FlightProfile::from_recording(a);
-    let profile_b = FlightProfile::from_recording(b);
+pub(crate) fn compare(
+    a: &Recording,
+    b: &Recording,
+    include_content: bool,
+) -> Result<DiffReport, FlightCmdError> {
+    let profile_a = FlightProfile::from_recording(a)?;
+    let profile_b = FlightProfile::from_recording(b)?;
 
     let first_divergence =
         find_first_divergence(&profile_a.steps, &profile_b.steps, include_content);
@@ -249,8 +295,14 @@ pub(crate) fn compare(a: &Recording, b: &Recording, include_content: bool) -> Di
     let delta_events = profile_b.event_count as i64 - profile_a.event_count as i64;
     let delta_errors = profile_b.error_count as i64 - profile_a.error_count as i64;
     let delta_duration_ms = profile_b.duration_ms as i64 - profile_a.duration_ms as i64;
-    let delta_tokens = profile_b.total_tokens as i64 - profile_a.total_tokens as i64;
-    let delta_cost_usd = round_cost(profile_b.cost_usd - profile_a.cost_usd);
+    let delta_tokens = match (profile_a.total_tokens, profile_b.total_tokens) {
+        (Some(left), Some(right)) => Some(right as i64 - left as i64),
+        _ => None,
+    };
+    let delta_cost_usd = match (profile_a.cost_usd, profile_b.cost_usd) {
+        (Some(left), Some(right)) => Some(round_cost(right - left)),
+        _ => None,
+    };
 
     let json_report = json!({
         "flight_a": profile_a.summary_json(),
@@ -271,12 +323,13 @@ pub(crate) fn compare(a: &Recording, b: &Recording, include_content: bool) -> Di
         &profile_b,
         &json_report["deltas"],
         &json_report["first_divergence"],
+        include_content,
     );
 
-    DiffReport {
+    Ok(DiffReport {
         json: json_report,
         markdown,
-    }
+    })
 }
 
 fn find_first_divergence(
@@ -289,7 +342,7 @@ fn find_first_divergence(
         match (steps_a.get(idx), steps_b.get(idx)) {
             (Some(left), Some(right)) if left.structural_eq(right) => continue,
             (Some(left), Some(right)) => {
-                let reason = divergence_reason(left, right);
+                let reason = redact_text(&divergence_reason(left, right));
                 return json!({
                     "turn": left.turn.max(right.turn),
                     "seq": right.seq,
@@ -302,25 +355,27 @@ fn find_first_divergence(
                 });
             }
             (Some(left), None) => {
+                let reason = redact_text(&format!("candidate ended before {}", left.describe()));
                 return json!({
                     "turn": left.turn,
                     "seq": left.seq,
                     "a_seq": left.seq,
                     "b_seq": Value::Null,
                     "kind": left.kind,
-                    "reason": format!("candidate ended before {}", left.describe()),
+                    "reason": reason,
                     "a": left.to_summary_json(include_content),
                     "b": Value::Null,
                 });
             }
             (None, Some(right)) => {
+                let reason = redact_text(&format!("candidate added {}", right.describe()));
                 return json!({
                     "turn": right.turn,
                     "seq": right.seq,
                     "a_seq": Value::Null,
                     "b_seq": right.seq,
                     "kind": right.kind,
-                    "reason": format!("candidate added {}", right.describe()),
+                    "reason": reason,
                     "a": Value::Null,
                     "b": right.to_summary_json(include_content),
                 });
@@ -371,11 +426,43 @@ fn divergence_reason(left: &StructuralStep, right: &StructuralStep) -> String {
     format!("step diverged: {} -> {}", left.describe(), right.describe())
 }
 
-fn render_markdown(a: &FlightProfile, b: &FlightProfile, deltas: &Value, first: &Value) -> String {
+fn format_optional_u64(value: Option<u64>) -> String {
+    value.map_or_else(|| "-".into(), |v| v.to_string())
+}
+
+fn format_optional_f64(value: Option<f64>) -> String {
+    value.map_or_else(|| "-".into(), |v| v.to_string())
+}
+
+fn format_delta_value(value: &Value) -> String {
+    if value.is_null() {
+        "-".into()
+    } else {
+        value.to_string()
+    }
+}
+
+fn render_markdown(
+    a: &FlightProfile,
+    b: &FlightProfile,
+    deltas: &Value,
+    first: &Value,
+    include_content: bool,
+) -> String {
     let mut out = String::new();
     let _ = writeln!(out, "## Flight diff\n");
-    let _ = writeln!(out, "- Baseline (A): `{}` ({})", a.flight_id, a.mode);
-    let _ = writeln!(out, "- Candidate (B): `{}` ({})", b.flight_id, b.mode);
+    let _ = writeln!(
+        out,
+        "- Baseline (A): `{}` ({})",
+        crate::terminal_text(&a.flight_id),
+        crate::terminal_text(&a.mode)
+    );
+    let _ = writeln!(
+        out,
+        "- Candidate (B): `{}` ({})",
+        crate::terminal_text(&b.flight_id),
+        crate::terminal_text(&b.mode)
+    );
     let _ = writeln!(out);
     let _ = writeln!(out, "| Metric | A | B | Delta |");
     let _ = writeln!(out, "| --- | ---: | ---: | ---: |");
@@ -402,12 +489,16 @@ fn render_markdown(a: &FlightProfile, b: &FlightProfile, deltas: &Value, first: 
     let _ = writeln!(
         out,
         "| Total tokens | {} | {} | {} |",
-        a.total_tokens, b.total_tokens, deltas["total_tokens"]
+        format_optional_u64(a.total_tokens),
+        format_optional_u64(b.total_tokens),
+        format_delta_value(&deltas["total_tokens"])
     );
     let _ = writeln!(
         out,
         "| Cost (USD) | {} | {} | {} |",
-        a.cost_usd, b.cost_usd, deltas["cost_usd"]
+        format_optional_f64(a.cost_usd),
+        format_optional_f64(b.cost_usd),
+        format_delta_value(&deltas["cost_usd"])
     );
     let _ = writeln!(out);
     let _ = writeln!(
@@ -442,6 +533,14 @@ fn render_markdown(a: &FlightProfile, b: &FlightProfile, deltas: &Value, first: 
             "- Reason: {}",
             crate::terminal_text(first["reason"].as_str().unwrap_or("diverged"))
         );
+        if include_content {
+            if let Some(content_a) = first.pointer("/a/content").and_then(Value::as_str) {
+                let _ = writeln!(out, "- Content A: {}", crate::terminal_text(content_a));
+            }
+            if let Some(content_b) = first.pointer("/b/content").and_then(Value::as_str) {
+                let _ = writeln!(out, "- Content B: {}", crate::terminal_text(content_b));
+            }
+        }
     }
     out
 }
@@ -450,32 +549,63 @@ fn join_or_dash(items: &[String]) -> String {
     if items.is_empty() {
         "-".into()
     } else {
-        items.join(", ")
+        items
+            .iter()
+            .map(|item| crate::terminal_text(item))
+            .collect::<Vec<_>>()
+            .join(", ")
     }
 }
 
-fn extract_step(event: &EventRecord, current_turn: u64) -> StructuralStep {
+fn strip_ansi_csi(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\u{1b}' && chars.peek() == Some(&'[') {
+            let _ = chars.next();
+            for next in chars.by_ref() {
+                if ('@'..='~').contains(&next) {
+                    break;
+                }
+            }
+            continue;
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn redact_label(text: &str) -> String {
+    let stripped = strip_ansi_csi(text);
+    redact_text(&stripped)
+}
+
+fn redact_opt_str(value: Option<&str>) -> Option<String> {
+    value.filter(|text| !text.is_empty()).map(redact_label)
+}
+
+fn extract_step(event: &EventRecord, frame: Option<&Value>, current_turn: u64) -> StructuralStep {
     let base_error = matches!(event.severity, Severity::Error | Severity::Fatal)
         || !event.errors.is_empty()
         || event.attrs.get("error_kind").is_some();
 
     if event.event_name == "wire.ws.inbound"
-        && let Some(frame) = event.attrs.get("frame")
+        && let Some(frame) = frame
     {
         if frame.get("method").and_then(Value::as_str) == Some("event") {
             let params = frame.get("params").unwrap_or(&Value::Null);
-            let kind = params
+            let raw_kind = params
                 .get("type")
                 .and_then(Value::as_str)
-                .unwrap_or("event")
-                .to_owned();
+                .unwrap_or("event");
+            let kind = redact_label(raw_kind);
             let payload = params.get("payload").unwrap_or(&Value::Null);
-            return match kind.as_str() {
+            return match raw_kind {
                 "tool.start" => StructuralStep {
                     turn: current_turn,
                     seq: event.seq,
                     kind,
-                    tool: tool_name(payload),
+                    tool: tool_name(payload).map(|name| redact_label(&name)),
                     is_error: base_error,
                     status: None,
                     outcome: None,
@@ -483,7 +613,9 @@ fn extract_step(event: &EventRecord, current_turn: u64) -> StructuralStep {
                     provider: None,
                     rpc_method: None,
                     level: None,
-                    redacted_content: payload.get("args").map(Value::to_string),
+                    redacted_content: payload
+                        .get("args")
+                        .map(|args| redact_json_value(args).to_string()),
                 },
                 "tool.complete" => {
                     let is_err = base_error
@@ -495,7 +627,7 @@ fn extract_step(event: &EventRecord, current_turn: u64) -> StructuralStep {
                         turn: current_turn,
                         seq: event.seq,
                         kind,
-                        tool: tool_name(payload),
+                        tool: tool_name(payload).map(|name| redact_label(&name)),
                         is_error: is_err,
                         status: None,
                         outcome: None,
@@ -503,7 +635,9 @@ fn extract_step(event: &EventRecord, current_turn: u64) -> StructuralStep {
                         provider: None,
                         rpc_method: None,
                         level: None,
-                        redacted_content: payload.get("result").map(Value::to_string),
+                        redacted_content: payload
+                            .get("result")
+                            .map(|res| redact_json_value(res).to_string()),
                     }
                 }
                 "session.usage" => StructuralStep {
@@ -514,38 +648,30 @@ fn extract_step(event: &EventRecord, current_turn: u64) -> StructuralStep {
                     is_error: base_error,
                     status: None,
                     outcome: None,
-                    model: payload
-                        .get("model")
-                        .and_then(Value::as_str)
-                        .map(str::to_owned),
-                    provider: payload
-                        .get("provider")
-                        .and_then(Value::as_str)
-                        .map(str::to_owned),
+                    model: redact_opt_str(
+                        payload
+                            .pointer("/usage/model")
+                            .or_else(|| payload.get("model"))
+                            .and_then(Value::as_str),
+                    ),
+                    provider: redact_opt_str(payload.get("provider").and_then(Value::as_str)),
                     rpc_method: None,
                     level: None,
                     redacted_content: None,
                 },
                 "message.complete" => {
-                    let status = payload
-                        .get("status")
-                        .and_then(Value::as_str)
-                        .map(str::to_owned);
-                    let outcome = payload
-                        .get("outcome")
-                        .and_then(Value::as_str)
-                        .map(str::to_owned);
-                    let is_err = base_error
-                        || status.as_deref() == Some("error")
-                        || outcome.as_deref() == Some("failed");
+                    let raw_status = payload.get("status").and_then(Value::as_str);
+                    let raw_outcome = payload.get("outcome").and_then(Value::as_str);
+                    let is_err =
+                        base_error || raw_status == Some("error") || raw_outcome == Some("failed");
                     StructuralStep {
                         turn: current_turn,
                         seq: event.seq,
                         kind,
                         tool: None,
                         is_error: is_err,
-                        status,
-                        outcome,
+                        status: redact_opt_str(raw_status),
+                        outcome: redact_opt_str(raw_outcome),
                         model: None,
                         provider: None,
                         rpc_method: None,
@@ -554,7 +680,7 @@ fn extract_step(event: &EventRecord, current_turn: u64) -> StructuralStep {
                             .get("text")
                             .or_else(|| payload.get("content"))
                             .and_then(Value::as_str)
-                            .map(str::to_owned),
+                            .map(redact_text),
                     }
                 }
                 _ => StructuralStep {
@@ -573,11 +699,7 @@ fn extract_step(event: &EventRecord, current_turn: u64) -> StructuralStep {
                 },
             };
         }
-        let method = event
-            .attrs
-            .get("method")
-            .and_then(Value::as_str)
-            .map(str::to_owned);
+        let method = redact_opt_str(event.attrs.get("method").and_then(Value::as_str));
         let is_err = base_error || frame.get("error").is_some();
         return StructuralStep {
             turn: current_turn,
@@ -596,17 +718,17 @@ fn extract_step(event: &EventRecord, current_turn: u64) -> StructuralStep {
     }
 
     if event.event_name == "wire.ws.outbound" {
-        let method = event
-            .attrs
-            .get("method")
+        let method = redact_opt_str(
+            event
+                .attrs
+                .get("method")
+                .and_then(Value::as_str)
+                .or_else(|| frame.and_then(|f| f.get("method")).and_then(Value::as_str)),
+        );
+        let content = frame
+            .and_then(|f| f.pointer("/params/text"))
             .and_then(Value::as_str)
-            .or_else(|| event.attrs.pointer("/frame/method").and_then(Value::as_str))
-            .map(str::to_owned);
-        let content = event
-            .attrs
-            .pointer("/frame/params/text")
-            .and_then(Value::as_str)
-            .map(str::to_owned);
+            .map(redact_text);
         return StructuralStep {
             turn: current_turn,
             seq: event.seq,
@@ -623,33 +745,25 @@ fn extract_step(event: &EventRecord, current_turn: u64) -> StructuralStep {
         };
     }
 
-    let level = event
-        .attrs
-        .get("level")
-        .and_then(Value::as_str)
-        .map(str::to_owned);
-    let is_err = base_error || level.as_deref() == Some("error");
+    let raw_level = event.attrs.get("level").and_then(Value::as_str);
+    let is_err = base_error || raw_level == Some("error");
     StructuralStep {
         turn: current_turn,
         seq: event.seq,
-        kind: event.event_name.clone(),
+        kind: redact_text(&event.event_name),
         tool: None,
         is_error: is_err,
         status: None,
         outcome: None,
         model: None,
         provider: None,
-        rpc_method: event
-            .attrs
-            .get("method")
-            .and_then(Value::as_str)
-            .map(str::to_owned),
-        level,
+        rpc_method: redact_opt_str(event.attrs.get("method").and_then(Value::as_str)),
+        level: redact_opt_str(raw_level),
         redacted_content: event
             .attrs
             .get("message")
             .and_then(Value::as_str)
-            .map(str::to_owned),
+            .map(redact_text),
     }
 }
 
@@ -662,28 +776,88 @@ pub(crate) fn tool_name(payload: &Value) -> Option<String> {
         .map(str::to_owned)
 }
 
-pub(crate) fn extract_usage_metrics(event: &EventRecord) -> Option<(Option<u64>, Option<f64>)> {
-    if event.event_name != "wire.ws.inbound" {
-        return None;
-    }
-    let params = event.attrs.pointer("/frame/params")?;
-    if params.get("type").and_then(Value::as_str) != Some("session.usage") {
-        return None;
-    }
-    let payload = params.get("payload")?;
-    let tokens = payload
-        .get("total_tokens")
+fn nested_usage_tokens(usage: &Value) -> Option<u64> {
+    usage
+        .get("total")
         .and_then(Value::as_u64)
+        .or_else(|| usage.get("total_tokens").and_then(Value::as_u64))
         .or_else(|| {
-            let input = payload.get("input_tokens").and_then(Value::as_u64)?;
-            let output = payload.get("output_tokens").and_then(Value::as_u64)?;
+            let input = usage.get("input").and_then(Value::as_u64)?;
+            let output = usage.get("output").and_then(Value::as_u64)?;
             Some(input.saturating_add(output))
-        });
-    let cost = payload
-        .pointer("/session_cost/estimated_cost_usd")
-        .and_then(Value::as_f64)
-        .or_else(|| payload.get("cost_usd").and_then(Value::as_f64));
-    Some((tokens, cost))
+        })
+        .or_else(|| {
+            let prompt = usage.get("prompt").and_then(Value::as_u64)?;
+            let completion = usage.get("completion").and_then(Value::as_u64)?;
+            Some(prompt.saturating_add(completion))
+        })
+}
+
+/// Extract usage counters from an inbound `message.complete` (authoritative) or `session.usage`
+/// wire frame. Absent or `null` fields remain `None`; explicit zeros are preserved as `Some(0)`.
+pub(crate) fn extract_usage_metrics_from_frame(frame: &Value) -> Option<UsageReading> {
+    if frame.get("method").and_then(Value::as_str) != Some("event") {
+        return None;
+    }
+    let params = frame.get("params")?;
+    let event_type = params.get("type").and_then(Value::as_str)?;
+    let payload = params.get("payload")?;
+
+    match event_type {
+        "message.complete" => {
+            let usage = payload.get("usage").filter(|v| v.is_object())?;
+            let total_tokens = nested_usage_tokens(usage);
+            let cost_usd = usage.get("cost_usd").and_then(Value::as_f64);
+            let model = redact_opt_str(usage.get("model").and_then(Value::as_str));
+            if total_tokens.is_none() && cost_usd.is_none() && model.is_none() {
+                return None;
+            }
+            Some(UsageReading {
+                total_tokens,
+                cost_usd,
+                model,
+                provider: None,
+                authoritative: true,
+            })
+        }
+        "session.usage" => {
+            let nested = payload.get("usage").filter(|v| v.is_object());
+            let total_tokens = nested
+                .and_then(nested_usage_tokens)
+                .or_else(|| payload.get("total_tokens").and_then(Value::as_u64))
+                .or_else(|| {
+                    let input = payload.get("input_tokens").and_then(Value::as_u64)?;
+                    let output = payload.get("output_tokens").and_then(Value::as_u64)?;
+                    Some(input.saturating_add(output))
+                });
+            let cost_usd = nested
+                .and_then(|u| u.get("cost_usd").and_then(Value::as_f64))
+                .or_else(|| {
+                    payload
+                        .pointer("/session_cost/estimated_cost_usd")
+                        .and_then(Value::as_f64)
+                })
+                .or_else(|| payload.get("cost_usd").and_then(Value::as_f64));
+            let model = redact_opt_str(
+                nested
+                    .and_then(|u| u.get("model").and_then(Value::as_str))
+                    .or_else(|| payload.get("model").and_then(Value::as_str)),
+            );
+            let provider = redact_opt_str(payload.get("provider").and_then(Value::as_str));
+            if total_tokens.is_none() && cost_usd.is_none() && model.is_none() && provider.is_none()
+            {
+                return None;
+            }
+            Some(UsageReading {
+                total_tokens,
+                cost_usd,
+                model,
+                provider,
+                authoritative: false,
+            })
+        }
+        _ => None,
+    }
 }
 
 pub(crate) fn round_cost(value: f64) -> f64 {
@@ -722,7 +896,7 @@ mod tests {
                 severity: Severity::Info,
                 attrs: json!({"frame": {"jsonrpc": "2.0", "method": "event", "params": {
                     "type": "tool.start",
-                    "payload": {"name": tool, "args": {"path": arg_text}}
+                    "payload": {"name": tool, "args": {"path": arg_text, "api_key": "opaque-secret-value"}}
                 }}}),
                 effects: vec![],
                 notices: vec![],
@@ -760,12 +934,12 @@ mod tests {
     }
 
     #[test]
-    fn include_content_is_opt_in_and_redacts_secrets() {
+    fn include_content_is_opt_in_and_redacts_secrets_and_renders_markdown() {
         let secret = "Bearer synthetic-diff-secret-value";
         let a = rec("00000000000000000000000000000001", "read_file", "safe.txt");
         let b = rec("00000000000000000000000000000002", "search_files", secret);
 
-        let default_diff = compare(&a, &b, false);
+        let default_diff = compare(&a, &b, false).expect("default diff");
         assert!(
             default_diff.json["first_divergence"]["a"]
                 .get("content")
@@ -778,8 +952,12 @@ mod tests {
         );
         assert!(!default_diff.json.to_string().contains("safe.txt"));
         assert!(!default_diff.json.to_string().contains(secret));
+        assert!(!default_diff.markdown.contains("Content A:"));
+        // Unavailable measurements report null instead of zero.
+        assert!(default_diff.json["deltas"]["total_tokens"].is_null());
+        assert!(default_diff.json["deltas"]["cost_usd"].is_null());
 
-        let with_content = compare(&a, &b, true);
+        let with_content = compare(&a, &b, true).expect("content diff");
         assert!(
             with_content.json["first_divergence"]["a"]["content"]
                 .as_str()
@@ -789,6 +967,25 @@ mod tests {
             .as_str()
             .expect("redacted b content");
         assert!(!b_content.contains(secret));
+        assert!(!b_content.contains("opaque-secret-value"));
         assert!(b_content.contains(flight_recorder::redact::REDACTED));
+        assert!(with_content.markdown.contains("Content A:"));
+        assert!(with_content.markdown.contains("Content B:"));
+        assert!(!with_content.markdown.contains("opaque-secret-value"));
+    }
+
+    #[test]
+    fn divergence_reason_and_markdown_redact_and_sanitize_tool_names() {
+        let secret = "Bearer synthetic-tool-secret";
+        let a = rec("00000000000000000000000000000001", "read_file", "safe.txt");
+        let b = rec(
+            "00000000000000000000000000000002",
+            &format!("\u{1b}[31m{secret}\u{1b}[0m"),
+            "safe.txt",
+        );
+        let diff = compare(&a, &b, false).expect("sanitized diff");
+        assert!(!diff.json.to_string().contains(secret));
+        assert!(!diff.markdown.contains(secret));
+        assert!(!diff.markdown.contains('\u{1b}'));
     }
 }

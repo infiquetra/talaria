@@ -3,6 +3,8 @@
 //! Uses only typed Hermes gateway calls (`SessionService::open` and `MutationClient::send`
 //! with `session.mutate` `branch` + `through_message_id`, plus optional `model` mutation).
 
+use std::borrow::Cow;
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, IsTerminal};
 use std::path::{Path, PathBuf};
@@ -15,7 +17,7 @@ use talaria_app::mutation::MutationClient;
 use talaria_app::sessions::{OpenError, SessionService};
 use talaria_core::mutation::{MutationLedger, MutationOutcome};
 
-use crate::flight::FlightCmdError;
+use crate::flight::{FlightCmdError, resolve_wire_frame};
 
 /// Parsed CLI options for `talaria flight fork`.
 #[derive(Debug, Clone)]
@@ -55,6 +57,14 @@ struct ForkPlan {
     source_session_id: String,
     fork_seq: u64,
     through_message_id: i64,
+}
+
+fn attach_command_for(profile: &str, child_id: &str) -> String {
+    if profile == "default" {
+        format!("talaria attach {child_id}")
+    } else {
+        format!("talaria attach --profile {profile} {child_id}")
+    }
 }
 
 /// Execute `talaria flight fork` against the live Hermes gateway.
@@ -105,11 +115,7 @@ pub(crate) fn run_fork(
     let child_id = runtime.block_on(branch_on_gateway(&launch, &plan, options.model.as_deref()))?;
     drop(runtime);
 
-    let attach_command = if profile == "default" {
-        format!("talaria attach {child_id}")
-    } else {
-        format!("talaria attach --profile {profile} {child_id}")
-    };
+    let attach_command = attach_command_for(&profile, &child_id);
 
     Ok(ForkOutcome {
         forked_session_id: child_id,
@@ -254,7 +260,10 @@ async fn branch_on_gateway(
         {
             let _ = service.detach(&opened).await;
             connection.link.close().await;
-            return Err(error);
+            let attach = attach_command_for(&launch.profile, &child_id);
+            return Err(FlightCmdError::msg(format!(
+                "fork created child session '{child_id}' (attach with `{attach}`), but switching model to '{model_id}' failed: {error}"
+            )));
         }
     }
 
@@ -334,6 +343,13 @@ fn map_open_error(session_id: &str, error: OpenError) -> FlightCmdError {
     }
 }
 
+fn is_background_role(event: &EventRecord) -> bool {
+    matches!(
+        event.attrs.get("role").and_then(Value::as_str),
+        Some("peek" | "fleet" | "side")
+    )
+}
+
 fn resolve_fork_plan(
     recording: &Recording,
     options: &ForkOptions,
@@ -349,37 +365,128 @@ fn resolve_fork_plan(
         ));
     }
 
-    let has_wire_payload = recording.events.iter().any(has_recorded_frame);
+    let frames: Vec<Option<Cow<'_, Value>>> = recording
+        .events
+        .iter()
+        .map(|event| resolve_wire_frame(&recording.dir, event))
+        .collect::<Result<_, _>>()?;
+
+    let has_wire_payload = frames.iter().any(Option::is_some);
     if !has_wire_payload {
         return Err(FlightCmdError::msg(
             "cannot fork a scrubbed recording: transcript content payloads were removed.",
         ));
     }
 
-    let anchor_seq = resolve_anchor_seq(recording, options)?;
+    let anchor_idx = resolve_anchor_index(recording, options)?;
+    let anchor_seq = recording.events[anchor_idx].seq;
 
-    let mut source_session_id: Option<String> = None;
-    let mut through_message_id: Option<i64> = None;
-    for event in &recording.events {
-        if event.seq > anchor_seq {
+    let mut session_rows: HashMap<String, Option<i64>> = HashMap::new();
+    let mut last_foreground_session: Option<String> = None;
+    let mut active_turn_session: Option<String> = None;
+
+    for (idx, event) in recording.events.iter().enumerate() {
+        if idx > anchor_idx {
             break;
         }
-        if let Some(sid) = extract_session_id(event) {
-            source_session_id = Some(sid);
+        if is_background_role(event) {
+            continue;
         }
-        if let Some(row_id) = extract_stored_message_id(event) {
-            through_message_id = Some(row_id);
+        let frame = frames[idx].as_deref();
+
+        match event.event_name.as_str() {
+            "turn.started" => {
+                if let Some(sid) = extract_event_session_id(event, frame) {
+                    session_rows.insert(sid.clone(), None);
+                    last_foreground_session = Some(sid.clone());
+                    active_turn_session = Some(sid);
+                } else if let Some(sid) = last_foreground_session.clone() {
+                    session_rows.insert(sid.clone(), None);
+                    active_turn_session = Some(sid);
+                }
+            }
+            "turn.settled" => {
+                if let Some(sid) = extract_event_session_id(event, frame) {
+                    last_foreground_session = Some(sid);
+                }
+                active_turn_session = None;
+            }
+            "wire.ws.outbound" => {
+                if let Some(frame) = frame {
+                    if frame.get("method").and_then(Value::as_str) == Some("prompt.submit") {
+                        if let Some(sid) = frame_session_id(frame) {
+                            session_rows.insert(sid.clone(), None);
+                            last_foreground_session = Some(sid);
+                        }
+                    } else if let Some(sid) = frame_session_id(frame) {
+                        last_foreground_session = Some(sid);
+                    }
+                }
+            }
+            "wire.ws.inbound" => {
+                if let Some(frame) = frame {
+                    if let Some(result) = frame.get("result") {
+                        if let Some(sid) = result_session_id(result) {
+                            last_foreground_session = Some(sid.clone());
+                            if let Some(row_outcome) = extract_snapshot_row_id(result) {
+                                session_rows.insert(sid, row_outcome);
+                            }
+                        }
+                    } else if frame.get("method").and_then(Value::as_str) == Some("event") {
+                        let params = frame.get("params").unwrap_or(&Value::Null);
+                        let kind = params.get("type").and_then(Value::as_str);
+                        let sid = frame_session_id(frame);
+                        if kind == Some("message.complete") {
+                            let row_id = params
+                                .get("payload")
+                                .and_then(extract_persisted_turn_row_id);
+                            if let Some(sid) = sid {
+                                last_foreground_session = Some(sid.clone());
+                                session_rows.insert(sid, row_id);
+                            } else if let Some(sid) = active_turn_session
+                                .clone()
+                                .or_else(|| last_foreground_session.clone())
+                            {
+                                // An unlabelled completion cannot be safely bound to an earlier row.
+                                session_rows.insert(sid, None);
+                            }
+                        } else if let Some(sid) = sid {
+                            last_foreground_session = Some(sid);
+                        }
+                    }
+                }
+            }
+            _ => {
+                if let Some(sid) = event
+                    .attrs
+                    .get("session_id")
+                    .and_then(Value::as_str)
+                    .filter(|value| !value.is_empty())
+                {
+                    last_foreground_session = Some(sid.to_owned());
+                }
+            }
         }
     }
 
-    let Some(through_message_id) = through_message_id else {
-        return Err(FlightCmdError::msg(format!(
-            "cannot prove a stored message anchor mapping at sequence {anchor_seq}: no durable message id appeared at or before that point."
-        )));
-    };
-    let Some(source_session_id) = source_session_id else {
+    let anchor_event = &recording.events[anchor_idx];
+    let target_session_id = if !is_background_role(anchor_event) {
+        extract_event_session_id(anchor_event, frames[anchor_idx].as_deref())
+    } else {
+        None
+    }
+    .or(active_turn_session)
+    .or(last_foreground_session);
+
+    let Some(source_session_id) = target_session_id else {
         return Err(FlightCmdError::msg(format!(
             "cannot resolve the source session id at or before sequence {anchor_seq}."
+        )));
+    };
+
+    let Some(through_message_id) = session_rows.get(&source_session_id).copied().flatten() else {
+        return Err(FlightCmdError::msg(format!(
+            "cannot prove a stored message anchor mapping for session '{source_session_id}' at sequence {anchor_seq}: no verified durable message id belongs to that session and turn."
         )));
     };
 
@@ -390,13 +497,15 @@ fn resolve_fork_plan(
     })
 }
 
-fn resolve_anchor_seq(recording: &Recording, options: &ForkOptions) -> Result<u64, FlightCmdError> {
+fn resolve_anchor_index(
+    recording: &Recording,
+    options: &ForkOptions,
+) -> Result<usize, FlightCmdError> {
     if let Some(seq) = options.at_seq {
         return recording
             .events
             .iter()
-            .find(|event| event.seq == seq)
-            .map(|event| event.seq)
+            .position(|event| event.seq == seq)
             .ok_or_else(|| {
                 FlightCmdError::msg(format!(
                     "anchor sequence {seq} was not found in the flight."
@@ -405,25 +514,21 @@ fn resolve_anchor_seq(recording: &Recording, options: &ForkOptions) -> Result<u6
     }
     if let Some(turn_id) = options.at_turn.as_deref() {
         let indices = turn_event_indices(&recording.events, turn_id);
-        return indices
-            .last()
-            .map(|&idx| recording.events[idx].seq)
-            .ok_or_else(|| {
-                FlightCmdError::msg(format!(
-                    "anchor turn '{turn_id}' was not found in the flight."
-                ))
-            });
+        return indices.last().copied().ok_or_else(|| {
+            FlightCmdError::msg(format!(
+                "anchor turn '{turn_id}' was not found in the flight."
+            ))
+        });
     }
     if let Some(mark) = options.at_mark.as_deref() {
-        let idx = find_mark_index(recording, mark).ok_or_else(|| {
+        return find_mark_index(recording, mark).ok_or_else(|| {
             FlightCmdError::msg(format!("bookmark '{mark}' was not found in the flight."))
-        })?;
-        return Ok(recording.events[idx].seq);
+        });
     }
     recording
         .events
-        .last()
-        .map(|event| event.seq)
+        .len()
+        .checked_sub(1)
         .ok_or_else(|| FlightCmdError::msg("recording contains no events."))
 }
 
@@ -465,53 +570,85 @@ pub(crate) fn find_mark_index(recording: &Recording, selector: &str) -> Option<u
         .map(|(idx, _)| *idx)
 }
 
-/// Collect indices belonging to a recorded `turn_id` (tagged events and untagged events between
-/// that turn's `turn.started` and `turn.settled`).
+/// Collect indices belonging to a recorded `turn_id` (tagged events and untagged foreground
+/// events between that turn's `turn.started` and `turn.settled`).
 pub(crate) fn turn_event_indices(events: &[EventRecord], target_turn: &str) -> Vec<usize> {
     let mut active = false;
+    let mut active_session: Option<String> = None;
     let mut selected = Vec::new();
     for (idx, event) in events.iter().enumerate() {
         let tagged = event.attrs.get("turn_id").and_then(Value::as_str);
         if event.event_name == "turn.started" && tagged == Some(target_turn) {
             active = true;
+            active_session = event
+                .attrs
+                .get("session_id")
+                .and_then(Value::as_str)
+                .filter(|value| !value.is_empty())
+                .map(str::to_owned);
             selected.push(idx);
             continue;
         }
         if event.event_name == "turn.settled" && tagged == Some(target_turn) {
             selected.push(idx);
             active = false;
+            active_session = None;
             continue;
         }
-        if tagged == Some(target_turn) || (active && tagged.is_none()) {
+        if tagged == Some(target_turn) {
             selected.push(idx);
+        } else if active && tagged.is_none() && !is_background_role(event) {
+            let ev_sid = event
+                .attrs
+                .get("session_id")
+                .and_then(Value::as_str)
+                .filter(|value| !value.is_empty());
+            if match (active_session.as_deref(), ev_sid) {
+                (Some(want), Some(have)) => want == have,
+                _ => true,
+            } {
+                selected.push(idx);
+            }
         }
     }
     selected
 }
 
-fn has_recorded_frame(event: &EventRecord) -> bool {
-    matches!(
-        event.event_name.as_str(),
-        "wire.ws.inbound" | "wire.ws.outbound"
-    ) && event.attrs.get("frame").is_some_and(Value::is_object)
+fn frame_session_id(frame: &Value) -> Option<String> {
+    for pointer in [
+        "/result/session_id",
+        "/result/ref/session_id",
+        "/result/stored_session_id",
+        "/params/session_id",
+        "/params/payload/session_id",
+    ] {
+        if let Some(sid) = frame
+            .pointer(pointer)
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty())
+        {
+            return Some(sid.to_owned());
+        }
+    }
+    None
 }
 
-fn extract_session_id(event: &EventRecord) -> Option<String> {
-    if let Some(frame) = event.attrs.get("frame") {
-        for pointer in [
-            "/result/session_id",
-            "/result/stored_session_id",
-            "/params/session_id",
-            "/params/payload/session_id",
-        ] {
-            if let Some(sid) = frame
-                .pointer(pointer)
-                .and_then(Value::as_str)
-                .filter(|value| !value.is_empty())
-            {
-                return Some(sid.to_owned());
-            }
+fn result_session_id(result: &Value) -> Option<String> {
+    for pointer in ["/session_id", "/ref/session_id", "/stored_session_id"] {
+        if let Some(sid) = result
+            .pointer(pointer)
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty())
+        {
+            return Some(sid.to_owned());
         }
+    }
+    None
+}
+
+fn extract_event_session_id(event: &EventRecord, frame: Option<&Value>) -> Option<String> {
+    if let Some(sid) = frame.and_then(frame_session_id) {
+        return Some(sid);
     }
     event
         .attrs
@@ -521,38 +658,55 @@ fn extract_session_id(event: &EventRecord) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn extract_stored_message_id(event: &EventRecord) -> Option<i64> {
-    if event.event_name != "wire.ws.inbound" {
-        return None;
-    }
-    let frame = event.attrs.get("frame")?;
-    if let Some(result) = frame.get("result") {
-        for key in ["messages", "display_messages"] {
-            if let Some(last) = result
-                .get(key)
-                .and_then(Value::as_array)
-                .and_then(|list| list.last())
+/// Extract a durable row id from a `session.resume` / `session.create` snapshot result.
+///
+/// Returns `Some(Some(row_id))` when the snapshot contains a durable last message row id,
+/// `Some(None)` when the snapshot carries a message list without proven row ids (clearing any
+/// stale anchor), and `None` when the RPC reply is not a session snapshot.
+fn extract_snapshot_row_id(result: &Value) -> Option<Option<i64>> {
+    let mut saw_messages = false;
+    for key in ["messages", "display_messages"] {
+        if let Some(list) = result.get(key).and_then(Value::as_array) {
+            saw_messages = true;
+            if let Some(last) = list.last()
                 && let Some(row_id) = message_row_id(last)
             {
-                return Some(row_id);
+                return Some(Some(row_id));
             }
         }
     }
-    if frame.get("method").and_then(Value::as_str) == Some("event")
-        && let Some(payload) = frame.pointer("/params/payload")
-    {
-        for pointer in [
-            "/persisted_turn/assistant_message_id",
-            "/persisted_turn/user_message_id",
-            "/message_id",
-            "/row_id",
-        ] {
-            if let Some(id) = payload.pointer(pointer).and_then(Value::as_i64) {
-                return Some(id);
-            }
+    saw_messages.then_some(None)
+}
+
+/// Extract a durable SQLite message row id from a `message.complete` payload using the pinned
+/// Hermes `PersistedTurn` contract (`complete`, `final_assistant_row_id`, `row_ids`,
+/// `user_row_id`, `user_row_ids`). Returns `None` whenever persistence is incomplete or unproven.
+fn extract_persisted_turn_row_id(payload: &Value) -> Option<i64> {
+    if let Some(turn) = payload.get("persisted_turn") {
+        if turn.get("complete").and_then(Value::as_bool) != Some(true) {
+            return None;
         }
+        return turn
+            .get("final_assistant_row_id")
+            .and_then(Value::as_i64)
+            .or_else(|| {
+                turn.get("row_ids")
+                    .and_then(Value::as_array)
+                    .and_then(|ids| ids.last())
+                    .and_then(Value::as_i64)
+            })
+            .or_else(|| turn.get("user_row_id").and_then(Value::as_i64))
+            .or_else(|| {
+                turn.get("user_row_ids")
+                    .and_then(Value::as_array)
+                    .and_then(|ids| ids.last())
+                    .and_then(Value::as_i64)
+            });
     }
-    None
+    payload
+        .get("row_id")
+        .or_else(|| payload.get("message_id"))
+        .and_then(Value::as_i64)
 }
 
 fn message_row_id(entry: &Value) -> Option<i64> {
@@ -684,5 +838,109 @@ mod tests {
         )
         .expect_err("metadata mode rejected");
         assert!(meta_err.to_string().contains("metadata"));
+    }
+
+    #[test]
+    fn resolve_fork_plan_binds_persisted_turn_and_rejects_stale_or_unrelated_rows() {
+        let events = vec![
+            ev(
+                1,
+                "turn.started",
+                json!({"turn_id": "1", "session_id": "s1"}),
+            ),
+            ev(
+                2,
+                "wire.ws.inbound",
+                json!({"role": "foreground", "frame": {"jsonrpc": "2.0", "method": "event", "params": {
+                    "type": "message.complete",
+                    "session_id": "s1",
+                    "payload": {
+                        "persisted_turn": {
+                            "complete": true,
+                            "final_assistant_row_id": 305,
+                            "row_ids": [304, 305],
+                            "user_row_id": 304
+                        }
+                    }
+                }}}),
+            ),
+            ev(
+                3,
+                "turn.settled",
+                json!({"turn_id": "1", "session_id": "s1"}),
+            ),
+            ev(
+                4,
+                "turn.started",
+                json!({"turn_id": "2", "session_id": "s1"}),
+            ),
+            // Unrelated peek connection on another session must never supply a row for s1.
+            ev(
+                5,
+                "wire.ws.inbound",
+                json!({"role": "peek", "frame": {"jsonrpc": "2.0", "id": 9, "result": {
+                    "session_id": "s2",
+                    "messages": [{"row_id": 999, "role": "assistant", "content": "other"}]
+                }}}),
+            ),
+            // Turn 2 completes with incomplete persistence: must refuse rather than reuse row 305.
+            ev(
+                6,
+                "wire.ws.inbound",
+                json!({"role": "foreground", "frame": {"jsonrpc": "2.0", "method": "event", "params": {
+                    "type": "message.complete",
+                    "session_id": "s1",
+                    "payload": {
+                        "persisted_turn": {
+                            "complete": false,
+                            "final_assistant_row_id": 402,
+                            "row_ids": [401, 402],
+                            "user_row_id": 401
+                        }
+                    }
+                }}}),
+            ),
+            ev(
+                7,
+                "turn.settled",
+                json!({"turn_id": "2", "session_id": "s1"}),
+            ),
+        ];
+        let rec = sample_recording(FlightMode::Full, events);
+
+        let turn1 = resolve_fork_plan(
+            &rec,
+            &ForkOptions {
+                at_turn: Some("1".into()),
+                at_seq: None,
+                at_mark: None,
+                model: None,
+                open: false,
+                profile: None,
+            },
+        )
+        .expect("turn 1 has verified PersistedTurn row");
+        assert_eq!(
+            turn1,
+            ForkPlan {
+                source_session_id: "s1".into(),
+                fork_seq: 3,
+                through_message_id: 305,
+            }
+        );
+
+        let turn2_err = resolve_fork_plan(
+            &rec,
+            &ForkOptions {
+                at_turn: Some("2".into()),
+                at_seq: None,
+                at_mark: None,
+                model: None,
+                open: false,
+                profile: None,
+            },
+        )
+        .expect_err("incomplete turn 2 must refuse instead of reusing turn 1 or peek row");
+        assert!(turn2_err.to_string().contains("mapping"));
     }
 }

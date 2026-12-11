@@ -1,21 +1,24 @@
 //! Redacted Eval Foundry JSONL export from a flight recording (`talaria flight to-eval`).
 //!
-//! Every exported string and object key passes through `flight_recorder::redact::redact_text`.
-//! `--scrub-content` (or metadata-only recordings) omits all conversation, tool argument/result,
-//! tool identifier, and provider strings, exporting structural metadata only.
+//! Exported structured values preserve key-aware redaction via
+//! `flight_recorder::redact::redact_json_value` and pass every key and string leaf through
+//! `flight_recorder::redact::redact_text`. `--scrub-content` (or metadata-only / scrubbed
+//! recordings) omits all conversation, tool argument/result, tool identifier, and provider
+//! strings, exporting structural metadata only.
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::io::Write;
 
 use flight_recorder::{
     EventRecord, FlightError, FlightMode, Severity,
     query::{Recording, Window},
-    redact::redact_text,
+    redact::{REDACTED, redact_json_value, redact_text},
 };
 use serde_json::{Map, Value, json};
 
-use crate::flight::FlightCmdError;
-use crate::flight_diff::{extract_usage_metrics, round_cost, tool_name};
+use crate::flight::{FlightCmdError, resolve_wire_frame};
+use crate::flight_diff::{extract_usage_metrics_from_frame, round_cost, tool_name};
 use crate::flight_fork::{find_mark_index, turn_event_indices};
 
 /// Selection parameters for `talaria flight to-eval`.
@@ -42,12 +45,18 @@ pub(crate) fn build_cases(
         ));
     }
 
+    let frames: Vec<Option<Cow<'_, Value>>> = recording
+        .events
+        .iter()
+        .map(|event| resolve_wire_frame(&recording.dir, event))
+        .collect::<Result<_, _>>()?;
+
     let scrub = options.scrub_content || recording.manifest.mode != FlightMode::Full;
-    let slices = select_slices(recording, options)?;
+    let slices = select_slices(recording, &frames, options)?;
     let mut cases = Vec::with_capacity(slices.len());
 
     for slice in slices {
-        let case = build_case(recording, &slice, scrub);
+        let case = build_case(recording, &frames, &slice, scrub);
         cases.push(redact_value(case));
     }
 
@@ -74,8 +83,16 @@ struct CaseSlice {
     indices: Vec<usize>,
 }
 
+#[derive(Debug, Clone, Default)]
+struct SessionScope {
+    session_id: Option<String>,
+    conn_id: Option<String>,
+    role: Option<String>,
+}
+
 fn select_slices(
     recording: &Recording,
+    frames: &[Option<Cow<'_, Value>>],
     options: &EvalOptions<'_>,
 ) -> Result<Vec<CaseSlice>, FlightCmdError> {
     if options.around_error {
@@ -86,7 +103,7 @@ fn select_slices(
             .or_else(|| recording.events.iter().position(is_error_event))
             .ok_or_else(|| FlightCmdError::msg("no error event was found in the flight."))?;
         let anchor_seq = recording.events[error_idx].seq;
-        let indices = enclosing_turn_up_to(&recording.events, error_idx);
+        let indices = enclosing_turn_up_to(&recording.events, frames, error_idx);
         return Ok(vec![CaseSlice {
             anchor_seq,
             indices,
@@ -98,7 +115,7 @@ fn select_slices(
             FlightCmdError::msg(format!("bookmark '{mark}' was not found in the flight."))
         })?;
         let anchor_seq = recording.events[mark_idx].seq;
-        let indices = enclosing_turn_up_to(&recording.events, mark_idx);
+        let indices = enclosing_turn_up_to(&recording.events, frames, mark_idx);
         return Ok(vec![CaseSlice {
             anchor_seq,
             indices,
@@ -142,7 +159,13 @@ fn select_slices(
         }]);
     }
 
-    // Default: one case per recorded turn, or a single whole-recording case if no turns exist.
+    // Default: one case per recorded turn span (supporting both turn_id-tagged streams and
+    // content-scrubbed streams whose turn_id attrs were stripped), or one whole-recording case.
+    let turn_spans = ordered_turn_spans(&recording.events);
+    if !turn_spans.is_empty() {
+        return Ok(turn_spans);
+    }
+
     let turn_ids = ordered_turn_ids(&recording.events);
     if !turn_ids.is_empty() {
         let mut slices = Vec::with_capacity(turn_ids.len());
@@ -170,6 +193,43 @@ fn select_slices(
     }])
 }
 
+fn ordered_turn_spans(events: &[EventRecord]) -> Vec<CaseSlice> {
+    let mut slices = Vec::new();
+    let mut current: Option<Vec<usize>> = None;
+    for (idx, event) in events.iter().enumerate() {
+        if event.event_name == "turn.started" {
+            if let Some(prev) = current.take()
+                && let Some(&last_idx) = prev.last()
+            {
+                slices.push(CaseSlice {
+                    anchor_seq: events[last_idx].seq,
+                    indices: prev,
+                });
+            }
+            current = Some(vec![idx]);
+        } else if event.event_name == "turn.settled" {
+            if let Some(mut span) = current.take() {
+                span.push(idx);
+                slices.push(CaseSlice {
+                    anchor_seq: event.seq,
+                    indices: span,
+                });
+            }
+        } else if let Some(span) = current.as_mut() {
+            span.push(idx);
+        }
+    }
+    if let Some(span) = current
+        && let Some(&last_idx) = span.last()
+    {
+        slices.push(CaseSlice {
+            anchor_seq: events[last_idx].seq,
+            indices: span,
+        });
+    }
+    slices
+}
+
 fn ordered_turn_ids(events: &[EventRecord]) -> Vec<String> {
     let mut seen = HashSet::new();
     let mut ordered = Vec::new();
@@ -187,10 +247,24 @@ fn ordered_turn_ids(events: &[EventRecord]) -> Vec<String> {
     ordered
 }
 
-fn enclosing_turn_up_to(events: &[EventRecord], anchor_idx: usize) -> Vec<usize> {
+fn enclosing_turn_up_to(
+    events: &[EventRecord],
+    frames: &[Option<Cow<'_, Value>>],
+    anchor_idx: usize,
+) -> Vec<usize> {
+    let anchor_sid = event_session_id(&events[anchor_idx], frames[anchor_idx].as_deref());
     let start_idx = (0..=anchor_idx)
         .rev()
-        .find(|&idx| events[idx].event_name == "turn.started")
+        .find(|&idx| {
+            events[idx].event_name == "turn.started"
+                && match (
+                    &anchor_sid,
+                    event_session_id(&events[idx], frames[idx].as_deref()),
+                ) {
+                    (Some(want), Some(have)) => want == &have,
+                    _ => true,
+                }
+        })
         .unwrap_or(0);
     (start_idx..=anchor_idx).collect()
 }
@@ -201,10 +275,204 @@ fn is_error_event(event: &EventRecord) -> bool {
         || event.attrs.get("error_kind").is_some()
 }
 
-fn build_case(recording: &Recording, slice: &CaseSlice, scrub: bool) -> Value {
+fn event_role(event: &EventRecord) -> Option<&str> {
+    event
+        .attrs
+        .get("role")
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+}
+
+fn event_conn_id(event: &EventRecord) -> Option<&str> {
+    event
+        .attrs
+        .get("conn_id")
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+}
+
+fn is_background_role(role: Option<&str>) -> bool {
+    matches!(role, Some("peek" | "fleet" | "side"))
+}
+
+fn event_session_id(event: &EventRecord, frame: Option<&Value>) -> Option<String> {
+    if let Some(frame) = frame {
+        for pointer in [
+            "/params/session_id",
+            "/params/payload/session_id",
+            "/result/session_id",
+            "/result/ref/session_id",
+            "/result/stored_session_id",
+        ] {
+            if let Some(sid) = frame
+                .pointer(pointer)
+                .and_then(Value::as_str)
+                .filter(|value| !value.is_empty())
+            {
+                return Some(sid.to_owned());
+            }
+        }
+    }
+    event
+        .attrs
+        .get("session_id")
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+}
+
+fn resolve_session_scope(
+    recording: &Recording,
+    frames: &[Option<Cow<'_, Value>>],
+    slice: &CaseSlice,
+) -> SessionScope {
+    let mut scope = SessionScope::default();
+
+    // 1. Prefer the anchor event itself if it is non-background and names a session.
+    if let Some(&anchor_idx) = slice.indices.last() {
+        let ev = &recording.events[anchor_idx];
+        if !is_background_role(event_role(ev))
+            && let Some(sid) = event_session_id(ev, frames[anchor_idx].as_deref())
+        {
+            scope.session_id = Some(sid);
+            scope.conn_id = event_conn_id(ev).map(str::to_owned);
+            scope.role = event_role(ev).map(str::to_owned);
+        }
+    }
+
+    // 2. Otherwise search the slice in reverse, preferring non-background events.
+    if scope.session_id.is_none() {
+        for &idx in slice.indices.iter().rev() {
+            let ev = &recording.events[idx];
+            if is_background_role(event_role(ev)) {
+                continue;
+            }
+            if let Some(sid) = event_session_id(ev, frames[idx].as_deref()) {
+                scope.session_id = Some(sid);
+                scope.conn_id = event_conn_id(ev).map(str::to_owned);
+                scope.role = event_role(ev).map(str::to_owned);
+                break;
+            }
+        }
+    }
+
+    // 3. Fall back to any event in the slice (e.g. a slice explicitly over a side/peek session).
+    if scope.session_id.is_none() {
+        for &idx in slice.indices.iter().rev() {
+            let ev = &recording.events[idx];
+            if let Some(sid) = event_session_id(ev, frames[idx].as_deref()) {
+                scope.session_id = Some(sid);
+                scope.conn_id = event_conn_id(ev).map(str::to_owned);
+                scope.role = event_role(ev).map(str::to_owned);
+                break;
+            }
+        }
+    }
+
+    // 4. If still unknown (e.g. untagged window), look backward to the latest foreground session
+    //    at or before anchor_seq.
+    if scope.session_id.is_none() {
+        for (idx, ev) in recording.events.iter().enumerate().rev() {
+            if ev.seq > slice.anchor_seq || is_background_role(event_role(ev)) {
+                continue;
+            }
+            if let Some(sid) = event_session_id(ev, frames[idx].as_deref()) {
+                scope.session_id = Some(sid);
+                scope.conn_id = event_conn_id(ev).map(str::to_owned);
+                scope.role = event_role(ev).map(str::to_owned);
+                break;
+            }
+        }
+    }
+
+    // 5. Fill in conn_id/role from matching events in the slice when the anchor was a non-wire
+    //    event (such as turn.settled) that carried session_id without conn_id.
+    if scope.conn_id.is_none() {
+        for &idx in slice.indices.iter().rev() {
+            let ev = &recording.events[idx];
+            if is_background_role(event_role(ev)) && !is_background_role(scope.role.as_deref()) {
+                continue;
+            }
+            let sid_ok = match (
+                &scope.session_id,
+                event_session_id(ev, frames[idx].as_deref()),
+            ) {
+                (Some(want), Some(have)) => want == &have,
+                (None, _) => true,
+                (Some(_), None) => false,
+            };
+            if sid_ok && let Some(conn) = event_conn_id(ev) {
+                scope.conn_id = Some(conn.to_owned());
+                if scope.role.is_none() {
+                    scope.role = event_role(ev).map(str::to_owned);
+                }
+                break;
+            }
+        }
+    }
+
+    scope
+}
+
+fn matches_scope(event: &EventRecord, frame: Option<&Value>, scope: &SessionScope) -> bool {
+    let ev_role = event_role(event);
+    let target_bg = is_background_role(scope.role.as_deref());
+    if is_background_role(ev_role) && !target_bg {
+        return false;
+    }
+    if target_bg && ev_role.is_some() && ev_role != scope.role.as_deref() {
+        return false;
+    }
+
+    let ev_sid = event_session_id(event, frame);
+    let ev_conn = event_conn_id(event);
+    let is_wire = matches!(
+        event.event_name.as_str(),
+        "wire.ws.inbound" | "wire.ws.outbound"
+    );
+
+    if let Some(target_sid) = scope.session_id.as_deref() {
+        match ev_sid.as_deref() {
+            Some(sid) => {
+                if sid != target_sid {
+                    return false;
+                }
+                if target_bg
+                    && let (Some(want_conn), Some(have_conn)) = (scope.conn_id.as_deref(), ev_conn)
+                {
+                    return want_conn == have_conn;
+                }
+                true
+            }
+            None => {
+                if is_wire {
+                    scope.conn_id.is_some() && ev_conn == scope.conn_id.as_deref()
+                } else {
+                    match (scope.conn_id.as_deref(), ev_conn) {
+                        (Some(want), Some(have)) => want == have,
+                        _ => true,
+                    }
+                }
+            }
+        }
+    } else {
+        match (scope.conn_id.as_deref(), ev_conn) {
+            (Some(want), Some(have)) => want == have,
+            _ => true,
+        }
+    }
+}
+
+fn build_case(
+    recording: &Recording,
+    frames: &[Option<Cow<'_, Value>>],
+    slice: &CaseSlice,
+    scrub: bool,
+) -> Value {
     let flight_id = &recording.manifest.flight_id;
     let anchor_seq = slice.anchor_seq;
     let case_id = format!("{flight_id}-seq-{anchor_seq}");
+    let scope = resolve_session_scope(recording, frames, slice);
 
     let slice_set: HashSet<usize> = slice.indices.iter().copied().collect();
     let first_slice_seq = slice
@@ -213,19 +481,23 @@ fn build_case(recording: &Recording, slice: &CaseSlice, scrub: bool) -> Value {
         .map(|&idx| recording.events[idx].seq)
         .unwrap_or(anchor_seq);
 
-    // Conversation prefix: all prompt/reply turns strictly before the slice plus the user prompt(s)
-    // within the slice up to anchor_seq (never including events after anchor_seq).
+    // Conversation prefix: only prompts/replies belonging to the selected session/connection up
+    // to anchor_seq (never pulling in another session or peek/fleet traffic).
     let mut conversation_prefix = Vec::new();
     let mut turn_counter = 0u64;
     for (idx, event) in recording.events.iter().enumerate() {
         if event.seq > anchor_seq {
             break;
         }
+        let frame = frames[idx].as_deref();
+        if !matches_scope(event, frame, &scope) {
+            continue;
+        }
         if event.event_name == "turn.started" {
             turn_counter += 1;
         }
         let in_slice = slice_set.contains(&idx);
-        if let Some(prompt_text) = extract_user_prompt(event) {
+        if let Some(prompt_text) = extract_user_prompt(event, frame) {
             if scrub {
                 conversation_prefix.push(json!({
                     "role": "user",
@@ -241,7 +513,7 @@ fn build_case(recording: &Recording, slice: &CaseSlice, scrub: bool) -> Value {
             }
         } else if !in_slice
             && event.seq < first_slice_seq
-            && let Some(reply_text) = extract_assistant_reply(event)
+            && let Some(reply_text) = extract_assistant_reply(event, frame)
         {
             if scrub {
                 conversation_prefix.push(json!({
@@ -259,111 +531,146 @@ fn build_case(recording: &Recording, slice: &CaseSlice, scrub: bool) -> Value {
         }
     }
 
-    // Tool trajectory and outcome inside the selected slice.
+    // Tool trajectory and outcome inside the selected slice, strictly scoped to the session.
     let mut tool_calls: Vec<ToolEntry> = Vec::new();
     let mut status: Option<String> = None;
     let mut outcome: Option<String> = None;
     let mut final_reply: Option<String> = None;
     let mut error_count = 0u64;
+    let mut scoped_event_count = 0usize;
+    let mut saw_terminal = false;
+    let mut saw_partial = false;
     let mut total_tokens: Option<u64> = None;
     let mut cost_usd: Option<f64> = None;
+    let mut authoritative_tokens = false;
+    let mut authoritative_cost = false;
     let mut model: Option<String> = None;
     let mut provider: Option<String> = None;
 
     for &idx in &slice.indices {
         let event = &recording.events[idx];
+        let frame = frames[idx].as_deref();
+        if !matches_scope(event, frame, &scope) {
+            continue;
+        }
+        scoped_event_count += 1;
+        if event.event_name == "turn.settled" {
+            saw_terminal = true;
+        }
         if is_error_event(event) {
             error_count += 1;
         }
-        if let Some((tokens, cost)) = extract_usage_metrics(event) {
-            if tokens.is_some() {
-                total_tokens = tokens;
-            }
-            if cost.is_some() {
-                cost_usd = cost.map(round_cost);
-            }
-        }
-        if event.event_name == "wire.ws.inbound"
-            && let Some(params) = event.attrs.pointer("/frame/params")
+        if let Some(frame) = frame
+            && event.event_name == "wire.ws.inbound"
         {
-            let kind = params.get("type").and_then(Value::as_str).unwrap_or("");
-            let payload = params.get("payload").unwrap_or(&Value::Null);
-            match kind {
-                "tool.start" => {
-                    let tool_id = payload
-                        .get("tool_call_id")
-                        .or_else(|| payload.get("tool_id"))
-                        .and_then(Value::as_str)
-                        .map(str::to_owned);
-                    tool_calls.push(ToolEntry {
-                        step: tool_calls.len() + 1,
-                        tool: tool_name(payload).unwrap_or_else(|| "tool".into()),
-                        tool_id,
-                        args: payload.get("args").cloned(),
-                        result: None,
-                        completed: false,
-                        is_error: false,
-                    });
-                }
-                "tool.complete" => {
-                    let tool_id = payload
-                        .get("tool_call_id")
-                        .or_else(|| payload.get("tool_id"))
-                        .and_then(Value::as_str);
-                    let is_err = payload
-                        .get("is_error")
-                        .and_then(Value::as_bool)
-                        .unwrap_or(false);
-                    if is_err {
-                        error_count += 1;
+            if let Some(usage) = extract_usage_metrics_from_frame(frame) {
+                if let Some(tokens) = usage.total_tokens
+                    && (usage.authoritative || !authoritative_tokens)
+                {
+                    total_tokens = Some(tokens);
+                    if usage.authoritative {
+                        authoritative_tokens = true;
                     }
-                    let matched = tool_calls.iter_mut().rev().find(|entry| {
-                        !entry.completed
-                            && tool_id.is_none_or(|id| entry.tool_id.as_deref() == Some(id))
-                    });
-                    if let Some(entry) = matched {
-                        entry.completed = true;
-                        entry.is_error = is_err;
-                        entry.result = payload.get("result").cloned();
-                    } else {
+                }
+                if let Some(cost) = usage.cost_usd
+                    && (usage.authoritative || !authoritative_cost)
+                {
+                    cost_usd = Some(round_cost(cost));
+                    if usage.authoritative {
+                        authoritative_cost = true;
+                    }
+                }
+                if let Some(m) = usage.model {
+                    model = Some(m);
+                }
+                if let Some(p) = usage.provider {
+                    provider = Some(p);
+                }
+            }
+            if frame.get("method").and_then(Value::as_str) == Some("event")
+                && let Some(params) = frame.get("params")
+            {
+                let kind = params.get("type").and_then(Value::as_str).unwrap_or("");
+                let payload = params.get("payload").unwrap_or(&Value::Null);
+                match kind {
+                    "tool.start" => {
+                        let tool_id = payload
+                            .get("tool_call_id")
+                            .or_else(|| payload.get("tool_id"))
+                            .and_then(Value::as_str)
+                            .map(str::to_owned);
                         tool_calls.push(ToolEntry {
                             step: tool_calls.len() + 1,
                             tool: tool_name(payload).unwrap_or_else(|| "tool".into()),
-                            tool_id: tool_id.map(str::to_owned),
-                            args: None,
-                            result: payload.get("result").cloned(),
-                            completed: true,
-                            is_error: is_err,
+                            tool_id,
+                            args: payload.get("args").map(redact_json_value),
+                            result: None,
+                            completed: false,
+                            is_error: false,
                         });
                     }
-                }
-                "session.usage" => {
-                    if let Some(m) = payload.get("model").and_then(Value::as_str) {
-                        model = Some(m.to_owned());
+                    "tool.complete" => {
+                        let tool_id = payload
+                            .get("tool_call_id")
+                            .or_else(|| payload.get("tool_id"))
+                            .and_then(Value::as_str);
+                        let is_err = payload
+                            .get("is_error")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false);
+                        if is_err {
+                            error_count += 1;
+                        }
+                        let redacted_result = payload.get("result").map(redact_json_value);
+                        let matched = tool_calls.iter_mut().rev().find(|entry| {
+                            !entry.completed
+                                && tool_id.is_none_or(|id| entry.tool_id.as_deref() == Some(id))
+                        });
+                        if let Some(entry) = matched {
+                            entry.completed = true;
+                            entry.is_error = is_err;
+                            entry.result = redacted_result;
+                        } else {
+                            tool_calls.push(ToolEntry {
+                                step: tool_calls.len() + 1,
+                                tool: tool_name(payload).unwrap_or_else(|| "tool".into()),
+                                tool_id: tool_id.map(str::to_owned),
+                                args: None,
+                                result: redacted_result,
+                                completed: true,
+                                is_error: is_err,
+                            });
+                        }
                     }
-                    if let Some(p) = payload.get("provider").and_then(Value::as_str) {
-                        provider = Some(p.to_owned());
+                    "message.complete" => {
+                        saw_terminal = true;
+                        if payload.get("partial").and_then(Value::as_bool) == Some(true) {
+                            saw_partial = true;
+                        }
+                        status = payload
+                            .get("status")
+                            .and_then(Value::as_str)
+                            .map(str::to_owned);
+                        outcome = payload
+                            .get("outcome")
+                            .and_then(Value::as_str)
+                            .map(str::to_owned);
+                        if status.as_deref() == Some("partial") {
+                            saw_partial = true;
+                        }
+                        if status.as_deref() == Some("error")
+                            || outcome.as_deref() == Some("failed")
+                        {
+                            error_count += 1;
+                        }
+                        final_reply = payload
+                            .get("text")
+                            .or_else(|| payload.get("content"))
+                            .and_then(Value::as_str)
+                            .map(str::to_owned);
                     }
+                    _ => {}
                 }
-                "message.complete" => {
-                    status = payload
-                        .get("status")
-                        .and_then(Value::as_str)
-                        .map(str::to_owned);
-                    outcome = payload
-                        .get("outcome")
-                        .and_then(Value::as_str)
-                        .map(str::to_owned);
-                    if status.as_deref() == Some("error") || outcome.as_deref() == Some("failed") {
-                        error_count += 1;
-                    }
-                    final_reply = payload
-                        .get("text")
-                        .or_else(|| payload.get("content"))
-                        .and_then(Value::as_str)
-                        .map(str::to_owned);
-                }
-                _ => {}
             }
         }
     }
@@ -401,14 +708,24 @@ fn build_case(recording: &Recording, slice: &CaseSlice, scrub: bool) -> Value {
     let mut outcome_obj = Map::new();
     outcome_obj.insert(
         "status".into(),
-        json!(normalize_status(status.as_deref(), error_count)),
+        json!(normalize_status(
+            status.as_deref(),
+            error_count,
+            saw_terminal,
+            saw_partial
+        )),
     );
     outcome_obj.insert(
         "outcome".into(),
-        json!(normalize_outcome(outcome.as_deref(), error_count)),
+        json!(normalize_outcome(
+            outcome.as_deref(),
+            error_count,
+            saw_terminal,
+            saw_partial
+        )),
     );
     outcome_obj.insert("error_count".into(), json!(error_count));
-    outcome_obj.insert("event_count".into(), json!(slice.indices.len()));
+    outcome_obj.insert("event_count".into(), json!(scoped_event_count));
     if let Some(tokens) = total_tokens {
         outcome_obj.insert("total_tokens".into(), json!(tokens));
     }
@@ -438,6 +755,8 @@ fn build_case(recording: &Recording, slice: &CaseSlice, scrub: bool) -> Value {
     }
     if error_count > 0 {
         rubric_hints.push("resolve_turn_error".to_owned());
+    } else if saw_partial || !saw_terminal {
+        rubric_hints.push("partial_slice".to_owned());
     } else {
         rubric_hints.push("preserve_clean_completion".to_owned());
     }
@@ -464,11 +783,11 @@ struct ToolEntry {
     is_error: bool,
 }
 
-fn extract_user_prompt(event: &EventRecord) -> Option<String> {
+fn extract_user_prompt(event: &EventRecord, frame: Option<&Value>) -> Option<String> {
     if event.event_name != "wire.ws.outbound" {
         return None;
     }
-    let frame = event.attrs.get("frame")?;
+    let frame = frame?;
     if frame.get("method").and_then(Value::as_str) != Some("prompt.submit") {
         return None;
     }
@@ -478,11 +797,15 @@ fn extract_user_prompt(event: &EventRecord) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn extract_assistant_reply(event: &EventRecord) -> Option<String> {
+fn extract_assistant_reply(event: &EventRecord, frame: Option<&Value>) -> Option<String> {
     if event.event_name != "wire.ws.inbound" {
         return None;
     }
-    let params = event.attrs.pointer("/frame/params")?;
+    let frame = frame?;
+    if frame.get("method").and_then(Value::as_str) != Some("event") {
+        return None;
+    }
+    let params = frame.get("params")?;
     if params.get("type").and_then(Value::as_str) != Some("message.complete") {
         return None;
     }
@@ -493,35 +816,64 @@ fn extract_assistant_reply(event: &EventRecord) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn normalize_status(status: Option<&str>, error_count: u64) -> &'static str {
+fn normalize_status(
+    status: Option<&str>,
+    error_count: u64,
+    saw_terminal: bool,
+    saw_partial: bool,
+) -> &'static str {
     match status {
-        Some("complete") => "complete",
+        Some("complete") if !saw_partial => "complete",
+        Some("partial") => "partial",
         Some("error") => "error",
         Some("interrupted") => "interrupted",
         _ if error_count > 0 => "error",
+        _ if saw_partial || !saw_terminal => "partial",
         _ => "complete",
     }
 }
 
-fn normalize_outcome(outcome: Option<&str>, error_count: u64) -> &'static str {
+fn normalize_outcome(
+    outcome: Option<&str>,
+    error_count: u64,
+    saw_terminal: bool,
+    saw_partial: bool,
+) -> &'static str {
     match outcome {
-        Some("completed") => "completed",
+        Some("completed") if !saw_partial => "completed",
         Some("failed") => "failed",
         Some("cancelled") => "cancelled",
+        Some("partial" | "incomplete") => "incomplete",
         _ if error_count > 0 => "failed",
+        _ if saw_partial || !saw_terminal => "incomplete",
         _ => "completed",
     }
 }
 
-/// Recursively pass every string value and object key through `flight_recorder::redact::redact_text`.
+/// Apply key-aware structured redaction (`flight_recorder::redact::redact_json_value`) and
+/// ensure every remaining object key and string leaf passes `redact_text`.
 pub(crate) fn redact_value(value: Value) -> Value {
+    redact_keys_and_leaves(redact_json_value(&value))
+}
+
+fn redact_keys_and_leaves(value: Value) -> Value {
     match value {
         Value::String(text) => Value::String(redact_text(&text)),
-        Value::Array(items) => Value::Array(items.into_iter().map(redact_value).collect()),
+        Value::Array(items) => {
+            Value::Array(items.into_iter().map(redact_keys_and_leaves).collect())
+        }
         Value::Object(fields) => Value::Object(
             fields
                 .into_iter()
-                .map(|(key, val)| (redact_text(&key), redact_value(val)))
+                .map(|(key, val)| {
+                    let clean_key = redact_text(&key);
+                    let clean_val = if clean_key != key {
+                        Value::String(REDACTED.to_owned())
+                    } else {
+                        redact_keys_and_leaves(val)
+                    };
+                    (clean_key, clean_val)
+                })
                 .collect(),
         ),
         other => other,
@@ -531,20 +883,43 @@ pub(crate) fn redact_value(value: Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use flight_recorder::redact::REDACTED;
 
     #[test]
-    fn redact_value_scrubs_nested_strings_and_object_keys() {
+    fn redact_value_scrubs_nested_strings_object_keys_and_credential_fields() {
         let token = "Bearer synthetic-nested-token";
         let input = json!({
             token: [
-                {"inner": token, "safe": "plain text"}
-            ]
+                {"inner": token}
+            ],
+            "safe_top": "plain text",
+            "args": {
+                "api_key": "opaque-value-without-prefix",
+                "nested": {
+                    "password": "ordinary-words-password",
+                    "access_token": "plain-opaque-token",
+                    "system_prompt": "internal prompt instructions",
+                    "path": "notes.txt"
+                }
+            },
+            "total_tokens": 420
         });
         let output = redact_value(input);
         let serialized = output.to_string();
-        assert!(!serialized.contains(token));
-        assert!(serialized.contains(REDACTED));
+        for leaked in [
+            token,
+            "opaque-value-without-prefix",
+            "ordinary-words-password",
+            "plain-opaque-token",
+            "internal prompt instructions",
+        ] {
+            assert!(!serialized.contains(leaked), "leaked {leaked}: {output}");
+        }
+        assert_eq!(output["args"]["api_key"], REDACTED);
+        assert_eq!(output["args"]["nested"]["password"], REDACTED);
+        assert_eq!(output["args"]["nested"]["access_token"], REDACTED);
+        assert_eq!(output["args"]["nested"]["system_prompt"], REDACTED);
+        assert_eq!(output["args"]["nested"]["path"], "notes.txt");
+        assert_eq!(output["total_tokens"], 420);
         assert!(serialized.contains("plain text"));
     }
 }

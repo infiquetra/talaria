@@ -8,15 +8,17 @@ use crate::{
 };
 use clap::{Args, Parser, Subcommand};
 use flight_recorder::{
-    FlightError, RingPolicy, fixture, perfetto,
+    BundleFiles, EventRecord, FlightError, Manifest, RingPolicy, Severity, fixture, perfetto,
     query::{self, Anchor, Recording, TailOptions, Window},
     scrub,
 };
+use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
+    borrow::Cow,
     collections::HashSet,
     env, fmt, fs,
-    io::{self, Write},
+    io::{self, BufRead, BufReader, Write},
     path::{Path, PathBuf},
     process::ExitCode,
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -392,6 +394,131 @@ fn recording(root: &Path, select: Select) -> Result<Recording, FlightError> {
     Recording::open(dir, m)
 }
 
+#[derive(Deserialize)]
+struct ScrubbedEventRow {
+    seq: u64,
+    ts_ms: u64,
+    #[serde(default)]
+    cause_seq: Option<u64>,
+    #[serde(default)]
+    span_id: Option<u64>,
+    event_name: String,
+    severity: Severity,
+    #[serde(default)]
+    attrs: Value,
+    #[serde(default)]
+    effects: Vec<Value>,
+    #[serde(default)]
+    notices: Vec<Value>,
+    #[serde(default)]
+    errors: Vec<Value>,
+    #[serde(default)]
+    blob_refs: Vec<String>,
+    #[serde(default)]
+    request_id: Option<String>,
+}
+
+impl From<ScrubbedEventRow> for EventRecord {
+    fn from(row: ScrubbedEventRow) -> Self {
+        Self {
+            seq: row.seq,
+            ts_ms: row.ts_ms,
+            cause_seq: row.cause_seq,
+            span_id: row.span_id,
+            event_name: row.event_name,
+            severity: row.severity,
+            attrs: row.attrs,
+            effects: row.effects,
+            notices: row.notices,
+            errors: row.errors,
+            blob_refs: row.blob_refs,
+            request_id: row.request_id,
+        }
+    }
+}
+
+/// Open a flight recording for structural commands (`diff`, `to-eval`), accepting both full
+/// `EventRecord` streams and content-scrubbed event projections (`bundle --scrub-content`).
+///
+/// Returns `(recording, is_scrubbed)` where `is_scrubbed` is true when any row used the
+/// content-scrubbed projection (omitting `notices` / `blob_refs`).
+pub(crate) fn open_structural_recording(
+    dir: PathBuf,
+    manifest: Manifest,
+) -> Result<(Recording, bool), FlightError> {
+    let file = dir.as_path().open_file(Path::new("events.jsonl"))?;
+    let mut reader = BufReader::new(file);
+    let mut buf = Vec::new();
+    let mut events = Vec::new();
+    let mut truncated_tail = false;
+    let mut is_scrubbed = false;
+
+    loop {
+        buf.clear();
+        if reader.read_until(b'\n', &mut buf)? == 0 {
+            break;
+        }
+        if !buf.ends_with(b"\n") {
+            truncated_tail = true;
+            break;
+        }
+        match serde_json::from_slice::<EventRecord>(&buf) {
+            Ok(row) => events.push(row),
+            Err(full_err) => match serde_json::from_slice::<ScrubbedEventRow>(&buf) {
+                Ok(scrubbed) => {
+                    is_scrubbed = true;
+                    events.push(EventRecord::from(scrubbed));
+                }
+                Err(_) if reader.fill_buf()?.is_empty() => {
+                    truncated_tail = true;
+                    break;
+                }
+                Err(_) => return Err(full_err.into()),
+            },
+        }
+    }
+
+    Ok((
+        Recording {
+            dir,
+            manifest,
+            events,
+            truncated_tail,
+        },
+        is_scrubbed,
+    ))
+}
+
+/// Resolve a recorded wire frame from inline `attrs["frame"]` or a digest-referenced blob in
+/// `<recording_dir>/blobs/<digest>`, verifying the SHA-256 digest via `flight_recorder::blobs`.
+pub(crate) fn resolve_wire_frame<'a>(
+    recording_dir: &Path,
+    event: &'a EventRecord,
+) -> Result<Option<Cow<'a, Value>>, FlightCmdError> {
+    if !matches!(
+        event.event_name.as_str(),
+        "wire.ws.inbound" | "wire.ws.outbound"
+    ) {
+        return Ok(None);
+    }
+    if let Some(frame) = event.attrs.get("frame").filter(|value| value.is_object()) {
+        return Ok(Some(Cow::Borrowed(frame)));
+    }
+    if event.blob_refs.is_empty() {
+        return Ok(None);
+    }
+    let blobs_dir = recording_dir.join("blobs");
+    for digest in &event.blob_refs {
+        let bytes = flight_recorder::blobs::read(&blobs_dir, digest)?;
+        if let Ok(value) = serde_json::from_slice::<Value>(&bytes)
+            && value.is_object()
+        {
+            return Ok(Some(Cow::Owned(value)));
+        }
+    }
+    Ok(None)
+}
+
 fn output_path(root: &Path, path: &Path) -> Result<PathBuf, FlightError> {
     let parent = path
         .parent()
@@ -702,9 +829,10 @@ fn execute(cli: Flight) -> Result<ExitCode, FlightCmdError> {
         } => {
             let (dir_a, manifest_a) = query::select(&root, Some(&flight_a))?;
             let (dir_b, manifest_b) = query::select(&root, Some(&flight_b))?;
-            let rec_a = Recording::open(dir_a, manifest_a)?;
-            let rec_b = Recording::open(dir_b, manifest_b)?;
-            let report = flight_diff::compare(&rec_a, &rec_b, include_content);
+            let (rec_a, scrubbed_a) = open_structural_recording(dir_a, manifest_a)?;
+            let (rec_b, scrubbed_b) = open_structural_recording(dir_b, manifest_b)?;
+            let allow_content = include_content && !scrubbed_a && !scrubbed_b;
+            let report = flight_diff::compare(&rec_a, &rec_b, allow_content)?;
             if cli.json {
                 serde_json::to_writer(&mut out, &report.json)?;
                 writeln!(out)?;
@@ -721,7 +849,9 @@ fn execute(cli: Flight) -> Result<ExitCode, FlightCmdError> {
             scrub_content,
             output,
         } => {
-            let r = recording(&root, select)?;
+            let (dir, manifest) = query::select(&root, select.flight_id.as_deref())?;
+            let (r, is_scrubbed) = open_structural_recording(dir, manifest)?;
+            let effective_scrub = scrub_content || is_scrubbed;
             let dest = output_path(&root, &output)?;
             let cases = flight_eval::build_cases(
                 &r,
@@ -733,7 +863,7 @@ fn execute(cli: Flight) -> Result<ExitCode, FlightCmdError> {
                     from_ms: range.from_ms,
                     to_ms: range.to_ms,
                     turn: range.turn.as_deref(),
-                    scrub_content,
+                    scrub_content: effective_scrub,
                 },
             )?;
             write_new(&dest, |file| flight_eval::write_jsonl(file, &cases))?;
@@ -742,7 +872,7 @@ fn execute(cli: Flight) -> Result<ExitCode, FlightCmdError> {
                 json!({
                     "output": dest,
                     "cases": cases.len(),
-                    "scrub_content": scrub_content,
+                    "scrub_content": effective_scrub,
                     "truncated_tail": r.truncated_tail,
                 }),
             )

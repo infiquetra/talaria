@@ -1589,6 +1589,216 @@ mod fork_tests {
     }
 
     #[test]
+    fn fork_binds_persisted_turn_rejects_stale_or_peek_rows_and_surfaces_child_on_model_refusal() {
+        // 1. Valid Hermes PersistedTurn (complete=true, final_assistant_row_id) forks cleanly;
+        //    incomplete turn 2 with interleaved peek traffic is refused instead of reusing turn 1.
+        let home = TempDir::new().unwrap();
+        let store = home.path().join("store");
+        let dir = seed(&store, ID, false);
+        let manifest_path = dir.join("manifest.json");
+        let mut manifest: Value =
+            serde_json::from_reader(File::open(&manifest_path).unwrap()).unwrap();
+        manifest["mode"] = json!("full");
+        manifest["event_count"] = json!(8);
+        manifest["marks"] = json!([]);
+        manifest["first_error_seq"] = Value::Null;
+        fs::write(&manifest_path, manifest.to_string()).unwrap();
+
+        let ev = |seq: u64, name: &str, attrs: Value| {
+            let mut e = row(seq, name, None, attrs);
+            e["severity"] = json!("info");
+            e
+        };
+        write_events(
+            &dir,
+            &[
+                ev(
+                    1,
+                    "turn.started",
+                    json!({"turn_id": "1", "session_id": SOURCE}),
+                ),
+                ev(
+                    2,
+                    "wire.ws.inbound",
+                    json!({"role": "foreground", "conn_id": "fg-1", "frame": {
+                        "jsonrpc": "2.0", "method": "event", "params": {
+                            "type": "message.complete",
+                            "session_id": SOURCE,
+                            "payload": {
+                                "text": "done turn 1",
+                                "persisted_turn": {
+                                    "complete": true,
+                                    "final_assistant_row_id": 305,
+                                    "row_ids": [304, 305],
+                                    "user_row_id": 304
+                                }
+                            }
+                        }
+                    }}),
+                ),
+                ev(
+                    3,
+                    "turn.settled",
+                    json!({"turn_id": "1", "session_id": SOURCE}),
+                ),
+                ev(
+                    4,
+                    "turn.started",
+                    json!({"turn_id": "2", "session_id": SOURCE}),
+                ),
+                ev(
+                    5,
+                    "wire.ws.outbound",
+                    json!({"role": "foreground", "conn_id": "fg-1", "method": "prompt.submit", "frame": {
+                        "jsonrpc": "2.0", "id": 9, "method": "prompt.submit",
+                        "params": {"session_id": SOURCE, "text": "turn 2 question"}
+                    }}),
+                ),
+                // Peek connection on a different session must never supply a row for SOURCE.
+                ev(
+                    6,
+                    "wire.ws.inbound",
+                    json!({"role": "peek", "conn_id": "peek-1", "method": "session.resume", "frame": {
+                        "jsonrpc": "2.0", "id": 10, "result": {
+                            "session_id": "other-session-9",
+                            "messages": [{"row_id": 999, "role": "assistant", "content": "other"}]
+                        }
+                    }}),
+                ),
+                // Incomplete persistence on turn 2 must refuse rather than fall back to row 305.
+                ev(
+                    7,
+                    "wire.ws.inbound",
+                    json!({"role": "foreground", "conn_id": "fg-1", "frame": {
+                        "jsonrpc": "2.0", "method": "event", "params": {
+                            "type": "message.complete",
+                            "session_id": SOURCE,
+                            "payload": {
+                                "text": "partial turn 2",
+                                "persisted_turn": {
+                                    "complete": false,
+                                    "final_assistant_row_id": 402,
+                                    "row_ids": [401, 402],
+                                    "user_row_id": 401
+                                }
+                            }
+                        }
+                    }}),
+                ),
+                ev(
+                    8,
+                    "turn.settled",
+                    json!({"turn_id": "2", "session_id": SOURCE}),
+                ),
+            ],
+        );
+
+        let gw1 = gateway(home.path());
+        refuses(
+            fork(home.path(), &["--at-turn", "2"]),
+            &["mapping", "anchor", "message"],
+        );
+        assert!(gw1.requests("session.mutate").is_empty());
+
+        let doc: Value =
+            serde_json::from_slice(&success(fork(home.path(), &["--at-turn", "1", "--json"])))
+                .unwrap();
+        assert_eq!(doc["forked_session_id"], "child-1");
+        let branches = gw1.requests("session.mutate");
+        assert_eq!(branches.len(), 1);
+        assert_eq!(branches[0].params["payload"]["through_message_id"], 305);
+
+        // 2. If --model is refused AFTER child creation, the error surfaces child-1 + attach hint.
+        let home2 = TempDir::new().unwrap();
+        source_flight(&home2.path().join("store"), "full");
+        let gw2 = gateway(home2.path());
+        gw2.queue_behavior("session.mutate", fork_gateway::Behavior::Normal);
+        gw2.queue_behavior(
+            "session.mutate",
+            fork_gateway::Behavior::Refuse("model_not_available".into()),
+        );
+        let out = fork(home2.path(), &["--at-seq", "8", "--model", MODEL]);
+        assert!(!out.status.success());
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("child-1") && stderr.contains("talaria attach"),
+            "post-branch model refusal dropped child session id: {stderr}"
+        );
+    }
+
+    #[test]
+    fn fork_reads_blob_backed_resume_frame_and_rejects_tampered_blob() {
+        use flight_recorder::{Event, FlightConfig, FlightMode, FlightRedactor, FlightWriter};
+
+        let home = TempDir::new().unwrap();
+        let store = home.path().join("store");
+        let writer = FlightWriter::open(
+            &store,
+            FlightConfig {
+                mode: FlightMode::Full,
+                ..FlightConfig::for_app("talaria", "0.9.5")
+            },
+        );
+        let mut start = Event::new("turn.started");
+        start.attrs = json!({"turn_id": "1", "session_id": SOURCE});
+        writer
+            .enqueue(FlightRedactor::event(start, writer.mode()))
+            .unwrap();
+
+        // Build a > 4,096-byte session.resume reply stored via FlightRedactor::json_blob.
+        let mut large_snapshot = snapshot(2);
+        large_snapshot["messages"][1]["content"] = json!("x".repeat(5_200));
+        let large_frame = json!({"jsonrpc": "2.0", "id": 70, "result": large_snapshot});
+        let mut inbound = Event::new("wire.ws.inbound");
+        inbound.attrs =
+            json!({"role": "foreground", "method": "session.resume", "frame_type": "reply"});
+        let blob = FlightRedactor::json_blob(&large_frame);
+        let blob_digest = blob.digest();
+        writer
+            .enqueue(FlightRedactor::event(inbound, writer.mode()).with_blob(blob))
+            .unwrap();
+
+        let mut settled = Event::new("turn.settled");
+        settled.attrs = json!({"turn_id": "1", "session_id": SOURCE});
+        writer
+            .enqueue(FlightRedactor::event(settled, writer.mode()))
+            .unwrap();
+        writer.finish(0).unwrap();
+        let flight_id = writer.id().unwrap().to_owned();
+
+        let gateway = gateway(home.path());
+        let mut cmd = fork_terminal::talaria(&["flight", "fork", &flight_id], home.path());
+        cmd.env("TALARIA_FLIGHT_DIR", &store)
+            .args(["--at-turn", "1", "--json"])
+            .stdin(Stdio::null());
+        let doc: Value = serde_json::from_slice(&success(fork_terminal::captured(
+            cmd,
+            std::time::Duration::from_secs(15),
+        )))
+        .unwrap();
+        assert_eq!(doc["forked_session_id"], "child-1");
+        let branches = gateway.requests("session.mutate");
+        assert_eq!(branches.len(), 1);
+        assert_eq!(branches[0].params["payload"]["through_message_id"], 202);
+
+        // Tampering with the blob must trigger a checksum refusal before touching the gateway.
+        let blob_path = store.join(&flight_id).join("blobs").join(&blob_digest);
+        let mut corrupted = fs::read(&blob_path).unwrap();
+        corrupted[0] ^= 0xff;
+        fs::write(&blob_path, corrupted).unwrap();
+
+        let mut cmd2 = fork_terminal::talaria(&["flight", "fork", &flight_id], home.path());
+        cmd2.env("TALARIA_FLIGHT_DIR", &store)
+            .args(["--at-turn", "1"])
+            .stdin(Stdio::null());
+        refuses(
+            fork_terminal::captured(cmd2, std::time::Duration::from_secs(15)),
+            &["checksum", "blob"],
+        );
+        assert_eq!(gateway.requests("session.mutate").len(), 1);
+    }
+
+    #[test]
     fn fork_uses_no_raw_gateway_call() {
         for module in ["flight.rs", "flight_fork.rs"] {
             let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -2059,5 +2269,534 @@ mod eval_and_diff {
         assert_eq!(report["deltas"]["duration_ms"], 0);
         assert_eq!(report["deltas"]["total_tokens"], 0);
         assert_eq!(report["deltas"]["cost_usd"].as_f64(), Some(0.0));
+    }
+
+    #[test]
+    fn to_eval_preserves_key_aware_redaction_and_scopes_to_selected_session() {
+        let root = TempDir::new().unwrap();
+        let out = TempDir::new().unwrap();
+        let dir = root.path().join(ID);
+        fs::create_dir_all(&dir).unwrap();
+        let mut file = File::create(dir.join("events.jsonl")).unwrap();
+        let mut seq = 0u64;
+        let mut emit = |name: &str, attrs: Value| {
+            seq += 1;
+            let mut event = row(seq, name, None, attrs);
+            event["ts_ms"] = json!(1_000 + seq);
+            event["severity"] = json!("info");
+            writeln!(file, "{event}").unwrap();
+        };
+
+        // Session A turn (must NOT leak into Session B's eval export).
+        emit(
+            "turn.started",
+            json!({"turn_id": "a-1", "session_id": "sess-a"}),
+        );
+        emit(
+            "wire.ws.outbound",
+            json!({"role": "foreground", "conn_id": "conn-a", "method": "prompt.submit", "frame": {
+                "jsonrpc": "2.0", "id": 1, "method": "prompt.submit",
+                "params": {"session_id": "sess-a", "text": "session A private prompt"}
+            }}),
+        );
+        emit(
+            "wire.ws.inbound",
+            json!({"role": "foreground", "conn_id": "conn-a", "method": "event", "frame": {
+                "jsonrpc": "2.0", "method": "event", "params": {
+                    "session_id": "sess-a", "type": "message.complete",
+                    "payload": {"text": "session A private reply", "status": "complete", "outcome": "completed"}
+                }
+            }}),
+        );
+        emit(
+            "turn.settled",
+            json!({"turn_id": "a-1", "session_id": "sess-a"}),
+        );
+
+        // Session B turn 1 (earlier context for Session B — MUST be retained in prefix).
+        emit(
+            "turn.started",
+            json!({"turn_id": "b-1", "session_id": "sess-b"}),
+        );
+        emit(
+            "wire.ws.outbound",
+            json!({"role": "foreground", "conn_id": "conn-b", "method": "prompt.submit", "frame": {
+                "jsonrpc": "2.0", "id": 2, "method": "prompt.submit",
+                "params": {"session_id": "sess-b", "text": "session B earlier prompt"}
+            }}),
+        );
+        emit(
+            "wire.ws.inbound",
+            json!({"role": "foreground", "conn_id": "conn-b", "method": "event", "frame": {
+                "jsonrpc": "2.0", "method": "event", "params": {
+                    "session_id": "sess-b", "type": "message.complete",
+                    "payload": {"text": "session B earlier reply", "status": "complete", "outcome": "completed"}
+                }
+            }}),
+        );
+        emit(
+            "turn.settled",
+            json!({"turn_id": "b-1", "session_id": "sess-b"}),
+        );
+
+        // Session B turn 2 with interleaved peek traffic and opaque credential fields.
+        emit(
+            "turn.started",
+            json!({"turn_id": "b-2", "session_id": "sess-b"}),
+        );
+        emit(
+            "wire.ws.outbound",
+            json!({"role": "foreground", "conn_id": "conn-b", "method": "prompt.submit", "frame": {
+                "jsonrpc": "2.0", "id": 3, "method": "prompt.submit",
+                "params": {"session_id": "sess-b", "text": "session B target prompt"}
+            }}),
+        );
+        // Interleaved peek tool result for Session A during Session B's turn.
+        emit(
+            "wire.ws.inbound",
+            json!({"role": "peek", "conn_id": "conn-peek", "method": "event", "frame": {
+                "jsonrpc": "2.0", "method": "event", "params": {
+                    "session_id": "sess-a", "type": "tool.complete",
+                    "payload": {"name": "peek_tool", "tool_id": "peek-1", "is_error": false, "result": "peek secret output"}
+                }
+            }}),
+        );
+        emit(
+            "wire.ws.inbound",
+            json!({"role": "foreground", "conn_id": "conn-b", "method": "event", "frame": {
+                "jsonrpc": "2.0", "method": "event", "params": {
+                    "session_id": "sess-b", "type": "tool.start",
+                    "payload": {
+                        "name": "http_fetch", "tool_id": "call-b2",
+                        "args": {
+                            "path": "public-doc.md",
+                            "api_key": "opaque-api-key-val",
+                            "password": "opaque-password-val",
+                            "system_prompt": "hidden system instructions"
+                        }
+                    }
+                }
+            }}),
+        );
+        emit(
+            "wire.ws.inbound",
+            json!({"role": "foreground", "conn_id": "conn-b", "method": "event", "frame": {
+                "jsonrpc": "2.0", "method": "event", "params": {
+                    "session_id": "sess-b", "type": "tool.complete",
+                    "payload": {
+                        "name": "http_fetch", "tool_id": "call-b2", "is_error": false,
+                        "result": {"access_token": "opaque-access-token", "status": "ok"}
+                    }
+                }
+            }}),
+        );
+        emit(
+            "wire.ws.inbound",
+            json!({"role": "foreground", "conn_id": "conn-b", "method": "event", "frame": {
+                "jsonrpc": "2.0", "method": "event", "params": {
+                    "session_id": "sess-b", "type": "message.complete",
+                    "payload": {"text": "session B target reply", "status": "complete", "outcome": "completed"}
+                }
+            }}),
+        );
+        emit(
+            "turn.settled",
+            json!({"turn_id": "b-2", "session_id": "sess-b"}),
+        );
+
+        fs::write(
+            dir.join("manifest.json"),
+            json!({
+                "schema_version": 1, "flight_id": ID, "command": "talaria", "mode": "full",
+                "started_at_ms": 1000, "ended_at_ms": 1000 + seq, "terminal": {"cols": 80, "rows": 24},
+                "app_name": "talaria", "app_version": "0.9.5", "exit_code": 0,
+                "pinned": false, "pin_reasons": [], "dropped_events": 0, "event_count": seq,
+                "first_error_seq": null, "marks": []
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let cases = export(
+            root.path(),
+            ID,
+            &out.path().join("scoped.jsonl"),
+            &["--turn", "b-2"],
+        );
+        assert_eq!(cases.len(), 1);
+        let serialized = cases[0].to_string();
+        assert!(serialized.contains("session B earlier prompt"));
+        assert!(serialized.contains("session B earlier reply"));
+        assert!(serialized.contains("session B target prompt"));
+        assert!(serialized.contains("public-doc.md"));
+        for forbidden in [
+            "session A private prompt",
+            "session A private reply",
+            "peek_tool",
+            "peek secret output",
+            "opaque-api-key-val",
+            "opaque-password-val",
+            "hidden system instructions",
+            "opaque-access-token",
+        ] {
+            assert!(
+                !serialized.contains(forbidden),
+                "leaked {forbidden} into scoped eval: {serialized}"
+            );
+        }
+        let step = &cases[0]["observed_tool_trajectory"][0];
+        assert_eq!(step["args"]["api_key"], REDACTED);
+        assert_eq!(step["args"]["password"], REDACTED);
+        assert_eq!(step["args"]["system_prompt"], REDACTED);
+        assert_eq!(step["result"]["access_token"], REDACTED);
+    }
+
+    #[test]
+    fn diff_redacts_divergence_reasons_sanitizes_terminal_and_renders_include_content() {
+        let root = TempDir::new().unwrap();
+        let secret = "Bearer synthetic-diff-tool-secret";
+        recording(root.path(), ID, false, [PROMPT, ARGUMENT, RESULT, REPLY]);
+        let dir_b = recording(root.path(), OTHER, true, [PROMPT, ARGUMENT, RESULT, REPLY]);
+
+        // Inject a secret + ANSI escape in tool name and an opaque credential key in tool args.
+        let events_path = dir_b.join("events.jsonl");
+        let mut events: Vec<Value> = fs::read_to_string(&events_path)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        events[10]["attrs"]["frame"]["params"]["payload"]["name"] =
+            json!(format!("\u{1b}[31m{secret}\u{1b}[0m"));
+        events[10]["attrs"]["frame"]["params"]["payload"]["args"] =
+            json!({"path": "diverged.txt", "api_key": "opaque-diff-api-key"});
+        let mut stream = File::create(&events_path).unwrap();
+        for event in events {
+            writeln!(stream, "{event}").unwrap();
+        }
+
+        let default_json = json_run(root.path(), &["diff", ID, OTHER, "--json"]);
+        let default_md = String::from_utf8(run(root.path(), &["diff", ID, OTHER])).unwrap();
+        for output in [default_json.to_string(), default_md.clone()] {
+            assert!(!output.contains(secret), "secret leaked: {output}");
+            assert!(
+                !output.contains("opaque-diff-api-key"),
+                "key leaked: {output}"
+            );
+            assert!(
+                !output.contains("diverged.txt"),
+                "content leaked by default: {output}"
+            );
+        }
+        assert!(
+            !default_md.contains('\u{1b}'),
+            "ANSI leaked into markdown: {default_md}"
+        );
+        assert!(
+            default_json["first_divergence"]["reason"]
+                .as_str()
+                .is_some_and(|r| r.contains(REDACTED)),
+            "divergence reason not redacted: {default_json}"
+        );
+
+        let content_md =
+            String::from_utf8(run(root.path(), &["diff", ID, OTHER, "--include-content"])).unwrap();
+        assert!(content_md.contains("Content A:"), "{content_md}");
+        assert!(content_md.contains("Content B:"), "{content_md}");
+        assert!(content_md.contains("diverged.txt"), "{content_md}");
+        assert!(!content_md.contains("opaque-diff-api-key"), "{content_md}");
+        assert!(!content_md.contains(secret), "{content_md}");
+        assert!(!content_md.contains('\u{1b}'), "{content_md}");
+    }
+
+    #[test]
+    fn blob_backed_frames_work_across_eval_and_diff_and_reject_tampered_checksum() {
+        use flight_recorder::{Event, FlightConfig, FlightMode, FlightRedactor, FlightWriter};
+
+        let root = TempDir::new().unwrap();
+        let out = TempDir::new().unwrap();
+        let make_blob_flight = |is_error: bool, result_body: String| -> (String, String) {
+            let writer = FlightWriter::open(
+                root.path(),
+                FlightConfig {
+                    mode: FlightMode::Full,
+                    ..FlightConfig::for_app("talaria", "0.9.5")
+                },
+            );
+            let mut start = Event::new("turn.started");
+            start.attrs = json!({"turn_id": "1", "session_id": "blob-sess"});
+            writer
+                .enqueue(FlightRedactor::event(start, writer.mode()))
+                .unwrap();
+
+            let large_complete = json!({
+                "jsonrpc": "2.0",
+                "method": "event",
+                "params": {
+                    "session_id": "blob-sess",
+                    "type": "tool.complete",
+                    "payload": {
+                        "name": "read_large",
+                        "tool_id": "blob-call-1",
+                        "is_error": is_error,
+                        "result": {
+                            "body": result_body,
+                            "api_key": "opaque-blob-secret"
+                        }
+                    }
+                }
+            });
+            let mut inbound = Event::new("wire.ws.inbound");
+            inbound.attrs = json!({"role": "foreground", "method": "event"});
+            let blob = FlightRedactor::json_blob(&large_complete);
+            let digest = blob.digest();
+            writer
+                .enqueue(FlightRedactor::event(inbound, writer.mode()).with_blob(blob))
+                .unwrap();
+
+            let mut settled = Event::new("turn.settled");
+            settled.attrs = json!({"turn_id": "1", "session_id": "blob-sess"});
+            writer
+                .enqueue(FlightRedactor::event(settled, writer.mode()))
+                .unwrap();
+            writer.finish(0).unwrap();
+            (writer.id().unwrap().to_owned(), digest)
+        };
+
+        let large_text_a = format!("LARGE_BLOB_MARKER_A {}", "a".repeat(5_000));
+        let large_text_b = format!("LARGE_BLOB_MARKER_B {}", "b".repeat(5_000));
+        let (id_a, digest_a) = make_blob_flight(false, large_text_a);
+        let (id_b, _) = make_blob_flight(true, large_text_b);
+
+        let cases = export(
+            root.path(),
+            &id_a,
+            &out.path().join("blob.jsonl"),
+            &["--turn", "1"],
+        );
+        let exported = cases[0].to_string();
+        assert!(exported.contains("LARGE_BLOB_MARKER_A"), "{exported}");
+        assert!(!exported.contains("opaque-blob-secret"), "{exported}");
+
+        let diff = json_run(root.path(), &["diff", &id_a, &id_b, "--json"]);
+        assert_eq!(diff["first_divergence"]["kind"], "tool.complete");
+        assert_eq!(diff["first_divergence"]["b"]["is_error"], true);
+
+        // Corrupt the blob file and verify both to-eval and diff fail on checksum mismatch.
+        let blob_path = root.path().join(&id_a).join("blobs").join(&digest_a);
+        let mut bytes = fs::read(&blob_path).unwrap();
+        bytes[0] ^= 0xff;
+        fs::write(&blob_path, bytes).unwrap();
+
+        let eval_bad = command(root.path())
+            .args(["to-eval", &id_a, "--output"])
+            .arg(out.path().join("bad-blob.jsonl"))
+            .output()
+            .unwrap();
+        assert!(!eval_bad.status.success());
+        assert!(
+            String::from_utf8_lossy(&eval_bad.stderr)
+                .to_lowercase()
+                .contains("checksum")
+        );
+
+        let diff_bad = command(root.path())
+            .args(["diff", &id_a, &id_b, "--json"])
+            .output()
+            .unwrap();
+        assert!(!diff_bad.status.success());
+        assert!(
+            String::from_utf8_lossy(&diff_bad.stderr)
+                .to_lowercase()
+                .contains("checksum")
+        );
+    }
+
+    #[test]
+    fn authoritative_completion_usage_and_unavailable_vs_measured_zero_in_diff_and_eval() {
+        let root = TempDir::new().unwrap();
+        let out = TempDir::new().unwrap();
+        let id_c = "00000000000000000000000000000003";
+
+        let write_usage_flight = |id: &str, mode: &str| {
+            let dir = root.path().join(id);
+            fs::create_dir_all(&dir).unwrap();
+            let mut file = File::create(dir.join("events.jsonl")).unwrap();
+            let mut seq = 0u64;
+            let mut emit = |name: &str, attrs: Value| {
+                seq += 1;
+                let mut e = row(seq, name, None, attrs);
+                e["ts_ms"] = json!(1_000 + seq);
+                e["severity"] = json!("info");
+                writeln!(file, "{e}").unwrap();
+            };
+            emit(
+                "turn.started",
+                json!({"turn_id": "1", "session_id": "fixture-session"}),
+            );
+            match mode {
+                "authoritative" => {
+                    // Earlier estimate overridden by authoritative message.complete.usage.
+                    emit(
+                        "wire.ws.inbound",
+                        json!({"frame": notification("session.usage", json!({
+                            "total_tokens": 100,
+                            "cost_usd": 0.05
+                        }))}),
+                    );
+                    emit(
+                        "wire.ws.inbound",
+                        json!({"frame": notification("message.complete", json!({
+                            "text": "done",
+                            "status": "complete",
+                            "outcome": "completed",
+                            "usage": {
+                                "total": 420,
+                                "input": 300,
+                                "output": 120,
+                                "cost_usd": 0.25,
+                                "model": "claude-sonnet"
+                            }
+                        }))}),
+                    );
+                }
+                "zero" => {
+                    emit(
+                        "wire.ws.inbound",
+                        json!({"frame": notification("message.complete", json!({
+                            "text": "cached",
+                            "status": "complete",
+                            "outcome": "completed",
+                            "usage": {
+                                "total": 0,
+                                "cost_usd": 0.0,
+                                "model": "claude-sonnet"
+                            }
+                        }))}),
+                    );
+                }
+                _ => {
+                    emit(
+                        "wire.ws.inbound",
+                        json!({"frame": notification("message.complete", json!({
+                            "text": "no usage",
+                            "status": "complete",
+                            "outcome": "completed"
+                        }))}),
+                    );
+                }
+            }
+            emit(
+                "turn.settled",
+                json!({"turn_id": "1", "session_id": "fixture-session"}),
+            );
+            fs::write(
+                dir.join("manifest.json"),
+                json!({
+                    "schema_version": 1, "flight_id": id, "command": "talaria", "mode": "full",
+                    "started_at_ms": 1000, "ended_at_ms": 1000 + seq, "terminal": {"cols": 80, "rows": 24},
+                    "app_name": "talaria", "app_version": "0.9.5", "exit_code": 0,
+                    "pinned": false, "pin_reasons": [], "dropped_events": 0, "event_count": seq,
+                    "first_error_seq": null, "marks": []
+                })
+                .to_string(),
+            )
+            .unwrap();
+        };
+
+        write_usage_flight(ID, "authoritative");
+        write_usage_flight(OTHER, "zero");
+        write_usage_flight(id_c, "unavailable");
+
+        let cases = export(
+            root.path(),
+            ID,
+            &out.path().join("auth.jsonl"),
+            &["--turn", "1"],
+        );
+        assert_eq!(cases[0]["observed_outcome"]["total_tokens"], 420);
+        assert_eq!(cases[0]["observed_outcome"]["cost_usd"], 0.25);
+        assert_eq!(cases[0]["observed_outcome"]["model"], "claude-sonnet");
+
+        let diff_a_b = json_run(root.path(), &["diff", ID, OTHER, "--json"]);
+        assert_eq!(diff_a_b["flight_a"]["total_tokens"], 420);
+        assert_eq!(diff_a_b["flight_b"]["total_tokens"], 0);
+        assert_eq!(diff_a_b["deltas"]["total_tokens"], -420);
+        assert_eq!(diff_a_b["deltas"]["cost_usd"], -0.25);
+
+        let diff_b_b = json_run(root.path(), &["diff", OTHER, OTHER, "--json"]);
+        assert_eq!(diff_b_b["deltas"]["total_tokens"], 0);
+        assert_eq!(diff_b_b["deltas"]["cost_usd"].as_f64(), Some(0.0));
+
+        let diff_a_c = json_run(root.path(), &["diff", ID, id_c, "--json"]);
+        assert!(diff_a_c["flight_b"]["total_tokens"].is_null());
+        assert!(diff_a_c["flight_b"]["cost_usd"].is_null());
+        assert!(diff_a_c["deltas"]["total_tokens"].is_null());
+        assert!(diff_a_c["deltas"]["cost_usd"].is_null());
+    }
+
+    #[test]
+    fn scrubbed_event_streams_support_diff_and_to_eval_and_partial_slices_report_partial() {
+        use flate2::read::GzDecoder;
+
+        let root = TempDir::new().unwrap();
+        let out = TempDir::new().unwrap();
+        let dir_a = recording(root.path(), ID, false, [PROMPT, ARGUMENT, RESULT, REPLY]);
+        let dir_b = recording(root.path(), OTHER, true, [PROMPT, ARGUMENT, RESULT, REPLY]);
+
+        // Partial slice without message.complete or turn.settled must report partial/incomplete.
+        let partial = export(
+            root.path(),
+            ID,
+            &out.path().join("partial.jsonl"),
+            &["--from-seq", "1", "--to-seq", "3"],
+        );
+        assert_eq!(partial.len(), 1);
+        assert_eq!(partial[0]["observed_outcome"]["status"], "partial");
+        assert_eq!(partial[0]["observed_outcome"]["outcome"], "incomplete");
+        assert!(
+            partial[0]["rubric_hints"]
+                .as_array()
+                .is_some_and(|hints| hints.iter().any(|h| h == "partial_slice")),
+            "{partial:?}"
+        );
+
+        // Materialize real bundle --scrub-content event streams (omitting notices and blob_refs).
+        for (id, dir) in [(ID, &dir_a), (OTHER, &dir_b)] {
+            let archive = out.path().join(format!("{id}-scrubbed.json.gz"));
+            run(
+                root.path(),
+                &[
+                    "bundle",
+                    id,
+                    "--scrub-content",
+                    "--output",
+                    archive.to_str().unwrap(),
+                ],
+            );
+            let scrubbed: Value =
+                serde_json::from_reader(GzDecoder::new(File::open(&archive).unwrap())).unwrap();
+            let mut file = File::create(dir.join("events.jsonl")).unwrap();
+            for event in scrubbed["events"].as_array().unwrap() {
+                writeln!(file, "{event}").unwrap();
+            }
+        }
+
+        let diff = json_run(root.path(), &["diff", ID, OTHER, "--json"]);
+        assert!(diff["first_divergence"].is_object());
+        assert_eq!(diff["deltas"]["errors"], 1);
+        assert!(!diff.to_string().contains(PROMPT));
+        assert!(!diff.to_string().contains(REPLY));
+
+        let eval_cases = export(
+            root.path(),
+            ID,
+            &out.path().join("from-scrubbed.jsonl"),
+            &[],
+        );
+        assert_eq!(eval_cases.len(), 2);
+        let text = json!(eval_cases).to_string();
+        assert!(!text.contains(PROMPT));
+        assert!(!text.contains(REPLY));
+        assert_eq!(eval_cases[0]["observed_outcome"]["scrubbed"], true);
     }
 }
