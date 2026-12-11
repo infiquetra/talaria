@@ -1,8 +1,12 @@
-// Hermes v0.23.5 commit a428f5344f777ccafe389c79d5b09384abef1437 contract sha256 958d300a402aa050a1b44769ce2e9828a18ce1b1c4414692a24c16de31164608
+// Hermes v1.0.0 commit 2e0157dd930767521e3f9ed1a7f61a7b59a0576d contract sha256 9e4f892b0dc2661890db30c8fffe491a62ac0581141a22fcd3ec444342196c05
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
 pub enum ServerRequest {
     Approval(crate::schemas::ApprovalRequestParams),
     Clarify(crate::schemas::ClarifyRequestParams),
+    DeviceAuthorize(crate::schemas::DeviceAuthorizeRequestParams),
+    DeviceCancel(crate::schemas::DeviceCancelRequestParams),
+    DeviceExec(crate::schemas::DeviceExecRequestParams),
+    DeviceRelease(crate::schemas::DeviceReleaseRequestParams),
     DisplayInstallSudo(crate::schemas::DisplayInstallSudoParams),
     PreviewAct(crate::schemas::PreviewActRequestParams),
     PreviewRead(crate::schemas::ReadRangeRequestParams),
@@ -22,6 +26,16 @@ pub enum ServerRequest {
 pub const REQUIRED_FIELDS: &[(&str, &[&str])] = &[
     ("approval", &["request_id", "session_id"]),
     ("clarify", &["questions", "session_id"]),
+    (
+        "device.authorize",
+        &["device_id", "session_id", "summary", "tool"],
+    ),
+    ("device.cancel", &["device_id", "exec_id", "session_id"]),
+    (
+        "device.exec",
+        &["command", "device_id", "exec_id", "grant", "session_id"],
+    ),
+    ("device.release", &["device_id", "grant", "session_id"]),
     ("display.install.sudo", &["profile_key", "session_id"]),
     ("preview.act", &["action", "session_id"]),
     ("preview.read", &["session_id"]),
@@ -55,6 +69,50 @@ pub mod clarify {
     pub const NAME: &str = "clarify";
     pub type Params = crate::schemas::ClarifyRequestParams;
     pub type Result = crate::schemas::ClarifyResult;
+    pub struct Marker;
+    impl crate::method::Method for Marker {
+        const NAME: &'static str = NAME;
+        type Params = Params;
+        type Result = Result;
+    }
+}
+pub mod device_authorize {
+    pub const NAME: &str = "device.authorize";
+    pub type Params = crate::schemas::DeviceAuthorizeRequestParams;
+    pub type Result = crate::schemas::DeviceAuthorizeResult;
+    pub struct Marker;
+    impl crate::method::Method for Marker {
+        const NAME: &'static str = NAME;
+        type Params = Params;
+        type Result = Result;
+    }
+}
+pub mod device_cancel {
+    pub const NAME: &str = "device.cancel";
+    pub type Params = crate::schemas::DeviceCancelRequestParams;
+    pub type Result = crate::schemas::DeviceCancelResult;
+    pub struct Marker;
+    impl crate::method::Method for Marker {
+        const NAME: &'static str = NAME;
+        type Params = Params;
+        type Result = Result;
+    }
+}
+pub mod device_exec {
+    pub const NAME: &str = "device.exec";
+    pub type Params = crate::schemas::DeviceExecRequestParams;
+    pub type Result = crate::schemas::DeviceExecResult;
+    pub struct Marker;
+    impl crate::method::Method for Marker {
+        const NAME: &'static str = NAME;
+        type Params = Params;
+        type Result = Result;
+    }
+}
+pub mod device_release {
+    pub const NAME: &str = "device.release";
+    pub type Params = crate::schemas::DeviceReleaseRequestParams;
+    pub type Result = crate::schemas::DeviceReleaseResult;
     pub struct Marker;
     impl crate::method::Method for Marker {
         const NAME: &'static str = NAME;

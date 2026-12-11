@@ -51,3 +51,13 @@ schema, avoiding typify's flattened scalar representation.
 Unknown discriminator sites or received
 constrained string types require a deliberate generator change. Schema root
 references include every definition. No method summaries enter generated code.
+
+`postprocess_schemas_rs` also applies `DEFAULT_KEY_OMISSIONS` to generated
+request parameter structs so unset defaults stay off the wire for older gateways
+whose parameter models forbid unknown keys (and for `model.options` flags):
+`ModelOptionsParams.include_unconfigured` and `ModelOptionsParams.refresh`
+(omitted when `false`), `ClientCapabilitiesParams.device` (omitted when
+`Device::Null` via `crate::overrides::is_device_null`),
+`McpServersTestParams.refresh` (omitted when `false`), and
+`CanonicalSubmitParams.hermes_launched` (omitted when `false`). A missing or
+reshaped site fails generation rather than silently emitting the key.

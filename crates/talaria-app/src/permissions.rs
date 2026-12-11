@@ -99,9 +99,7 @@ impl PermissionsService {
             .call_with::<config_get::Marker>(get_params(MODE_KEY, None), options())
             .await
             .map_err(|error| self.classify(&error))?;
-        reply
-            .value
-            .as_deref()
+        word_of(&reply.value)
             .and_then(ApprovalMode::parse)
             .ok_or(CallFailure::Unreadable)
     }
@@ -112,9 +110,7 @@ impl PermissionsService {
             .call_with::<config_get::Marker>(get_params(BYPASS_KEY, Some(session_id)), options())
             .await
             .map_err(|error| self.classify(&error))?;
-        reply
-            .value
-            .as_deref()
+        word_of(&reply.value)
             .and_then(parse_bypass)
             .ok_or(CallFailure::Unreadable)
     }
@@ -122,14 +118,14 @@ impl PermissionsService {
     async fn write_bypass(&self, session_id: &str, off: bool) -> Result<bool, CallFailure> {
         let word = if off { "1" } else { "0" };
         let reply = self.set(BYPASS_KEY, Some(session_id), word).await?;
-        word_of(&reply)
+        word_of(&reply.value)
             .and_then(parse_bypass)
             .ok_or(CallFailure::Unreadable)
     }
 
     async fn write_mode(&self, mode: ApprovalMode) -> Result<ApprovalMode, CallFailure> {
         let reply = self.set(MODE_KEY, None, mode.as_wire()).await?;
-        word_of(&reply)
+        word_of(&reply.value)
             .and_then(ApprovalMode::parse)
             .ok_or(CallFailure::Unreadable)
     }
@@ -180,8 +176,8 @@ fn parse_bypass(word: &str) -> Option<bool> {
 }
 
 /// The result's value when Hermes sent a word; a boolean or nothing is not a word.
-fn word_of(reply: &ConfigSetResult) -> Option<&str> {
-    match &reply.value {
+fn word_of(value: &Value) -> Option<&str> {
+    match value {
         Value::String(word) => Some(word),
         Value::Boolean(_) | Value::Null => None,
     }

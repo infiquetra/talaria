@@ -78,7 +78,11 @@ impl AutomationService {
                     .client
                     .call_with::<config_get::Marker>(params, options)
                     .await
-                    .map(|reply| reply.value)
+                    .map(|reply| match reply.value {
+                        hermes_contract::schemas::Value::String(text) => Some(text),
+                        hermes_contract::schemas::Value::Boolean(_)
+                        | hermes_contract::schemas::Value::Null => None,
+                    })
                     .map_err(read_failure);
                 Some(AutomationEvent::ModeRead {
                     session_id,
