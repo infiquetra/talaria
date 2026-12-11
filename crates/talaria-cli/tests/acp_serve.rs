@@ -296,7 +296,7 @@ impl Rig {
                 "admission_id": admission,
                 "content": text,
                 "outcome": outcome,
-                "status": if outcome == "cancelled" { "interrupted" } else { "completed" },
+                "status": if outcome == "cancelled" { "interrupted" } else { "complete" },
             }),
         ));
     }

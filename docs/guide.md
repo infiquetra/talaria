@@ -100,6 +100,8 @@ talaria -p "Explain this project" --output-format json --timeout 60
 
 These calls use the gateway and may incur model costs. The print command exits 0 on completion, 1 on failure or unknown outcome, 2 for usage, 3 when input is required, 4 when the turn did not start, 124 on timeout, and 129, 130 or 143 on a signal. See [print results](formats/print-result-v1.md). A status-line command is described in [configuration](configuration.md).
 
+Editors that speak the Agent Client Protocol (Zed, JetBrains IDEs, and Neovim) can attach to local or remote Hermes gateways over stdio through `talaria acp serve`. See the [ACP editor bridge](acp-bridge.md) guide for editor configurations, capability negotiation, and flight recording metadata.
+
 ## When something goes wrong
 
 To investigate a recorded session, list the flights and inspect the chain of events that led to the first error. For a bookmarked problem, use `--at-mark` in place of `--around-error`.
