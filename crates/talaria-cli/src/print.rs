@@ -17,6 +17,24 @@ use crate::args::Cli;
 
 /// Run one headless turn, write its output, and return the exit code.
 pub fn run_print(cli: &Cli, started: Instant) -> u8 {
+    run_print_inner(cli, started, None)
+}
+
+/// Validate print arguments and prompt input first, then emit a missing-target exit-4 result in
+/// the requested output format when no Hermes target is available.
+pub fn run_print_missing_target(cli: &Cli, started: Instant, what: &str, next_step: &str) -> u8 {
+    run_print_inner(
+        cli,
+        started,
+        Some(LaunchFailure {
+            what: what.to_owned(),
+            next_step: next_step.to_owned(),
+            exit_code: 4,
+        }),
+    )
+}
+
+fn run_print_inner(cli: &Cli, started: Instant, missing_target: Option<LaunchFailure>) -> u8 {
     if let Err(error) = crate::args::validate_print_options(cli) {
         return usage(&error.what, &error.next_step);
     }
@@ -104,6 +122,9 @@ pub fn run_print(cli: &Cli, started: Instant) -> u8 {
         drop(tx);
         let home = hermes_client::default_home();
         if cli.input_format.as_deref() == Some("stream-json") {
+            if let Some(failure) = missing_target {
+                return write_result(&failed_before_open(failure), options.format);
+            }
             let source = StreamSource::Lines(spawn_input_reader(io::stdin(), INPUT_QUEUE));
             return run_stream(&launch, &options, source, &home, started, stops, HeadlessTimings::default(), io::stdout()).await;
         }
@@ -125,6 +146,9 @@ pub fn run_print(cli: &Cli, started: Instant) -> u8 {
             Ok(text) => text,
             Err(error) => return prompt_error(error),
         };
+        if let Some(failure) = missing_target {
+            return write_result(&failed_before_open(failure), options.format);
+        }
         if options.format == OutputFormat::StreamJson {
             return run_stream(&launch, &options, StreamSource::Prompt(text), &home, started, stops, HeadlessTimings::default(), io::stdout()).await;
         }

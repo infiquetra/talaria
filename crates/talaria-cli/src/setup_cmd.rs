@@ -4,7 +4,7 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, IsTerminal, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use clap::Parser;
 use hermes_client::remote::{RemoteConfig, RemoteName, TokenStore};
@@ -14,16 +14,14 @@ use hermes_client::{
     handshake, mint_ticket,
 };
 use hermes_contract::methods::legacy::model_options;
-use hermes_contract::schemas::ModelOptionsParams;
+use hermes_contract::schemas::{ModelOptionProvider, ModelOptionsParams};
 use talaria_app::bg::{
     LaunchError, LaunchOutcome, exit_code as bg_exit_code, render_json as render_bg_json,
     render_text as render_bg_text,
 };
 use talaria_app::config::HermesConfig;
-use talaria_app::failure::LaunchFailure;
-use talaria_app::headless::OutputFormat;
-use talaria_app::headless::output::{render_json, render_stderr, render_text_stdout};
-use talaria_app::headless::run::failed_before_open;
+use talaria_app::failure::{self, LaunchFailure};
+use talaria_app::headless::input::{MAX_STDIN_BYTES, PromptError, assemble_prompt};
 
 use crate::args::Cli;
 
@@ -40,6 +38,9 @@ pub struct SetupArgs {
     /// Verify the resolved Hermes target without changing files or prompting.
     #[arg(long)]
     pub check: bool,
+    /// Hermes profile to verify or configure providers for.
+    #[arg(long)]
+    pub profile: Option<String>,
     /// Paste the callback URL during remote sign-in instead of using a local listener.
     #[arg(long)]
     pub paste: bool,
@@ -82,6 +83,32 @@ pub fn parse(args: &[String]) -> Result<SetupArgs, clap::Error> {
     SetupArgs::try_parse_from(
         std::iter::once("talaria setup".to_owned()).chain(args.iter().skip(1).cloned()),
     )
+}
+
+/// True when `HERMES_HOME` is explicitly set to an existing directory that does not contain a
+/// non-socket bogus gateway marker. Used so non-terminal interactive launches directed at an
+/// explicit local home still report the standard terminal-required usage error.
+#[must_use]
+pub fn has_explicit_existing_hermes_home_clean() -> bool {
+    if !has_hermes_home_env() {
+        return false;
+    }
+    let home = hermes_client::default_home();
+    let Ok(meta) = fs::symlink_metadata(&home) else {
+        return false;
+    };
+    if !meta.is_dir() {
+        return false;
+    }
+    let sock = home.join("gateway.sock");
+    if fs::symlink_metadata(&sock).is_ok() && !is_unix_socket(&sock) {
+        return false;
+    }
+    let pointer = home.join("gateway.sock.path");
+    if fs::symlink_metadata(&pointer).is_ok() && !gateway_socket_available(&home) {
+        return false;
+    }
+    true
 }
 
 /// True when `HERMES_HOME` is set to a non-empty value.
@@ -148,25 +175,28 @@ pub fn resolve_startup_target(hermes: &HermesConfig, explicit_local: bool) -> Ta
         };
     }
 
-    if has_hermes_home_env() {
-        return TargetResolution::Local;
-    }
-
     let effective_home = effective_hermes_home(hermes.home.as_deref());
-    if gateway_marker_present(&effective_home) {
+    if gateway_socket_available(&effective_home) {
         return TargetResolution::Local;
     }
 
-    let home_ok = hermes.home.as_deref().is_none_or(Path::is_dir);
+    let explicit_home_ok = if has_hermes_home_env() {
+        effective_home.is_dir()
+    } else {
+        hermes.home.as_deref().is_none_or(Path::is_dir)
+    };
     let binary_ok = match hermes.binary.as_deref() {
         Some(configured) => resolve_configured_binary(configured).is_some(),
         None => find_executable_on_path("hermes").is_some(),
     };
-    if binary_ok && home_ok {
+    if binary_ok && explicit_home_ok {
         return TargetResolution::Local;
     }
 
-    let reason = if hermes.binary.is_some() || hermes.home.is_some() {
+    let reason = if has_hermes_home_env() {
+        "the Hermes home selected by HERMES_HOME is not available and no Hermes executable was found."
+            .to_owned()
+    } else if hermes.binary.is_some() || hermes.home.is_some() {
         "the configured Hermes target in ~/.talaria/config.toml is not available.".to_owned()
     } else {
         "no local Hermes installation or default remote gateway is configured.".to_owned()
@@ -175,29 +205,69 @@ pub fn resolve_startup_target(hermes: &HermesConfig, explicit_local: bool) -> Ta
 }
 
 /// Emit a missing-target remediation error through the caller's expected output format (`-p`
-/// text/JSON/stream-json, `--bg` text/JSON, or standard two-line stderr).
-pub fn emit_missing_target_error(cli: &Cli, reason: &str) -> u8 {
+/// text/JSON/stream-json, `--bg` text/JSON, or standard two-line stderr), preserving input usage
+/// validation errors ahead of exit-4 missing-target results.
+pub fn emit_missing_target_error(cli: &Cli, started: Instant, reason: &str) -> u8 {
     let next_step = "Run `talaria setup` in an interactive terminal to configure Hermes or connect a remote gateway.";
     if cli.print {
-        let format = match cli.output_format.as_deref() {
-            Some("json") => OutputFormat::Json,
-            Some("stream-json") => OutputFormat::StreamJson,
-            _ => OutputFormat::Text,
-        };
-        let result = failed_before_open(LaunchFailure {
-            what: reason.to_owned(),
-            next_step: next_step.to_owned(),
-            exit_code: 4,
-        });
-        let stdout = match format {
-            OutputFormat::Text => render_text_stdout(&result, io::stdout().is_terminal()),
-            OutputFormat::Json | OutputFormat::StreamJson => render_json(&result).into_bytes(),
-        };
-        let _ = io::stdout().lock().write_all(&stdout);
-        let _ = io::stderr().lock().write_all(&render_stderr(&result));
-        return result.exit_code;
+        return crate::print::run_print_missing_target(cli, started, reason, next_step);
     }
     if cli.bg {
+        let launch = match cli.clone().into_launch() {
+            Ok(launch) => launch,
+            Err(error) => {
+                let failure = LaunchFailure::from(error);
+                let _ = io::stderr().lock().write_all(failure.render().as_bytes());
+                return 2;
+            }
+        };
+        let preflight = if launch.folder.is_dir() {
+            launch
+                .record
+                .as_deref()
+                .map(talaria_app::app::check_record_path)
+                .transpose()
+                .map(|_| ())
+        } else {
+            Err(failure::folder_unreadable())
+        };
+        if let Err(failure) = preflight {
+            let _ = io::stderr().lock().write_all(failure.render().as_bytes());
+            return failure.exit_code;
+        }
+        let bytes = if io::stdin().is_terminal() {
+            None
+        } else {
+            let mut bytes = Vec::new();
+            match io::stdin()
+                .lock()
+                .take((MAX_STDIN_BYTES + 1) as u64)
+                .read_to_end(&mut bytes)
+            {
+                Ok(_) => Some(bytes),
+                Err(_) => {
+                    let _ = io::stderr().lock().write_all(
+                        b"talaria: talaria --bg: standard input could not be read.\nNext step: Run talaria --help.\n",
+                    );
+                    return 2;
+                }
+            }
+        };
+        if let Err(error) = assemble_prompt(cli.prompt.as_deref(), bytes.as_deref()) {
+            let what = match error {
+                PromptError::Empty => {
+                    "talaria --bg needs a prompt: pass it as an argument or on standard input."
+                }
+                PromptError::StdinTooLarge | PromptError::PromptTooLarge => {
+                    "talaria --bg: the prompt is larger than 1 MiB."
+                }
+                PromptError::NotUtf8 => "talaria --bg: standard input is not valid UTF-8.",
+            };
+            let _ = io::stderr()
+                .lock()
+                .write_all(format!("talaria: {what}\nNext step: Run talaria --help.\n").as_bytes());
+            return 2;
+        }
         let json = cli.output_format.as_deref() == Some("json");
         let outcome = LaunchOutcome::NotStarted {
             error: LaunchError {
@@ -227,9 +297,58 @@ pub fn emit_missing_target_error(cli: &Cli, reason: &str) -> u8 {
     failure.exit_code
 }
 
-fn gateway_marker_present(home: &Path) -> bool {
-    fs::symlink_metadata(home.join("gateway.sock")).is_ok()
-        || fs::symlink_metadata(home.join("gateway.sock.path")).is_ok()
+fn is_unix_socket(path: &Path) -> bool {
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return false;
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::FileTypeExt;
+        meta.file_type().is_socket()
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = meta;
+        false
+    }
+}
+
+fn gateway_socket_available(home: &Path) -> bool {
+    let Ok(home_meta) = fs::symlink_metadata(home) else {
+        return false;
+    };
+    if !home_meta.is_dir() {
+        return false;
+    }
+    if is_unix_socket(&home.join("gateway.sock")) {
+        return true;
+    }
+    let pointer = home.join("gateway.sock.path");
+    let Ok(ptr_meta) = fs::symlink_metadata(&pointer) else {
+        return false;
+    };
+    if !ptr_meta.is_file() {
+        return false;
+    }
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32);
+    }
+    let Ok(file) = opts.open(&pointer) else {
+        return false;
+    };
+    let mut bytes = Vec::new();
+    if file.take(4097).read_to_end(&mut bytes).is_err() || bytes.len() > 4096 {
+        return false;
+    }
+    let Ok(text) = std::str::from_utf8(&bytes) else {
+        return false;
+    };
+    let target = Path::new(text.trim());
+    target.is_absolute() && is_unix_socket(target)
 }
 
 fn resolve_configured_binary(program: &Path) -> Option<PathBuf> {
@@ -288,7 +407,7 @@ pub fn run(args: &[String]) -> u8 {
         }
     };
     if parsed.check {
-        return run_check();
+        return run_check(parsed.profile.as_deref());
     }
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
         eprintln!(
@@ -305,9 +424,10 @@ pub fn run(args: &[String]) -> u8 {
 }
 
 /// Entry point for bare-TTY auto-entry when neither local Hermes nor `default_remote` resolves.
-pub fn run_auto_entry() -> SetupOutcome {
+pub fn run_auto_entry(profile: &str) -> SetupOutcome {
     let args = SetupArgs {
         check: false,
+        profile: Some(profile.to_owned()),
         paste: false,
         no_browser: false,
     };
@@ -337,7 +457,7 @@ fn build_runtime() -> Result<tokio::runtime::Runtime, String> {
 
 /// Strictly read-only check of the resolved Hermes target. Writes nothing in `~/.hermes` or
 /// `~/.talaria` and never reads or suggests environment-variable credentials.
-fn run_check() -> u8 {
+fn run_check(requested_profile: Option<&str>) -> u8 {
     let hermes = load_user_hermes_config();
     let runtime = match build_runtime() {
         Ok(rt) => rt,
@@ -347,11 +467,12 @@ fn run_check() -> u8 {
         }
     };
     if !has_hermes_home_env()
+        && requested_profile.is_none()
         && let Some(remote_name) = hermes.default_remote.as_deref()
     {
         return runtime.block_on(check_remote_target(remote_name));
     }
-    runtime.block_on(check_local_target(&hermes))
+    runtime.block_on(check_local_target(&hermes, requested_profile))
 }
 
 async fn check_remote_target(remote_name: &str) -> u8 {
@@ -378,7 +499,7 @@ async fn check_remote_target(remote_name: &str) -> u8 {
     if report.ok { 0 } else { 1 }
 }
 
-async fn check_local_target(hermes: &HermesConfig) -> u8 {
+async fn check_local_target(hermes: &HermesConfig, requested_profile: Option<&str>) -> u8 {
     let home = effective_hermes_home(hermes.home.as_deref());
     let program_found = match hermes.binary.as_deref() {
         Some(path) => resolve_configured_binary(path).is_some(),
@@ -390,6 +511,12 @@ async fn check_local_target(hermes: &HermesConfig) -> u8 {
     };
     match discover_with(&home, &options).await {
         Ok(endpoint) => {
+            if let Some(profile_name) = requested_profile.map(str::trim).filter(|p| !p.is_empty())
+                && let Err(err) = endpoint.resolve_profile(profile_name)
+            {
+                eprintln!("talaria setup --check: {err}");
+                return 1;
+            }
             let profiles: Vec<&str> = endpoint
                 .profiles()
                 .iter()
@@ -425,6 +552,12 @@ async fn check_local_target(hermes: &HermesConfig) -> u8 {
 }
 
 fn run_interactive(args: &SetupArgs, will_enter_session: bool) -> SetupOutcome {
+    let requested_profile = args
+        .profile
+        .as_deref()
+        .map(str::trim)
+        .filter(|profile| !profile.is_empty())
+        .unwrap_or("default");
     loop {
         println!();
         println!("Talaria setup");
@@ -437,12 +570,12 @@ fn run_interactive(args: &SetupArgs, will_enter_session: bool) -> SetupOutcome {
             return SetupOutcome::Aborted(1);
         };
         match choice.trim() {
-            "1" => match flow_install_local(will_enter_session) {
+            "1" => match flow_install_local(will_enter_session, requested_profile) {
                 InstallStep::Completed(outcome) => return outcome,
                 InstallStep::Cancelled => continue,
             },
-            "2" => return flow_custom_local(will_enter_session),
-            "3" => return flow_remote(args),
+            "2" => return flow_custom_local(will_enter_session, requested_profile),
+            "3" => return flow_remote(args, requested_profile),
             "" => continue,
             _ => {
                 println!("Please enter 1, 2, or 3.");
@@ -456,7 +589,7 @@ enum InstallStep {
     Cancelled,
 }
 
-fn flow_install_local(will_enter_session: bool) -> InstallStep {
+fn flow_install_local(will_enter_session: bool, requested_profile: &str) -> InstallStep {
     println!();
     println!("Talaria will run the upstream Hermes installer:");
     println!("  {UPSTREAM_INSTALL_CMD}");
@@ -548,10 +681,15 @@ fn flow_install_local(will_enter_session: bool) -> InstallStep {
     match runtime.block_on(discover_with(&effective_home, &options)) {
         Ok(endpoint) => {
             println!("Hermes gateway is ready.");
-            let readiness = runtime.block_on(check_provider_readiness(&effective_home, &endpoint));
+            let readiness = runtime.block_on(check_provider_readiness(
+                &effective_home,
+                &endpoint,
+                requested_profile,
+            ));
             handle_provider_readiness(
                 readiness,
                 Some((&binary, &effective_home)),
+                requested_profile,
                 &runtime,
                 &endpoint,
                 will_enter_session,
@@ -582,7 +720,7 @@ fn locate_installed_hermes(user_home: &Path) -> Option<PathBuf> {
     .find(|candidate| is_executable_file(candidate))
 }
 
-fn flow_custom_local(will_enter_session: bool) -> SetupOutcome {
+fn flow_custom_local(will_enter_session: bool, requested_profile: &str) -> SetupOutcome {
     let user_home = match user_home_dir() {
         Ok(home) => home,
         Err(err) => {
@@ -669,10 +807,15 @@ fn flow_custom_local(will_enter_session: bool) -> SetupOutcome {
     match runtime.block_on(discover_with(&effective_home, &options)) {
         Ok(endpoint) => {
             println!("Adopted existing Hermes gateway.");
-            let readiness = runtime.block_on(check_provider_readiness(&effective_home, &endpoint));
+            let readiness = runtime.block_on(check_provider_readiness(
+                &effective_home,
+                &endpoint,
+                requested_profile,
+            ));
             handle_provider_readiness(
                 readiness,
                 Some((&effective_binary, &effective_home)),
+                requested_profile,
                 &runtime,
                 &endpoint,
                 will_enter_session,
@@ -693,7 +836,7 @@ fn flow_custom_local(will_enter_session: bool) -> SetupOutcome {
     }
 }
 
-fn flow_remote(args: &SetupArgs) -> SetupOutcome {
+fn flow_remote(args: &SetupArgs, requested_profile: &str) -> SetupOutcome {
     let user_home = match user_home_dir() {
         Ok(home) => home,
         Err(err) => {
@@ -799,7 +942,8 @@ fn flow_remote(args: &SetupArgs) -> SetupOutcome {
         }
     };
 
-    // Re-verify write destination immediately before writing credentials or remotes.toml.
+    // Re-verify write destination immediately before writing credentials or remotes.toml, and
+    // commit the remote definition, tokens, and destination binding atomically under a lock.
     let verified_talaria_home = match validate_talaria_write_dir(&raw_talaria_home, &protected) {
         Ok(dir) => dir,
         Err(err) => {
@@ -807,12 +951,8 @@ fn flow_remote(args: &SetupArgs) -> SetupOutcome {
             return SetupOutcome::Aborted(1);
         }
     };
-    if let Err(err) = crate::remote::upsert_remote(&verified_talaria_home, config.clone()) {
-        eprintln!("talaria setup: {err}");
-        return SetupOutcome::Aborted(1);
-    }
     if let Err(err) =
-        crate::remote::save_remote_tokens(&verified_talaria_home, config.name.clone(), &tokens)
+        crate::remote::commit_paired_remote(&verified_talaria_home, config.clone(), &tokens)
     {
         eprintln!("talaria setup: {err}");
         return SetupOutcome::Aborted(1);
@@ -834,7 +974,12 @@ fn flow_remote(args: &SetupArgs) -> SetupOutcome {
     );
 
     let store = TokenStore::new(&verified_talaria_home, config.name.clone());
-    match runtime.block_on(check_remote_provider_readiness(&config, &store)) {
+    match runtime.block_on(check_remote_provider_readiness(
+        &verified_talaria_home,
+        &config,
+        &store,
+        requested_profile,
+    )) {
         RemoteReadiness::Ready {
             profiles,
             providers: 0,
@@ -865,18 +1010,40 @@ fn flow_remote(args: &SetupArgs) -> SetupOutcome {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum ProviderReadiness {
     Ready(usize),
     NoneAuthenticated,
     Unavailable(String),
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum RemoteReadiness {
     Ready {
         profiles: Vec<String>,
         providers: usize,
     },
     Unavailable(String),
+}
+
+/// Count providers explicitly reported as authenticated (`Some(true)`). When zero providers are
+/// confirmed authenticated and at least one omits `authenticated` (`None`), report readiness as
+/// unknown rather than counting omitted entries as authenticated or claiming confirmed zero.
+fn classify_provider_auth(providers: &[ModelOptionProvider]) -> Result<usize, String> {
+    let authenticated = providers
+        .iter()
+        .filter(|provider| provider.authenticated == Some(true))
+        .count();
+    if authenticated > 0 {
+        return Ok(authenticated);
+    }
+    if providers
+        .iter()
+        .any(|provider| provider.authenticated.is_none())
+    {
+        return Err("gateway did not report provider authentication status".to_owned());
+    }
+    Ok(0)
 }
 
 struct RemoteListProfiles;
@@ -888,9 +1055,14 @@ impl hermes_contract::method::Method for RemoteListProfiles {
 impl hermes_contract::native::NativeMethod for RemoteListProfiles {}
 
 async fn check_remote_provider_readiness(
+    talaria_home: &Path,
     cfg: &RemoteConfig,
     store: &TokenStore,
+    requested_profile: &str,
 ) -> RemoteReadiness {
+    if let Err(err) = crate::remote::verify_token_destination(talaria_home, cfg) {
+        return RemoteReadiness::Unavailable(err);
+    }
     let ticket = match hermes_client::remote::ws_ticket::mint_ws_ticket(cfg, store).await {
         Ok(ticket) => ticket,
         Err(err) => return RemoteReadiness::Unavailable(err.to_string()),
@@ -899,51 +1071,63 @@ async fn check_remote_provider_readiness(
         Ok(connection) => connection,
         Err(err) => return RemoteReadiness::Unavailable(err.to_string()),
     };
-    let hs = match handshake(&mut connection).await {
-        Ok(hs) => hs,
-        Err(err) => return RemoteReadiness::Unavailable(err.to_string()),
-    };
-    let active_profile = if hs.describe.profile_id.trim().is_empty() {
-        "default".to_owned()
-    } else {
-        crate::remote::visible(&hs.describe.profile_id)
-    };
+    if let Err(err) = handshake(&mut connection).await {
+        return RemoteReadiness::Unavailable(err.to_string());
+    }
     let (client, _inbound) = Client::start(connection.into_parts());
-    let mut profiles: Vec<String> = client
+    let roster_result = client
         .call_with::<RemoteListProfiles>(
             serde_json::json!({}),
             CallOptions {
                 timeout: Some(Duration::from_secs(5)),
             },
         )
-        .await
-        .ok()
-        .and_then(|value| {
-            value
-                .get("profiles")
-                .and_then(serde_json::Value::as_array)
-                .map(|items| {
-                    items
-                        .iter()
-                        .filter_map(|item| {
-                            item.get("name")
-                                .or_else(|| item.get("id"))
-                                .and_then(serde_json::Value::as_str)
-                                .map(crate::remote::visible)
-                                .filter(|name| !name.is_empty())
-                        })
-                        .collect::<Vec<_>>()
-                })
-        })
-        .unwrap_or_default();
-    if profiles.is_empty() {
-        profiles.push(active_profile.clone());
-    }
-    let probe_profile = profiles
+        .await;
+    let profiles: Vec<String> = match roster_result {
+        Ok(value) => match value.get("profiles").and_then(serde_json::Value::as_array) {
+            Some(items) => {
+                let parsed: Vec<String> = items
+                    .iter()
+                    .filter_map(|item| {
+                        item.get("name")
+                            .or_else(|| item.get("id"))
+                            .and_then(serde_json::Value::as_str)
+                            .map(crate::remote::visible)
+                            .filter(|name| !name.is_empty())
+                    })
+                    .collect();
+                if parsed.is_empty() {
+                    client.close().await;
+                    return RemoteReadiness::Unavailable(
+                        "the remote gateway reported no served profiles".to_owned(),
+                    );
+                }
+                parsed
+            }
+            None => {
+                client.close().await;
+                return RemoteReadiness::Unavailable(
+                    "the remote gateway returned an invalid profile roster".to_owned(),
+                );
+            }
+        },
+        Err(err) => {
+            client.close().await;
+            return RemoteReadiness::Unavailable(format!("could not list served profiles ({err})"));
+        }
+    };
+    let wanted = requested_profile.trim();
+    let Some(probe_profile) = profiles
         .iter()
-        .find(|name| name.as_str() == "default")
+        .find(|name| name.eq_ignore_ascii_case(wanted))
         .cloned()
-        .unwrap_or(active_profile);
+    else {
+        client.close().await;
+        return RemoteReadiness::Unavailable(format!(
+            "profile \"{}\" is not served by the remote gateway",
+            crate::remote::visible(wanted)
+        ));
+    };
     let response = client
         .call_with::<model_options::Marker>(
             ModelOptionsParams {
@@ -960,32 +1144,25 @@ async fn check_remote_provider_readiness(
         .await;
     client.close().await;
     match response {
-        Ok(catalogue) => {
-            let count = catalogue
-                .providers
-                .iter()
-                .filter(|provider| provider.authenticated != Some(false))
-                .count();
-            RemoteReadiness::Ready {
+        Ok(catalogue) => match classify_provider_auth(&catalogue.providers) {
+            Ok(count) => RemoteReadiness::Ready {
                 profiles,
                 providers: count,
-            }
-        }
+            },
+            Err(reason) => RemoteReadiness::Unavailable(reason),
+        },
         Err(err) => RemoteReadiness::Unavailable(err.to_string()),
     }
 }
 
-async fn check_provider_readiness(home: &Path, endpoint: &Endpoint) -> ProviderReadiness {
-    let profile = match endpoint.resolve_profile("default") {
+async fn check_provider_readiness(
+    home: &Path,
+    endpoint: &Endpoint,
+    requested_profile: &str,
+) -> ProviderReadiness {
+    let profile = match endpoint.resolve_profile(requested_profile) {
         Ok(profile) => profile,
-        Err(_) => match endpoint.profiles().first() {
-            Some(first) => first.id.clone(),
-            None => {
-                return ProviderReadiness::Unavailable(
-                    "the gateway reported no served profiles".to_owned(),
-                );
-            }
-        },
+        Err(err) => return ProviderReadiness::Unavailable(err.to_string()),
     };
     let ticket = match mint_ticket(
         home,
@@ -1007,6 +1184,7 @@ async fn check_provider_readiness(home: &Path, endpoint: &Endpoint) -> ProviderR
         return ProviderReadiness::Unavailable(err.to_string());
     }
     let (client, _inbound) = Client::start(connection.into_parts());
+    // The local WebSocket ticket is already bound to `endpoint.resolve_profile(requested_profile)`.
     let response = client
         .call_with::<model_options::Marker>(
             ModelOptionsParams {
@@ -1023,18 +1201,11 @@ async fn check_provider_readiness(home: &Path, endpoint: &Endpoint) -> ProviderR
         .await;
     client.close().await;
     match response {
-        Ok(catalogue) => {
-            let count = catalogue
-                .providers
-                .iter()
-                .filter(|provider| provider.authenticated != Some(false))
-                .count();
-            if count == 0 {
-                ProviderReadiness::NoneAuthenticated
-            } else {
-                ProviderReadiness::Ready(count)
-            }
-        }
+        Ok(catalogue) => match classify_provider_auth(&catalogue.providers) {
+            Ok(0) => ProviderReadiness::NoneAuthenticated,
+            Ok(count) => ProviderReadiness::Ready(count),
+            Err(reason) => ProviderReadiness::Unavailable(reason),
+        },
         Err(err) => ProviderReadiness::Unavailable(err.to_string()),
     }
 }
@@ -1042,6 +1213,7 @@ async fn check_provider_readiness(home: &Path, endpoint: &Endpoint) -> ProviderR
 fn handle_provider_readiness(
     readiness: ProviderReadiness,
     local_target: Option<(&Path, &Path)>,
+    requested_profile: &str,
     runtime: &tokio::runtime::Runtime,
     endpoint: &Endpoint,
     will_enter_session: bool,
@@ -1058,21 +1230,33 @@ fn handle_provider_readiness(
                 } else {
                     "finish setup and run /providers inside Talaria"
                 };
+                let profile_trimmed = requested_profile.trim();
+                let non_default_profile =
+                    !profile_trimmed.is_empty() && !profile_trimmed.eq_ignore_ascii_case("default");
+                let display_cmd = if non_default_profile {
+                    format!(
+                        "hermes --profile {} model",
+                        crate::remote::visible(profile_trimmed)
+                    )
+                } else {
+                    "hermes model".to_owned()
+                };
                 let prompt = format!(
-                    "Launch Hermes provider setup (`hermes model`) now? [y/N] (press Enter to {continue_action}): "
+                    "Launch Hermes provider setup (`{display_cmd}`) now? [y/N] (press Enter to {continue_action}): "
                 );
                 if let Some(answer) = prompt_line(&prompt)
                     && matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes")
                 {
-                    let status = Command::new(program)
-                        .arg("model")
-                        .env("HERMES_HOME", hermes_home)
-                        .status();
+                    let mut cmd = Command::new(program);
+                    if non_default_profile {
+                        cmd.args(["--profile", profile_trimmed]);
+                    }
+                    let status = cmd.arg("model").env("HERMES_HOME", hermes_home).status();
                     match status {
                         Ok(exit) if exit.success() => {
-                            if let ProviderReadiness::Ready(count) =
-                                runtime.block_on(check_provider_readiness(hermes_home, endpoint))
-                            {
+                            if let ProviderReadiness::Ready(count) = runtime.block_on(
+                                check_provider_readiness(hermes_home, endpoint, requested_profile),
+                            ) {
                                 println!("Model providers ready ({count} authenticated).");
                             }
                         }
@@ -1274,10 +1458,12 @@ fn strip_trailing_slashes(path: &Path) -> PathBuf {
     }
 }
 
-/// Validate a Talaria configuration directory before creating or writing any file inside it.
+/// Validate a Talaria configuration/remotes directory AND every actual write destination inside
+/// it (`config.toml`, `remotes.toml`, `remotes.lock`, `remote-tokens`) before creating or writing
+/// any file or changing directory permissions.
 ///
-/// Refuses symlinks on the directory itself, on `config.toml`, `remotes.toml`, or
-/// `remote-tokens`, and refuses any destination resolving inside a Hermes home directory.
+/// Refuses symlinks on every target and refuses any write destination resolving at or inside a
+/// protected Hermes home directory.
 fn validate_talaria_write_dir(dir: &Path, hermes_homes: &[PathBuf]) -> Result<PathBuf, String> {
     let trimmed = strip_trailing_slashes(dir);
     if let Ok(meta) = fs::symlink_metadata(&trimmed) {
@@ -1291,23 +1477,48 @@ fn validate_talaria_write_dir(dir: &Path, hermes_homes: &[PathBuf]) -> Result<Pa
             return Err("the Talaria configuration path is not a directory.".to_owned());
         }
     }
-    for leaf in ["config.toml", "remotes.toml", "remote-tokens"] {
-        if let Ok(meta) = fs::symlink_metadata(trimmed.join(leaf))
-            && meta.file_type().is_symlink()
-        {
-            return Err(format!(
-                "{leaf} is a symbolic link; refusing to modify or replace a link."
-            ));
+    for leaf in ["config.toml", "config.lock", "remotes.toml", "remotes.lock"] {
+        if let Ok(meta) = fs::symlink_metadata(trimmed.join(leaf)) {
+            if meta.file_type().is_symlink() {
+                return Err(format!(
+                    "{leaf} is a symbolic link; refusing to modify or replace a link."
+                ));
+            }
+            if !meta.is_file() {
+                return Err(format!("{leaf} is not a regular file."));
+            }
+        }
+    }
+    let tokens_path = trimmed.join("remote-tokens");
+    if let Ok(meta) = fs::symlink_metadata(&tokens_path) {
+        if meta.file_type().is_symlink() {
+            return Err(
+                "remote-tokens is a symbolic link; refusing to modify or replace a link."
+                    .to_owned(),
+            );
+        }
+        if !meta.is_dir() {
+            return Err("remote-tokens is not a directory.".to_owned());
         }
     }
     let resolved_dir = resolve_path_best_effort(&trimmed);
+    let write_destinations = [
+        resolved_dir.clone(),
+        resolve_path_best_effort(&trimmed.join("config.toml")),
+        resolve_path_best_effort(&trimmed.join("config.lock")),
+        resolve_path_best_effort(&trimmed.join("remotes.toml")),
+        resolve_path_best_effort(&trimmed.join("remotes.lock")),
+        resolve_path_best_effort(&tokens_path),
+    ];
     for hermes in hermes_homes {
         let resolved_hermes = resolve_path_best_effort(hermes);
-        if resolved_dir.starts_with(&resolved_hermes) {
-            return Err(
-                "refusing to write Talaria configuration inside the Hermes home directory."
-                    .to_owned(),
-            );
+        for destination in &write_destinations {
+            if destination.starts_with(&resolved_hermes) {
+                return Err(
+                    "refusing to write Talaria configuration or credentials inside the Hermes home directory."
+                        .to_owned(),
+                );
+            }
         }
     }
     Ok(resolved_dir)
@@ -1329,6 +1540,7 @@ fn save_hermes_config(
     };
     let _ = validate_talaria_write_dir(dir, protected_homes)?;
     ensure_safe_config_dir(dir)?;
+    let _lock = acquire_config_lock(dir)?;
 
     for _attempt in 0..3 {
         let existing = read_existing_config_nofollow(&config_path)?;
@@ -1385,6 +1597,48 @@ fn save_hermes_config(
         "~/.talaria/config.toml changed while saving; aborting to preserve concurrent edits."
             .to_owned(),
     )
+}
+
+fn acquire_config_lock(dir: &Path) -> Result<fs::File, String> {
+    let lock_path = dir.join("config.lock");
+    if let Ok(meta) = fs::symlink_metadata(&lock_path) {
+        if meta.file_type().is_symlink() {
+            return Err(
+                "~/.talaria/config.lock is a symbolic link; refusing to modify or replace a link."
+                    .to_owned(),
+            );
+        }
+        if !meta.is_file() {
+            return Err("~/.talaria/config.lock is not a regular file.".to_owned());
+        }
+    }
+    let mut opts = OpenOptions::new();
+    opts.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600)
+            .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32);
+    }
+    let file = opts
+        .open(&lock_path)
+        .map_err(|_| "could not open ~/.talaria/config.lock".to_owned())?;
+    let meta = file
+        .metadata()
+        .map_err(|_| "could not inspect ~/.talaria/config.lock".to_owned())?;
+    if !meta.is_file() {
+        return Err("~/.talaria/config.lock is not a regular file.".to_owned());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if meta.uid() != rustix::process::geteuid().as_raw() {
+            return Err("~/.talaria/config.lock is not owned by the current user.".to_owned());
+        }
+    }
+    file.lock()
+        .map_err(|_| "could not lock ~/.talaria/config.toml for update".to_owned())?;
+    Ok(file)
 }
 
 fn ensure_safe_config_dir(dir: &Path) -> Result<(), String> {
@@ -1483,8 +1737,57 @@ fn extend_de_value_bounds(
     }
 }
 
+fn collect_dotted_entry_line_ranges(
+    existing: &str,
+    value: &toml::de::DeValue<'_>,
+    ranges: &mut Vec<(usize, usize)>,
+) {
+    if let toml::de::DeValue::Table(table) = value {
+        for (subkey, subval) in table {
+            let is_inline = existing
+                .get(subval.span().start..)
+                .is_some_and(|rest| rest.starts_with('{'));
+            if matches!(subval.get_ref(), toml::de::DeValue::Table(_)) && !is_inline {
+                collect_dotted_entry_line_ranges(existing, subval.get_ref(), ranges);
+            } else {
+                let mut min_start = subkey.span().start.min(subval.span().start);
+                let mut max_end = subkey.span().end.max(subval.span().end);
+                extend_de_value_bounds(subval.get_ref(), &mut min_start, &mut max_end);
+                ranges.push((line_start(existing, min_start), line_end(existing, max_end)));
+            }
+        }
+    }
+}
+
+fn remove_disjoint_ranges(existing: &str, mut ranges: Vec<(usize, usize)>) -> String {
+    ranges.sort_unstable();
+    let mut merged: Vec<(usize, usize)> = Vec::new();
+    for (start, end) in ranges {
+        if let Some((_, last_end)) = merged.last_mut()
+            && start <= *last_end
+        {
+            *last_end = (*last_end).max(end);
+        } else {
+            merged.push((start, end));
+        }
+    }
+    let mut out = String::with_capacity(existing.len());
+    let mut cursor = 0;
+    for (start, end) in merged {
+        if start > cursor {
+            out.push_str(&existing[cursor..start]);
+        }
+        cursor = end;
+    }
+    if cursor < existing.len() {
+        out.push_str(&existing[cursor..]);
+    }
+    out
+}
+
 /// Replace or append `[hermes]` using parsed TOML spans (never fooled by multiline strings or
-/// quoted headers), then verify post-edit semantic equivalence of every unrelated setting.
+/// quoted headers), preserving comments and whitespace outside `[hermes]`, then verify post-edit
+/// semantic equivalence of every unrelated setting.
 fn replace_hermes_section_checked(
     existing: &str,
     update: &HermesSectionUpdate,
@@ -1531,11 +1834,23 @@ fn replace_hermes_section_checked(
             out.push_str(&existing[end..]);
             out
         } else {
-            // Root-level `hermes = { ... }` or `hermes.binary = ...`: remove the entry in place
-            // and append `[hermes]` at the end so subsequent root keys stay in the root table.
-            let mut stripped = String::with_capacity(existing.len());
-            stripped.push_str(&existing[..start]);
-            stripped.push_str(&existing[end..]);
+            // Root-level `hermes = { ... }` or dotted `hermes.* = ...`: remove only the exact
+            // Hermes assignment lines so standalone comments and unrelated root keys between
+            // dotted keys stay untouched, then append `[hermes]` at the end.
+            let is_inline = existing
+                .get(val.span().start..)
+                .is_some_and(|rest| rest.starts_with('{'));
+            let stripped = if is_inline {
+                remove_disjoint_ranges(existing, vec![(start, end)])
+            } else {
+                let mut ranges = Vec::new();
+                collect_dotted_entry_line_ranges(existing, val.get_ref(), &mut ranges);
+                if ranges.is_empty() {
+                    remove_disjoint_ranges(existing, vec![(start, end)])
+                } else {
+                    remove_disjoint_ranges(existing, ranges)
+                }
+            };
             append_section(&stripped, &section, nl)
         }
     } else if existing.is_empty() {
@@ -1570,7 +1885,7 @@ fn replace_hermes_section_checked(
 }
 
 fn append_section(existing: &str, section: &str, nl: &str) -> String {
-    if existing.trim().is_empty() {
+    if existing.is_empty() {
         return section.to_owned();
     }
     let mut out = String::with_capacity(existing.len() + section.len() + 4);
@@ -1578,7 +1893,8 @@ fn append_section(existing: &str, section: &str, nl: &str) -> String {
     if !existing.ends_with('\n') {
         out.push_str(nl);
     }
-    if !existing.ends_with("\n\n") && !existing.ends_with("\r\n\r\n") {
+    if !existing.ends_with("\n\n") && !existing.ends_with("\r\n\r\n") && !existing.trim().is_empty()
+    {
         out.push_str(nl);
     }
     out.push_str(section);
@@ -1648,7 +1964,8 @@ fn render_hermes_section(update: &HermesSectionUpdate, nl: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        HermesSectionUpdate, replace_hermes_section_checked, resolve_input_binary_path,
+        HermesSectionUpdate, RemoteReadiness, check_remote_provider_readiness,
+        classify_provider_auth, replace_hermes_section_checked, resolve_input_binary_path,
         save_hermes_config, validate_talaria_write_dir,
     };
 
@@ -1858,5 +2175,474 @@ mod tests {
         let loaded = talaria_app::config::parse(&toml_text);
         assert!(loaded.notices.is_empty(), "{:?}", loaded.notices);
         assert_eq!(loaded.config.hermes.binary, Some(resolved));
+    }
+
+    #[test]
+    fn dotted_hermes_keys_preserve_interleaved_standalone_comments_and_other_keys() {
+        let old = "hermes.binary = '/old'\n# standalone comment between dotted keys\nother = 'keep'\nhermes.home = '/old-home'\n[ui]\nmouse = true\n";
+        let new = replace_hermes_section_checked(
+            old,
+            &HermesSectionUpdate {
+                binary: Some("/new/hermes".into()),
+                home: Some("/new/home".into()),
+                default_remote: None,
+            },
+        )
+        .expect("update");
+        assert!(
+            new.contains("# standalone comment between dotted keys\n"),
+            "standalone comment was lost: {new:?}"
+        );
+        let parsed: toml::Table = toml::from_str(&new).expect("valid toml");
+        assert_eq!(parsed["other"].as_str(), Some("keep"));
+        assert_eq!(parsed["ui"]["mouse"].as_bool(), Some(true));
+        assert_eq!(parsed["hermes"]["binary"].as_str(), Some("/new/hermes"));
+        assert_eq!(parsed["hermes"]["home"].as_str(), Some("/new/home"));
+    }
+
+    #[test]
+    fn whitespace_only_config_file_preserves_prefix() {
+        for old in ["   \n\n", "   ", "\t\r\n"] {
+            let new = replace_hermes_section_checked(
+                old,
+                &HermesSectionUpdate {
+                    binary: Some("/new/hermes".into()),
+                    home: None,
+                    default_remote: None,
+                },
+            )
+            .expect("update");
+            assert!(
+                new.starts_with(old),
+                "prefix {old:?} was discarded in {new:?}"
+            );
+            let parsed: toml::Table = toml::from_str(&new).expect("valid toml");
+            assert_eq!(parsed["hermes"]["binary"].as_str(), Some("/new/hermes"));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn validate_write_dir_refuses_remote_tokens_equal_to_hermes_home() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let talaria_dir = dir.path().join("talaria");
+        let hermes_home = talaria_dir.join("remote-tokens");
+        std::fs::create_dir_all(&hermes_home).expect("mkdir");
+        std::fs::set_permissions(&hermes_home, std::fs::Permissions::from_mode(0o755))
+            .expect("chmod");
+        std::fs::write(hermes_home.join("sentinel"), b"keep").expect("sentinel");
+
+        let err = validate_talaria_write_dir(&talaria_dir, std::slice::from_ref(&hermes_home))
+            .expect_err("must refuse when remote-tokens itself is the Hermes home");
+        assert!(err.contains("Hermes home"), "{err}");
+        assert_eq!(
+            std::fs::metadata(&hermes_home)
+                .expect("meta")
+                .permissions()
+                .mode()
+                & 0o777,
+            0o755
+        );
+        assert_eq!(
+            std::fs::read(hermes_home.join("sentinel")).expect("read"),
+            b"keep"
+        );
+    }
+
+    #[cfg(unix)]
+    fn make_test_tokens(access: &str, user_id: &str) -> hermes_client::remote::TokenSet {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let token_dir = dir.path().join("remote-tokens");
+        std::fs::create_dir_all(&token_dir).expect("mkdir");
+        std::fs::set_permissions(&token_dir, std::fs::Permissions::from_mode(0o700))
+            .expect("chmod");
+        let file = token_dir.join("seed.json");
+        let json = serde_json::json!({
+            "version": 1,
+            "access_token": access,
+            "refresh_token": format!("refresh-{access}"),
+            "expires_at": 4_102_444_800_i64,
+            "provider": "basic",
+            "user_id": user_id,
+            "saved_at": 1_i64
+        });
+        std::fs::write(&file, json.to_string()).expect("write");
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).expect("chmod");
+        hermes_client::remote::TokenStore::new(
+            dir.path(),
+            hermes_client::remote::RemoteName::parse("seed").expect("name"),
+        )
+        .load()
+        .expect("load")
+        .expect("tokens")
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn overlapping_pairing_commits_never_associate_wrong_gateway_credentials() {
+        use hermes_client::remote::{RemoteConfig, RemoteName, TokenStore};
+        use std::sync::{Arc, Barrier};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let home = dir.path().to_path_buf();
+        let barrier = Arc::new(Barrier::new(2));
+
+        let make_task = |port: u16, access: &'static str, user: &'static str| {
+            let home = home.clone();
+            let barrier = Arc::clone(&barrier);
+            std::thread::spawn(move || {
+                let cfg = RemoteConfig {
+                    name: RemoteName::parse("work").expect("name"),
+                    base_url: url::Url::parse(&format!("http://127.0.0.1:{port}")).expect("url"),
+                    provider: None,
+                };
+                let tokens = make_test_tokens(access, user);
+                barrier.wait();
+                crate::remote::commit_paired_remote(&home, cfg, &tokens)
+            })
+        };
+
+        let h1 = make_task(41001, "token-gw1", "user-gw1");
+        let h2 = make_task(41002, "token-gw2", "user-gw2");
+        let r1 = h1.join().expect("t1");
+        let r2 = h2.join().expect("t2");
+
+        let ok_count = usize::from(r1.is_ok()) + usize::from(r2.is_ok());
+        assert_eq!(ok_count, 1, "r1={r1:?} r2={r2:?}");
+        let err = r1.err().or_else(|| r2.err()).expect("one loser");
+        assert!(err.contains("already exists with a different URL"), "{err}");
+
+        let remotes = crate::remote::Remotes::load(&home).expect("load remotes");
+        let saved = remotes.get("work").expect("work exists");
+        let store = TokenStore::new(&home, RemoteName::parse("work").expect("name"));
+        let saved_tokens = store.load().expect("load tokens").expect("tokens present");
+        let raw_json: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(store.path()).expect("read token file"))
+                .expect("valid token json");
+        let (expected_token, expected_user) = if saved.base_url.port() == Some(41001) {
+            ("token-gw1", "user-gw1")
+        } else {
+            assert_eq!(saved.base_url.port(), Some(41002));
+            ("token-gw2", "user-gw2")
+        };
+        assert_eq!(saved_tokens.user_id, expected_user);
+        assert_eq!(raw_json["access_token"].as_str(), Some(expected_token));
+        crate::remote::verify_token_destination(&home, &saved)
+            .expect("winner destination binding must verify");
+
+        // Swapping remotes.toml to the other URL must fail destination verification.
+        let other_port = if saved.base_url.port() == Some(41001) {
+            41002
+        } else {
+            41001
+        };
+        let mismatched = RemoteConfig {
+            name: saved.name.clone(),
+            base_url: url::Url::parse(&format!("http://127.0.0.1:{other_port}")).expect("url"),
+            provider: None,
+        };
+        let verify_err = crate::remote::verify_token_destination(&home, &mismatched)
+            .expect_err("mismatched destination must be refused");
+        assert!(
+            verify_err.contains("different gateway address"),
+            "{verify_err}"
+        );
+    }
+
+    #[test]
+    fn classify_provider_auth_requires_explicit_true_and_rejects_omitted_only() {
+        let make = |authenticated: Option<bool>| -> hermes_contract::schemas::ModelOptionProvider {
+            serde_json::from_value(serde_json::json!({
+                "slug": "p",
+                "name": "Provider",
+                "authenticated": authenticated,
+                "models": []
+            }))
+            .expect("provider")
+        };
+        assert_eq!(classify_provider_auth(&[]), Ok(0));
+        assert_eq!(classify_provider_auth(&[make(Some(false))]), Ok(0));
+        assert_eq!(
+            classify_provider_auth(&[make(Some(true)), make(None)]),
+            Ok(1)
+        );
+        let err = classify_provider_auth(&[make(None)]).expect_err("absent auth must be unknown");
+        assert!(err.contains("authentication status"), "{err}");
+        let err = classify_provider_auth(&[make(Some(false)), make(None)])
+            .expect_err("false + absent auth must be unknown");
+        assert!(err.contains("authentication status"), "{err}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn remote_provider_readiness_rejects_failed_roster_unserved_profile_and_absent_authenticated()
+     {
+        use futures_util::{SinkExt, StreamExt};
+        use hermes_client::remote::{RemoteConfig, RemoteName, TokenStore};
+        use std::sync::{Arc, Mutex};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio_tungstenite::tungstenite::Message;
+        use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
+        use tokio_tungstenite::tungstenite::protocol::Role;
+
+        #[derive(Clone)]
+        enum MockCase {
+            RosterError,
+            ProfilesOnlyDefault,
+            AbsentAuthenticated,
+            ConfirmedOne,
+        }
+
+        async fn spawn_mock(
+            case: MockCase,
+            seen_profiles: Arc<Mutex<Vec<Option<String>>>>,
+        ) -> (url::Url, tokio::task::JoinHandle<()>) {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+                .await
+                .expect("bind");
+            let addr = listener.local_addr().expect("addr");
+            let url = url::Url::parse(&format!("http://127.0.0.1:{}", addr.port())).expect("url");
+            let handle = tokio::spawn(async move {
+                while let Ok((mut stream, _)) = listener.accept().await {
+                    let case = case.clone();
+                    let seen_profiles = Arc::clone(&seen_profiles);
+                    tokio::spawn(async move {
+                        let mut head = Vec::new();
+                        while !head.ends_with(b"\r\n\r\n") && head.len() < 16384 {
+                            let mut byte = [0u8; 1];
+                            if stream.read_exact(&mut byte).await.is_err() {
+                                return;
+                            }
+                            head.push(byte[0]);
+                        }
+                        let text = String::from_utf8_lossy(&head);
+                        let mut lines = text.lines();
+                        let first = lines.next().unwrap_or("");
+                        let mut parts = first.split_whitespace();
+                        let method = parts.next().unwrap_or("");
+                        let target = parts.next().unwrap_or("/");
+                        let mut ws_key = None;
+                        let mut content_len = 0usize;
+                        for line in lines {
+                            if let Some((k, v)) = line.split_once(':') {
+                                if k.eq_ignore_ascii_case("sec-websocket-key") {
+                                    ws_key = Some(v.trim().to_owned());
+                                } else if k.eq_ignore_ascii_case("content-length") {
+                                    content_len = v.trim().parse().unwrap_or(0);
+                                }
+                            }
+                        }
+                        if content_len > 0 {
+                            let mut body = vec![0u8; content_len.min(65536)];
+                            let _ = stream.read_exact(&mut body).await;
+                        }
+                        if method == "POST" && target.starts_with("/api/auth/ws-ticket") {
+                            let body = r#"{"ticket":"mock-ws-ticket"}"#;
+                            let resp = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                                body.len()
+                            );
+                            let _ = stream.write_all(resp.as_bytes()).await;
+                            return;
+                        }
+                        if target.starts_with("/api/ws")
+                            && let Some(key) = ws_key
+                        {
+                            let accept = derive_accept_key(key.as_bytes());
+                            let resp = format!(
+                                "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\nSec-WebSocket-Protocol: hermes-gateway-v1\r\n\r\n"
+                            );
+                            if stream.write_all(resp.as_bytes()).await.is_err() {
+                                return;
+                            }
+                            let mut ws = tokio_tungstenite::WebSocketStream::from_raw_socket(
+                                stream,
+                                Role::Server,
+                                None,
+                            )
+                            .await;
+                            let fixture_lines =
+                                include_str!("../../../fixtures/frames/plain-answer.jsonl");
+                            let fixture_frame = |predicate: fn(&serde_json::Value) -> bool| {
+                                fixture_lines
+                                    .lines()
+                                    .filter_map(|line| {
+                                        serde_json::from_str::<serde_json::Value>(line).ok()
+                                    })
+                                    .find(predicate)
+                                    .expect("fixture frame")["frame"]
+                                    .clone()
+                            };
+                            let ready = fixture_frame(|row| {
+                                row["frame"]["params"]["type"] == "gateway.ready"
+                            });
+                            let _ = ws.send(Message::text(ready.to_string())).await;
+                            while let Some(Ok(Message::Text(raw))) = ws.next().await {
+                                let Ok(req) = serde_json::from_str::<serde_json::Value>(&raw)
+                                else {
+                                    continue;
+                                };
+                                let id = req["id"].clone();
+                                let reply = match req["method"].as_str().unwrap_or("") {
+                                    "client.capabilities" => {
+                                        let mut frame = fixture_frame(|row| {
+                                            row["dir"] == "in" && row["frame"]["id"] == 1
+                                        });
+                                        frame["id"] = id;
+                                        frame
+                                    }
+                                    "runtime.describe" => {
+                                        let mut frame = fixture_frame(|row| {
+                                            row["dir"] == "in" && row["frame"]["id"] == 2
+                                        });
+                                        frame["id"] = id;
+                                        frame
+                                    }
+                                    "profiles.list" => match case {
+                                        MockCase::RosterError => serde_json::json!({
+                                            "jsonrpc": "2.0",
+                                            "id": id,
+                                            "error": {"code": -32603, "message": "roster failed"}
+                                        }),
+                                        MockCase::ProfilesOnlyDefault => serde_json::json!({
+                                            "jsonrpc": "2.0",
+                                            "id": id,
+                                            "result": {"profiles": [{"name": "default"}]}
+                                        }),
+                                        MockCase::AbsentAuthenticated | MockCase::ConfirmedOne => {
+                                            serde_json::json!({
+                                                "jsonrpc": "2.0",
+                                                "id": id,
+                                                "result": {"profiles": [{"name": "default"}, {"name": "work"}]}
+                                            })
+                                        }
+                                    },
+                                    "model.options" => {
+                                        seen_profiles.lock().expect("lock").push(
+                                            req["params"]["profile"].as_str().map(str::to_owned),
+                                        );
+                                        let providers = match case {
+                                            MockCase::AbsentAuthenticated => serde_json::json!([{
+                                                "slug": "anthropic",
+                                                "name": "Anthropic",
+                                                "models": []
+                                            }]),
+                                            MockCase::ConfirmedOne => serde_json::json!([{
+                                                "slug": "anthropic",
+                                                "name": "Anthropic",
+                                                "authenticated": true,
+                                                "models": []
+                                            }]),
+                                            _ => serde_json::json!([]),
+                                        };
+                                        serde_json::json!({
+                                            "jsonrpc": "2.0",
+                                            "id": id,
+                                            "result": {
+                                                "model": "",
+                                                "provider": "",
+                                                "providers": providers
+                                            }
+                                        })
+                                    }
+                                    _ => {
+                                        serde_json::json!({"jsonrpc": "2.0", "id": id, "result": {}})
+                                    }
+                                };
+                                if ws.send(Message::text(reply.to_string())).await.is_err() {
+                                    break;
+                                }
+                            }
+                        }
+                    });
+                }
+            });
+            (url, handle)
+        }
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let name = RemoteName::parse("work").expect("name");
+        let tokens = make_test_tokens("access", "u");
+
+        // 1. Failed profiles.list must NOT fall back and claim readiness.
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let (url, h) = spawn_mock(MockCase::RosterError, Arc::clone(&seen)).await;
+        let cfg = RemoteConfig {
+            name: name.clone(),
+            base_url: url,
+            provider: None,
+        };
+        let home1 = dir.path().join("c1");
+        crate::remote::commit_paired_remote(&home1, cfg.clone(), &tokens).expect("commit");
+        let store1 = TokenStore::new(&home1, name.clone());
+        let res = check_remote_provider_readiness(&home1, &cfg, &store1, "default").await;
+        assert!(
+            matches!(res, RemoteReadiness::Unavailable(ref msg) if msg.contains("served profiles")),
+            "{res:?}"
+        );
+        assert!(seen.lock().expect("lock").is_empty());
+        h.abort();
+
+        // 2. Requested profile not served by gateway must NOT fall back to default.
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let (url, h) = spawn_mock(MockCase::ProfilesOnlyDefault, Arc::clone(&seen)).await;
+        let cfg = RemoteConfig {
+            name: name.clone(),
+            base_url: url,
+            provider: None,
+        };
+        let home2 = dir.path().join("c2");
+        crate::remote::commit_paired_remote(&home2, cfg.clone(), &tokens).expect("commit");
+        let store2 = TokenStore::new(&home2, name.clone());
+        let res = check_remote_provider_readiness(&home2, &cfg, &store2, "work").await;
+        assert!(
+            matches!(res, RemoteReadiness::Unavailable(ref msg) if msg.contains("not served")),
+            "{res:?}"
+        );
+        assert!(seen.lock().expect("lock").is_empty());
+        h.abort();
+
+        // 3. Omitted `authenticated` field must report Unavailable (never counted as authenticated).
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let (url, h) = spawn_mock(MockCase::AbsentAuthenticated, Arc::clone(&seen)).await;
+        let cfg = RemoteConfig {
+            name: name.clone(),
+            base_url: url,
+            provider: None,
+        };
+        let home3 = dir.path().join("c3");
+        crate::remote::commit_paired_remote(&home3, cfg.clone(), &tokens).expect("commit");
+        let store3 = TokenStore::new(&home3, name.clone());
+        let res = check_remote_provider_readiness(&home3, &cfg, &store3, "work").await;
+        assert!(
+            matches!(res, RemoteReadiness::Unavailable(ref msg) if msg.contains("authentication status")),
+            "{res:?}"
+        );
+        assert_eq!(*seen.lock().expect("lock"), vec![Some("work".to_owned())]);
+        h.abort();
+
+        // 4. Confirmed `authenticated: true` for requested profile reports Ready with count 1.
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let (url, h) = spawn_mock(MockCase::ConfirmedOne, Arc::clone(&seen)).await;
+        let cfg = RemoteConfig {
+            name: name.clone(),
+            base_url: url,
+            provider: None,
+        };
+        let home4 = dir.path().join("c4");
+        crate::remote::commit_paired_remote(&home4, cfg.clone(), &tokens).expect("commit");
+        let store4 = TokenStore::new(&home4, name.clone());
+        let res = check_remote_provider_readiness(&home4, &cfg, &store4, "work").await;
+        assert_eq!(
+            res,
+            RemoteReadiness::Ready {
+                profiles: vec!["default".to_owned(), "work".to_owned()],
+                providers: 1,
+            }
+        );
+        assert_eq!(*seen.lock().expect("lock"), vec![Some("work".to_owned())]);
+        h.abort();
     }
 }

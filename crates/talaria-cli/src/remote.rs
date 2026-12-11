@@ -175,18 +175,214 @@ fn ensure_safe_remote_dir(home: &Path) -> Result<(), String> {
     }
 }
 
-/// Add or replace one remote entry in `remotes.toml` while preserving all other entries.
-pub fn upsert_remote(home: &Path, config: RemoteConfig) -> Result<(), String> {
+/// Normalize a remote base URL for destination-binding comparisons.
+fn normalized_url(url: &url::Url) -> String {
+    url.as_str().trim_end_matches('/').to_owned()
+}
+
+fn target_binding_path(home: &Path, name: &RemoteName) -> PathBuf {
+    home.join("remote-tokens")
+        .join(format!("{}.target", name.as_str()))
+}
+
+fn check_no_symlink(path: &Path, label: &str) -> Result<(), String> {
+    if let Ok(meta) = std::fs::symlink_metadata(path)
+        && meta.file_type().is_symlink()
+    {
+        return Err(format!(
+            "{label} is a symbolic link; refusing to read or write through a link"
+        ));
+    }
+    Ok(())
+}
+
+/// Acquire an exclusive advisory lock around `remotes.toml` and `remote-tokens` mutations.
+fn acquire_remotes_lock(home: &Path) -> Result<std::fs::File, String> {
+    ensure_safe_remote_dir(home)?;
+    let lock_path = home.join("remotes.lock");
+    check_no_symlink(&lock_path, "remotes.lock")?;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600)
+            .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32);
+    }
+    let file = opts
+        .open(&lock_path)
+        .map_err(|_| "could not open remote pairing lock".to_owned())?;
+    let meta = file
+        .metadata()
+        .map_err(|_| "could not inspect remote pairing lock".to_owned())?;
+    if !meta.is_file() {
+        return Err("remotes.lock is not a regular file".into());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if meta.uid() != rustix::process::geteuid().as_raw() {
+            return Err("remotes.lock is not owned by the current user".into());
+        }
+    }
+    file.lock()
+        .map_err(|_| "could not lock remote configuration for update".to_owned())?;
+    Ok(file)
+}
+
+fn save_target_binding(home: &Path, name: &RemoteName, base_url: &url::Url) -> Result<(), String> {
+    let token_dir = home.join("remote-tokens");
+    check_no_symlink(&token_dir, "remote-tokens")?;
+    let target = target_binding_path(home, name);
+    check_no_symlink(&target, "remote credential binding")?;
+    let mut temp = tempfile::NamedTempFile::new_in(&token_dir)
+        .map_err(|_| "could not create temporary credential binding file".to_owned())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        temp.as_file()
+            .set_permissions(std::fs::Permissions::from_mode(0o600))
+            .map_err(|_| "could not set permissions on credential binding file".to_owned())?;
+    }
+    temp.write_all(normalized_url(base_url).as_bytes())
+        .and_then(|_| temp.as_file().sync_all())
+        .map_err(|_| "could not write remote credential binding".to_owned())?;
+    temp.persist(&target)
+        .map_err(|_| "could not replace remote credential binding".to_owned())?;
+    Ok(())
+}
+
+fn clear_target_binding(home: &Path, name: &RemoteName) -> Result<(), String> {
+    let target = target_binding_path(home, name);
+    match std::fs::remove_file(target) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(_) => Err("could not remove remote credential binding".into()),
+    }
+}
+
+/// Verify that a stored credential binding (when present) matches the remote's configured gateway
+/// URL so credentials minted for one gateway are never sent to another.
+pub fn verify_token_destination(home: &Path, cfg: &RemoteConfig) -> Result<(), String> {
+    let target = target_binding_path(home, &cfg.name);
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32);
+    }
+    let file = match opts.open(&target) {
+        Ok(file) => file,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(_) => {
+            return Err(format!(
+                "saved credential binding for remote \"{}\" is unreadable; run `talaria remote logout {}` and sign in again",
+                cfg.name.as_str(),
+                cfg.name.as_str()
+            ));
+        }
+    };
+    let meta = file.metadata().map_err(|_| {
+        format!(
+            "saved credential binding for remote \"{}\" could not be inspected",
+            cfg.name.as_str()
+        )
+    })?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        if !meta.is_file()
+            || meta.uid() != rustix::process::geteuid().as_raw()
+            || meta.permissions().mode() & 0o077 != 0
+        {
+            return Err(format!(
+                "saved credential binding for remote \"{}\" has unsafe ownership or permissions; run `talaria remote logout {}` and sign in again",
+                cfg.name.as_str(),
+                cfg.name.as_str()
+            ));
+        }
+    }
+    let mut bound = String::new();
+    use std::io::Read;
+    file.take(4096)
+        .read_to_string(&mut bound)
+        .map_err(|_| "could not read remote credential binding".to_owned())?;
+    let expected = normalized_url(&cfg.base_url);
+    if bound.trim() != expected {
+        return Err(format!(
+            "saved credentials for remote \"{}\" belong to a different gateway address; run `talaria remote logout {}` and sign in again",
+            cfg.name.as_str(),
+            cfg.name.as_str()
+        ));
+    }
+    Ok(())
+}
+
+/// Atomically commit a paired remote definition, its tokens, and its destination binding under an
+/// exclusive advisory lock so overlapping pairings for the same alias can never mix gateway URLs
+/// and credentials.
+pub fn commit_paired_remote(
+    home: &Path,
+    config: RemoteConfig,
+    tokens: &hermes_client::remote::TokenSet,
+) -> Result<(), String> {
+    let _lock = acquire_remotes_lock(home)?;
+    let token_dir = home.join("remote-tokens");
+    check_no_symlink(&token_dir, "remote-tokens")?;
+    if let Ok(meta) = std::fs::symlink_metadata(&token_dir)
+        && !meta.is_dir()
+    {
+        return Err("remote-tokens is not a directory".into());
+    }
+    let store = TokenStore::new(home, config.name.clone());
+    check_no_symlink(&store.path(), "remote token file")?;
+    check_no_symlink(&store.lock_path(), "remote token lock")?;
+    check_no_symlink(
+        &target_binding_path(home, &config.name),
+        "remote credential binding",
+    )?;
+
     let mut remotes = Remotes::load(home)?;
-    if let Some(slot) = remotes.entries.iter_mut().find(|c| c.name == config.name) {
-        *slot = config;
+    let requested_norm = normalized_url(&config.base_url);
+    let existing_slot = remotes.entries.iter().position(|c| c.name == config.name);
+    if let Some(index) = existing_slot {
+        let existing_norm = normalized_url(&remotes.entries[index].base_url);
+        if existing_norm != requested_norm {
+            return Err(format!(
+                "remote \"{}\" already exists with a different URL; remove it first with `talaria remote remove {}` before pairing a new address",
+                config.name.as_str(),
+                config.name.as_str()
+            ));
+        }
+    }
+    verify_token_destination(home, &config)?;
+
+    let is_new = existing_slot.is_none();
+    store.save(tokens).map_err(|e| e.to_string())?;
+    if let Err(err) = save_target_binding(home, &config.name, &config.base_url) {
+        if is_new {
+            let _ = store.clear();
+        }
+        return Err(err);
+    }
+
+    if let Some(index) = existing_slot {
+        remotes.entries[index] = config.clone();
     } else {
-        remotes.entries.push(config);
+        remotes.entries.push(config.clone());
         remotes
             .entries
             .sort_by(|a, b| a.name.as_str().cmp(b.name.as_str()));
     }
-    remotes.save(home)
+    if let Err(err) = remotes.save(home) {
+        if is_new {
+            let _ = store.clear();
+            let _ = clear_target_binding(home, &config.name);
+        }
+        return Err(err);
+    }
+    Ok(())
 }
 
 /// Run PKCE sign-in without mutating `remotes.toml` or `TokenStore`.
@@ -203,26 +399,6 @@ pub async fn sign_in_remote(
     hermes_client::remote::sign_in(cfg, opts)
         .await
         .map_err(|e| e.to_string().replace("<name>", cfg.name.as_str()))
-}
-
-/// Persist tokens for a remote gateway into the owner-only token store under a verified folder.
-pub fn save_remote_tokens(
-    home: &Path,
-    name: RemoteName,
-    tokens: &hermes_client::remote::TokenSet,
-) -> Result<(), String> {
-    ensure_safe_remote_dir(home)?;
-    let token_dir = home.join("remote-tokens");
-    if let Ok(meta) = std::fs::symlink_metadata(&token_dir)
-        && meta.file_type().is_symlink()
-    {
-        return Err(
-            "remote-tokens is a symbolic link; refusing to write credentials through a link".into(),
-        );
-    }
-    TokenStore::new(home, name)
-        .save(tokens)
-        .map_err(|e| e.to_string())
 }
 
 /// Read-only status report for one configured remote gateway.
@@ -327,6 +503,22 @@ pub async fn check_remote_readonly(home: &Path, name: &str) -> RemoteCheckReport
             };
         }
     };
+    if let Err(err) = verify_token_destination(home, &cfg) {
+        return RemoteCheckReport {
+            name: cfg.name.as_str().to_owned(),
+            url: Some(url),
+            ok: false,
+            status: err,
+            token_state: "saved credentials do not match the configured gateway URL".into(),
+            gateway_status: None,
+            next_step: Some(format!(
+                "Run talaria remote logout {} and sign in again.",
+                cfg.name.as_str()
+            )),
+            provider: None,
+            expires: None,
+        };
+    }
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() as i64);
@@ -338,11 +530,11 @@ pub async fn check_remote_readonly(home: &Path, name: &str) -> RemoteCheckReport
             expiry(tokens.expires_at)
         )
     } else {
-        "local tokens present (access token expired; attach will attempt a token refresh; revocation is not checked offline)".into()
+        "local tokens present (access token expired; refresh token saved; refresh not attempted; revocation is not checked offline)".into()
     };
     let provider = Some(visible(&tokens.provider));
     let expires = Some(if access_expired {
-        "expired (refreshable)".into()
+        "expired (refresh token saved)".into()
     } else {
         expiry(tokens.expires_at)
     });
@@ -353,7 +545,7 @@ pub async fn check_remote_readonly(home: &Path, name: &str) -> RemoteCheckReport
                 gate.auth_required
             );
             let status = if access_expired {
-                "public gateway status reachable; local access token expired and will refresh on attach".into()
+                "public gateway status reachable; local access token expired with a saved refresh token (refresh not attempted offline)".into()
             } else {
                 "public gateway status reachable; local tokens present (server-side revocation not verified)".into()
             };
@@ -476,7 +668,6 @@ fn auth_failure(error: RemoteError, name: &str) -> String {
     }
 }
 async fn execute(action: Action, home: &Path) -> Result<(), String> {
-    let mut remotes = Remotes::load(home)?;
     match action {
         Action::Add {
             name,
@@ -494,10 +685,13 @@ async fn execute(action: Action, home: &Path) -> Result<(), String> {
                     .await
                     .map_err(|e| e.to_string())?;
             }
+            let _lock = acquire_remotes_lock(home)?;
+            let mut remotes = Remotes::load(home)?;
             remotes.add(config)?;
             remotes.save(home)?;
         }
         Action::List => {
+            let remotes = Remotes::load(home)?;
             println!("NAME  URL  STATE  EXPIRES");
             for cfg in remotes.entries {
                 let tokens = TokenStore::new(home, cfg.name.clone())
@@ -515,25 +709,31 @@ async fn execute(action: Action, home: &Path) -> Result<(), String> {
             }
         }
         Action::Remove { name } => {
+            let _lock = acquire_remotes_lock(home)?;
+            let mut remotes = Remotes::load(home)?;
             let cfg = remotes.get(&name)?;
-            TokenStore::new(home, cfg.name)
+            TokenStore::new(home, cfg.name.clone())
                 .clear()
                 .map_err(|e| e.to_string())?;
+            clear_target_binding(home, &cfg.name)?;
             remotes.remove(&name)?;
             remotes.save(home)?;
         }
         Action::Logout { name } => {
+            let _lock = acquire_remotes_lock(home)?;
+            let remotes = Remotes::load(home)?;
             let cfg = remotes.get(&name)?;
-            TokenStore::new(home, cfg.name)
+            TokenStore::new(home, cfg.name.clone())
                 .clear()
                 .map_err(|e| e.to_string())?;
+            clear_target_binding(home, &cfg.name)?;
         }
         Action::Login {
             name,
             no_browser,
             paste,
         } => {
-            let cfg = remotes.get(&name)?;
+            let cfg = Remotes::load(home)?.get(&name)?;
             let opts = hermes_client::remote::SignInOptions {
                 no_browser,
                 paste,
@@ -542,13 +742,23 @@ async fn execute(action: Action, home: &Path) -> Result<(), String> {
             let tokens = hermes_client::remote::sign_in(&cfg, opts)
                 .await
                 .map_err(|e| e.to_string().replace("<name>", &name))?;
-            TokenStore::new(home, cfg.name)
+            let _lock = acquire_remotes_lock(home)?;
+            let current = Remotes::load(home)?.get(&name)?;
+            if normalized_url(&current.base_url) != normalized_url(&cfg.base_url) {
+                return Err(format!(
+                    "remote \"{name}\" changed address while signing in; run `talaria remote login {name}` again"
+                ));
+            }
+            TokenStore::new(home, cfg.name.clone())
                 .save(&tokens)
                 .map_err(|e| e.to_string())?;
+            save_target_binding(home, &cfg.name, &cfg.base_url)?;
             println!("Signed in to {name} as {}", visible(&tokens.user_id));
         }
         Action::Status { name } => {
+            let remotes = Remotes::load(home)?;
             let cfg = remotes.get(&name)?;
+            verify_token_destination(home, &cfg)?;
             let store = TokenStore::new(home, cfg.name.clone());
             let user = hermes_client::remote::native_auth::identity(&cfg, &store)
                 .await
@@ -645,6 +855,7 @@ pub fn attach(cli: crate::args::Cli) -> std::process::ExitCode {
     crate::args::start_flight("attach");
     let loaded = talaria_home().and_then(|home| {
         let cfg = Remotes::load(&home)?.get(&name)?;
+        verify_token_destination(&home, &cfg)?;
         let store = TokenStore::new(&home, cfg.name.clone());
         if store.load().map_err(|e| e.to_string())?.is_none() {
             return Err(auth_failure(
