@@ -6795,6 +6795,23 @@ fn local_effect(
         return workflow_command(state, &argument);
     }
     if action == LocalAction::Hivecode {
+        if let Some(path) = crate::hivecode_plan::import_argument(&argument) {
+            let Some(owner) = plan_owner(state) else {
+                return vec![notice_lines(
+                    "Hivecode plan import needs an attached local session.",
+                )];
+            };
+            if turn_running(state) {
+                return vec![notice_lines(
+                    "Wait for the lead's turn to finish before importing a plan.",
+                )];
+            }
+            let model = session_model(state);
+            let reply = state
+                .planner
+                .import(&owner, &state.launch_folder, path, model);
+            return planner_reply(state, reply);
+        }
         if argument.trim().eq_ignore_ascii_case("plan") {
             return open_hivecode_plan(state);
         }
@@ -8341,6 +8358,13 @@ fn plan_owner(state: &AppState) -> Option<RowKey> {
     foreground_row(state)
 }
 
+#[cfg(test)]
+impl AppState {
+    pub(crate) fn setup_test_planner(&mut self, home: &Path) -> std::io::Result<()> {
+        self.planner.setup(home)
+    }
+}
+
 fn open_hivecode_plan(state: &mut AppState) -> Vec<AppEffect> {
     if turn_running(state) {
         return vec![notice_lines(
@@ -8367,6 +8391,21 @@ fn planner_reply(state: &mut AppState, reply: crate::hivecode_plan::Reply) -> Ve
             let mut effects: Vec<_> = lines.iter().map(|line| notice_lines(line)).collect();
             effects.push(AppEffect::Redraw);
             effects
+        }
+        Reply::MarkdownForLead(markdown) => {
+            let Some(owner) = plan_owner(state) else {
+                return Vec::new();
+            };
+            if turn_running(state) {
+                return vec![notice_lines(
+                    "Wait for the lead's turn to finish and import this plan again.",
+                )];
+            }
+            let model = session_model(state);
+            let actions = state
+                .planner
+                .markdown_handoff(&owner, &state.hivecode, &markdown, model);
+            apply_hivecode(state, actions, false)
         }
         Reply::Job(job) => vec![AppEffect::HivecodePlan(job), AppEffect::Redraw],
         Reply::Approve { path, digest } => {
@@ -16732,7 +16771,14 @@ fn apply<S: Screen>(
             }
             AppEffect::Quit => state.quitting = true,
             AppEffect::HivecodePlan(job) => {
-                executor.send_later(async move { AppMessage::HivecodePlan(job.run().await) });
+                let client = state
+                    .service
+                    .as_ref()
+                    .and_then(SessionService::client)
+                    .cloned();
+                executor.send_later(async move {
+                    AppMessage::HivecodePlan(job.run_with_client(client).await)
+                });
             }
             AppEffect::Hivecode { action, request_id } => match action {
                 crate::hivecode::Action::FetchCatalog {

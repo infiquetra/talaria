@@ -20,6 +20,15 @@ assignments. The overview lists each assignment with its
 prerequisites. Use Enter to edit a field, Ctrl+N to add an assignment or Ctrl+D to remove
 one. Ctrl+S saves edits. Ctrl+A followed by Enter approves the saved revision for one run.
 
+Chat, the form and the branch map show estimated tokens and cost for each assignment
+and for the whole plan. Editing a model, provider or effort updates the estimates before
+you save. The planner estimates input from the assignment and expected result at roughly
+four UTF-8 bytes per token. Its output allowance starts at 128–256 tokens for `none`
+and doubles for each higher effort. Prerequisite replies, tool traffic and retries can
+change actual usage. Dollar estimates use input and output prices from the active
+profile's model catalogue. An assignment without both prices shows **unpriced / local**.
+The total still shows estimated tokens when it cannot price every assignment.
+
 The branch map connects prerequisite assignments to the work that depends on them.
 The selected card has a solid highlight and a `>` beside its name. In Homebrew,
 assignments are cyan, joins with multiple prerequisites (`⋈`) are yellow, and
@@ -37,6 +46,19 @@ model. Hivecode starts from your last saved edits and reopens the planner when i
 the revision, including when you originally chose chat review.
 Refresh an older installed workflow skill with `/hivecode reinstall` to load the planner
 instructions. A remote gateway keeps its workflow files on the gateway host.
+
+Use `/hivecode from-plan <path>` to open a local JSON plan or Markdown file in the
+active session. Relative paths start in the workspace where you launched Talaria.
+The source must be a regular UTF-8 file no larger than 1 MiB under that workspace
+or Talaria's drafts folder. Symbolic links are refused. Talaria copies the plan into
+the session's drafts so you can edit and approve a revision without changing the source.
+A JSON plan opens the review choice. If it carries a session ID, it must match the
+active session. Markdown opens in the form as one editable assignment containing the
+source text. Check its staffing, split it into assignments if needed, then save and
+approve the revision. The saved session-bound JSON draft also has a 1 MiB limit.
+If adding the session ID makes a JSON plan too large, shorten the source and import it
+again. If a Markdown file fits but its JSON representation would be too large, Talaria
+sends the whole text to the session lead to prepare a draft for your review.
 
 The draft is a `.plan.json` file. To check a draft without starting any subagent, use
 `talaria workflow check <plan-path> --json`. The report includes the reviewed file's

@@ -198,6 +198,76 @@ async fn from_plan_accepts_markdown_as_review_input_for_the_active_session() {
 }
 
 #[tokio::test]
+async fn refused_import_preserves_the_review_from_a_nested_workspace_folder() {
+    let mut fixture = ImportFixture::new();
+    let folder = fixture.state.launch_folder.join("planning docs/nested");
+    std::fs::create_dir_all(&folder).unwrap();
+    let file = folder.join("review.json");
+    let mut plan = document("import-session");
+    std::fs::write(&file, serde_json::to_vec(&plan).unwrap()).unwrap();
+    fixture
+        .import(Path::new("planning docs/nested/review.json"))
+        .await;
+    plan["session_id"] = json!("other-session");
+    std::fs::write(&file, serde_json::to_vec(&plan).unwrap()).unwrap();
+    let effects = fixture.import(&file).await;
+    let messages = notices(&effects);
+    assert_eq!(messages.len(), 1);
+    assert!(messages[0].contains("another session"));
+    assert!(prompt(&effects).is_none());
+    let Some(Surface::Choose { plan, .. }) = fixture.state.view().hivecode_plan else {
+        panic!("refused import discarded the existing review");
+    };
+    assert_eq!(plan.name, "parser");
+}
+
+#[tokio::test]
+async fn from_plan_sends_complete_limit_sized_markdown_for_drafting_before_approval() {
+    let mut fixture = ImportFixture::new();
+    let file = fixture.state.launch_folder.join("large.md");
+    let markdown = format!("#{} END", "a".repeat(MAX_BYTES as usize - 5));
+    assert_eq!(markdown.len() as u64, MAX_BYTES);
+    std::fs::write(&file, &markdown).unwrap();
+    let effects = fixture.import(&file).await;
+    let (session, request) = prompt(&effects).expect("normal lead draft handoff");
+    assert_eq!(session, "import-session");
+    assert!(request.contains(&markdown));
+    assert!(request.contains("Publish the plan only to"));
+    assert!(request.contains("Wait for the operator's explicit approval"));
+    assert!(fixture.state.view().hivecode_plan.is_none());
+}
+
+#[tokio::test]
+async fn from_plan_checks_limit_after_compact_json_session_binding() {
+    let mut fixture = ImportFixture::new();
+    let file = fixture.state.launch_folder.join("large.json");
+    let mut plan = document("import-session");
+    for bound in [true, false] {
+        if !bound {
+            plan.as_object_mut().unwrap().remove("session_id");
+        }
+        plan["description"] = json!("");
+        let padding = MAX_BYTES as usize - serde_json::to_vec(&plan).unwrap().len();
+        plan["description"] = json!("a".repeat(padding));
+        let bytes = serde_json::to_vec(&plan).unwrap();
+        assert_eq!(bytes.len() as u64, MAX_BYTES);
+        std::fs::write(&file, bytes).unwrap();
+        let effects = fixture.import(&file).await;
+        assert!(prompt(&effects).is_none());
+        if bound {
+            assert!(matches!(
+                fixture.state.view().hivecode_plan,
+                Some(Surface::Choose { .. })
+            ));
+        } else {
+            let messages = notices(&effects);
+            assert_eq!(messages.len(), 1);
+            assert!(messages[0].contains("session-bound JSON draft exceeds 1 MiB"));
+        }
+    }
+}
+
+#[tokio::test]
 async fn from_plan_rejects_oversize_invalid_utf8_and_escaping_paths_with_one_plain_notice() {
     use std::os::unix::fs::symlink;
 
@@ -293,6 +363,23 @@ fn dollar_figures(row: &str) -> Vec<f64> {
                 .unwrap_or_else(|_| panic!("invalid price in {row}"))
         })
         .collect()
+}
+
+#[test]
+fn catalogue_distinguishes_included_and_partial_prices_and_binds_the_profile() {
+    use talaria_workflow::staffing::PriceValue;
+    let raw = json!({"providers":[{"slug":"p", "name":"Provider", "pricing":{
+        "included":{"free":true, "input":"", "output":""},
+        "partial":{"free":false, "input":"$3.40", "output":""}
+    }}]});
+    let prices = catalog_prices("profile-a", Some(serde_json::from_value(raw).unwrap()));
+    let included = prices.price("profile-a", "p", "included").unwrap();
+    assert_eq!(included.input, PriceValue::Free);
+    assert_eq!(included.output, PriceValue::Free);
+    let partial = prices.price("profile-a", "p", "partial").unwrap();
+    assert_eq!(partial.input, PriceValue::Usd(3.4));
+    assert_eq!(partial.output, PriceValue::Unknown);
+    assert!(prices.price("profile-b", "p", "included").is_none());
 }
 
 #[test]
@@ -447,7 +534,14 @@ fn job(reply: Reply) -> Job {
 fn finish(planner: &mut Planner, owner: &RowKey, job: Job) -> Reply {
     let binding = job.binding.clone();
     let result = job.execute();
-    planner.finish(Some(owner), Finished { binding, result })
+    planner.finish(
+        Some(owner),
+        Finished {
+            binding,
+            result,
+            prices: None,
+        },
+    )
 }
 
 fn input(code: InputCode, ctrl: bool) -> Input {

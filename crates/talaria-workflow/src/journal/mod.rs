@@ -3,6 +3,7 @@ mod blobs;
 mod durable;
 #[cfg(feature = "fake-gateway")]
 pub mod fake_gateway;
+mod hivecode;
 mod keys;
 mod port;
 mod reader;
@@ -16,6 +17,7 @@ pub(crate) use blobs::load as load_report_blob;
 pub(crate) use blobs::outcome as stored_outcome;
 pub(crate) use blobs::put as put_report_blob;
 pub use durable::*;
+pub(crate) use hivecode::reusable_node_outputs;
 pub use keys::*;
 pub use port::*;
 pub(crate) use reader::read_bytes as read_journal_bytes;

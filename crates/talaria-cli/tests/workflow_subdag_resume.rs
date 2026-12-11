@@ -92,13 +92,17 @@ impl Diamond {
     }
 
     fn run(&self, revision: Option<&str>, prior_run: Option<&str>) -> Output {
+        self.run_from(revision, prior_run.map(|id| ("B", id)))
+    }
+
+    fn run_from(&self, revision: Option<&str>, from: Option<(&str, &str)>) -> Output {
         let mut command = self.command(&["workflow", "run", "--json", "--profile", "fixture"]);
         command.arg(self.home.path().join("diamond.plan.json"));
         if let Some(revision) = revision {
             command.args(["--plan-revision", revision]);
         }
-        if let Some(prior_run) = prior_run {
-            command.args(["--from-node", "B", "--prior-run", prior_run]);
+        if let Some((node, prior_run)) = from {
+            command.args(["--from-node", node, "--prior-run", prior_run]);
         }
         support::captured(command, LIMIT)
     }
@@ -205,6 +209,7 @@ impl Diamond {
         let original = self.home.path().join("original-run");
         fs::rename(&folder, &original).unwrap();
         fs::create_dir(&folder).unwrap();
+        fs::File::create(folder.join("run.lock")).unwrap();
         let script = format!(
             "{}.js",
             manifest["workflow"]["script_sha256"].as_str().unwrap()
@@ -343,6 +348,67 @@ fn resume_from_node_preserves_upstream_and_reruns_transitive_dependents() {
     for label in ["A", "C"] {
         assert_eq!(outcome(&journal, label), outcome(&prior_journal, label));
     }
+}
+
+#[test]
+fn a_second_resume_reuses_both_inherited_and_newly_completed_assignments() {
+    let mut diamond = Diamond::new();
+    let (first, _) = diamond.failed_run();
+    let revision = diamond.edit_b();
+    diamond.queue_reply(3, NEW_B);
+    diamond.queue_reply(4, NEW_D);
+    let second = diamond.run(Some(&revision), Some(&first));
+    assert!(second.status.success(), "{}", transcript(&second));
+    let result = finished(&second);
+    let prior = result["run_id"].as_str().unwrap();
+    diamond.queue_reply(5, "second summary");
+    let third = diamond.run_from(Some(&revision), Some(("D", prior)));
+    assert!(third.status.success(), "{}", transcript(&third));
+    assert_eq!(diamond.dispatches(), (6, 5));
+    assert_eq!(
+        finished(&third)["result"],
+        json!({"A": PRIOR_A, "B": NEW_B, "C": PRIOR_C, "D": "second summary"})
+    );
+}
+
+#[test]
+fn resume_refuses_an_inline_output_whose_recorded_digest_no_longer_matches() {
+    let mut diamond = Diamond::new();
+    let (prior, _) = diamond.failed_run();
+    let mut records = diamond.journal(&prior);
+    let row = records
+        .iter_mut()
+        .find(|row| row["outcome"]["value"] == PRIOR_A)
+        .unwrap();
+    row["outcome"]["value"] = json!("modified after completion");
+    let journal = diamond.runs().join(&prior).join("journal.jsonl");
+    let mut file = fs::File::create(journal).unwrap();
+    for record in records {
+        writeln!(file, "{record}").unwrap();
+    }
+    let revision = diamond.edit_b();
+    let refused = diamond.run(Some(&revision), Some(&prior));
+    assert!(!refused.status.success(), "{}", transcript(&refused));
+    assert_eq!(diamond.dispatches(), (3, 2));
+    assert_eq!(fs::read_dir(diamond.runs()).unwrap().count(), 1);
+}
+
+#[test]
+fn an_interrupted_prior_run_can_supply_its_verified_finished_assignments() {
+    let mut diamond = Diamond::new();
+    let (prior, _) = diamond.failed_run();
+    let mut records = diamond.journal(&prior);
+    assert_eq!(records.pop().unwrap()["t"], "run_finished");
+    let mut journal = fs::File::create(diamond.runs().join(&prior).join("journal.jsonl")).unwrap();
+    for record in records {
+        writeln!(journal, "{record}").unwrap();
+    }
+    let revision = diamond.edit_b();
+    diamond.queue_reply(3, NEW_B);
+    diamond.queue_reply(4, NEW_D);
+    let next = diamond.run(Some(&revision), Some(&prior));
+    assert!(next.status.success(), "{}", transcript(&next));
+    assert_eq!(diamond.dispatches(), (5, 4));
 }
 
 #[test]

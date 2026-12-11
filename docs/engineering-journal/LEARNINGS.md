@@ -2,6 +2,21 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-11 — Keep the evidence when a workflow inherits an assignment result
+
+**Evidence.** The diamond workflow test reuses a source and an independent review on
+its first resume. A second resume starts at the join and needs both inherited results
+and the review completed during the first resume.
+[`workflow_subdag_resume.rs`](../../crates/talaria-cli/tests/workflow_subdag_resume.rs)
+
+**Mechanism.** A reused assignment makes no agent call, so the new journal has no
+completion line for it. The new run records its inherited input and output digests at
+startup. The approved script includes the values that the new assignments receive.
+[`journal/hivecode.rs`](../../crates/talaria-workflow/src/journal/hivecode.rs)
+
+**Generalizable rule.** When skipping work on replay, carry the evidence needed to
+verify that work on the next replay.
+
 ## 2026-12-08 — Save helper model assignments one at a time
 
 **Evidence.** The model roles page stayed on `Applying...` after two assignments requested

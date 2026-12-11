@@ -128,6 +128,26 @@ the same recorder implementation. The resulting log keeps one header and increas
 
 ## Resume and parked calls
 
+To revise part of a Hivecode plan, edit and save the plan in the planner. Check the
+revised file, review the assignments and approve its new revision. Supply the selected
+assignment ID and the prior run ID when you start the revised plan. For example, to
+run `review` and all assignments that depend on it:
+
+```sh
+talaria workflow check ./repair.plan.json --json
+talaria workflow run ./repair.plan.json --plan-revision "$revision" \
+  --from-node review --prior-run "$prior_run" --profile "$profile"
+```
+
+Use the `plan_revision` from the checked file and the same profile as the prior run.
+This creates a new run. It keeps the prior run and its worktrees intact. Independent
+branches and prerequisites outside the selected set must already have completed. The
+runner checks their recorded input and output digests before passing their results to
+the new assignments. If an upstream assignment changed, select that assignment to run
+it and its dependents, or approve a fresh run of the whole plan. Older journals without
+per-assignment digests still support result inspection. Start a fresh run when those
+journals cannot prove an assignment is safe to reuse.
+
 `resume` accepts a run id or folder, an optional replacement `--script`, staffing and budget
 overrides, `--cwd`, location flags, `--record`, and `--json`. A locked run refuses a second
 runner. Use `resolve` to answer its parked calls while it remains alive. A resume keeps the
