@@ -50,10 +50,14 @@ shows the verified user, display name, provider and expiry. Logout deletes local
 Hermes's native routes provide no revoke endpoint. Removing a remote also deletes its tokens.
 
 The configuration root is a nonempty `TALARIA_CONFIG_DIR`, otherwise `~/.talaria`.
-`remotes.toml` contains the names, URLs and optional providers. Credentials are stored separately
-in `remote-tokens/<name>.json`: directory mode 0700, file mode 0600, atomically replaced. A token
-file readable by other users is refused; its mode is never silently repaired. An unknown token
-file version appears signed out.
+`remotes.toml` contains the names, URLs, optional providers, and each active sign-in folder name
+(`sign_in`). Credentials are stored per sign-in under `remote-credentials/<name>.<id>/`
+(directory mode 0700), with a `gateway` address binding file (mode 0600) alongside
+`remote-tokens/<name>.json` (mode 0600, atomically replaced). Tokens without a matching `sign_in`
+record in `remotes.toml` and matching `gateway` file are never used, including legacy unbound token
+files from earlier releases (sign in once with `talaria remote login <name>` after upgrading). A
+token file readable by other users is refused; its mode is never silently repaired. An unknown
+token file version appears signed out.
 
 Attach never opens a browser. Missing credentials or an expired refresh session fail with exit
 1 and a `talaria remote login <name>` next step. A temporarily unreachable provider keeps saved

@@ -123,18 +123,37 @@ fn run(home: &Path, args: &[&str]) -> Output {
     cmd.env("TALARIA_CONFIG_DIR", home);
     support::captured(cmd, Duration::from_secs(10))
 }
-fn seed(home: &Path) {
-    let folder = home.join("remote-tokens");
-    std::fs::create_dir_all(&folder).unwrap();
-    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).unwrap();
+fn seed(home: &Path, gateway_url: &str) {
+    let sign_in = "work.seed1";
+    let cred_dir = home.join("remote-credentials").join(sign_in);
+    let token_dir = cred_dir.join("remote-tokens");
+    std::fs::create_dir_all(&token_dir).unwrap();
+    std::fs::set_permissions(
+        home.join("remote-credentials"),
+        std::fs::Permissions::from_mode(0o700),
+    )
+    .unwrap();
+    std::fs::set_permissions(&cred_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::set_permissions(&token_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let gateway_file = cred_dir.join("gateway");
+    std::fs::write(&gateway_file, gateway_url.trim_end_matches('/')).unwrap();
+    std::fs::set_permissions(&gateway_file, std::fs::Permissions::from_mode(0o600)).unwrap();
     let expires = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_secs()
         + 11 * 3600;
-    let file = folder.join("work.json");
+    let file = token_dir.join("work.json");
     std::fs::write(&file,serde_json::json!({"version":1,"access_token":"SENTINEL-access","refresh_token":"SENTINEL-refresh","expires_at":expires,"provider":"basic","user_id":"fixture","saved_at":1}).to_string()).unwrap();
     std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let remotes_path = home.join("remotes.toml");
+    let mut table: toml::Table =
+        toml::from_str(&std::fs::read_to_string(&remotes_path).unwrap()).unwrap();
+    table["remotes"]["work"]
+        .as_table_mut()
+        .unwrap()
+        .insert("sign_in".into(), toml::Value::String(sign_in.into()));
+    std::fs::write(&remotes_path, toml::to_string(&table).unwrap()).unwrap();
 }
 
 #[test]
@@ -164,7 +183,7 @@ fn add_list_status_logout_remove() {
             && text.contains("EXPIRES")
     );
     assert!(text.contains("work") && text.contains("signed out"));
-    seed(home.path());
+    seed(home.path(), &gateway.base);
     let status = run(home.path(), &["remote", "status", "work"]);
     assert_eq!(status.status.code(), Some(0));
     let text = String::from_utf8_lossy(&status.stdout);
@@ -179,7 +198,12 @@ fn add_list_status_logout_remove() {
             .code(),
         Some(0)
     );
-    assert!(!home.path().join("remote-tokens/work.json").exists());
+    assert!(
+        !home
+            .path()
+            .join("remote-credentials/work.seed1/remote-tokens/work.json")
+            .exists()
+    );
     let list = run(home.path(), &["remote", "list"]);
     assert!(String::from_utf8_lossy(&list.stdout).contains("signed out"));
     assert_eq!(

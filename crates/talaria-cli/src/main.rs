@@ -159,7 +159,21 @@ fn dispatch(args: Vec<String>, started: std::time::Instant) -> ExitCode {
                     return ExitCode::from(failure.exit_code);
                 }
             };
-            match talaria_cli::setup_cmd::resolve_startup_target(&hermes, explicit_local) {
+            let interactive_mode = !cli.print && !cli.bg && !cli.worktree && cli.name.is_none();
+            let interactive_tty = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+            let target = if interactive_mode
+                && interactive_tty
+                && cli.no_ensure
+                && (explicit_local || hermes.default_remote.is_none())
+                && talaria_cli::setup_cmd::has_gateway_entry(&hermes)
+            {
+                // Interactive `--no-ensure` draws Frame 1 before contacting the gateway via
+                // `discover_with(..., EnsurePolicy::Never)` in the live session loop.
+                TargetResolution::Local
+            } else {
+                talaria_cli::setup_cmd::resolve_startup_target(&hermes, explicit_local)
+            };
+            match target {
                 TargetResolution::Remote(remote_name) => {
                     if cli.print || cli.bg || cli.worktree || cli.name.is_some() {
                         eprintln!(
@@ -174,8 +188,6 @@ fn dispatch(args: Vec<String>, started: std::time::Instant) -> ExitCode {
                     apply_hermes(&hermes);
                 }
                 TargetResolution::Missing { reason } => {
-                    let interactive_mode =
-                        !cli.print && !cli.bg && !cli.worktree && cli.name.is_none();
                     if interactive_mode {
                         if !validated_launch.folder.is_dir() {
                             let failure = talaria_app::failure::folder_unreadable();
@@ -195,8 +207,6 @@ fn dispatch(args: Vec<String>, started: std::time::Instant) -> ExitCode {
                         && !cli.continue_session
                         && cli.resume.is_none()
                         && cli.prompt.is_none();
-                    let interactive_tty =
-                        std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
                     if interactive_mode
                         && !interactive_tty
                         && talaria_cli::setup_cmd::has_explicit_existing_hermes_home_clean()

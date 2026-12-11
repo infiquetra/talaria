@@ -85,9 +85,10 @@ pub fn parse(args: &[String]) -> Result<SetupArgs, clap::Error> {
     )
 }
 
-/// True when `HERMES_HOME` is explicitly set to an existing directory that does not contain a
-/// non-socket bogus gateway marker. Used so non-terminal interactive launches directed at an
-/// explicit local home still report the standard terminal-required usage error.
+/// True when `HERMES_HOME` is explicitly set to an existing directory that either has no gateway
+/// socket markers yet or has a live gateway answering a bounded read-only identify call.
+/// Used so non-terminal interactive launches directed at an explicit local home still report the
+/// standard terminal-required usage error.
 #[must_use]
 pub fn has_explicit_existing_hermes_home_clean() -> bool {
     if !has_hermes_home_env() {
@@ -100,13 +101,10 @@ pub fn has_explicit_existing_hermes_home_clean() -> bool {
     if !meta.is_dir() {
         return false;
     }
-    let sock = home.join("gateway.sock");
-    if fs::symlink_metadata(&sock).is_ok() && !is_unix_socket(&sock) {
-        return false;
-    }
-    let pointer = home.join("gateway.sock.path");
-    if fs::symlink_metadata(&pointer).is_ok() && !gateway_socket_available(&home) {
-        return false;
+    let has_marker = fs::symlink_metadata(home.join("gateway.sock")).is_ok()
+        || fs::symlink_metadata(home.join("gateway.sock.path")).is_ok();
+    if has_marker {
+        return local_gateway_answers(&home);
     }
     true
 }
@@ -152,6 +150,17 @@ pub fn effective_hermes_home(configured_home: Option<&Path>) -> PathBuf {
     }
 }
 
+/// True when the effective local Hermes home directory contains a `gateway.sock` or
+/// `gateway.sock.path` entry. Used only so interactive `--no-ensure` launches can draw Frame 1
+/// before running `discover_with(..., EnsurePolicy::Never)` inside the live session loop.
+#[must_use]
+pub fn has_gateway_entry(hermes: &HermesConfig) -> bool {
+    let home = effective_hermes_home(hermes.home.as_deref());
+    home.is_dir()
+        && (fs::symlink_metadata(home.join("gateway.sock")).is_ok()
+            || fs::symlink_metadata(home.join("gateway.sock.path")).is_ok())
+}
+
 /// Resolve whether startup has a usable local or remote Hermes target.
 ///
 /// Stale configured paths, missing configured binaries, or deleted `default_remote` aliases
@@ -176,10 +185,6 @@ pub fn resolve_startup_target(hermes: &HermesConfig, explicit_local: bool) -> Ta
     }
 
     let effective_home = effective_hermes_home(hermes.home.as_deref());
-    if gateway_socket_available(&effective_home) {
-        return TargetResolution::Local;
-    }
-
     let explicit_home_ok = if has_hermes_home_env() {
         effective_home.is_dir()
     } else {
@@ -190,6 +195,9 @@ pub fn resolve_startup_target(hermes: &HermesConfig, explicit_local: bool) -> Ta
         None => find_executable_on_path("hermes").is_some(),
     };
     if binary_ok && explicit_home_ok {
+        return TargetResolution::Local;
+    }
+    if local_gateway_answers(&effective_home) {
         return TargetResolution::Local;
     }
 
@@ -297,58 +305,36 @@ pub fn emit_missing_target_error(cli: &Cli, started: Instant, reason: &str) -> u
     failure.exit_code
 }
 
-fn is_unix_socket(path: &Path) -> bool {
-    let Ok(meta) = fs::symlink_metadata(path) else {
+/// Bounded, read-only local gateway probe: true only when `discover_with(..., EnsurePolicy::Never)`
+/// receives an `identify` answer from a live listener.
+fn local_gateway_answers(home: &Path) -> bool {
+    if !home.is_dir() {
         return false;
+    }
+    let has_marker = fs::symlink_metadata(home.join("gateway.sock")).is_ok()
+        || fs::symlink_metadata(home.join("gateway.sock.path")).is_ok();
+    if !has_marker {
+        return false;
+    }
+    let home = home.to_path_buf();
+    let probe = move || {
+        let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+        else {
+            return false;
+        };
+        let options = DiscoverOptions {
+            ensure: EnsurePolicy::Never,
+            control_timeout: Duration::from_millis(500),
+        };
+        runtime.block_on(discover_with(&home, &options)).is_ok()
     };
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::FileTypeExt;
-        meta.file_type().is_socket()
+    if tokio::runtime::Handle::try_current().is_ok() {
+        std::thread::spawn(probe).join().unwrap_or(false)
+    } else {
+        probe()
     }
-    #[cfg(not(unix))]
-    {
-        let _ = meta;
-        false
-    }
-}
-
-fn gateway_socket_available(home: &Path) -> bool {
-    let Ok(home_meta) = fs::symlink_metadata(home) else {
-        return false;
-    };
-    if !home_meta.is_dir() {
-        return false;
-    }
-    if is_unix_socket(&home.join("gateway.sock")) {
-        return true;
-    }
-    let pointer = home.join("gateway.sock.path");
-    let Ok(ptr_meta) = fs::symlink_metadata(&pointer) else {
-        return false;
-    };
-    if !ptr_meta.is_file() {
-        return false;
-    }
-    let mut opts = OpenOptions::new();
-    opts.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32);
-    }
-    let Ok(file) = opts.open(&pointer) else {
-        return false;
-    };
-    let mut bytes = Vec::new();
-    if file.take(4097).read_to_end(&mut bytes).is_err() || bytes.len() > 4096 {
-        return false;
-    }
-    let Ok(text) = std::str::from_utf8(&bytes) else {
-        return false;
-    };
-    let target = Path::new(text.trim());
-    target.is_absolute() && is_unix_socket(target)
 }
 
 fn resolve_configured_binary(program: &Path) -> Option<PathBuf> {
@@ -657,7 +643,8 @@ fn flow_install_local(will_enter_session: bool, requested_profile: &str) -> Inst
                 .map(|p| p.to_string_lossy().into_owned()),
             default_remote: None,
         };
-        let protected = protected_hermes_homes(&user_home, &existing, Some(&effective_home));
+        let protected =
+            ProtectedHomes::for_setup(&user_home, &existing, None, Some(&effective_home));
         if let Err(err) = save_hermes_config(&user_home, &update, &protected) {
             eprintln!("talaria setup: {err}");
             return InstallStep::Completed(SetupOutcome::Aborted(1));
@@ -780,7 +767,12 @@ fn flow_custom_local(will_enter_session: bool, requested_profile: &str) -> Setup
             .map(|p| p.to_string_lossy().into_owned()),
         default_remote: None,
     };
-    let protected = protected_hermes_homes(&user_home, &existing, Some(&effective_home));
+    let protected = ProtectedHomes::for_setup(
+        &user_home,
+        &existing,
+        configured_home.as_deref(),
+        Some(&effective_home),
+    );
     if let Err(err) = save_hermes_config(&user_home, &update, &protected) {
         eprintln!("talaria setup: {err}");
         return SetupOutcome::Aborted(1);
@@ -845,7 +837,9 @@ fn flow_remote(args: &SetupArgs, requested_profile: &str) -> SetupOutcome {
         }
     };
     let existing_hermes = load_user_hermes_config();
-    let protected = protected_hermes_homes(&user_home, &existing_hermes, None);
+    let effective_home = effective_hermes_home(existing_hermes.home.as_deref());
+    let protected =
+        ProtectedHomes::for_setup(&user_home, &existing_hermes, None, Some(&effective_home));
 
     let raw_talaria_home = match crate::remote::talaria_home() {
         Ok(home) => home,
@@ -951,12 +945,18 @@ fn flow_remote(args: &SetupArgs, requested_profile: &str) -> SetupOutcome {
             return SetupOutcome::Aborted(1);
         }
     };
-    if let Err(err) =
-        crate::remote::commit_paired_remote(&verified_talaria_home, config.clone(), &tokens)
-    {
-        eprintln!("talaria setup: {err}");
-        return SetupOutcome::Aborted(1);
-    }
+    let store = match crate::remote::commit_paired_remote(
+        &verified_talaria_home,
+        config.clone(),
+        &tokens,
+        crate::remote::PairingSlot::CreateOrSameUrl,
+    ) {
+        Ok(store) => store,
+        Err(err) => {
+            eprintln!("talaria setup: {err}");
+            return SetupOutcome::Aborted(1);
+        }
+    };
     println!("Signed in to remote \"{}\".", name.as_str());
 
     let update = HermesSectionUpdate {
@@ -973,9 +973,7 @@ fn flow_remote(args: &SetupArgs, requested_profile: &str) -> SetupOutcome {
         name.as_str()
     );
 
-    let store = TokenStore::new(&verified_talaria_home, config.name.clone());
     match runtime.block_on(check_remote_provider_readiness(
-        &verified_talaria_home,
         &config,
         &store,
         requested_profile,
@@ -1013,7 +1011,7 @@ fn flow_remote(args: &SetupArgs, requested_profile: &str) -> SetupOutcome {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum ProviderReadiness {
     Ready(usize),
-    NoneAuthenticated,
+    NoneAuthenticated { profile: String },
     Unavailable(String),
 }
 
@@ -1055,14 +1053,10 @@ impl hermes_contract::method::Method for RemoteListProfiles {
 impl hermes_contract::native::NativeMethod for RemoteListProfiles {}
 
 async fn check_remote_provider_readiness(
-    talaria_home: &Path,
     cfg: &RemoteConfig,
     store: &TokenStore,
     requested_profile: &str,
 ) -> RemoteReadiness {
-    if let Err(err) = crate::remote::verify_token_destination(talaria_home, cfg) {
-        return RemoteReadiness::Unavailable(err);
-    }
     let ticket = match hermes_client::remote::ws_ticket::mint_ws_ticket(cfg, store).await {
         Ok(ticket) => ticket,
         Err(err) => return RemoteReadiness::Unavailable(err.to_string()),
@@ -1160,6 +1154,21 @@ async fn check_provider_readiness(
     endpoint: &Endpoint,
     requested_profile: &str,
 ) -> ProviderReadiness {
+    let resolved_profile = {
+        let wanted = requested_profile.trim().to_lowercase();
+        endpoint
+            .profiles()
+            .iter()
+            .find(|profile| profile.name == wanted)
+            .map(|profile| profile.name.clone())
+            .unwrap_or_else(|| {
+                if wanted.is_empty() {
+                    "default".to_owned()
+                } else {
+                    wanted
+                }
+            })
+    };
     let profile = match endpoint.resolve_profile(requested_profile) {
         Ok(profile) => profile,
         Err(err) => return ProviderReadiness::Unavailable(err.to_string()),
@@ -1202,7 +1211,9 @@ async fn check_provider_readiness(
     client.close().await;
     match response {
         Ok(catalogue) => match classify_provider_auth(&catalogue.providers) {
-            Ok(0) => ProviderReadiness::NoneAuthenticated,
+            Ok(0) => ProviderReadiness::NoneAuthenticated {
+                profile: resolved_profile,
+            },
             Ok(count) => ProviderReadiness::Ready(count),
             Err(reason) => ProviderReadiness::Unavailable(reason),
         },
@@ -1218,11 +1229,12 @@ fn handle_provider_readiness(
     endpoint: &Endpoint,
     will_enter_session: bool,
 ) {
+    let _ = requested_profile;
     match readiness {
         ProviderReadiness::Ready(count) => {
             println!("Model providers ready ({count} authenticated).");
         }
-        ProviderReadiness::NoneAuthenticated => {
+        ProviderReadiness::NoneAuthenticated { profile } => {
             println!("No model provider is authenticated yet.");
             if let Some((program, hermes_home)) = local_target {
                 let continue_action = if will_enter_session {
@@ -1230,33 +1242,25 @@ fn handle_provider_readiness(
                 } else {
                     "finish setup and run /providers inside Talaria"
                 };
-                let profile_trimmed = requested_profile.trim();
-                let non_default_profile =
-                    !profile_trimmed.is_empty() && !profile_trimmed.eq_ignore_ascii_case("default");
-                let display_cmd = if non_default_profile {
-                    format!(
-                        "hermes --profile {} model",
-                        crate::remote::visible(profile_trimmed)
-                    )
-                } else {
-                    "hermes model".to_owned()
-                };
+                let display_cmd = format!(
+                    "hermes --profile {} model",
+                    crate::remote::visible(&profile)
+                );
                 let prompt = format!(
                     "Launch Hermes provider setup (`{display_cmd}`) now? [y/N] (press Enter to {continue_action}): "
                 );
                 if let Some(answer) = prompt_line(&prompt)
                     && matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes")
                 {
-                    let mut cmd = Command::new(program);
-                    if non_default_profile {
-                        cmd.args(["--profile", profile_trimmed]);
-                    }
-                    let status = cmd.arg("model").env("HERMES_HOME", hermes_home).status();
+                    let status = Command::new(program)
+                        .args(["--profile", &profile, "model"])
+                        .env("HERMES_HOME", hermes_home)
+                        .status();
                     match status {
                         Ok(exit) if exit.success() => {
-                            if let ProviderReadiness::Ready(count) = runtime.block_on(
-                                check_provider_readiness(hermes_home, endpoint, requested_profile),
-                            ) {
+                            if let ProviderReadiness::Ready(count) = runtime
+                                .block_on(check_provider_readiness(hermes_home, endpoint, &profile))
+                            {
                                 println!("Model providers ready ({count} authenticated).");
                             }
                         }
@@ -1351,7 +1355,7 @@ fn expand_input_path(raw: &str, user_home: &Path) -> Result<PathBuf, String> {
     }
     let cwd = std::env::current_dir()
         .map_err(|_| "could not resolve relative path against the current directory".to_owned())?;
-    Ok(normalize_lexical(&cwd.join(path)))
+    resolve_as_filesystem(&cwd.join(path))
 }
 
 fn resolve_input_binary_path(raw: &str, user_home: &Path) -> Result<PathBuf, String> {
@@ -1385,65 +1389,219 @@ fn resolve_input_home_path(raw: &str, user_home: &Path) -> Result<PathBuf, Strin
     }
 }
 
-fn normalize_lexical(path: &Path) -> PathBuf {
-    let mut out = PathBuf::new();
-    for component in path.components() {
-        match component {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                out.pop();
+/// Resolve `path` as the filesystem resolves it from its original spelling: canonicalize the
+/// longest existing prefix first (so symlinks resolve before `..`), then append the remaining
+/// missing tail while rejecting any `..` or broken symbolic link in that tail.
+fn resolve_as_filesystem(path: &Path) -> Result<PathBuf, String> {
+    let abs = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map_err(|_| "could not determine current working directory".to_owned())?
+            .join(path)
+    };
+    let comps: Vec<Component<'_>> = abs.components().collect();
+    for prefix_len in (1..=comps.len()).rev() {
+        let mut prefix = PathBuf::new();
+        for comp in &comps[..prefix_len] {
+            prefix.push(comp.as_os_str());
+        }
+        if let Ok(mut resolved) = fs::canonicalize(&prefix) {
+            for comp in &comps[prefix_len..] {
+                match comp {
+                    Component::ParentDir => {
+                        return Err(
+                            "path contains '..' after a non-existent component; refusing ambiguous path."
+                                .to_owned(),
+                        );
+                    }
+                    Component::CurDir => {}
+                    Component::Normal(part) => {
+                        let next = resolved.join(part);
+                        if let Ok(meta) = fs::symlink_metadata(&next)
+                            && meta.file_type().is_symlink()
+                        {
+                            return Err(
+                                "path traverses a broken symbolic link; refusing ambiguous path."
+                                    .to_owned(),
+                            );
+                        }
+                        resolved = next;
+                    }
+                    Component::RootDir | Component::Prefix(_) => {
+                        return Err("unexpected root component in path tail.".to_owned());
+                    }
+                }
             }
-            other => out.push(other.as_os_str()),
+            return Ok(resolved);
+        }
+    }
+    Err("could not resolve path against the filesystem.".to_owned())
+}
+
+fn profile_parent_root(path: &Path) -> Option<PathBuf> {
+    let parent = path.parent()?;
+    if parent.file_name().and_then(|name| name.to_str()) == Some("profiles") {
+        parent.parent().map(Path::to_path_buf)
+    } else {
+        None
+    }
+}
+
+/// Pure candidate list of every Hermes home directory that setup must never mutate:
+/// `~/.hermes`, the `HERMES_HOME` home, the old configured home, the newly selected home,
+/// the effective home, and the root above any `profiles/<name>` home.
+fn protected_candidates(
+    user_home: &Path,
+    env_home: Option<&Path>,
+    old_configured: Option<&Path>,
+    selected_home: Option<&Path>,
+    effective_home: Option<&Path>,
+) -> Vec<PathBuf> {
+    let mut raw = vec![user_home.join(".hermes")];
+    if let Some(home) = env_home {
+        raw.push(home.to_path_buf());
+    }
+    if let Some(home) = old_configured {
+        raw.push(home.to_path_buf());
+    }
+    if let Some(home) = selected_home {
+        raw.push(home.to_path_buf());
+    }
+    if let Some(home) = effective_home {
+        raw.push(home.to_path_buf());
+    }
+    let mut out = Vec::new();
+    for candidate in raw {
+        let trimmed = strip_trailing_slashes(&candidate);
+        if !out.contains(&trimmed) {
+            out.push(trimmed.clone());
+        }
+        if let Some(root) = profile_parent_root(&trimmed) {
+            let root = strip_trailing_slashes(&root);
+            if !out.contains(&root) {
+                out.push(root);
+            }
         }
     }
     out
 }
 
-fn resolve_path_best_effort(path: &Path) -> PathBuf {
-    let abs = if path.is_absolute() {
-        path.to_path_buf()
-    } else if let Ok(cwd) = std::env::current_dir() {
-        cwd.join(path)
-    } else {
-        path.to_path_buf()
-    };
-    let normalized = normalize_lexical(&abs);
-    let mut existing = normalized.as_path();
-    let mut tail = Vec::new();
-    loop {
-        if let Ok(canon) = fs::canonicalize(existing) {
-            let mut joined = canon;
-            for part in tail.into_iter().rev() {
-                joined.push(part);
-            }
-            return joined;
-        }
-        let Some(name) = existing.file_name() else {
-            return normalized;
-        };
-        tail.push(name.to_os_string());
-        let Some(parent) = existing.parent() else {
-            return normalized;
-        };
-        existing = parent;
-    }
+#[cfg(unix)]
+fn existing_dev_ino(path: &Path) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    fs::metadata(path).ok().map(|meta| (meta.dev(), meta.ino()))
 }
 
-fn protected_hermes_homes(
-    user_home: &Path,
-    configured: &HermesConfig,
-    extra: Option<&Path>,
-) -> Vec<PathBuf> {
-    let mut homes = Vec::new();
-    homes.push(user_home.join(".hermes"));
-    homes.push(hermes_client::default_home());
-    if let Some(home) = &configured.home {
-        homes.push(home.clone());
+#[derive(Debug, Clone)]
+struct ProtectedEntry {
+    resolved: PathBuf,
+    #[cfg(unix)]
+    dev_ino: Option<(u64, u64)>,
+}
+
+/// Resolved set of protected Hermes homes, matching by filesystem device/inode when directories
+/// exist and falling back to resolved path prefixes.
+#[derive(Debug, Clone)]
+struct ProtectedHomes {
+    entries: Vec<ProtectedEntry>,
+}
+
+impl ProtectedHomes {
+    fn from_candidates(candidates: Vec<PathBuf>) -> Self {
+        let mut entries = Vec::new();
+        let mut add = |resolved: PathBuf| {
+            #[cfg(unix)]
+            let dev_ino = existing_dev_ino(&resolved);
+            if !entries
+                .iter()
+                .any(|existing: &ProtectedEntry| existing.resolved == resolved)
+            {
+                entries.push(ProtectedEntry {
+                    resolved,
+                    #[cfg(unix)]
+                    dev_ino,
+                });
+            }
+        };
+        for candidate in candidates {
+            if let Ok(resolved) = resolve_as_filesystem(&candidate) {
+                if let Some(root) = profile_parent_root(&resolved) {
+                    add(root);
+                }
+                add(resolved);
+            } else {
+                let fallback = strip_trailing_slashes(&candidate);
+                if let Some(root) = profile_parent_root(&fallback) {
+                    add(root);
+                }
+                add(fallback);
+            }
+        }
+        Self { entries }
     }
-    if let Some(home) = extra {
-        homes.push(home.to_path_buf());
+
+    fn for_setup(
+        user_home: &Path,
+        configured: &HermesConfig,
+        selected_home: Option<&Path>,
+        effective_home: Option<&Path>,
+    ) -> Self {
+        let env_home = has_hermes_home_env().then(hermes_client::default_home);
+        Self::from_candidates(protected_candidates(
+            user_home,
+            env_home.as_deref(),
+            configured.home.as_deref(),
+            selected_home,
+            effective_home,
+        ))
     }
-    homes
+
+    /// True if `destination` resolves at or inside any protected Hermes home.
+    fn contains_destination(&self, destination: &Path) -> Result<bool, String> {
+        let resolved_dest = resolve_as_filesystem(destination)?;
+        #[cfg(unix)]
+        {
+            let mut ancestor: Option<&Path> = Some(resolved_dest.as_path());
+            while let Some(dir) = ancestor {
+                if let Some(id) = existing_dev_ino(dir)
+                    && self.entries.iter().any(|entry| entry.dev_ino == Some(id))
+                {
+                    return Ok(true);
+                }
+                ancestor = dir.parent();
+            }
+        }
+        Ok(self
+            .entries
+            .iter()
+            .any(|entry| resolved_dest.starts_with(&entry.resolved)))
+    }
+
+    /// True if any protected Hermes home resolves at or inside `managed_dir` (so Talaria's
+    /// credential directory cleanup or writes can never mutate an inner Hermes home).
+    fn overlaps_managed_dir(&self, managed_dir: &Path) -> Result<bool, String> {
+        if self.contains_destination(managed_dir)? {
+            return Ok(true);
+        }
+        let resolved_dir = resolve_as_filesystem(managed_dir)?;
+        #[cfg(unix)]
+        if let Some(dir_id) = existing_dev_ino(&resolved_dir) {
+            for entry in &self.entries {
+                let mut ancestor: Option<&Path> = Some(entry.resolved.as_path());
+                while let Some(cur) = ancestor {
+                    if existing_dev_ino(cur) == Some(dir_id) {
+                        return Ok(true);
+                    }
+                    ancestor = cur.parent();
+                }
+            }
+        }
+        Ok(self
+            .entries
+            .iter()
+            .any(|entry| entry.resolved.starts_with(&resolved_dir)))
+    }
 }
 
 fn strip_trailing_slashes(path: &Path) -> PathBuf {
@@ -1459,12 +1617,12 @@ fn strip_trailing_slashes(path: &Path) -> PathBuf {
 }
 
 /// Validate a Talaria configuration/remotes directory AND every actual write destination inside
-/// it (`config.toml`, `remotes.toml`, `remotes.lock`, `remote-tokens`) before creating or writing
-/// any file or changing directory permissions.
+/// it (`config.toml`, `config.lock`, `remotes.toml`, `remotes.lock`, `remote-tokens`,
+/// `remote-credentials`) before creating or writing any file or changing directory permissions.
 ///
-/// Refuses symlinks on every target and refuses any write destination resolving at or inside a
-/// protected Hermes home directory.
-fn validate_talaria_write_dir(dir: &Path, hermes_homes: &[PathBuf]) -> Result<PathBuf, String> {
+/// Refuses symlinks on every target, refuses `..` in non-existent path tails, and refuses any
+/// write destination resolving inside (or containing, for credential dirs) a protected Hermes home.
+fn validate_talaria_write_dir(dir: &Path, protected: &ProtectedHomes) -> Result<PathBuf, String> {
     let trimmed = strip_trailing_slashes(dir);
     if let Ok(meta) = fs::symlink_metadata(&trimmed) {
         if meta.file_type().is_symlink() {
@@ -1489,36 +1647,41 @@ fn validate_talaria_write_dir(dir: &Path, hermes_homes: &[PathBuf]) -> Result<Pa
             }
         }
     }
-    let tokens_path = trimmed.join("remote-tokens");
-    if let Ok(meta) = fs::symlink_metadata(&tokens_path) {
-        if meta.file_type().is_symlink() {
+    for subdir in ["remote-tokens", "remote-credentials"] {
+        let path = trimmed.join(subdir);
+        if let Ok(meta) = fs::symlink_metadata(&path) {
+            if meta.file_type().is_symlink() {
+                return Err(format!(
+                    "{subdir} is a symbolic link; refusing to modify or replace a link."
+                ));
+            }
+            if !meta.is_dir() {
+                return Err(format!("{subdir} is not a directory."));
+            }
+        }
+    }
+    let resolved_dir = resolve_as_filesystem(&trimmed)?;
+    let file_destinations = [
+        trimmed.clone(),
+        trimmed.join("config.toml"),
+        trimmed.join("config.lock"),
+        trimmed.join("remotes.toml"),
+        trimmed.join("remotes.lock"),
+    ];
+    for destination in &file_destinations {
+        if protected.contains_destination(destination)? {
             return Err(
-                "remote-tokens is a symbolic link; refusing to modify or replace a link."
+                "refusing to write Talaria configuration or credentials inside the Hermes home directory."
                     .to_owned(),
             );
         }
-        if !meta.is_dir() {
-            return Err("remote-tokens is not a directory.".to_owned());
-        }
     }
-    let resolved_dir = resolve_path_best_effort(&trimmed);
-    let write_destinations = [
-        resolved_dir.clone(),
-        resolve_path_best_effort(&trimmed.join("config.toml")),
-        resolve_path_best_effort(&trimmed.join("config.lock")),
-        resolve_path_best_effort(&trimmed.join("remotes.toml")),
-        resolve_path_best_effort(&trimmed.join("remotes.lock")),
-        resolve_path_best_effort(&tokens_path),
-    ];
-    for hermes in hermes_homes {
-        let resolved_hermes = resolve_path_best_effort(hermes);
-        for destination in &write_destinations {
-            if destination.starts_with(&resolved_hermes) {
-                return Err(
-                    "refusing to write Talaria configuration or credentials inside the Hermes home directory."
-                        .to_owned(),
-                );
-            }
+    for subdir in ["remote-tokens", "remote-credentials"] {
+        if protected.overlaps_managed_dir(&trimmed.join(subdir))? {
+            return Err(
+                "refusing to write Talaria configuration or credentials inside the Hermes home directory."
+                    .to_owned(),
+            );
         }
     }
     Ok(resolved_dir)
@@ -1532,7 +1695,7 @@ fn validate_talaria_write_dir(dir: &Path, hermes_homes: &[PathBuf]) -> Result<Pa
 fn save_hermes_config(
     user_home: &Path,
     update: &HermesSectionUpdate,
-    protected_homes: &[PathBuf],
+    protected_homes: &ProtectedHomes,
 ) -> Result<(), String> {
     let config_path = talaria_app::config::user_config_path(user_home);
     let Some(dir) = config_path.parent() else {
@@ -1964,8 +2127,9 @@ fn render_hermes_section(update: &HermesSectionUpdate, nl: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        HermesSectionUpdate, RemoteReadiness, check_remote_provider_readiness,
-        classify_provider_auth, replace_hermes_section_checked, resolve_input_binary_path,
+        HermesSectionUpdate, ProtectedHomes, RemoteReadiness, check_remote_provider_readiness,
+        classify_provider_auth, local_gateway_answers, protected_candidates,
+        replace_hermes_section_checked, resolve_as_filesystem, resolve_input_binary_path,
         save_hermes_config, validate_talaria_write_dir,
     };
 
@@ -2102,6 +2266,7 @@ mod tests {
         std::fs::write(&outside, "# untouched\n").expect("write");
         symlink(&outside, cfg_dir.join("config.toml")).expect("symlink");
 
+        let protected = ProtectedHomes::from_candidates(vec![dir.path().join(".hermes")]);
         let err = save_hermes_config(
             dir.path(),
             &HermesSectionUpdate {
@@ -2109,7 +2274,7 @@ mod tests {
                 home: None,
                 default_remote: None,
             },
-            &[dir.path().join(".hermes")],
+            &protected,
         )
         .expect_err("must refuse symlink");
         assert!(err.to_lowercase().contains("link"), "{err}");
@@ -2126,14 +2291,15 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let hermes = dir.path().join(".hermes");
         std::fs::create_dir(&hermes).expect("mkdir");
+        let protected = ProtectedHomes::from_candidates(vec![hermes.clone()]);
         let inside = hermes.join("nested-talaria");
-        let err = validate_talaria_write_dir(&inside, std::slice::from_ref(&hermes))
+        let err = validate_talaria_write_dir(&inside, &protected)
             .expect_err("must refuse dir inside hermes home");
         assert!(err.contains("Hermes home"), "{err}");
 
         let linked = dir.path().join("linked-talaria");
         symlink(&hermes, &linked).expect("symlink");
-        let err = validate_talaria_write_dir(&linked, &[hermes])
+        let err = validate_talaria_write_dir(&linked, &protected)
             .expect_err("must refuse symlinked config dir");
         assert!(err.to_lowercase().contains("link"), "{err}");
     }
@@ -2143,6 +2309,7 @@ mod tests {
     fn save_creates_config_with_0600_mode_atomically() {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().expect("tempdir");
+        let protected = ProtectedHomes::from_candidates(vec![dir.path().join(".hermes")]);
         save_hermes_config(
             dir.path(),
             &HermesSectionUpdate {
@@ -2150,7 +2317,7 @@ mod tests {
                 home: Some("/opt/home".into()),
                 default_remote: None,
             },
-            &[dir.path().join(".hermes")],
+            &protected,
         )
         .expect("save");
         let path = dir.path().join(".talaria/config.toml");
@@ -2233,7 +2400,8 @@ mod tests {
             .expect("chmod");
         std::fs::write(hermes_home.join("sentinel"), b"keep").expect("sentinel");
 
-        let err = validate_talaria_write_dir(&talaria_dir, std::slice::from_ref(&hermes_home))
+        let protected = ProtectedHomes::from_candidates(vec![hermes_home.clone()]);
+        let err = validate_talaria_write_dir(&talaria_dir, &protected)
             .expect_err("must refuse when remote-tokens itself is the Hermes home");
         assert!(err.contains("Hermes home"), "{err}");
         assert_eq!(
@@ -2282,7 +2450,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn overlapping_pairing_commits_never_associate_wrong_gateway_credentials() {
-        use hermes_client::remote::{RemoteConfig, RemoteName, TokenStore};
+        use hermes_client::remote::{RemoteConfig, RemoteName};
         use std::sync::{Arc, Barrier};
 
         let dir = tempfile::tempdir().expect("tempdir");
@@ -2300,7 +2468,12 @@ mod tests {
                 };
                 let tokens = make_test_tokens(access, user);
                 barrier.wait();
-                crate::remote::commit_paired_remote(&home, cfg, &tokens)
+                crate::remote::commit_paired_remote(
+                    &home,
+                    cfg,
+                    &tokens,
+                    crate::remote::PairingSlot::CreateOrSameUrl,
+                )
             })
         };
 
@@ -2316,7 +2489,10 @@ mod tests {
 
         let remotes = crate::remote::Remotes::load(&home).expect("load remotes");
         let saved = remotes.get("work").expect("work exists");
-        let store = TokenStore::new(&home, RemoteName::parse("work").expect("name"));
+        let store = remotes
+            .signed_in_store(&home, &saved)
+            .expect("signed_in_store")
+            .expect("signed in");
         let saved_tokens = store.load().expect("load tokens").expect("tokens present");
         let raw_json: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(store.path()).expect("read token file"))
@@ -2329,10 +2505,8 @@ mod tests {
         };
         assert_eq!(saved_tokens.user_id, expected_user);
         assert_eq!(raw_json["access_token"].as_str(), Some(expected_token));
-        crate::remote::verify_token_destination(&home, &saved)
-            .expect("winner destination binding must verify");
 
-        // Swapping remotes.toml to the other URL must fail destination verification.
+        // Checking the stored sign-in against the other URL must fail destination verification.
         let other_port = if saved.base_url.port() == Some(41001) {
             41002
         } else {
@@ -2343,7 +2517,8 @@ mod tests {
             base_url: url::Url::parse(&format!("http://127.0.0.1:{other_port}")).expect("url"),
             provider: None,
         };
-        let verify_err = crate::remote::verify_token_destination(&home, &mismatched)
+        let verify_err = remotes
+            .signed_in_store(&home, &mismatched)
             .expect_err("mismatched destination must be refused");
         assert!(
             verify_err.contains("different gateway address"),
@@ -2380,7 +2555,7 @@ mod tests {
     async fn remote_provider_readiness_rejects_failed_roster_unserved_profile_and_absent_authenticated()
      {
         use futures_util::{SinkExt, StreamExt};
-        use hermes_client::remote::{RemoteConfig, RemoteName, TokenStore};
+        use hermes_client::remote::{RemoteConfig, RemoteName};
         use std::sync::{Arc, Mutex};
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         use tokio_tungstenite::tungstenite::Message;
@@ -2575,9 +2750,14 @@ mod tests {
             provider: None,
         };
         let home1 = dir.path().join("c1");
-        crate::remote::commit_paired_remote(&home1, cfg.clone(), &tokens).expect("commit");
-        let store1 = TokenStore::new(&home1, name.clone());
-        let res = check_remote_provider_readiness(&home1, &cfg, &store1, "default").await;
+        let store1 = crate::remote::commit_paired_remote(
+            &home1,
+            cfg.clone(),
+            &tokens,
+            crate::remote::PairingSlot::CreateOrSameUrl,
+        )
+        .expect("commit");
+        let res = check_remote_provider_readiness(&cfg, &store1, "default").await;
         assert!(
             matches!(res, RemoteReadiness::Unavailable(ref msg) if msg.contains("served profiles")),
             "{res:?}"
@@ -2594,9 +2774,14 @@ mod tests {
             provider: None,
         };
         let home2 = dir.path().join("c2");
-        crate::remote::commit_paired_remote(&home2, cfg.clone(), &tokens).expect("commit");
-        let store2 = TokenStore::new(&home2, name.clone());
-        let res = check_remote_provider_readiness(&home2, &cfg, &store2, "work").await;
+        let store2 = crate::remote::commit_paired_remote(
+            &home2,
+            cfg.clone(),
+            &tokens,
+            crate::remote::PairingSlot::CreateOrSameUrl,
+        )
+        .expect("commit");
+        let res = check_remote_provider_readiness(&cfg, &store2, "work").await;
         assert!(
             matches!(res, RemoteReadiness::Unavailable(ref msg) if msg.contains("not served")),
             "{res:?}"
@@ -2613,9 +2798,14 @@ mod tests {
             provider: None,
         };
         let home3 = dir.path().join("c3");
-        crate::remote::commit_paired_remote(&home3, cfg.clone(), &tokens).expect("commit");
-        let store3 = TokenStore::new(&home3, name.clone());
-        let res = check_remote_provider_readiness(&home3, &cfg, &store3, "work").await;
+        let store3 = crate::remote::commit_paired_remote(
+            &home3,
+            cfg.clone(),
+            &tokens,
+            crate::remote::PairingSlot::CreateOrSameUrl,
+        )
+        .expect("commit");
+        let res = check_remote_provider_readiness(&cfg, &store3, "work").await;
         assert!(
             matches!(res, RemoteReadiness::Unavailable(ref msg) if msg.contains("authentication status")),
             "{res:?}"
@@ -2632,9 +2822,14 @@ mod tests {
             provider: None,
         };
         let home4 = dir.path().join("c4");
-        crate::remote::commit_paired_remote(&home4, cfg.clone(), &tokens).expect("commit");
-        let store4 = TokenStore::new(&home4, name.clone());
-        let res = check_remote_provider_readiness(&home4, &cfg, &store4, "work").await;
+        let store4 = crate::remote::commit_paired_remote(
+            &home4,
+            cfg.clone(),
+            &tokens,
+            crate::remote::PairingSlot::CreateOrSameUrl,
+        )
+        .expect("commit");
+        let res = check_remote_provider_readiness(&cfg, &store4, "work").await;
         assert_eq!(
             res,
             RemoteReadiness::Ready {
@@ -2644,5 +2839,466 @@ mod tests {
         );
         assert_eq!(*seen.lock().expect("lock"), vec![Some("work".to_owned())]);
         h.abort();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn replacement_pairing_never_reaches_an_open_store() {
+        use hermes_client::remote::{RemoteConfig, RemoteName};
+        let dir = tempfile::tempdir().expect("tempdir");
+        let home = dir.path();
+        let name = RemoteName::parse("work").expect("name");
+        let cfg1 = RemoteConfig {
+            name: name.clone(),
+            base_url: url::Url::parse("http://127.0.0.1:41101").expect("url"),
+            provider: None,
+        };
+        let cfg2 = RemoteConfig {
+            name: name.clone(),
+            base_url: url::Url::parse("http://127.0.0.1:41102").expect("url"),
+            provider: None,
+        };
+        let open_store = crate::remote::commit_paired_remote(
+            home,
+            cfg1,
+            &make_test_tokens("tok-gw1", "user-gw1"),
+            crate::remote::PairingSlot::CreateOrSameUrl,
+        )
+        .expect("pair gw1");
+        assert_eq!(
+            open_store.load().expect("load").expect("tokens").user_id,
+            "user-gw1"
+        );
+
+        // Remove `work` and re-pair the same alias to a different gateway while `open_store`
+        // remains held by an already-attached client.
+        crate::remote::remove_remote(home, "work").expect("remove");
+        let new_store = crate::remote::commit_paired_remote(
+            home,
+            cfg2,
+            &make_test_tokens("tok-gw2", "user-gw2"),
+            crate::remote::PairingSlot::CreateOrSameUrl,
+        )
+        .expect("pair gw2");
+        assert_eq!(
+            open_store.load().expect("load old"),
+            None,
+            "an already-open store must never observe replacement credentials"
+        );
+        assert_eq!(
+            new_store.load().expect("load new").expect("tokens").user_id,
+            "user-gw2"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn every_new_sign_in_retires_the_previous_store() {
+        use hermes_client::remote::{RemoteConfig, RemoteName};
+        let dir = tempfile::tempdir().expect("tempdir");
+        let home = dir.path();
+        let cfg = RemoteConfig {
+            name: RemoteName::parse("work").expect("name"),
+            base_url: url::Url::parse("http://127.0.0.1:41103").expect("url"),
+            provider: None,
+        };
+        let store1 = crate::remote::commit_paired_remote(
+            home,
+            cfg.clone(),
+            &make_test_tokens("tok-1", "user-1"),
+            crate::remote::PairingSlot::CreateOrSameUrl,
+        )
+        .expect("first sign-in");
+        let id1 = crate::remote::Remotes::load(home)
+            .expect("load")
+            .sign_in_id("work")
+            .expect("id1")
+            .to_owned();
+
+        let store2 = crate::remote::commit_paired_remote(
+            home,
+            cfg,
+            &make_test_tokens("tok-2", "user-2"),
+            crate::remote::PairingSlot::MustExist,
+        )
+        .expect("second sign-in");
+        let id2 = crate::remote::Remotes::load(home)
+            .expect("load")
+            .sign_in_id("work")
+            .expect("id2")
+            .to_owned();
+
+        assert_ne!(id1, id2, "sign-in folder IDs must never be reused");
+        assert!(
+            !store1.path().exists(),
+            "previous token file must be deleted"
+        );
+        assert_eq!(store1.load().expect("load old"), None);
+        assert_eq!(
+            store2.load().expect("load new").expect("tokens").user_id,
+            "user-2"
+        );
+        let remaining: Vec<_> = std::fs::read_dir(home.join("remote-credentials"))
+            .expect("read_dir")
+            .filter_map(Result::ok)
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(remaining, vec![id2]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn retire_waits_for_the_refresh_lock() {
+        use hermes_client::remote::{RemoteConfig, RemoteName};
+        use std::os::unix::fs::OpenOptionsExt;
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+        use std::time::Duration;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let home = dir.path().to_path_buf();
+        let cfg = RemoteConfig {
+            name: RemoteName::parse("work").expect("name"),
+            base_url: url::Url::parse("http://127.0.0.1:41104").expect("url"),
+            provider: None,
+        };
+        let store = crate::remote::commit_paired_remote(
+            &home,
+            cfg,
+            &make_test_tokens("tok-initial", "user-1"),
+            crate::remote::PairingSlot::CreateOrSameUrl,
+        )
+        .expect("pair");
+
+        // Hold the exact refresh lock file that `refresh_cached` uses.
+        let lock_file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .open(store.lock_path())
+            .expect("open lock");
+        lock_file.lock().expect("acquire refresh lock");
+
+        let finished = Arc::new(AtomicBool::new(false));
+        let finished_bg = Arc::clone(&finished);
+        let home_bg = home.clone();
+        let handle = std::thread::spawn(move || {
+            crate::remote::logout_remote(&home_bg, "work").expect("logout");
+            finished_bg.store(true, Ordering::SeqCst);
+        });
+
+        std::thread::sleep(Duration::from_millis(60));
+        assert!(
+            !finished.load(Ordering::SeqCst),
+            "retire must wait while the refresh lock is held"
+        );
+        assert!(
+            store.path().exists(),
+            "token file must not be deleted before the refresh lock is acquired"
+        );
+
+        // Simulate the in-flight refresh writing refreshed tokens right before releasing the lock.
+        store
+            .save(&make_test_tokens("tok-refreshed", "user-1"))
+            .expect("refresh save");
+        drop(lock_file);
+
+        handle.join().expect("join logout");
+        assert!(finished.load(Ordering::SeqCst));
+        assert!(
+            !store.path().exists(),
+            "token file (including refreshed write) must be deleted once lock is acquired"
+        );
+        assert_eq!(store.load().expect("load"), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unbound_tokens_are_never_returned() {
+        use hermes_client::remote::{RemoteConfig, RemoteName};
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let home = dir.path();
+        let cfg = RemoteConfig {
+            name: RemoteName::parse("work").expect("name"),
+            base_url: url::Url::parse("http://127.0.0.1:41105").expect("url"),
+            provider: None,
+        };
+        std::fs::write(
+            home.join("remotes.toml"),
+            "[remotes.work]\nurl = \"http://127.0.0.1:41105\"\n",
+        )
+        .expect("write remotes");
+
+        // Legacy unbound token file at `<home>/remote-tokens/work.json`.
+        let legacy_dir = home.join("remote-tokens");
+        std::fs::create_dir_all(&legacy_dir).expect("mkdir");
+        std::fs::set_permissions(&legacy_dir, std::fs::Permissions::from_mode(0o700))
+            .expect("chmod");
+        let legacy_file = legacy_dir.join("work.json");
+        std::fs::write(
+            &legacy_file,
+            r#"{"version":1,"access_token":"legacy","refresh_token":"legacy-r","expires_at":4102444800,"provider":"basic","user_id":"legacy-u","saved_at":1}"#,
+        )
+        .expect("write legacy");
+        std::fs::set_permissions(&legacy_file, std::fs::Permissions::from_mode(0o600))
+            .expect("chmod");
+
+        let remotes = crate::remote::Remotes::load(home).expect("load");
+        assert!(
+            remotes
+                .signed_in_store(home, &cfg)
+                .expect("unbound returns Ok(None)")
+                .is_none(),
+            "legacy tokens with no sign_in record must never be returned"
+        );
+
+        // A sign_in record whose `gateway` file is missing must return Err.
+        let cred_dir = home.join("remote-credentials/work.missinggw");
+        std::fs::create_dir_all(&cred_dir).expect("mkdir");
+        std::fs::set_permissions(
+            home.join("remote-credentials"),
+            std::fs::Permissions::from_mode(0o700),
+        )
+        .expect("chmod");
+        std::fs::set_permissions(&cred_dir, std::fs::Permissions::from_mode(0o700)).expect("chmod");
+        std::fs::write(
+            home.join("remotes.toml"),
+            "[remotes.work]\nurl = \"http://127.0.0.1:41105\"\nsign_in = \"work.missinggw\"\n",
+        )
+        .expect("write remotes with sign_in");
+        let remotes = crate::remote::Remotes::load(home).expect("load");
+        assert!(
+            remotes.signed_in_store(home, &cfg).is_err(),
+            "missing gateway binding file must fail closed"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn failed_publish_leaves_tokens_unreachable() {
+        use hermes_client::remote::{RemoteConfig, RemoteName};
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let home = dir.path().join("readonly-root");
+        std::fs::create_dir_all(home.join("remote-credentials")).expect("mkdir");
+        std::fs::set_permissions(
+            home.join("remote-credentials"),
+            std::fs::Permissions::from_mode(0o700),
+        )
+        .expect("chmod creds");
+        std::fs::write(home.join("remotes.lock"), b"").expect("lock file");
+        std::fs::set_permissions(
+            home.join("remotes.lock"),
+            std::fs::Permissions::from_mode(0o600),
+        )
+        .expect("chmod lock");
+        // Make `home` read-only so `Remotes::save` cannot create its temp file in `home`.
+        std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o500))
+            .expect("chmod readonly");
+
+        let cfg = RemoteConfig {
+            name: RemoteName::parse("work").expect("name"),
+            base_url: url::Url::parse("http://127.0.0.1:41106").expect("url"),
+            provider: None,
+        };
+        let res = crate::remote::commit_paired_remote(
+            &home,
+            cfg.clone(),
+            &make_test_tokens("tok-unpublished", "u"),
+            crate::remote::PairingSlot::CreateOrSameUrl,
+        );
+        std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700))
+            .expect("restore perms");
+        assert!(res.is_err(), "publish into read-only root must fail");
+
+        let remotes = crate::remote::Remotes::load(&home).expect("load");
+        assert!(remotes.entries.is_empty());
+        assert!(remotes.signed_in_store(&home, &cfg).expect("ok").is_none());
+        let leftover: Vec<_> = std::fs::read_dir(home.join("remote-credentials"))
+            .expect("read_dir")
+            .filter_map(Result::ok)
+            .collect();
+        assert!(
+            leftover.is_empty(),
+            "failed publish must clean up staged credential folder: {leftover:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn login_commit_refuses_a_removed_alias() {
+        use hermes_client::remote::{RemoteConfig, RemoteName};
+        let dir = tempfile::tempdir().expect("tempdir");
+        let home = dir.path();
+        let cfg = RemoteConfig {
+            name: RemoteName::parse("work").expect("name"),
+            base_url: url::Url::parse("http://127.0.0.1:41107").expect("url"),
+            provider: None,
+        };
+        let mut remotes = crate::remote::Remotes::load(home).expect("load");
+        remotes.add(cfg.clone()).expect("add");
+        remotes.save(home).expect("save");
+        crate::remote::remove_remote(home, "work").expect("remove");
+
+        let err = crate::remote::commit_paired_remote(
+            home,
+            cfg,
+            &make_test_tokens("tok-late", "u"),
+            crate::remote::PairingSlot::MustExist,
+        )
+        .expect_err("login commit must refuse a removed alias");
+        assert!(err.contains("removed while signing in"), "{err}");
+        assert!(
+            crate::remote::Remotes::load(home)
+                .expect("load")
+                .entries
+                .is_empty()
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_check_resolves_links_before_parent_components() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let real_hermes = dir.path().join("real_parent/hermes");
+        let real_sub = real_hermes.join("sub");
+        std::fs::create_dir_all(&real_sub).expect("mkdir hermes/sub");
+        let other = dir.path().join("other");
+        std::fs::create_dir_all(&other).expect("mkdir other");
+        let link = other.join("link");
+        symlink(&real_sub, &link).expect("symlink");
+
+        // `other/link/../new_talaria` resolves `link` first (`real_parent/hermes/sub`), then `..`
+        // (`real_parent/hermes`), then `new_talaria` (inside Hermes home!).
+        let tricky = link.join("..").join("new_talaria");
+        let resolved = resolve_as_filesystem(&tricky).expect("resolve");
+        assert_eq!(
+            resolved,
+            std::fs::canonicalize(&real_hermes)
+                .expect("canon")
+                .join("new_talaria")
+        );
+        let protected = ProtectedHomes::from_candidates(vec![real_hermes]);
+        let err = validate_talaria_write_dir(&tricky, &protected)
+            .expect_err("symlink followed by .. into Hermes home must be refused");
+        assert!(err.contains("Hermes home"), "{err}");
+
+        // A `..` inside the non-existent tail must be rejected outright.
+        let missing_dotdot = other.join("does-not-exist").join("..").join("safe");
+        assert!(
+            resolve_as_filesystem(&missing_dotdot).is_err(),
+            ".. in missing tail must be refused"
+        );
+        assert!(validate_talaria_write_dir(&missing_dotdot, &protected).is_err());
+    }
+
+    #[test]
+    fn protected_candidates_include_selected_effective_and_profile_root() {
+        let user_home = std::path::Path::new("/home/alice");
+        let env_home = std::path::Path::new("/env/hermes");
+        let old_cfg = std::path::Path::new("/old/hermes");
+        let selected = std::path::Path::new("/custom/root/profiles/work");
+        let effective = std::path::Path::new("/effective/root/profiles/dev");
+        let list = protected_candidates(
+            user_home,
+            Some(env_home),
+            Some(old_cfg),
+            Some(selected),
+            Some(effective),
+        );
+        for expected in [
+            "/home/alice/.hermes",
+            "/env/hermes",
+            "/old/hermes",
+            "/custom/root/profiles/work",
+            "/custom/root",
+            "/effective/root/profiles/dev",
+            "/effective/root",
+        ] {
+            assert!(
+                list.contains(&std::path::PathBuf::from(expected)),
+                "missing protected candidate {expected} in {list:?}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn credential_dirs_refuse_an_inner_hermes_home() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let talaria_dir = dir.path().join("talaria");
+
+        for inner in [
+            talaria_dir.join("remote-credentials"),
+            talaria_dir.join("remote-credentials/work.inner"),
+            talaria_dir.join("remote-tokens/inner-home"),
+        ] {
+            std::fs::create_dir_all(&inner).expect("mkdir");
+            std::fs::set_permissions(&inner, std::fs::Permissions::from_mode(0o755))
+                .expect("chmod");
+            std::fs::write(inner.join("sentinel"), b"keep").expect("sentinel");
+            let protected = ProtectedHomes::from_candidates(vec![inner.clone()]);
+            let err = validate_talaria_write_dir(&talaria_dir, &protected)
+                .expect_err("credential dirs must refuse overlapping or inner Hermes home");
+            assert!(err.contains("Hermes home"), "{inner:?}: {err}");
+            assert_eq!(
+                std::fs::metadata(&inner)
+                    .expect("meta")
+                    .permissions()
+                    .mode()
+                    & 0o777,
+                0o755
+            );
+            assert_eq!(
+                std::fs::read(inner.join("sentinel")).expect("read"),
+                b"keep"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stale_socket_is_not_an_available_gateway() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::net::UnixListener;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let home = dir.path().join("stale-home");
+        std::fs::create_dir_all(&home).expect("mkdir");
+
+        // Direct stale Unix socket (listener closed without unlinking socket file).
+        let sock = home.join("gateway.sock");
+        let listener = UnixListener::bind(&sock).expect("bind stale socket");
+        std::fs::set_permissions(&sock, std::fs::Permissions::from_mode(0o600)).expect("chmod");
+        drop(listener);
+        assert!(
+            !local_gateway_answers(&home),
+            "stale gateway.sock with no listener must not count as available"
+        );
+
+        // Pointer file targeting a stale Unix socket.
+        std::fs::remove_file(&sock).expect("rm direct");
+        let pointed = dir.path().join("pointed.sock");
+        let listener2 = UnixListener::bind(&pointed).expect("bind pointed stale socket");
+        std::fs::set_permissions(&pointed, std::fs::Permissions::from_mode(0o600)).expect("chmod");
+        drop(listener2);
+        std::fs::write(
+            home.join("gateway.sock.path"),
+            format!("{}\n", pointed.display()),
+        )
+        .expect("write pointer");
+        assert!(
+            !local_gateway_answers(&home),
+            "stale gateway.sock.path target must not count as available"
+        );
     }
 }
