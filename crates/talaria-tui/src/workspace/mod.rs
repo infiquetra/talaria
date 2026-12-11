@@ -5,7 +5,9 @@ pub mod panel;
 use crate::{
     checklist::{ChecklistSection, ChecklistStyle, PANEL_MAX_ROWS, SHORT_TERMINAL_ROWS},
     history::CellLines,
-    live::{ConversationStart, LiveSection, LiveView, max_live_height},
+    live::{
+        ConversationStart, LiveSection, LiveView, StartupCockpit, StartupDensity, max_live_height,
+    },
     pager::{Details, TranscriptBody, TranscriptEntry},
     theme::surfaces::{ViewStyles, tokens as t},
 };
@@ -195,6 +197,34 @@ impl Workspace {
         transcript_hint: Option<String>,
         views: &ViewStyles,
     ) {
+        self.draw_with_cockpit(
+            view,
+            area,
+            buffer,
+            other,
+            style,
+            hint,
+            transcript_hint,
+            views,
+            None,
+            StartupDensity::Full,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_with_cockpit(
+        &mut self,
+        view: &WorkspaceView<'_>,
+        area: Rect,
+        buffer: &mut Buffer,
+        other: &dyn CellLines,
+        style: &ChecklistStyle,
+        hint: Option<String>,
+        transcript_hint: Option<String>,
+        views: &ViewStyles,
+        cockpit: Option<&StartupCockpit>,
+        header: StartupDensity,
+    ) {
         let visible = geometry(area, 0, 0, view.panel).panel.is_some();
         let max_rows = if area.height < SHORT_TERMINAL_ROWS {
             1
@@ -242,6 +272,7 @@ impl Workspace {
         };
         let available = body.height.saturating_sub(occupied);
         if available > 0
+            && header != StartupDensity::Off
             && view.entries.iter().all(
                 |entry| matches!(entry, TranscriptEntry::Cell(cell) if cell.is_advisory_notice()),
             )
@@ -250,18 +281,30 @@ impl Workspace {
             let visible_width = areas
                 .panel
                 .map_or(body.width, |panel| panel.x.saturating_sub(body.x));
-            let width = visible_width.min(66);
-            let opening = ConversationStart::from_views(views);
-            let height = opening.height(width).min(available);
-            opening.render(
-                Rect::new(
-                    body.x + visible_width.saturating_sub(width) / 2,
-                    body.y + occupied + (available - height) / 3,
-                    width,
-                    height,
-                ),
-                buffer,
-            );
+            let width = if cockpit.is_some() {
+                visible_width.min(78)
+            } else {
+                visible_width.min(66)
+            };
+            let mut opening = ConversationStart::from_views(views)
+                .with_density(header)
+                .with_terminal_rows(area.height);
+            if let Some(data) = cockpit {
+                opening = opening.with_cockpit(data.clone());
+            }
+            let wanted = opening.height(width);
+            if wanted > 0 {
+                let height = wanted.min(available);
+                opening.render(
+                    Rect::new(
+                        body.x + visible_width.saturating_sub(width) / 2,
+                        body.y + occupied + (available - height) / 3,
+                        width,
+                        height,
+                    ),
+                    buffer,
+                );
+            }
         }
         if let Some(area) = areas.panel {
             if let Some(work) = view.work {

@@ -5,6 +5,9 @@ from its semantic role and area background. The table lists the default attribut
 The model and provider browsers use the `picker.*` family. The four picker names
 marked reserved are available for future use. The session browser uses `list.*`.
 The inline conversation uses `transcript.user.label` for the prompt marker.
+The Adaptive Startup Cockpit styles its posture and contextual actions through `status.accent`,
+`status.text`, `status.muted`, `status.model`, `status.connection`, `status.warning`,
+`status.attention`, `status.error`, and `workspace.empty` in both inline and workspace modes.
 See [themes](themes.md)
 for the format, layering, constraints and current drawing coverage.
 

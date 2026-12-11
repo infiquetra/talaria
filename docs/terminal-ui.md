@@ -22,8 +22,19 @@ conversation is idle, Ctrl+C interrupts that agent and leaves setup open.
 Esc backs out of the current field or overlay. Ctrl+Z suspends to the shell
 when job control is available. Use `fg` to return to the same screen.
 
-An empty chat offers routes to recent sessions, workflow runs and models. Once you
-send a message, speaker labels line up beside the conversation. Split windows
+An empty conversation shows the Adaptive Startup Cockpit in the live region (inline mode)
+or empty transcript body (optional workspace), without ever writing banner lines into native
+scrollback. It reserves its exact row budget on Frame 1 while connecting (`Connecting to
+Hermes…`) and fills in live session posture in place—gateway target and profile, Hermes
+version, active model and reasoning effort, and shortened working folder and branch—beside
+state-aware quick actions (`/providers` when zero model providers are authenticated,
+`/fleet` when background sessions are waiting or working, or `/resume`, `/workflows`,
+`/model`, and `/doctor`). Typing a draft on an empty conversation keeps the cockpit steady
+with zero layout jump; opening a completion list, card, history search, overlay, or
+submitting Turn 1 dismisses it cleanly. It renders through active theme tokens and border
+presets across `full` (6–7 rows at 22×64 or larger), `compact` (2–3 rows at 16–21 rows or
+20–63 columns), and `off` (hidden below 16×20 or via `[ui] startup_header = "off"`). Once
+you send a message, speaker labels line up beside the conversation. Split windows
 put the speaker above the text. Very narrow windows use a compact marker. The composer names the current
 conversation in the top edge of the input box, or shows **Hivecode workflow** when a prompt will start workflow authoring.
 The bottom edge shows the configured send, newline

@@ -468,12 +468,16 @@ pub struct View<'a> {
     pub profile: &'a str,
     /// Host of a non-local gateway. Prompt cards name it so a remote question is visible.
     pub gateway_host: Option<&'a str>,
+    /// Hermes gateway version reported by `identify`, when known.
+    pub gateway_version: Option<&'a str>,
     pub model: Option<&'a str>,
     pub effort: Option<&'a str>,
     /// The provider-adjusted effort, when known.
     pub effort_wire: Option<&'a str>,
     /// Catalogue capability of the foreground route, when known.
     pub effort_offered: Option<bool>,
+    /// Count of authenticated model providers on the attached profile, when known.
+    pub authenticated_providers: Option<usize>,
     pub masked: &'a [MaskedRequestInfo],
     pub held: usize,
     /// The slash palette under the composer.
@@ -949,6 +953,7 @@ pub struct AppState {
     pub profiles: ProfilesState,
     profiles_ticks: BTreeMap<u64, JoinHandle<()>>,
     pub providers: ProvidersState,
+    authenticated_providers: Option<usize>,
     provider_service: Option<Arc<crate::providers::ProviderService>>,
     providers_model_return: Option<String>,
     provider_generation: u64,
@@ -1293,6 +1298,7 @@ impl AppState {
             profiles: ProfilesState::new("default"),
             profiles_ticks: BTreeMap::new(),
             providers: ProvidersState::new(),
+            authenticated_providers: None,
             provider_service: None,
             providers_model_return: None,
             provider_generation: 0,
@@ -1598,6 +1604,7 @@ impl AppState {
             link: self.link_state,
             profile: &self.profile,
             gateway_host: self.remote_host.as_deref(),
+            gateway_version: self.gateway_version.as_deref(),
             model: self
                 .model
                 .as_deref()
@@ -1611,6 +1618,7 @@ impl AppState {
                     self.model.as_deref()?,
                 )
             }),
+            authenticated_providers: self.authenticated_providers,
             masked: &self.masked,
             held: self.held.len(),
             palette: &self.palette,
@@ -1718,6 +1726,7 @@ impl AppState {
     pub fn working_copy(&self) -> AppState {
         let mut copy = AppState::new(self.launch_id.clone());
         copy.gateway_version = self.gateway_version.clone();
+        copy.authenticated_providers = self.authenticated_providers;
         copy.compat_notice_shown = self.compat_notice_shown;
         copy.service = self.service.clone();
         copy.voice = self.voice.clone();
@@ -2808,6 +2817,19 @@ fn sync_models<S: Screen>(state: &mut AppState, screen: &mut S) {
 }
 
 fn providers_input(state: &mut AppState, input: ProvidersInput) -> Vec<AppEffect> {
+    if let ProvidersInput::OptionsLoaded(Ok(catalogue)) = &input {
+        state.authenticated_providers = Some(
+            catalogue
+                .providers
+                .iter()
+                .filter(|provider| provider.authenticated == Some(true))
+                .count(),
+        );
+    } else if let ProvidersInput::KeySaved(Ok(Some(row))) = &input
+        && row.authenticated == Some(true)
+    {
+        state.authenticated_providers = Some(state.authenticated_providers.unwrap_or(0).max(1));
+    }
     if matches!(&input, ProvidersInput::Open { .. }) {
         state.providers_model_return = None;
     }
@@ -3077,6 +3099,13 @@ pub(crate) fn models_input(state: &mut AppState, input: ModelsInput) -> Vec<AppE
             if Some(session_id.as_str()) == current =>
         {
             state.model = Some(result.model.clone());
+            state.authenticated_providers = Some(
+                result
+                    .providers
+                    .iter()
+                    .filter(|provider| provider.authenticated == Some(true))
+                    .count(),
+            );
             if let Some(opened) = &mut state.opened {
                 opened.info.provider = Some(result.provider.clone());
             }
@@ -17608,6 +17637,7 @@ fn forget_profile_views(state: &mut AppState) {
     state.connectors_reads.clear();
     state.connectors_generation = state.connectors_generation.wrapping_add(1);
     state.connectors = talaria_core::connectors::ConnectorsState::new();
+    state.authenticated_providers = None;
 }
 
 /// Bind the services that hold a client to the foreground link's client: Hermes commands,
