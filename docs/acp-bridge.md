@@ -124,7 +124,7 @@ require("avante").setup({
 - `session/new`: opens a new Hermes session and returns `sessionId` plus `_meta`.
 - `session/load`: attaches to an existing Hermes session via `session.resume` and returns `_meta`.
 - `session/prompt`: submits the editor's prompt to Hermes, streams assistant text, reasoning, and tool call updates via `session/update`, and resolves when the turn ends or is cancelled.
-- `session/cancel`: interrupts the active Hermes turn for that session.
+- `session/cancel`: cancels only the editor's own Hermes admission (`prompt.cancel`) once known, without interrupting another viewer's running turn.
 - `session/request_permission`: forwards Hermes approval requests to the editor and returns the chosen decision to Hermes.
 
 ### Session metadata and flight recordings
@@ -146,7 +146,7 @@ See [flight bundle format](formats/flight-bundle-v1.md) for local inspection and
 
 If the Hermes WebSocket drops mid-turn, `talaria acp serve` holds the pending `session/prompt` request open while `hermes-client::Link` reconnects and replays missed events (`session.resume` and `session.events.since`). Replayed sequence numbers are deduplicated so the editor receives missed updates without duplicate `session/update` chunks.
 
-If the connection drops before Hermes acknowledges `prompt.submit`, the bridge preserves the same `submission_id` across reconnect so Hermes deduplicates the submission idempotently. If a replay gap occurs while a prompt is active, the bridge reconciles the pending admission through `prompt.receipt` after snapshot recovery, or returns a definite JSON-RPC error if the turn state cannot be reconciled. Completions are correlated strictly to the editor's submission or admission identifier so another viewer's turn finishing on the same session cannot resolve the editor's prompt prematurely.
+If the connection drops before Hermes acknowledges `prompt.submit`, the bridge preserves the same `submission_id` and waits until `session.resume` reattaches or recovers that session before retrying idempotently. If a `prompt.submit` call times out on a healthy socket without closing the connection, the bridge reconciles it with bounded idempotent retries and returns a JSON-RPC error if the outcome remains unknown. If a replay gap occurs while a prompt is active, the bridge reconciles the pending admission through `prompt.receipt` (`include_result: true`) after snapshot recovery, delivers any missing `result.final_response` text once before `end_turn`, or returns a definite JSON-RPC error if the answer cannot be reconstructed. Completions are correlated strictly to the editor's submission or admission identifier (verifying untagged completions through `prompt.receipt`) so another viewer's turn finishing on the same session cannot resolve the editor's prompt prematurely. Non-admission replies such as `voice_stopped: true` and failed or `unknown` turn outcomes return explicit JSON-RPC errors rather than `end_turn`.
 
 ## Approvals, masked requests, and clarifications
 
@@ -164,7 +164,10 @@ Hermes `sudo`, `display.install.sudo`, secret, and vault input requests require 
 
 Handling covers both Hermes `clarify.request` / `clarify.settled` session events (the default per-question gateway transport) and `clarify` server requests, depending on the capabilities the editor advertised during `initialize`:
 
-- **Pure ACP v1 (no form elicitation capability negotiated):** for a `clarify.request` event, the bridge answers `clarify.respond` with an empty skip answer so Hermes does not stall and emits an informative `session/update` notice to the editor; for a `clarify` server request, the bridge refuses cleanly with JSON-RPC error `-32601` and emits the same plain `session/update` notice. The turn never hangs or silently drops the question.
+- **Pure ACP v1 (no form elicitation capability negotiated):**
+  - For a `clarify.request` **session event** (which carries no JSON-RPC request ID to refuse with `-32601`), the signed-off bridge behavior is to emit an informative `session/update` notice to the editor and settle the pending question with `clarify.respond` carrying an empty answer (`""`), which Hermes treats as a clean skip so the turn never stalls.
+  - For a `clarify` **JSON-RPC server request** (which carries a request ID), the bridge refuses cleanly with JSON-RPC error `-32601` (`Method not found`) and emits the same plain `session/update` notice.
+  - In both transports, the bridge never sends `elicitation/create` or `session/request_permission` to a v1 editor, and the turn never hangs or silently drops the question.
 - **Negotiated v2 form elicitation (`clientCapabilities.elicitation.form`):** while retaining `protocolVersion: 1` framing, the bridge translates `clarify.request` events and `clarify` server requests into `elicitation/create` (`mode: "form"` with a JSON Schema `requestedSchema`). Multi-select questions (`multi_select: true`) map to array-typed schema fields and encode selected items back to Hermes as a JSON array string (`clarify.respond` for events, `answers` map for server requests). If the editor declines, cancels, times out, or errors, the bridge settles the clarification cleanly with Hermes.
 
 ## Security and wire invariants

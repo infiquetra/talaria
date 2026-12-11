@@ -1,5 +1,6 @@
 //! The Agent Client Protocol bridge as seen by an editor and a Hermes gateway.
 
+use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
@@ -1101,6 +1102,17 @@ fn lost_submit_ack_preserves_submission_id_and_replay_gap_reconciles_via_receipt
     assert_eq!(receipt.params["admission_id"], "adm-1");
     let done = editor.result(3);
     assert_eq!(done["stopReason"], "end_turn");
+    let recovered_chunks: Vec<_> = editor
+        .frames
+        .iter()
+        .filter_map(|frame| chunk(frame, session))
+        .collect();
+    assert_eq!(
+        recovered_chunks,
+        ["5555"],
+        "receipt recovery must deliver result.final_response once before end_turn: {:?}",
+        editor.frames
+    );
     editor.disconnect();
 }
 
@@ -1180,4 +1192,791 @@ fn blocked_stdout_does_not_postpone_permission_timeout_denial() {
     drop(stdin);
     drop(_blocked_stdout);
     let _ = child.wait();
+}
+
+#[test]
+fn reconnect_waits_for_session_reattach_before_resubmitting_prompt() {
+    let rig = Rig::new();
+    let mut editor = rig.editor(false);
+    let created = editor.new_session();
+    let session = session_id(&created);
+    let snapshot = recorded_create_snapshot();
+    let epoch = &snapshot["replay_epoch"];
+    let last_seq = snapshot["last_sequence"].as_u64().unwrap_or(0);
+    rig.gateway.push_method_result(
+        "session.events.since",
+        json!({
+            "events": [],
+            "latest_seq": last_seq,
+            "last_sequence": last_seq,
+            "epoch": epoch,
+            "replay_epoch": epoch,
+            "truncated": false,
+            "snapshot_required": false,
+            "count": 0,
+        }),
+    );
+    rig.gateway.queue_behavior(
+        "prompt.submit",
+        capabilities_fixture::mock_gateway::Behavior::DropBeforeReply,
+    );
+    rig.gateway.queue_behavior(
+        "session.resume",
+        capabilities_fixture::mock_gateway::Behavior::Delay(Duration::from_millis(350)),
+    );
+
+    editor.prompt(3, session, "Wait until reattached");
+    let first_submit = rig.seen("prompt.submit", 0);
+    let resume = rig.seen("session.resume", 0);
+    assert_ne!(resume.connection, first_submit.connection);
+
+    // While session.resume is still pending on the new socket, the bridge must NOT resubmit.
+    std::thread::sleep(Duration::from_millis(180));
+    assert_eq!(
+        rig.gateway.requests("prompt.submit").len(),
+        1,
+        "bridge retried prompt.submit before session.resume completed"
+    );
+
+    let second_submit = rig.seen("prompt.submit", 1);
+    assert_eq!(second_submit.connection, resume.connection);
+    assert_eq!(
+        second_submit.params["submission_id"],
+        first_submit.params["submission_id"]
+    );
+    assert!(
+        second_submit.at.duration_since(resume.at) >= Duration::from_millis(250),
+        "resubmit arrived too early relative to session.resume: {:?}",
+        second_submit.at.duration_since(resume.at)
+    );
+
+    rig.complete("adm-2", "completed", "Reattached cleanly.");
+    assert_eq!(editor.result(3)["stopReason"], "end_turn");
+    editor.disconnect();
+}
+
+#[test]
+fn ack_timeout_on_healthy_socket_reconciles_and_never_leaves_editor_stuck() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+
+    let rig = Rig::new();
+    let home = rig.home().to_path_buf();
+    let gateway = &rig.gateway;
+
+    gateway.block_on(async {
+        let launch = talaria_app::launch::Launch {
+            mode: talaria_app::launch::StartMode::New,
+            model: None,
+            provider: None,
+            effort: None,
+            profile: "fixture".into(),
+            folder: PathBuf::from(CWD),
+            record: None,
+            bench_replay: None,
+            no_ensure: true,
+        };
+        let connection = talaria_app::connection::ConnectionService::open(&launch, &home, None)
+            .await
+            .expect("open connection to fixture gateway");
+        let (mut editor_write, bridge_read) = tokio::io::duplex(64 * 1024);
+        let (bridge_write, editor_read) = tokio::io::duplex(64 * 1024);
+        let mut reader = tokio::io::BufReader::new(editor_read);
+
+        let bridge = tokio::spawn(talaria_app::acp::serve_streams(
+            connection,
+            talaria_app::acp::ServeOptions {
+                submit_timeout: Duration::from_millis(150),
+                submit_reconcile_delay: Duration::from_millis(40),
+                ..talaria_app::acp::ServeOptions::default()
+            },
+            bridge_read,
+            bridge_write,
+        ));
+
+        async fn write_req(
+            writer: &mut tokio::io::DuplexStream,
+            id: u64,
+            method: &str,
+            params: Value,
+        ) {
+            let line = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params})
+                .to_string();
+            writer
+                .write_all(format!("{line}\n").as_bytes())
+                .await
+                .expect("write frame");
+            writer.flush().await.expect("flush frame");
+        }
+
+        async fn read_response(
+            reader: &mut tokio::io::BufReader<tokio::io::DuplexStream>,
+            id: u64,
+        ) -> Value {
+            let deadline = tokio::time::Instant::now() + WAIT;
+            loop {
+                let mut line = String::new();
+                let n = tokio::time::timeout_at(deadline, reader.read_line(&mut line))
+                    .await
+                    .expect("timed out waiting for response")
+                    .expect("read response line");
+                assert!(n > 0, "bridge closed stdout unexpectedly");
+                let frame: Value = serde_json::from_str(&line).expect("valid JSON-RPC frame");
+                if frame.get("method").is_none() && frame["id"] == id {
+                    return frame;
+                }
+            }
+        }
+
+        async fn wait_request_async(
+            gateway: &StandaloneGateway,
+            method: &str,
+            nth: usize,
+        ) -> Seen {
+            let deadline = tokio::time::Instant::now() + WAIT;
+            loop {
+                if let Some(seen) = gateway.requests(method).into_iter().nth(nth) {
+                    return seen;
+                }
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "timed out waiting for {method} request {nth}"
+                );
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        }
+
+        write_req(
+            &mut editor_write,
+            1,
+            "initialize",
+            json!({"protocolVersion": 1, "clientCapabilities": {}}),
+        )
+        .await;
+        let init = read_response(&mut reader, 1).await;
+        assert_eq!(init["result"]["protocolVersion"], 1);
+
+        write_req(
+            &mut editor_write,
+            2,
+            "session/new",
+            json!({"cwd": CWD, "mcpServers": []}),
+        )
+        .await;
+        let created = read_response(&mut reader, 2).await;
+        let sid = created["result"]["sessionId"]
+            .as_str()
+            .expect("sessionId")
+            .to_owned();
+
+        // 1. Healthy-socket timeout followed by a successful idempotent retry that reconciles a
+        // buffered admission-only completion without dropping the connection.
+        gateway.queue_behavior(
+            "prompt.submit",
+            capabilities_fixture::mock_gateway::Behavior::Silent,
+        );
+        write_req(
+            &mut editor_write,
+            3,
+            "session/prompt",
+            json!({"sessionId": sid, "prompt": [{"type": "text", "text": "Timeout then reconcile"}]}),
+        )
+        .await;
+        let first = wait_request_async(gateway, "prompt.submit", 0).await;
+        // Emit an admission-only completion while the first submit is silent so it is buffered.
+        gateway
+            .send_stream_event(
+                "message.complete",
+                "adm-1",
+                1,
+                json!({
+                    "admission_id": "adm-1",
+                    "content": "Done during timeout.",
+                    "outcome": "completed",
+                    "status": "complete",
+                }),
+            )
+            .await;
+
+        let second = wait_request_async(gateway, "prompt.submit", 1).await;
+        assert_eq!(
+            second.connection, first.connection,
+            "healthy-socket retry should not require reconnection"
+        );
+        assert_eq!(
+            second.params["submission_id"],
+            first.params["submission_id"]
+        );
+        let done = read_response(&mut reader, 3).await;
+        assert_eq!(done["result"]["stopReason"], "end_turn", "{done}");
+
+        // 2. Persistent silence on a healthy socket resolves with a definite error after bounded
+        // retries and leaves the session usable for the next prompt.
+        for _ in 0..3 {
+            gateway.queue_behavior(
+                "prompt.submit",
+                capabilities_fixture::mock_gateway::Behavior::Silent,
+            );
+        }
+        write_req(
+            &mut editor_write,
+            4,
+            "session/prompt",
+            json!({"sessionId": sid, "prompt": [{"type": "text", "text": "Persistent silence"}]}),
+        )
+        .await;
+        let failed = read_response(&mut reader, 4).await;
+        assert_eq!(failed["error"]["code"], -32000, "{failed}");
+        let attempt_a = wait_request_async(gateway, "prompt.submit", 2).await;
+        let attempt_b = wait_request_async(gateway, "prompt.submit", 3).await;
+        let attempt_c = wait_request_async(gateway, "prompt.submit", 4).await;
+        assert_eq!(attempt_a.connection, attempt_b.connection);
+        assert_eq!(attempt_b.connection, attempt_c.connection);
+        assert_eq!(
+            attempt_a.params["submission_id"],
+            attempt_c.params["submission_id"]
+        );
+
+        // Next prompt is NOT refused as "already running".
+        write_req(
+            &mut editor_write,
+            5,
+            "session/prompt",
+            json!({"sessionId": sid, "prompt": [{"type": "text", "text": "Follow-up prompt"}]}),
+        )
+        .await;
+        let _ = wait_request_async(gateway, "prompt.submit", 5).await;
+        gateway
+            .send_stream_event(
+                "message.complete",
+                "adm-2",
+                1,
+                json!({
+                    "admission_id": "adm-2",
+                    "content": "Unblocked.",
+                    "outcome": "completed",
+                    "status": "complete",
+                }),
+            )
+            .await;
+        let ok = read_response(&mut reader, 5).await;
+        assert_eq!(ok["result"]["stopReason"], "end_turn", "{ok}");
+
+        drop(editor_write);
+        let outcome = tokio::time::timeout(WAIT, bridge)
+            .await
+            .expect("bridge shutdown")
+            .expect("bridge join");
+        assert_eq!(outcome, talaria_app::acp::ServeOutcome::EditorClosed);
+    });
+}
+
+#[test]
+fn replay_gap_receipt_delivers_missing_suffix_once_or_errors_when_unreconstructable() {
+    // 1. Partial prefix delivered before gap: only the missing suffix is emitted once.
+    let rig_suffix = Rig::new();
+    let mut editor = rig_suffix.editor(false);
+    let created = editor.new_session();
+    let session = session_id(&created);
+    editor.prompt(3, session, "Partial then gap");
+    let _ = rig_suffix.seen("prompt.submit", 0);
+    rig_suffix.gateway.block_on(
+        rig_suffix
+            .gateway
+            .send_event("message.delta", json!({"text": "Hello "})),
+    );
+    editor.until("first partial chunk", |frame| {
+        chunk(frame, session) == Some("Hello ")
+    });
+    rig_suffix.gateway.push_method_result(
+        "prompt.receipt",
+        json!({
+            "admission_id": "adm-1",
+            "ref": {"profile_id": "fixture", "session_id": SESSION_ID},
+            "sequence": 1,
+            "status": "terminal",
+            "outcome": "completed",
+            "authority_epoch": 1,
+            "execution_generation": 1,
+            "result": {
+                "completed": true,
+                "failed": false,
+                "partial": false,
+                "interrupted": false,
+                "final_response": "Hello world",
+            },
+        }),
+    );
+    rig_suffix.gateway.block_on(rig_suffix.gateway.send_event(
+        "session.replay_gap",
+        json!({"latest_seq": 50, "replay_epoch": "epoch-gap-suffix"}),
+    ));
+    let done = editor.result(3);
+    assert_eq!(done["stopReason"], "end_turn");
+    let chunks: Vec<_> = editor
+        .frames
+        .iter()
+        .filter_map(|frame| chunk(frame, session))
+        .collect();
+    assert_eq!(chunks, ["Hello ", "world"]);
+    editor.disconnect();
+
+    // 2. Terminal receipt with no saved result after a gap returns a definite gap error.
+    let rig_missing = Rig::new();
+    let mut editor = rig_missing.editor(false);
+    let created = editor.new_session();
+    let session = session_id(&created);
+    editor.prompt(3, session, "Gap without receipt result");
+    let _ = rig_missing.seen("prompt.submit", 0);
+    rig_missing.gateway.push_method_result(
+        "prompt.receipt",
+        json!({
+            "admission_id": "adm-1",
+            "ref": {"profile_id": "fixture", "session_id": SESSION_ID},
+            "sequence": 1,
+            "status": "terminal",
+            "outcome": "completed",
+            "authority_epoch": 1,
+            "execution_generation": 1,
+        }),
+    );
+    rig_missing.gateway.block_on(rig_missing.gateway.send_event(
+        "session.replay_gap",
+        json!({"latest_seq": 50, "replay_epoch": "epoch-gap-missing"}),
+    ));
+    let err = editor.response(3);
+    assert_eq!(err["error"]["code"], -32000, "{err}");
+    editor.disconnect();
+}
+
+#[test]
+fn older_recovery_failure_does_not_terminate_newer_prompt() {
+    let rig = Rig::new();
+    let mut editor = rig.editor(false);
+    let created = editor.new_session();
+    let session = session_id(&created);
+
+    // Trigger an idle replay gap whose snapshot recovery fails after a delay.
+    rig.gateway.push_method_result_after(
+        "session.resume",
+        Duration::from_millis(350),
+        json!({"malformed": true}),
+    );
+    rig.gateway.block_on(rig.gateway.send_event(
+        "session.replay_gap",
+        json!({"latest_seq": 50, "replay_epoch": "epoch-idle-gap"}),
+    ));
+    let _ = rig.seen("session.resume", 0);
+
+    // Start a brand-new prompt while the older idle recovery is still in flight.
+    editor.prompt(3, session, "New prompt after idle gap");
+    let _ = rig.seen("prompt.submit", 0);
+
+    // Wait past the delayed failure of the older recovery job and verify the resync retry ran.
+    let _ = rig.seen("session.resume", 1);
+
+    rig.gateway.block_on(
+        rig.gateway
+            .send_event("message.delta", json!({"text": "Newer turn survived."})),
+    );
+    rig.complete("adm-1", "completed", "Newer turn survived.");
+    let done = editor.result(3);
+    assert_eq!(done["stopReason"], "end_turn");
+    assert!(
+        editor
+            .frames
+            .iter()
+            .any(|frame| chunk(frame, session) == Some("Newer turn survived.")),
+        "{:?}",
+        editor.frames
+    );
+
+    // Also verify a stale recovery superseded by session/load never terminates a newer prompt.
+    rig.gateway.push_method_result_after(
+        "session.resume",
+        Duration::from_millis(350),
+        json!({"malformed": true}),
+    );
+    rig.gateway.block_on(rig.gateway.send_event(
+        "session.replay_gap",
+        json!({"latest_seq": 60, "replay_epoch": "epoch-idle-gap-2"}),
+    ));
+    let _ = rig.seen("session.resume", 2);
+    editor.request(
+        4,
+        "session/load",
+        json!({"sessionId": SESSION_ID, "cwd": CWD, "mcpServers": []}),
+    );
+    let _ = editor.result(4);
+    editor.prompt(5, session, "Prompt after reload during stale recovery");
+    let _ = rig.seen("prompt.submit", 1);
+    std::thread::sleep(Duration::from_millis(450));
+    rig.gateway.block_on(
+        rig.gateway
+            .send_event("message.delta", json!({"text": "Survived after reload."})),
+    );
+    rig.complete("adm-2", "completed", "Survived after reload.");
+    let done_2 = editor.result(5);
+    assert_eq!(done_2["stopReason"], "end_turn");
+    assert!(
+        editor
+            .frames
+            .iter()
+            .any(|frame| chunk(frame, session) == Some("Survived after reload.")),
+        "{:?}",
+        editor.frames
+    );
+    assert!(
+        editor
+            .frames
+            .iter()
+            .all(|frame| frame.get("error").is_none()),
+        "stale recovery emitted an error: {:?}",
+        editor.frames
+    );
+    editor.disconnect();
+}
+
+#[test]
+fn untagged_foreign_completion_checks_receipt_instead_of_finishing_editor_prompt() {
+    let rig = Rig::new();
+    let mut editor = rig.editor(false);
+    let created = editor.new_session();
+    let session = session_id(&created);
+    let snapshot = recorded_create_snapshot();
+    let epoch = snapshot["replay_epoch"]
+        .as_str()
+        .expect("replay epoch")
+        .to_owned();
+
+    // 1. Editor's turn is running; an untagged foreign completion triggers a receipt check that
+    // reports "running", so the editor's turn stays active until its own completion arrives.
+    editor.prompt(3, session, "Own turn");
+    let _ = rig.seen("prompt.submit", 0);
+    rig.gateway.push_method_result(
+        "prompt.receipt",
+        json!({
+            "admission_id": "adm-1",
+            "ref": {"profile_id": "fixture", "session_id": SESSION_ID},
+            "sequence": 1,
+            "status": "running",
+            "outcome": null,
+            "authority_epoch": 1,
+            "execution_generation": 1,
+        }),
+    );
+    let seq = rig
+        .gateway
+        .block_on(rig.gateway.send_event("message.start", json!({})));
+    rig.gateway.block_on(rig.gateway.send_event_params(json!({
+        "type": "message.complete",
+        "session_id": SESSION_ID,
+        "seq": seq + 1,
+        "replay_epoch": epoch,
+        "authority_epoch": 1,
+        "execution_generation": 1,
+        "payload": {
+            "content": "Other viewer untagged finish.",
+            "outcome": "completed",
+            "status": "complete",
+        },
+    })));
+    let receipt = rig.seen("prompt.receipt", 0);
+    assert_eq!(receipt.params["admission_id"], "adm-1");
+
+    rig.gateway.block_on(
+        rig.gateway
+            .send_event("message.delta", json!({"text": "Editor own answer."})),
+    );
+    editor.until("editor delta after foreign untagged completion", |frame| {
+        chunk(frame, session) == Some("Editor own answer.")
+    });
+    assert!(
+        editor
+            .frames
+            .iter()
+            .all(|frame| !(frame.get("method").is_none() && frame["id"] == 3)),
+        "foreign untagged completion resolved request 3 prematurely: {:?}",
+        editor.frames
+    );
+    rig.complete("adm-1", "completed", "Editor own answer.");
+    assert_eq!(editor.result(3)["stopReason"], "end_turn");
+
+    // 2. When an untagged completion genuinely belongs to the editor's turn, receipt verification
+    // resolves it cleanly without duplicating already-streamed text.
+    editor.prompt(4, session, "Untagged own turn");
+    let _ = rig.seen("prompt.submit", 1);
+    rig.gateway.push_method_result(
+        "prompt.receipt",
+        json!({
+            "admission_id": "adm-2",
+            "ref": {"profile_id": "fixture", "session_id": SESSION_ID},
+            "sequence": 2,
+            "status": "terminal",
+            "outcome": "completed",
+            "authority_epoch": 1,
+            "execution_generation": 1,
+            "result": {
+                "completed": true,
+                "failed": false,
+                "partial": false,
+                "interrupted": false,
+                "final_response": "Verified via receipt.",
+            },
+        }),
+    );
+    let delta_seq = rig.gateway.block_on(async {
+        rig.gateway
+            .send_stream_event(
+                "message.delta",
+                "adm-2",
+                1,
+                json!({"text": "Verified via receipt."}),
+            )
+            .await;
+        rig.gateway.send_event("message.start", json!({})).await
+    });
+    rig.gateway.block_on(rig.gateway.send_event_params(json!({
+        "type": "message.complete",
+        "session_id": SESSION_ID,
+        "seq": delta_seq + 1,
+        "replay_epoch": epoch,
+        "authority_epoch": 1,
+        "execution_generation": 1,
+        "payload": {
+            "content": "Verified via receipt.",
+            "outcome": "completed",
+            "status": "complete",
+        },
+    })));
+    let _ = rig.seen("prompt.receipt", 1);
+    assert_eq!(editor.result(4)["stopReason"], "end_turn");
+    assert_eq!(
+        editor
+            .frames
+            .iter()
+            .filter(|frame| chunk(frame, session) == Some("Verified via receipt."))
+            .count(),
+        1
+    );
+    editor.disconnect();
+}
+
+#[test]
+fn cancelling_pre_ack_or_queued_prompt_uses_prompt_cancel_without_interrupting_other_viewer() {
+    let rig = Rig::new();
+    let mut editor = rig.editor(false);
+    let created = editor.new_session();
+    let session = session_id(&created);
+
+    // 1. Cancel sent before prompt.submit ack arrives: retain cancel intent until admission_id is
+    // known, then send prompt.cancel for our admission without calling session.interrupt.
+    rig.gateway.queue_behavior(
+        "prompt.submit",
+        capabilities_fixture::mock_gateway::Behavior::Delay(Duration::from_millis(300)),
+    );
+    rig.gateway.queue_submit_status("queued");
+    rig.gateway.push_method_result(
+        "prompt.cancel",
+        json!({
+            "admission_id": "adm-1",
+            "ref": {"profile_id": "fixture", "session_id": SESSION_ID},
+            "sequence": 1,
+            "status": "terminal",
+            "outcome": "cancelled",
+            "authority_epoch": 1,
+            "execution_generation": null,
+        }),
+    );
+
+    editor.prompt(3, session, "Queued prompt cancelled pre-ack");
+    let _ = rig.seen("prompt.submit", 0);
+    editor.send(
+        json!({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": session}}),
+    );
+    rig.gateway.block_on(rig.gateway.send_stream_event(
+        "message.delta",
+        "adm-other",
+        99,
+        json!({"text": "Other viewer streaming."}),
+    ));
+    std::thread::sleep(Duration::from_millis(120));
+    assert!(
+        rig.gateway.requests("session.interrupt").is_empty(),
+        "pre-ack cancel sent session.interrupt"
+    );
+    assert!(
+        rig.gateway.requests("prompt.cancel").is_empty(),
+        "pre-ack cancel fired before admission_id arrived"
+    );
+
+    let cancel_1 = rig.seen("prompt.cancel", 0);
+    assert_eq!(
+        cancel_1.params,
+        json!({"session_id": SESSION_ID, "admission_id": "adm-1"})
+    );
+    assert_eq!(editor.result(3)["stopReason"], "cancelled");
+    assert!(rig.gateway.requests("session.interrupt").is_empty());
+
+    // 2. Cancel an already-acknowledged queued admission while another viewer's events stream.
+    rig.gateway.queue_submit_status("queued");
+    rig.gateway.push_method_result(
+        "prompt.cancel",
+        json!({
+            "admission_id": "adm-2",
+            "ref": {"profile_id": "fixture", "session_id": SESSION_ID},
+            "sequence": 2,
+            "status": "terminal",
+            "outcome": "cancelled",
+            "authority_epoch": 1,
+            "execution_generation": null,
+        }),
+    );
+    editor.prompt(4, session, "Queued prompt cancelled post-ack");
+    let _ = rig.seen("prompt.submit", 1);
+    rig.gateway.block_on(rig.gateway.send_stream_event(
+        "message.delta",
+        "adm-other",
+        42,
+        json!({"text": "Other viewer still running."}),
+    ));
+    editor.until("other viewer delta", |frame| {
+        chunk(frame, session) == Some("Other viewer still running.")
+    });
+    editor.send(
+        json!({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": session}}),
+    );
+    let cancel_2 = rig.seen("prompt.cancel", 1);
+    assert_eq!(
+        cancel_2.params,
+        json!({"session_id": SESSION_ID, "admission_id": "adm-2"})
+    );
+    assert_eq!(editor.result(4)["stopReason"], "cancelled");
+    assert!(
+        rig.gateway.requests("session.interrupt").is_empty(),
+        "cancelling queued editor prompts must never call session.interrupt"
+    );
+    editor.disconnect();
+}
+
+#[test]
+fn voice_stopped_and_error_or_unknown_completions_return_explicit_errors() {
+    let rig = Rig::new();
+    let mut editor = rig.editor(false);
+    let created = editor.new_session();
+    let session = session_id(&created);
+
+    // 1. Non-admission voice_stopped: true resolves immediately with a protocol error.
+    rig.gateway.queue_behavior(
+        "prompt.submit",
+        capabilities_fixture::mock_gateway::Behavior::VoiceStopped,
+    );
+    editor.prompt(3, session, "stop");
+    let voice_err = editor.response(3);
+    assert_eq!(voice_err["error"]["code"], -32000, "{voice_err}");
+    assert!(
+        voice_err["error"]["message"]
+            .as_str()
+            .unwrap_or("")
+            .to_lowercase()
+            .contains("voice"),
+        "{voice_err}"
+    );
+
+    // 2. Live completion with status: error and outcome: unknown returns an explicit error.
+    editor.prompt(4, session, "Indeterminate turn");
+    let _ = rig.seen("prompt.submit", 1);
+    rig.gateway.block_on(rig.gateway.send_stream_event(
+        "message.complete",
+        "adm-1",
+        1,
+        json!({
+            "admission_id": "adm-1",
+            "status": "error",
+            "outcome": "unknown",
+            "failure_reason": "worker lost",
+        }),
+    ));
+    let unknown_err = editor.response(4);
+    assert_eq!(unknown_err["error"]["code"], -32000, "{unknown_err}");
+
+    // 3. Live completion with status: error (and no outcome) returns an explicit error.
+    editor.prompt(5, session, "Failed turn");
+    let _ = rig.seen("prompt.submit", 2);
+    rig.gateway.block_on(rig.gateway.send_stream_event(
+        "message.complete",
+        "adm-2",
+        1,
+        json!({
+            "admission_id": "adm-2",
+            "status": "error",
+            "error": "provider outage",
+        }),
+    ));
+    let failed_err = editor.response(5);
+    assert_eq!(failed_err["error"]["code"], -32000, "{failed_err}");
+    assert!(
+        failed_err["error"]["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("provider outage"),
+        "{failed_err}"
+    );
+
+    // 4. Subsequent normal turn still succeeds cleanly.
+    editor.prompt(6, session, "Normal follow-up");
+    let _ = rig.seen("prompt.submit", 3);
+    rig.complete("adm-3", "completed", "All good.");
+    assert_eq!(editor.result(6)["stopReason"], "end_turn");
+    editor.disconnect();
+}
+
+#[test]
+fn retained_session_capacity_rejects_new_sessions_and_allows_reloading_existing() {
+    let rig = Rig::new();
+    let mut editor = rig.editor(false);
+    let limit = talaria_app::acp::MAX_RETAINED_SESSIONS;
+
+    let mut distinct_ids = HashSet::with_capacity(limit);
+    for idx in 0..limit {
+        let req_id = 100 + idx as u64;
+        editor.request(req_id, "session/new", json!({"cwd": CWD, "mcpServers": []}));
+        let res = editor.result(req_id);
+        let sid = session_id(&res).to_owned();
+        assert_metadata(&res, &sid);
+        distinct_ids.insert(sid);
+    }
+    assert_eq!(distinct_ids.len(), limit);
+    assert_eq!(rig.gateway.created_sessions().len(), limit);
+
+    // The next distinct session/new is rejected at capacity before hitting Hermes.
+    editor.request(500, "session/new", json!({"cwd": CWD, "mcpServers": []}));
+    let overflow_new = editor.response(500);
+    assert_eq!(overflow_new["error"]["code"], -32000, "{overflow_new}");
+    let new_msg = overflow_new["error"]["message"].as_str().unwrap_or("");
+    assert!(
+        new_msg.to_lowercase().contains("retained") && new_msg.contains(&limit.to_string()),
+        "{overflow_new}"
+    );
+    assert_eq!(rig.gateway.created_sessions().len(), limit);
+
+    // Loading a new, unretained session is also rejected at capacity.
+    editor.request(
+        501,
+        "session/load",
+        json!({"sessionId": "local-session-999", "cwd": CWD, "mcpServers": []}),
+    );
+    let overflow_load = editor.response(501);
+    assert_eq!(overflow_load["error"]["code"], -32000, "{overflow_load}");
+
+    // Reloading an existing retained session succeeds even at capacity.
+    editor.request(
+        502,
+        "session/load",
+        json!({"sessionId": SESSION_ID, "cwd": CWD, "mcpServers": []}),
+    );
+    let reloaded = editor.result(502);
+    assert_eq!(session_id(&reloaded), SESSION_ID);
+    assert_metadata(&reloaded, SESSION_ID);
+
+    editor.disconnect();
 }
