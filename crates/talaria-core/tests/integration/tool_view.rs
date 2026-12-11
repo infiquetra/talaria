@@ -24,7 +24,7 @@ fn cell(name: &str, status: ToolStatus) -> ToolCell {
         result: None,
         diff: None,
         duration_s: None,
-        confirmed_approvals_off: None,
+        approval_origin: None,
     }
 }
 
@@ -322,6 +322,21 @@ fn unknown_approval_preserves_text_and_bounds_untrusted_content() {
     // Unfamiliar clauses containing known fragments are preserved verbatim, never rewritten.
     let unfamiliar = "Command was flagged (fixture) and auto-approved by a profile policy that supersedes an 'always' approval.";
     assert_eq!(project(unfamiliar), unfamiliar);
+
+    // Ambiguous clauses between the allowlist prefix and suffix are preserved verbatim instead
+    // of being rewritten as a known allowlist verdict.
+    let ambiguous_allowlist = "Command was flagged (fixture) and auto-approved by the command_allowlist entry `old` was skipped in favor of policy `new` in config.yaml.";
+    assert_eq!(project(ambiguous_allowlist), ambiguous_allowlist);
+
+    // Explicit `"approval": null` owns provenance and never falls back to confirmed off mode.
+    let mut explicit_null = cell("terminal", ToolStatus::Succeeded);
+    explicit_null.result = Some(json!({"output": "ok", "approval": null}).to_string());
+    explicit_null.approval_origin = Some(
+        talaria_core::session::ToolApprovalOrigin::ConfirmedApprovalsOff(
+            talaria_core::session::ApprovalsOffSource::Profile,
+        ),
+    );
+    assert_eq!(tool_view(&explicit_null).provenance, None);
 
     // Non-terminal tools (including restored snapshot cells) never interpret `approval` as
     // Hermes command provenance.

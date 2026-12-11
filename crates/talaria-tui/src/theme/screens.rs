@@ -147,7 +147,7 @@ fn render(
             result: None,
             diff: None,
             duration_s: None,
-            confirmed_approvals_off: None,
+            approval_origin: None,
         };
         let options = ToolRenderOptions {
             width: left,

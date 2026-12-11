@@ -7,7 +7,7 @@ use serde_json::{Map, Value};
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::text::strip_terminal_escapes;
-use super::{ToolCell, ToolProgress, ToolStatus};
+use super::{ToolApprovalOrigin, ToolCell, ToolProgress, ToolStatus};
 use crate::diff::{DiffModel, parse_diff};
 
 /// What the screen shows for one tool cell.
@@ -492,22 +492,27 @@ fn asked_questions(cell: &ToolCell, parsed: Option<&Parsed>) -> Vec<AskedQuestio
 }
 
 fn provenance_of(cell: &ToolCell, parsed: Option<&Parsed>) -> Option<String> {
-    // Only the Hermes terminal tool emits command approval provenance.
-    if cell.name != "terminal" {
+    // Only the Hermes terminal tool emits command approval provenance, and a live completion
+    // whose own producer name was not `terminal` never inherits an earlier `terminal` start.
+    if cell.name != "terminal"
+        || matches!(
+            cell.approval_origin,
+            Some(ToolApprovalOrigin::NonTerminalCompletion)
+        )
+    {
         return None;
     }
     if let Some(map) = parsed.and_then(|parsed| parsed.object.as_ref())
         && let Some(raw) = map.get("approval")
-        && !raw.is_null()
     {
-        // A present wire `approval` field owns provenance; never fall back to approvals-off
-        // mode if it sanitizes to empty or is non-string.
+        // A present wire `approval` field (including explicit `null`, empty/control-only text,
+        // or non-string values) always owns provenance; never fall back into approvals-off mode.
         return raw
             .as_str()
             .and_then(super::safety_log::format_wire_provenance);
     }
     if cell.status != ToolStatus::Unknown
-        && let Some(source) = cell.confirmed_approvals_off
+        && let Some(ToolApprovalOrigin::ConfirmedApprovalsOff(source)) = cell.approval_origin
     {
         return Some(source.provenance_line().to_owned());
     }

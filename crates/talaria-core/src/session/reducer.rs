@@ -6,8 +6,8 @@ use super::text::{
 };
 use super::{
     AssistantCell, Cell, Effect, Event, NoticeKind, NoticeRow, PromptCell, PromptKey, PromptKind,
-    PromptState, ReasoningCell, SessionState, Settlement, StatusNote, TodoState, ToolCell,
-    ToolProgress, ToolStatus, TurnOutcome, TurnState,
+    PromptState, ReasoningCell, SessionState, Settlement, StatusNote, TodoState,
+    ToolApprovalOrigin, ToolCell, ToolProgress, ToolStatus, TurnOutcome, TurnState,
 };
 use hermes_contract::events::Notification;
 use serde_json::Value;
@@ -935,7 +935,7 @@ fn tool(state: &mut SessionState, name: &str, payload: &Value) {
             result: None,
             diff: None,
             duration_s: None,
-            confirmed_approvals_off: None,
+            approval_origin: None,
         }));
         index
     };
@@ -965,9 +965,18 @@ fn tool(state: &mut SessionState, name: &str, payload: &Value) {
             cell.labels = payload["labels"].as_array().cloned().unwrap_or_default();
         }
         cell.summary = string(payload, "summary");
-        let parsed_result = process_tool_result(payload.get("result"), &cell.name, confirmed_off);
+        let is_terminal_producer =
+            cell.name == "terminal" && payload["name"].as_str() == Some("terminal");
+        let parsed_result =
+            process_tool_result(payload.get("result"), is_terminal_producer, confirmed_off);
         cell.result = parsed_result.result_text;
-        cell.confirmed_approvals_off = parsed_result.confirmed_off;
+        cell.approval_origin = if !is_terminal_producer {
+            Some(ToolApprovalOrigin::NonTerminalCompletion)
+        } else {
+            parsed_result
+                .confirmed_off
+                .map(ToolApprovalOrigin::ConfirmedApprovalsOff)
+        };
         cell.duration_s = payload["duration_s"].as_f64();
         cell.diff = payload["inline_diff"]
             .as_str()
@@ -1003,10 +1012,9 @@ struct ProcessedToolResult {
 
 fn process_tool_result(
     raw_result: Option<&Value>,
-    tool_name: &str,
+    is_terminal: bool,
     confirmed_off: Option<ApprovalsOffSource>,
 ) -> ProcessedToolResult {
-    let is_terminal = tool_name == "terminal";
     let (result_text, approval_value) = match raw_result {
         None | Some(Value::Null) => (None, None),
         Some(Value::String(text)) => {
@@ -1026,9 +1034,10 @@ fn process_tool_result(
         }
         Some(other) => (serde_json::to_string(other).ok(), None),
     };
-    if let Some(raw_approval) = approval_value.filter(|value| !value.is_null()) {
-        // A present wire `approval` field always owns provenance; never fall back into
-        // absent-field approvals-off mode if the note sanitizes to empty or is non-string.
+    if let Some(raw_approval) = approval_value {
+        // A present wire `approval` field (including explicit `null`, empty/control-only text,
+        // or non-string values) always owns provenance; never fall back into absent-field
+        // approvals-off mode.
         let wire_provenance = raw_approval.as_str().and_then(format_wire_provenance);
         return ProcessedToolResult {
             result_text,

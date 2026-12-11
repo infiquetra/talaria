@@ -298,6 +298,22 @@ pub struct ToolProgress {
     pub message: Option<String>,
 }
 
+/// Client-side approval provenance state recorded on a live [`ToolCell`].
+///
+/// Snapshot cells and hand-constructed test fixtures leave `approval_origin` as `None`, which
+/// lets [`super::tool_view::tool_view`] derive wire provenance from `result` only when
+/// `cell.name == "terminal"`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ToolApprovalOrigin {
+    /// A live `tool.complete` arrived whose own producer `name` was not `"terminal"` (for
+    /// example, ID reuse after a missed completion). Never interpret `result.approval` or
+    /// client approvals-off state as terminal command provenance.
+    NonTerminalCompletion,
+    /// A live `terminal` completion arrived with no wire `approval` field while Talaria had
+    /// confirmed approvals-off mode.
+    ConfirmedApprovalsOff(super::safety_log::ApprovalsOffSource),
+}
+
 /// One tool call. `diff` has terminal escapes removed.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ToolCell {
@@ -325,9 +341,9 @@ pub struct ToolCell {
     pub diff: Option<String>,
     /// Duration in seconds, when the payload had a number.
     pub duration_s: Option<f64>,
-    /// Client-confirmed approvals-off source when a live `terminal` command completed without
-    /// a wire `approval` field; always `None` on snapshot cells and wire payloads.
-    pub confirmed_approvals_off: Option<super::safety_log::ApprovalsOffSource>,
+    /// Client-recorded approval provenance state for live completions; always `None` on
+    /// snapshot cells and wire payloads.
+    pub approval_origin: Option<ToolApprovalOrigin>,
 }
 
 /// Why a notice was added.

@@ -27,7 +27,7 @@ fn cell(name: &str, status: ToolStatus) -> ToolCell {
         result: None,
         diff: None,
         duration_s: None,
-        confirmed_approvals_off: None,
+        approval_origin: None,
     }
 }
 

@@ -155,6 +155,20 @@ impl SafetyLog {
         }
     }
 
+    /// Update only this session's bypass reading (leaving the shared profile reading
+    /// untouched), recording a confirmed mode transition when changed to a known value.
+    pub fn set_session_approval_mode(&mut self, session_off: Reading<bool>) {
+        let session_changed =
+            matches!(session_off, Reading::Known(_)) && session_off != self.session_off;
+        self.session_off = session_off;
+        if session_changed {
+            self.push(SafetyEvent::ModeConfirmed {
+                profile: Reading::NotRead,
+                session_off,
+            });
+        }
+    }
+
     /// Confirmed approvals-off mode currently tracked for this session, if any.
     #[must_use]
     pub fn confirmed_approvals_off(&self) -> Option<ApprovalsOffSource> {
@@ -342,7 +356,6 @@ fn match_known_hermes(cleaned: &str) -> Option<String> {
         let line = if mapped.len() == 1 {
             match mapped.remove(0) {
                 AutoClause::Rule(rule) => format!("Auto-approved by saved rule `{rule}`"),
-                AutoClause::AllowlistFallback => "Auto-approved by saved allowlist rule".to_owned(),
                 AutoClause::Always => "Auto-approved by saved 'always' rule".to_owned(),
                 AutoClause::Session => "Auto-approved earlier in this session".to_owned(),
                 AutoClause::Smart => "Auto-approved by smart approval".to_owned(),
@@ -352,7 +365,6 @@ fn match_known_hermes(cleaned: &str) -> Option<String> {
                 .into_iter()
                 .map(|clause| match clause {
                     AutoClause::Rule(rule) => format!("saved rule `{rule}`"),
-                    AutoClause::AllowlistFallback => "saved allowlist rule".to_owned(),
                     AutoClause::Always => "saved 'always' rule".to_owned(),
                     AutoClause::Session => "earlier in this session".to_owned(),
                     AutoClause::Smart => "smart approval".to_owned(),
@@ -375,7 +387,6 @@ fn match_known_hermes(cleaned: &str) -> Option<String> {
 #[derive(PartialEq, Eq)]
 enum AutoClause {
     Rule(String),
-    AllowlistFallback,
     Always,
     Session,
     Smart,
@@ -405,7 +416,7 @@ fn match_exact_auto_phrase(phrase: &str) -> Option<AutoClause> {
                 false,
             )));
         }
-        return Some(AutoClause::AllowlistFallback);
+        return None;
     }
     match phrase {
         "an 'always' approval the user saved earlier" => Some(AutoClause::Always),
@@ -576,6 +587,18 @@ mod tests {
         assert_eq!(
             format_wire_provenance(custom_prefix).expect("preserved"),
             custom_prefix
+        );
+
+        let ambiguous_allowlist = "Command was flagged (fixture) and auto-approved by the command_allowlist entry `old` was skipped in favor of policy `new` in config.yaml.";
+        assert_eq!(
+            format_wire_provenance(ambiguous_allowlist).expect("preserved"),
+            ambiguous_allowlist
+        );
+
+        let empty_allowlist = "Command was flagged (fixture) and auto-approved by the command_allowlist entry `` in config.yaml.";
+        assert_eq!(
+            format_wire_provenance(empty_allowlist).expect("preserved"),
+            empty_allowlist
         );
     }
 }

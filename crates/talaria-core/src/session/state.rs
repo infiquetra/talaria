@@ -315,6 +315,11 @@ impl SessionState {
         self.safety_log.set_profile_approval_mode(profile);
     }
 
+    /// Update only this session's bypass reading, preserving its shared profile approval mode.
+    pub fn set_session_approval_mode(&mut self, session_off: crate::permissions::Reading<bool>) {
+        self.safety_log.set_session_approval_mode(session_off);
+    }
+
     /// Preserve bounded client-observed approval provenance and mode history when rebuilding
     /// the same session from a snapshot (for example after a replay gap or rewind).
     pub fn carry_safety_log_from(&mut self, previous: &Self) {

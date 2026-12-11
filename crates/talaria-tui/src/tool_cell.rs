@@ -1300,7 +1300,7 @@ impl LiveSection for DraftingLine<'_> {
             result: None,
             diff: None,
             duration_s: None,
-            confirmed_approvals_off: None,
+            approval_origin: None,
         };
         let title = clean(&tool_view(&cell).title);
         let text = cut_to(

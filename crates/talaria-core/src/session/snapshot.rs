@@ -129,7 +129,7 @@ pub(crate) fn from_snapshot(snapshot: CanonicalSnapshot) -> SessionState {
                     .and_then(|value| value.as_str().map(str::to_owned)),
                 diff: None,
                 duration_s: None,
-                confirmed_approvals_off: None,
+                approval_origin: None,
             })),
             "system" => {
                 if let Some(text) = text {

@@ -323,16 +323,22 @@ pub struct PermissionsState {
 impl PermissionsState {
     /// A fresh state for the named profile: nothing read, no session.
     pub fn new(profile_name: String) -> PermissionsState {
+        Self::new_starting_at(profile_name, 0)
+    }
+
+    /// A fresh state for the named profile whose request generations start at `next_generation`,
+    /// avoiding generation overlap with replies from an earlier profile reducer.
+    pub fn new_starting_at(profile_name: String, next_generation: u64) -> PermissionsState {
         PermissionsState {
             profile_name,
             session_id: None,
             profile: Reading::NotRead,
             session_off: Reading::NotRead,
-            next_generation: 0,
+            next_generation,
             profile_read: None,
             session_read: None,
-            profile_floor: 0,
-            session_floor: 0,
+            profile_floor: next_generation,
+            session_floor: next_generation,
             reread_profile: false,
             reread_session: false,
             session_set: None,
@@ -413,6 +419,28 @@ impl PermissionsState {
     /// The foreground session id currently tracked, if any.
     pub fn session_id(&self) -> Option<&str> {
         self.session_id.as_deref()
+    }
+
+    /// The profile name tracked by this reducer.
+    pub fn profile_name(&self) -> &str {
+        &self.profile_name
+    }
+
+    /// The next unused request generation counter.
+    pub fn next_generation(&self) -> u64 {
+        self.next_generation
+    }
+
+    /// The generation of an in-flight session bypass write for `session_id`, if any.
+    pub fn pending_session_set(&self, session_id: &str) -> Option<u64> {
+        self.is_current(session_id)
+            .then(|| self.session_set.map(|(generation, _)| generation))
+            .flatten()
+    }
+
+    /// The generation of an in-flight profile approval-mode write, if any.
+    pub fn pending_profile_set(&self) -> Option<u64> {
+        self.profile_set
     }
 
     fn apply(
