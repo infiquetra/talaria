@@ -18,7 +18,6 @@ use hermes_client::{Client, Inbound, Responder};
 use hermes_contract::schemas::ClarifyRequestParams;
 use hermes_contract::server_requests::ServerRequest as ContractRequest;
 use serde_json::{Map, Value, json};
-use talaria_core::session::TurnState;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinSet;
@@ -49,13 +48,33 @@ const MAX_SETTLED_IDS: usize = 256;
 /// Bound on buffered completion events while awaiting a `prompt.submit` acknowledgement.
 const MAX_BUFFERED_COMPLETIONS: usize = 16;
 
-/// Bound on idempotent `prompt.submit` retries after a lost acknowledgement across reconnect
-/// or an acknowledgement timeout on a live socket.
-const MAX_RESUBMIT_ATTEMPTS: u8 = 2;
+/// Bound on distinct pre-ack admissions tracked in `pre_ack_text`.
+const MAX_PRE_ACK_TEXT: usize = 16;
+
+/// Maximum sends for `prompt.submit` (initial send plus two idempotent retries).
+const MAX_SUBMIT_SENDS: u8 = 3;
+
+/// Maximum sends for `prompt.receipt` (initial send plus two retries after unknown outcomes).
+const MAX_RECEIPT_SENDS: u8 = 3;
+
+/// Maximum sends for `prompt.cancel` per cancel cycle (initial send plus two retries after unknown outcomes).
+const MAX_CANCEL_SENDS: u8 = 3;
+
+/// Maximum snapshot recovery attempts per gap episode before entering `SessionSync::Stalled`.
+const MAX_RECOVERY_ATTEMPTS: u8 = 2;
+
+/// Delay before retrying a failed snapshot recovery while the link is up.
+const DEFAULT_RECOVERY_RETRY_DELAY: Duration = Duration::from_millis(50);
 
 /// Default delay before retrying an idempotent `prompt.submit` after an acknowledgement timeout
 /// on a healthy socket.
 const DEFAULT_SUBMIT_RECONCILE_DELAY: Duration = Duration::from_secs(1);
+
+/// Default deadline for an active turn on a detached session to reattach before failing.
+const DEFAULT_REATTACH_DEADLINE: Duration = Duration::from_secs(60);
+
+const FNV_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
+const FNV_PRIME: u64 = 0x0100_0000_01b3;
 
 /// Maximum queued outbound stdout bytes before treating a wedged editor pipe as closed.
 const MAX_PENDING_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
@@ -82,6 +101,8 @@ pub struct ServeOptions {
     pub submit_timeout: Duration,
     /// Delay before retrying an idempotent `prompt.submit` after a live-socket timeout.
     pub submit_reconcile_delay: Duration,
+    /// Maximum time an active turn waits for its session to reattach before failing.
+    pub reattach_deadline: Duration,
 }
 
 impl Default for ServeOptions {
@@ -93,6 +114,7 @@ impl Default for ServeOptions {
             max_retained_sessions: MAX_RETAINED_SESSIONS,
             submit_timeout: hermes_client::rpc::DEFAULT_CALL_TIMEOUT,
             submit_reconcile_delay: DEFAULT_SUBMIT_RECONCILE_DELAY,
+            reattach_deadline: DEFAULT_REATTACH_DEADLINE,
         }
     }
 }
@@ -113,21 +135,197 @@ struct ClientCapabilities {
     form_elicitation: bool,
 }
 
-struct BridgedSession {
-    opened: OpenedSession,
-    active_prompt: Option<ActivePrompt>,
-    /// Monotonic counter incremented only after `session.resume` reattaches or recovers this session.
-    attached_generation: u64,
-    /// Monotonic counter incremented whenever a snapshot recovery or session reattach supersedes older recovery jobs.
-    recovery_generation: u64,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Pending {
+    Idle,
+    Owed { retry_at: Option<Instant> },
+    InFlight { sent_on: u64 },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SubmitState {
-    InFlight,
-    Admitted,
-    UnknownAfterDisconnect,
-    UnknownAfterTimeout { retry_at: Instant },
+struct Obligation {
+    state: Pending,
+    sends: u8,
+}
+
+impl Obligation {
+    const fn idle() -> Self {
+        Self {
+            state: Pending::Idle,
+            sends: 0,
+        }
+    }
+
+    const fn owed(retry_at: Option<Instant>) -> Self {
+        Self {
+            state: Pending::Owed { retry_at },
+            sends: 0,
+        }
+    }
+
+    fn is_in_flight(self) -> bool {
+        matches!(self.state, Pending::InFlight { .. })
+    }
+
+    fn due_at(self, now: Instant) -> bool {
+        matches!(self.state, Pending::Owed { retry_at } if retry_at.is_none_or(|at| at <= now))
+    }
+
+    fn retry_at(self) -> Option<Instant> {
+        match self.state {
+            Pending::Owed { retry_at } => retry_at,
+            Pending::Idle | Pending::InFlight { .. } => None,
+        }
+    }
+
+    fn matches_in_flight(self, sent_on: u64, send: u8) -> bool {
+        self.state == Pending::InFlight { sent_on } && self.sends == send
+    }
+
+    fn rearm_stale_in_flight(&mut self, current_generation: u64) {
+        if let Pending::InFlight { sent_on } = self.state
+            && sent_on < current_generation
+        {
+            self.state = Pending::Owed { retry_at: None };
+        }
+    }
+}
+
+/// Constant-space ledger of UTF-8 text already forwarded to the editor for one turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct TextLedger {
+    bytes: u64,
+    fnv: u64,
+    exact: bool,
+}
+
+impl Default for TextLedger {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl TextLedger {
+    const fn new() -> Self {
+        Self {
+            bytes: 0,
+            fnv: FNV_OFFSET_BASIS,
+            exact: true,
+        }
+    }
+
+    fn record(&mut self, chunk: &str) {
+        if !self.exact {
+            return;
+        }
+        let Some(next_bytes) = self.bytes.checked_add(chunk.len() as u64) else {
+            self.exact = false;
+            return;
+        };
+        let mut hash = self.fnv;
+        for &byte in chunk.as_bytes() {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(FNV_PRIME);
+        }
+        self.bytes = next_bytes;
+        self.fnv = hash;
+    }
+
+    fn mark_inexact(&mut self) {
+        self.exact = false;
+    }
+
+    fn reconcile<'a>(
+        &self,
+        final_response: Option<&'a str>,
+        require_answer: bool,
+    ) -> Result<Option<&'a str>, &'static str> {
+        const UNRECONSTRUCTABLE: &str = "Replay gap occurred while prompt was active; missing output could not be reconstructed cleanly.";
+        const MISSING_ANSWER: &str = "Replay gap occurred while prompt was active; turn receipt did not include the final answer.";
+
+        if !self.exact {
+            return if require_answer {
+                Err(UNRECONSTRUCTABLE)
+            } else {
+                Ok(None)
+            };
+        }
+        match final_response {
+            Some(full) => {
+                if self.bytes == 0 {
+                    return Ok((!full.is_empty()).then_some(full));
+                }
+                let Ok(prefix_len) = usize::try_from(self.bytes) else {
+                    return if require_answer {
+                        Err(UNRECONSTRUCTABLE)
+                    } else {
+                        Ok(None)
+                    };
+                };
+                if full.len() < prefix_len || !full.is_char_boundary(prefix_len) {
+                    return if require_answer {
+                        Err(UNRECONSTRUCTABLE)
+                    } else {
+                        Ok(None)
+                    };
+                }
+                if fnv1a_64(&full.as_bytes()[..prefix_len]) == self.fnv {
+                    let suffix = &full[prefix_len..];
+                    Ok((!suffix.is_empty()).then_some(suffix))
+                } else if require_answer {
+                    Err(UNRECONSTRUCTABLE)
+                } else {
+                    Ok(None)
+                }
+            }
+            None => {
+                if require_answer {
+                    Err(MISSING_ANSWER)
+                } else {
+                    Ok(None)
+                }
+            }
+        }
+    }
+}
+
+fn fnv1a_64(bytes: &[u8]) -> u64 {
+    let mut hash = FNV_OFFSET_BASIS;
+    for &byte in bytes {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(FNV_PRIME);
+    }
+    hash
+}
+
+#[derive(Debug, Clone)]
+enum SessionSync {
+    Live,
+    Recovering {
+        gap: hermes_client::replay::ReplayGap,
+        attempts: u8,
+    },
+    RetryAt {
+        gap: hermes_client::replay::ReplayGap,
+        attempts: u8,
+        at: Instant,
+    },
+    Stalled {
+        gap: hermes_client::replay::ReplayGap,
+    },
+}
+
+struct BridgedSession {
+    opened: OpenedSession,
+    active_prompt: Option<ActivePrompt>,
+    /// Link generation on which this session is currently attached via create/resume/reattach.
+    attached_on: Option<u64>,
+    /// Session-owned snapshot recovery state for replay gaps.
+    sync: SessionSync,
+    /// Deadline for a detached session with an active prompt to reattach before failing.
+    attach_deadline: Option<Instant>,
+    /// Monotonic counter incremented whenever a snapshot recovery or session attach supersedes older jobs.
+    recovery_generation: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -157,17 +355,89 @@ struct ActivePrompt {
     /// Whether this editor admission has actually started running (false while queued or in-flight).
     admission_started: bool,
     cancel_requested: bool,
-    cancel_sent: bool,
-    submit_state: SubmitState,
-    submit_generation: u64,
-    resubmit_attempts: u8,
-    saw_gap: bool,
+    submit: Obligation,
+    receipt: Obligation,
+    recheck: bool,
+    cancel: Obligation,
+    rearm_cancel: bool,
+    text_gap: bool,
     saw_untagged_completion: bool,
-    receipt_in_flight: bool,
-    recheck_receipt_after: bool,
-    streamed_text: String,
-    delivered_any_delta: bool,
+    delivered: TextLedger,
+    pre_ack_text: Vec<(String, TextLedger)>,
+    pre_ack_ambiguous: bool,
+    completions_overflowed: bool,
     buffered_completions: Vec<BufferedCompletion>,
+}
+
+impl ActivePrompt {
+    fn record_pre_ack_chunk(&mut self, event_admission: Option<&str>, text: &str) {
+        let Some(adm) = event_admission else {
+            self.pre_ack_ambiguous = true;
+            return;
+        };
+        if let Some((_, ledger)) = self.pre_ack_text.iter_mut().find(|(id, _)| id == adm) {
+            ledger.record(text);
+        } else if self.pre_ack_text.len() < MAX_PRE_ACK_TEXT {
+            let mut ledger = TextLedger::new();
+            ledger.record(text);
+            self.pre_ack_text.push((adm.to_owned(), ledger));
+        } else {
+            self.pre_ack_ambiguous = true;
+        }
+    }
+
+    fn adopt_admission(&mut self, admission_id: String) {
+        if self.admission_id.is_some() {
+            return;
+        }
+        if let Some(pos) = self
+            .pre_ack_text
+            .iter()
+            .position(|(id, _)| id == &admission_id)
+        {
+            let (_, ledger) = self.pre_ack_text.swap_remove(pos);
+            if self.pre_ack_ambiguous {
+                self.delivered.mark_inexact();
+            } else {
+                self.delivered = ledger;
+            }
+        } else if self.pre_ack_ambiguous {
+            self.delivered.mark_inexact();
+        }
+        self.pre_ack_text.clear();
+        self.pre_ack_ambiguous = false;
+        self.admission_id = Some(admission_id);
+    }
+
+    fn arm_receipt(&mut self) {
+        match self.receipt.state {
+            Pending::InFlight { .. } => {
+                self.recheck = true;
+            }
+            Pending::Owed { .. } => {
+                self.receipt.state = Pending::Owed { retry_at: None };
+            }
+            Pending::Idle => {
+                self.receipt = Obligation::owed(None);
+            }
+        }
+    }
+
+    fn arm_cancel(&mut self) {
+        self.cancel_requested = true;
+        if self.cancel.is_in_flight() {
+            self.rearm_cancel = true;
+        } else {
+            self.cancel = Obligation::owed(None);
+            self.rearm_cancel = false;
+        }
+    }
+
+    fn rearm_stale_in_flight(&mut self, current_generation: u64) {
+        self.submit.rearm_stale_in_flight(current_generation);
+        self.receipt.rearm_stale_in_flight(current_generation);
+        self.cancel.rearm_stale_in_flight(current_generation);
+    }
 }
 
 struct PendingPermission {
@@ -214,29 +484,34 @@ enum StdinItem {
 enum JobReply {
     SessionOpened {
         rpc_id: Value,
+        opened_on: Option<u64>,
         result: Result<OpenedSession, OpenError>,
     },
     PromptSubmitted {
         session_id: String,
         turn_seq: u64,
+        sent_on: u64,
+        send: u8,
         result: Result<Value, CallError>,
     },
     PromptReceipt {
         session_id: String,
         turn_seq: u64,
+        sent_on: u64,
+        send: u8,
         result: Result<Value, CallError>,
     },
     PromptCancelled {
         session_id: String,
         turn_seq: u64,
+        sent_on: u64,
+        send: u8,
         result: Result<Value, CallError>,
     },
     Recovered {
         session_id: String,
         recovery_generation: u64,
-        originating_turn_seq: Option<u64>,
-        gap: hermes_client::replay::ReplayGap,
-        attempt: u8,
+        recovered_on: Option<u64>,
         result: Result<OpenedSession, OpenError>,
     },
     Ignored,
@@ -276,6 +551,7 @@ where
     });
 
     let client = connection.link.client();
+    let link_generation = client.generation().0;
     let launch_id = new_launch_id();
     let service = SessionService::with_client(launch_id.clone(), client.clone());
     let mut bridge = Bridge {
@@ -291,6 +567,9 @@ where
         max_retained_sessions: options.max_retained_sessions.max(1),
         submit_timeout: options.submit_timeout.max(Duration::from_millis(1)),
         submit_reconcile_delay: options.submit_reconcile_delay,
+        reattach_deadline: options.reattach_deadline.max(Duration::from_millis(1)),
+        link_generation,
+        link_up: true,
         pending_session_opens: 0,
         caps: ClientCapabilities::default(),
         sessions: HashMap::new(),
@@ -416,6 +695,9 @@ struct Bridge {
     max_retained_sessions: usize,
     submit_timeout: Duration,
     submit_reconcile_delay: Duration,
+    reattach_deadline: Duration,
+    link_generation: u64,
+    link_up: bool,
     pending_session_opens: usize,
     caps: ClientCapabilities,
     sessions: HashMap<String, BridgedSession>,
@@ -493,7 +775,9 @@ impl Bridge {
                     }
                 }
                 () = wait_deadline(next_deadline) => {
-                    self.prune_expired_prompts().await;
+                    if self.prune_expired_prompts().await.is_err() {
+                        return ServeOutcome::OutputClosed;
+                    }
                 }
             }
         }
@@ -525,25 +809,61 @@ impl Bridge {
             .iter()
             .map(|pending| pending.deadline)
             .min();
-        let submit_min = self
+        let attach_min = self
             .sessions
             .values()
-            .filter_map(
-                |session| match session.active_prompt.as_ref()?.submit_state {
-                    SubmitState::UnknownAfterTimeout { retry_at } => Some(retry_at),
-                    _ => None,
-                },
-            )
+            .filter_map(|session| session.attach_deadline)
             .min();
-        [perm_min, clarify_min, submit_min]
-            .into_iter()
-            .flatten()
-            .min()
+        let recovery_min = if self.link_up {
+            self.sessions
+                .values()
+                .filter_map(|session| match session.sync {
+                    SessionSync::RetryAt { at, .. } => Some(at),
+                    SessionSync::Live
+                    | SessionSync::Recovering { .. }
+                    | SessionSync::Stalled { .. } => None,
+                })
+                .min()
+        } else {
+            None
+        };
+        let obligation_min = if self.link_up {
+            self.sessions
+                .values()
+                .filter(|session| session.attached_on == Some(self.link_generation))
+                .filter_map(|session| {
+                    let active = session.active_prompt.as_ref()?;
+                    let submit_at = active.submit.retry_at();
+                    let (receipt_at, cancel_at) = if active.admission_id.is_some() {
+                        (active.receipt.retry_at(), active.cancel.retry_at())
+                    } else {
+                        (None, None)
+                    };
+                    [submit_at, receipt_at, cancel_at]
+                        .into_iter()
+                        .flatten()
+                        .min()
+                })
+                .min()
+        } else {
+            None
+        };
+        [
+            perm_min,
+            clarify_min,
+            attach_min,
+            recovery_min,
+            obligation_min,
+        ]
+        .into_iter()
+        .flatten()
+        .min()
     }
 
     async fn fail_active_prompts(&mut self, reason: &str) -> std::io::Result<()> {
         let mut active_ids = Vec::new();
         for session in self.sessions.values_mut() {
+            session.attach_deadline = None;
             if let Some(active) = session.active_prompt.take() {
                 active_ids.push(active.rpc_id);
             }
@@ -901,9 +1221,17 @@ impl Bridge {
                 };
                 self.pending_session_opens = self.pending_session_opens.saturating_add(1);
                 let service = self.service.clone();
+                let client = self.client.clone();
                 self.jobs.spawn(async move {
+                    let gen_before = client.generation().0;
                     let result = service.open_planned(request).await;
-                    JobReply::SessionOpened { rpc_id: id, result }
+                    let gen_after = client.generation().0;
+                    let opened_on = (gen_before == gen_after).then_some(gen_after);
+                    JobReply::SessionOpened {
+                        rpc_id: id,
+                        opened_on,
+                        result,
+                    }
                 });
                 Ok(())
             }
@@ -932,11 +1260,19 @@ impl Bridge {
                 }
                 self.pending_session_opens = self.pending_session_opens.saturating_add(1);
                 let service = self.service.clone();
+                let client = self.client.clone();
                 self.jobs.spawn(async move {
+                    let gen_before = client.generation().0;
                     let result = service
                         .open_planned(SessionRequest::ById { session_id })
                         .await;
-                    JobReply::SessionOpened { rpc_id: id, result }
+                    let gen_after = client.generation().0;
+                    let opened_on = (gen_before == gen_after).then_some(gen_after);
+                    JobReply::SessionOpened {
+                        rpc_id: id,
+                        opened_on,
+                        result,
+                    }
                 });
                 Ok(())
             }
@@ -966,54 +1302,63 @@ impl Bridge {
                         )
                         .await;
                 };
-                let Some(session) = self.sessions.get_mut(&session_id) else {
-                    return self
-                        .send_error(id, JSONRPC_INVALID_PARAMS, "Unknown sessionId.")
-                        .await;
+                let restart_gap = {
+                    let Some(session) = self.sessions.get(&session_id) else {
+                        return self
+                            .send_error(id, JSONRPC_INVALID_PARAMS, "Unknown sessionId.")
+                            .await;
+                    };
+                    if session.active_prompt.is_some() {
+                        return self
+                            .send_error(
+                                id,
+                                JSONRPC_SERVER_ERROR,
+                                "A prompt is already running for this session.",
+                            )
+                            .await;
+                    }
+                    match &session.sync {
+                        SessionSync::Stalled { gap } => Some(gap.clone()),
+                        SessionSync::Live
+                        | SessionSync::Recovering { .. }
+                        | SessionSync::RetryAt { .. } => None,
+                    }
                 };
-                if session.active_prompt.is_some() {
-                    return self
-                        .send_error(
-                            id,
-                            JSONRPC_SERVER_ERROR,
-                            "A prompt is already running for this session.",
-                        )
-                        .await;
-                }
                 self.next_submission = self.next_submission.saturating_add(1);
                 self.next_turn_seq = self.next_turn_seq.saturating_add(1);
                 let turn_seq = self.next_turn_seq;
                 let sub_id = submission_id(&self.launch_id, self.next_submission);
-                let wire_params = match build_prompt_submit_wire(&session_id, &text, &sub_id) {
-                    Ok(params) => params,
-                    Err(reason) => {
-                        return self.send_error(id, JSONRPC_INTERNAL_ERROR, &reason).await;
-                    }
-                };
-                let submit_generation = session.attached_generation;
-                session.active_prompt = Some(ActivePrompt {
-                    turn_seq,
-                    rpc_id: id,
-                    submission_id: sub_id,
-                    text,
-                    admission_id: None,
-                    execution_generation: None,
-                    admission_started: false,
-                    cancel_requested: false,
-                    cancel_sent: false,
-                    submit_state: SubmitState::InFlight,
-                    submit_generation,
-                    resubmit_attempts: 0,
-                    saw_gap: false,
-                    saw_untagged_completion: false,
-                    receipt_in_flight: false,
-                    recheck_receipt_after: false,
-                    streamed_text: String::new(),
-                    delivered_any_delta: false,
-                    buffered_completions: Vec::new(),
-                });
-                self.spawn_prompt_submit(session_id, turn_seq, wire_params);
-                Ok(())
+                if let Err(reason) = build_prompt_submit_wire(&session_id, &text, &sub_id) {
+                    return self.send_error(id, JSONRPC_INTERNAL_ERROR, &reason).await;
+                }
+                if let Some(session) = self.sessions.get_mut(&session_id) {
+                    session.active_prompt = Some(ActivePrompt {
+                        turn_seq,
+                        rpc_id: id,
+                        submission_id: sub_id,
+                        text,
+                        admission_id: None,
+                        execution_generation: None,
+                        admission_started: false,
+                        cancel_requested: false,
+                        submit: Obligation::owed(None),
+                        receipt: Obligation::idle(),
+                        recheck: false,
+                        cancel: Obligation::idle(),
+                        rearm_cancel: false,
+                        text_gap: false,
+                        saw_untagged_completion: false,
+                        delivered: TextLedger::new(),
+                        pre_ack_text: Vec::new(),
+                        pre_ack_ambiguous: false,
+                        completions_overflowed: false,
+                        buffered_completions: Vec::new(),
+                    });
+                }
+                if let Some(gap) = restart_gap {
+                    self.start_recovery(&session_id, gap, 1);
+                }
+                self.drive_turn(&session_id).await
             }
             "session/cancel" => {
                 if let Some(session_id) = params
@@ -1021,8 +1366,14 @@ impl Bridge {
                     .and_then(Value::as_str)
                     .map(str::trim)
                     .filter(|value| !value.is_empty())
+                    .map(str::to_owned)
                 {
-                    self.request_cancel(session_id);
+                    if let Some(session) = self.sessions.get_mut(&session_id)
+                        && let Some(active) = session.active_prompt.as_mut()
+                    {
+                        active.arm_cancel();
+                    }
+                    self.drive_turn(&session_id).await?;
                 }
                 if let Some(id) = id {
                     self.send_result(id, json!({})).await?;
@@ -1039,7 +1390,145 @@ impl Bridge {
         }
     }
 
-    fn spawn_prompt_submit(&mut self, session_id: String, turn_seq: u64, wire_params: Value) {
+    fn mark_generation_lost(&mut self, lost_gen: u64) {
+        if lost_gen != self.link_generation {
+            return;
+        }
+        self.link_up = false;
+        let now = Instant::now();
+        for session in self.sessions.values_mut() {
+            if session.attached_on.is_some_and(|g| g <= lost_gen) {
+                session.attached_on = None;
+            }
+            ensure_attach_deadline(
+                session,
+                false,
+                self.link_generation,
+                self.reattach_deadline,
+                now,
+            );
+        }
+    }
+
+    fn start_recovery(
+        &mut self,
+        session_id: &str,
+        gap: hermes_client::replay::ReplayGap,
+        attempt: u8,
+    ) {
+        let Some(session) = self.sessions.get_mut(session_id) else {
+            return;
+        };
+        if !self.link_up {
+            session.sync = SessionSync::RetryAt {
+                gap,
+                attempts: attempt.saturating_sub(1),
+                at: Instant::now(),
+            };
+            return;
+        }
+        session.recovery_generation = session.recovery_generation.saturating_add(1);
+        let recovery_generation = session.recovery_generation;
+        session.sync = SessionSync::Recovering {
+            gap: gap.clone(),
+            attempts: attempt,
+        };
+        let sid = session_id.to_owned();
+        let service = self.service.clone();
+        let client = self.client.clone();
+        let started_on = self.link_generation;
+        self.jobs.spawn(async move {
+            let result = service.recover(gap).await;
+            let gen_after = client.generation().0;
+            let recovered_on = (gen_after == started_on).then_some(started_on);
+            JobReply::Recovered {
+                session_id: sid,
+                recovery_generation,
+                recovered_on,
+                result,
+            }
+        });
+    }
+
+    async fn drive_turn(&mut self, session_id: &str) -> std::io::Result<()> {
+        let now = Instant::now();
+        let link_up = self.link_up;
+        let link_generation = self.link_generation;
+        let reattach_deadline = self.reattach_deadline;
+        let (plan, submit_wire) = {
+            let Some(session) = self.sessions.get_mut(session_id) else {
+                return Ok(());
+            };
+            ensure_attach_deadline(session, link_up, link_generation, reattach_deadline, now);
+            let Some(active) = session.active_prompt.as_mut() else {
+                return Ok(());
+            };
+            let plan = plan_turn_sends(session.attached_on, link_up, link_generation, active, now);
+            let submit_wire = if plan.send_submit.is_some() {
+                Some(build_prompt_submit_wire(
+                    session_id,
+                    &active.text,
+                    &active.submission_id,
+                ))
+            } else {
+                None
+            };
+            (plan, submit_wire)
+        };
+
+        if let Some(reason) = plan.fail_reason {
+            return self
+                .finish_active_prompt(session_id, TurnResolution::Error(reason.to_owned()), None)
+                .await;
+        }
+        if let Some((turn_seq, send)) = plan.send_submit {
+            match submit_wire {
+                Some(Ok(wire_params)) => {
+                    self.spawn_prompt_submit(
+                        session_id.to_owned(),
+                        turn_seq,
+                        link_generation,
+                        send,
+                        wire_params,
+                    );
+                }
+                Some(Err(reason)) => {
+                    return self
+                        .finish_active_prompt(session_id, TurnResolution::Error(reason), None)
+                        .await;
+                }
+                None => {}
+            }
+        }
+        if let Some((turn_seq, send, admission_id)) = plan.send_receipt {
+            self.spawn_prompt_receipt(
+                session_id.to_owned(),
+                turn_seq,
+                link_generation,
+                send,
+                admission_id,
+            );
+        }
+        if let Some((turn_seq, send, admission_id)) = plan.send_cancel {
+            self.spawn_cancel_admission(
+                session_id.to_owned(),
+                turn_seq,
+                link_generation,
+                send,
+                admission_id,
+            );
+        }
+        Ok(())
+    }
+
+    fn spawn_prompt_submit(
+        &mut self,
+        session_id: String,
+        turn_seq: u64,
+        sent_on: u64,
+        send: u8,
+        wire_params: Value,
+    ) {
         let client = self.client.clone();
         let timeout = self.submit_timeout;
         self.jobs.spawn(async move {
@@ -1055,37 +1544,23 @@ impl Bridge {
             JobReply::PromptSubmitted {
                 session_id,
                 turn_seq,
+                sent_on,
+                send,
                 result,
             }
         });
     }
 
-    fn request_prompt_receipt(&mut self, session_id: &str) {
-        let spawn = {
-            let Some(session) = self.sessions.get_mut(session_id) else {
-                return;
-            };
-            let Some(active) = session.active_prompt.as_mut() else {
-                return;
-            };
-            let Some(admission_id) = active.admission_id.clone() else {
-                return;
-            };
-            if active.receipt_in_flight {
-                active.recheck_receipt_after = true;
-                return;
-            }
-            active.receipt_in_flight = true;
-            active.recheck_receipt_after = false;
-            Some((active.turn_seq, admission_id))
-        };
-        if let Some((turn_seq, admission_id)) = spawn {
-            self.spawn_prompt_receipt(session_id.to_owned(), turn_seq, admission_id);
-        }
-    }
-
-    fn spawn_prompt_receipt(&mut self, session_id: String, turn_seq: u64, admission_id: String) {
+    fn spawn_prompt_receipt(
+        &mut self,
+        session_id: String,
+        turn_seq: u64,
+        sent_on: u64,
+        send: u8,
+        admission_id: String,
+    ) {
         let client = self.client.clone();
+        let timeout = self.submit_timeout;
         self.jobs.spawn(async move {
             let result = client
                 .call_raw(
@@ -1095,74 +1570,31 @@ impl Bridge {
                         "admission_id": admission_id,
                         "include_result": true,
                     }),
-                    CallOptions::default(),
+                    CallOptions {
+                        timeout: Some(timeout),
+                    },
                 )
                 .await;
             JobReply::PromptReceipt {
                 session_id,
                 turn_seq,
+                sent_on,
+                send,
                 result,
             }
         });
     }
 
-    fn maybe_resubmit_unknown_prompt(&mut self, session_id: &str) {
-        let resubmit = {
-            let Some(session) = self.sessions.get_mut(session_id) else {
-                return;
-            };
-            let Some(active) = session.active_prompt.as_mut() else {
-                return;
-            };
-            if !matches!(
-                active.submit_state,
-                SubmitState::UnknownAfterDisconnect | SubmitState::UnknownAfterTimeout { .. }
-            ) || active.resubmit_attempts >= MAX_RESUBMIT_ATTEMPTS
-            {
-                return;
-            }
-            let Ok(wire_params) =
-                build_prompt_submit_wire(session_id, &active.text, &active.submission_id)
-            else {
-                return;
-            };
-            active.resubmit_attempts = active.resubmit_attempts.saturating_add(1);
-            active.submit_state = SubmitState::InFlight;
-            active.submit_generation = session.attached_generation;
-            Some((active.turn_seq, wire_params))
-        };
-        if let Some((turn_seq, wire_params)) = resubmit {
-            self.spawn_prompt_submit(session_id.to_owned(), turn_seq, wire_params);
-        }
-    }
-
-    fn request_cancel(&mut self, session_id: &str) {
-        let dispatch = {
-            let Some(session) = self.sessions.get_mut(session_id) else {
-                return;
-            };
-            let Some(active) = session.active_prompt.as_mut() else {
-                return;
-            };
-            active.cancel_requested = true;
-            // Retain cancellation intent until Hermes confirms our admission_id so we never
-            // send a session-wide interrupt that could cancel another viewer's running turn.
-            let Some(admission_id) = active.admission_id.clone() else {
-                return;
-            };
-            if active.cancel_sent {
-                return;
-            }
-            active.cancel_sent = true;
-            Some((active.turn_seq, admission_id))
-        };
-        if let Some((turn_seq, admission_id)) = dispatch {
-            self.spawn_cancel_admission(session_id.to_owned(), turn_seq, admission_id);
-        }
-    }
-
-    fn spawn_cancel_admission(&mut self, session_id: String, turn_seq: u64, admission_id: String) {
+    fn spawn_cancel_admission(
+        &mut self,
+        session_id: String,
+        turn_seq: u64,
+        sent_on: u64,
+        send: u8,
+        admission_id: String,
+    ) {
         let client = self.client.clone();
+        let timeout = self.submit_timeout;
         self.jobs.spawn(async move {
             let result = client
                 .call_raw(
@@ -1171,12 +1603,16 @@ impl Bridge {
                         "session_id": session_id,
                         "admission_id": admission_id,
                     }),
-                    CallOptions::default(),
+                    CallOptions {
+                        timeout: Some(timeout),
+                    },
                 )
                 .await;
             JobReply::PromptCancelled {
                 session_id,
                 turn_seq,
+                sent_on,
+                send,
                 result,
             }
         });
@@ -1284,7 +1720,7 @@ impl Bridge {
         let _ = self.settled_rpc_set.contains(&id.to_string());
     }
 
-    async fn prune_expired_prompts(&mut self) {
+    async fn prune_expired_prompts(&mut self) -> std::io::Result<()> {
         let now = Instant::now();
         let mut expired_perms = Vec::new();
         let mut remaining_perms = Vec::with_capacity(self.pending_permissions.len());
@@ -1351,26 +1787,73 @@ impl Bridge {
                 });
             }
         }
-        let due_submits: Vec<String> = self
+
+        let expired_detached: Vec<String> = self
             .sessions
             .iter()
-            .filter_map(
-                |(sid, session)| match session.active_prompt.as_ref()?.submit_state {
-                    SubmitState::UnknownAfterTimeout { retry_at } if retry_at <= now => {
-                        Some(sid.clone())
+            .filter_map(|(sid, session)| {
+                let deadline = session.attach_deadline?;
+                let attached = self.link_up && session.attached_on == Some(self.link_generation);
+                (deadline <= now && !attached && session.active_prompt.is_some())
+                    .then(|| sid.clone())
+            })
+            .collect();
+        for sid in expired_detached {
+            self.finish_active_prompt(
+                &sid,
+                TurnResolution::Error(
+                    "Session did not reattach before the reattach deadline; turn state is unknown."
+                        .into(),
+                ),
+                None,
+            )
+            .await?;
+        }
+
+        if self.link_up {
+            let due_recoveries: Vec<(String, hermes_client::replay::ReplayGap, u8)> = self
+                .sessions
+                .iter()
+                .filter_map(|(sid, session)| match &session.sync {
+                    SessionSync::RetryAt { gap, attempts, at } if *at <= now => {
+                        Some((sid.clone(), gap.clone(), attempts.saturating_add(1)))
                     }
                     _ => None,
-                },
-            )
-            .collect();
-        for sid in due_submits {
-            self.maybe_resubmit_unknown_prompt(&sid);
+                })
+                .collect();
+            for (sid, gap, next_attempt) in due_recoveries {
+                self.start_recovery(&sid, gap, next_attempt);
+            }
+
+            let due_sessions: Vec<String> = self
+                .sessions
+                .iter()
+                .filter_map(|(sid, session)| {
+                    if session.attached_on != Some(self.link_generation) {
+                        return None;
+                    }
+                    let active = session.active_prompt.as_ref()?;
+                    let submit_due = active.submit.due_at(now);
+                    let post_ack_due = active.admission_id.is_some()
+                        && (active.receipt.due_at(now) || active.cancel.due_at(now));
+                    (submit_due || post_ack_due).then(|| sid.clone())
+                })
+                .collect();
+            for sid in due_sessions {
+                self.drive_turn(&sid).await?;
+            }
         }
+
+        Ok(())
     }
 
     async fn handle_job_reply(&mut self, reply: JobReply) -> std::io::Result<()> {
         match reply {
-            JobReply::SessionOpened { rpc_id, result } => {
+            JobReply::SessionOpened {
+                rpc_id,
+                opened_on,
+                result,
+            } => {
                 self.pending_session_opens = self.pending_session_opens.saturating_sub(1);
                 match result {
                     Ok(opened) => {
@@ -1390,19 +1873,41 @@ impl Bridge {
                             return self.send_error(rpc_id, JSONRPC_SERVER_ERROR, &reason).await;
                         }
                         let cursor = opened.cursor.clone();
+                        let attached_on = opened_on
+                            .filter(|&link_gen| self.link_up && link_gen == self.link_generation);
+                        let now = Instant::now();
+                        let mut drive_after = false;
                         if let Some(existing) = self.sessions.get_mut(&sid) {
                             existing.opened = opened;
-                            existing.attached_generation =
-                                existing.attached_generation.saturating_add(1);
+                            existing.attached_on = attached_on;
+                            existing.sync = SessionSync::Live;
                             existing.recovery_generation =
                                 existing.recovery_generation.saturating_add(1);
+                            if let Some(active) = existing.active_prompt.as_mut() {
+                                // `session/load` resets the replay cursor to the new snapshot, so
+                                // intermediate deltas may be skipped: open a text gap and reconcile.
+                                active.text_gap = true;
+                                if active.admission_id.is_some() {
+                                    active.arm_receipt();
+                                }
+                                drive_after = true;
+                            }
+                            ensure_attach_deadline(
+                                existing,
+                                self.link_up,
+                                self.link_generation,
+                                self.reattach_deadline,
+                                now,
+                            );
                         } else {
                             self.sessions.insert(
                                 sid.clone(),
                                 BridgedSession {
                                     opened,
                                     active_prompt: None,
-                                    attached_generation: 0,
+                                    attached_on,
+                                    sync: SessionSync::Live,
+                                    attach_deadline: None,
                                     recovery_generation: 0,
                                 },
                             );
@@ -1416,7 +1921,11 @@ impl Bridge {
                                 "_meta": meta,
                             }),
                         )
-                        .await
+                        .await?;
+                        if drive_after {
+                            self.drive_turn(&sid).await?;
+                        }
+                        Ok(())
                     }
                     Err(error) => {
                         let message = open_error_message(&error);
@@ -1428,33 +1937,40 @@ impl Bridge {
             JobReply::PromptSubmitted {
                 session_id,
                 turn_seq,
+                sent_on,
+                send,
                 result,
             } => {
-                let matches_turn = self
+                let matches_call = self
                     .sessions
                     .get(&session_id)
                     .and_then(|session| session.active_prompt.as_ref())
-                    .is_some_and(|active| active.turn_seq == turn_seq);
-                if !matches_turn {
+                    .is_some_and(|active| {
+                        active.turn_seq == turn_seq
+                            && active.submit.matches_in_flight(sent_on, send)
+                    });
+                if !matches_call {
                     return Ok(());
                 }
                 match result {
                     Ok(value) => {
+                        if let Some(active) = self
+                            .sessions
+                            .get_mut(&session_id)
+                            .and_then(|session| session.active_prompt.as_mut())
+                        {
+                            active.submit = Obligation::idle();
+                        }
                         if value.get("voice_stopped").and_then(Value::as_bool) == Some(true) {
-                            if let Some(active) = self
-                                .sessions
-                                .get_mut(&session_id)
-                                .and_then(|session| session.active_prompt.take())
-                            {
-                                return self
-                                    .send_error(
-                                        active.rpc_id,
-                                        JSONRPC_SERVER_ERROR,
-                                        "Hermes treated the prompt as a voice-stop phrase and did not admit a turn.",
-                                    )
-                                    .await;
-                            }
-                            return Ok(());
+                            return self
+                                .finish_active_prompt(
+                                    &session_id,
+                                    TurnResolution::Error(
+                                        "Hermes treated the prompt as a voice-stop phrase and did not admit a turn.".into(),
+                                    ),
+                                    None,
+                                )
+                                .await;
                         }
                         let admission_id = value
                             .get("admission_id")
@@ -1466,48 +1982,38 @@ impl Bridge {
                         let generation = value.get("execution_generation").and_then(Value::as_i64);
 
                         if status == Some("unknown") {
-                            if let Some(active) = self
-                                .sessions
-                                .get_mut(&session_id)
-                                .and_then(|session| session.active_prompt.take())
-                            {
-                                return self
-                                    .send_error(
-                                        active.rpc_id,
-                                        JSONRPC_SERVER_ERROR,
-                                        "Hermes returned an indeterminate prompt submission status.",
-                                    )
-                                    .await;
-                            }
-                            return Ok(());
+                            return self
+                                .finish_active_prompt(
+                                    &session_id,
+                                    TurnResolution::Error(
+                                        "Hermes returned an indeterminate prompt submission status."
+                                            .into(),
+                                    ),
+                                    None,
+                                )
+                                .await;
                         }
                         if admission_id.is_none() && status != Some("terminal") {
-                            if let Some(active) = self
-                                .sessions
-                                .get_mut(&session_id)
-                                .and_then(|session| session.active_prompt.take())
-                            {
-                                return self
-                                    .send_error(
-                                        active.rpc_id,
-                                        JSONRPC_SERVER_ERROR,
-                                        "Hermes did not return an admission identifier for prompt.submit.",
-                                    )
-                                    .await;
-                            }
-                            return Ok(());
+                            return self
+                                .finish_active_prompt(
+                                    &session_id,
+                                    TurnResolution::Error(
+                                        "Hermes did not return an admission identifier for prompt.submit.".into(),
+                                    ),
+                                    None,
+                                )
+                                .await;
                         }
 
-                        let mut send_cancel = None;
                         let mut buffered_resolution = None;
-                        let mut need_receipt = false;
                         let mut immediate_resolution = None;
 
                         if let Some(session) = self.sessions.get_mut(&session_id)
                             && let Some(active) = session.active_prompt.as_mut()
                         {
-                            active.admission_id = admission_id.clone();
-                            active.submit_state = SubmitState::Admitted;
+                            if let Some(adm) = admission_id.clone() {
+                                active.adopt_admission(adm);
+                            }
                             if matches!(status, Some("started" | "streaming")) {
                                 active.admission_started = true;
                             }
@@ -1516,7 +2022,7 @@ impl Bridge {
                                 session.opened.execution_generation = exec_gen;
                             }
 
-                            if let Some(adm) = admission_id.as_deref()
+                            if let Some(adm) = active.admission_id.as_deref()
                                 && let Some(matched) =
                                     active.buffered_completions.iter().find(|item| {
                                         item.admission_id.as_deref() == Some(adm)
@@ -1524,14 +2030,21 @@ impl Bridge {
                                                 == Some(active.submission_id.as_str())
                                     })
                             {
-                                buffered_resolution = Some(classify_turn_completion(
+                                let resolution = classify_turn_completion(
                                     matched.outcome.as_deref(),
                                     matched.status.as_deref(),
                                     None,
                                     matched.failure_detail.as_deref(),
                                     None,
                                     active.cancel_requested,
-                                ));
+                                );
+                                if matches!(resolution, TurnResolution::EndTurn) && active.text_gap
+                                {
+                                    active.buffered_completions.clear();
+                                    active.arm_receipt();
+                                } else {
+                                    buffered_resolution = Some(resolution);
+                                }
                             } else if status == Some("terminal") {
                                 let result_obj =
                                     value.get("result").filter(|item| item.is_object());
@@ -1548,9 +2061,9 @@ impl Bridge {
                                         immediate_resolution = Some(resolution);
                                     }
                                     TurnResolution::EndTurn => {
-                                        if admission_id.is_some() {
-                                            active.saw_gap = true;
-                                            need_receipt = true;
+                                        if active.admission_id.is_some() {
+                                            active.text_gap = true;
+                                            active.arm_receipt();
                                         } else {
                                             immediate_resolution = Some(TurnResolution::Error(
                                                 "Replay gap occurred while prompt was active; turn receipt could not be queried without an admission identifier.".into(),
@@ -1560,18 +2073,14 @@ impl Bridge {
                                 }
                             } else {
                                 active.buffered_completions.clear();
-                                if (active.saw_gap || active.saw_untagged_completion)
-                                    && admission_id.is_some()
+                                if (active.text_gap
+                                    || active.saw_untagged_completion
+                                    || active.completions_overflowed)
+                                    && active.admission_id.is_some()
                                 {
                                     active.saw_untagged_completion = false;
-                                    need_receipt = true;
-                                }
-                                if active.cancel_requested
-                                    && !active.cancel_sent
-                                    && let Some(adm) = active.admission_id.clone()
-                                {
-                                    active.cancel_sent = true;
-                                    send_cancel = Some((active.turn_seq, adm));
+                                    active.completions_overflowed = false;
+                                    active.arm_receipt();
                                 }
                             }
                         }
@@ -1581,85 +2090,75 @@ impl Bridge {
                                 .finish_active_prompt(&session_id, resolution, None)
                                 .await;
                         }
-                        if need_receipt {
-                            self.request_prompt_receipt(&session_id);
-                        }
-                        if let Some((turn_seq, admission_id)) = send_cancel {
-                            self.spawn_cancel_admission(session_id, turn_seq, admission_id);
-                        }
-                        Ok(())
+                        self.drive_turn(&session_id).await
                     }
                     Err(error) => {
                         if matches!(error, CallError::TimedOut { .. }) {
-                            let mut retry_now = false;
-                            let mut exhausted_rpc_id = None;
-                            if let Some(session) = self.sessions.get_mut(&session_id)
-                                && let Some(active) = session.active_prompt.as_mut()
-                            {
-                                if active.resubmit_attempts >= MAX_RESUBMIT_ATTEMPTS {
-                                    exhausted_rpc_id =
-                                        session.active_prompt.take().map(|a| a.rpc_id);
-                                } else if session.attached_generation > active.submit_generation {
-                                    active.submit_state = SubmitState::UnknownAfterDisconnect;
-                                    retry_now = true;
-                                } else {
-                                    active.submit_state = SubmitState::UnknownAfterTimeout {
-                                        retry_at: Instant::now() + self.submit_reconcile_delay,
-                                    };
-                                }
-                            }
-                            if let Some(rpc_id) = exhausted_rpc_id {
+                            let exhausted = self
+                                .sessions
+                                .get_mut(&session_id)
+                                .and_then(|session| session.active_prompt.as_mut())
+                                .is_some_and(|active| {
+                                    if active.submit.sends >= MAX_SUBMIT_SENDS {
+                                        true
+                                    } else {
+                                        active.submit.state = Pending::Owed {
+                                            retry_at: Some(
+                                                Instant::now() + self.submit_reconcile_delay,
+                                            ),
+                                        };
+                                        false
+                                    }
+                                });
+                            if exhausted {
                                 return self
-                                    .send_error(
-                                        rpc_id,
-                                        JSONRPC_SERVER_ERROR,
-                                        "Prompt submission timed out without acknowledgement from Hermes; turn state is unknown.",
+                                    .finish_active_prompt(
+                                        &session_id,
+                                        TurnResolution::Error(
+                                            "Prompt submission timed out without acknowledgement from Hermes; turn state is unknown.".into(),
+                                        ),
+                                        None,
                                     )
                                     .await;
                             }
-                            if retry_now {
-                                self.maybe_resubmit_unknown_prompt(&session_id);
-                            }
-                            return Ok(());
+                            return self.drive_turn(&session_id).await;
                         }
-                        if matches!(error, CallError::Unknown { .. }) {
-                            let mut retry_now = false;
-                            let mut exhausted_rpc_id = None;
-                            if let Some(session) = self.sessions.get_mut(&session_id)
-                                && let Some(active) = session.active_prompt.as_mut()
-                            {
-                                if active.resubmit_attempts >= MAX_RESUBMIT_ATTEMPTS {
-                                    exhausted_rpc_id =
-                                        session.active_prompt.take().map(|a| a.rpc_id);
-                                } else {
-                                    active.submit_state = SubmitState::UnknownAfterDisconnect;
-                                    retry_now =
-                                        session.attached_generation > active.submit_generation;
-                                }
-                            }
-                            if let Some(rpc_id) = exhausted_rpc_id {
+                        if matches!(error, CallError::Unknown { .. } | CallError::NotConnected) {
+                            let exhausted = self
+                                .sessions
+                                .get_mut(&session_id)
+                                .and_then(|session| session.active_prompt.as_mut())
+                                .is_some_and(|active| {
+                                    if active.submit.sends >= MAX_SUBMIT_SENDS {
+                                        true
+                                    } else {
+                                        active.submit.state = Pending::Owed { retry_at: None };
+                                        false
+                                    }
+                                });
+                            if exhausted {
                                 return self
-                                    .send_error(
-                                        rpc_id,
-                                        JSONRPC_SERVER_ERROR,
-                                        "Prompt submission outcome remained unknown after reconnect.",
+                                    .finish_active_prompt(
+                                        &session_id,
+                                        TurnResolution::Error(
+                                            "Prompt submission outcome remained unknown after reconnect.".into(),
+                                        ),
+                                        None,
                                     )
                                     .await;
                             }
-                            if retry_now {
-                                self.maybe_resubmit_unknown_prompt(&session_id);
-                            }
-                            return Ok(());
+                            self.mark_generation_lost(sent_on);
+                            return self.drive_turn(&session_id).await;
                         }
-                        let Some(active) = self
+                        if let Some(active) = self
                             .sessions
                             .get_mut(&session_id)
-                            .and_then(|session| session.active_prompt.take())
-                        else {
-                            return Ok(());
-                        };
+                            .and_then(|session| session.active_prompt.as_mut())
+                        {
+                            active.submit = Obligation::idle();
+                        }
                         let message = format!("Hermes rejected prompt.submit: {error}");
-                        self.send_error(active.rpc_id, JSONRPC_SERVER_ERROR, &message)
+                        self.finish_active_prompt(&session_id, TurnResolution::Error(message), None)
                             .await
                     }
                 }
@@ -1667,22 +2166,32 @@ impl Bridge {
             JobReply::PromptReceipt {
                 session_id,
                 turn_seq,
+                sent_on,
+                send,
                 result,
             } => {
-                let Some(recheck) = self
+                let matches_call = self
                     .sessions
-                    .get_mut(&session_id)
-                    .and_then(|session| session.active_prompt.as_mut())
-                    .filter(|active| active.turn_seq == turn_seq)
-                    .map(|active| {
-                        active.receipt_in_flight = false;
-                        std::mem::take(&mut active.recheck_receipt_after)
-                    })
-                else {
+                    .get(&session_id)
+                    .and_then(|session| session.active_prompt.as_ref())
+                    .is_some_and(|active| {
+                        active.turn_seq == turn_seq
+                            && active.receipt.matches_in_flight(sent_on, send)
+                    });
+                if !matches_call {
                     return Ok(());
-                };
+                }
                 match result {
                     Ok(receipt) => {
+                        let recheck = self
+                            .sessions
+                            .get_mut(&session_id)
+                            .and_then(|session| session.active_prompt.as_mut())
+                            .map(|active| {
+                                active.receipt = Obligation::idle();
+                                std::mem::take(&mut active.recheck)
+                            })
+                            .unwrap_or(false);
                         let status = receipt.get("status").and_then(Value::as_str);
                         let outcome = receipt.get("outcome").and_then(Value::as_str);
                         let result_obj = receipt.get("result").filter(|item| item.is_object());
@@ -1699,7 +2208,7 @@ impl Bridge {
                                 )
                             )
                         {
-                            let (cancel_requested, saw_gap, delivered_any_delta, streamed_text) = {
+                            let (cancel_requested, text_gap, delivered) = {
                                 let Some(active) = self
                                     .sessions
                                     .get(&session_id)
@@ -1707,12 +2216,7 @@ impl Bridge {
                                 else {
                                     return Ok(());
                                 };
-                                (
-                                    active.cancel_requested,
-                                    active.saw_gap,
-                                    active.delivered_any_delta,
-                                    active.streamed_text.clone(),
-                                )
+                                (active.cancel_requested, active.text_gap, active.delivered)
                             };
                             let resolution = classify_turn_completion(
                                 outcome,
@@ -1736,14 +2240,8 @@ impl Bridge {
                                         .await;
                                 }
                                 TurnResolution::Cancelled => {
-                                    let missing = missing_recovered_text(
-                                        &streamed_text,
-                                        delivered_any_delta,
-                                        final_response,
-                                        false,
-                                    )
-                                    .ok()
-                                    .flatten();
+                                    let missing =
+                                        delivered.reconcile(final_response, false).ok().flatten();
                                     return self
                                         .finish_active_prompt(
                                             &session_id,
@@ -1753,12 +2251,7 @@ impl Bridge {
                                         .await;
                                 }
                                 TurnResolution::EndTurn => {
-                                    match missing_recovered_text(
-                                        &streamed_text,
-                                        delivered_any_delta,
-                                        final_response,
-                                        saw_gap,
-                                    ) {
+                                    match delivered.reconcile(final_response, text_gap) {
                                         Ok(missing) => {
                                             return self
                                                 .finish_active_prompt(
@@ -1793,65 +2286,132 @@ impl Bridge {
                                 {
                                     active.execution_generation = Some(exec_gen);
                                 }
+                                if recheck {
+                                    active.arm_receipt();
+                                }
                             }
-                            if recheck {
-                                self.request_prompt_receipt(&session_id);
-                            }
-                            return Ok(());
+                            return self.drive_turn(&session_id).await;
                         }
-                        let Some(active) = self
-                            .sessions
-                            .get_mut(&session_id)
-                            .and_then(|session| session.active_prompt.take())
-                        else {
-                            return Ok(());
-                        };
-                        self.send_error(
-                            active.rpc_id,
-                            JSONRPC_SERVER_ERROR,
-                            "Replay gap occurred while prompt was active; turn state could not be reconciled.",
+                        self.finish_active_prompt(
+                            &session_id,
+                            TurnResolution::Error(
+                                "Replay gap occurred while prompt was active; turn state could not be reconciled.".into(),
+                            ),
+                            None,
                         )
                         .await
                     }
                     Err(error) => {
-                        let saw_gap = self
+                        let text_gap = self
                             .sessions
                             .get(&session_id)
                             .and_then(|session| session.active_prompt.as_ref())
-                            .is_some_and(|active| active.saw_gap);
-                        if !saw_gap && error.outcome_unknown() {
-                            return Ok(());
-                        }
-                        let Some(active) = self
-                            .sessions
-                            .get_mut(&session_id)
-                            .and_then(|session| session.active_prompt.take())
-                        else {
-                            return Ok(());
-                        };
-                        let message = if saw_gap {
+                            .is_some_and(|active| active.text_gap);
+                        let fail_message = if text_gap {
                             "Replay gap occurred while prompt was active; turn receipt could not be read."
                         } else {
                             "Could not verify turn completion via prompt.receipt."
                         };
-                        self.send_error(active.rpc_id, JSONRPC_SERVER_ERROR, message)
-                            .await
+                        if matches!(error, CallError::TimedOut { .. }) {
+                            let exhausted = self
+                                .sessions
+                                .get_mut(&session_id)
+                                .and_then(|session| session.active_prompt.as_mut())
+                                .is_some_and(|active| {
+                                    if active.receipt.sends >= MAX_RECEIPT_SENDS {
+                                        true
+                                    } else {
+                                        active.receipt.state = Pending::Owed {
+                                            retry_at: Some(
+                                                Instant::now() + self.submit_reconcile_delay,
+                                            ),
+                                        };
+                                        false
+                                    }
+                                });
+                            if exhausted {
+                                return self
+                                    .finish_active_prompt(
+                                        &session_id,
+                                        TurnResolution::Error(fail_message.to_owned()),
+                                        None,
+                                    )
+                                    .await;
+                            }
+                            return self.drive_turn(&session_id).await;
+                        }
+                        if matches!(error, CallError::Unknown { .. } | CallError::NotConnected) {
+                            let exhausted = self
+                                .sessions
+                                .get_mut(&session_id)
+                                .and_then(|session| session.active_prompt.as_mut())
+                                .is_some_and(|active| {
+                                    if active.receipt.sends >= MAX_RECEIPT_SENDS {
+                                        true
+                                    } else {
+                                        active.receipt.state = Pending::Owed { retry_at: None };
+                                        false
+                                    }
+                                });
+                            if exhausted {
+                                return self
+                                    .finish_active_prompt(
+                                        &session_id,
+                                        TurnResolution::Error(fail_message.to_owned()),
+                                        None,
+                                    )
+                                    .await;
+                            }
+                            self.mark_generation_lost(sent_on);
+                            return self.drive_turn(&session_id).await;
+                        }
+                        if let Some(active) = self
+                            .sessions
+                            .get_mut(&session_id)
+                            .and_then(|session| session.active_prompt.as_mut())
+                        {
+                            active.receipt = Obligation::idle();
+                        }
+                        self.finish_active_prompt(
+                            &session_id,
+                            TurnResolution::Error(fail_message.to_owned()),
+                            None,
+                        )
+                        .await
                     }
                 }
             }
             JobReply::PromptCancelled {
                 session_id,
                 turn_seq,
+                sent_on,
+                send,
                 result,
             } => {
+                let matches_call = self
+                    .sessions
+                    .get(&session_id)
+                    .and_then(|session| session.active_prompt.as_ref())
+                    .is_some_and(|active| {
+                        active.turn_seq == turn_seq
+                            && active.cancel.matches_in_flight(sent_on, send)
+                    });
+                if !matches_call {
+                    return Ok(());
+                }
                 let mut resolve_withdrawn = false;
                 let mut legacy_interrupt_gen = None;
+                let mut cancel_exhausted = false;
+                let mut lost_generation = false;
+                let mut drive_after = false;
+
                 if let Some(session) = self.sessions.get_mut(&session_id)
                     && let Some(active) = session.active_prompt.as_mut()
-                    && active.turn_seq == turn_seq
                 {
                     match result {
                         Ok(value) => {
+                            active.cancel = Obligation::idle();
+                            active.rearm_cancel = false;
                             let status = value.get("status").and_then(Value::as_str);
                             let outcome = value.get("outcome").and_then(Value::as_str);
                             if let Some(exec_gen) =
@@ -1873,13 +2433,42 @@ impl Bridge {
                             if rpc_error.code == JSONRPC_METHOD_NOT_FOUND
                                 || rpc_error.reason.as_deref() == Some("unknown_method") =>
                         {
+                            active.cancel = Obligation::idle();
+                            active.rearm_cancel = false;
                             // Only fall back to session.interrupt for older gateways when this
                             // editor owns the active started turn and knows its own generation.
                             if active.admission_started {
                                 legacy_interrupt_gen = active.execution_generation;
                             }
                         }
-                        Err(_) => {}
+                        Err(CallError::TimedOut { .. }) => {
+                            if active.cancel.sends >= MAX_CANCEL_SENDS {
+                                cancel_exhausted = true;
+                            } else {
+                                active.cancel.state = Pending::Owed {
+                                    retry_at: Some(Instant::now() + self.submit_reconcile_delay),
+                                };
+                                drive_after = true;
+                            }
+                        }
+                        Err(CallError::Unknown { .. } | CallError::NotConnected) => {
+                            if active.cancel.sends >= MAX_CANCEL_SENDS {
+                                cancel_exhausted = true;
+                            } else {
+                                active.cancel.state = Pending::Owed { retry_at: None };
+                                lost_generation = true;
+                                drive_after = true;
+                            }
+                        }
+                        Err(_) => {
+                            // Definite refusal from Hermes clears this attempt so a subsequent
+                            // editor `session/cancel` can re-arm cancellation for this admission.
+                            active.cancel = Obligation::idle();
+                            if std::mem::take(&mut active.rearm_cancel) {
+                                active.cancel = Obligation::owed(None);
+                                drive_after = true;
+                            }
+                        }
                     }
                 }
                 if resolve_withdrawn {
@@ -1887,123 +2476,103 @@ impl Bridge {
                         .finish_active_prompt(&session_id, TurnResolution::Cancelled, None)
                         .await;
                 }
+                if cancel_exhausted {
+                    return self
+                        .finish_active_prompt(
+                            &session_id,
+                            TurnResolution::Error(
+                                "Cancellation timed out without acknowledgement from Hermes."
+                                    .into(),
+                            ),
+                            None,
+                        )
+                        .await;
+                }
+                if lost_generation {
+                    self.mark_generation_lost(sent_on);
+                }
                 if let Some(exec_gen) = legacy_interrupt_gen {
-                    self.spawn_legacy_interrupt(session_id, exec_gen);
+                    self.spawn_legacy_interrupt(session_id.clone(), exec_gen);
+                }
+                if drive_after {
+                    self.drive_turn(&session_id).await?;
                 }
                 Ok(())
             }
             JobReply::Recovered {
                 session_id,
                 recovery_generation,
-                originating_turn_seq,
-                gap,
-                attempt,
+                recovered_on,
                 result,
             } => {
-                let is_current_recovery = self
-                    .sessions
-                    .get(&session_id)
-                    .is_some_and(|session| session.recovery_generation == recovery_generation);
-                if !is_current_recovery {
+                let Some((gap, attempts)) = self.sessions.get(&session_id).and_then(|session| {
+                    if session.recovery_generation != recovery_generation {
+                        return None;
+                    }
+                    match &session.sync {
+                        SessionSync::Recovering { gap, attempts } => Some((gap.clone(), *attempts)),
+                        SessionSync::Live
+                        | SessionSync::RetryAt { .. }
+                        | SessionSync::Stalled { .. } => None,
+                    }
+                }) else {
                     return Ok(());
-                }
+                };
                 match result {
                     Ok(opened) => {
-                        let turn_running = matches!(opened.state.turn(), TurnState::Running);
-                        let mut action = RecoveryAction::None;
+                        let cursor = opened.cursor.clone();
+                        let now = Instant::now();
                         if let Some(session) = self.sessions.get_mut(&session_id) {
-                            let cursor = opened.cursor.clone();
                             session.opened = opened;
-                            session.attached_generation =
-                                session.attached_generation.saturating_add(1);
+                            session.sync = SessionSync::Live;
+                            if recovered_on.is_some_and(|link_gen| {
+                                self.link_up && link_gen == self.link_generation
+                            }) {
+                                session.attached_on = Some(self.link_generation);
+                            }
+                            ensure_attach_deadline(
+                                session,
+                                self.link_up,
+                                self.link_generation,
+                                self.reattach_deadline,
+                                now,
+                            );
                             self.connection.link.resync(&session_id, cursor);
-                            if let Some(active) = session.active_prompt.as_mut() {
-                                if matches!(
-                                    active.submit_state,
-                                    SubmitState::UnknownAfterDisconnect
-                                        | SubmitState::UnknownAfterTimeout { .. }
-                                ) {
-                                    action = RecoveryAction::Resubmit;
-                                } else if originating_turn_seq == Some(active.turn_seq) {
-                                    active.saw_gap = true;
-                                    if active.admission_id.is_some() {
-                                        action = RecoveryAction::ReconcileReceipt;
-                                    } else if !turn_running
-                                        && active.submit_state != SubmitState::InFlight
-                                    {
-                                        action = RecoveryAction::FailGap;
-                                    }
-                                }
+                            if let Some(active) = session.active_prompt.as_mut()
+                                && active.text_gap
+                                && active.admission_id.is_some()
+                            {
+                                active.arm_receipt();
                             }
                         }
-                        match action {
-                            RecoveryAction::None => Ok(()),
-                            RecoveryAction::Resubmit => {
-                                self.maybe_resubmit_unknown_prompt(&session_id);
-                                Ok(())
-                            }
-                            RecoveryAction::ReconcileReceipt => {
-                                self.request_prompt_receipt(&session_id);
-                                Ok(())
-                            }
-                            RecoveryAction::FailGap => {
-                                if let Some(active) = self
-                                    .sessions
-                                    .get_mut(&session_id)
-                                    .and_then(|session| session.active_prompt.take())
-                                {
-                                    self.send_error(
-                                        active.rpc_id,
-                                        JSONRPC_SERVER_ERROR,
-                                        "Replay gap occurred while prompt was active; turn completion was lost.",
-                                    )
-                                    .await?;
-                                }
-                                Ok(())
-                            }
-                        }
+                        self.drive_turn(&session_id).await
                     }
                     Err(error) => {
-                        let mut retry_resync = None;
-                        let pending = self.sessions.get_mut(&session_id).and_then(|session| {
-                            let matches_origin = originating_turn_seq.is_some()
-                                && session
-                                    .active_prompt
-                                    .as_ref()
-                                    .is_some_and(|a| Some(a.turn_seq) == originating_turn_seq);
-                            if matches_origin {
-                                session.active_prompt.take()
-                            } else {
-                                // An older recovery failed after a newer prompt started: do NOT
-                                // terminate the newer prompt, and perform one bounded resync retry
-                                // so ReplayTracker exits Gapped and delivers the newer turn's events.
-                                if session.active_prompt.is_some() && attempt == 0 {
-                                    session.recovery_generation =
-                                        session.recovery_generation.saturating_add(1);
-                                    retry_resync = Some(session.recovery_generation);
-                                }
-                                None
-                            }
-                        });
-                        if let Some(next_gen) = retry_resync {
-                            let service = self.service.clone();
-                            let sid = session_id.clone();
-                            self.jobs.spawn(async move {
-                                let result = service.recover(gap.clone()).await;
-                                JobReply::Recovered {
-                                    session_id: sid,
-                                    recovery_generation: next_gen,
-                                    originating_turn_seq: None,
+                        let mut fail_message = None;
+                        if let Some(session) = self.sessions.get_mut(&session_id) {
+                            if attempts < MAX_RECOVERY_ATTEMPTS {
+                                session.sync = SessionSync::RetryAt {
                                     gap,
-                                    attempt: 1,
-                                    result,
+                                    attempts,
+                                    at: Instant::now() + DEFAULT_RECOVERY_RETRY_DELAY,
+                                };
+                            } else {
+                                session.sync = SessionSync::Stalled { gap };
+                                session.attached_on = None;
+                                session.attach_deadline = None;
+                                if session.active_prompt.is_some() {
+                                    fail_message = Some(open_error_message(&error));
                                 }
-                            });
+                            }
                         }
-                        if let Some(active) = pending {
-                            let message = open_error_message(&error);
-                            self.send_error(active.rpc_id, JSONRPC_SERVER_ERROR, &message)
-                                .await?;
+                        if let Some(message) = fail_message {
+                            return self
+                                .finish_active_prompt(
+                                    &session_id,
+                                    TurnResolution::Error(message),
+                                    None,
+                                )
+                                .await;
                         }
                         Ok(())
                     }
@@ -2019,11 +2588,10 @@ impl Bridge {
         resolution: TurnResolution,
         recovered_text: Option<&str>,
     ) -> std::io::Result<()> {
-        let Some(active) = self
-            .sessions
-            .get_mut(session_id)
-            .and_then(|session| session.active_prompt.take())
-        else {
+        let Some(active) = self.sessions.get_mut(session_id).and_then(|session| {
+            session.attach_deadline = None;
+            session.active_prompt.take()
+        }) else {
             return Ok(());
         };
         if let Some(text) = recovered_text.filter(|text| !text.is_empty()) {
@@ -2071,6 +2639,56 @@ impl Bridge {
 
     async fn handle_link_event(&mut self, event: LinkEvent) -> std::io::Result<()> {
         match event {
+            LinkEvent::State(LinkState::Connected { generation }) => {
+                let now = Instant::now();
+                if generation > self.link_generation {
+                    self.link_generation = generation;
+                    self.link_up = true;
+                    for session in self.sessions.values_mut() {
+                        if session.attached_on.is_some_and(|g| g < generation) {
+                            session.attached_on = None;
+                        }
+                        if let Some(active) = session.active_prompt.as_mut() {
+                            active.rearm_stale_in_flight(generation);
+                        }
+                        if let SessionSync::Recovering { gap, .. } = &session.sync {
+                            let gap = gap.clone();
+                            session.recovery_generation =
+                                session.recovery_generation.saturating_add(1);
+                            session.sync = SessionSync::RetryAt {
+                                gap,
+                                attempts: 0,
+                                at: now + DEFAULT_RECOVERY_RETRY_DELAY,
+                            };
+                        }
+                        ensure_attach_deadline(
+                            session,
+                            true,
+                            generation,
+                            self.reattach_deadline,
+                            now,
+                        );
+                    }
+                } else {
+                    self.link_up = true;
+                }
+                Ok(())
+            }
+            LinkEvent::State(LinkState::Reconnecting { .. }) => {
+                self.link_up = false;
+                let now = Instant::now();
+                for session in self.sessions.values_mut() {
+                    session.attached_on = None;
+                    ensure_attach_deadline(
+                        session,
+                        false,
+                        self.link_generation,
+                        self.reattach_deadline,
+                        now,
+                    );
+                }
+                Ok(())
+            }
             LinkEvent::Inbound {
                 item: Inbound::Event(event),
                 ..
@@ -2101,37 +2719,24 @@ impl Bridge {
                 session_id,
                 subscription_id,
             } => {
-                // Retry unknown prompt submissions only after `session.resume` reattaches this
-                // session on the new connection (never on raw socket `Connected`).
+                // Only send owed turn steps after `session.resume` reattaches this session
+                // on the current link generation (never on raw socket `Connected`).
                 if let Some(session) = self.sessions.get_mut(&session_id) {
                     session.opened.subscription_id = subscription_id;
-                    session.attached_generation = session.attached_generation.saturating_add(1);
+                    session.attached_on = self.link_up.then_some(self.link_generation);
+                    session.attach_deadline = None;
+                    session.sync = SessionSync::Live;
                     session.recovery_generation = session.recovery_generation.saturating_add(1);
                 }
-                self.maybe_resubmit_unknown_prompt(&session_id);
-                Ok(())
+                self.drive_turn(&session_id).await
             }
             LinkEvent::Gap(gap) => {
-                if let Some(session) = self.sessions.get_mut(&gap.session_id) {
-                    session.recovery_generation = session.recovery_generation.saturating_add(1);
-                    let recovery_generation = session.recovery_generation;
-                    let originating_turn_seq = session.active_prompt.as_mut().map(|active| {
-                        active.saw_gap = true;
-                        active.turn_seq
-                    });
-                    let session_id = gap.session_id.clone();
-                    let service = self.service.clone();
-                    self.jobs.spawn(async move {
-                        let result = service.recover(gap.clone()).await;
-                        JobReply::Recovered {
-                            session_id,
-                            recovery_generation,
-                            originating_turn_seq,
-                            gap,
-                            attempt: 0,
-                            result,
-                        }
-                    });
+                let session_id = gap.session_id.clone();
+                if let Some(session) = self.sessions.get_mut(&session_id) {
+                    if let Some(active) = session.active_prompt.as_mut() {
+                        active.text_gap = true;
+                    }
+                    self.start_recovery(&session_id, gap, 1);
                 }
                 Ok(())
             }
@@ -2254,26 +2859,41 @@ impl Bridge {
                     .and_then(Value::as_str)
                     .filter(|text| !text.is_empty())
                 {
+                    let mut forward = true;
                     if let Some(session) = self.sessions.get_mut(session_id)
                         && let Some(active) = session.active_prompt.as_mut()
-                        && active.admission_id.is_some()
-                        && (event_admission == active.admission_id.as_deref()
-                            || (event_admission.is_none() && active.admission_started))
                     {
-                        active.streamed_text.push_str(text);
-                        active.delivered_any_delta = true;
+                        if let Some(known_adm) = active.admission_id.as_deref() {
+                            let is_ours = event_admission == Some(known_adm)
+                                || (event_admission.is_none() && active.admission_started);
+                            if is_ours {
+                                if active.text_gap {
+                                    // Once text may have been lost, stop forwarding this turn's own
+                                    // chunks so only a final source resolves the missing suffix.
+                                    forward = false;
+                                } else {
+                                    active.delivered.record(text);
+                                }
+                            }
+                        } else if active.text_gap {
+                            forward = false;
+                        } else {
+                            active.record_pre_ack_chunk(event_admission, text);
+                        }
                     }
-                    self.send_update(
-                        session_id,
-                        json!({
-                            "sessionUpdate": "agent_message_chunk",
-                            "content": {
-                                "type": "text",
-                                "text": text,
-                            },
-                        }),
-                    )
-                    .await?;
+                    if forward {
+                        self.send_update(
+                            session_id,
+                            json!({
+                                "sessionUpdate": "agent_message_chunk",
+                                "content": {
+                                    "type": "text",
+                                    "text": text,
+                                },
+                            }),
+                        )
+                        .await?;
+                    }
                 }
             }
             "reasoning.delta" => {
@@ -2353,9 +2973,11 @@ impl Bridge {
                 let status = payload.get("status").and_then(Value::as_str);
                 let failure_reason = payload.get("failure_reason").and_then(Value::as_str);
                 let error_text = payload.get("error").and_then(Value::as_str);
+                let final_text = completion_final_text(payload);
 
-                let mut verify_receipt = false;
-                let resolution = {
+                let mut drive_receipt = false;
+                let mut finish: Option<(TurnResolution, Option<String>)> = None;
+                {
                     let Some(session) = self.sessions.get_mut(session_id) else {
                         return Ok(());
                     };
@@ -2363,17 +2985,73 @@ impl Bridge {
                         return Ok(());
                     };
                     match correlate_completion(active, event_admission, event_submission) {
-                        CompletionMatch::Matches => Some(classify_turn_completion(
-                            outcome,
-                            status,
-                            None,
-                            failure_reason,
-                            error_text,
-                            active.cancel_requested,
-                        )),
+                        CompletionMatch::Matches => {
+                            if active.admission_id.is_none() {
+                                if let Some(ev_adm) = event_admission {
+                                    active.adopt_admission(ev_adm.to_owned());
+                                } else if active.pre_ack_ambiguous
+                                    || !active.pre_ack_text.is_empty()
+                                {
+                                    active.delivered.mark_inexact();
+                                }
+                            }
+                            let resolution = classify_turn_completion(
+                                outcome,
+                                status,
+                                None,
+                                failure_reason,
+                                error_text,
+                                active.cancel_requested,
+                            );
+                            match (resolution, active.text_gap) {
+                                (TurnResolution::Error(msg), _) => {
+                                    finish = Some((TurnResolution::Error(msg), None));
+                                }
+                                (TurnResolution::Cancelled, _) => {
+                                    let missing = active
+                                        .delivered
+                                        .reconcile(final_text, false)
+                                        .ok()
+                                        .flatten()
+                                        .map(str::to_owned);
+                                    finish = Some((TurnResolution::Cancelled, missing));
+                                }
+                                (TurnResolution::EndTurn, false) => {
+                                    finish = Some((TurnResolution::EndTurn, None));
+                                }
+                                (TurnResolution::EndTurn, true) => {
+                                    if let Some(full) = final_text {
+                                        match active.delivered.reconcile(Some(full), true) {
+                                            Ok(missing) => {
+                                                finish = Some((
+                                                    TurnResolution::EndTurn,
+                                                    missing.map(str::to_owned),
+                                                ));
+                                            }
+                                            Err(gap_error) => {
+                                                finish = Some((
+                                                    TurnResolution::Error(gap_error.to_owned()),
+                                                    None,
+                                                ));
+                                            }
+                                        }
+                                    } else if active.admission_id.is_some() {
+                                        active.arm_receipt();
+                                        drive_receipt = true;
+                                    } else {
+                                        finish = Some((
+                                            TurnResolution::Error(
+                                                "Replay gap occurred while prompt was active; completion did not include the final answer.".into(),
+                                            ),
+                                            None,
+                                        ));
+                                    }
+                                }
+                            }
+                        }
                         CompletionMatch::VerifyReceipt => {
-                            verify_receipt = true;
-                            None
+                            active.arm_receipt();
+                            drive_receipt = true;
                         }
                         CompletionMatch::BufferUntilAck => {
                             if event_admission.is_none() && event_submission.is_none() {
@@ -2388,16 +3066,17 @@ impl Bridge {
                                         .or(error_text)
                                         .map(str::to_owned),
                                 });
+                            } else {
+                                active.completions_overflowed = true;
                             }
-                            None
                         }
-                        CompletionMatch::OtherTurn => None,
+                        CompletionMatch::OtherTurn => {}
                     }
-                };
-                if verify_receipt {
-                    self.request_prompt_receipt(session_id);
-                } else if let Some(resolution) = resolution {
-                    self.finish_active_prompt(session_id, resolution, None)
+                }
+                if drive_receipt {
+                    self.drive_turn(session_id).await?;
+                } else if let Some((resolution, missing)) = finish {
+                    self.finish_active_prompt(session_id, resolution, missing.as_deref())
                         .await?;
                 }
             }
@@ -2746,11 +3425,94 @@ impl Bridge {
     }
 }
 
-enum RecoveryAction {
-    None,
-    Resubmit,
-    ReconcileReceipt,
-    FailGap,
+#[derive(Debug, Default, PartialEq, Eq)]
+struct TurnDispatchPlan {
+    send_submit: Option<(u64, u8)>,
+    send_receipt: Option<(u64, u8, String)>,
+    send_cancel: Option<(u64, u8, String)>,
+    fail_reason: Option<&'static str>,
+}
+
+fn ensure_attach_deadline(
+    session: &mut BridgedSession,
+    link_up: bool,
+    link_generation: u64,
+    reattach_deadline: Duration,
+    now: Instant,
+) {
+    let attached = link_up && session.attached_on == Some(link_generation);
+    if session.active_prompt.is_some() && !attached {
+        session
+            .attach_deadline
+            .get_or_insert(now + reattach_deadline);
+    } else if attached || session.active_prompt.is_none() {
+        session.attach_deadline = None;
+    }
+}
+
+fn plan_turn_sends(
+    attached_on: Option<u64>,
+    link_up: bool,
+    link_generation: u64,
+    active: &mut ActivePrompt,
+    now: Instant,
+) -> TurnDispatchPlan {
+    let mut plan = TurnDispatchPlan::default();
+    if !link_up || attached_on != Some(link_generation) {
+        return plan;
+    }
+    if active.submit.due_at(now) {
+        if active.submit.sends >= MAX_SUBMIT_SENDS {
+            plan.fail_reason =
+                Some("Prompt submission outcome remained unknown after bounded retries.");
+            return plan;
+        }
+        active.submit.sends = active.submit.sends.saturating_add(1);
+        active.submit.state = Pending::InFlight {
+            sent_on: link_generation,
+        };
+        plan.send_submit = Some((active.turn_seq, active.submit.sends));
+    }
+    if active.receipt.due_at(now)
+        && let Some(admission_id) = active.admission_id.clone()
+    {
+        if active.receipt.sends >= MAX_RECEIPT_SENDS {
+            plan.fail_reason = Some(if active.text_gap {
+                "Replay gap occurred while prompt was active; turn receipt could not be read."
+            } else {
+                "Could not verify turn completion via prompt.receipt."
+            });
+            return plan;
+        }
+        active.receipt.sends = active.receipt.sends.saturating_add(1);
+        active.receipt.state = Pending::InFlight {
+            sent_on: link_generation,
+        };
+        active.recheck = false;
+        plan.send_receipt = Some((active.turn_seq, active.receipt.sends, admission_id));
+    }
+    if active.cancel.due_at(now)
+        && let Some(admission_id) = active.admission_id.clone()
+    {
+        if active.cancel.sends >= MAX_CANCEL_SENDS {
+            plan.fail_reason = Some("Cancellation timed out without acknowledgement from Hermes.");
+            return plan;
+        }
+        active.cancel.sends = active.cancel.sends.saturating_add(1);
+        active.cancel.state = Pending::InFlight {
+            sent_on: link_generation,
+        };
+        plan.send_cancel = Some((active.turn_seq, active.cancel.sends, admission_id));
+    }
+    plan
+}
+
+fn completion_final_text(payload: &Value) -> Option<&str> {
+    payload
+        .get("content")
+        .and_then(Value::as_str)
+        .or_else(|| payload.get("text").and_then(Value::as_str))
+        .or_else(|| payload.get("final_response").and_then(Value::as_str))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2860,38 +3622,6 @@ fn classify_turn_completion(
         Some(reason) => format!("Hermes turn ended with an unrecognized outcome: {reason}"),
         None => "Hermes turn ended with an unrecognized outcome.".to_owned(),
     })
-}
-
-fn missing_recovered_text<'a>(
-    streamed: &str,
-    delivered_any_delta: bool,
-    final_response: Option<&'a str>,
-    require_answer: bool,
-) -> Result<Option<&'a str>, &'static str> {
-    match final_response {
-        Some(full) => {
-            if !delivered_any_delta || streamed.is_empty() {
-                Ok((!full.is_empty()).then_some(full))
-            } else if let Some(suffix) = full.strip_prefix(streamed) {
-                Ok((!suffix.is_empty()).then_some(suffix))
-            } else if require_answer {
-                Err(
-                    "Replay gap occurred while prompt was active; missing output could not be reconstructed cleanly.",
-                )
-            } else {
-                Ok(None)
-            }
-        }
-        None => {
-            if require_answer {
-                Err(
-                    "Replay gap occurred while prompt was active; turn receipt did not include the final answer.",
-                )
-            } else {
-                Ok(None)
-            }
-        }
-    }
 }
 
 fn spawn_permission_deadline_watcher(
@@ -3603,9 +4333,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn correlate_completion_buffers_until_ack_and_requires_receipt_for_untagged_completions() {
-        let mut active = ActivePrompt {
+    fn sample_active_prompt() -> ActivePrompt {
+        ActivePrompt {
             turn_seq: 1,
             rpc_id: json!(3),
             submission_id: "sub-editor-1".into(),
@@ -3614,18 +4343,26 @@ mod tests {
             execution_generation: None,
             admission_started: false,
             cancel_requested: false,
-            cancel_sent: false,
-            submit_state: SubmitState::InFlight,
-            submit_generation: 0,
-            resubmit_attempts: 0,
-            saw_gap: false,
+            submit: Obligation::owed(None),
+            receipt: Obligation::idle(),
+            recheck: false,
+            cancel: Obligation::idle(),
+            rearm_cancel: false,
+            text_gap: false,
             saw_untagged_completion: false,
-            receipt_in_flight: false,
-            recheck_receipt_after: false,
-            streamed_text: String::new(),
-            delivered_any_delta: false,
+            delivered: TextLedger::new(),
+            pre_ack_text: Vec::new(),
+            pre_ack_ambiguous: false,
+            completions_overflowed: false,
             buffered_completions: Vec::new(),
-        };
+        }
+    }
+
+    #[test]
+    fn correlate_completion_buffers_until_ack_and_requires_receipt_for_untagged_completions() {
+        let mut active = sample_active_prompt();
+        active.submit.state = Pending::InFlight { sent_on: 1 };
+        active.submit.sends = 1;
         assert_eq!(
             correlate_completion(&active, Some("adm-other"), None),
             CompletionMatch::BufferUntilAck
@@ -3643,8 +4380,8 @@ mod tests {
             CompletionMatch::Matches
         );
 
-        active.admission_id = Some("adm-editor".into());
-        active.submit_state = SubmitState::Admitted;
+        active.adopt_admission("adm-editor".into());
+        active.submit = Obligation::idle();
         assert_eq!(
             correlate_completion(&active, Some("adm-other"), None),
             CompletionMatch::OtherTurn
@@ -3702,21 +4439,170 @@ mod tests {
     }
 
     #[test]
-    fn missing_recovered_text_delivers_only_missing_suffix_or_errors_when_unreconstructable() {
+    fn text_ledger_reconciles_only_exact_prefixes() {
+        assert!(std::mem::size_of::<TextLedger>() <= 32);
+
+        // Empty ledger returns the full final answer once.
+        let empty = TextLedger::new();
+        assert_eq!(empty.reconcile(Some("5555"), true), Ok(Some("5555")));
+        assert_eq!(empty.reconcile(Some(""), true), Ok(None));
+        assert!(empty.reconcile(None, true).is_err());
+        assert_eq!(empty.reconcile(None, false), Ok(None));
+
+        // Chunk boundaries do not affect FNV-1a prefix hashing, including multi-byte UTF-8.
+        let mut split_a = TextLedger::new();
+        split_a.record("Hel");
+        split_a.record("lo ");
+        let mut split_b = TextLedger::new();
+        split_b.record("Hello ");
+        assert_eq!(split_a, split_b);
         assert_eq!(
-            missing_recovered_text("", false, Some("5555"), true),
-            Ok(Some("5555"))
-        );
-        assert_eq!(
-            missing_recovered_text("Hello ", true, Some("Hello world"), true),
+            split_a.reconcile(Some("Hello world"), true),
             Ok(Some("world"))
         );
+        assert_eq!(split_a.reconcile(Some("Hello "), true), Ok(None));
+
+        let mut utf8 = TextLedger::new();
+        utf8.record("caf");
+        utf8.record("é ");
+        assert_eq!(utf8.reconcile(Some("café crème"), true), Ok(Some("crème")));
+
+        // Byte-length landing mid-character fails cleanly without panicking.
+        let mut two_bytes = TextLedger::new();
+        two_bytes.record("é"); // 2 UTF-8 bytes
+        assert!(two_bytes.reconcile(Some("aé"), true).is_err());
+        assert_eq!(two_bytes.reconcile(Some("aé"), false), Ok(None));
+
+        // Divergent prefix or shorter final response errors when exact recovery is required.
+        assert!(split_a.reconcile(Some("Jello world"), true).is_err());
+        assert!(split_a.reconcile(Some("Hi"), true).is_err());
+        assert_eq!(split_a.reconcile(Some("Jello world"), false), Ok(None));
+
+        // Inexact ledger cannot reconstruct after a gap.
+        let mut inexact = split_a;
+        inexact.mark_inexact();
+        assert!(inexact.reconcile(Some("Hello world"), true).is_err());
+        assert_eq!(inexact.reconcile(Some("Hello world"), false), Ok(None));
+    }
+
+    #[test]
+    fn pre_ack_text_adopts_acknowledged_admission() {
+        let mut active = sample_active_prompt();
+        active.record_pre_ack_chunk(Some("adm-other"), "Other viewer ");
+        active.record_pre_ack_chunk(Some("adm-1"), "Hel");
+        active.record_pre_ack_chunk(Some("adm-1"), "lo ");
+        assert_eq!(active.pre_ack_text.len(), 2);
+        assert!(!active.pre_ack_ambiguous);
+
+        active.adopt_admission("adm-1".into());
+        assert_eq!(active.admission_id.as_deref(), Some("adm-1"));
+        assert!(active.pre_ack_text.is_empty());
         assert_eq!(
-            missing_recovered_text("5555", true, Some("5555"), true),
-            Ok(None)
+            active.delivered.reconcile(Some("Hello world"), true),
+            Ok(Some("world"))
         );
-        assert!(missing_recovered_text("", false, None, true).is_err());
-        assert!(missing_recovered_text("diverged", true, Some("other"), true).is_err());
-        assert_eq!(missing_recovered_text("", false, None, false), Ok(None));
+
+        // Untagged chunk before acknowledgement marks delivered text inexact.
+        let mut ambiguous = sample_active_prompt();
+        ambiguous.record_pre_ack_chunk(Some("adm-1"), "Hello ");
+        ambiguous.record_pre_ack_chunk(None, "Untagged ");
+        assert!(ambiguous.pre_ack_ambiguous);
+        ambiguous.adopt_admission("adm-1".into());
+        assert!(!ambiguous.delivered.exact);
+        assert!(
+            ambiguous
+                .delivered
+                .reconcile(Some("Hello world"), true)
+                .is_err()
+        );
+
+        // More than MAX_PRE_ACK_TEXT distinct admissions caps storage and marks ambiguous.
+        let mut overflow = sample_active_prompt();
+        for idx in 0..=MAX_PRE_ACK_TEXT {
+            overflow.record_pre_ack_chunk(Some(&format!("adm-{idx}")), "chunk");
+        }
+        assert_eq!(overflow.pre_ack_text.len(), MAX_PRE_ACK_TEXT);
+        assert!(overflow.pre_ack_ambiguous);
+        overflow.adopt_admission(format!("adm-{MAX_PRE_ACK_TEXT}"));
+        assert!(!overflow.delivered.exact);
+        assert!(
+            overflow
+                .delivered
+                .reconcile(Some("chunk tail"), true)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn drive_sends_only_when_attached_on_current_link() {
+        let now = Instant::now();
+        let future = now + Duration::from_secs(1);
+
+        // Detached, link down, or attached on an older generation sends nothing.
+        let mut active = sample_active_prompt();
+        assert_eq!(
+            plan_turn_sends(Some(1), false, 1, &mut active, now),
+            TurnDispatchPlan::default()
+        );
+        assert_eq!(
+            plan_turn_sends(None, true, 1, &mut active, now),
+            TurnDispatchPlan::default()
+        );
+        assert_eq!(
+            plan_turn_sends(Some(1), true, 2, &mut active, now),
+            TurnDispatchPlan::default()
+        );
+        assert_eq!(active.submit.sends, 0);
+
+        // Retry delay gates dispatch even when attached on the current link.
+        active.submit.state = Pending::Owed {
+            retry_at: Some(future),
+        };
+        assert_eq!(
+            plan_turn_sends(Some(2), true, 2, &mut active, now),
+            TurnDispatchPlan::default()
+        );
+        assert_eq!(active.submit.sends, 0);
+
+        // Once attached on the current generation and retry_at has passed, submit sends.
+        let sent = plan_turn_sends(Some(2), true, 2, &mut active, future);
+        assert_eq!(sent.send_submit, Some((1, 1)));
+        assert_eq!(active.submit.state, Pending::InFlight { sent_on: 2 });
+        assert_eq!(active.submit.sends, 1);
+
+        // Advancing link generation re-arms older in-flight calls without touching current ones.
+        active.rearm_stale_in_flight(2);
+        assert_eq!(active.submit.state, Pending::InFlight { sent_on: 2 });
+        active.rearm_stale_in_flight(3);
+        assert_eq!(active.submit.state, Pending::Owed { retry_at: None });
+
+        // Receipt and cancel wait for admission_id and reattachment on the current generation.
+        active.submit = Obligation::idle();
+        active.arm_receipt();
+        active.arm_cancel();
+        assert_eq!(
+            plan_turn_sends(Some(3), true, 3, &mut active, future),
+            TurnDispatchPlan::default()
+        );
+        active.adopt_admission("adm-1".into());
+        assert_eq!(
+            plan_turn_sends(Some(2), true, 3, &mut active, future),
+            TurnDispatchPlan::default()
+        );
+        let post_ack = plan_turn_sends(Some(3), true, 3, &mut active, future);
+        assert_eq!(post_ack.send_receipt, Some((1, 1, "adm-1".into())));
+        assert_eq!(post_ack.send_cancel, Some((1, 1, "adm-1".into())));
+        assert_eq!(active.receipt.state, Pending::InFlight { sent_on: 3 });
+        assert_eq!(active.cancel.state, Pending::InFlight { sent_on: 3 });
+
+        // Exhausting budget produces a definite failure plan.
+        let mut exhausted = sample_active_prompt();
+        exhausted.submit = Obligation {
+            state: Pending::Owed { retry_at: None },
+            sends: MAX_SUBMIT_SENDS,
+        };
+        let failed = plan_turn_sends(Some(3), true, 3, &mut exhausted, future);
+        assert!(failed.fail_reason.is_some());
+        assert!(failed.send_submit.is_none());
     }
 }

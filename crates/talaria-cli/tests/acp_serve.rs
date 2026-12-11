@@ -1980,3 +1980,787 @@ fn retained_session_capacity_rejects_new_sessions_and_allows_reloading_existing(
 
     editor.disconnect();
 }
+
+async fn write_duplex_req(
+    writer: &mut tokio::io::DuplexStream,
+    id: u64,
+    method: &str,
+    params: Value,
+) {
+    use tokio::io::AsyncWriteExt;
+
+    let line = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}).to_string();
+    writer
+        .write_all(format!("{line}\n").as_bytes())
+        .await
+        .expect("write frame");
+    writer.flush().await.expect("flush frame");
+}
+
+async fn read_duplex_response(
+    reader: &mut tokio::io::BufReader<tokio::io::DuplexStream>,
+    id: u64,
+) -> Value {
+    use tokio::io::AsyncBufReadExt;
+
+    let deadline = tokio::time::Instant::now() + WAIT;
+    loop {
+        let mut line = String::new();
+        let n = tokio::time::timeout_at(deadline, reader.read_line(&mut line))
+            .await
+            .expect("timed out waiting for response")
+            .expect("read response line");
+        assert!(n > 0, "bridge closed stdout unexpectedly");
+        let frame: Value = serde_json::from_str(&line).expect("valid JSON-RPC frame");
+        if frame.get("method").is_none() && frame["id"] == id {
+            return frame;
+        }
+    }
+}
+
+async fn wait_request_async(gateway: &StandaloneGateway, method: &str, nth: usize) -> Seen {
+    let deadline = tokio::time::Instant::now() + WAIT;
+    loop {
+        if let Some(seen) = gateway.requests(method).into_iter().nth(nth) {
+            return seen;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for {method} request {nth}"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+#[test]
+fn submit_retry_waits_for_reattach_after_drop_during_retry_delay() {
+    let rig = Rig::new();
+    let home = rig.home().to_path_buf();
+    let gateway = &rig.gateway;
+
+    gateway.block_on(async {
+        let launch = talaria_app::launch::Launch {
+            mode: talaria_app::launch::StartMode::New,
+            model: None,
+            provider: None,
+            effort: None,
+            profile: "fixture".into(),
+            folder: PathBuf::from(CWD),
+            record: None,
+            bench_replay: None,
+            no_ensure: true,
+        };
+        let connection = talaria_app::connection::ConnectionService::open(&launch, &home, None)
+            .await
+            .expect("open connection to fixture gateway");
+        let (mut editor_write, bridge_read) = tokio::io::duplex(64 * 1024);
+        let (bridge_write, editor_read) = tokio::io::duplex(64 * 1024);
+        let mut reader = tokio::io::BufReader::new(editor_read);
+
+        let bridge = tokio::spawn(talaria_app::acp::serve_streams(
+            connection,
+            talaria_app::acp::ServeOptions {
+                submit_timeout: Duration::from_millis(120),
+                submit_reconcile_delay: Duration::from_millis(200),
+                ..talaria_app::acp::ServeOptions::default()
+            },
+            bridge_read,
+            bridge_write,
+        ));
+
+        write_duplex_req(
+            &mut editor_write,
+            1,
+            "initialize",
+            json!({"protocolVersion": 1, "clientCapabilities": {}}),
+        )
+        .await;
+        assert_eq!(
+            read_duplex_response(&mut reader, 1).await["result"]["protocolVersion"],
+            1
+        );
+
+        write_duplex_req(
+            &mut editor_write,
+            2,
+            "session/new",
+            json!({"cwd": CWD, "mcpServers": []}),
+        )
+        .await;
+        let created = read_duplex_response(&mut reader, 2).await;
+        let sid = created["result"]["sessionId"]
+            .as_str()
+            .expect("sessionId")
+            .to_owned();
+
+        let snapshot = recorded_create_snapshot();
+        let epoch = &snapshot["replay_epoch"];
+        let last_seq = snapshot["last_sequence"].as_u64().unwrap_or(0);
+        gateway.push_method_result(
+            "session.events.since",
+            json!({
+                "events": [],
+                "latest_seq": last_seq,
+                "last_sequence": last_seq,
+                "epoch": epoch,
+                "replay_epoch": epoch,
+                "truncated": false,
+                "snapshot_required": false,
+                "count": 0,
+            }),
+        );
+        gateway.queue_behavior(
+            "prompt.submit",
+            capabilities_fixture::mock_gateway::Behavior::Silent,
+        );
+        gateway.queue_behavior(
+            "session.resume",
+            capabilities_fixture::mock_gateway::Behavior::Delay(Duration::from_millis(450)),
+        );
+
+        write_duplex_req(
+            &mut editor_write,
+            3,
+            "session/prompt",
+            json!({"sessionId": sid, "prompt": [{"type": "text", "text": "Drop during retry delay"}]}),
+        )
+        .await;
+        let first = wait_request_async(gateway, "prompt.submit", 0).await;
+
+        // Wait past the 120 ms submit timeout so the retry timer is armed, then drop the socket.
+        tokio::time::sleep(Duration::from_millis(160)).await;
+        gateway.kill_connection().await;
+
+        let resume = wait_request_async(gateway, "session.resume", 0).await;
+        assert_ne!(resume.connection, first.connection);
+
+        // Wait well past the original 200 ms retry timer while session.resume is still delayed.
+        tokio::time::sleep(Duration::from_millis(260)).await;
+        assert_eq!(
+            gateway.requests("prompt.submit").len(),
+            1,
+            "retry timer fired before session.resume reattached on the replacement socket"
+        );
+
+        let second = wait_request_async(gateway, "prompt.submit", 1).await;
+        assert_eq!(second.connection, resume.connection);
+        assert_eq!(
+            second.params["submission_id"],
+            first.params["submission_id"]
+        );
+        assert!(
+            second.at.duration_since(resume.at) >= Duration::from_millis(350),
+            "retry arrived before delayed session.resume completed: {:?}",
+            second.at.duration_since(resume.at)
+        );
+
+        gateway
+            .send_stream_event(
+                "message.complete",
+                "adm-1",
+                1,
+                json!({
+                    "admission_id": "adm-1",
+                    "content": "Retried after reattach.",
+                    "outcome": "completed",
+                    "status": "complete",
+                }),
+            )
+            .await;
+        let done = read_duplex_response(&mut reader, 3).await;
+        assert_eq!(done["result"]["stopReason"], "end_turn", "{done}");
+
+        drop(editor_write);
+        let outcome = tokio::time::timeout(WAIT, bridge)
+            .await
+            .expect("bridge shutdown")
+            .expect("bridge join");
+        assert_eq!(outcome, talaria_app::acp::ServeOutcome::EditorClosed);
+    });
+}
+
+#[test]
+fn delayed_ack_early_tagged_chunk_counts_toward_receipt() {
+    let rig = Rig::new();
+    let mut editor = rig.editor(false);
+    let created = editor.new_session();
+    let session = session_id(&created);
+
+    rig.gateway.queue_behavior(
+        "prompt.submit",
+        capabilities_fixture::mock_gateway::Behavior::Delay(Duration::from_millis(300)),
+    );
+    editor.prompt(3, session, "Early chunk before ack");
+    let _ = rig.seen("prompt.submit", 0);
+
+    // Emit another viewer's chunk and our own early tagged chunk before prompt.submit replies.
+    rig.gateway.block_on(async {
+        rig.gateway
+            .send_stream_event(
+                "message.delta",
+                "adm-other",
+                1,
+                json!({"text": "Other viewer. "}),
+            )
+            .await;
+        rig.gateway
+            .send_stream_event("message.delta", "adm-1", 1, json!({"text": "Hello "}))
+            .await;
+    });
+    editor.until("early tagged chunk", |frame| {
+        chunk(frame, session) == Some("Hello ")
+    });
+
+    rig.gateway.push_method_result(
+        "prompt.receipt",
+        json!({
+            "admission_id": "adm-1",
+            "ref": {"profile_id": "fixture", "session_id": SESSION_ID},
+            "sequence": 1,
+            "status": "terminal",
+            "outcome": "completed",
+            "authority_epoch": 1,
+            "execution_generation": 1,
+            "result": {
+                "completed": true,
+                "failed": false,
+                "partial": false,
+                "interrupted": false,
+                "final_response": "Hello world",
+            },
+        }),
+    );
+    rig.gateway.block_on(rig.gateway.send_event(
+        "session.replay_gap",
+        json!({"latest_seq": 50, "replay_epoch": "epoch-early-chunk"}),
+    ));
+
+    let receipt = rig.seen("prompt.receipt", 0);
+    assert_eq!(receipt.params["admission_id"], "adm-1");
+    assert_eq!(editor.result(3)["stopReason"], "end_turn");
+
+    let chunks: Vec<_> = editor
+        .frames
+        .iter()
+        .filter_map(|frame| chunk(frame, session))
+        .collect();
+    assert_eq!(
+        chunks,
+        ["Other viewer. ", "Hello ", "world"],
+        "early tagged chunk must not be repeated by receipt recovery: {:?}",
+        editor.frames
+    );
+    editor.disconnect();
+}
+
+#[test]
+fn running_receipt_keeps_gap_until_completion_supplies_suffix() {
+    let rig = Rig::new();
+    let mut editor = rig.editor(false);
+    let created = editor.new_session();
+    let session = session_id(&created);
+
+    editor.prompt(3, session, "Gap while still running");
+    let _ = rig.seen("prompt.submit", 0);
+    rig.gateway.block_on(rig.gateway.send_stream_event(
+        "message.delta",
+        "adm-1",
+        1,
+        json!({"text": "Hello "}),
+    ));
+    editor.until("prefix chunk before gap", |frame| {
+        chunk(frame, session) == Some("Hello ")
+    });
+
+    rig.gateway.push_method_result(
+        "prompt.receipt",
+        json!({
+            "admission_id": "adm-1",
+            "ref": {"profile_id": "fixture", "session_id": SESSION_ID},
+            "sequence": 1,
+            "status": "running",
+            "outcome": null,
+            "authority_epoch": 1,
+            "execution_generation": 1,
+        }),
+    );
+    rig.gateway.block_on(rig.gateway.send_event(
+        "session.replay_gap",
+        json!({"latest_seq": 50, "replay_epoch": "epoch-running-gap"}),
+    ));
+    let _ = rig.seen("prompt.receipt", 0);
+    std::thread::sleep(Duration::from_millis(50));
+
+    // Once text_gap is open, own chunks must not be forwarded; completion supplies the missing suffix.
+    rig.gateway.block_on(rig.gateway.send_stream_event(
+        "message.delta",
+        "adm-1",
+        1,
+        json!({"text": "suppressed-post-gap-chunk"}),
+    ));
+    rig.complete("adm-1", "completed", "Hello from the gap");
+
+    assert_eq!(editor.result(3)["stopReason"], "end_turn");
+    let chunks: Vec<_> = editor
+        .frames
+        .iter()
+        .filter_map(|frame| chunk(frame, session))
+        .collect();
+    assert_eq!(
+        chunks,
+        ["Hello ", "from the gap"],
+        "missing suffix must be delivered once and post-gap deltas suppressed: {:?}",
+        editor.frames
+    );
+    editor.disconnect();
+}
+
+#[test]
+fn exhausted_recovery_fails_newer_prompt_then_next_prompt_recovers() {
+    let rig = Rig::new();
+    let mut editor = rig.editor(false);
+    let created = editor.new_session();
+    let session = session_id(&created);
+
+    // Two failing snapshot recoveries exhaust the session recovery budget.
+    rig.gateway.push_method_result_after(
+        "session.resume",
+        Duration::from_millis(250),
+        json!({"malformed": true}),
+    );
+    rig.gateway
+        .push_method_result("session.resume", json!({"malformed": true}));
+    rig.gateway.block_on(rig.gateway.send_event(
+        "session.replay_gap",
+        json!({"latest_seq": 50, "replay_epoch": "epoch-exhausted"}),
+    ));
+    let _ = rig.seen("session.resume", 0);
+
+    editor.prompt(3, session, "Newer prompt during broken recovery");
+    let _ = rig.seen("prompt.submit", 0);
+    let _ = rig.seen("session.resume", 1);
+
+    // Even if Hermes sends a completion while ReplayTracker is gapped, the exhausted recovery
+    // fails prompt 3 cleanly instead of leaving the editor waiting indefinitely.
+    rig.complete("adm-1", "completed", "Held behind broken recovery.");
+    let failed = editor.response(3);
+    assert_eq!(failed["error"]["code"], -32000, "{failed}");
+
+    // The next prompt restarts recovery (now succeeding) and completes normally.
+    editor.prompt(4, session, "Next prompt recovers session");
+    let _ = rig.seen("session.resume", 2);
+    let _ = rig.seen("prompt.submit", 1);
+    rig.gateway.block_on(rig.gateway.send_stream_event(
+        "message.delta",
+        "adm-2",
+        1,
+        json!({"text": "Recovered next turn."}),
+    ));
+    rig.complete("adm-2", "completed", "Recovered next turn.");
+
+    let recovered = editor.result(4);
+    assert_eq!(recovered["stopReason"], "end_turn");
+    assert!(
+        editor
+            .frames
+            .iter()
+            .any(|frame| chunk(frame, session) == Some("Recovered next turn.")),
+        "{:?}",
+        editor.frames
+    );
+    editor.disconnect();
+}
+
+#[test]
+fn lost_receipt_for_untagged_completion_retried_after_reattach() {
+    let rig = Rig::new();
+    let mut editor = rig.editor(false);
+    let created = editor.new_session();
+    let session = session_id(&created);
+    let snapshot = recorded_create_snapshot();
+    let epoch = snapshot["replay_epoch"]
+        .as_str()
+        .expect("replay epoch")
+        .to_owned();
+
+    editor.prompt(3, session, "Untagged completion with lost receipt");
+    let submit = rig.seen("prompt.submit", 0);
+
+    // Hold session.resume across the disconnect so we can script the post-reconnect receipt reply
+    // without racing the DropBeforeReply on the first prompt.receipt call.
+    rig.gateway.hold("session.resume");
+    rig.gateway.queue_behavior(
+        "prompt.receipt",
+        capabilities_fixture::mock_gateway::Behavior::DropBeforeReply,
+    );
+    let seq = rig
+        .gateway
+        .block_on(rig.gateway.send_event("message.start", json!({})));
+    rig.gateway.push_method_result(
+        "session.events.since",
+        json!({
+            "events": [],
+            "latest_seq": seq + 1,
+            "last_sequence": seq + 1,
+            "epoch": epoch,
+            "replay_epoch": epoch,
+            "truncated": false,
+            "snapshot_required": false,
+            "count": 0,
+        }),
+    );
+    rig.gateway.block_on(rig.gateway.send_event_params(json!({
+        "type": "message.complete",
+        "session_id": SESSION_ID,
+        "seq": seq + 1,
+        "replay_epoch": epoch,
+        "authority_epoch": 1,
+        "execution_generation": 1,
+        "payload": {
+            "content": "Untagged finish.",
+            "outcome": "completed",
+            "status": "complete",
+        },
+    })));
+
+    let first_receipt = rig.seen("prompt.receipt", 0);
+    assert_eq!(first_receipt.params["admission_id"], "adm-1");
+    let resumed = rig.seen("session.resume", 0);
+    assert_ne!(resumed.connection, submit.connection);
+
+    rig.gateway.push_method_result(
+        "prompt.receipt",
+        json!({
+            "admission_id": "adm-1",
+            "ref": {"profile_id": "fixture", "session_id": SESSION_ID},
+            "sequence": 1,
+            "status": "terminal",
+            "outcome": "completed",
+            "authority_epoch": 1,
+            "execution_generation": 1,
+            "result": {
+                "completed": true,
+                "failed": false,
+                "partial": false,
+                "interrupted": false,
+                "final_response": "Verified after reattach.",
+            },
+        }),
+    );
+    rig.gateway.release("session.resume");
+
+    let _ = rig.seen("session.events.since", 0);
+    let second_receipt = rig.seen("prompt.receipt", 1);
+    assert_eq!(second_receipt.connection, resumed.connection);
+    assert_eq!(second_receipt.params["admission_id"], "adm-1");
+
+    assert_eq!(editor.result(3)["stopReason"], "end_turn");
+    assert!(
+        editor
+            .frames
+            .iter()
+            .any(|frame| chunk(frame, session) == Some("Verified after reattach.")),
+        "{:?}",
+        editor.frames
+    );
+    editor.disconnect();
+}
+
+#[test]
+fn refused_cancel_can_be_retried() {
+    let rig = Rig::new();
+    let mut editor = rig.editor(false);
+    let created = editor.new_session();
+    let session = session_id(&created);
+
+    rig.gateway.queue_submit_status("queued");
+    rig.gateway.queue_behavior(
+        "prompt.cancel",
+        capabilities_fixture::mock_gateway::Behavior::Refuse("temporarily_busy".into()),
+    );
+    editor.prompt(3, session, "Retry refused cancel");
+    let _ = rig.seen("prompt.submit", 0);
+
+    editor.request(10, "session/cancel", json!({"sessionId": session}));
+    let _ = editor.result(10);
+    let first_cancel = rig.seen("prompt.cancel", 0);
+    assert_eq!(first_cancel.params["admission_id"], "adm-1");
+
+    // Allow the refusal reply to settle in the bridge, then script a successful retry.
+    std::thread::sleep(Duration::from_millis(60));
+    rig.gateway.push_method_result(
+        "prompt.cancel",
+        json!({
+            "admission_id": "adm-1",
+            "ref": {"profile_id": "fixture", "session_id": SESSION_ID},
+            "sequence": 1,
+            "status": "terminal",
+            "outcome": "cancelled",
+            "authority_epoch": 1,
+            "execution_generation": null,
+        }),
+    );
+
+    editor.request(11, "session/cancel", json!({"sessionId": session}));
+    let _ = editor.result(11);
+    let second_cancel = rig.seen("prompt.cancel", 1);
+    assert_eq!(second_cancel.params["admission_id"], "adm-1");
+
+    assert_eq!(editor.result(3)["stopReason"], "cancelled");
+    assert_eq!(rig.gateway.requests("prompt.cancel").len(), 2);
+    assert!(rig.gateway.requests("session.interrupt").is_empty());
+    editor.disconnect();
+}
+
+#[test]
+fn full_pre_ack_completion_buffer_forces_receipt() {
+    let rig = Rig::new();
+    let mut editor = rig.editor(false);
+    let created = editor.new_session();
+    let session = session_id(&created);
+
+    rig.gateway.queue_behavior(
+        "prompt.submit",
+        capabilities_fixture::mock_gateway::Behavior::Delay(Duration::from_millis(350)),
+    );
+    rig.gateway.push_method_result(
+        "prompt.receipt",
+        json!({
+            "admission_id": "adm-1",
+            "ref": {"profile_id": "fixture", "session_id": SESSION_ID},
+            "sequence": 1,
+            "status": "terminal",
+            "outcome": "completed",
+            "authority_epoch": 1,
+            "execution_generation": 1,
+            "result": {
+                "completed": true,
+                "failed": false,
+                "partial": false,
+                "interrupted": false,
+                "final_response": "Reconciled after buffer overflow.",
+            },
+        }),
+    );
+
+    editor.prompt(3, session, "Overflow pre-ack completion buffer");
+    let _ = rig.seen("prompt.submit", 0);
+
+    // Fill the 16-entry pre-ack completion buffer with other admissions, then overflow with ours.
+    for idx in 0..16 {
+        rig.complete(&format!("adm-foreign-{idx}"), "completed", "Foreign turn.");
+    }
+    rig.complete("adm-1", "completed", "Reconciled after buffer overflow.");
+
+    let receipt = rig.seen("prompt.receipt", 0);
+    assert_eq!(receipt.params["admission_id"], "adm-1");
+    assert_eq!(editor.result(3)["stopReason"], "end_turn");
+    assert!(
+        editor
+            .frames
+            .iter()
+            .any(|frame| chunk(frame, session) == Some("Reconciled after buffer overflow.")),
+        "{:?}",
+        editor.frames
+    );
+    editor.disconnect();
+}
+
+#[test]
+fn detached_turn_past_reattach_deadline_errors() {
+    let rig = Rig::new();
+    let home = rig.home().to_path_buf();
+    let gateway = &rig.gateway;
+
+    gateway.block_on(async {
+        let launch = talaria_app::launch::Launch {
+            mode: talaria_app::launch::StartMode::New,
+            model: None,
+            provider: None,
+            effort: None,
+            profile: "fixture".into(),
+            folder: PathBuf::from(CWD),
+            record: None,
+            bench_replay: None,
+            no_ensure: true,
+        };
+        let connection = talaria_app::connection::ConnectionService::open(&launch, &home, None)
+            .await
+            .expect("open connection to fixture gateway");
+        let (mut editor_write, bridge_read) = tokio::io::duplex(64 * 1024);
+        let (bridge_write, editor_read) = tokio::io::duplex(64 * 1024);
+        let mut reader = tokio::io::BufReader::new(editor_read);
+
+        let bridge = tokio::spawn(talaria_app::acp::serve_streams(
+            connection,
+            talaria_app::acp::ServeOptions {
+                reattach_deadline: Duration::from_millis(250),
+                ..talaria_app::acp::ServeOptions::default()
+            },
+            bridge_read,
+            bridge_write,
+        ));
+
+        write_duplex_req(
+            &mut editor_write,
+            1,
+            "initialize",
+            json!({"protocolVersion": 1, "clientCapabilities": {}}),
+        )
+        .await;
+        assert_eq!(
+            read_duplex_response(&mut reader, 1).await["result"]["protocolVersion"],
+            1
+        );
+
+        write_duplex_req(
+            &mut editor_write,
+            2,
+            "session/new",
+            json!({"cwd": CWD, "mcpServers": []}),
+        )
+        .await;
+        let created = read_duplex_response(&mut reader, 2).await;
+        let sid = created["result"]["sessionId"]
+            .as_str()
+            .expect("sessionId")
+            .to_owned();
+
+        let snapshot = recorded_create_snapshot();
+        let epoch = &snapshot["replay_epoch"];
+        let last_seq = snapshot["last_sequence"].as_u64().unwrap_or(0);
+        gateway.push_method_result(
+            "session.events.since",
+            json!({
+                "events": [],
+                "latest_seq": last_seq,
+                "last_sequence": last_seq,
+                "epoch": epoch,
+                "replay_epoch": epoch,
+                "truncated": false,
+                "snapshot_required": false,
+                "count": 0,
+            }),
+        );
+
+        write_duplex_req(
+            &mut editor_write,
+            3,
+            "session/prompt",
+            json!({"sessionId": sid, "prompt": [{"type": "text", "text": "Stuck detached"}]}),
+        )
+        .await;
+        let _ = wait_request_async(gateway, "prompt.submit", 0).await;
+
+        gateway.hold("session.resume");
+        gateway.kill_connection().await;
+
+        let failed = read_duplex_response(&mut reader, 3).await;
+        assert_eq!(failed["error"]["code"], -32000, "{failed}");
+        let msg = failed["error"]["message"].as_str().unwrap_or("");
+        assert!(
+            msg.to_lowercase().contains("reattach") || msg.to_lowercase().contains("deadline"),
+            "{failed}"
+        );
+
+        gateway.release("session.resume");
+        let _ = wait_request_async(gateway, "session.resume", 0).await;
+        let _ = wait_request_async(gateway, "session.events.since", 0).await;
+
+        write_duplex_req(
+            &mut editor_write,
+            4,
+            "session/prompt",
+            json!({"sessionId": sid, "prompt": [{"type": "text", "text": "Recovered after release"}]}),
+        )
+        .await;
+        let _ = wait_request_async(gateway, "prompt.submit", 1).await;
+        gateway
+            .send_stream_event(
+                "message.complete",
+                "adm-2",
+                1,
+                json!({
+                    "admission_id": "adm-2",
+                    "content": "Back online.",
+                    "outcome": "completed",
+                    "status": "complete",
+                }),
+            )
+            .await;
+        let ok = read_duplex_response(&mut reader, 4).await;
+        assert_eq!(ok["result"]["stopReason"], "end_turn", "{ok}");
+
+        drop(editor_write);
+        let outcome = tokio::time::timeout(WAIT, bridge)
+            .await
+            .expect("bridge shutdown")
+            .expect("bridge join");
+        assert_eq!(outcome, talaria_app::acp::ServeOutcome::EditorClosed);
+    });
+}
+
+#[test]
+fn session_load_during_turn_opens_text_gap() {
+    let rig = Rig::new();
+    let mut editor = rig.editor(false);
+    let created = editor.new_session();
+    let session = session_id(&created);
+
+    editor.prompt(3, session, "Reload mid-turn");
+    let _ = rig.seen("prompt.submit", 0);
+    rig.gateway.block_on(rig.gateway.send_stream_event(
+        "message.delta",
+        "adm-1",
+        1,
+        json!({"text": "Hello "}),
+    ));
+    editor.until("prefix before reload", |frame| {
+        chunk(frame, session) == Some("Hello ")
+    });
+
+    rig.gateway.push_method_result(
+        "prompt.receipt",
+        json!({
+            "admission_id": "adm-1",
+            "ref": {"profile_id": "fixture", "session_id": SESSION_ID},
+            "sequence": 1,
+            "status": "running",
+            "outcome": null,
+            "authority_epoch": 1,
+            "execution_generation": 1,
+        }),
+    );
+    editor.request(
+        4,
+        "session/load",
+        json!({"sessionId": SESSION_ID, "cwd": CWD, "mcpServers": []}),
+    );
+    let reloaded = editor.result(4);
+    assert_metadata(&reloaded, SESSION_ID);
+    let _ = rig.seen("prompt.receipt", 0);
+    std::thread::sleep(Duration::from_millis(50));
+
+    // Post-load deltas for this turn must be suppressed once session/load opens a text gap.
+    rig.gateway.block_on(rig.gateway.send_stream_event(
+        "message.delta",
+        "adm-1",
+        1,
+        json!({"text": "suppressed-after-load"}),
+    ));
+    rig.complete("adm-1", "completed", "Hello after reload");
+
+    assert_eq!(editor.result(3)["stopReason"], "end_turn");
+    let chunks: Vec<_> = editor
+        .frames
+        .iter()
+        .filter_map(|frame| chunk(frame, session))
+        .collect();
+    assert_eq!(
+        chunks,
+        ["Hello ", "after reload"],
+        "session/load during a turn must suppress post-load deltas and deliver only the missing suffix: {:?}",
+        editor.frames
+    );
+    editor.disconnect();
+}
