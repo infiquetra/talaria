@@ -158,7 +158,7 @@ pub enum ScreenInput {
     ProfileEdited(RawEdit),
     Terminal(crossterm::event::Event),
     Status(CommandResult),
-    Edited(editor::EditResult),
+    Edited(editor::EditResult, talaria_tui::composer::SubmitPolicy),
     Resumed(suspend::SuspendResult),
     Continued,
     ComfortNotice(String),
@@ -1307,19 +1307,15 @@ impl CapturedCells<'_> {
     }
 }
 
-/// Load a history entry into the composer and report it as a recall, so the paste placeholders
-/// it holds get their text back.
+/// Load a saved history entry into the composer and report it as a recall, so the paste
+/// placeholders it holds get their text back. Saved history holds only routed entries.
 fn recall_draft(
     composer: &mut Composer,
     reported: &mut (String, usize),
     text: String,
     now: Instant,
 ) -> UserAction {
-    if composer.history_entry_is_literal(&text) {
-        composer.load_literal(text);
-    } else {
-        composer.load(text);
-    }
+    composer.load(text);
     *reported = (composer.text().to_owned(), composer.caret());
     UserAction::DraftEdited {
         text: reported.0.clone(),
@@ -1327,6 +1323,50 @@ fn recall_draft(
         typed: false,
         recalled: true,
         now,
+    }
+}
+
+fn apply_editor_result(
+    composer: &mut Composer,
+    result: editor::EditResult,
+    policy: talaria_tui::composer::SubmitPolicy,
+) -> Vec<UserAction> {
+    match result {
+        editor::EditResult::Loaded(text) => {
+            composer.load_with(text, policy);
+            Vec::new()
+        }
+        editor::EditResult::Cleared => {
+            composer.load_with(String::new(), policy);
+            vec![UserAction::Notice(editor::cleared_notice())]
+        }
+        editor::EditResult::Unchanged { hint: true } => {
+            vec![UserAction::Notice(editor::unchanged_hint_notice())]
+        }
+        editor::EditResult::Failed(notice) => vec![UserAction::Notice(notice)],
+        _ => Vec::new(),
+    }
+}
+
+fn record_composer_outcome(
+    history: &mut PromptHistory,
+    outcome: ComposerOutcome,
+    has_session: bool,
+) -> Vec<UserAction> {
+    match outcome {
+        ComposerOutcome::Submit(text) => {
+            let mut actions = vec![UserAction::Submit(text.clone())];
+            if should_record_submission(&text, has_session)
+                && let Some(notice) = talaria_app::settings::append_history(history, &text)
+            {
+                actions.push(UserAction::Notice(notice));
+            }
+            actions
+        }
+        ComposerOutcome::SubmitLiteral(text) => vec![UserAction::SubmitLiteral(text)],
+        ComposerOutcome::Interrupt => vec![UserAction::Interrupt],
+        ComposerOutcome::ExitRequested => vec![UserAction::Quit],
+        ComposerOutcome::Unchanged | ComposerOutcome::Changed => Vec::new(),
     }
 }
 
@@ -1392,10 +1432,10 @@ fn paste_actions(composer: &mut Composer, text: &str, now: Instant) -> Vec<UserA
     let mut actions = flush_draft_actions(composer, now);
     if composer.is_empty() && talaria_tui::composer::parse_hc_envelope(text).is_some() {
         let _ = composer.handle_paste(text);
+        if composer.is_literal_draft() {
+            actions.push(UserAction::DraftLiteral(true));
+        }
         if !composer.text().is_empty() {
-            if composer.is_literal_draft() {
-                actions.push(UserAction::DraftLiteral(true));
-            }
             actions.push(UserAction::DraftEdited {
                 text: composer.text().to_string(),
                 caret: composer.caret(),
@@ -1497,21 +1537,23 @@ fn composer_key_actions(
             actions.push(UserAction::Escape { eligible });
         }
     }
+    let is_literal = composer.is_literal_draft();
+    let draft_changed = before != (composer.text().to_string(), composer.caret());
     if !composer.is_collecting_burst()
-        && (before != (composer.text().to_string(), composer.caret())
-            || composer.last_history_recall())
+        && (draft_changed || composer.last_history_recall() || is_literal != was_literal)
     {
-        let is_literal = composer.is_literal_draft();
         if is_literal != was_literal || (is_literal && composer.last_history_recall()) {
             actions.push(UserAction::DraftLiteral(is_literal));
         }
-        actions.push(UserAction::DraftEdited {
-            text: composer.text().to_string(),
-            caret: composer.caret(),
-            typed: true,
-            recalled: composer.last_history_recall(),
-            now,
-        });
+        if draft_changed || composer.last_history_recall() {
+            actions.push(UserAction::DraftEdited {
+                text: composer.text().to_string(),
+                caret: composer.caret(),
+                typed: true,
+                recalled: composer.last_history_recall(),
+                now,
+            });
+        }
     }
     actions
 }
@@ -1998,6 +2040,42 @@ impl TuiScreen {
     /// The focused menu bar (Alt+I) takes every key before the composer; Esc closes it.
     fn menu_takes_keys(view: &View<'_>) -> bool {
         view.layout.menu_focused
+    }
+
+    /// Snapshot of every terminal surface that determines whether the top prompt card
+    /// receives Enter, Esc, and digit keys. Used by both key routing and seat sidecar focus.
+    fn card_key_inputs(&self, view: &View<'_>) -> talaria_core::seat_status::CardKeyInputs {
+        let view_open = self.overlay != Overlay::Live
+            || self.cron.is_some()
+            || self.providers_view.is_some()
+            || self.mcp_view.is_some()
+            || self.launch_dialog.is_some()
+            || view.kanban.is_some()
+            || view.configure.is_some()
+            || view.connectors.is_some()
+            || view.memory.is_some()
+            || view.capabilities.is_some()
+            || view.profiles.is_some()
+            || view.settings.is_some()
+            || view.doctor.is_some()
+            || view.model_roles.is_some()
+            || view.processes_open
+            || view.review.is_some()
+            || view.fleet.is_some()
+            || view.workflow_picker.is_some()
+            || view.workflow_progress.is_some()
+            || view.pager_open
+            || view.rewind.is_some()
+            || self.selector_takes_keys(view);
+        talaria_core::seat_status::CardKeyInputs {
+            card_shown: self.prompts.section().is_some(),
+            draft_present: !self.composer.is_empty(),
+            released: self.terminal.is_released(),
+            view_open,
+            menu_focused: Self::menu_takes_keys(view),
+            panel_overlay: view.layout.panel == talaria_core::layout::PanelVisibility::OverlayOpen,
+            search_open: self.search.is_some(),
+        }
     }
 
     /// Whether the interrupt key reaches the running turn. Each surface checked here takes the
@@ -2731,31 +2809,15 @@ impl TuiScreen {
 
     fn handle_prompt_stack_key(
         prompts: &mut PromptStack,
-        open_prompts: &[&PromptCell],
+        card_keys: talaria_core::seat_status::CardKeyInputs,
         key: Key,
         foreground_session: Option<&str>,
         now: Instant,
     ) -> Option<Vec<UserAction>> {
-        let shown_before = open_prompts
-            .iter()
-            .find(|cell| prompts.shows_prompt(&cell.key))
-            .map(|cell| cell.key.clone());
-        let outcome = prompts.handle_key(key, now);
-        let had_intent = matches!(
-            &outcome,
-            KeyOutcome::Consumed {
-                intent: Some(_),
-                ..
-            }
-        );
-        let mut actions = Self::prompt_actions(outcome, foreground_session)?;
-        if !had_intent
-            && let Some(dismissed) = shown_before
-            && !prompts.shows_prompt(&dismissed)
-        {
-            actions.push(UserAction::DismissPrompt(dismissed));
+        if !talaria_core::seat_status::card_owns_keys(card_keys) {
+            return None;
         }
-        Some(actions)
+        Self::prompt_actions(prompts.handle_key(key, now), foreground_session)
     }
 
     fn prompt_actions(
@@ -2877,31 +2939,7 @@ impl TuiScreen {
     }
 
     fn composer_action(&mut self, outcome: ComposerOutcome, has_session: bool) -> Vec<UserAction> {
-        match outcome {
-            ComposerOutcome::Submit(text) => {
-                let mut actions = vec![UserAction::Submit(text.clone())];
-                if should_record_submission(&text, has_session)
-                    && let Some(notice) =
-                        talaria_app::settings::append_history(&mut self.history, &text)
-                {
-                    actions.push(UserAction::Notice(notice));
-                }
-                actions
-            }
-            ComposerOutcome::SubmitLiteral(text) => {
-                let mut actions = vec![UserAction::SubmitLiteral(text.clone())];
-                if should_record_submission(&text, has_session)
-                    && let Some(notice) =
-                        talaria_app::settings::append_history(&mut self.history, &text)
-                {
-                    actions.push(UserAction::Notice(notice));
-                }
-                actions
-            }
-            ComposerOutcome::Interrupt => vec![UserAction::Interrupt],
-            ComposerOutcome::ExitRequested => vec![UserAction::Quit],
-            ComposerOutcome::Unchanged | ComposerOutcome::Changed => Vec::new(),
-        }
+        record_composer_outcome(&mut self.history, outcome, has_session)
     }
 
     fn close_palette(actions: &mut Vec<UserAction>) {
@@ -3602,7 +3640,8 @@ impl TuiScreen {
         }
         match event {
             Event::Key(raw) => {
-                if self.terminal.is_released() {
+                let card_keys = self.card_key_inputs(view);
+                if card_keys.released {
                     return Vec::new();
                 }
                 let key = Key::from(raw);
@@ -3853,7 +3892,7 @@ impl TuiScreen {
                     self.menu = talaria_tui::workspace::menu::MenuState::shown();
                     return vec![UserAction::ToggleMenuBar];
                 }
-                if Self::menu_takes_keys(view) {
+                if card_keys.menu_focused {
                     use talaria_tui::workspace::menu::{MenuBinding, MenuKey};
                     if key.kind == KeyKind::Release {
                         return Vec::new();
@@ -4037,10 +4076,7 @@ impl TuiScreen {
                 if action == Some(Action::LayoutPanel) {
                     return vec![UserAction::LayoutPanel];
                 }
-                if key.kind != KeyKind::Release
-                    && is_escape(&key)
-                    && view.layout.panel == talaria_core::layout::PanelVisibility::OverlayOpen
-                {
+                if key.kind != KeyKind::Release && is_escape(&key) && card_keys.panel_overlay {
                     return vec![UserAction::DismissWorkPanel];
                 }
                 if let Some(search) = &mut self.search {
@@ -4072,13 +4108,9 @@ impl TuiScreen {
                 if self.keymap.resolve(&key, KeyContext::Composer) == Some(Action::ToggleTasks) {
                     return vec![UserAction::ToggleTasks];
                 }
-                let open_prompts: Vec<&PromptCell> = view
-                    .state
-                    .map(|state| state.open_prompts().collect())
-                    .unwrap_or_default();
                 if let Some(mut actions) = Self::handle_prompt_stack_key(
                     &mut self.prompts,
-                    &open_prompts,
+                    card_keys,
                     key,
                     view.session_id,
                     now,
@@ -5539,23 +5571,9 @@ impl Screen for TuiScreen {
                 self.external.apply(&result);
                 Vec::new()
             }
-            ScreenInput::Edited(result) => {
+            ScreenInput::Edited(result, policy) => {
                 self.take_terminal();
-                match result {
-                    editor::EditResult::Loaded(text) => {
-                        self.composer.load(text);
-                        Vec::new()
-                    }
-                    editor::EditResult::Cleared => {
-                        self.composer.load(String::new());
-                        vec![UserAction::Notice(editor::cleared_notice())]
-                    }
-                    editor::EditResult::Unchanged { hint: true } => {
-                        vec![UserAction::Notice(editor::unchanged_hint_notice())]
-                    }
-                    editor::EditResult::Failed(notice) => vec![UserAction::Notice(notice)],
-                    _ => Vec::new(),
-                }
+                apply_editor_result(&mut self.composer, result, policy)
             }
             ScreenInput::Resumed(result) => {
                 self.take_terminal();
@@ -7065,20 +7083,24 @@ impl Screen for TuiScreen {
         updated_at_ms: u64,
     ) {
         if let Some(sidecar) = &mut self.seat_sidecar {
-            let live_accepts_keys = accepts_keys
-                && self.composer.is_empty()
-                && self.search.is_none()
-                && self.overlay == Overlay::Live;
             let flight_id = self.flight.as_ref().and_then(|flight| flight.writer.id());
             let _ = sidecar.publish_card_with_focus(
                 state,
                 session_id,
                 flight_id,
                 card,
-                live_accepts_keys,
+                accepts_keys,
                 updated_at_ms,
             );
         }
+    }
+
+    fn seat_focus(&self, view: &View<'_>) -> Option<talaria_core::seat_status::SeatFocus> {
+        let inputs = self.card_key_inputs(view);
+        Some(talaria_core::seat_status::SeatFocus {
+            top: self.prompts.top_seat_card(),
+            owns_keys: talaria_core::seat_status::card_owns_keys(inputs),
+        })
     }
 }
 
@@ -7156,11 +7178,12 @@ impl TuiScreen {
             ))];
         }
         let draft = self.composer.text().to_string();
+        let policy = self.composer.submit_policy();
         let folder = self.folder.clone();
         let sender = self.sender.clone();
         tokio::task::spawn_blocking(move || {
             let result = editor::edit_draft(&argv, &draft, &folder, &std::env::temp_dir());
-            let _ = sender.send(ScreenInput::Edited(result));
+            let _ = sender.send(ScreenInput::Edited(result, policy));
         });
         Vec::new()
     }
@@ -7750,10 +7773,11 @@ fn should_record_submission(text: &str, has_session: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        CellLines, FlightInput, TuiScreen, attachment_key, composer_key_actions, confirmation_key,
-        flight_paste_input, palette_submit, paste_actions, paste_started_with_space, picker_key,
-        preview_text, recall_draft, record_ran_line, reported_snapshot, should_record_submission,
-        status_inputs, sync_reported_draft, tool_cells,
+        CellLines, FlightInput, TuiScreen, apply_editor_result, attachment_key,
+        composer_key_actions, confirmation_key, flight_paste_input, palette_submit, paste_actions,
+        paste_started_with_space, picker_key, preview_text, recall_draft, record_composer_outcome,
+        record_ran_line, reported_snapshot, should_record_submission, status_inputs,
+        sync_reported_draft, tool_cells,
     };
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use serde_json::json;
@@ -8821,7 +8845,8 @@ mod tests {
     }
 
     #[test]
-    fn prompt_stack_escape_without_deny_emits_dismiss_prompt_action() {
+    fn prompt_stack_escape_without_deny_advances_top_seat_card() {
+        use talaria_core::seat_status::{CardKeyInputs, SeatCardId};
         use talaria_core::session::{CellId, PromptCell, PromptKey, PromptKind, PromptState};
         use talaria_tui::prompts::PromptStack;
 
@@ -8867,24 +8892,321 @@ mod tests {
         let mut stack = PromptStack::new();
         let open = [&first, &second];
         stack.sync(Some("s-1"), &open, &[], true, start);
-        assert!(stack.shows_prompt(&first.key));
+        assert_eq!(
+            stack.top_seat_card(),
+            Some(SeatCardId::Prompt(first.key.clone()))
+        );
 
+        let focused = CardKeyInputs {
+            card_shown: true,
+            ..CardKeyInputs::default()
+        };
         let actions = TuiScreen::handle_prompt_stack_key(
             &mut stack,
-            &open,
+            focused,
             Key::from(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)),
             Some("s-1"),
             after_guard,
         )
         .expect("Escape on open approval is consumed");
         assert!(
-            actions.iter().any(
-                |action| matches!(action, UserAction::DismissPrompt(key) if *key == first.key)
-            ),
-            "local Escape dismissal must emit UserAction::DismissPrompt"
+            actions
+                .iter()
+                .all(|action| matches!(action, UserAction::Notice(_))),
+            "local Escape dismissal sends no approval intent"
         );
         assert!(!stack.shows_prompt(&first.key));
-        assert!(stack.shows_prompt(&second.key));
+        assert_eq!(
+            stack.top_seat_card(),
+            Some(SeatCardId::Prompt(second.key.clone()))
+        );
+    }
+
+    #[test]
+    fn prompt_stack_gets_no_keys_without_card_focus() {
+        use talaria_core::seat_status::{CardKeyInputs, SeatCardId};
+        use talaria_core::session::{CellId, PromptCell, PromptKey, PromptKind, PromptState};
+        use talaria_tui::prompts::PromptStack;
+
+        let card = PromptCell {
+            id: CellId::new(1),
+            key: PromptKey {
+                session_id: "s-1".into(),
+                prompt_id: "approve-gated".into(),
+                execution_generation: 1,
+            },
+            kind: PromptKind::Approval,
+            command: Some("echo guarded".into()),
+            description: Some("Guarded approval".into()),
+            question: None,
+            choices: vec!["once".into(), "deny".into()],
+            multi_select: false,
+            state: PromptState::Open,
+            edit: None,
+            timeout_s: None,
+            sealed: false,
+        };
+
+        let start = Instant::now();
+        let after_guard = start + Duration::from_millis(300);
+        let mut stack = PromptStack::new();
+        stack.sync(Some("s-1"), &[&card], &[], true, start);
+
+        let base = CardKeyInputs {
+            card_shown: true,
+            ..CardKeyInputs::default()
+        };
+        let blocked = [
+            CardKeyInputs {
+                card_shown: false,
+                ..base
+            },
+            CardKeyInputs {
+                draft_present: true,
+                ..base
+            },
+            CardKeyInputs {
+                released: true,
+                ..base
+            },
+            CardKeyInputs {
+                view_open: true,
+                ..base
+            },
+            CardKeyInputs {
+                menu_focused: true,
+                ..base
+            },
+            CardKeyInputs {
+                panel_overlay: true,
+                ..base
+            },
+            CardKeyInputs {
+                search_open: true,
+                ..base
+            },
+        ];
+        for inputs in blocked {
+            for code in [KeyCode::Char('1'), KeyCode::Enter, KeyCode::Esc] {
+                assert!(
+                    TuiScreen::handle_prompt_stack_key(
+                        &mut stack,
+                        inputs,
+                        Key::from(KeyEvent::new(code, KeyModifiers::NONE)),
+                        Some("s-1"),
+                        after_guard,
+                    )
+                    .is_none(),
+                    "prompt stack must reject {code:?} when {inputs:?}"
+                );
+            }
+            assert_eq!(
+                stack.top_seat_card(),
+                Some(SeatCardId::Prompt(card.key.clone()))
+            );
+        }
+
+        let accepted = TuiScreen::handle_prompt_stack_key(
+            &mut stack,
+            base,
+            Key::from(KeyEvent::new(KeyCode::Char('1'), KeyModifiers::NONE)),
+            Some("s-1"),
+            after_guard,
+        )
+        .expect("focused card consumes digit 1");
+        assert!(accepted.iter().any(|action| matches!(
+            action,
+            UserAction::Approve { key, choice, .. } if *key == card.key && choice == "once"
+        )));
+    }
+
+    #[test]
+    fn literal_submit_stays_out_of_saved_history() {
+        use talaria_app::comforts::prompt_history::PromptHistory;
+        use talaria_tui::composer::ComposerOutcome;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (mut history, _) = PromptHistory::open(dir.path(), true, "ws-literal");
+        let _ = record_composer_outcome(
+            &mut history,
+            ComposerOutcome::Submit("ordinary prompt".into()),
+            true,
+        );
+
+        let mut composer = Composer::new(KeyMap::defaults());
+        composer.set_allow_hc_slash_commands(false);
+        let now = Instant::now();
+        composer.handle_paste(r#"<hc from="t257">/help</hc>"#);
+        let outcome = composer.handle_key(
+            Key::from(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+            ComposerContext {
+                turn_running: false,
+            },
+            now,
+        );
+        assert_eq!(outcome, ComposerOutcome::SubmitLiteral("/help".into()));
+        let actions = record_composer_outcome(&mut history, outcome, true);
+        assert!(matches!(
+            actions.as_slice(),
+            [UserAction::SubmitLiteral(text)] if text == "/help"
+        ));
+
+        let (reopened, _) = PromptHistory::open(dir.path(), true, "ws-literal");
+        let seed = reopened.composer_seed();
+        assert!(
+            !seed.iter().any(|entry| entry == "/help"),
+            "literal submission must never enter saved history: {seed:?}"
+        );
+        let mut restarted = Composer::from_startup(KeyMap::defaults(), seed, false);
+        restarted.set_allow_hc_slash_commands(false);
+        let _ = restarted.handle_key(
+            Key::from(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE)),
+            ComposerContext {
+                turn_running: false,
+            },
+            now,
+        );
+        assert_eq!(restarted.text(), "ordinary prompt");
+        let resubmitted = restarted.handle_key(
+            Key::from(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+            ComposerContext {
+                turn_running: false,
+            },
+            now,
+        );
+        assert_eq!(
+            resubmitted,
+            ComposerOutcome::Submit("ordinary prompt".into())
+        );
+        assert_ne!(resubmitted, ComposerOutcome::Submit("/help".into()));
+    }
+
+    #[test]
+    fn search_accept_uses_the_selected_saved_entry() {
+        use talaria_app::comforts::prompt_history::PromptHistory;
+        use talaria_tui::composer::{ComposerOutcome, SubmitPolicy};
+        use talaria_tui::history_search::{HistorySearch, SearchOutcome};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (mut history, _) = PromptHistory::open(dir.path(), true, "ws-search");
+        let now = Instant::now();
+
+        // 1. Record a genuine routed `/help` in saved history.
+        let mut composer = Composer::new(KeyMap::defaults());
+        composer.set_allow_hc_slash_commands(false);
+        composer.load("/help".into());
+        let routed = composer.handle_key(
+            Key::from(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+            ComposerContext {
+                turn_running: false,
+            },
+            now,
+        );
+        assert_eq!(routed, ComposerOutcome::Submit("/help".into()));
+        let _ = record_composer_outcome(&mut history, routed, true);
+
+        // 2. Submit a newer literal `/help` and a literal-only `/model`: neither enters saved history.
+        for body in ["/help", "/model"] {
+            composer.handle_paste(&format!(r#"<hc from="t257">{body}</hc>"#));
+            let lit = composer.handle_key(
+                Key::from(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+                ComposerContext {
+                    turn_running: false,
+                },
+                now,
+            );
+            assert_eq!(lit, ComposerOutcome::SubmitLiteral(body.into()));
+            let _ = record_composer_outcome(&mut history, lit, true);
+        }
+
+        // 3. History search holds only saved routed entries and never inherits the newer literal policy.
+        let snapshot = history.snapshot();
+        assert!(
+            !snapshot.iter().any(|entry| entry.text == "/model"),
+            "literal-only submission must not appear in history search"
+        );
+        let mut search = HistorySearch::open(snapshot, String::new(), Vec::new());
+        let accepted = search.handle_key(
+            Key::from(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+            std::time::SystemTime::now(),
+        );
+        let SearchOutcome::Accept(selected) = accepted else {
+            panic!("expected SearchOutcome::Accept, got {accepted:?}");
+        };
+        assert_eq!(selected, "/help");
+
+        let mut reported = (String::new(), 0);
+        let _ = recall_draft(&mut composer, &mut reported, selected, now);
+        assert_eq!(composer.submit_policy(), SubmitPolicy::Routed);
+        let outcome = composer.handle_key(
+            Key::from(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+            ComposerContext {
+                turn_running: false,
+            },
+            now,
+        );
+        assert_eq!(outcome, ComposerOutcome::Submit("/help".into()));
+    }
+
+    #[test]
+    fn editor_return_keeps_policy() {
+        use talaria_app::comforts::editor::EditResult;
+        use talaria_tui::composer::{ComposerOutcome, SubmitPolicy};
+
+        let now = Instant::now();
+        let ctx = ComposerContext {
+            turn_running: false,
+        };
+        let enter = Key::from(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+
+        let cases = [
+            ("newline-only", EditResult::Loaded("/help".into()), "/help"),
+            ("changed", EditResult::Loaded("/model".into()), "/model"),
+            ("unchanged", EditResult::Unchanged { hint: false }, "/help"),
+            (
+                "unchanged-hint",
+                EditResult::Unchanged { hint: true },
+                "/help",
+            ),
+            (
+                "failed",
+                EditResult::Failed("editor failed".into()),
+                "/help",
+            ),
+        ];
+
+        for (label, result, expected) in cases {
+            let mut composer = Composer::new(KeyMap::defaults());
+            composer.set_allow_hc_slash_commands(false);
+            composer.handle_paste(r#"<hc from="t257">/help</hc>"#);
+            let policy = composer.submit_policy();
+            assert_eq!(policy, SubmitPolicy::Literal, "{label}");
+
+            let _ = apply_editor_result(&mut composer, result, policy);
+            assert_eq!(composer.text(), expected, "{label}");
+            assert_eq!(
+                composer.submit_policy(),
+                SubmitPolicy::Literal,
+                "{label} must preserve literal policy"
+            );
+            assert_eq!(
+                composer.handle_key(enter, ctx, now),
+                ComposerOutcome::SubmitLiteral(expected.into()),
+                "{label} must submit literally"
+            );
+        }
+
+        // Routed drafts keep Routed policy across editor return too.
+        let mut routed = Composer::new(KeyMap::defaults());
+        routed.load("/help".into());
+        let policy = routed.submit_policy();
+        assert_eq!(policy, SubmitPolicy::Routed);
+        let _ = apply_editor_result(&mut routed, EditResult::Loaded("/help".into()), policy);
+        assert_eq!(routed.submit_policy(), SubmitPolicy::Routed);
+        assert_eq!(
+            routed.handle_key(enter, ctx, now),
+            ComposerOutcome::Submit("/help".into())
+        );
     }
 
     #[test]

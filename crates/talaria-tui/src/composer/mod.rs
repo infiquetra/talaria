@@ -42,6 +42,16 @@ pub enum ComposerOutcome {
     ExitRequested,
 }
 
+/// How the current editing session routes submitted draft text.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum SubmitPolicy {
+    /// Normal slash command, local command, shell prefix, and workflow routing.
+    #[default]
+    Routed,
+    /// Plain literal prompt text, bypassing command, shell, and workflow routing.
+    Literal,
+}
+
 /// Facts from outside the draft that change what a key does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ComposerContext {
@@ -82,10 +92,10 @@ pub struct Composer {
     keymap: KeyMap,
     draft: Draft,
     recall: Recall,
-    recall_literal: Vec<bool>,
+    recall_policy: Vec<SubmitPolicy>,
     recall_browsing: Option<usize>,
-    recall_scratch_policy: Option<(Option<String>, bool)>,
-    recall_edit_literal: BTreeMap<usize, bool>,
+    recall_scratch_policy: Option<(Option<String>, SubmitPolicy)>,
+    recall_edit_policy: BTreeMap<usize, SubmitPolicy>,
     burst: PasteBurst,
     /// Exact insertion positions and byte lengths for the provisional fast run.
     run: Vec<(usize, usize)>,
@@ -94,7 +104,7 @@ pub struct Composer {
     explicit_title: Option<String>,
     allow_hc_slash_commands: bool,
     hc_sender: Option<String>,
-    hc_literal_submit: bool,
+    policy: SubmitPolicy,
     /// Border and prompt-marker styles; the default is the phase 1 look.
     style: crate::theme::ComposerStyle,
     keyboard_enhancement: bool,
@@ -120,15 +130,15 @@ impl Composer {
     #[must_use]
     pub fn with_history(keymap: KeyMap, entries: Vec<String>) -> Self {
         let recall = Recall::with_entries(entries);
-        let recall_literal = vec![false; recall.entries().len()];
+        let recall_policy = vec![SubmitPolicy::Routed; recall.entries().len()];
         Self {
             keymap,
             draft: Draft::new(),
             recall,
-            recall_literal,
+            recall_policy,
             recall_browsing: None,
             recall_scratch_policy: None,
-            recall_edit_literal: BTreeMap::new(),
+            recall_edit_policy: BTreeMap::new(),
             burst: PasteBurst::new(),
             run: Vec::new(),
             exit_armed: None,
@@ -136,7 +146,7 @@ impl Composer {
             explicit_title: None,
             allow_hc_slash_commands: true,
             hc_sender: None,
-            hc_literal_submit: false,
+            policy: SubmitPolicy::Routed,
             style: crate::theme::ComposerStyle::default(),
             keyboard_enhancement: true,
             wrap_width: None,
@@ -227,10 +237,11 @@ impl Composer {
             && let Some(mut state) = self.vim.take()
         {
             let outcome = state.handle_key(self, key, action, ctx);
-            if matches!(
-                outcome,
-                ComposerOutcome::Submit(_) | ComposerOutcome::SubmitLiteral(_)
-            ) {
+            if matches!(outcome, ComposerOutcome::SubmitLiteral(_)) {
+                let mut fresh = VimState::new();
+                fresh.submitted(self);
+                state = fresh;
+            } else if matches!(outcome, ComposerOutcome::Submit(_)) {
                 state.submitted(self);
             }
             self.vim = Some(state);
@@ -287,9 +298,6 @@ impl Composer {
                 None
             };
             let outcome = state.paste(self, body.as_deref().unwrap_or(text));
-            if self.draft.text().is_empty() {
-                self.clear_hc_envelope();
-            }
             self.vim = Some(state);
             return outcome;
         }
@@ -306,9 +314,6 @@ impl Composer {
             None
         };
         inserted |= self.insert_paste_text(pasted.as_deref().unwrap_or(text));
-        if self.draft.text().is_empty() {
-            self.clear_hc_envelope();
-        }
         if inserted {
             self.disarm();
             ComposerOutcome::Changed
@@ -372,9 +377,6 @@ impl Composer {
         self.burst.reset();
         self.run.clear();
         if self.draft.replace_range(range, &clean_text(text)) {
-            if self.draft.text().is_empty() {
-                self.clear_hc_envelope();
-            }
             self.recall_end();
             self.disarm();
             if let Some(state) = &mut self.vim {
@@ -433,7 +435,7 @@ impl Composer {
     /// Add a line that ran without being typed as it stands, such as a command picked from the
     /// slash list, to Up-arrow recall. Blank lines and a bare `/` are skipped.
     pub fn remember(&mut self, text: &str) {
-        self.recall_add(text.trim_end().to_owned(), false);
+        self.recall_add(text.trim_end().to_owned(), SubmitPolicy::Routed);
     }
 
     /// Forget only the newest recalled submission when it is exactly this line.
@@ -441,94 +443,103 @@ impl Composer {
         self.recall_forget_last(text);
     }
 
-    /// Whether the current non-empty draft is marked for literal plain-text submission
-    /// (skipping slash command, local command, and shell routing).
+    /// Effective submit policy of the active editing session.
+    #[must_use]
+    pub fn submit_policy(&self) -> SubmitPolicy {
+        if self.policy == SubmitPolicy::Literal
+            || (self.hc_sender.is_some()
+                && (!self.allow_hc_slash_commands || !self.draft.text().starts_with('/')))
+        {
+            SubmitPolicy::Literal
+        } else {
+            SubmitPolicy::Routed
+        }
+    }
+
+    /// Whether the active editing session is locked to literal plain-text submission
+    /// (skipping slash command, local command, shell, and workflow routing).
     #[must_use]
     pub fn is_literal_draft(&self) -> bool {
-        let text = self.draft.text();
-        !text.is_empty()
-            && (self.hc_literal_submit
-                || (self.hc_sender.is_some()
-                    && (!self.allow_hc_slash_commands || !text.starts_with('/'))))
+        self.submit_policy() == SubmitPolicy::Literal
     }
 
-    /// Whether the most recent recalled history entry matching `text` was recorded as literal.
-    #[must_use]
-    pub fn history_entry_is_literal(&self, text: &str) -> bool {
-        self.recall
-            .entries()
-            .iter()
-            .enumerate()
-            .rev()
-            .find(|(_, entry)| entry.as_str() == text)
-            .and_then(|(index, _)| self.recall_literal.get(index).copied())
-            .unwrap_or(false)
-    }
-
-    fn recall_add(&mut self, text: String, literal: bool) {
+    fn recall_add(&mut self, text: String, policy: SubmitPolicy) {
         if matches!(text.trim(), "" | "/") {
             self.recall.add(text);
             return;
         }
         if self.recall.entries().last() == Some(&text) {
             self.recall.add(text);
-            if let Some(last) = self.recall_literal.last_mut() {
-                *last = literal;
+            if let Some(last) = self.recall_policy.last_mut() {
+                *last = policy;
             }
             return;
         }
         self.recall.add(text);
-        self.recall_literal.push(literal);
-        if self.recall_literal.len() > recall::MAX_HISTORY {
-            let extra = self.recall_literal.len() - recall::MAX_HISTORY;
-            self.recall_literal.drain(..extra);
+        self.recall_policy.push(policy);
+        if self.recall_policy.len() > recall::MAX_HISTORY {
+            let extra = self.recall_policy.len() - recall::MAX_HISTORY;
+            self.recall_policy.drain(..extra);
         }
-        debug_assert_eq!(self.recall.entries().len(), self.recall_literal.len());
+        debug_assert_eq!(self.recall.entries().len(), self.recall_policy.len());
     }
 
     fn recall_forget_last(&mut self, text: &str) {
         let before = self.recall.entries().len();
         self.recall.forget_last(text);
         if self.recall.entries().len() < before {
-            self.recall_literal.pop();
+            self.recall_policy.pop();
         }
-        debug_assert_eq!(self.recall.entries().len(), self.recall_literal.len());
+        debug_assert_eq!(self.recall.entries().len(), self.recall_policy.len());
     }
 
     fn recall_end(&mut self) {
         self.recall.end();
         self.recall_browsing = None;
         self.recall_scratch_policy = None;
-        self.recall_edit_literal.clear();
+        self.recall_edit_policy.clear();
     }
 
-    /// Replace the draft. The caret lands at the end. History is unchanged.
-    pub fn load(&mut self, text: String) {
+    /// Replace the draft under an explicit submit policy. The caret lands at the end.
+    /// History is unchanged.
+    pub fn load_with(&mut self, text: String, policy: SubmitPolicy) {
+        let was_literal = self.policy == SubmitPolicy::Literal || self.hc_sender.is_some();
         let before = self.vim.as_ref().map(|_| vim::Snapshot::of(self));
-        self.clear_inner();
         let clean = clean_text(&text);
         self.draft.replace(clean);
+        self.recall_end();
+        self.burst.reset();
+        self.run.clear();
+        self.exit_armed = None;
+        self.set_session(policy, None);
+        if was_literal && policy == SubmitPolicy::Routed {
+            return;
+        }
         let after = self.vim.as_ref().map(|_| vim::Snapshot::of(self));
         if let (Some(state), Some(before), Some(after)) = (&mut self.vim, before, after) {
             state.loaded(before, after);
         }
     }
 
+    /// Replace the draft. The caret lands at the end. History is unchanged.
+    pub fn load(&mut self, text: String) {
+        self.load_with(text, SubmitPolicy::Routed);
+    }
+
     /// Replace the draft with `text`, preserving literal plain-text submission policy so a
     /// returned non-command draft cannot execute slash or shell routing on retry.
     pub fn load_literal(&mut self, text: String) {
-        self.load(text);
-        if !self.draft.text().is_empty() {
-            self.hc_literal_submit = true;
-        }
+        self.load_with(text, SubmitPolicy::Literal);
     }
 
     /// Remove the draft, end a history browse, and disarm exit.
     pub fn clear(&mut self) {
+        let was_literal = self.policy == SubmitPolicy::Literal || self.hc_sender.is_some();
         let before = self.vim.as_ref().map(|_| vim::Snapshot::of(self));
         let changed = !self.draft.text().is_empty();
         self.clear_inner();
-        if let (Some(state), Some(before)) = (&mut self.vim, before)
+        if !was_literal
+            && let (Some(state), Some(before)) = (&mut self.vim, before)
             && changed
         {
             state.record_clear(before);
@@ -541,7 +552,7 @@ impl Composer {
         self.burst.reset();
         self.run.clear();
         self.exit_armed = None;
-        self.clear_hc_envelope();
+        self.set_session(SubmitPolicy::Routed, None);
     }
 
     /// Title drawn on the top border. `None` clears it.
@@ -561,15 +572,36 @@ impl Composer {
     /// Only bodies starting with `/` are eligible for command routing (when enabled); all other
     /// bodies, including `!` shell prefixes, stay plain literal prompt text.
     pub fn apply_hc_envelope(&mut self, sender: &str, body: &str) {
-        self.hc_sender = Some(format!("from {sender}"));
-        self.hc_literal_submit = !self.allow_hc_slash_commands || !body.starts_with('/');
-        self.sync_effective_title();
+        let policy = if !self.allow_hc_slash_commands || !body.starts_with('/') {
+            SubmitPolicy::Literal
+        } else {
+            SubmitPolicy::Routed
+        };
+        self.set_session(policy, Some(format!("from {sender}")));
     }
 
-    fn clear_hc_envelope(&mut self) {
-        self.hc_sender = None;
-        self.hc_literal_submit = false;
+    fn set_session(&mut self, policy: SubmitPolicy, sender: Option<String>) {
+        let leaving_literal = (self.policy == SubmitPolicy::Literal
+            || (self.hc_sender.is_some() && sender.is_none()))
+            && policy == SubmitPolicy::Routed;
+        self.policy = policy;
+        self.hc_sender = sender;
         self.sync_effective_title();
+        if leaving_literal {
+            self.draft.set_kill(String::new(), false);
+            self.reset_vim_history();
+        }
+    }
+
+    fn reset_vim_history(&mut self) {
+        if let Some(state) = self.vim.take() {
+            let was_insert = state.mode() == VimMode::Insert;
+            let mut fresh = VimState::new();
+            if was_insert {
+                fresh.submitted(self);
+            }
+            self.vim = Some(fresh);
+        }
     }
 
     fn sync_effective_title(&mut self) {
@@ -725,17 +757,17 @@ impl Composer {
         if text.trim().is_empty() {
             return ComposerOutcome::Unchanged;
         }
-        let literal = self.is_literal_draft();
-        self.clear_hc_envelope();
-        self.recall_add(text.clone(), literal);
+        let policy = self.submit_policy();
+        self.recall_add(text.clone(), policy);
         self.recall_end();
         self.draft.replace(String::new());
         self.disarm();
+        self.set_session(SubmitPolicy::Routed, None);
         if let Some(mut state) = self.vim.take() {
             state.submitted(self);
             self.vim = Some(state);
         }
-        if literal {
+        if policy == SubmitPolicy::Literal {
             ComposerOutcome::SubmitLiteral(text)
         } else {
             ComposerOutcome::Submit(text)
@@ -790,9 +822,6 @@ impl Composer {
                 let before = (self.draft.revision(), self.draft.caret());
                 let disarmed = self.disarm();
                 let moved = self.edit(action);
-                if self.draft.text().is_empty() {
-                    self.clear_hc_envelope();
-                }
                 if moved || disarmed || before != (self.draft.revision(), self.draft.caret()) {
                     ComposerOutcome::Changed
                 } else {
@@ -805,13 +834,20 @@ impl Composer {
     fn cancel(&mut self, ctx: ComposerContext, now: Instant) -> ComposerOutcome {
         if !self.is_empty() {
             let text = self.draft.text().to_string();
-            let literal = self.is_literal_draft();
-            self.recall_add(text, literal);
+            let policy = self.submit_policy();
+            self.recall_add(text, policy);
             self.recall_end();
             self.draft.replace(String::new());
             self.burst.reset();
             self.disarm();
-            self.clear_hc_envelope();
+            self.set_session(SubmitPolicy::Routed, None);
+            return ComposerOutcome::Changed;
+        }
+        if self.policy == SubmitPolicy::Literal || self.hc_sender.is_some() {
+            self.recall_end();
+            self.burst.reset();
+            self.disarm();
+            self.set_session(SubmitPolicy::Routed, None);
             return ComposerOutcome::Changed;
         }
         if ctx.turn_running {
@@ -1048,31 +1084,33 @@ impl Composer {
             return false;
         }
         let current_sender = self.hc_sender.clone();
-        let current_literal = self.is_literal_draft();
+        let current_policy = self.submit_policy();
         let Some(shown) = self.recall.older(self.draft.text()) else {
             return false;
         };
         let target = match self.recall_browsing {
             None => {
-                self.recall_scratch_policy = Some((current_sender, current_literal));
+                self.recall_scratch_policy = Some((current_sender, current_policy));
                 self.recall.entries().len() - 1
             }
             Some(index) => {
-                self.recall_edit_literal.insert(index, current_literal);
+                self.recall_edit_policy.insert(index, current_policy);
                 index - 1
             }
         };
         self.recall_browsing = Some(target);
-        let target_literal = self
-            .recall_edit_literal
+        let target_policy = self
+            .recall_edit_policy
             .get(&target)
             .copied()
-            .unwrap_or_else(|| self.recall_literal.get(target).copied().unwrap_or(false));
+            .unwrap_or_else(|| {
+                self.recall_policy
+                    .get(target)
+                    .copied()
+                    .unwrap_or(SubmitPolicy::Routed)
+            });
         self.draft.replace(shown);
-        self.clear_hc_envelope();
-        if target_literal && !self.draft.text().is_empty() {
-            self.hc_literal_submit = true;
-        }
+        self.set_session(target_policy, None);
         self.last_history_recall = true;
         let rows = self.current_rows();
         let first = &rows[0];
@@ -1090,40 +1128,38 @@ impl Composer {
         if self.draft.move_down_in(&rows) {
             return false;
         }
-        let current_literal = self.is_literal_draft();
+        let current_policy = self.submit_policy();
         match self.recall.newer(self.draft.text()) {
             Some(shown) => {
                 let Some(index) = self.recall_browsing else {
                     self.draft.replace(shown);
-                    self.clear_hc_envelope();
+                    self.set_session(SubmitPolicy::Routed, None);
                     self.last_history_recall = true;
                     return true;
                 };
-                self.recall_edit_literal.insert(index, current_literal);
+                self.recall_edit_policy.insert(index, current_policy);
                 self.draft.replace(shown);
-                self.clear_hc_envelope();
                 if index + 1 < self.recall.entries().len() {
                     let target = index + 1;
                     self.recall_browsing = Some(target);
-                    let target_literal = self
-                        .recall_edit_literal
+                    let target_policy = self
+                        .recall_edit_policy
                         .get(&target)
                         .copied()
                         .unwrap_or_else(|| {
-                            self.recall_literal.get(target).copied().unwrap_or(false)
+                            self.recall_policy
+                                .get(target)
+                                .copied()
+                                .unwrap_or(SubmitPolicy::Routed)
                         });
-                    if target_literal && !self.draft.text().is_empty() {
-                        self.hc_literal_submit = true;
-                    }
+                    self.set_session(target_policy, None);
                 } else {
                     self.recall_browsing = None;
-                    let (saved_sender, saved_literal) =
-                        self.recall_scratch_policy.take().unwrap_or((None, false));
-                    if !self.draft.text().is_empty() {
-                        self.hc_sender = saved_sender;
-                        self.hc_literal_submit = saved_literal;
-                        self.sync_effective_title();
-                    }
+                    let (saved_sender, saved_policy) = self
+                        .recall_scratch_policy
+                        .take()
+                        .unwrap_or((None, SubmitPolicy::Routed));
+                    self.set_session(saved_policy, saved_sender);
                 }
                 self.last_history_recall = true;
                 true

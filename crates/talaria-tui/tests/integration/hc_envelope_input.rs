@@ -644,3 +644,153 @@ fn startup_held_literal_prompt_skips_hivecode_routing() {
         "held literal startup prompt must never start Hivecode workflow routing: {literal_opened:?}"
     );
 }
+
+#[test]
+fn killed_literal_text_yanks_back_literal() {
+    use talaria_tui::composer::SubmitPolicy;
+
+    let mut rig = Rig::new();
+    let mut state = opened_state();
+    rig.composer.set_allow_hc_slash_commands(false);
+    rig.composer.handle_paste(ENVELOPE);
+    assert_eq!(rig.composer.text(), "/help");
+    assert_eq!(rig.composer.submit_policy(), SubmitPolicy::Literal);
+
+    // Kill to line start empties the draft; policy must remain Literal.
+    let _ = rig.press("Ctrl+u");
+    assert!(rig.composer.is_empty());
+    assert_eq!(rig.composer.submit_policy(), SubmitPolicy::Literal);
+
+    // Yanking the killed text back must stay Literal and never run /help.
+    let _ = rig.press("Ctrl+y");
+    assert_eq!(rig.composer.text(), "/help");
+    assert_eq!(rig.composer.submit_policy(), SubmitPolicy::Literal);
+    let effects = submit(&mut state, &mut rig);
+    assert_eq!(prompt_text(&effects), Some("/help"));
+    assert_eq!(command_text(&effects), None);
+
+    // Leaving a literal session via Ctrl+C empties the kill buffer so Ctrl+Y cannot pull
+    // killed literal text into a routed session.
+    rig.composer.handle_paste(ENVELOPE);
+    let _ = rig.press("Ctrl+u");
+    let _ = rig.press("Ctrl+c");
+    assert_eq!(rig.composer.submit_policy(), SubmitPolicy::Routed);
+    let _ = rig.press("Ctrl+y");
+    assert!(
+        rig.composer.is_empty(),
+        "leaving a literal session must empty the kill buffer"
+    );
+}
+
+#[test]
+fn emptied_literal_draft_stays_literal_until_ctrl_c() {
+    use talaria_tui::composer::SubmitPolicy;
+
+    let mut rig = Rig::new();
+    let mut state = opened_state();
+    rig.composer.set_allow_hc_slash_commands(false);
+    rig.composer.handle_paste(ENVELOPE);
+    assert_eq!(rig.composer.text(), "/help");
+    assert_eq!(rig.composer.submit_policy(), SubmitPolicy::Literal);
+
+    // Backspacing the entire literal draft keeps Literal policy.
+    for _ in 0..5 {
+        let _ = rig.press("Backspace");
+    }
+    assert!(rig.composer.is_empty());
+    assert_eq!(rig.composer.submit_policy(), SubmitPolicy::Literal);
+
+    rig.press("'/help'");
+    let effects = submit(&mut state, &mut rig);
+    assert_eq!(prompt_text(&effects), Some("/help"));
+    assert_eq!(command_text(&effects), None);
+
+    // After emptying another literal draft, Ctrl+C ends the literal session and returns to Routed.
+    rig.composer.handle_paste(ENVELOPE);
+    for _ in 0..5 {
+        let _ = rig.press("Backspace");
+    }
+    assert_eq!(rig.composer.submit_policy(), SubmitPolicy::Literal);
+    let cancel = rig.press("Ctrl+c");
+    assert_eq!(cancel, vec![ComposerOutcome::Changed]);
+    assert_eq!(rig.composer.submit_policy(), SubmitPolicy::Routed);
+
+    rig.press("'/help'");
+    let routed = submit(&mut state, &mut rig);
+    assert_eq!(command_text(&routed), Some("/help"));
+    assert_eq!(prompt_text(&routed), None);
+}
+
+#[test]
+fn approval_digit_matches_sidecar_first_option() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use std::time::Duration;
+    use talaria_core::seat_status::{SeatSidecarRecord, ValidatedTerminalId};
+    use talaria_core::session::{CellId, PromptCell, PromptKey, PromptKind, PromptState};
+    use talaria_core::{BlockKind, SeatState};
+    use talaria_tui::keys::Key;
+    use talaria_tui::prompts::{KeyOutcome, PromptIntent, PromptStack};
+
+    let seventeen: Vec<String> = (0..16)
+        .map(|i| format!("choice-{i:02}"))
+        .chain(std::iter::once("once".into()))
+        .collect();
+    let reordered: Vec<String> = ["deny", "always", "once", "session"]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    let id = ValidatedTerminalId::parse("t257").expect("valid terminal id");
+
+    for (prompt_id, choices) in [("cap-17", seventeen), ("canonical-4", reordered)] {
+        let cell = PromptCell {
+            id: CellId::new(1),
+            key: PromptKey {
+                session_id: SessionId::new(SESSION),
+                prompt_id: prompt_id.into(),
+                execution_generation: 1,
+            },
+            kind: PromptKind::Approval,
+            command: Some("echo test".into()),
+            description: Some("Approve command".into()),
+            question: None,
+            choices,
+            multi_select: false,
+            edit: None,
+            timeout_s: None,
+            state: PromptState::Open,
+            sealed: false,
+        };
+        let record = SeatSidecarRecord::build(
+            &id,
+            100,
+            Some(SESSION),
+            None,
+            SeatState::Blocked(Some(BlockKind::Permission)),
+            Some(&cell),
+            1,
+        );
+        let decision = record.decision.expect("approval decision");
+        assert_eq!(decision.keystrokes.first().map(String::as_str), Some("1"));
+
+        let start = Instant::now();
+        let after_guard = start + Duration::from_millis(300);
+        let mut stack = PromptStack::new();
+        stack.sync(Some(SESSION), &[&cell], &[], true, start);
+        let outcome = stack.handle_key(
+            Key::from(KeyEvent::new(KeyCode::Char('1'), KeyModifiers::NONE)),
+            after_guard,
+        );
+        let KeyOutcome::Consumed {
+            intent: Some(PromptIntent::Approve { choice, .. }),
+            ..
+        } = outcome
+        else {
+            panic!("digit 1 on {prompt_id} did not approve");
+        };
+        assert_eq!(
+            Some(choice.as_str()),
+            decision.options.first().map(String::as_str),
+            "digit 1 choice must match sidecar first option for {prompt_id}"
+        );
+    }
+}

@@ -1105,3 +1105,82 @@ impl Rng {
         }
     }
 }
+
+#[test]
+fn vim_undo_never_restores_literal_text_as_command() {
+    use talaria_tui::composer::SubmitPolicy;
+
+    let envelope = r#"<hc from="t257">/help</hc>"#;
+
+    // 1. Inside a literal session, dd + u restores the draft while keeping Literal policy;
+    //    submitting ends the session and clears vim undo, kill buffer, and repeat.
+    let mut submitted =
+        Rig::from_composer(Composer::from_startup(KeyMap::defaults(), Vec::new(), true));
+    submitted.composer.set_allow_hc_slash_commands(false);
+    submitted.composer.handle_paste(envelope);
+    assert_eq!(submitted.composer.text(), "/help");
+    assert_eq!(submitted.composer.submit_policy(), SubmitPolicy::Literal);
+
+    submitted.press("dd");
+    assert_eq!(submitted.composer.text(), "");
+    assert_eq!(submitted.composer.submit_policy(), SubmitPolicy::Literal);
+
+    submitted.press("u");
+    assert_eq!(submitted.composer.text(), "/help");
+    assert_eq!(submitted.composer.submit_policy(), SubmitPolicy::Literal);
+
+    let out = submitted.press("Enter");
+    assert_eq!(out, vec![ComposerOutcome::SubmitLiteral("/help".into())]);
+    assert_eq!(submitted.composer.submit_policy(), SubmitPolicy::Routed);
+
+    submitted.press("esc u p");
+    assert_eq!(
+        submitted.composer.text(),
+        "",
+        "vim undo and put after literal submit must never restore literal text"
+    );
+
+    // 2. Leaving a literal session via Ctrl+C (insert mode) clears vim undo, kill buffer, and repeat.
+    let mut cancelled =
+        Rig::from_composer(Composer::from_startup(KeyMap::defaults(), Vec::new(), true));
+    cancelled.composer.set_allow_hc_slash_commands(false);
+    cancelled.composer.handle_paste(envelope);
+    cancelled.press("i x esc");
+    assert_eq!(cancelled.composer.submit_policy(), SubmitPolicy::Literal);
+    cancelled.press("i Ctrl+c");
+    assert_eq!(cancelled.composer.text(), "");
+    assert_eq!(cancelled.composer.submit_policy(), SubmitPolicy::Routed);
+    cancelled.press("esc u p .");
+    assert_eq!(
+        cancelled.composer.text(),
+        "",
+        "vim undo/put/repeat after Ctrl+C must never restore literal text"
+    );
+
+    // 3. Explicit clear() and routed load() must never let vim undo pull literal text back.
+    let mut cleared =
+        Rig::from_composer(Composer::from_startup(KeyMap::defaults(), Vec::new(), true));
+    cleared.composer.set_allow_hc_slash_commands(false);
+    cleared.composer.handle_paste(envelope);
+    cleared.composer.clear();
+    assert_eq!(cleared.composer.submit_policy(), SubmitPolicy::Routed);
+    cleared.press("u p");
+    assert_eq!(
+        cleared.composer.text(),
+        "",
+        "vim undo after clear() must never restore literal text"
+    );
+
+    let mut reloaded =
+        Rig::from_composer(Composer::from_startup(KeyMap::defaults(), Vec::new(), true));
+    reloaded.composer.set_allow_hc_slash_commands(false);
+    reloaded.composer.handle_paste(envelope);
+    reloaded.composer.load("routed".into());
+    assert_eq!(reloaded.composer.submit_policy(), SubmitPolicy::Routed);
+    reloaded.press("u");
+    assert_eq!(
+        reloaded.composer.text(),
+        "routed",
+        "vim undo after routed load() must never restore literal text as a command"
+    );
+}

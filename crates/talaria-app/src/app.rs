@@ -389,8 +389,8 @@ pub enum UserAction {
     },
     /// Synchronize whether the current composer draft is locked to literal plain-text submission.
     DraftLiteral(bool),
-    /// Record that an approval prompt without a denial choice was locally hidden via Escape.
-    DismissPrompt(PromptKey),
+    /// Report the terminal's top prompt card and whether that card currently owns keyboard focus.
+    SeatFocus(talaria_core::seat_status::SeatFocus),
     /// A key consumed before the composer edits the draft.
     AttachmentKey {
         action: crate::attachments::Action,
@@ -744,6 +744,10 @@ pub trait Screen: ComposerDeadline + StatusHost {
         _updated_at_ms: u64,
     ) {
     }
+    /// Current top card and keyboard ownership reported by the terminal prompt stack.
+    fn seat_focus(&self, _view: &View<'_>) -> Option<talaria_core::seat_status::SeatFocus> {
+        None
+    }
     /// Configured alert channels for this interactive screen.
     fn attention_config(&self) -> talaria_core::attention::AttentionConfig {
         talaria_core::attention::AttentionConfig {
@@ -1001,9 +1005,9 @@ pub struct AppState {
     /// Last published sidecar decision snapshot key, used to rewrite whenever any publishable
     /// field or card revision changes.
     last_sidecar_report: Option<SidecarReportKey>,
-    /// Open prompts locally dismissed via Escape in the terminal (e.g. approvals with no `deny`).
-    dismissed_prompts: HashSet<PromptKey>,
-    /// Whether the current non-empty composer draft is locked to literal plain-text submission.
+    /// Last top card and keyboard focus report from the terminal prompt stack.
+    seat_focus: Option<talaria_core::seat_status::SeatFocus>,
+    /// Whether the current composer editing session is locked to literal plain-text submission.
     draft_literal: bool,
     attention_at: Instant,
     /// The background attention hub: the fleet tracker, the shared gate and the holds.
@@ -1356,7 +1360,7 @@ impl AppState {
             model_warnings: BTreeSet::new(),
             seat_reporting: true,
             last_sidecar_report: None,
-            dismissed_prompts: HashSet::new(),
+            seat_focus: None,
             draft_literal: false,
             attention: talaria_core::attention::AttentionTracker::new(
                 talaria_core::attention::AttentionConfig {
@@ -4917,9 +4921,6 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
             if text.is_empty() && !state.draft.is_empty() {
                 state.attachment_epoch = state.attachment_epoch.wrapping_add(1);
             }
-            if text.is_empty() {
-                state.draft_literal = false;
-            }
             state.draft = text;
             state.caret = caret;
             let mut effects = attachment_effects(state.attachments.sync_draft(&state.draft));
@@ -5161,19 +5162,20 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
             effects.push(AppEffect::Alert(alert));
         }
     }
-    state.dismissed_prompts.retain(|key| {
-        state
-            .opened
-            .as_ref()
-            .is_some_and(|opened| opened.state.open_prompts().any(|cell| cell.key == *key))
-    });
     if state.seat_reporting {
         let active = active_seat_card(state);
         let (card, masked_token) = match active {
             Some((card, token)) => (Some(card), token),
             None => (None, None),
         };
-        let accepts_keys = card.is_some() && seat_card_accepts_keys(state);
+        let accepts_keys = match (&card, &state.seat_focus) {
+            (Some(active_card), Some(focus)) => {
+                focus.owns_keys
+                    && focus.top.as_ref() == Some(&active_card.id())
+                    && active_card.is_answerable()
+            }
+            _ => false,
+        };
         let seat = match card.as_ref() {
             Some(active_card) => SeatState::Blocked(Some(active_card.block_kind())),
             None => state.attention.seat_state(),
@@ -5441,75 +5443,108 @@ fn attention_snapshot(state: &AppState) -> crate::comforts::AttentionSnapshot {
     )
 }
 
-/// Active card owning foreground terminal keys, in exact `PromptStack` priority order:
+fn seat_card_by_id(
+    state: &AppState,
+    id: &talaria_core::seat_status::SeatCardId,
+) -> Option<(talaria_core::seat_status::SeatActiveCard, Option<String>)> {
+    use talaria_core::seat_status::{SeatActiveCard, SeatCardId};
+
+    match id {
+        SeatCardId::Connection(op_id) => state
+            .opened
+            .as_ref()
+            .and_then(|opened| opened.state.connection_card())
+            .filter(|card| card.op_id == *op_id)
+            .map(|card| (SeatActiveCard::Connection(card.clone()), None)),
+        SeatCardId::Masked(request_id) => state
+            .masked
+            .iter()
+            .find(|request| request.id == *request_id)
+            .map(|request| {
+                (
+                    SeatActiveCard::MaskedAuth {
+                        request_id: request.id.clone(),
+                        method: request.kind.method().to_owned(),
+                    },
+                    Some(request.token.clone()),
+                )
+            }),
+        SeatCardId::Prompt(key) => state
+            .opened
+            .as_ref()
+            .and_then(|opened| opened.state.open_prompts().find(|cell| cell.key == *key))
+            .map(|cell| (SeatActiveCard::Prompt(cell.clone()), None)),
+    }
+}
+
+fn first_open_answerable_prompt(
+    state: &AppState,
+) -> Option<(talaria_core::seat_status::SeatActiveCard, Option<String>)> {
+    state
+        .opened
+        .as_ref()
+        .and_then(|opened| {
+            opened.state.open_prompts().find(|prompt| {
+                prompt.kind != PromptKind::ServerRequest
+                    || talaria_core::session::is_answerable(
+                        prompt.command.as_deref().unwrap_or_default(),
+                    )
+            })
+        })
+        .map(|cell| {
+            (
+                talaria_core::seat_status::SeatActiveCard::Prompt(cell.clone()),
+                None,
+            )
+        })
+}
+
+/// Active card for sidecar reporting, matching `PromptStack` priority and the terminal's
+/// reported top card:
 /// 1. Connection card (`connection.request`)
 /// 2. Live masked authentication request (never exposes secret values)
-/// 3. First answerable open session prompt
+/// 3. Session prompt matching the terminal's reported top card (or the first open answerable
+///    prompt when no focus report has been received yet)
 fn active_seat_card(
     state: &AppState,
 ) -> Option<(talaria_core::seat_status::SeatActiveCard, Option<String>)> {
+    use talaria_core::seat_status::{SeatActiveCard, SeatCardId};
+
     if let Some(card) = state
         .opened
         .as_ref()
         .and_then(|opened| opened.state.connection_card())
     {
-        return Some((
-            talaria_core::seat_status::SeatActiveCard::Connection(card.clone()),
-            None,
-        ));
+        return Some((SeatActiveCard::Connection(card.clone()), None));
+    }
+    if let Some(top) = state
+        .seat_focus
+        .as_ref()
+        .and_then(|focus| focus.top.as_ref())
+        && matches!(top, SeatCardId::Masked(_))
+        && let Some(found) = seat_card_by_id(state, top)
+    {
+        return Some(found);
     }
     if let Some(request) = state.masked.first() {
         return Some((
-            talaria_core::seat_status::SeatActiveCard::MaskedAuth {
+            SeatActiveCard::MaskedAuth {
                 request_id: request.id.clone(),
                 method: request.kind.method().to_owned(),
             },
             Some(request.token.clone()),
         ));
     }
-    if let Some(opened) = state.opened.as_ref()
-        && let Some(cell) = opened.state.open_prompts().find(|prompt| {
-            !state.dismissed_prompts.contains(&prompt.key)
-                && (prompt.kind != PromptKind::ServerRequest
-                    || talaria_core::session::is_answerable(
-                        prompt.command.as_deref().unwrap_or_default(),
-                    ))
-        })
-    {
-        return Some((
-            talaria_core::seat_status::SeatActiveCard::Prompt(cell.clone()),
-            None,
-        ));
+    if let Some(focus) = state.seat_focus.as_ref() {
+        return match focus.top.as_ref() {
+            Some(top @ SeatCardId::Prompt(_)) => {
+                seat_card_by_id(state, top).or_else(|| first_open_answerable_prompt(state))
+            }
+            None => None,
+            Some(_) => first_open_answerable_prompt(state),
+        };
     }
-    None
-}
-
-/// Whether the foreground prompt stack currently owns keyboard focus rather than the composer
-/// draft or an open modal overlay.
-fn seat_card_accepts_keys(state: &AppState) -> bool {
-    state.draft.is_empty()
-        && !state.pager_open
-        && !state.rewind.is_open()
-        && state.picker.is_none()
-        && state.fleet.is_none()
-        && !state.processes_open
-        && !state.settings.is_open()
-        && state.doctor.is_none()
-        && !state.profiles.is_open()
-        && state
-            .configure
-            .as_ref()
-            .is_none_or(|configure| configure.is_closed())
-        && state
-            .capabilities
-            .as_ref()
-            .is_none_or(|capabilities| !capabilities.is_open())
-        && !state.memory_visible
-        && !state.connectors_open
-        && state.model_roles.is_none()
-        && state.kanban.is_none()
-        && state.workflow_views.active.is_none()
-        && state.workflow_views.picker.is_none()
+    first_open_answerable_prompt(state)
 }
 
 /// Whether the open session's turn is running.
@@ -8114,9 +8149,9 @@ fn user_action(state: &mut AppState, action: UserAction) -> Vec<AppEffect> {
                 Vec::new()
             }
         }
-        UserAction::DismissPrompt(key) => {
-            state.dismissed_prompts.insert(key);
-            vec![AppEffect::Redraw]
+        UserAction::SeatFocus(focus) => {
+            state.seat_focus = Some(focus);
+            Vec::new()
         }
         UserAction::DraftEdited {
             text,
@@ -8127,9 +8162,6 @@ fn user_action(state: &mut AppState, action: UserAction) -> Vec<AppEffect> {
         } => {
             if text.is_empty() && !state.draft.is_empty() {
                 state.attachment_epoch = state.attachment_epoch.wrapping_add(1);
-            }
-            if text.is_empty() {
-                state.draft_literal = false;
             }
             state.draft = text;
             state.caret = caret;
@@ -8397,7 +8429,7 @@ fn close_palette_for_literal_draft(state: &mut AppState) -> Vec<AppEffect> {
 fn load_literal_draft(state: &mut AppState, text: String) -> Vec<AppEffect> {
     state.draft.clone_from(&text);
     state.caret = text.len();
-    state.draft_literal = !text.is_empty();
+    state.draft_literal = true;
     let mut effects = close_palette_for_literal_draft(state);
     effects.insert(0, AppEffect::LoadLiteralDraft(text));
     effects
@@ -12959,7 +12991,7 @@ fn return_held_prompt(state: &mut AppState, text: String) -> Vec<AppEffect> {
     };
     state.caret = state.draft.len();
     state.attachment_epoch = state.attachment_epoch.wrapping_add(1);
-    load_returned_draft(state, state.draft.clone(), literal)
+    load_returned_draft(state, state.draft.clone(), literal || state.draft_literal)
 }
 
 fn restore_failed_attachments(state: &mut AppState) -> Vec<AppEffect> {
@@ -16696,7 +16728,7 @@ fn apply<S: Screen>(
             }
             AppEffect::LoadLiteralDraft(text) => {
                 screen.load_literal_draft(&text);
-                state.draft_literal = !text.is_empty();
+                state.draft_literal = true;
                 if let Some((text, caret)) = screen.draft_snapshot() {
                     redraw |= apply(
                         state,
@@ -19515,6 +19547,16 @@ async fn run_inner<S: Screen>(
             screen.on_tick(Instant::now());
             // The frame is on screen; the work that waited for it may go.
             executor.run_deferred();
+        }
+        if let Some(focus) = screen.seat_focus(&state.view())
+            && state.seat_focus.as_ref() != Some(&focus)
+        {
+            let _ = apply(
+                &mut state,
+                AppMessage::User(UserAction::SeatFocus(focus)),
+                screen,
+                &executor,
+            );
         }
     };
 

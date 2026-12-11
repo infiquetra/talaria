@@ -20,10 +20,7 @@ use talaria_core::session::{
 };
 use unicode_segmentation::UnicodeSegmentation;
 
-use super::{
-    KeyOutcome, MaskedTarget, MaskedValue, MaskedView, PromptIntent, display_choices,
-    multi_select_answer,
-};
+use super::{KeyOutcome, MaskedTarget, MaskedValue, MaskedView, PromptIntent, multi_select_answer};
 use crate::history::{sanitize, wrap_lines};
 use crate::keys::{Key, KeyCode, KeyKind};
 use crate::live::LiveSection;
@@ -1124,6 +1121,24 @@ impl PromptStack {
             .first()
             .is_some_and(|card| matches!(&card.id, Identity::Prompt(shown) if shown == key))
     }
+
+    /// Identity of the card currently on top of the stack for seat sidecar reporting,
+    /// when it is a connection, masked authentication, or session prompt card.
+    #[must_use]
+    pub fn top_seat_card(&self) -> Option<talaria_core::seat_status::SeatCardId> {
+        match &self.cards.first()?.id {
+            Identity::Connection(op_id) => Some(talaria_core::seat_status::SeatCardId::Connection(
+                op_id.clone(),
+            )),
+            Identity::Masked(request_id) => Some(talaria_core::seat_status::SeatCardId::Masked(
+                request_id.clone(),
+            )),
+            Identity::Prompt(key) => {
+                Some(talaria_core::seat_status::SeatCardId::Prompt(key.clone()))
+            }
+            Identity::UsageLimit => None,
+        }
+    }
 }
 
 fn connection_choices(card: &ConnectionCard) -> &'static [ConnectionChoice] {
@@ -1252,8 +1267,7 @@ fn select_clarify(
 }
 
 fn shown_approval_choices(choices: &[String]) -> Vec<&str> {
-    let end = choices.len().min(MAX_RENDERED_CHOICES);
-    display_choices(&choices[..end])
+    talaria_core::seat_status::approval_display_choices(choices)
 }
 
 pub struct PromptSection<'a> {

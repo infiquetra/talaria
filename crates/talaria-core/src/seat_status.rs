@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::session::{ConnectionCard, PromptCell, PromptKind};
+use crate::session::{ConnectionCard, PromptCell, PromptKey, PromptKind};
 
 /// Current JSON schema version for `~/.talaria/seats/<id>.json`.
 pub const SIDECAR_SCHEMA_VERSION: u32 = 1;
@@ -167,6 +167,60 @@ pub fn approval_display_choices(offered: &[String]) -> Vec<&str> {
     ordered
 }
 
+/// Identity of the card on top of the terminal prompt stack.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SeatCardId {
+    /// Outstanding `connection.request` operation, identified by `op_id`.
+    Connection(String),
+    /// Live masked authentication server request, identified by `request_id`.
+    Masked(String),
+    /// Open session prompt card.
+    Prompt(PromptKey),
+}
+
+/// Inputs from the terminal deciding whether the top prompt card receives
+/// Enter, Esc, and digit keys. Key routing and the sidecar both use this
+/// single predicate.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct CardKeyInputs {
+    /// The terminal prompt stack currently shows a top card.
+    pub card_shown: bool,
+    /// The composer draft is non-empty and owns keyboard input.
+    pub draft_present: bool,
+    /// The terminal is released to an external process (editor or suspend).
+    pub released: bool,
+    /// A modal overlay, pager, rewind screen, picker, or selector is open.
+    pub view_open: bool,
+    /// The menu bar owns keyboard focus.
+    pub menu_focused: bool,
+    /// The work panel overlay is open and owns keyboard focus.
+    pub panel_overlay: bool,
+    /// History search is open and owns keyboard focus.
+    pub search_open: bool,
+}
+
+/// True only when a top card is shown and every other keyboard-owning surface is closed.
+#[must_use]
+pub const fn card_owns_keys(inputs: CardKeyInputs) -> bool {
+    inputs.card_shown
+        && !inputs.draft_present
+        && !inputs.released
+        && !inputs.view_open
+        && !inputs.menu_focused
+        && !inputs.panel_overlay
+        && !inputs.search_open
+}
+
+/// Terminal report describing which card sits on top of the prompt stack and
+/// whether that card currently owns keyboard focus.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SeatFocus {
+    /// Identity of the card on top of the terminal prompt stack, if sidecar-describable.
+    pub top: Option<SeatCardId>,
+    /// Whether the top card currently receives Enter, Esc, and digit keys.
+    pub owns_keys: bool,
+}
+
 /// Active card that currently owns foreground keyboard input, matching `PromptStack` priority:
 /// 1. Connection card (`connection.request`)
 /// 2. Live masked authentication request (`sudo`, `secret`, `vault.code`, `vault.unlock_prompt`)
@@ -187,6 +241,28 @@ pub enum SeatActiveCard {
 }
 
 impl SeatActiveCard {
+    /// Identity of this active card for matching against the terminal's [`SeatFocus`].
+    #[must_use]
+    pub fn id(&self) -> SeatCardId {
+        match self {
+            Self::Connection(card) => SeatCardId::Connection(card.op_id.clone()),
+            Self::MaskedAuth { request_id, .. } => SeatCardId::Masked(request_id.clone()),
+            Self::Prompt(cell) => SeatCardId::Prompt(cell.key.clone()),
+        }
+    }
+
+    /// Whether this card can be answered by the user.
+    #[must_use]
+    pub fn is_answerable(&self) -> bool {
+        match self {
+            Self::Connection(_) | Self::MaskedAuth { .. } => true,
+            Self::Prompt(cell) => {
+                cell.kind != PromptKind::ServerRequest
+                    || crate::session::is_answerable(cell.command.as_deref().unwrap_or_default())
+            }
+        }
+    }
+
     /// Block kind matching the active card that owns terminal keys.
     #[must_use]
     pub fn block_kind(&self) -> BlockKind {
@@ -761,5 +837,74 @@ mod tests {
         let env_decision = env_record.decision.expect("env connection decision");
         assert_eq!(env_decision.options, ["skip", "continue"]);
         assert_eq!(env_decision.keystrokes, ["1", "2", "enter", "esc"]);
+    }
+
+    #[test]
+    fn card_owns_keys_requires_every_surface_closed() {
+        use super::{CardKeyInputs, card_owns_keys};
+
+        let base = CardKeyInputs {
+            card_shown: true,
+            ..CardKeyInputs::default()
+        };
+        assert!(card_owns_keys(base));
+
+        let blocked_cases = [
+            (
+                "card_shown=false",
+                CardKeyInputs {
+                    card_shown: false,
+                    ..base
+                },
+            ),
+            (
+                "draft_present=true",
+                CardKeyInputs {
+                    draft_present: true,
+                    ..base
+                },
+            ),
+            (
+                "released=true",
+                CardKeyInputs {
+                    released: true,
+                    ..base
+                },
+            ),
+            (
+                "view_open=true",
+                CardKeyInputs {
+                    view_open: true,
+                    ..base
+                },
+            ),
+            (
+                "menu_focused=true",
+                CardKeyInputs {
+                    menu_focused: true,
+                    ..base
+                },
+            ),
+            (
+                "panel_overlay=true",
+                CardKeyInputs {
+                    panel_overlay: true,
+                    ..base
+                },
+            ),
+            (
+                "search_open=true",
+                CardKeyInputs {
+                    search_open: true,
+                    ..base
+                },
+            ),
+        ];
+        for (name, inputs) in blocked_cases {
+            assert!(
+                !card_owns_keys(inputs),
+                "card_owns_keys must be false when {name}"
+            );
+        }
     }
 }

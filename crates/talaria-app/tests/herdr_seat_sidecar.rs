@@ -626,6 +626,7 @@ fn active_card_priority_matches_terminal_stack_and_refreshed_snapshot_rewrites_s
 #[test]
 fn locally_dismissed_approval_stops_advertising_hidden_card_and_promotes_next() {
     use talaria_app::app::UserAction;
+    use talaria_core::seat_status::{SeatCardId, SeatFocus};
 
     let mut state = AppState::new("sidecar-dismiss-test");
     state.seat_reporting = true;
@@ -664,16 +665,35 @@ fn locally_dismissed_approval_stops_advertising_hidden_card_and_promotes_next() 
         ],
     });
 
-    let effects = update(
+    let _ = update(
         &mut state,
         AppMessage::Opened {
             opened: opened_session_from_snapshot(two_prompts),
             notice: None,
         },
     );
+    let first_key = PromptKey {
+        session_id: SESSION.into(),
+        prompt_id: "approve-no-deny".into(),
+        execution_generation: 1,
+    };
+    let second_key = PromptKey {
+        session_id: SESSION.into(),
+        prompt_id: "approve-second".into(),
+        execution_generation: 1,
+    };
+
+    // Terminal draws first approval on top with focus -> sidecar advertises first approval keys.
+    let effects = update(
+        &mut state,
+        AppMessage::User(UserAction::SeatFocus(SeatFocus {
+            top: Some(SeatCardId::Prompt(first_key)),
+            owns_keys: true,
+        })),
+    );
     let reports = sidecar_reports(&effects);
     assert_eq!(reports.len(), 1);
-    assert!(reports[0].2, "visible card with empty draft accepts keys");
+    assert!(reports[0].2, "visible card with focus accepts keys");
     let first_decision = reports[0]
         .1
         .expect("first approval")
@@ -681,15 +701,13 @@ fn locally_dismissed_approval_stops_advertising_hidden_card_and_promotes_next() 
     assert_eq!(first_decision.prompt_id, "approve-no-deny");
     assert_eq!(first_decision.keystrokes, ["1", "enter", "esc"]);
 
-    // Escape hides approve-no-deny locally -> sidecar MUST promote approve-second immediately.
-    let first_key = PromptKey {
-        session_id: SESSION.into(),
-        prompt_id: "approve-no-deny".into(),
-        execution_generation: 1,
-    };
+    // Escape hides approve-no-deny locally -> terminal reports approve-second on top.
     let effects = update(
         &mut state,
-        AppMessage::User(UserAction::DismissPrompt(first_key)),
+        AppMessage::User(UserAction::SeatFocus(SeatFocus {
+            top: Some(SeatCardId::Prompt(second_key)),
+            owns_keys: true,
+        })),
     );
     let reports = sidecar_reports(&effects);
     assert_eq!(reports.len(), 1);
@@ -702,15 +720,13 @@ fn locally_dismissed_approval_stops_advertising_hidden_card_and_promotes_next() 
     assert_eq!(promoted.options, ["once", "deny"]);
     assert_eq!(promoted.keystrokes, ["1", "2", "enter", "esc"]);
 
-    // Dismissing the lone remaining card clears decision so no hidden keys are advertised.
-    let second_key = PromptKey {
-        session_id: SESSION.into(),
-        prompt_id: "approve-second".into(),
-        execution_generation: 1,
-    };
+    // Dismissing the lone remaining card leaves PromptStack empty -> terminal reports top: None.
     let effects = update(
         &mut state,
-        AppMessage::User(UserAction::DismissPrompt(second_key)),
+        AppMessage::User(UserAction::SeatFocus(SeatFocus {
+            top: None,
+            owns_keys: false,
+        })),
     );
     let reports = sidecar_reports(&effects);
     assert_eq!(reports.len(), 1);
@@ -742,8 +758,8 @@ fn locally_dismissed_approval_stops_advertising_hidden_card_and_promotes_next() 
 
 #[test]
 fn nonempty_composer_draft_clears_sidecar_keystrokes_until_draft_cleared() {
-    use std::time::Instant;
     use talaria_app::app::UserAction;
+    use talaria_core::seat_status::{SeatCardId, SeatFocus};
 
     let home = tempfile::tempdir().unwrap();
     let target = path(home.path(), "draft-focus-seat");
@@ -752,7 +768,7 @@ fn nonempty_composer_draft_clears_sidecar_keystrokes_until_draft_cleared() {
     let mut state = AppState::new("sidecar-draft-focus-test");
     state.seat_reporting = true;
 
-    let effects = update(
+    let _ = update(
         &mut state,
         AppMessage::Opened {
             opened: opened_session_from_snapshot(snapshot_with_approval(
@@ -763,6 +779,18 @@ fn nonempty_composer_draft_clears_sidecar_keystrokes_until_draft_cleared() {
             )),
             notice: None,
         },
+    );
+    let prompt_key = PromptKey {
+        session_id: SESSION.into(),
+        prompt_id: "approve-focus".into(),
+        execution_generation: 1,
+    };
+    let effects = update(
+        &mut state,
+        AppMessage::User(UserAction::SeatFocus(SeatFocus {
+            top: Some(SeatCardId::Prompt(prompt_key.clone())),
+            owns_keys: true,
+        })),
     );
     let reports = sidecar_reports(&effects);
     assert_eq!(reports.len(), 1);
@@ -781,16 +809,13 @@ fn nonempty_composer_draft_clears_sidecar_keystrokes_until_draft_cleared() {
         json!(["1", "2", "enter", "esc"])
     );
 
-    // Typing a nonempty draft takes keyboard focus from PromptStack -> keystrokes become empty.
+    // Nonempty draft takes keyboard focus from PromptStack -> terminal reports owns_keys: false.
     let effects = update(
         &mut state,
-        AppMessage::User(UserAction::DraftEdited {
-            text: "draft holds focus".into(),
-            caret: 17,
-            typed: true,
-            recalled: false,
-            now: Instant::now(),
-        }),
+        AppMessage::User(UserAction::SeatFocus(SeatFocus {
+            top: Some(SeatCardId::Prompt(prompt_key.clone())),
+            owns_keys: false,
+        })),
     );
     let reports = sidecar_reports(&effects);
     assert_eq!(reports.len(), 1);
@@ -809,16 +834,13 @@ fn nonempty_composer_draft_clears_sidecar_keystrokes_until_draft_cleared() {
     assert_eq!(unfocused["decision"]["prompt_id"], "approve-focus");
     assert_eq!(unfocused["decision"]["keystrokes"], json!([]));
 
-    // Clearing the draft restores focus to the card and republishes its keystrokes.
+    // Clearing the draft returns focus to the card -> terminal reports owns_keys: true.
     let effects = update(
         &mut state,
-        AppMessage::User(UserAction::DraftEdited {
-            text: String::new(),
-            caret: 0,
-            typed: true,
-            recalled: false,
-            now: Instant::now(),
-        }),
+        AppMessage::User(UserAction::SeatFocus(SeatFocus {
+            top: Some(SeatCardId::Prompt(prompt_key)),
+            owns_keys: true,
+        })),
     );
     let reports = sidecar_reports(&effects);
     assert_eq!(reports.len(), 1);
@@ -836,6 +858,310 @@ fn nonempty_composer_draft_clears_sidecar_keystrokes_until_draft_cleared() {
         read(&target)["decision"]["keystrokes"],
         json!(["1", "2", "enter", "esc"])
     );
+}
+
+#[test]
+fn menu_focus_withdraws_and_restores_keys() {
+    use talaria_app::app::UserAction;
+    use talaria_core::seat_status::{CardKeyInputs, SeatCardId, SeatFocus, card_owns_keys};
+
+    let mut state = AppState::new("sidecar-menu-focus-test");
+    state.seat_reporting = true;
+    let _ = update(
+        &mut state,
+        AppMessage::Opened {
+            opened: opened_session_from_snapshot(snapshot_with_approval(
+                "approve-menu",
+                "Confirm while menu toggles",
+                &["deny", "once"],
+                1,
+            )),
+            notice: None,
+        },
+    );
+    let _ = update(
+        &mut state,
+        AppMessage::PromptDone {
+            events: Vec::new(),
+            notices: Vec::new(),
+            masked: Some(vec![MaskedRequestInfo {
+                id: "sudo-menu".into(),
+                token: "tok-menu".into(),
+                generation: 1,
+                instance_id: 1,
+                service_id: 1,
+                session_id: Some(SESSION.into()),
+                kind: MaskedKind::Sudo,
+                fields: vec![("prompt", "secret".into())],
+            }]),
+        },
+    );
+
+    let top = Some(SeatCardId::Masked("sudo-menu".into()));
+    let focused_inputs = CardKeyInputs {
+        card_shown: true,
+        ..CardKeyInputs::default()
+    };
+    let effects = update(
+        &mut state,
+        AppMessage::User(UserAction::SeatFocus(SeatFocus {
+            top: top.clone(),
+            owns_keys: card_owns_keys(focused_inputs),
+        })),
+    );
+    let reports = sidecar_reports(&effects);
+    assert_eq!(reports.len(), 1);
+    assert!(reports[0].2);
+    assert_eq!(
+        reports[0]
+            .1
+            .expect("masked card")
+            .decision_with_focus(reports[0].2)
+            .keystrokes,
+        ["enter", "esc"]
+    );
+
+    // Focusing the menu withdraws keys from the sidecar immediately.
+    let menu_inputs = CardKeyInputs {
+        menu_focused: true,
+        ..focused_inputs
+    };
+    let effects = update(
+        &mut state,
+        AppMessage::User(UserAction::SeatFocus(SeatFocus {
+            top: top.clone(),
+            owns_keys: card_owns_keys(menu_inputs),
+        })),
+    );
+    let reports = sidecar_reports(&effects);
+    assert_eq!(reports.len(), 1);
+    assert!(!reports[0].2);
+    assert!(
+        reports[0]
+            .1
+            .expect("masked card")
+            .decision_with_focus(reports[0].2)
+            .keystrokes
+            .is_empty()
+    );
+
+    // Leaving the menu restores the masked card's keys.
+    let effects = update(
+        &mut state,
+        AppMessage::User(UserAction::SeatFocus(SeatFocus {
+            top,
+            owns_keys: card_owns_keys(focused_inputs),
+        })),
+    );
+    let reports = sidecar_reports(&effects);
+    assert_eq!(reports.len(), 1);
+    assert!(reports[0].2);
+    assert_eq!(
+        reports[0]
+            .1
+            .expect("masked card")
+            .decision_with_focus(reports[0].2)
+            .keystrokes,
+        ["enter", "esc"]
+    );
+}
+
+#[test]
+fn card_above_focus_withholds_keys() {
+    use talaria_app::app::UserAction;
+    use talaria_core::seat_status::{SeatCardId, SeatFocus};
+
+    let mut state = AppState::new("sidecar-card-above-focus-test");
+    state.seat_reporting = true;
+    let _ = update(
+        &mut state,
+        AppMessage::Opened {
+            opened: opened_session_from_snapshot(snapshot_with_approval(
+                "approve-below",
+                "Lower-priority approval",
+                &["deny", "once"],
+                1,
+            )),
+            notice: None,
+        },
+    );
+    let approve_key = PromptKey {
+        session_id: SESSION.into(),
+        prompt_id: "approve-below".into(),
+        execution_generation: 1,
+    };
+    let effects = update(
+        &mut state,
+        AppMessage::User(UserAction::SeatFocus(SeatFocus {
+            top: Some(SeatCardId::Prompt(approve_key)),
+            owns_keys: true,
+        })),
+    );
+    assert!(sidecar_reports(&effects)[0].2);
+
+    // A masked request arrives above the focused approval before the terminal sends a new focus report.
+    let effects = update(
+        &mut state,
+        AppMessage::PromptDone {
+            events: Vec::new(),
+            notices: Vec::new(),
+            masked: Some(vec![MaskedRequestInfo {
+                id: "sudo-above".into(),
+                token: "tok-above".into(),
+                generation: 1,
+                instance_id: 1,
+                service_id: 1,
+                session_id: Some(SESSION.into()),
+                kind: MaskedKind::Sudo,
+                fields: vec![("prompt", "secret".into())],
+            }]),
+        },
+    );
+    let reports = sidecar_reports(&effects);
+    assert_eq!(reports.len(), 1);
+    assert!(
+        !reports[0].2,
+        "stale terminal focus on a lower card must withhold keys for the new higher card"
+    );
+    let decision = reports[0]
+        .1
+        .expect("higher masked card")
+        .decision_with_focus(reports[0].2);
+    assert_eq!(decision.prompt_id, "sudo-above");
+    assert!(decision.keystrokes.is_empty());
+
+    // Once the terminal confirms sudo-above on top with focus, keys are advertised.
+    let effects = update(
+        &mut state,
+        AppMessage::User(UserAction::SeatFocus(SeatFocus {
+            top: Some(SeatCardId::Masked("sudo-above".into())),
+            owns_keys: true,
+        })),
+    );
+    let reports = sidecar_reports(&effects);
+    assert_eq!(reports.len(), 1);
+    assert!(reports[0].2);
+    assert_eq!(
+        reports[0]
+            .1
+            .expect("focused masked card")
+            .decision_with_focus(reports[0].2)
+            .keystrokes,
+        ["enter", "esc"]
+    );
+}
+
+#[test]
+fn terminal_top_names_described_card() {
+    use talaria_app::app::UserAction;
+    use talaria_core::seat_status::{SeatCardId, SeatFocus};
+
+    let mut state = AppState::new("sidecar-terminal-top-test");
+    state.seat_reporting = true;
+    let two_prompts = json!({
+        "session_id": SESSION,
+        "stored_session_id": SESSION,
+        "subscription_id": "sidecar-sub",
+        "authority_epoch": 1,
+        "running": true,
+        "revision": 1,
+        "replay_epoch": "epoch-1",
+        "last_sequence": 1,
+        "execution_generation": 1,
+        "info": {"desktop_protocol": "1"},
+        "message_count": 0,
+        "messages": [],
+        "pending": [],
+        "prompts": [
+            {
+                "prompt_id": "approve-first",
+                "kind": "approval",
+                "command": "echo first",
+                "description": "First approval",
+                "choices": ["once"],
+                "execution_generation": 1,
+            },
+            {
+                "prompt_id": "approve-second",
+                "kind": "approval",
+                "command": "echo second",
+                "description": "Second approval",
+                "choices": ["deny", "once"],
+                "execution_generation": 1,
+            }
+        ],
+    });
+    let _ = update(
+        &mut state,
+        AppMessage::Opened {
+            opened: opened_session_from_snapshot(two_prompts),
+            notice: None,
+        },
+    );
+
+    let second_key = PromptKey {
+        session_id: SESSION.into(),
+        prompt_id: "approve-second".into(),
+        execution_generation: 1,
+    };
+    let effects = update(
+        &mut state,
+        AppMessage::User(UserAction::SeatFocus(SeatFocus {
+            top: Some(SeatCardId::Prompt(second_key)),
+            owns_keys: true,
+        })),
+    );
+    let reports = sidecar_reports(&effects);
+    assert_eq!(reports.len(), 1);
+    assert!(reports[0].2);
+    let decision = reports[0]
+        .1
+        .expect("described card matches terminal top")
+        .decision_with_focus(reports[0].2);
+    assert_eq!(decision.prompt_id, "approve-second");
+    assert_eq!(decision.options, ["once", "deny"]);
+    assert_eq!(decision.keystrokes, ["1", "2", "enter", "esc"]);
+}
+
+#[test]
+fn no_focus_report_means_no_keys() {
+    let home = tempfile::tempdir().unwrap();
+    let target = path(home.path(), "no-focus-seat");
+    let mut seat = open(home.path(), "no-focus-seat");
+
+    let mut state = AppState::new("sidecar-no-focus-test");
+    state.seat_reporting = true;
+    let effects = update(
+        &mut state,
+        AppMessage::Opened {
+            opened: opened_session_from_snapshot(snapshot_with_approval(
+                "approve-unreported",
+                "Opened without terminal focus report",
+                &["deny", "once"],
+                1,
+            )),
+            notice: None,
+        },
+    );
+    let reports = sidecar_reports(&effects);
+    assert_eq!(reports.len(), 1);
+    assert!(
+        !reports[0].2,
+        "without a terminal SeatFocus report, accepts_keys must be false"
+    );
+    seat.publish_card_with_focus(
+        reports[0].0,
+        Some(SESSION),
+        Some(FLIGHT),
+        reports[0].1,
+        reports[0].2,
+        300,
+    )
+    .unwrap();
+    let record = read(&target);
+    assert_eq!(record["state"], "blocked");
+    assert_eq!(record["decision"]["prompt_id"], "approve-unreported");
+    assert_eq!(record["decision"]["keystrokes"], json!([]));
 }
 
 #[test]
