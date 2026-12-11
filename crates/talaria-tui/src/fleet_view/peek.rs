@@ -34,6 +34,74 @@ enum Ended {
     Failed,
 }
 
+/// Minimum rows the peek panel needs to show an active approval card alongside its header and
+/// status chrome. Returns `0` when the panel does not carry an active approval card.
+pub(super) fn approval_panel_floor(state: &FleetViewState, panel: &Panel<'_>) -> usize {
+    let Panel::Session(peek) = panel else {
+        return 0;
+    };
+    let card_rows = peek.stack.map_or(0, PromptStack::approval_reserved_rows);
+    if card_rows == 0 {
+        return 0;
+    }
+    let key = state.peek().map(|(key, _)| key).or_else(|| state.cursor());
+    let row = key.and_then(|key| state.find_row(key));
+    let has_count = count_line(peek.subagents, peek.background).is_some();
+    let footer_rows = session_footer_rows(peek, row);
+    CHROME_ROWS + usize::from(has_count) + footer_rows + card_rows
+}
+
+fn panel_approval_reserved_rows(panel: &Panel<'_>) -> usize {
+    match panel {
+        Panel::Session(peek) => peek.stack.map_or(0, PromptStack::approval_reserved_rows),
+        _ => 0,
+    }
+}
+
+fn session_footer_rows(panel: &PeekPanel<'_>, row: Option<&FleetRow>) -> usize {
+    let running = matches!(panel.session.turn(), TurnState::Running);
+    usize::from(running || ended_of(panel.session, row).is_some())
+}
+
+struct ChromePlan {
+    show_separator: bool,
+    header_rows: usize,
+    show_count: bool,
+    show_footer: bool,
+}
+
+/// Allocate peek chrome around `approval_rows` so the approval card's selected choice, permanent
+/// warning, and active note line always receive their reserved rows first.
+fn approval_chrome_plan(
+    panel: &PeekPanel<'_>,
+    row: Option<&FleetRow>,
+    height: usize,
+    approval_rows: usize,
+) -> ChromePlan {
+    let mut chrome_left = height.saturating_sub(approval_rows);
+    let show_separator = chrome_left >= 2;
+    chrome_left = chrome_left.saturating_sub(usize::from(show_separator));
+    let min_header = usize::from(chrome_left >= 1);
+    chrome_left = chrome_left.saturating_sub(min_header);
+    let want_footer = session_footer_rows(panel, row) > 0;
+    let show_footer = want_footer && chrome_left >= 1;
+    chrome_left = chrome_left.saturating_sub(usize::from(show_footer));
+    let want_count = count_line(panel.subagents, panel.background).is_some();
+    let show_count = want_count && chrome_left >= 1;
+    chrome_left = chrome_left.saturating_sub(usize::from(show_count));
+    let header_rows = if min_header == 0 {
+        0
+    } else {
+        (min_header + chrome_left).min(3)
+    };
+    ChromePlan {
+        show_separator,
+        header_rows,
+        show_count,
+        show_footer,
+    }
+}
+
 /// Draw the panel at `x`, `y` in at most `room` rows. Returns the rows used.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn draw_panel(
@@ -49,6 +117,11 @@ pub(super) fn draw_panel(
 ) -> usize {
     let rows = u16::try_from(room).unwrap_or(u16::MAX);
     if rows == 0 || width == 0 {
+        if let Panel::Session(peek) = panel
+            && let Some(stack) = peek.stack
+        {
+            stack.set_approval_confirm_blocked(true);
+        }
         return 0;
     }
     let mut scratch = Buffer::empty(Rect::new(0, 0, width, rows));
@@ -77,6 +150,19 @@ fn render(
         Panel::External(panel) => panel.now,
         _ => state.now(),
     };
+    let approval_rows = panel_approval_reserved_rows(panel);
+    let chrome = if let Panel::Session(session_panel) = panel
+        && approval_rows > 0
+    {
+        approval_chrome_plan(session_panel, row, height, approval_rows)
+    } else {
+        ChromePlan {
+            show_separator: true,
+            header_rows: height.saturating_sub(3).clamp(1, 3),
+            show_count: true,
+            show_footer: true,
+        }
+    };
     let mut y = 0usize;
     let put = |scratch: &mut Buffer, text: &str, style: Style, y: &mut usize| {
         if *y < height {
@@ -84,29 +170,34 @@ fn render(
             *y += 1;
         }
     };
-    let separator = views.map_or_else(|| SEPARATOR.to_owned(), |v| v.divider_text(SEPARATOR));
-    put(scratch, &separator, theme.dim, &mut y);
-    let header = match (row, key) {
-        (Some(row), _) => header_line(row, now),
-        (None, Some(key)) => format!(
-            "\u{b7} (ended) \u{b7} {} \u{b7} {}",
-            sanitize(&key.profile),
-            sanitize(&key.session_id)
-        ),
-        (None, None) => String::new(),
-    };
-    let header_style = row.map_or(theme.header, |row| theme.row_style(row.state, false));
-    let header = word_wrapped(&sanitize(&header), scratch.area.width);
-    let header_rows = height.saturating_sub(3).clamp(1, 3);
-    for (index, text) in header.iter().take(header_rows).enumerate() {
-        let text = if index + 1 == header_rows && header.len() > header_rows {
-            cut(&format!("{text}…"), width, false)
-        } else {
-            text.clone()
-        };
-        put(scratch, &text, header_style, &mut y);
+    if chrome.show_separator {
+        let separator = views.map_or_else(|| SEPARATOR.to_owned(), |v| v.divider_text(SEPARATOR));
+        put(scratch, &separator, theme.dim, &mut y);
     }
-    if let Panel::Session(panel) = &panel
+    if chrome.header_rows > 0 {
+        let header = match (row, key) {
+            (Some(row), _) => header_line(row, now),
+            (None, Some(key)) => format!(
+                "\u{b7} (ended) \u{b7} {} \u{b7} {}",
+                sanitize(&key.profile),
+                sanitize(&key.session_id)
+            ),
+            (None, None) => String::new(),
+        };
+        let header_style = row.map_or(theme.header, |row| theme.row_style(row.state, false));
+        let header = word_wrapped(&sanitize(&header), scratch.area.width);
+        let header_rows = chrome.header_rows;
+        for (index, text) in header.iter().take(header_rows).enumerate() {
+            let text = if index + 1 == header_rows && header.len() > header_rows {
+                cut(&format!("{text}…"), width, false)
+            } else {
+                text.clone()
+            };
+            put(scratch, &text, header_style, &mut y);
+        }
+    }
+    if chrome.show_count
+        && let Panel::Session(panel) = &panel
         && let Some(counts) = count_line(panel.subagents, panel.background)
     {
         put(scratch, &cut(&counts, width, false), theme.dim, &mut y);
@@ -141,7 +232,8 @@ fn render(
             scratch,
             theme,
             &mut y,
-            height.max(CHROME_ROWS),
+            height,
+            chrome.show_footer,
             views,
         ),
         Panel::External(panel) => external_body(panel, scratch, theme, &mut y, height, views),
@@ -312,6 +404,7 @@ fn header_line(row: &FleetRow, now: f64) -> String {
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn session_body(
     panel: &PeekPanel<'_>,
     row: Option<&FleetRow>,
@@ -319,6 +412,7 @@ fn session_body(
     theme: &FleetTheme,
     y: &mut usize,
     height: usize,
+    show_footer: bool,
     views: Option<&ViewStyles>,
 ) {
     let width = scratch.area.width;
@@ -330,11 +424,13 @@ fn session_body(
         ended_of(session, row)
     };
     let mut footer: Vec<(String, Style)> = Vec::new();
-    if running {
-        footer.push((activity_line(session, usize::from(width)), theme.working));
-    }
-    if let Some(ended) = &ended {
-        footer.push(outcome_line(ended, session, usize::from(width), theme));
+    if show_footer {
+        if running {
+            footer.push((activity_line(session, usize::from(width)), theme.working));
+        }
+        if let Some(ended) = &ended {
+            footer.push(outcome_line(ended, session, usize::from(width), theme));
+        }
     }
     let room = height.saturating_sub(*y).saturating_sub(footer.len());
 
@@ -350,6 +446,8 @@ fn session_body(
             let area = Rect::new(0, u16::try_from(*y).unwrap_or(0), width, width_u16(shown));
             section.render(area, scratch);
             *y += shown;
+        } else if let Some(stack) = panel.stack {
+            stack.set_approval_confirm_blocked(true);
         }
     } else {
         let lines = tail_lines(session, width, ended.is_some(), views);

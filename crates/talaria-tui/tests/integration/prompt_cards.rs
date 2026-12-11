@@ -3191,3 +3191,67 @@ fn replayed_prompt_keys_omit_stale_seconds_on_same_source_epoch() {
         "live approval on same epoch must keep its second count: {live_rows:?}"
     );
 }
+
+#[test]
+fn degenerate_approval_viewport_gates_confirmation_until_critical_lines_fit() {
+    let start = Instant::now();
+    let ready = start + AFTER_GUARD;
+    let cell = standard_approval();
+    let mut stack = PromptStack::new();
+    stack.set_gateway("default", None);
+    stack.sync(Some(MAIN), &[&cell], &[], true, start);
+
+    let render_at = |stack: &PromptStack, width: u16, height: u16| -> Vec<String> {
+        let area = Rect::new(0, 0, width, height);
+        let mut buf = Buffer::empty(area);
+        let section = stack.section().expect("approval card").without_correction();
+        section.render(area, &mut buf);
+        (0..height)
+            .map(|y| {
+                (0..width)
+                    .map(|x| buf[(x, y)].symbol())
+                    .collect::<String>()
+                    .trim_end()
+                    .to_owned()
+            })
+            .collect()
+    };
+
+    // 0-row render hides everything: Enter and digit shortcuts must be gated.
+    let _ = render_at(&stack, 40, 0);
+    consumed(stack.handle_key_without_correction(named(KeyCode::Enter), ready)).nothing();
+    consumed(stack.handle_key_without_correction(ch('3'), ready)).nothing();
+
+    // 1-row render with `once` selected shows only the permanent warning, hiding `once`: Enter gated.
+    let one_row = render_at(&stack, 40, 1);
+    assert!(one_row.join("\n").contains("Always allow"));
+    consumed(stack.handle_key_without_correction(named(KeyCode::Enter), ready)).nothing();
+
+    // 2-row render fits `once` + permanent warning, then opening the note editor and typing text
+    // requires 3 rows so confirmation must be gated at 2 rows.
+    let two_rows = render_at(&stack, 40, 2);
+    assert!(two_rows.join("\n").contains("Allow once"));
+    assert!(two_rows.join("\n").contains("Always allow"));
+    consumed(stack.handle_key_without_correction(named(KeyCode::Tab), ready)).nothing();
+    for c in "inspect42".chars() {
+        consumed(stack.handle_key_without_correction(ch(c), ready)).nothing();
+    }
+    let two_rows_with_note = render_at(&stack, 40, 2);
+    assert!(!two_rows_with_note.join("\n").contains("inspect42"));
+    consumed(stack.handle_key_without_correction(named(KeyCode::Enter), ready)).nothing();
+
+    // Redrawing at 3 rows shows selected choice, permanent warning, and typed note: Enter succeeds.
+    let three_rows = render_at(&stack, 40, 3);
+    let joined = three_rows.join("\n");
+    assert!(joined.contains("Allow once"), "{three_rows:?}");
+    assert!(joined.contains("Always allow"), "{three_rows:?}");
+    assert!(
+        joined.contains("(saved to Hermes config)"),
+        "{three_rows:?}"
+    );
+    assert!(joined.contains("inspect42"), "{three_rows:?}");
+    let (_, choice, note) =
+        consumed(stack.handle_key_without_correction(named(KeyCode::Enter), ready)).approve();
+    assert_eq!(choice, "once");
+    assert_eq!(note.as_deref(), Some("inspect42"));
+}

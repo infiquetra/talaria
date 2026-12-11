@@ -1660,3 +1660,741 @@ fn narrow_fleet_peek_distinguishes_every_selection_and_matches_enter_answer() {
         }
     }
 }
+
+#[test]
+fn narrow_fleet_peek_with_parked_profiles_reserves_approval_choices_and_warning() {
+    use std::collections::BTreeMap;
+    use talaria_tui::prompts::{KeyOutcome, PromptIntent};
+    use talaria_tui::theme::surfaces::ViewStyles;
+
+    let mut sample = row(
+        "default",
+        "s-narrow",
+        "Investigate narrow fleet approval layout with long title",
+        RowState::NeedsYou,
+        Some("anthropic/claude-sonnet"),
+    );
+    sample.cost_usd = None;
+
+    let running_snapshot: CanonicalSnapshot = serde_json::from_value(json!({
+        "session_id": "s-narrow",
+        "stored_session_id": "stored-narrow",
+        "messages": [{"role": "assistant", "text": "waiting for approval"}],
+        "message_count": 1,
+        "running": true,
+        "authority_epoch": 1,
+        "replay_epoch": "epoch-1",
+        "last_sequence": 1,
+        "subscription_id": "sub-1",
+        "revision": 1,
+        "execution_generation": 1,
+        "pending": [],
+        "prompts": [],
+        "info": {"desktop_protocol": "1"}
+    }))
+    .expect("running snapshot");
+    let session = SessionState::from_snapshot(running_snapshot);
+    let cell = PromptCell {
+        id: CellId::new(1),
+        key: PromptKey {
+            session_id: SessionId::new("s-narrow"),
+            prompt_id: "prompt-narrow-parked".to_owned(),
+            execution_generation: 1,
+        },
+        kind: PromptKind::Approval,
+        command: Some("chmod 777 ./notes.txt".to_owned()),
+        description: Some(
+            "Change permissions to world-writable across every file inside the project workspace"
+                .to_owned(),
+        ),
+        question: None,
+        choices: vec![
+            "once".to_owned(),
+            "session".to_owned(),
+            "always".to_owned(),
+            "deny".to_owned(),
+        ],
+        multi_select: false,
+        edit: None,
+        timeout_s: Some(300.0),
+        state: PromptState::Open,
+        sealed: false,
+    };
+
+    let views = ViewStyles::default();
+    let labels = BTreeMap::new();
+    let down = Key {
+        code: KeyCode::Down,
+        mods: Mods::default(),
+        kind: KeyKind::Press,
+    };
+    let enter = Key {
+        code: KeyCode::Enter,
+        mods: Mods::default(),
+        kind: KeyKind::Press,
+    };
+
+    let one_parked = vec![
+        (
+            "default".to_owned(),
+            ProfileStatus::Listed { truncated: false },
+        ),
+        (
+            "parked-a".to_owned(),
+            ProfileStatus::Parked {
+                reason: "home is busy".to_owned(),
+            },
+        ),
+    ];
+    let two_parked = vec![
+        (
+            "default".to_owned(),
+            ProfileStatus::Listed { truncated: false },
+        ),
+        (
+            "parked-a".to_owned(),
+            ProfileStatus::Parked {
+                reason: "home is busy".to_owned(),
+            },
+        ),
+        (
+            "parked-b".to_owned(),
+            ProfileStatus::Parked {
+                reason: "offline".to_owned(),
+            },
+        ),
+    ];
+
+    struct Case<'a> {
+        label: &'a str,
+        width: u16,
+        height: u16,
+        subagents: Option<u32>,
+        profiles: &'a [(String, ProfileStatus)],
+        scope_note: Option<&'a str>,
+    }
+
+    let cases = [
+        Case {
+            label: "40x10+subagent+1parked",
+            width: 40,
+            height: 10,
+            subagents: Some(1),
+            profiles: &one_parked,
+            scope_note: None,
+        },
+        Case {
+            label: "40x10+2parked",
+            width: 40,
+            height: 10,
+            subagents: None,
+            profiles: &two_parked,
+            scope_note: None,
+        },
+        Case {
+            label: "40x10+subagent+2parked+scope",
+            width: 40,
+            height: 10,
+            subagents: Some(1),
+            profiles: &two_parked,
+            scope_note: Some("Showing profile default only."),
+        },
+        Case {
+            label: "40x11+2parked",
+            width: 40,
+            height: 11,
+            subagents: None,
+            profiles: &two_parked,
+            scope_note: None,
+        },
+        Case {
+            label: "40x11+subagent+2parked",
+            width: 40,
+            height: 11,
+            subagents: Some(1),
+            profiles: &two_parked,
+            scope_note: None,
+        },
+    ];
+
+    for Case {
+        label,
+        width,
+        height,
+        subagents,
+        profiles,
+        scope_note,
+    } in cases
+    {
+        let mut state = hold(
+            vec![sample.clone()],
+            profiles.to_vec(),
+            scope_note.map(str::to_owned),
+            None,
+        );
+        let _ = update(
+            &mut state,
+            FleetViewInput::Peek {
+                key: sample.key.clone(),
+                status: PeekStatus::Open {
+                    has_open_prompt: true,
+                    running: true,
+                },
+            },
+            8,
+        );
+        let _ = update(&mut state, FleetViewInput::Action(FleetAction::Answer), 8);
+        assert_eq!(state.focus(), &Focus::Answer);
+
+        let mut rendered_screens: Vec<(&str, Vec<String>, Buffer)> = Vec::new();
+        for (downs, expected_wire, scope_needle) in [
+            (0usize, "once", "Allow once"),
+            (1usize, "session", "for this session"),
+            (2usize, "always", "Always allow"),
+            (3usize, "deny", "Deny"),
+        ] {
+            let start = Instant::now();
+            let ready = start + Duration::from_millis(300);
+            let mut stack = PromptStack::new();
+            stack.set_gateway("default", None);
+            stack.sync_restored(Some("s-narrow"), &[&cell], &[], true, start);
+            for _ in 0..downs {
+                let _ = stack.handle_key_without_correction(down, ready);
+            }
+
+            let area = Rect::new(0, 0, width, height);
+            let mut buf = Buffer::empty(area);
+            FleetView::draw_with_sources_and_theme(
+                &state,
+                Some(PeekPanel {
+                    session: &session,
+                    stack: Some(&stack),
+                    now: NOW,
+                    subagents,
+                    background: None,
+                }),
+                None,
+                area,
+                &mut buf,
+                &FleetTheme::default(),
+                &labels,
+                &views,
+            );
+            let rows: Vec<String> = (0..height)
+                .map(|y| {
+                    (0..width)
+                        .map(|x| buf[(x, y)].symbol().to_owned())
+                        .collect::<String>()
+                        .trim_end()
+                        .to_owned()
+                })
+                .collect();
+            let body_joined = rows[..rows.len() - 1].join("\n");
+
+            let always_selected = expected_wire == "always";
+            let expected_fg = views
+                .inline_warning_choice(always_selected)
+                .fg
+                .expect("warning fg");
+            for needle in ["Always allow", "(saved to Hermes config)"] {
+                let row_y = rows[..rows.len() - 1]
+                    .iter()
+                    .position(|line| line.contains(needle))
+                    .unwrap_or_else(|| {
+                        panic!("{label} ({expected_wire}): missing {needle:?} in {rows:?}")
+                    });
+                let col_x = rows[row_y]
+                    .find(needle)
+                    .map(|byte| rows[row_y][..byte].chars().count() as u16)
+                    .expect("needle col");
+                assert_eq!(
+                    buf[(col_x, row_y as u16)].fg,
+                    expected_fg,
+                    "{label} ({expected_wire}): {needle:?} lost DIALOG_WARNING fg in {rows:?}"
+                );
+                if always_selected {
+                    assert!(
+                        buf[(col_x, row_y as u16)]
+                            .modifier
+                            .contains(Modifier::UNDERLINED),
+                        "{label} ({expected_wire}): permanent selection must be underlined in {rows:?}"
+                    );
+                }
+            }
+
+            assert!(
+                body_joined.contains(scope_needle),
+                "{label} ({expected_wire}): selected choice {scope_needle:?} missing from card body: {rows:?}"
+            );
+
+            match stack.handle_key_without_correction(enter, ready) {
+                KeyOutcome::Consumed {
+                    intent: Some(PromptIntent::Approve { choice, .. }),
+                    ..
+                } => assert_eq!(
+                    choice, expected_wire,
+                    "{label}: Enter submitted {choice:?} instead of displayed {expected_wire:?}"
+                ),
+                _ => panic!("{label} ({expected_wire}): expected Approve outcome"),
+            }
+
+            rendered_screens.push((expected_wire, rows, buf));
+        }
+
+        for i in 0..rendered_screens.len() {
+            for j in (i + 1)..rendered_screens.len() {
+                assert_ne!(
+                    rendered_screens[i].1, rendered_screens[j].1,
+                    "{label}: selections {:?} and {:?} rendered identical text rows: {:?}",
+                    rendered_screens[i].0, rendered_screens[j].0, rendered_screens[i].1
+                );
+                assert_ne!(
+                    rendered_screens[i].2, rendered_screens[j].2,
+                    "{label}: selections {:?} and {:?} rendered identical buffers",
+                    rendered_screens[i].0, rendered_screens[j].0
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn narrow_fleet_note_editor_shows_typed_text_and_matches_enter_note() {
+    use std::collections::BTreeMap;
+    use talaria_tui::prompts::{KeyOutcome, PromptIntent};
+    use talaria_tui::theme::surfaces::ViewStyles;
+
+    let mut sample = row(
+        "default",
+        "s-narrow",
+        "Investigate narrow fleet approval layout with long title",
+        RowState::NeedsYou,
+        Some("anthropic/claude-sonnet"),
+    );
+    sample.cost_usd = None;
+
+    let running_snapshot: CanonicalSnapshot = serde_json::from_value(json!({
+        "session_id": "s-narrow",
+        "stored_session_id": "stored-narrow",
+        "messages": [{"role": "assistant", "text": "waiting for approval"}],
+        "message_count": 1,
+        "running": true,
+        "authority_epoch": 1,
+        "replay_epoch": "epoch-1",
+        "last_sequence": 1,
+        "subscription_id": "sub-1",
+        "revision": 1,
+        "execution_generation": 1,
+        "pending": [],
+        "prompts": [],
+        "info": {"desktop_protocol": "1"}
+    }))
+    .expect("running snapshot");
+    let session = SessionState::from_snapshot(running_snapshot);
+    let cell = PromptCell {
+        id: CellId::new(1),
+        key: PromptKey {
+            session_id: SessionId::new("s-narrow"),
+            prompt_id: "prompt-narrow-note".to_owned(),
+            execution_generation: 1,
+        },
+        kind: PromptKind::Approval,
+        command: Some("chmod 777 ./notes.txt".to_owned()),
+        description: Some(
+            "Change permissions to world-writable across every file inside the project workspace"
+                .to_owned(),
+        ),
+        question: None,
+        choices: vec![
+            "once".to_owned(),
+            "session".to_owned(),
+            "always".to_owned(),
+            "deny".to_owned(),
+        ],
+        multi_select: false,
+        edit: None,
+        timeout_s: Some(300.0),
+        state: PromptState::Open,
+        sealed: false,
+    };
+
+    let views = ViewStyles::default();
+    let labels = BTreeMap::new();
+    let tab = Key {
+        code: KeyCode::Tab,
+        mods: Mods::default(),
+        kind: KeyKind::Press,
+    };
+    let enter = Key {
+        code: KeyCode::Enter,
+        mods: Mods::default(),
+        kind: KeyKind::Press,
+    };
+    let parked = vec![
+        (
+            "default".to_owned(),
+            ProfileStatus::Listed { truncated: false },
+        ),
+        (
+            "parked-a".to_owned(),
+            ProfileStatus::Parked {
+                reason: "home is busy".to_owned(),
+            },
+        ),
+        (
+            "parked-b".to_owned(),
+            ProfileStatus::Parked {
+                reason: "offline".to_owned(),
+            },
+        ),
+    ];
+
+    for (label, width, height, subagents, profiles, scope_note) in [
+        (
+            "40x11-no-subagent",
+            40u16,
+            11u16,
+            None,
+            listed(&["default"]),
+            None,
+        ),
+        (
+            "40x12-1-subagent",
+            40u16,
+            12u16,
+            Some(1u32),
+            listed(&["default"]),
+            None,
+        ),
+        (
+            "40x10-subagent-2parked-scope",
+            40u16,
+            10u16,
+            Some(1u32),
+            parked,
+            Some("Showing profile default only."),
+        ),
+    ] {
+        let mut state = hold(
+            vec![sample.clone()],
+            profiles,
+            scope_note.map(str::to_owned),
+            None,
+        );
+        let _ = update(
+            &mut state,
+            FleetViewInput::Peek {
+                key: sample.key.clone(),
+                status: PeekStatus::Open {
+                    has_open_prompt: true,
+                    running: true,
+                },
+            },
+            8,
+        );
+        let _ = update(&mut state, FleetViewInput::Action(FleetAction::Answer), 8);
+
+        let start = Instant::now();
+        let ready = start + Duration::from_millis(300);
+        let mut stack = PromptStack::new();
+        stack.set_gateway("default", None);
+        stack.sync_restored(Some("s-narrow"), &[&cell], &[], true, start);
+        let _ = stack.handle_key_without_correction(tab, ready);
+
+        let draw_rows = |stack: &PromptStack| -> (Vec<String>, Buffer) {
+            let area = Rect::new(0, 0, width, height);
+            let mut buf = Buffer::empty(area);
+            FleetView::draw_with_sources_and_theme(
+                &state,
+                Some(PeekPanel {
+                    session: &session,
+                    stack: Some(stack),
+                    now: NOW,
+                    subagents,
+                    background: None,
+                }),
+                None,
+                area,
+                &mut buf,
+                &FleetTheme::default(),
+                &labels,
+                &views,
+            );
+            let rows = (0..height)
+                .map(|y| {
+                    (0..width)
+                        .map(|x| buf[(x, y)].symbol().to_owned())
+                        .collect::<String>()
+                        .trim_end()
+                        .to_owned()
+                })
+                .collect();
+            (rows, buf)
+        };
+
+        let (empty_rows, _) = draw_rows(&stack);
+        for ch in "inspect42".chars() {
+            let _ = stack.handle_key_without_correction(
+                Key {
+                    code: KeyCode::Char(ch),
+                    mods: Mods::default(),
+                    kind: KeyKind::Press,
+                },
+                ready,
+            );
+        }
+        let (typed_rows, typed_buf) = draw_rows(&stack);
+        assert_ne!(
+            typed_rows, empty_rows,
+            "{label}: typing into the note editor left the screen unchanged: {typed_rows:?}"
+        );
+        let joined = typed_rows.join("\n");
+        assert!(
+            joined.contains("inspect42"),
+            "{label}: typed note text missing from screen: {typed_rows:?}"
+        );
+        assert!(
+            joined.contains("Allow once"),
+            "{label}: selected scope missing alongside note editor: {typed_rows:?}"
+        );
+        let expected_fg = views.inline_warning_choice(false).fg.expect("warning fg");
+        for needle in ["Always allow", "(saved to Hermes config)"] {
+            let row_y = typed_rows
+                .iter()
+                .position(|line| line.contains(needle))
+                .unwrap_or_else(|| {
+                    panic!("{label}: missing permanent warning {needle:?} in {typed_rows:?}")
+                });
+            let col_x = typed_rows[row_y]
+                .find(needle)
+                .map(|byte| typed_rows[row_y][..byte].chars().count() as u16)
+                .expect("needle col");
+            assert_eq!(typed_buf[(col_x, row_y as u16)].fg, expected_fg);
+        }
+
+        // Returning to choices via Tab still keeps the non-empty note visible before Enter.
+        let _ = stack.handle_key_without_correction(tab, ready);
+        let (retained_rows, _) = draw_rows(&stack);
+        assert!(
+            retained_rows.join("\n").contains("inspect42"),
+            "{label}: non-empty note disappeared after Tab back to choices: {retained_rows:?}"
+        );
+
+        match stack.handle_key_without_correction(enter, ready) {
+            KeyOutcome::Consumed {
+                intent: Some(PromptIntent::Approve { choice, note, .. }),
+                ..
+            } => {
+                assert_eq!(choice, "once", "{label}: wrong choice");
+                assert_eq!(
+                    note.as_deref(),
+                    Some("inspect42"),
+                    "{label}: returned note did not match displayed text"
+                );
+            }
+            _ => panic!("{label}: expected Approve outcome with note"),
+        }
+    }
+}
+
+#[test]
+fn fleet_too_small_or_unready_gates_approval_confirmation_until_redrawn() {
+    use std::collections::BTreeMap;
+    use talaria_tui::prompts::{KeyOutcome, PromptIntent};
+    use talaria_tui::theme::surfaces::ViewStyles;
+
+    let mut sample = row(
+        "default",
+        "s-narrow",
+        "Deploy",
+        RowState::NeedsYou,
+        Some("anthropic/claude-sonnet"),
+    );
+    sample.cost_usd = None;
+    let mut state = hold(vec![sample.clone()], listed(&["default"]), None, None);
+    let _ = update(
+        &mut state,
+        FleetViewInput::Peek {
+            key: sample.key.clone(),
+            status: PeekStatus::Open {
+                has_open_prompt: true,
+                running: true,
+            },
+        },
+        8,
+    );
+    let _ = update(&mut state, FleetViewInput::Action(FleetAction::Answer), 8);
+
+    let session = finished_session();
+    let cell = PromptCell {
+        id: CellId::new(1),
+        key: PromptKey {
+            session_id: SessionId::new("s-narrow"),
+            prompt_id: "prompt-gate".to_owned(),
+            execution_generation: 1,
+        },
+        kind: PromptKind::Approval,
+        command: Some("chmod 777 ./notes.txt".to_owned()),
+        description: Some("world-writable".to_owned()),
+        question: None,
+        choices: vec![
+            "once".to_owned(),
+            "session".to_owned(),
+            "always".to_owned(),
+            "deny".to_owned(),
+        ],
+        multi_select: false,
+        edit: None,
+        timeout_s: Some(300.0),
+        state: PromptState::Open,
+        sealed: false,
+    };
+
+    let start = Instant::now();
+    let ready = start + Duration::from_millis(300);
+    let mut stack = PromptStack::new();
+    stack.set_gateway("default", None);
+    stack.sync_restored(Some("s-narrow"), &[&cell], &[], true, start);
+
+    let views = ViewStyles::default();
+    let labels = BTreeMap::new();
+    let enter = Key {
+        code: KeyCode::Enter,
+        mods: Mods::default(),
+        kind: KeyKind::Press,
+    };
+    let digit_always = Key {
+        code: KeyCode::Char('3'),
+        mods: Mods::default(),
+        kind: KeyKind::Press,
+    };
+
+    // Draw below the supported 40x10 floor: card is hidden, Enter and digit shortcuts are gated.
+    for (width, height) in [(39u16, 10u16), (40u16, 9u16)] {
+        let area = Rect::new(0, 0, width, height);
+        let mut buf = Buffer::empty(area);
+        FleetView::draw_with_sources_and_theme(
+            &state,
+            Some(PeekPanel {
+                session: &session,
+                stack: Some(&stack),
+                now: NOW,
+                subagents: None,
+                background: None,
+            }),
+            None,
+            area,
+            &mut buf,
+            &FleetTheme::default(),
+            &labels,
+            &views,
+        );
+        let joined: String = (0..height)
+            .map(|y| (0..width).map(|x| buf[(x, y)].symbol()).collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            !joined.contains("Enter confirm"),
+            "{width}x{height} must not advertise Enter confirm: {joined:?}"
+        );
+        for key in [enter, digit_always] {
+            match stack.handle_key_without_correction(key, ready) {
+                KeyOutcome::Consumed {
+                    intent: None,
+                    notice: Some(_),
+                    ..
+                } => {}
+                _ => panic!("{width}x{height}: expected gated approval confirmation"),
+            }
+        }
+    }
+
+    // Before the first snapshot, the fleet overlay draws only the loading line, hides the card,
+    // gates confirmation, and does not advertise Enter confirm in the footer.
+    let mut unready = FleetViewState::new(None, NOW);
+    let _ = update(
+        &mut unready,
+        FleetViewInput::Peek {
+            key: sample.key.clone(),
+            status: PeekStatus::Open {
+                has_open_prompt: true,
+                running: true,
+            },
+        },
+        8,
+    );
+    let _ = update(&mut unready, FleetViewInput::Action(FleetAction::Answer), 8);
+    let area = Rect::new(0, 0, 40, 10);
+    let mut buf = Buffer::empty(area);
+    FleetView::draw_with_sources_and_theme(
+        &unready,
+        Some(PeekPanel {
+            session: &session,
+            stack: Some(&stack),
+            now: NOW,
+            subagents: None,
+            background: None,
+        }),
+        None,
+        area,
+        &mut buf,
+        &FleetTheme::default(),
+        &labels,
+        &views,
+    );
+    let unready_rows: Vec<String> = (0..10)
+        .map(|y| {
+            (0..40)
+                .map(|x| buf[(x, y)].symbol().to_owned())
+                .collect::<String>()
+                .trim_end()
+                .to_owned()
+        })
+        .collect();
+    assert!(
+        !unready_rows.join("\n").contains("Enter confirm"),
+        "unready fleet overlay must not advertise Enter confirm: {unready_rows:?}"
+    );
+    assert!(
+        unready_rows
+            .last()
+            .expect("footer")
+            .contains("Resize to confirm"),
+        "blocked Answer footer should direct operator to resize: {unready_rows:?}"
+    );
+    match stack.handle_key_without_correction(enter, ready) {
+        KeyOutcome::Consumed {
+            intent: None,
+            notice: Some(_),
+            ..
+        } => {}
+        _ => panic!("unready fleet overlay must gate approval confirmation"),
+    }
+
+    // Resizing to 40x10 and redrawing shows the card and re-enables confirmation.
+    let area = Rect::new(0, 0, 40, 10);
+    let mut buf = Buffer::empty(area);
+    FleetView::draw_with_sources_and_theme(
+        &state,
+        Some(PeekPanel {
+            session: &session,
+            stack: Some(&stack),
+            now: NOW,
+            subagents: None,
+            background: None,
+        }),
+        None,
+        area,
+        &mut buf,
+        &FleetTheme::default(),
+        &labels,
+        &views,
+    );
+    match stack.handle_key_without_correction(enter, ready) {
+        KeyOutcome::Consumed {
+            intent: Some(PromptIntent::Approve { choice, .. }),
+            ..
+        } => assert_eq!(choice, "once"),
+        _ => panic!("expected Enter to confirm after redrawing at 40x10"),
+    }
+}
