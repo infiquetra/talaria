@@ -1,0 +1,886 @@
+//! The Agent Client Protocol bridge as seen by an editor and a Hermes gateway.
+
+use std::fs::{self, File};
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
+use std::sync::mpsc::{self, Receiver};
+use std::time::{Duration, Instant};
+
+use capabilities_fixture::mock_gateway::{
+    SESSION_ID, Seen, StandaloneGateway, recorded_create_snapshot, stream_tool_payloads,
+};
+use serde_json::{Value, json};
+
+#[path = "../../talaria-app/tests/support/capabilities_fixture.rs"]
+mod capabilities_fixture;
+mod support;
+
+const WAIT: Duration = Duration::from_secs(10);
+const CWD: &str = "/work/proj";
+
+struct Editor {
+    child: Child,
+    stdin: Option<ChildStdin>,
+    stdout: Receiver<Vec<u8>>,
+    stderr: PathBuf,
+    frames: Vec<Value>,
+}
+
+impl Editor {
+    fn spawn(home: &Path, mut command: Command) -> Self {
+        let stderr = home.join("editor-stderr");
+        let mut child = command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(File::create(&stderr).expect("capture editor stderr"))
+            .spawn()
+            .expect("launch talaria acp serve");
+        let stdin = child.stdin.take().expect("editor input pipe");
+        let mut stdout = BufReader::new(child.stdout.take().expect("editor output pipe"));
+        let (sender, receiver) = mpsc::channel();
+        std::thread::spawn(move || {
+            loop {
+                let mut line = Vec::new();
+                if stdout
+                    .read_until(b'\n', &mut line)
+                    .expect("read editor output")
+                    == 0
+                {
+                    break;
+                }
+                if sender.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        Self {
+            child,
+            stdin: Some(stdin),
+            stdout: receiver,
+            stderr,
+            frames: Vec::new(),
+        }
+    }
+
+    fn diagnostics(&self) -> String {
+        fs::read_to_string(&self.stderr).expect("read editor stderr")
+    }
+
+    fn send_line(&mut self, line: &str) {
+        let sent = writeln!(self.stdin.as_mut().expect("open editor input"), "{line}");
+        assert!(
+            sent.is_ok(),
+            "writing editor input: {sent:?}; {}",
+            self.diagnostics()
+        );
+    }
+
+    fn send(&mut self, frame: Value) {
+        self.send_line(&frame.to_string());
+    }
+
+    fn request(&mut self, id: u64, method: &str, params: Value) {
+        self.send(json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}));
+    }
+
+    fn close_input(&mut self) {
+        self.stdin.take();
+    }
+
+    fn parse(&mut self, line: &[u8]) -> Value {
+        let frame: Value = serde_json::from_slice(line).unwrap_or_else(|error| {
+            panic!(
+                "stdout does not carry a JSON-RPC frame: {error}; {:?}",
+                String::from_utf8_lossy(line)
+            )
+        });
+        assert_eq!(
+            line.last(),
+            Some(&b'\n'),
+            "stdout frame lacks a newline: {frame}"
+        );
+        assert_eq!(frame["jsonrpc"], "2.0", "stdout frame: {frame}");
+        if let Some(method) = frame["method"].as_str() {
+            assert!(
+                !method.starts_with("fs/") && !method.starts_with("terminal/"),
+                "the bridge requested local editor powers: {frame}"
+            );
+        } else {
+            assert!(
+                frame.get("id").is_some(),
+                "stdout response has no id: {frame}"
+            );
+            assert_ne!(
+                frame.get("result").is_some(),
+                frame.get("error").is_some(),
+                "stdout response: {frame}"
+            );
+        }
+        self.frames.push(frame.clone());
+        frame
+    }
+
+    fn until(&mut self, description: &str, predicate: impl Fn(&Value) -> bool) -> Value {
+        let deadline = Instant::now() + WAIT;
+        loop {
+            let line = self
+                .stdout
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .unwrap_or_else(|error| {
+                    panic!(
+                        "waiting for {description}: {error}; stderr: {}; frames: {:?}",
+                        self.diagnostics(),
+                        self.frames
+                    )
+                });
+            let frame = self.parse(&line);
+            if predicate(&frame) {
+                return frame;
+            }
+        }
+    }
+
+    fn response(&mut self, id: u64) -> Value {
+        self.until(&format!("response to request {id}"), |frame| {
+            frame.get("method").is_none() && frame["id"] == id
+        })
+    }
+
+    fn result(&mut self, id: u64) -> Value {
+        let frame = self.response(id);
+        assert!(frame["result"].is_object(), "request {id} failed: {frame}");
+        frame["result"].clone()
+    }
+
+    fn server_request(&mut self, method: &str) -> Value {
+        self.until(method, |frame| {
+            frame["method"] == method && frame.get("id").is_some()
+        })
+    }
+
+    fn initialize(&mut self, elicitation: bool) {
+        // ACP uses version 1 framing. The preview elicitation method is opt-in.
+        let capabilities = if elicitation {
+            json!({"elicitation": {"form": {}}})
+        } else {
+            json!({})
+        };
+        self.request(
+            1,
+            "initialize",
+            json!({"protocolVersion": 1, "clientCapabilities": capabilities}),
+        );
+        let result = self.result(1);
+        assert_eq!(result["protocolVersion"], 1);
+        assert_eq!(result["agentCapabilities"]["loadSession"], true);
+    }
+
+    fn new_session(&mut self) -> Value {
+        self.request(2, "session/new", json!({"cwd": CWD, "mcpServers": []}));
+        self.result(2)
+    }
+
+    fn prompt(&mut self, id: u64, session_id: &str, text: &str) {
+        self.request(
+            id,
+            "session/prompt",
+            json!({
+                "sessionId": session_id,
+                "prompt": [{"type": "text", "text": text}],
+            }),
+        );
+    }
+
+    fn finish(&mut self) -> ExitStatus {
+        // Leave stdin in its current state so fail-fast tests prove exit with a live editor pipe.
+        let deadline = Instant::now() + WAIT;
+        let status = loop {
+            if let Some(status) = self.child.try_wait().expect("wait for editor process") {
+                break status;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "talaria acp serve did not exit; {}",
+                self.diagnostics()
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        // Read until the stdout pipe closes, including frames that followed the final response.
+        loop {
+            match self.stdout.recv_timeout(WAIT) {
+                Ok(line) => {
+                    self.parse(&line);
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                Err(error) => panic!("editor stdout did not close: {error}"),
+            }
+        }
+        status
+    }
+
+    fn disconnect(&mut self) {
+        self.close_input();
+        assert!(self.finish().success(), "{}", self.diagnostics());
+    }
+}
+
+impl Drop for Editor {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+struct Rig {
+    gateway: StandaloneGateway,
+    home: tempfile::TempDir,
+}
+
+impl Rig {
+    fn new() -> Self {
+        let home = tempfile::tempdir().expect("isolated editor home");
+        let gateway = StandaloneGateway::start(home.path());
+        gateway.set_session_create_descriptor(
+            &["cli", "tui", "acp"],
+            &[
+                "source",
+                "request_id",
+                "cwd",
+                "model",
+                "provider",
+                "reasoning",
+            ],
+        );
+        Self { gateway, home }
+    }
+
+    fn home(&self) -> &Path {
+        self.home.path()
+    }
+
+    fn flights(&self) -> PathBuf {
+        self.home().join("flights")
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
+        let mut command = support::talaria(args, self.home());
+        command
+            .env("TALARIA_CONFIG_DIR", self.home())
+            .env("TALARIA_FLIGHT_DIR", self.flights());
+        command
+    }
+
+    fn editor(&self, elicitation: bool) -> Editor {
+        let mut editor = Editor::spawn(
+            self.home(),
+            self.command(&["acp", "serve", "--profile", "fixture"]),
+        );
+        editor.initialize(elicitation);
+        editor
+    }
+
+    fn seen(&self, method: &str, index: usize) -> Seen {
+        self.gateway
+            .wait_request(method, index, WAIT)
+            .unwrap_or_else(|| panic!("Hermes never read {method} request {index}"))
+    }
+
+    fn complete(&self, admission: &str, outcome: &str, text: &str) {
+        self.gateway.block_on(self.gateway.send_stream_event(
+            "message.complete",
+            admission,
+            1,
+            json!({
+                "admission_id": admission,
+                "content": text,
+                "outcome": outcome,
+                "status": if outcome == "cancelled" { "interrupted" } else { "completed" },
+            }),
+        ));
+    }
+
+    fn approval(&self, prompt_id: &str, timeout_s: f64) {
+        self.gateway
+            .block_on(self.gateway.approval_request_with(json!({
+                "kind": "approval",
+                "prompt_id": prompt_id,
+                "execution_generation": 1,
+                "command": "ls -a",
+                "description": "List the fixture folder",
+                "choices": ["once", "deny", "session", "always"],
+                "timeout_s": timeout_s,
+            })));
+    }
+
+    fn assert_decision(&self, index: usize, prompt_id: &str, choice: &str) {
+        assert_eq!(
+            self.seen("approval.respond", index).params,
+            json!({
+                "session_id": SESSION_ID,
+                "execution_generation": 1,
+                "prompt_id": prompt_id,
+                "choice": choice,
+            })
+        );
+    }
+
+    fn request_from_gateway(&self, method: &str, params: Value) -> String {
+        self.gateway
+            .block_on(self.gateway.server_request_with(method, params))
+    }
+
+    fn reply_to_gateway(&self, id: &str) -> Seen {
+        assert!(
+            self.gateway
+                .wait_until(WAIT, |mock| !mock.answers_for(id).is_empty()),
+            "Hermes never received a reply to {id}"
+        );
+        let answers = self.gateway.answers_for(id);
+        assert_eq!(answers.len(), 1, "Hermes received multiple replies to {id}");
+        answers.into_iter().next().expect("one reply")
+    }
+
+    fn inspect_flight(&self, flight: &str) {
+        let output = support::captured(
+            self.command(&[
+                "flight",
+                "summary",
+                flight,
+                "--json",
+                "--flight-dir",
+                self.flights().to_str().unwrap(),
+            ]),
+            WAIT,
+        );
+        assert!(
+            output.status.success(),
+            "flight summary {flight}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let summary: Value = serde_json::from_slice(&output.stdout).expect("JSON flight summary");
+        assert_eq!(summary["flight_id"], flight);
+        assert!(
+            summary["event_count"].as_u64().unwrap_or_default() > 0,
+            "{summary}"
+        );
+        assert_eq!(summary["truncated_tail"], false);
+    }
+}
+
+fn session_id(result: &Value) -> &str {
+    result["sessionId"]
+        .as_str()
+        .filter(|id| !id.is_empty())
+        .expect("editor session id")
+}
+
+fn assert_metadata<'a>(result: &'a Value, hermes_id: &str) -> &'a str {
+    let meta = result["_meta"].as_object().expect("bridge metadata");
+    assert_eq!(meta.len(), 2, "unexpected bridge metadata: {meta:?}");
+    assert_eq!(meta.get("hermes_session_id"), Some(&json!(hermes_id)));
+    meta.get("flight_id")
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty())
+        .expect("flight id")
+}
+
+fn update<'a>(frame: &'a Value, session: &str) -> Option<&'a Value> {
+    (frame["method"] == "session/update" && frame["params"]["sessionId"] == session)
+        .then(|| &frame["params"]["update"])
+}
+
+fn chunk<'a>(frame: &'a Value, session: &str) -> Option<&'a str> {
+    let update = update(frame, session)?;
+    if update["sessionUpdate"] == "agent_message_chunk" && update["content"]["type"] == "text" {
+        return update["content"]["text"].as_str();
+    }
+    None
+}
+
+fn select_permission(editor: &mut Editor, request: &Value, kind: &str) -> Value {
+    let option = request["params"]["options"]
+        .as_array()
+        .expect("permission options")
+        .iter()
+        .find(|option| option["kind"] == kind)
+        .expect("requested permission option");
+    let option_id = option["optionId"].as_str().expect("option id");
+    editor.send(json!({
+        "jsonrpc": "2.0", "id": request["id"],
+        "result": {"outcome": {"outcome": "selected", "optionId": option_id}},
+    }));
+    option.clone()
+}
+
+#[test]
+fn v1_session_new_load_prompt_updates_and_cancel_link_to_an_inspectable_flight() {
+    let rig = Rig::new();
+    let mut editor = rig.editor(false);
+    let created = editor.new_session();
+    let flight = assert_metadata(&created, SESSION_ID);
+    assert_eq!(rig.gateway.created_sessions(), [SESSION_ID]);
+
+    editor.request(
+        3,
+        "session/load",
+        json!({"sessionId": SESSION_ID, "cwd": CWD, "mcpServers": []}),
+    );
+    let loaded = editor.result(3);
+    let loaded_flight = assert_metadata(&loaded, SESSION_ID);
+    assert_eq!(
+        rig.seen("session.resume", 0).params["session_id"],
+        SESSION_ID
+    );
+
+    let session = session_id(&created);
+    editor.prompt(4, session, "List the fixture folder");
+    let submit = rig.seen("prompt.submit", 0);
+    assert_eq!(submit.params["session_id"], SESSION_ID);
+    assert_eq!(submit.params["text"], "List the fixture folder");
+    assert_ne!(submit.params["unattended"], true);
+    assert!(submit.params.get("hermes_launched").is_none());
+
+    let gateway = &rig.gateway;
+    let (tool_start, tool_complete) = stream_tool_payloads();
+    gateway.block_on(async {
+        gateway.send_event("message.start", json!({})).await;
+        gateway
+            .send_event(
+                "message.delta",
+                json!({"text": "This is the fixture reply."}),
+            )
+            .await;
+        gateway.send_event("tool.start", tool_start).await;
+        gateway.send_event("tool.complete", tool_complete).await;
+    });
+    rig.complete("adm-1", "completed", "This is the fixture reply.");
+    let completed = editor.result(4);
+    assert_eq!(completed["stopReason"], "end_turn");
+    let prompt_flight = assert_metadata(&completed, SESSION_ID);
+    assert!(
+        editor
+            .frames
+            .iter()
+            .any(|frame| chunk(frame, session) == Some("This is the fixture reply."))
+    );
+    for kind in ["tool_call", "tool_call_update"] {
+        assert!(
+            editor
+                .frames
+                .iter()
+                .filter_map(|frame| update(frame, session))
+                .any(|update| {
+                    update["sessionUpdate"] == kind && update["toolCallId"] == "call_1"
+                }),
+            "missing {kind}: {:?}",
+            editor.frames
+        );
+    }
+
+    editor.prompt(5, session, "Stop this turn");
+    let submit = rig.seen("prompt.submit", 1);
+    assert_ne!(submit.params["unattended"], true);
+    assert!(submit.params.get("hermes_launched").is_none());
+    editor.send(
+        json!({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": session}}),
+    );
+    assert!(
+        gateway.wait_until(WAIT, |mock| {
+            ["session.interrupt", "prompt.cancel"].iter().any(|method| {
+                mock.requests(method)
+                    .iter()
+                    .any(|call| call.params["session_id"] == SESSION_ID)
+            })
+        }),
+        "editor cancel did not reach Hermes"
+    );
+    rig.complete("adm-2", "cancelled", "");
+    let cancelled = editor.result(5);
+    assert_eq!(cancelled["stopReason"], "cancelled");
+    let cancelled_flight = assert_metadata(&cancelled, SESSION_ID);
+    editor.disconnect();
+    assert_eq!(gateway.submissions().len(), 2);
+    gateway.assert_no_violations();
+    for linked in [flight, loaded_flight, prompt_flight, cancelled_flight] {
+        rig.inspect_flight(linked);
+    }
+}
+
+#[test]
+fn approvals_round_trip_and_the_always_option_names_permanent_effect() {
+    let rig = Rig::new();
+    let mut editor = rig.editor(false);
+    let created = editor.new_session();
+    editor.prompt(3, session_id(&created), "Ask before running the tool");
+    rig.seen("prompt.submit", 0);
+    for (index, (prompt_id, kind, choice)) in [
+        ("approval-once", "allow_once", "once"),
+        ("approval-always", "allow_always", "always"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        rig.approval(prompt_id, 5.0);
+        let request = editor.server_request("session/request_permission");
+        assert_eq!(request["params"]["sessionId"], session_id(&created));
+        let option = select_permission(&mut editor, &request, kind);
+        if choice == "always" {
+            assert!(
+                option["name"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_lowercase()
+                    .contains("permanent"),
+                "{option}"
+            );
+        }
+        rig.assert_decision(index, prompt_id, choice);
+    }
+    rig.complete("adm-1", "completed", "The tool finished.");
+    assert_eq!(editor.result(3)["stopReason"], "end_turn");
+    editor.disconnect();
+    assert_eq!(rig.gateway.requests("approval.respond").len(), 2);
+}
+
+#[test]
+fn permission_error_timeout_and_editor_disconnect_deny_hermes() {
+    let rig = Rig::new();
+    let mut editor = rig.editor(false);
+    let created = editor.new_session();
+    editor.prompt(3, session_id(&created), "Ask before running the tool");
+    rig.seen("prompt.submit", 0);
+
+    rig.approval("editor-error", 5.0);
+    let request = editor.server_request("session/request_permission");
+    editor.send(json!({"jsonrpc": "2.0", "id": request["id"], "error": {
+        "code": -32603, "message": "Editor could not display the permission dialog",
+    }}));
+    rig.assert_decision(0, "editor-error", "deny");
+
+    rig.approval("editor-timeout", 0.5);
+    editor.server_request("session/request_permission");
+    rig.assert_decision(1, "editor-timeout", "deny");
+
+    rig.approval("editor-disconnect", 5.0);
+    editor.server_request("session/request_permission");
+    editor.close_input();
+    rig.assert_decision(2, "editor-disconnect", "deny");
+    assert!(editor.finish().success(), "{}", editor.diagnostics());
+    assert_eq!(rig.gateway.requests("approval.respond").len(), 3);
+}
+
+#[test]
+fn another_viewer_settles_approval_before_the_editor_responds() {
+    let rig = Rig::new();
+    let mut editor = rig.editor(false);
+    let created = editor.new_session();
+    let session = session_id(&created);
+    editor.prompt(3, session, "Ask before running the tool");
+    rig.seen("prompt.submit", 0);
+    rig.approval("settled-elsewhere", 5.0);
+    let request = editor.server_request("session/request_permission");
+
+    // The fixture emits the authority event that a second viewer's answer would cause.
+    rig.gateway.block_on(async {
+        rig.gateway.approval_settled("settled-elsewhere", 1).await;
+        rig.gateway
+            .send_event(
+                "message.delta",
+                json!({"text": "The other viewer answered."}),
+            )
+            .await;
+    });
+    editor.until("the update after external settlement", |frame| {
+        chunk(frame, session) == Some("The other viewer answered.")
+    });
+    select_permission(&mut editor, &request, "allow_once");
+    rig.complete("adm-1", "completed", "The other viewer answered.");
+    assert_eq!(editor.result(3)["stopReason"], "end_turn");
+    editor.disconnect();
+    assert!(
+        rig.gateway.requests("approval.respond").is_empty(),
+        "late editor answer reached Hermes"
+    );
+    assert!(
+        editor
+            .frames
+            .iter()
+            .all(|frame| frame.get("error").is_none()),
+        "{:?}",
+        editor.frames
+    );
+}
+
+#[test]
+fn reconnect_replays_a_missed_chunk_without_repeating_the_delivered_chunk() {
+    let rig = Rig::new();
+    let mut editor = rig.editor(false);
+    let created = editor.new_session();
+    let session = session_id(&created);
+    editor.prompt(3, session, "Stream across a reconnect");
+    let submitted = rig.seen("prompt.submit", 0);
+    let gateway = &rig.gateway;
+    let seq = gateway.block_on(async {
+        gateway.send_event("message.start", json!({})).await;
+        gateway
+            .send_event("message.delta", json!({"text": "Before reconnect. "}))
+            .await
+    });
+    editor.until("the first streamed chunk", |frame| {
+        chunk(frame, session) == Some("Before reconnect. ")
+    });
+
+    let snapshot = recorded_create_snapshot();
+    let epoch = &snapshot["replay_epoch"];
+    let event = |seq, text| {
+        json!({
+            "type": "message.delta", "session_id": SESSION_ID, "seq": seq, "replay_epoch": epoch,
+            "authority_epoch": 1, "execution_generation": 1, "admission_id": "adm-1",
+            "payload": {"text": text},
+        })
+    };
+    // Include a duplicate sequence on purpose, along with a chunk only available from replay.
+    gateway.push_method_result("session.events.since", json!({
+        "events": [event(seq, "Before reconnect. "), event(seq + 1, "Missed while disconnected.")],
+        "latest_seq": seq + 1, "last_sequence": seq + 1, "epoch": epoch, "replay_epoch": epoch,
+        "truncated": false, "snapshot_required": false, "count": 2,
+    }));
+    gateway.block_on(gateway.kill_connection());
+    let resumed = rig.seen("session.resume", 0);
+    let replay = rig.seen("session.events.since", 0);
+    assert_ne!(resumed.connection, submitted.connection);
+    assert_eq!(replay.connection, resumed.connection);
+    assert_eq!(replay.params["session_id"], SESSION_ID);
+    assert_eq!(replay.params["last_sequence"], seq);
+    editor.until("the replayed chunk", |frame| {
+        chunk(frame, session) == Some("Missed while disconnected.")
+    });
+
+    gateway.block_on(gateway.send_event_params(event(seq + 1, "Missed while disconnected.")));
+    rig.complete(
+        "adm-1",
+        "completed",
+        "Before reconnect. Missed while disconnected.",
+    );
+    let completed = editor.result(3);
+    assert_eq!(completed["stopReason"], "end_turn");
+    assert_metadata(&completed, SESSION_ID);
+    editor.disconnect();
+    let chunks: Vec<_> = editor
+        .frames
+        .iter()
+        .filter_map(|frame| chunk(frame, session))
+        .collect();
+    assert_eq!(chunks, ["Before reconnect. ", "Missed while disconnected."]);
+    assert_eq!(
+        gateway.submissions().len(),
+        1,
+        "reconnect submitted the editor's prompt again"
+    );
+}
+
+#[test]
+fn masked_hermes_requests_get_method_not_found_and_a_plain_notice() {
+    let rig = Rig::new();
+    let mut editor = rig.editor(false);
+    let created = editor.new_session();
+    let session = session_id(&created);
+    for method in ["sudo", "secret", "vault.code", "vault.unlock_prompt"] {
+        let id = rig.request_from_gateway(method, json!({}));
+        let answer = rig.reply_to_gateway(&id);
+        assert!(answer.is_error, "{method}: {:?}", answer.raw);
+        assert_eq!(answer.params["code"], -32601, "{method}");
+        editor.until("a plain notice about the masked input", |frame| {
+            chunk(frame, session).is_some_and(|text| {
+                let lower = text.to_lowercase();
+                lower.contains("masked")
+                    || lower.contains("password")
+                    || lower.contains("secret")
+                    || lower.contains("sudo")
+                    || lower.contains("vault")
+            })
+        });
+    }
+    editor.disconnect();
+    assert!(
+        editor.frames.iter().all(|frame| {
+            frame["method"] != "session/request_permission"
+                && frame["method"] != "elicitation/create"
+        }),
+        "masked request reached an editor input dialog: {:?}",
+        editor.frames
+    );
+    rig.gateway.assert_no_duplicate_answers();
+}
+
+fn free_text_question() -> Value {
+    json!({"qid": "label", "question": "What label should be used?"})
+}
+
+fn region_question() -> Value {
+    json!({"qid": "region", "question": "Which region?", "choices": ["east", "west"]})
+}
+
+#[test]
+fn v1_refuses_free_text_and_multiple_questions_with_a_session_notice() {
+    let rig = Rig::new();
+    let mut editor = rig.editor(false);
+    let created = editor.new_session();
+    let session = session_id(&created);
+    let single_choice_question =
+        json!({"qid": "format", "question": "Which format?", "choices": ["short", "long"]});
+    for questions in [
+        json!([free_text_question()]),
+        json!([region_question(), single_choice_question]),
+    ] {
+        let id = rig.request_from_gateway("clarify", json!({"questions": questions}));
+        let answer = rig.reply_to_gateway(&id);
+        assert!(answer.is_error, "{:?}", answer.raw);
+        assert_eq!(answer.params["code"], -32601);
+        editor.until(
+            "a plain notice about the unsupported clarification",
+            |frame| {
+                chunk(frame, session).is_some_and(|text| {
+                    let lower = text.to_lowercase();
+                    lower.contains("clarif")
+                        || lower.contains("elicitation")
+                        || lower.contains("question")
+                })
+            },
+        );
+    }
+    editor.disconnect();
+    assert!(
+        editor.frames.iter().all(|frame| {
+            frame["method"] != "session/request_permission"
+                && frame["method"] != "elicitation/create"
+        }),
+        "unsupported clarification reached an editor input dialog: {:?}",
+        editor.frames
+    );
+    rig.gateway.assert_no_duplicate_answers();
+}
+
+#[test]
+fn negotiated_elicitation_maps_free_text_and_multiple_answers_back_to_hermes() {
+    let rig = Rig::new();
+    let mut editor = rig.editor(true);
+    let created = editor.new_session();
+    let id = rig.request_from_gateway(
+        "clarify",
+        json!({"questions": [free_text_question(), region_question()]}),
+    );
+    let request = editor.server_request("elicitation/create");
+    let params = &request["params"];
+    assert_eq!(params["mode"], "form");
+    assert_eq!(params["sessionId"], session_id(&created));
+    let properties = &params["requestedSchema"]["properties"];
+    assert_eq!(properties.as_object().expect("elicitation fields").len(), 2);
+    assert_eq!(properties["label"]["type"], "string");
+    assert_eq!(properties["region"]["type"], "string");
+    assert_eq!(properties["region"]["enum"], json!(["east", "west"]));
+    let answers = json!({"label": "Release candidate", "region": "west"});
+    editor.send(json!({"jsonrpc": "2.0", "id": request["id"], "result": {
+        "action": "accept", "content": answers,
+    }}));
+    let answer = rig.reply_to_gateway(&id);
+    assert!(!answer.is_error, "{:?}", answer.raw);
+    assert_eq!(answer.params["answers"], answers);
+    editor.disconnect();
+    rig.gateway.assert_no_duplicate_answers();
+}
+
+#[test]
+fn malformed_and_overlong_input_receive_protocol_errors_and_the_editor_can_continue() {
+    let rig = Rig::new();
+    let mut editor = rig.editor(false);
+    editor.send_line("{bad json}");
+    let parse_error = editor.until("a JSON parse error", |frame| frame.get("error").is_some());
+    assert!(parse_error["id"].is_null());
+    assert_eq!(parse_error["error"]["code"], -32700);
+    editor.request(2, "test/unknown", json!({}));
+    assert_eq!(editor.response(2)["error"]["code"], -32601);
+
+    // More than the existing ACP transport's four-mebibyte maximum, even before JSON framing.
+    let padding = "x".repeat(4 * 1024 * 1024 + 1);
+    editor.request(3, "test/unknown", json!({"padding": padding}));
+    let refusal = editor.until("an overlong input error", |frame| {
+        frame.get("error").is_some()
+    });
+    let message = refusal["error"]["message"]
+        .as_str()
+        .expect("overlong input error message");
+    let lower = message.to_lowercase();
+    assert!(
+        lower.contains("limit") || lower.contains("maximum") || lower.contains("exceed"),
+        "{refusal}"
+    );
+    assert!(
+        message.chars().any(|c| c.is_ascii_digit()),
+        "the error does not state the limit: {refusal}"
+    );
+
+    let created = editor.new_session();
+    assert_metadata(&created, SESSION_ID);
+    editor.disconnect();
+}
+
+#[test]
+fn choosing_both_a_local_profile_and_a_remote_is_a_usage_error() {
+    let rig = Rig::new();
+    let command = rig.command(&["acp", "serve", "--profile", "fixture", "--remote", "work"]);
+    let mut editor = Editor::spawn(rig.home(), command);
+    assert_eq!(editor.finish().code(), Some(2));
+    assert!(
+        editor.frames.is_empty(),
+        "usage output reached editor stdout: {:?}",
+        editor.frames
+    );
+    let diagnostics = editor.diagnostics();
+    assert!(
+        diagnostics.contains("--profile") && diagnostics.contains("--remote"),
+        "{diagnostics}"
+    );
+    assert!(rig.gateway.control_requests().is_empty());
+}
+
+#[test]
+fn signed_out_remote_exits_with_a_login_hint_while_editor_input_is_open() {
+    let rig = Rig::new();
+    fs::write(
+        rig.home().join("remotes.toml"),
+        format!("[remotes.work]\nurl = {:?}\n", rig.gateway.api_origin()),
+    )
+    .expect("write remote fixture");
+    let marker = rig.home().join("browser-opened");
+    let browser = rig.home().join("browser");
+    fs::write(&browser, "#!/bin/sh\nprintf opened > \"$BROWSER_MARKER\"\n")
+        .expect("write browser stand-in");
+    fs::set_permissions(&browser, fs::Permissions::from_mode(0o700))
+        .expect("make stand-in executable");
+    fs::hard_link(&browser, rig.home().join("xdg-open")).expect("intercept xdg-open");
+    fs::hard_link(&browser, rig.home().join("open")).expect("intercept open");
+    let mut command = rig.command(&["acp", "serve", "--remote", "work"]);
+    command
+        .env("BROWSER", &browser)
+        .env("BROWSER_MARKER", &marker)
+        .env("PATH", rig.home());
+    let mut editor = Editor::spawn(rig.home(), command);
+    let status = editor.finish();
+    assert!(status.code().is_some_and(|code| code != 0));
+    assert!(
+        editor.frames.is_empty(),
+        "startup output reached editor stdout: {:?}",
+        editor.frames
+    );
+    assert!(
+        editor.diagnostics().contains("talaria remote login work"),
+        "{}",
+        editor.diagnostics()
+    );
+    assert!(!marker.exists(), "the command opened a browser");
+    assert_eq!(rig.gateway.websocket_connections(), 0);
+    assert!(rig.gateway.control_requests().is_empty());
+}
