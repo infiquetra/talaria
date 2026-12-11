@@ -239,6 +239,7 @@ fn draw(file: &ThemeFile) -> vt100::Parser {
             result: None,
             diff: None,
             duration_s: None,
+            confirmed_approvals_off: None,
         },
         &ToolRenderOptions {
             width: 100,

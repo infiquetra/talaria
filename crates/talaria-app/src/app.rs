@@ -2525,6 +2525,9 @@ pub enum AppEffect {
         call: talaria_core::rewind::Call,
     },
     CommitLines(Vec<String>),
+    /// Display-only lines committed to the terminal without writing their contents to the
+    /// local flight recorder (used by `/permissions log`).
+    CommitUnrecordedLines(Vec<String>),
     /// Read the context or the usage of the open session.
     ContextRead {
         action: LocalAction,
@@ -7320,13 +7323,26 @@ pub(crate) fn permissions(state: &mut AppState, input: PermissionsInput) -> Vec<
             effect => Some(AppEffect::Permissions(effect)),
         })
         .collect();
-    if let Some(opened) = state.opened.as_mut()
-        && let Some(perms) = state.permissions.as_ref()
-        && perms.session_id() == Some(opened.session_id.as_str())
-    {
-        opened
-            .state
-            .set_approval_mode(*perms.profile(), *perms.session_off());
+    if let Some(perms) = state.permissions.as_ref() {
+        let profile_reading = *perms.profile();
+        let session_reading = *perms.session_off();
+        let perms_session = perms.session_id();
+        if let Some(opened) = state.opened.as_mut()
+            && state.opened_profile.as_deref().unwrap_or(&state.profile) == state.profile
+        {
+            if perms_session == Some(opened.session_id.as_str()) {
+                opened
+                    .state
+                    .set_approval_mode(profile_reading, session_reading);
+            } else {
+                opened.state.set_profile_approval_mode(profile_reading);
+            }
+        }
+        for (key, retained) in &mut state.retained_sessions {
+            if key.profile == state.profile {
+                retained.state.set_profile_approval_mode(profile_reading);
+            }
+        }
     }
     if let Some((session_id, sent)) = bypass {
         effects.extend(automation_event(
@@ -7360,7 +7376,9 @@ fn permissions_command(state: &mut AppState, argument: &str) -> Vec<AppEffect> {
                 Some(opened) => opened.state.permissions_log(),
                 None => "No session is open, so there is no permissions log to show.".to_owned(),
             };
-            vec![notice_lines(&text)]
+            vec![AppEffect::CommitUnrecordedLines(
+                text.lines().map(|line| format!("\u{b7} {line}")).collect(),
+            )]
         }
         Ok(command) => permissions(
             state,
@@ -12330,6 +12348,7 @@ fn opened_session(
     if let Some(mut old) = state.opened.take() {
         if same_session {
             carry_over(&mut old.state, &mut opened.state);
+            opened.state.carry_safety_log_from(&old.state);
             opened.state.queue.carry_waiting_from(&old.state.queue);
             opened.carry_background_from(&old);
         } else {
@@ -12346,8 +12365,12 @@ fn opened_session(
     };
     if let Some(mut old) = state.retained_sessions.remove(&key) {
         carry_over(&mut old.state, &mut opened.state);
+        opened.state.carry_safety_log_from(&old.state);
         opened.state.queue.carry_waiting_from(&old.state.queue);
         opened.carry_background_from(&old);
+    }
+    if let Some(perms) = state.permissions.as_ref() {
+        opened.state.set_profile_approval_mode(*perms.profile());
     }
     state.opened_profile = Some(state.profile.clone());
     state.model = opened.info.model.clone();
@@ -15227,6 +15250,50 @@ fn capture_notice(
     writer.enqueue(flight_recorder::FlightRedactor::event(event, writer.mode()));
 }
 
+fn capture_effect_notices<S: Screen>(
+    writer: &flight_recorder::FlightWriter,
+    seq: Option<u64>,
+    state: &AppState,
+    effects: &[AppEffect],
+    screen: &mut S,
+) {
+    for effect in effects {
+        match effect {
+            AppEffect::CommitCells(range) => {
+                if let Some(opened) = &state.opened {
+                    for cell in opened.state.cells().get(range.clone()).unwrap_or_default() {
+                        if let Cell::Notice(notice) = cell {
+                            let level = match notice.kind {
+                                NoticeKind::Error => "error",
+                                NoticeKind::Warning => "warn",
+                                _ => "info",
+                            };
+                            capture_notice(writer, seq, level, &notice.text);
+                            screen.flight_milestone(if level == "error" {
+                                "error"
+                            } else {
+                                "notice"
+                            });
+                        }
+                    }
+                }
+            }
+            AppEffect::CommitLines(lines) => {
+                for line in lines.iter().filter_map(|line| line.strip_prefix("· ")) {
+                    capture_notice(writer, seq, "info", line);
+                    screen.flight_milestone("notice");
+                }
+            }
+            AppEffect::CronNotice(text) => {
+                capture_notice(writer, seq, "info", text);
+                screen.flight_milestone("notice");
+            }
+            AppEffect::CommitUnrecordedLines(_) => {}
+            _ => {}
+        }
+    }
+}
+
 /// Apply one message and run its effects. Returns whether the screen needs a draw.
 #[inline(never)]
 fn apply<S: Screen>(
@@ -15352,40 +15419,7 @@ fn apply<S: Screen>(
                 screen.flight_milestone("turn_settle");
             }
         }
-        for effect in &effects {
-            match effect {
-                AppEffect::CommitCells(range) => {
-                    if let Some(opened) = &state.opened {
-                        for cell in opened.state.cells().get(range.clone()).unwrap_or_default() {
-                            if let Cell::Notice(notice) = cell {
-                                let level = match notice.kind {
-                                    NoticeKind::Error => "error",
-                                    NoticeKind::Warning => "warn",
-                                    _ => "info",
-                                };
-                                capture_notice(writer, seq, level, &notice.text);
-                                screen.flight_milestone(if level == "error" {
-                                    "error"
-                                } else {
-                                    "notice"
-                                });
-                            }
-                        }
-                    }
-                }
-                AppEffect::CommitLines(lines) => {
-                    for line in lines.iter().filter_map(|line| line.strip_prefix("· ")) {
-                        capture_notice(writer, seq, "info", line);
-                        screen.flight_milestone("notice");
-                    }
-                }
-                AppEffect::CronNotice(text) => {
-                    capture_notice(writer, seq, "info", text);
-                    screen.flight_milestone("notice");
-                }
-                _ => {}
-            }
-        }
+        capture_effect_notices(writer, seq, state, &effects, screen);
     }
     screen.sync_workspace_transcript(state.source_epoch, state.committed_cells);
     for effect in effects {
@@ -16330,7 +16364,9 @@ fn apply<S: Screen>(
                 }
             },
             AppEffect::FlightMark(note) => screen.flight_mark(note),
-            AppEffect::CommitLines(lines) => screen.commit_lines(lines),
+            AppEffect::CommitLines(lines) | AppEffect::CommitUnrecordedLines(lines) => {
+                screen.commit_lines(lines)
+            }
             AppEffect::CommitContext(block) => screen.commit_context(&block),
             AppEffect::ContextRead {
                 action,
@@ -25938,25 +25974,15 @@ mod workflow_agent_session_tests {
 #[cfg(test)]
 mod permissions_log_app_tests {
     use super::*;
-    use talaria_core::permissions::{ApprovalMode, PermissionsInput};
+    use talaria_core::permissions::{ApprovalMode, PermissionsInput, Reading};
+    use talaria_core::session::{ApprovalsOffSource, Event, PromptKey, update as reduce_session};
 
-    #[test]
-    fn permissions_log_makes_no_gateway_calls_and_tracks_confirmed_modes() {
-        let mut state = AppState::new("perm-log");
-        // Without an open session, `/permissions log` emits only a local notice and no RPCs.
-        let no_session = permissions_command(&mut state, "log");
-        assert!(
-            no_session
-                .iter()
-                .all(|effect| matches!(effect, AppEffect::CommitLines(_))),
-            "{no_session:?}"
-        );
-
-        let opened = OpenedSession {
-            state: SessionState::empty(SessionId::new("sess-log")),
-            session_id: "sess-log".into(),
-            stored_session_id: "sess-log".into(),
-            subscription_id: "sub-1".into(),
+    fn dummy_opened(session_id: &str) -> OpenedSession {
+        OpenedSession {
+            state: SessionState::empty(SessionId::new(session_id)),
+            session_id: session_id.into(),
+            stored_session_id: session_id.into(),
+            subscription_id: format!("sub-{session_id}"),
             title: None,
             revision: 0,
             execution_generation: 1,
@@ -25972,8 +25998,56 @@ mod permissions_log_app_tests {
                 replay_epoch: "epoch-1".into(),
                 last_sequence: 0,
             },
-        };
-        let _ = opened_session(&mut state, opened, None);
+        }
+    }
+
+    #[derive(Default)]
+    struct CaptureScreen {
+        committed: Vec<String>,
+    }
+    impl ComposerDeadline for CaptureScreen {
+        fn tick(&mut self, _: Instant) {}
+        fn next_tick(&self) -> Option<Instant> {
+            None
+        }
+    }
+    impl StatusHost for CaptureScreen {
+        fn on_tick(&mut self, _: Instant) {}
+        fn next_wake(&self, _: Instant) -> Option<Instant> {
+            None
+        }
+        fn shutdown(&mut self) -> impl Future<Output = ()> + Send {
+            std::future::ready(())
+        }
+    }
+    impl Screen for CaptureScreen {
+        type Input = ();
+        fn input(&mut self, _: (), _: &View<'_>, _: Instant) -> Vec<UserAction> {
+            Vec::new()
+        }
+        fn draw(&mut self, _: &View<'_>) {}
+        fn commit_lines(&mut self, lines: Vec<String>) {
+            self.committed.extend(lines);
+        }
+        fn commit_context(&mut self, _: &ContextBlock) {}
+        fn commit_cells(&mut self, _: &[Cell]) {}
+        fn load_draft(&mut self, _: &str) {}
+        fn restore(&mut self) {}
+    }
+
+    #[test]
+    fn permissions_log_makes_no_gateway_calls_and_tracks_confirmed_modes() {
+        let mut state = AppState::new("perm-log");
+        // Without an open session, `/permissions log` emits only an unrecorded display effect and no RPCs.
+        let no_session = permissions_command(&mut state, "log");
+        assert!(
+            no_session
+                .iter()
+                .all(|effect| matches!(effect, AppEffect::CommitUnrecordedLines(_))),
+            "{no_session:?}"
+        );
+
+        let _ = opened_session(&mut state, dummy_opened("sess-log"), None);
 
         // Confirm session approvals off via the permissions reducer and verify it syncs into SessionState.
         let _ = permissions(
@@ -25988,13 +26062,13 @@ mod permissions_log_app_tests {
         assert!(
             effects
                 .iter()
-                .all(|effect| matches!(effect, AppEffect::CommitLines(_))),
-            "must make zero gateway calls: {effects:?}"
+                .all(|effect| matches!(effect, AppEffect::CommitUnrecordedLines(_))),
+            "must make zero gateway calls and never emit recorded CommitLines: {effects:?}"
         );
         let joined: String = effects
             .into_iter()
             .filter_map(|effect| match effect {
-                AppEffect::CommitLines(lines) => Some(lines.join("\n")),
+                AppEffect::CommitUnrecordedLines(lines) => Some(lines.join("\n")),
                 _ => None,
             })
             .collect::<Vec<_>>()
@@ -26010,10 +26084,7 @@ mod permissions_log_app_tests {
                 .permissions
                 .as_ref()
                 .map(|p| (*p.profile(), *p.session_off())),
-            Some((
-                talaria_core::permissions::Reading::NotRead,
-                talaria_core::permissions::Reading::Known(true)
-            ))
+            Some((Reading::NotRead, Reading::Known(true)))
         );
 
         // Confirm profile mode too.
@@ -26028,13 +26099,13 @@ mod permissions_log_app_tests {
         assert!(
             effects
                 .iter()
-                .all(|effect| matches!(effect, AppEffect::CommitLines(_))),
+                .all(|effect| matches!(effect, AppEffect::CommitUnrecordedLines(_))),
             "{effects:?}"
         );
         let joined: String = effects
             .into_iter()
             .filter_map(|effect| match effect {
-                AppEffect::CommitLines(lines) => Some(lines.join("\n")),
+                AppEffect::CommitUnrecordedLines(lines) => Some(lines.join("\n")),
                 _ => None,
             })
             .collect::<Vec<_>>()
@@ -26042,6 +26113,226 @@ mod permissions_log_app_tests {
         assert!(
             joined.to_lowercase().contains("profile approvals manual"),
             "{joined}"
+        );
+    }
+
+    #[test]
+    fn permissions_log_never_writes_entries_to_flight_events_file() {
+        let flight_dir = tempfile::tempdir().expect("flight tempdir");
+        let writer = flight_recorder::FlightWriter::open(
+            flight_dir.path(),
+            flight_recorder::FlightConfig {
+                app_name: "talaria".into(),
+                app_version: "0.0.0-test".into(),
+                command: "test".into(),
+                mode: flight_recorder::FlightMode::Full,
+                cast: false,
+                ..Default::default()
+            },
+        );
+
+        let mut state = AppState::new("perm-log-flight");
+        let mut opened = dummy_opened("sess-flight");
+        let marker = "harmless-permissions-log-marker-840";
+        let key = PromptKey {
+            session_id: SessionId::new("sess-flight"),
+            prompt_id: "p-marker".into(),
+            execution_generation: 1,
+        };
+        let raw = json!({
+            "session_id": "sess-flight",
+            "replay_epoch": "epoch-1",
+            "seq": 1,
+            "type": "approval.request",
+            "payload": {
+                "prompt_id": "p-marker",
+                "execution_generation": 1,
+                "command": marker,
+                "choices": ["once"],
+            },
+        });
+        reduce_session(
+            &mut opened.state,
+            Event::Session {
+                session_id: SessionId::new("sess-flight"),
+                frame: hermes_contract::events::EventFrame::from_params(&raw).expect("frame"),
+                raw,
+            },
+        );
+        reduce_session(
+            &mut opened.state,
+            Event::AnswerApproval {
+                key: key.clone(),
+                choice: "once".into(),
+            },
+        );
+        reduce_session(&mut opened.state, Event::AnswerAccepted { key });
+        let _ = opened_session(&mut state, opened, None);
+
+        let mut screen = CaptureScreen::default();
+        // Positive control: a regular notice IS recorded into events.jsonl in full mode.
+        let control_marker = "regular-control-notice-marker-840";
+        let control_effects = vec![notice_lines(control_marker)];
+        capture_effect_notices(&writer, Some(1), &state, &control_effects, &mut screen);
+
+        // Opening `/permissions log` produces display lines containing the marker, yet records nothing.
+        let log_effects = permissions_command(&mut state, "log");
+        capture_effect_notices(&writer, Some(2), &state, &log_effects, &mut screen);
+        for effect in log_effects {
+            if let AppEffect::CommitUnrecordedLines(lines) = effect {
+                screen.commit_lines(lines);
+            }
+        }
+        assert!(
+            screen.committed.iter().any(|line| line.contains(marker)),
+            "display lines should contain the log marker: {:?}",
+            screen.committed
+        );
+
+        let _ = writer.finish(0).expect("finish flight");
+        let events_path = std::fs::read_dir(flight_dir.path())
+            .expect("flight root")
+            .filter_map(Result::ok)
+            .map(|entry| entry.path().join("events.jsonl"))
+            .find(|path| path.is_file())
+            .expect("flight events.jsonl");
+        let events_text = std::fs::read_to_string(&events_path).expect("read events.jsonl");
+        assert!(
+            events_text.contains(control_marker),
+            "positive control notice should be in events.jsonl: {events_text}"
+        );
+        assert!(
+            !events_text.contains(marker),
+            "permissions log marker must never be written to flight events.jsonl: {events_text}"
+        );
+    }
+
+    #[test]
+    fn profile_mode_changes_propagate_to_retained_sessions_sharing_profile() {
+        let mut state = AppState::new("perm-retained");
+        state.profile = "default".into();
+
+        // Open session A on profile "default" and confirm profile mode Off.
+        let _ = opened_session(&mut state, dummy_opened("sess-a"), None);
+        let _ = permissions(
+            &mut state,
+            PermissionsInput::ProfileModeRead {
+                generation: 0,
+                result: Ok(ApprovalMode::Off),
+            },
+        );
+        let _ = permissions(
+            &mut state,
+            PermissionsInput::SessionOffRead {
+                session_id: "sess-a".into(),
+                generation: 1,
+                result: Ok(false),
+            },
+        );
+        assert_eq!(
+            state
+                .opened
+                .as_ref()
+                .unwrap()
+                .state
+                .safety_log()
+                .confirmed_approvals_off(),
+            Some(ApprovalsOffSource::Profile)
+        );
+
+        // Also seed a retained session D on the SAME profile with its own session bypass on,
+        // and a retained session C on a DIFFERENT profile with profile mode Off.
+        let mut sess_d = dummy_opened("sess-d");
+        sess_d
+            .state
+            .set_approval_mode(Reading::Known(ApprovalMode::Off), Reading::Known(true));
+        state.retained_sessions.insert(
+            RowKey {
+                profile: "default".into(),
+                session_id: "sess-d".into(),
+            },
+            sess_d,
+        );
+        let mut sess_c = dummy_opened("sess-c");
+        sess_c
+            .state
+            .set_approval_mode(Reading::Known(ApprovalMode::Off), Reading::Known(false));
+        state.retained_sessions.insert(
+            RowKey {
+                profile: "other".into(),
+                session_id: "sess-c".into(),
+            },
+            sess_c,
+        );
+
+        // Switch foreground to session B on the same profile ("default"); session A moves to retained_sessions.
+        let _ = opened_session(&mut state, dummy_opened("sess-b"), None);
+        assert!(state.retained_sessions.contains_key(&RowKey {
+            profile: "default".into(),
+            session_id: "sess-a".into(),
+        }));
+
+        // Foreground runs `/permissions manual` and Hermes confirms the shared profile switched
+        // from Off to Manual.
+        let set_effects = permissions_command(&mut state, "manual");
+        let generation = set_effects
+            .iter()
+            .find_map(|effect| match effect {
+                AppEffect::Permissions(
+                    talaria_core::permissions::PermissionsEffect::SetProfileMode {
+                        generation,
+                        mode: ApprovalMode::Manual,
+                    },
+                ) => Some(*generation),
+                _ => None,
+            })
+            .expect("SetProfileMode effect");
+        let _ = permissions(
+            &mut state,
+            PermissionsInput::ProfileModeSet {
+                generation,
+                sent: ApprovalMode::Manual,
+                result: Ok(ApprovalMode::Manual),
+            },
+        );
+
+        // Session A (same profile, session_off=false) must NO LONGER report ApprovalsOffSource::Profile.
+        let retained_a = state
+            .retained_sessions
+            .get(&RowKey {
+                profile: "default".into(),
+                session_id: "sess-a".into(),
+            })
+            .expect("retained sess-a");
+        assert_eq!(
+            retained_a.state.safety_log().confirmed_approvals_off(),
+            None
+        );
+
+        // Session D (same profile, session_off=true) drops Profile but keeps its own Session bypass.
+        let retained_d = state
+            .retained_sessions
+            .get(&RowKey {
+                profile: "default".into(),
+                session_id: "sess-d".into(),
+            })
+            .expect("retained sess-d");
+        assert_eq!(
+            retained_d.state.safety_log().confirmed_approvals_off(),
+            Some(ApprovalsOffSource::Session)
+        );
+
+        // Session C (different profile "other") is untouched.
+        let retained_c = state
+            .retained_sessions
+            .get(&RowKey {
+                profile: "other".into(),
+                session_id: "sess-c".into(),
+            })
+            .expect("retained sess-c");
+        assert_eq!(
+            retained_c.state.safety_log().confirmed_approvals_off(),
+            Some(ApprovalsOffSource::Profile)
         );
     }
 }

@@ -10,13 +10,6 @@ use super::PromptKey;
 use crate::permissions::{ApprovalMode, Reading};
 use crate::text::is_neutralized;
 
-/// Internal key attached only by the live reducer when a terminal command completes under a
-/// confirmed client-tracked approvals-off mode without a wire `approval` field.
-///
-/// The reducer strips any wire-supplied value under this key before inspecting or setting it,
-/// and `tool_view` ignores it on restored snapshot cells (`ToolStatus::Unknown`).
-pub(crate) const INTERNAL_APPROVAL_MODE_KEY: &str = "__talaria_approval_mode";
-
 /// First line of `/permissions log`, disclosing the limits of what Talaria can observe.
 pub const DISCLOSURE_HEADER: &str = "Permissions log \u{2014} shows only Hermes-reported provenance and client-visible approval modes; gateway --yolo is not visible to this client.";
 
@@ -45,27 +38,6 @@ pub enum ApprovalsOffSource {
 }
 
 impl ApprovalsOffSource {
-    /// Stable token stored under [`INTERNAL_APPROVAL_MODE_KEY`].
-    #[must_use]
-    pub(crate) const fn as_tag(self) -> &'static str {
-        match self {
-            Self::Session => "session",
-            Self::Profile => "profile",
-            Self::ProfileAndSession => "profile_and_session",
-        }
-    }
-
-    /// Decode a token written by the reducer.
-    #[must_use]
-    pub(crate) fn from_tag(tag: &str) -> Option<Self> {
-        match tag {
-            "session" => Some(Self::Session),
-            "profile" => Some(Self::Profile),
-            "profile_and_session" => Some(Self::ProfileAndSession),
-            _ => None,
-        }
-    }
-
     /// Concise provenance text for tool receipts and `/permissions log`.
     #[must_use]
     pub const fn provenance_line(self) -> &'static str {
@@ -166,6 +138,19 @@ impl SafetyLog {
                 } else {
                     Reading::NotRead
                 },
+            });
+        }
+    }
+
+    /// Update only the shared profile approval reading (leaving this session's own bypass
+    /// reading untouched), recording a confirmed mode transition when changed to a known value.
+    pub fn set_profile_approval_mode(&mut self, profile: Reading<ApprovalMode>) {
+        let profile_changed = matches!(profile, Reading::Known(_)) && profile != self.profile;
+        self.profile = profile;
+        if profile_changed {
+            self.push(SafetyEvent::ModeConfirmed {
+                profile,
+                session_off: Reading::NotRead,
             });
         }
     }
@@ -341,12 +326,12 @@ fn match_known_hermes(cleaned: &str) -> Option<String> {
     let body = body.trim_end_matches('.').trim();
     let suffix = if interrupted { " (interrupted)" } else { "" };
 
-    if body.starts_with("Command was flagged (")
-        && let Some((_, reasons_str)) = body.rsplit_once(") and auto-approved by ")
+    if let Some(after_prefix) = body.strip_prefix("Command was flagged (")
+        && let Some((flagged, reasons_str)) = after_prefix.rsplit_once(") and auto-approved by ")
     {
         let mut mapped = Vec::new();
         for clause in reasons_str.split("; ") {
-            let concise = classify_auto_clause(clause.trim())?;
+            let concise = classify_auto_clause(clause.trim(), flagged)?;
             if !mapped.contains(&concise) {
                 mapped.push(concise);
             }
@@ -396,42 +381,38 @@ enum AutoClause {
     Smart,
 }
 
-fn classify_auto_clause(clause: &str) -> Option<AutoClause> {
-    if let Some(pos) = clause.find("command_allowlist entry") {
-        let rest = &clause[pos + "command_allowlist entry".len()..];
-        if let Some(rule) = extract_quoted_rule(rest) {
-            return Some(AutoClause::Rule(bound_chars(&rule, MAX_RULE_CHARS, false)));
-        }
-        return Some(AutoClause::AllowlistFallback);
-    }
-    let lower = clause.to_lowercase();
-    if lower.contains("command_allowlist entry") {
-        return Some(AutoClause::AllowlistFallback);
-    }
-    if lower.contains("an 'always' approval") || lower.contains("an \"always\" approval") {
-        return Some(AutoClause::Always);
-    }
-    if lower.contains("earlier in this session") {
-        return Some(AutoClause::Session);
-    }
-    if lower == "smart approval" || lower.ends_with(": smart approval") {
-        return Some(AutoClause::Smart);
-    }
-    None
+fn classify_auto_clause(clause: &str, flagged: &str) -> Option<AutoClause> {
+    match_exact_auto_phrase(clause).or_else(|| {
+        let (prefix, rest) = clause.split_once(": ")?;
+        let prefix = prefix.trim();
+        let in_flagged =
+            !prefix.is_empty() && flagged.split("; ").any(|desc| desc.trim() == prefix);
+        in_flagged
+            .then(|| match_exact_auto_phrase(rest.trim()))
+            .flatten()
+    })
 }
 
-fn extract_quoted_rule(rest: &str) -> Option<String> {
-    for delim in ['`', '\'', '"'] {
-        if let Some((_, after)) = rest.split_once(delim)
-            && let Some((rule, _)) = after.split_once(delim)
-        {
-            let trimmed = rule.trim();
-            if !trimmed.is_empty() {
-                return Some(trimmed.to_owned());
-            }
+fn match_exact_auto_phrase(phrase: &str) -> Option<AutoClause> {
+    if let Some(rest) = phrase.strip_prefix("the command_allowlist entry `")
+        && let Some(rule) = rest.strip_suffix("` in config.yaml")
+    {
+        let trimmed = rule.trim();
+        if !trimmed.is_empty() && !trimmed.contains('`') {
+            return Some(AutoClause::Rule(bound_chars(
+                trimmed,
+                MAX_RULE_CHARS,
+                false,
+            )));
         }
+        return Some(AutoClause::AllowlistFallback);
     }
-    None
+    match phrase {
+        "an 'always' approval the user saved earlier" => Some(AutoClause::Always),
+        "an approval the user gave earlier in this session" => Some(AutoClause::Session),
+        "smart approval" => Some(AutoClause::Smart),
+        _ => None,
+    }
 }
 
 fn strip_interrupted_suffix(text: &str) -> (&str, bool) {
@@ -583,5 +564,18 @@ mod tests {
         );
         assert!(!rendered.contains("cmd-0)"));
         assert!(rendered.contains("cmd-299)"));
+    }
+
+    #[test]
+    fn unfamiliar_reason_clause_is_preserved_verbatim_without_substring_rewrite() {
+        let raw = "Command was flagged (fixture) and auto-approved by a profile policy that supersedes an 'always' approval.";
+        let formatted = format_wire_provenance(raw).expect("preserved");
+        assert_eq!(formatted, raw);
+
+        let custom_prefix = "Command was flagged (fixture) and auto-approved by other: an 'always' approval the user saved earlier.";
+        assert_eq!(
+            format_wire_provenance(custom_prefix).expect("preserved"),
+            custom_prefix
+        );
     }
 }

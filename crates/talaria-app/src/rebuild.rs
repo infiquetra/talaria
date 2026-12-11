@@ -79,6 +79,7 @@ pub(crate) fn rebuild_after_rewind(
     let mut old = state.opened.take();
     if let Some(old) = &mut old {
         carry_over(&mut old.state, &mut fresh.state);
+        fresh.state.carry_safety_log_from(&old.state);
         fresh.state.queue.carry_waiting_from(&old.state.queue);
         fresh.carry_background_from(old);
     }
@@ -294,6 +295,7 @@ pub(crate) fn recovered(
         return Vec::new();
     };
     carry_over(&mut old.state, &mut fresh.state);
+    fresh.state.carry_safety_log_from(&old.state);
     fresh.state.queue.carry_waiting_from(&old.state.queue);
     fresh.carry_background_from(&old);
     let shown = state.committed_cells.min(old.state.cells().len());
@@ -418,6 +420,7 @@ pub(crate) fn recover_retained(
         return Vec::new();
     };
     carry_over(&mut old.state, &mut fresh.state);
+    fresh.state.carry_safety_log_from(&old.state);
     fresh.state.queue.carry_waiting_from(&old.state.queue);
     fresh.carry_background_from(&old);
     fresh.state.queue.observe_time(now_ms);
@@ -533,5 +536,110 @@ mod refusal_matching_tests {
         let shown = [user(1, "q"), user(3, "next")];
         let fresh = [user(7, "q"), error(8, "refused", true), user(9, "next")];
         assert_eq!(prefix(&shown, &fresh), None);
+    }
+
+    #[test]
+    fn replay_gap_rebuild_preserves_bounded_safety_log_for_same_session() {
+        use crate::app::AppState;
+        use crate::sessions::{OpenedSession, SessionInfoSummary};
+        use hermes_client::replay::Cursor;
+        use talaria_core::permissions::{ApprovalMode, Reading};
+        use talaria_core::session::{Event, PromptKey, SessionId, SessionState, update};
+
+        let mut app = AppState::new("gap-safety-log");
+        let mut initial = SessionState::empty(SessionId::new("sess-gap"));
+        initial.set_approval_mode(Reading::Known(ApprovalMode::Manual), Reading::Known(false));
+        let prompt_key = PromptKey {
+            session_id: SessionId::new("sess-gap"),
+            prompt_id: "req-gap-1".into(),
+            execution_generation: 1,
+        };
+        let raw = json!({
+            "session_id": "sess-gap",
+            "replay_epoch": "epoch-1",
+            "seq": 1,
+            "type": "approval.request",
+            "payload": {
+                "prompt_id": "req-gap-1",
+                "execution_generation": 1,
+                "command": "rm -rf build-gap-marker",
+                "choices": ["once"],
+            },
+        });
+        update(
+            &mut initial,
+            Event::Session {
+                session_id: SessionId::new("sess-gap"),
+                frame: hermes_contract::events::EventFrame::from_params(&raw).expect("frame"),
+                raw,
+            },
+        );
+        update(
+            &mut initial,
+            Event::AnswerApproval {
+                key: prompt_key.clone(),
+                choice: "once".into(),
+            },
+        );
+        update(&mut initial, Event::AnswerAccepted { key: prompt_key });
+        assert!(
+            initial
+                .permissions_log()
+                .contains("rm -rf build-gap-marker"),
+            "{}",
+            initial.permissions_log()
+        );
+
+        let opened = OpenedSession {
+            state: initial,
+            session_id: "sess-gap".into(),
+            stored_session_id: "sess-gap".into(),
+            subscription_id: "sub-1".into(),
+            title: None,
+            revision: 1,
+            execution_generation: 1,
+            launch_notices: Vec::new(),
+            effort: None,
+            info: SessionInfoSummary {
+                model: None,
+                provider: None,
+                cwd: Some("/work/proj".into()),
+                branch: None,
+            },
+            cursor: Cursor {
+                replay_epoch: "epoch-1".into(),
+                last_sequence: 1,
+            },
+        };
+        app.opened = Some(opened);
+
+        let snapshot = json!({
+            "session_id": "sess-gap",
+            "stored_session_id": "sess-gap",
+            "subscription_id": "sub-2",
+            "authority_epoch": 1,
+            "execution_generation": 1,
+            "replay_epoch": "epoch-2",
+            "last_sequence": 5,
+            "running": false,
+            "messages": [],
+            "prompts": [],
+            "pending": [],
+        });
+        let _ = super::rebuild_foreground(&mut app, snapshot, super::RebuildMode::AfterGap);
+        let after = app
+            .opened
+            .as_ref()
+            .expect("session rebuilt")
+            .state
+            .permissions_log();
+        assert!(
+            after.contains("rm -rf build-gap-marker"),
+            "safety log was erased by replay-gap rebuild: {after}"
+        );
+        assert!(
+            after.contains("profile approvals manual"),
+            "confirmed mode history was lost on rebuild: {after}"
+        );
     }
 }

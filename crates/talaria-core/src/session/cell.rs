@@ -325,6 +325,9 @@ pub struct ToolCell {
     pub diff: Option<String>,
     /// Duration in seconds, when the payload had a number.
     pub duration_s: Option<f64>,
+    /// Client-confirmed approvals-off source when a live `terminal` command completed without
+    /// a wire `approval` field; always `None` on snapshot cells and wire payloads.
+    pub confirmed_approvals_off: Option<super::safety_log::ApprovalsOffSource>,
 }
 
 /// Why a notice was added.

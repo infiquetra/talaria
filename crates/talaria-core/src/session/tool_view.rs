@@ -492,17 +492,22 @@ fn asked_questions(cell: &ToolCell, parsed: Option<&Parsed>) -> Vec<AskedQuestio
 }
 
 fn provenance_of(cell: &ToolCell, parsed: Option<&Parsed>) -> Option<String> {
-    let map = parsed?.object.as_ref()?;
-    if let Some(raw) = map.get("approval").and_then(Value::as_str)
-        && let Some(formatted) = super::safety_log::format_wire_provenance(raw)
+    // Only the Hermes terminal tool emits command approval provenance.
+    if cell.name != "terminal" {
+        return None;
+    }
+    if let Some(map) = parsed.and_then(|parsed| parsed.object.as_ref())
+        && let Some(raw) = map.get("approval")
+        && !raw.is_null()
     {
-        return Some(formatted);
+        // A present wire `approval` field owns provenance; never fall back to approvals-off
+        // mode if it sanitizes to empty or is non-string.
+        return raw
+            .as_str()
+            .and_then(super::safety_log::format_wire_provenance);
     }
     if cell.status != ToolStatus::Unknown
-        && let Some(tag) = map
-            .get(super::safety_log::INTERNAL_APPROVAL_MODE_KEY)
-            .and_then(Value::as_str)
-        && let Some(source) = super::safety_log::ApprovalsOffSource::from_tag(tag)
+        && let Some(source) = cell.confirmed_approvals_off
     {
         return Some(source.provenance_line().to_owned());
     }

@@ -2,30 +2,13 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
-## 2026-12-11 — Strip internal provenance keys on ingress and update all theme pin suites together
+## 2026-12-11 — Keep client-derived tool provenance typed on `ToolCell`, unrecorded by flight, and scoped to `terminal`
 
-**Evidence.** Adding the `tool.provenance` theme element and client-tracked approvals-off receipt
-provenance for `#840` required updating `catalogue.txt`, `docs/theme-tokens.md`, `legacy.rs`,
-`surfaces.rs`, and four pinned count/surface suites (`theme_file_catalogue.rs`, `theme_builtin.rs`,
-`theme_file_surfaces.rs`, `theme_file_depth.rs`). The anti-spoofing regression
-`wire_cannot_spoof_internal_approvals_off_marker_or_trigger_non_shell_provenance` in
-[`safety_log.rs`](../../crates/talaria-core/tests/integration/safety_log.rs) verifies that a wire
-`tool.complete` payload cannot forge client-tracked approvals-off provenance.
+**Evidence.** Cross-vendor review of `#840` (PR #924) caught seven bugs in the initial JSON-key-smuggling approach: `/permissions log` went through `CommitLines` (recording entries into flight `events.jsonl`), `tool.complete` read only string `result` payloads (dropping structured objects), omitted/plain-text/non-object results lost confirmed approvals-off receipts, non-terminal tools could supply an `approval` field, retained sessions kept stale profile modes, replay-gap rebuilds dropped `SafetyLog`, and substring clause matching could rewrite unfamiliar Hermes notes. Regressions in [`safety_log.rs`](../../crates/talaria-core/tests/integration/safety_log.rs), [`tool_view.rs`](../../crates/talaria-core/tests/integration/tool_view.rs), [`app.rs`](../../crates/talaria-app/src/app.rs), and [`rebuild.rs`](../../crates/talaria-app/src/rebuild.rs) lock in all seven invariants, alongside the theme pin updates (`catalogue.txt`, `docs/theme-tokens.md`, `legacy.rs`, `surfaces.rs`, and the four theme pin suites).
 
-**Mechanism.** `talaria_app::theme_file::parse` validates element names against `catalogue.txt`,
-which is pinned 1-to-1 against `docs/theme-tokens.md` and hardcoded counts across `talaria-app` and
-`talaria-tui`; concrete inline bindings in `surfaces.rs` are similarly pinned by exhaustive
-`ToolTheme` destructuring and exact binding counts in both `theme_file_surfaces.rs` and
-`theme_file_depth.rs`. In `talaria-core`, carrying confirmed approvals-off metadata on `ToolCell`
-results without widening `ToolCell` is safe only when [`reducer.rs`](../../crates/talaria-core/src/session/reducer.rs)
-strips any wire-supplied copy of the internal key before inspecting or writing it and
-[`tool_view.rs`](../../crates/talaria-core/src/session/tool_view.rs) ignores that key on restored
-snapshot rows (`ToolStatus::Unknown`).
+**Mechanism.** Smuggling internal metadata into `ToolCell.result` both breaks when Hermes omits `result` or returns non-object output and leaks internal keys into raw transcript pager output; placing `confirmed_approvals_off: Option<ApprovalsOffSource>` directly on `ToolCell` keeps wire payloads untouched and unforgeable. Similarly, `AppEffect::CommitLines` feeds `capture_notice` in full flight mode, so in-memory audit displays require a dedicated `AppEffect::CommitUnrecordedLines` path. Finally, Hermes only emits command approval verdicts from the `terminal` tool with exact scope phrases, and profile approval changes apply to every retained session sharing that profile while session bypasses remain session-scoped.
 
-**Generalizable rule.** When adding a bound public theme element, update the catalogue,
-`docs/theme-tokens.md`, `legacy.rs`, `surfaces.rs`, and all four theme pin suites together; when
-attaching client-derived metadata to a wire JSON payload, strip any untrusted wire copy on ingress
-and ignore it on restored snapshot cells.
+**Generalizable rule.** Store client-derived state on typed struct fields rather than mutating wire payload strings, route in-memory audit views through an unrecorded display effect, match exact wire phrases without loose substring fallbacks, and update all theme pin suites together when adding a public theme token.
 
 ## 2026-12-08 — Save helper model assignments one at a time
 

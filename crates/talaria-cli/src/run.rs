@@ -8595,6 +8595,7 @@ mod tests {
             ),
             diff: None,
             duration_s: Some(0.1),
+            confirmed_approvals_off: None,
         })
     }
 

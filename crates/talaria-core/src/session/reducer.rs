@@ -1,6 +1,6 @@
 //! The pure transition.
 
-use super::safety_log::{ApprovalsOffSource, INTERNAL_APPROVAL_MODE_KEY, format_wire_provenance};
+use super::safety_log::{ApprovalsOffSource, format_wire_provenance};
 use super::text::{
     remove_whitespace, strip_terminal_escapes, text_after_non_whitespace, trim_leading_breaks,
 };
@@ -935,6 +935,7 @@ fn tool(state: &mut SessionState, name: &str, payload: &Value) {
             result: None,
             diff: None,
             duration_s: None,
+            confirmed_approvals_off: None,
         }));
         index
     };
@@ -942,7 +943,7 @@ fn tool(state: &mut SessionState, name: &str, payload: &Value) {
         return;
     }
     let confirmed_off = state.safety_log.confirmed_approvals_off();
-    let mut completed_tool: Option<(String, Option<String>)> = None;
+    let mut completed_tool: Option<(String, Option<String>, Option<ApprovalsOffSource>)> = None;
     if let Cell::Tool(cell) = &mut state.cells[index] {
         if cell.status != ToolStatus::Running {
             return;
@@ -964,74 +965,82 @@ fn tool(state: &mut SessionState, name: &str, payload: &Value) {
             cell.labels = payload["labels"].as_array().cloned().unwrap_or_default();
         }
         cell.summary = string(payload, "summary");
-        let (sanitized_result, wire_provenance, used_approvals_off) =
-            process_tool_result(string(payload, "result"), &cell.name, confirmed_off);
-        cell.result = sanitized_result;
+        let parsed_result = process_tool_result(payload.get("result"), &cell.name, confirmed_off);
+        cell.result = parsed_result.result_text;
+        cell.confirmed_approvals_off = parsed_result.confirmed_off;
         cell.duration_s = payload["duration_s"].as_f64();
         cell.diff = payload["inline_diff"]
             .as_str()
             .map(strip_terminal_escapes)
             .filter(|text| !text.trim().is_empty());
-        if wire_provenance.is_some() || used_approvals_off {
+        if parsed_result.wire_provenance.is_some() || parsed_result.confirmed_off.is_some() {
             let subject = super::tool_view::tool_view(cell)
                 .subject
                 .unwrap_or_else(|| cell.tool_id.clone());
-            completed_tool = Some((subject, wire_provenance));
+            completed_tool = Some((
+                subject,
+                parsed_result.wire_provenance,
+                parsed_result.confirmed_off,
+            ));
         }
     }
-    if let Some((subject, wire_provenance)) = completed_tool {
+    if let Some((subject, wire_provenance, cell_confirmed_off)) = completed_tool {
         if let Some(provenance) = wire_provenance {
             state
                 .safety_log
                 .record_tool_provenance(&subject, &provenance);
-        } else if let Some(source) = confirmed_off {
+        } else if let Some(source) = cell_confirmed_off {
             state.safety_log.record_tool_approvals_off(&subject, source);
         }
     }
 }
 
+struct ProcessedToolResult {
+    result_text: Option<String>,
+    wire_provenance: Option<String>,
+    confirmed_off: Option<ApprovalsOffSource>,
+}
+
 fn process_tool_result(
-    raw_result: Option<String>,
+    raw_result: Option<&Value>,
     tool_name: &str,
     confirmed_off: Option<ApprovalsOffSource>,
-) -> (Option<String>, Option<String>, bool) {
-    let Some(text) = raw_result else {
-        let used_off = tool_name == "terminal" && confirmed_off.is_some();
-        return (None, None, used_off);
+) -> ProcessedToolResult {
+    let is_terminal = tool_name == "terminal";
+    let (result_text, approval_value) = match raw_result {
+        None | Some(Value::Null) => (None, None),
+        Some(Value::String(text)) => {
+            let approval = is_terminal
+                .then(|| serde_json::from_str::<Value>(text).ok())
+                .flatten()
+                .and_then(|value| match value {
+                    Value::Object(mut map) => map.remove("approval"),
+                    _ => None,
+                });
+            (Some(text.clone()), approval)
+        }
+        Some(Value::Object(map)) => {
+            let approval = is_terminal.then(|| map.get("approval").cloned()).flatten();
+            let text = serde_json::to_string(&Value::Object(map.clone())).ok();
+            (text, approval)
+        }
+        Some(other) => (serde_json::to_string(other).ok(), None),
     };
-    let Ok(Value::Object(mut map)) = serde_json::from_str::<Value>(&text) else {
-        let used_off = tool_name == "terminal" && confirmed_off.is_some();
-        return (Some(text), None, used_off);
-    };
-    let stripped = map.remove(INTERNAL_APPROVAL_MODE_KEY).is_some();
-    let wire_provenance = map
-        .get("approval")
-        .and_then(Value::as_str)
-        .and_then(format_wire_provenance);
-    if wire_provenance.is_some() {
-        let out = if stripped {
-            serde_json::to_string(&Value::Object(map)).unwrap_or(text)
-        } else {
-            text
+    if let Some(raw_approval) = approval_value.filter(|value| !value.is_null()) {
+        // A present wire `approval` field always owns provenance; never fall back into
+        // absent-field approvals-off mode if the note sanitizes to empty or is non-string.
+        let wire_provenance = raw_approval.as_str().and_then(format_wire_provenance);
+        return ProcessedToolResult {
+            result_text,
+            wire_provenance,
+            confirmed_off: None,
         };
-        return (Some(out), wire_provenance, false);
     }
-    if tool_name == "terminal"
-        && let Some(source) = confirmed_off
-    {
-        map.insert(
-            INTERNAL_APPROVAL_MODE_KEY.to_owned(),
-            Value::String(source.as_tag().to_owned()),
-        );
-        let out = serde_json::to_string(&Value::Object(map)).unwrap_or(text);
-        return (Some(out), None, true);
+    ProcessedToolResult {
+        result_text,
+        wire_provenance: None,
+        confirmed_off: is_terminal.then_some(confirmed_off).flatten(),
     }
-    let out = if stripped {
-        serde_json::to_string(&Value::Object(map)).unwrap_or(text)
-    } else {
-        text
-    };
-    (Some(out), None, false)
 }
 
 fn prompt_label(prompt: &PromptCell) -> String {

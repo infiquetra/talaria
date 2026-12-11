@@ -174,6 +174,7 @@ fn blank(name: &str) -> ToolCell {
         result: None,
         diff: None,
         duration_s: None,
+        confirmed_approvals_off: None,
     }
 }
 

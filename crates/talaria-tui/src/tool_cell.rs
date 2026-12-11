@@ -1032,7 +1032,6 @@ fn object_text(cell: &ToolCell, view: &ToolView) -> Option<String> {
     if cell.diff.is_none() && view.diff.is_some() {
         map.remove("diff");
     }
-    map.remove("__talaria_approval_mode");
     if map.is_empty() {
         return None;
     }
@@ -1301,6 +1300,7 @@ impl LiveSection for DraftingLine<'_> {
             result: None,
             diff: None,
             duration_s: None,
+            confirmed_approvals_off: None,
         };
         let title = clean(&tool_view(&cell).title);
         let text = cut_to(
