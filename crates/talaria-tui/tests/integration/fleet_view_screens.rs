@@ -1281,3 +1281,171 @@ fn overlay_leaves_nothing_behind() {
         "the main screen changed while the overlay was open"
     );
 }
+
+#[test]
+fn narrow_fleet_peek_keeps_permanent_approval_warning_visible_at_40x10_and_40x11() {
+    use std::collections::BTreeMap;
+    use talaria_tui::theme::surfaces::ViewStyles;
+
+    let mut sample = row(
+        "default",
+        "s-narrow",
+        "Investigate narrow fleet approval layout with long title",
+        RowState::NeedsYou,
+        Some("anthropic/claude-sonnet"),
+    );
+    sample.cost_usd = None;
+    let profiles = listed(&["default"]);
+    let mut state = hold(vec![sample.clone()], profiles, None, None);
+    let _ = update(
+        &mut state,
+        FleetViewInput::Peek {
+            key: sample.key.clone(),
+            status: PeekStatus::Open {
+                has_open_prompt: true,
+                running: true,
+            },
+        },
+        8,
+    );
+    let _ = update(&mut state, FleetViewInput::Action(FleetAction::Answer), 8);
+    assert_eq!(state.focus(), &Focus::Answer);
+
+    let running_snapshot: CanonicalSnapshot = serde_json::from_value(json!({
+        "session_id": "s-narrow",
+        "stored_session_id": "stored-narrow",
+        "messages": [{"role": "assistant", "text": "waiting for approval"}],
+        "message_count": 1,
+        "running": true,
+        "authority_epoch": 1,
+        "replay_epoch": "epoch-1",
+        "last_sequence": 1,
+        "subscription_id": "sub-1",
+        "revision": 1,
+        "execution_generation": 1,
+        "pending": [],
+        "prompts": [],
+        "info": {"desktop_protocol": "1"}
+    }))
+    .expect("running snapshot");
+    let session = SessionState::from_snapshot(running_snapshot);
+    let long_description = "Change permissions to world-writable across every file and subdirectory inside the project workspace";
+    let cell = PromptCell {
+        id: CellId::new(1),
+        key: PromptKey {
+            session_id: SessionId::new("s-narrow"),
+            prompt_id: "prompt-narrow".to_owned(),
+            execution_generation: 1,
+        },
+        kind: PromptKind::Approval,
+        command: Some("chmod 777 ./notes.txt".to_owned()),
+        description: Some(long_description.to_owned()),
+        question: None,
+        choices: vec![
+            "once".to_owned(),
+            "session".to_owned(),
+            "always".to_owned(),
+            "deny".to_owned(),
+        ],
+        multi_select: false,
+        edit: None,
+        timeout_s: Some(300.0),
+        state: PromptState::Open,
+        sealed: false,
+    };
+
+    let start = Instant::now();
+    let mut unselected_stack = PromptStack::new();
+    unselected_stack.set_gateway("default", None);
+    unselected_stack.sync_restored(Some("s-narrow"), &[&cell], &[], true, start);
+
+    let mut selected_stack = PromptStack::new();
+    selected_stack.set_gateway("default", None);
+    selected_stack.sync_restored(Some("s-narrow"), &[&cell], &[], true, start);
+    let ready = start + Duration::from_millis(300);
+    let down = Key {
+        code: KeyCode::Down,
+        mods: Mods::default(),
+        kind: KeyKind::Press,
+    };
+    let _ = selected_stack.handle_key_without_correction(down, ready);
+    let _ = selected_stack.handle_key_without_correction(down, ready);
+
+    let views = ViewStyles::default();
+    let labels = BTreeMap::new();
+
+    for (case, stack, always_selected) in [
+        ("default selection", &unselected_stack, false),
+        ("always selected", &selected_stack, true),
+    ] {
+        let expected_fg = views
+            .inline_warning_choice(always_selected)
+            .fg
+            .expect("warning fg");
+        for (width, height) in [(40u16, 10u16), (40u16, 11u16)] {
+            let area = Rect::new(0, 0, width, height);
+            let mut buf = Buffer::empty(area);
+            FleetView::draw_with_sources_and_theme(
+                &state,
+                Some(PeekPanel {
+                    session: &session,
+                    stack: Some(stack),
+                    now: NOW,
+                    subagents: None,
+                    background: None,
+                }),
+                None,
+                area,
+                &mut buf,
+                &FleetTheme::default(),
+                &labels,
+                &views,
+            );
+            let rows: Vec<String> = (0..height)
+                .map(|y| {
+                    (0..width)
+                        .map(|x| buf[(x, y)].symbol().to_owned())
+                        .collect::<String>()
+                        .trim_end()
+                        .to_owned()
+                })
+                .collect();
+            let joined = rows.join("\n");
+            assert!(
+                joined.contains("Always allow"),
+                "{case} at {width}x{height} clipped 'Always allow': {rows:?}"
+            );
+            assert!(
+                joined.contains("(saved to Hermes config)"),
+                "{case} at {width}x{height} clipped '(saved to Hermes config)': {rows:?}"
+            );
+            for needle in ["Always allow", "(saved to Hermes config)"] {
+                let row_y = rows
+                    .iter()
+                    .position(|line| line.contains(needle))
+                    .unwrap_or_else(|| {
+                        panic!("{case} at {width}x{height}: missing {needle:?} in {rows:?}")
+                    });
+                let col_x = rows[row_y]
+                    .find(needle)
+                    .map(|byte| rows[row_y][..byte].chars().count() as u16)
+                    .expect("needle column");
+                assert_eq!(
+                    buf[(col_x, row_y as u16)].fg,
+                    expected_fg,
+                    "{case} at {width}x{height} row {row_y} ({:?}) must keep warning foreground",
+                    rows[row_y]
+                );
+                if always_selected {
+                    assert!(
+                        buf[(col_x, row_y as u16)]
+                            .modifier
+                            .contains(Modifier::UNDERLINED),
+                        "{case} at {width}x{height} row {row_y} ({:?}) must keep selection underline",
+                        rows[row_y]
+                    );
+                }
+            }
+        }
+    }
+}

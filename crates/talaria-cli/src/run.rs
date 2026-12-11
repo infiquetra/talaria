@@ -2660,6 +2660,7 @@ impl TuiScreen {
             .unwrap_or_default();
         self.prompts.set_usage_limit(view.usage_limit.cloned());
         self.prompts.set_corrections(&view.corrections);
+        self.prompts.set_replayed_prompts(view.replayed_prompts);
         self.prompts.follow_source(view.source_epoch);
         self.prompts.sync(
             view.session_id,
@@ -2678,6 +2679,8 @@ impl TuiScreen {
         let session = open.first().map(|prompt| prompt.key.session_id.as_str());
         self.configure_prompts
             .set_gateway(view.profile, view.gateway_host);
+        self.configure_prompts
+            .set_replayed_prompts(view.replayed_prompts);
         self.configure_prompts.sync(session, &open, &[], true, now);
     }
 

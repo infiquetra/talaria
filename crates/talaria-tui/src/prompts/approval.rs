@@ -44,22 +44,25 @@ pub fn is_known_choice(wire: &str) -> bool {
     matches!(wire, "once" | "session" | "always" | "deny")
 }
 
-/// Initial highlighted row for an approval card. The permanent choice (`always`) is never the
-/// default selection when any other choice is offered.
+/// Initial highlighted row for an approval card.
+///
+/// The permanent choice (`always`) is never the default selection. When `always` is the sole
+/// offered choice, returns `None` so the card opens unselected and plain Enter cannot confirm a
+/// permanent grant by accident.
 #[must_use]
-pub fn default_selection(choices: &[&str]) -> usize {
+pub fn default_selection(choices: &[&str]) -> Option<usize> {
+    if choices.is_empty() {
+        return None;
+    }
     if choices.first().copied().is_some_and(is_permanent_choice) {
         if let Some(deny) = choices.iter().position(|&choice| choice == "deny") {
-            return deny;
+            return Some(deny);
         }
-        if let Some(safe) = choices
+        return choices
             .iter()
-            .position(|&choice| !is_permanent_choice(choice))
-        {
-            return safe;
-        }
+            .position(|&choice| !is_permanent_choice(choice));
     }
-    0
+    Some(0)
 }
 
 /// Format an offered approval choice for display on a card of `card_width` columns whose row
@@ -101,6 +104,122 @@ pub fn format_choice_label<'a>(
             }
         }
         other => Cow::Borrowed(other),
+    }
+}
+
+/// Format the permanent approval choice (`always`) inside a tight vertical budget (`max_rows`),
+/// reserving visible space for `"Always allow"` and `"(saved to Hermes config)"` before any
+/// description text so a long description cannot push the permanent-persistence warning off a
+/// narrow screen (such as a `40×10` or `40×11` fleet peek).
+#[must_use]
+pub fn format_compact_permanent_lines(
+    description: Option<&str>,
+    profile: &str,
+    card_width: u16,
+    prefix: &str,
+    index: usize,
+    max_rows: usize,
+) -> Vec<String> {
+    const PERSIST: &str = "(saved to Hermes config)";
+    let width = usize::from(card_width.max(1));
+    let prefix_cols = display_cols(prefix);
+    let inner = width.saturating_sub(prefix_cols);
+    let scope = match bounded_inline_text(Some(profile), MAX_PROFILE_COLS) {
+        Some(name) => format!("in profile {name}"),
+        None => "in this profile".to_owned(),
+    };
+
+    if max_rows <= 1 {
+        let number = format!("{}. ", index + 1);
+        let one_row_plain = format!("Always allow {PERSIST}");
+        if prefix_cols + display_cols(&one_row_plain) <= width {
+            return vec![format!("{prefix}{one_row_plain}")];
+        }
+        if display_cols(&number) + display_cols(&one_row_plain) <= width {
+            return vec![format!("{number}{one_row_plain}")];
+        }
+        if display_cols(&one_row_plain) <= width {
+            return vec![one_row_plain];
+        }
+        return vec![truncate_columns(&one_row_plain, width)];
+    }
+
+    // Try a single wide row first when everything (including scope and persistence) fits.
+    let wide_suffix = format!("{scope} {PERSIST}");
+    let wide_plain = format!("Always allow {wide_suffix}");
+    if prefix_cols + display_cols(&wide_plain) <= width {
+        let desc_room = width.saturating_sub(prefix_cols + 16 + display_cols(&wide_suffix));
+        if desc_room >= 4
+            && let Some(desc) = bounded_inline_text(description, desc_room.min(MAX_DESC_COLS))
+        {
+            return vec![format!("{prefix}Always allow '{desc}' {wide_suffix}")];
+        }
+        return vec![format!("{prefix}{wide_plain}")];
+    }
+
+    // Two-row compact form: Row 1 keeps "Always allow" + profile scope (plus a short description
+    // only when room remains on Row 1); Row 2 keeps "(saved to Hermes config)" intact.
+    let lead = "Always allow ";
+    let lead_cols = display_cols(lead);
+    let scope_row = if lead_cols + display_cols(&scope) <= inner {
+        let desc_room = inner.saturating_sub(lead_cols + 3 + display_cols(&scope));
+        if desc_room >= 4
+            && let Some(desc) = bounded_inline_text(description, desc_room.min(MAX_DESC_COLS))
+        {
+            format!("{prefix}Always allow '{desc}' {scope}")
+        } else {
+            format!("{prefix}{lead}{scope}")
+        }
+    } else {
+        let profile_lead = "Always allow in profile ";
+        let profile_room = inner.saturating_sub(display_cols(profile_lead));
+        if profile_room >= 3
+            && let Some(name) = bounded_inline_text(Some(profile), profile_room)
+        {
+            format!("{prefix}{profile_lead}{name}")
+        } else if display_cols("Always allow in this profile") <= inner {
+            format!("{prefix}Always allow in this profile")
+        } else {
+            format!("{prefix}Always allow")
+        }
+    };
+
+    let persist_row = if prefix_cols + display_cols(PERSIST) <= width {
+        format!("{}{PERSIST}", " ".repeat(prefix_cols))
+    } else if 2 + display_cols(PERSIST) <= width {
+        format!("  {PERSIST}")
+    } else if display_cols(PERSIST) <= width {
+        PERSIST.to_owned()
+    } else {
+        truncate_columns(PERSIST, width)
+    };
+
+    vec![scope_row, persist_row]
+}
+
+/// Format a compact single-row label for the `session` choice when a narrow vertical budget
+/// requires keeping choices concise.
+#[must_use]
+pub fn format_compact_session_line(
+    description: Option<&str>,
+    card_width: u16,
+    prefix: &str,
+) -> String {
+    let width = usize::from(card_width.max(1));
+    let prefix_cols = display_cols(prefix);
+    let inner = width.saturating_sub(prefix_cols);
+    // "Allow '' for this session" = 25 fixed columns.
+    let desc_room = inner.saturating_sub(25);
+    if desc_room >= 4
+        && let Some(desc) = bounded_inline_text(description, desc_room.min(MAX_DESC_COLS))
+    {
+        return format!("{prefix}Allow '{desc}' for this session");
+    }
+    let plain = "Allow for this session";
+    if prefix_cols + display_cols(plain) <= width {
+        format!("{prefix}{plain}")
+    } else {
+        truncate_columns(&format!("{prefix}{plain}"), width)
     }
 }
 

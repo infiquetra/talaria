@@ -504,6 +504,8 @@ pub struct View<'a> {
     pub pager_typing: bool,
     /// Bumped when the session state was replaced.
     pub source_epoch: u64,
+    /// Open prompts that arrived via a replay window or snapshot rather than live events.
+    pub replayed_prompts: &'a HashSet<PromptKey>,
     /// The agent's task checklist while the turn runs.
     pub checklist: Option<&'a Checklist>,
     /// Whether the checklist panel shows every row.
@@ -1071,7 +1073,7 @@ pub struct AppState {
     /// The row a switch is running for.
     pub pending_switch: Option<RowKey>,
     /// Target events received before its resume snapshot is installed.
-    pending_switch_events: Vec<hermes_client::InboundEvent>,
+    pending_switch_events: Vec<(hermes_client::InboundEvent, bool)>,
     /// The gateway's refusal reason of the last failed switch.
     pub switch_reason: Option<String>,
     /// The channel the loop reads; a new link forwards its events through it.
@@ -1129,6 +1131,8 @@ pub struct AppState {
     pub pager_typed_len: usize,
     /// Bumped when the session state is replaced.
     pub source_epoch: u64,
+    /// Open prompts that arrived via a replay window or snapshot rather than live events.
+    replayed_prompts: HashSet<PromptKey>,
     pub checklist: ChecklistTracker,
     /// How notices name the approvals toggle key; `None` when it is unbound (#237).
     pub toggle_label: Option<String>,
@@ -1445,6 +1449,7 @@ impl AppState {
             pager_confirmed_before_typing: false,
             pager_typed_len: 0,
             source_epoch: 0,
+            replayed_prompts: HashSet::new(),
             checklist: ChecklistTracker::new(),
             open_keys: Vec::new(),
             counter: Arc::new(AtomicU64::new(0)),
@@ -1637,6 +1642,7 @@ impl AppState {
             pager_open: self.pager_open,
             pager_typing: self.pager_typing,
             source_epoch: self.source_epoch,
+            replayed_prompts: &self.replayed_prompts,
             checklist: self.checklist.live(),
             checklist_expanded: self.checklist.expanded(),
             approvals: self
@@ -1736,6 +1742,7 @@ impl AppState {
         copy.remote_host = self.remote_host.clone();
         copy.connection_generation = self.connection_generation;
         copy.opened = self.opened.clone();
+        copy.replayed_prompts = self.replayed_prompts.clone();
         copy.profile = self.profile.clone();
         copy.fleet_enabled = self.fleet_enabled;
         copy.model = self.model.clone();
@@ -4983,12 +4990,12 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
                 state.session_action = false;
                 state.pending_switch = None;
                 let mut effects = vec![AppEffect::CronNotice(text.clone())];
-                for event in std::mem::take(&mut state.pending_switch_events) {
+                for (event, replayed) in std::mem::take(&mut state.pending_switch_events) {
                     effects.extend(link_event(
                         state,
                         LinkEvent::Inbound {
                             item: Inbound::Event(event),
-                            replayed: false,
+                            replayed,
                         },
                     ));
                 }
@@ -9345,12 +9352,12 @@ fn switched(
         }
     };
     effects.extend(workflow_origin_settle(state, switched_in));
-    for event in pending_events {
+    for (event, replayed) in pending_events {
         effects.extend(link_event(
             state,
             LinkEvent::Inbound {
                 item: Inbound::Event(event),
-                replayed: false,
+                replayed,
             },
         ));
     }
@@ -11766,7 +11773,7 @@ fn link_event(state: &mut AppState, event: LinkEvent) -> Vec<AppEffect> {
             }
             effects
         }
-        LinkEvent::Inbound { item, .. } => match item {
+        LinkEvent::Inbound { item, replayed } => match item {
             // A skill root moved: refetch the catalogue. It is not a session event.
             Inbound::Event(inbound)
                 if inbound.raw.get("type").and_then(Value::as_str) == Some("skills.changed") =>
@@ -11784,7 +11791,7 @@ fn link_event(state: &mut AppState, event: LinkEvent) -> Vec<AppEffect> {
                             == Some(target.session_id.as_str())
                         && !is_open_session(state, &target.session_id)
                 }) {
-                    state.pending_switch_events.push(inbound);
+                    state.pending_switch_events.push((inbound, replayed));
                     return finish_request_cancel(Vec::new(), &mut request_cancel);
                 }
                 if inbound
@@ -11889,8 +11896,16 @@ fn link_event(state: &mut AppState, event: LinkEvent) -> Vec<AppEffect> {
                             .map(str::to_owned)
                     })
                     .flatten();
+                    let open_before = open_prompt_keys(&opened.state);
                     let produced =
                         apply_inbound(&mut opened.state, &session_id, inbound.frame, inbound.raw);
+                    update_replayed_prompts(
+                        &mut state.replayed_prompts,
+                        &session_id,
+                        &open_before,
+                        &open_prompt_keys(&opened.state),
+                        replayed,
+                    );
                     // A new turn in the background retires that session's usage-limit card.
                     if *opened.state.turn() == TurnState::Running
                         && state
@@ -11980,8 +11995,16 @@ fn link_event(state: &mut AppState, event: LinkEvent) -> Vec<AppEffect> {
                 });
                 opened.state.background_mut().observe_time(state.now_ms);
                 let cells_before = opened.state.cells().len();
+                let open_before = open_prompt_keys(&opened.state);
                 let produced =
                     apply_inbound(&mut opened.state, &session_id, inbound.frame, inbound.raw);
+                update_replayed_prompts(
+                    &mut state.replayed_prompts,
+                    &session_id,
+                    &open_before,
+                    &open_prompt_keys(&opened.state),
+                    replayed,
+                );
                 // Only the notice this failed completion added can open the card.
                 let limit_card = (completed
                     && payload.get("status").and_then(Value::as_str) == Some("error"))
@@ -12285,6 +12308,122 @@ mod link_event_prompt_tests {
             "the gateway may still be running the turn while the link redials"
         );
     }
+
+    fn approval_event(session_id: &str, prompt_id: &str, seq: u64, replayed: bool) -> LinkEvent {
+        let raw = serde_json::json!({
+            "type": "approval.request",
+            "session_id": session_id,
+            "replay_epoch": "epoch-1",
+            "seq": seq,
+            "payload": {
+                "prompt_id": prompt_id,
+                "execution_generation": 2,
+                "command": "chmod 777 ./notes.txt",
+                "description": "world-writable permissions",
+                "choices": ["once", "deny"],
+                "timeout_s": 60.0
+            }
+        });
+        LinkEvent::Inbound {
+            item: Inbound::Event(hermes_client::channel::InboundEvent {
+                generation: Generation(0),
+                frame: EventFrame::from_params(&raw).expect("approval frame"),
+                raw,
+            }),
+            replayed,
+        }
+    }
+
+    fn approval_settled(session_id: &str, prompt_id: &str, seq: u64) -> LinkEvent {
+        let raw = serde_json::json!({
+            "type": "approval.settled",
+            "session_id": session_id,
+            "replay_epoch": "epoch-1",
+            "seq": seq,
+            "payload": {
+                "prompt_id": prompt_id,
+                "execution_generation": 2,
+                "choice": "deny"
+            }
+        });
+        LinkEvent::Inbound {
+            item: Inbound::Event(hermes_client::channel::InboundEvent {
+                generation: Generation(0),
+                frame: EventFrame::from_params(&raw).expect("settled frame"),
+                raw,
+            }),
+            replayed: false,
+        }
+    }
+
+    #[test]
+    fn replayed_approval_on_attached_session_is_tracked_without_bumping_source_epoch() {
+        let mut state = state_with_retained_session();
+        let epoch_before = state.view().source_epoch;
+
+        // Replayed approval delivered on the already-attached foreground session ("s2").
+        let _ = link_event(&mut state, approval_event("s2", "p-replay", 50, true));
+        let replay_key = PromptKey {
+            session_id: SessionId::new("s2"),
+            prompt_id: "p-replay".into(),
+            execution_generation: 2,
+        };
+        assert_eq!(state.view().source_epoch, epoch_before);
+        assert!(
+            state.view().replayed_prompts.contains(&replay_key),
+            "replayed approval must be recorded in view.replayed_prompts"
+        );
+
+        // Live approval delivered on the same session stays outside view.replayed_prompts.
+        let _ = link_event(&mut state, approval_event("s2", "p-live", 51, false));
+        let live_key = PromptKey {
+            session_id: SessionId::new("s2"),
+            prompt_id: "p-live".into(),
+            execution_generation: 2,
+        };
+        assert!(state.view().replayed_prompts.contains(&replay_key));
+        assert!(
+            !state.view().replayed_prompts.contains(&live_key),
+            "live approval must not be marked replayed"
+        );
+
+        // Replayed approval delivered on a retained session ("s1") is tracked too.
+        let _ = link_event(&mut state, approval_event("s1", "p-ret-replay", 50, true));
+        let retained_key = PromptKey {
+            session_id: SessionId::new("s1"),
+            prompt_id: "p-ret-replay".into(),
+            execution_generation: 2,
+        };
+        assert!(state.view().replayed_prompts.contains(&retained_key));
+
+        // Closing the replayed approval prunes its key from replayed_prompts.
+        let _ = link_event(&mut state, approval_settled("s2", "p-replay", 52));
+        assert!(!state.view().replayed_prompts.contains(&replay_key));
+        assert!(state.view().replayed_prompts.contains(&retained_key));
+    }
+}
+
+fn open_prompt_keys(session: &SessionState) -> HashSet<PromptKey> {
+    session
+        .open_prompts()
+        .map(|cell| cell.key.clone())
+        .collect()
+}
+
+fn update_replayed_prompts(
+    replayed_prompts: &mut HashSet<PromptKey>,
+    session_id: &str,
+    open_before: &HashSet<PromptKey>,
+    open_after: &HashSet<PromptKey>,
+    replayed: bool,
+) {
+    if replayed {
+        for key in open_after.difference(open_before) {
+            replayed_prompts.insert(key.clone());
+        }
+    }
+    replayed_prompts
+        .retain(|key| key.session_id.as_str() != session_id || open_after.contains(key));
 }
 
 fn opened_session(
@@ -12334,8 +12473,10 @@ fn opened_session(
             },
         ));
     }
+    let mut carried_open = HashSet::new();
     if let Some(mut old) = state.opened.take() {
         if same_session {
+            carried_open = open_prompt_keys(&old.state);
             carry_over(&mut old.state, &mut opened.state);
             opened.state.queue.carry_waiting_from(&old.state.queue);
             opened.carry_background_from(&old);
@@ -12352,10 +12493,18 @@ fn opened_session(
         session_id: opened.session_id.clone(),
     };
     if let Some(mut old) = state.retained_sessions.remove(&key) {
+        carried_open = open_prompt_keys(&old.state);
         carry_over(&mut old.state, &mut opened.state);
         opened.state.queue.carry_waiting_from(&old.state.queue);
         opened.carry_background_from(&old);
     }
+    update_replayed_prompts(
+        &mut state.replayed_prompts,
+        &opened.session_id,
+        &carried_open,
+        &open_prompt_keys(&opened.state),
+        true,
+    );
     state.opened_profile = Some(state.profile.clone());
     state.model = opened.info.model.clone();
     state.effort = opened.effort.clone();

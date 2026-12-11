@@ -61,6 +61,9 @@ struct Card {
     id: Identity,
     content: Content,
     selected: usize,
+    /// True when an approval card opened with no preselected row (for example, when the
+    /// permanent `always` choice is the sole offer) so plain Enter cannot confirm by accident.
+    approval_unselected: bool,
     field: bool,
     text: String,
     ticks: Vec<usize>,
@@ -95,17 +98,21 @@ impl Card {
 
     fn new(id: Identity, content: Content, arrived_at: Option<Instant>, replayed: bool) -> Self {
         let field = matches!(&content, Content::Prompt(cell) if cell.kind == PromptKind::Clarify && cell.choices.is_empty());
-        let selected = match &content {
+        let (selected, approval_unselected) = match &content {
             Content::Prompt(cell) if cell.kind == PromptKind::Approval => {
                 let choices = shown_approval_choices(&cell.choices);
-                approval::default_selection(&choices)
+                match approval::default_selection(&choices) {
+                    Some(index) => (index, false),
+                    None => (0, true),
+                }
             }
-            _ => 0,
+            _ => (0, false),
         };
         Self {
             id,
             content,
             selected,
+            approval_unselected,
             field,
             text: String::new(),
             ticks: Vec::new(),
@@ -272,6 +279,8 @@ pub struct PromptStack {
     source: Option<u64>,
     /// True until the next `sync` after `follow_source` sees a new snapshot/source epoch.
     restoring_source: bool,
+    /// Prompts reported by the application as arriving through a replay window or snapshot.
+    replayed_keys: HashSet<PromptKey>,
     stopping: HashSet<Option<String>>,
     /// A new usage-limit card took the top; the next `sync` or key starts its key guard.
     refocus: bool,
@@ -344,6 +353,7 @@ impl PromptStack {
             clock: None,
             source: None,
             restoring_source: false,
+            replayed_keys: HashSet::new(),
             stopping: HashSet::new(),
             refocus: false,
             corrections: false,
@@ -359,6 +369,21 @@ impl PromptStack {
         if self.source != Some(source) {
             self.source = Some(source);
             self.restoring_source = true;
+        }
+    }
+
+    /// Record prompts that the application observed through a replay window or snapshot rather
+    /// than a live event. Matching cards omit elapsed-time second counts even when the session
+    /// stays on the same `source_epoch`.
+    pub fn set_replayed_prompts(&mut self, keys: &HashSet<PromptKey>) {
+        self.replayed_keys = keys.clone();
+        for card in &mut self.cards {
+            if let Identity::Prompt(key) = &card.id
+                && self.replayed_keys.contains(key)
+            {
+                card.replayed = true;
+                card.arrived_at = None;
+            }
         }
     }
 
@@ -543,7 +568,7 @@ impl PromptStack {
             add(&mut rows, line, width);
         }
         if let Some(confirm) = &limit.confirm {
-            add_choice(&mut rows, 0, 0, confirm, width);
+            add_choice(&mut rows, Some(0), 0, confirm, width);
         }
         if key_hints {
             let hint = if !self.draft_empty {
@@ -605,7 +630,7 @@ impl PromptStack {
         for (index, choice) in choices.iter().enumerate() {
             add_choice(
                 &mut rows,
-                card.selected,
+                Some(card.selected),
                 index,
                 connection_word(*choice),
                 width,
@@ -709,10 +734,16 @@ impl PromptStack {
                     card.sent = false;
                 }
                 card.content = content;
+                if matches!(&card.id, Identity::Prompt(key) if self.replayed_keys.contains(key)) {
+                    card.replayed = true;
+                    card.arrived_at = None;
+                }
                 card
             } else {
-                let arrived_at = (!replayed_new).then_some(now);
-                Card::new(id, content, arrived_at, replayed_new)
+                let is_replayed = replayed_new
+                    || matches!(&id, Identity::Prompt(key) if self.replayed_keys.contains(key));
+                let arrived_at = (!is_replayed).then_some(now);
+                Card::new(id, content, arrived_at, is_replayed)
             };
             self.cards.push(card);
         }
@@ -949,7 +980,7 @@ impl PromptStack {
                             card.field = false;
                             None
                         }
-                        KeyCode::Enter => choices
+                        KeyCode::Enter if !card.approval_unselected => choices
                             .get(card.selected)
                             .cloned()
                             .and_then(|value| card.answer(value)),
@@ -966,7 +997,12 @@ impl PromptStack {
                 } else {
                     match key.code {
                         KeyCode::Up => {
-                            card.selected = card.selected.saturating_sub(1);
+                            if card.approval_unselected {
+                                card.approval_unselected = false;
+                                card.selected = 0;
+                            } else {
+                                card.selected = card.selected.saturating_sub(1);
+                            }
                             None
                         }
                         KeyCode::Down => {
@@ -975,11 +1011,17 @@ impl PromptStack {
                             } else {
                                 choices.len().saturating_sub(1)
                             };
-                            card.selected = (card.selected + 1).min(last);
+                            if card.approval_unselected {
+                                card.approval_unselected = false;
+                                card.selected = 0;
+                            } else {
+                                card.selected = (card.selected + 1).min(last);
+                            }
                             None
                         }
                         KeyCode::Tab | KeyCode::Enter
                             if offers_correction
+                                && !card.approval_unselected
                                 && card.selected == correction_row
                                 && !key.mods.shift =>
                         {
@@ -990,6 +1032,7 @@ impl PromptStack {
                             if offers_correction
                                 && ch as usize - '1' as usize == correction_row =>
                         {
+                            card.approval_unselected = false;
                             card.selected = correction_row;
                             card.correcting = true;
                             None
@@ -998,7 +1041,7 @@ impl PromptStack {
                             card.field = true;
                             None
                         }
-                        KeyCode::Enter => choices
+                        KeyCode::Enter if !card.approval_unselected => choices
                             .get(card.selected)
                             .cloned()
                             .and_then(|value| card.answer(value)),
@@ -1099,11 +1142,23 @@ impl PromptStack {
             Content::Connection(_) => "↑↓ choose · Enter confirm".into(),
             _ if card.masked() => "Type value · Enter send".into(),
             Content::Prompt(cell) if cell.kind == PromptKind::Approval && card.field => {
-                "Enter send with note · Tab choices".into()
+                if card.approval_unselected {
+                    "Tab choices · select before sending".into()
+                } else {
+                    "Enter send with note · Tab choices".into()
+                }
             }
             Content::Prompt(cell) if cell.kind == PromptKind::Approval => {
                 let count = shown_approval_choices(&cell.choices).len();
-                if count > 1 {
+                if card.approval_unselected {
+                    if count > 1 {
+                        format!("↑↓ select · 1–{count} choose · Tab note")
+                    } else if count == 1 {
+                        "↑↓ select · 1 choose · Tab note".into()
+                    } else {
+                        "Tab note".into()
+                    }
+                } else if count > 1 {
                     format!("Enter confirm · 1–{count} choose · Tab note")
                 } else {
                     "Enter confirm · Tab note".into()
@@ -1497,8 +1552,9 @@ impl PromptSection<'_> {
                     rows.add(t::DIALOG_WARNING, &notice);
                 }
                 let choices = shown_approval_choices(&cell.choices);
+                let selected_choice = (!card.approval_unselected).then_some(card.selected);
                 for (index, wire) in choices.iter().enumerate() {
-                    let prefix_cols = choice_prefix(card.selected, index).chars().count();
+                    let prefix_cols = choice_prefix(selected_choice, index).chars().count();
                     let label = approval::format_choice_label(
                         wire,
                         cell.description.as_deref(),
@@ -1506,11 +1562,11 @@ impl PromptSection<'_> {
                         width,
                         prefix_cols,
                     );
-                    let selected = card.selected == index;
+                    let selected = selected_choice == Some(index);
                     if approval::is_permanent_choice(wire) {
                         let style = self.views.inline_warning_choice(selected);
                         rows.append_styled(style, |rows| {
-                            add_scoped_choice(rows, card.selected, index, &label, width);
+                            add_scoped_choice(rows, selected_choice, index, &label, width);
                         });
                     } else {
                         let token = if selected {
@@ -1520,9 +1576,9 @@ impl PromptSection<'_> {
                         };
                         rows.append(token, |rows| {
                             if approval::is_known_choice(wire) {
-                                add_scoped_choice(rows, card.selected, index, &label, width);
+                                add_scoped_choice(rows, selected_choice, index, &label, width);
                             } else {
-                                add_choice(rows, card.selected, index, &label, width);
+                                add_choice(rows, selected_choice, index, &label, width);
                             }
                         });
                     }
@@ -1530,13 +1586,13 @@ impl PromptSection<'_> {
                 let correction_row = self.correction && stack.offers_correction();
                 if correction_row {
                     let index = choices.len();
-                    let token = if card.selected == index {
+                    let token = if selected_choice == Some(index) {
                         t::DIALOG_SELECTION
                     } else {
                         t::DIALOG_BUTTON
                     };
                     rows.append(token, |rows| {
-                        add_scoped_choice(rows, card.selected, index, CORRECTION_ROW, width);
+                        add_scoped_choice(rows, selected_choice, index, CORRECTION_ROW, width);
                     });
                 }
                 if cell.choices.len() > choices.len() {
@@ -1556,10 +1612,21 @@ impl PromptSection<'_> {
                     });
                 }
                 if !correction_row {
-                    format!(
-                        "1-{} choose · Enter confirm · Esc deny · Tab note · Ctrl+C deny and stop",
-                        choices.len()
-                    )
+                    if card.approval_unselected {
+                        if choices.len() == 1 {
+                            "↑/↓ select · 1 choose · Tab note · Esc close · Ctrl+C stop".into()
+                        } else {
+                            format!(
+                                "↑/↓ select · 1-{} choose · Tab note · Esc close · Ctrl+C stop",
+                                choices.len()
+                            )
+                        }
+                    } else {
+                        format!(
+                            "1-{} choose · Enter confirm · Esc deny · Tab note · Ctrl+C deny and stop",
+                            choices.len()
+                        )
+                    }
                 } else if card.correcting {
                     "Enter deny and send · Esc/Tab back".into()
                 } else {
@@ -1639,6 +1706,254 @@ impl PromptSection<'_> {
             }
         }
         rows.rows
+    }
+
+    /// Priority-ordered layout for an approval card whose normal wrapped lines exceed the
+    /// available vertical `budget` (such as a `40×10` or `40×11` fleet peek).
+    ///
+    /// Reserves visible rows for the permanent choice (`Always allow` and `(saved to Hermes
+    /// config)`), the highlighted choice, and `Deny` before allocating any remaining rows to
+    /// title, warnings, command, or description.
+    fn compact_approval_lines(&self, width: u16, budget: usize) -> Option<Vec<Line<'static>>> {
+        if budget == 0 {
+            return Some(Vec::new());
+        }
+        let stack = self.stack;
+        let card = stack.cards.first()?;
+        let Content::Prompt(cell) = &card.content else {
+            return None;
+        };
+        if cell.kind != PromptKind::Approval {
+            return None;
+        }
+        let choices = shown_approval_choices(&cell.choices);
+        let selected_choice = (!card.approval_unselected).then_some(card.selected);
+        let has_permanent = choices
+            .iter()
+            .any(|wire| approval::is_permanent_choice(wire));
+        let permanent_max_rows = if budget <= 1 { 1 } else { 2 };
+
+        // Build compact choice blocks (1 row for standard choices, <= 2 rows for `always`).
+        let mut choice_blocks: Vec<Vec<Line<'static>>> = Vec::with_capacity(choices.len() + 1);
+        for (index, wire) in choices.iter().enumerate() {
+            let prefix = choice_prefix(selected_choice, index);
+            let selected = selected_choice == Some(index);
+            if approval::is_permanent_choice(wire) {
+                let style = self.views.inline_warning_choice(selected);
+                let text_rows = approval::format_compact_permanent_lines(
+                    cell.description.as_deref(),
+                    &stack.profile,
+                    width,
+                    &prefix,
+                    index,
+                    permanent_max_rows,
+                );
+                choice_blocks.push(
+                    text_rows
+                        .into_iter()
+                        .map(|text| Line::from(text).style(style))
+                        .collect(),
+                );
+            } else {
+                let token = if selected {
+                    t::DIALOG_SELECTION
+                } else {
+                    t::DIALOG_BUTTON
+                };
+                let style = if token == t::DIALOG_SELECTION {
+                    self.views.inline_selection(token, Style::default())
+                } else {
+                    self.views.inline(token, Style::default())
+                };
+                let mut block = Vec::new();
+                match *wire {
+                    "once" => block.push(Line::from(format!("{prefix}Allow once")).style(style)),
+                    "deny" => block.push(Line::from(format!("{prefix}Deny")).style(style)),
+                    "session" => block.push(
+                        Line::from(approval::format_compact_session_line(
+                            cell.description.as_deref(),
+                            width,
+                            &prefix,
+                        ))
+                        .style(style),
+                    ),
+                    other => {
+                        add_choice(&mut block, selected_choice, index, other, width);
+                        block.truncate(1);
+                        for line in &mut block {
+                            line.style = style;
+                        }
+                    }
+                }
+                choice_blocks.push(block);
+            }
+        }
+        let correction_row = self.correction && stack.offers_correction();
+        if correction_row {
+            let index = choices.len();
+            let style = if selected_choice == Some(index) {
+                self.views
+                    .inline_selection(t::DIALOG_SELECTION, Style::default())
+            } else {
+                self.views.inline(t::DIALOG_BUTTON, Style::default())
+            };
+            let mut block = Vec::new();
+            add_scoped_choice(&mut block, selected_choice, index, CORRECTION_ROW, width);
+            for line in &mut block {
+                line.style = style;
+            }
+            choice_blocks.push(block);
+        }
+
+        // Reserve active input field row only when it cannot evict the permanent warning.
+        let mut input_rows: Vec<Line<'static>> = Vec::new();
+        let reserved_for_permanent = if has_permanent { permanent_max_rows } else { 0 };
+        if (card.field || (correction_row && card.correcting)) && budget > reserved_for_permanent {
+            let input_style = self.views.inline(t::DIALOG_INPUT, Style::default());
+            if correction_row && card.correcting {
+                add_field(&mut input_rows, "tell Hermes: ", &card.correction, width);
+            } else {
+                add_field(
+                    &mut input_rows,
+                    "note (sent after the answer) ",
+                    &card.text,
+                    width,
+                );
+            }
+            input_rows.truncate(1);
+            for line in &mut input_rows {
+                line.style = input_style;
+            }
+        }
+
+        let mut remaining = budget.saturating_sub(input_rows.len());
+        let mut kept_choice_indices: Vec<usize> = Vec::new();
+        let try_keep = |idx: usize, remaining: &mut usize, kept: &mut Vec<usize>| {
+            if idx < choice_blocks.len()
+                && !kept.contains(&idx)
+                && choice_blocks[idx].len() <= *remaining
+            {
+                *remaining -= choice_blocks[idx].len();
+                kept.push(idx);
+            }
+        };
+
+        // Strict choice reservation order:
+        // 1. Permanent choice (`always`) first so the warning is never clipped.
+        if let Some(idx) = choices
+            .iter()
+            .position(|wire| approval::is_permanent_choice(wire))
+        {
+            try_keep(idx, &mut remaining, &mut kept_choice_indices);
+        }
+        // 2. Currently highlighted choice.
+        if let Some(sel) = selected_choice {
+            try_keep(sel, &mut remaining, &mut kept_choice_indices);
+        }
+        // 3. `deny` choice.
+        if let Some(idx) = choices.iter().position(|wire| *wire == "deny") {
+            try_keep(idx, &mut remaining, &mut kept_choice_indices);
+        }
+        // 4. Remaining choices in display order.
+        for idx in 0..choice_blocks.len() {
+            try_keep(idx, &mut remaining, &mut kept_choice_indices);
+        }
+        kept_choice_indices.sort_unstable();
+
+        // Allocate leftover rows above choices: title -> timeout/edit -> command -> description.
+        let mut title_rows = Vec::new();
+        let mut command_rows = Vec::new();
+        let mut desc_rows = Vec::new();
+        let mut edit_rows = Vec::new();
+        let mut timeout_rows = Vec::new();
+
+        if remaining > 0 {
+            let mut single = CardLines {
+                rows: Vec::new(),
+                width,
+                views: &self.views,
+            };
+            single.capped(
+                t::DIALOG_TITLE,
+                &card_header("Approval needed", card, stack),
+            );
+            single.rows.truncate(1);
+            if !single.rows.is_empty() && single.rows.len() <= remaining {
+                remaining -= single.rows.len();
+                title_rows = single.rows;
+            }
+        }
+        if remaining > 0
+            && let Some(notice) = approval::format_timeout_notice(
+                cell.timeout_s,
+                card.arrived_at,
+                stack.clock,
+                card.replayed,
+            )
+        {
+            let mut single = CardLines {
+                rows: Vec::new(),
+                width,
+                views: &self.views,
+            };
+            single.add(t::DIALOG_WARNING, &notice);
+            if single.rows.len() <= remaining {
+                remaining -= single.rows.len();
+                timeout_rows = single.rows;
+            }
+        }
+        if remaining > 0 && cell.edit.is_some() {
+            let mut single = CardLines {
+                rows: Vec::new(),
+                width,
+                views: &self.views,
+            };
+            single.add(t::DIALOG_WARNING, "This approval carries a proposed edit.");
+            if single.rows.len() <= remaining {
+                remaining -= single.rows.len();
+                edit_rows = single.rows;
+            }
+        }
+        if remaining > 0
+            && let Some(command) = cell.command.as_deref().filter(|s| !s.is_empty())
+        {
+            let mut single = CardLines {
+                rows: Vec::new(),
+                width,
+                views: &self.views,
+            };
+            single.append(t::DIALOG_APPROVAL_COMMAND, |rows| {
+                append_approval_command(rows, command, width);
+            });
+            single.rows.truncate(remaining);
+            remaining -= single.rows.len();
+            command_rows = single.rows;
+        }
+        if remaining > 0
+            && let Some(description) = cell.description.as_deref().filter(|s| !s.is_empty())
+        {
+            let mut single = CardLines {
+                rows: Vec::new(),
+                width,
+                views: &self.views,
+            };
+            single.capped(t::DIALOG_TEXT, description);
+            single.rows.truncate(remaining);
+            desc_rows = single.rows;
+        }
+
+        let mut out = Vec::with_capacity(budget);
+        out.extend(title_rows);
+        out.extend(command_rows);
+        out.extend(desc_rows);
+        out.extend(edit_rows);
+        out.extend(timeout_rows);
+        for idx in kept_choice_indices {
+            out.extend(choice_blocks[idx].clone());
+        }
+        out.extend(input_rows);
+        out.truncate(budget);
+        Some(out)
     }
 }
 
@@ -2066,14 +2381,18 @@ fn grapheme_rows(text: &str, width: u16, limit: usize) -> (usize, usize) {
     (rows, text.len())
 }
 
-fn choice_prefix(selected: usize, index: usize) -> String {
-    let marker = if selected == index { "› " } else { "  " };
+fn choice_prefix(selected: Option<usize>, index: usize) -> String {
+    let marker = if selected == Some(index) {
+        "› "
+    } else {
+        "  "
+    };
     format!("{marker}{}. ", index + 1)
 }
 
 fn add_choice(
     rows: &mut Vec<Line<'static>>,
-    selected: usize,
+    selected: Option<usize>,
     index: usize,
     label: &str,
     width: u16,
@@ -2085,7 +2404,7 @@ fn add_choice(
 /// suffixes such as `(saved to Hermes config)` are never split mid-word at 40–80 columns.
 fn add_scoped_choice(
     rows: &mut Vec<Line<'static>>,
-    selected: usize,
+    selected: Option<usize>,
     index: usize,
     label: &str,
     width: u16,
@@ -2172,10 +2491,22 @@ impl LiveSection for PromptSection<'_> {
             self.hits.set(Some(rows));
             return;
         }
+        let budget = usize::from(area.height);
         let lines = self.lines(area.width);
+        let visible = if lines.len() > budget {
+            self.compact_approval_lines(area.width, budget)
+        } else {
+            None
+        };
+        if let Some(compact) = visible {
+            for (index, line) in compact.iter().take(budget).enumerate() {
+                buf.set_line(area.x, area.y + index as u16, line, area.width);
+            }
+            return;
+        }
         for (index, line) in lines
             .iter()
-            .skip(lines.len().saturating_sub(usize::from(area.height)))
+            .skip(lines.len().saturating_sub(budget))
             .enumerate()
         {
             buf.set_line(area.x, area.y + index as u16, line, area.width);

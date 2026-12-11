@@ -3065,3 +3065,108 @@ fn hostile_and_long_descriptions_never_push_permanent_warning_off_card() {
         );
     }
 }
+
+#[test]
+fn sole_permanent_choice_opens_unselected_and_rejects_plain_enter() {
+    let only_always = approval("chmod 777 /tmp/x", &["always"]);
+    let mut rig = Rig::approval(&only_always);
+    let rows = rig.rows();
+    assert!(
+        has_row_containing(&rows, "  1. Always allow"),
+        "sole always choice must not be preselected: {rows:?}"
+    );
+    assert!(
+        !rows.iter().any(|row| row.contains('›')),
+        "no choice cursor should appear before deliberate selection: {rows:?}"
+    );
+    assert!(
+        !rows.iter().any(|row| row.contains("Enter confirm")),
+        "unselected sole-always card must not advertise Enter confirm: {rows:?}"
+    );
+
+    // Plain Enter on the unselected card must not accept a permanent grant.
+    rig.press(named(KeyCode::Enter)).nothing();
+    // Entering a note and pressing Enter while still unselected must also refuse to submit.
+    rig.press(named(KeyCode::Tab)).nothing();
+    rig.type_text("double checking");
+    rig.press(named(KeyCode::Enter)).nothing();
+    rig.press(named(KeyCode::Esc)).nothing();
+    rig.press(named(KeyCode::Enter)).nothing();
+
+    // Deliberately moving selection with Down highlights row 1 and enables Enter.
+    rig.press(named(KeyCode::Down)).nothing();
+    let selected_rows = rig.rows();
+    assert!(
+        has_row_containing(&selected_rows, "› 1. Always allow"),
+        "Down must deliberately highlight row 1: {selected_rows:?}"
+    );
+    let (_, choice, note) = rig.press(named(KeyCode::Enter)).approve();
+    assert_eq!(choice, "always");
+    assert_eq!(note.as_deref(), Some("double checking"));
+
+    // Explicit digit shortcut '1' still chooses immediately on a fresh card.
+    let mut digit_rig = Rig::approval(&only_always);
+    assert_eq!(digit_rig.press(ch('1')).approve().1, "always");
+
+    // Escape closes locally with a notice when deny is not offered.
+    let mut esc_rig = Rig::approval(&only_always);
+    let outcome = esc_rig.press(named(KeyCode::Esc));
+    assert_eq!(
+        outcome.notice.as_deref(),
+        Some("closed without an answer: Hermes did not offer deny")
+    );
+    assert!(outcome.intent.is_none());
+}
+
+#[test]
+fn replayed_prompt_keys_omit_stale_seconds_on_same_source_epoch() {
+    use std::collections::HashSet;
+
+    let start = Instant::now();
+    let mut stack = PromptStack::new();
+    stack.follow_source(1);
+    stack.sync(Some(MAIN), &[], &[], true, start);
+
+    // A replayed approval delivered on the same source_epoch (e.g. reconnect replay window)
+    // omits the stale second count when named in `set_replayed_prompts`.
+    let mut replayed_cell = approval_in(MAIN, "p-replay", "rm -rf build", None, &["once", "deny"]);
+    replayed_cell.timeout_s = Some(60.0);
+    let mut replayed_keys = HashSet::new();
+    replayed_keys.insert(replayed_cell.key.clone());
+    stack.follow_source(1);
+    stack.set_replayed_prompts(&replayed_keys);
+    stack.sync(
+        Some(MAIN),
+        &[&replayed_cell],
+        &[],
+        true,
+        start + Duration::from_secs(5),
+    );
+    let rows = draw(&stack, 80, 24);
+    assert!(
+        has_row(&rows, "Hermes denies this if it is not answered in time."),
+        "replayed approval on same epoch must omit stale seconds: {rows:?}"
+    );
+    assert!(!rows.iter().any(|row| row.contains("60 s")), "{rows:?}");
+
+    // A live approval on the same source_epoch (absent from replayed_keys) keeps its second count.
+    let mut live_cell = approval_in(MAIN, "p-live", "rm -rf dist", None, &["once", "deny"]);
+    live_cell.timeout_s = Some(60.0);
+    stack.follow_source(1);
+    stack.set_replayed_prompts(&replayed_keys);
+    stack.sync(
+        Some(MAIN),
+        &[&live_cell],
+        &[],
+        true,
+        start + Duration::from_secs(6),
+    );
+    let live_rows = draw(&stack, 80, 24);
+    assert!(
+        has_row(
+            &live_rows,
+            "Hermes denies this after 60 s without an answer."
+        ),
+        "live approval on same epoch must keep its second count: {live_rows:?}"
+    );
+}
