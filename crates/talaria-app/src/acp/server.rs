@@ -7,6 +7,8 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use flight_recorder::{Event as FlightEvent, FlightRedactor, Severity};
@@ -16,8 +18,9 @@ use hermes_client::{Client, Inbound, Responder};
 use hermes_contract::schemas::ClarifyRequestParams;
 use hermes_contract::server_requests::ServerRequest as ContractRequest;
 use serde_json::{Map, Value, json};
+use talaria_core::session::TurnState;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinSet;
 use tokio::time::Instant;
 
@@ -28,14 +31,29 @@ use crate::sessions::{OpenError, OpenedSession, SessionService, submission_id};
 /// Maximum accepted inbound ACP JSON-RPC line length (4 MiB).
 pub const MAX_FRAME_BYTES: usize = 4 * 1024 * 1024;
 
-/// Default permission timeout when Hermes omits `timeout_s`.
+/// Maximum concurrent in-flight `session/new` / `session/load` opens accepted by one bridge.
+pub const MAX_PENDING_SESSION_OPENS: usize = 8;
+
+/// Maximum sessions retained concurrently in one bridge instance.
+pub const MAX_RETAINED_SESSIONS: usize = 64;
+
+/// Default permission or clarification timeout when Hermes omits `timeout_s`.
 const DEFAULT_PERMISSION_TIMEOUT: Duration = Duration::from_secs(290);
 
-/// Bound for denying open permissions or detaching sessions during shutdown.
+/// Bound for denying open permissions, skipping clarifications, or detaching during shutdown.
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// Bound on remembered settled server-request ids so late editor replies stay silent.
 const MAX_SETTLED_IDS: usize = 256;
+
+/// Bound on buffered completion events while awaiting a `prompt.submit` acknowledgement.
+const MAX_BUFFERED_COMPLETIONS: usize = 16;
+
+/// Bound on idempotent `prompt.submit` retries after a lost acknowledgement across reconnect.
+const MAX_RESUBMIT_ATTEMPTS: u8 = 2;
+
+/// Maximum queued outbound stdout bytes before treating a wedged editor pipe as closed.
+const MAX_PENDING_OUTPUT_BYTES: usize = 16 * 1024 * 1024;
 
 const JSONRPC_PARSE_ERROR: i64 = -32700;
 const JSONRPC_INVALID_REQUEST: i64 = -32600;
@@ -45,12 +63,27 @@ const JSONRPC_INTERNAL_ERROR: i64 = -32603;
 const JSONRPC_SERVER_ERROR: i64 = -32000;
 
 /// Options controlling the ACP stdio bridge.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct ServeOptions {
     /// Optional Hermes session identifier to attach on the first `session/new`.
     pub default_session: Option<String>,
     /// Active Flight Recorder identifier stamped into `_meta.flight_id`.
     pub flight_id: Option<String>,
+    /// Maximum concurrent pending `session/new` or `session/load` requests.
+    pub max_pending_session_opens: usize,
+    /// Maximum sessions retained in memory concurrently.
+    pub max_retained_sessions: usize,
+}
+
+impl Default for ServeOptions {
+    fn default() -> Self {
+        Self {
+            default_session: None,
+            flight_id: None,
+            max_pending_session_opens: MAX_PENDING_SESSION_OPENS,
+            max_retained_sessions: MAX_RETAINED_SESSIONS,
+        }
+    }
 }
 
 /// Reason the ACP bridge terminated.
@@ -72,14 +105,36 @@ struct ClientCapabilities {
 struct BridgedSession {
     opened: OpenedSession,
     active_prompt: Option<ActivePrompt>,
+    link_generation: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SubmitState {
+    InFlight,
+    Admitted,
+    UnknownAfterDisconnect,
+}
+
+#[derive(Debug, Clone)]
+struct BufferedCompletion {
+    admission_id: Option<String>,
+    submission_id: Option<String>,
+    stop_reason: &'static str,
 }
 
 struct ActivePrompt {
     turn_seq: u64,
     rpc_id: Value,
+    submission_id: String,
+    text: String,
     admission_id: Option<String>,
     execution_generation: Option<i64>,
     cancel_requested: bool,
+    submit_state: SubmitState,
+    submit_generation: u64,
+    resubmit_attempts: u8,
+    saw_gap: bool,
+    buffered_completions: Vec<BufferedCompletion>,
 }
 
 struct PendingPermission {
@@ -89,18 +144,37 @@ struct PendingPermission {
     execution_generation: i64,
     valid_choices: Vec<String>,
     deadline: Instant,
+    settled: Arc<AtomicBool>,
+    cancel_timer: Option<oneshot::Sender<()>>,
 }
 
 struct PendingElicitation {
     rpc_id: Value,
     responder: Responder,
-    qids: Vec<String>,
+    questions: Vec<ClarifyFieldSpec>,
+}
+
+struct PendingClarifyEvent {
+    rpc_id: Value,
+    session_id: String,
+    prompt_id: String,
+    execution_generation: i64,
+    multi_select: bool,
+    deadline: Instant,
+    settled: Arc<AtomicBool>,
+    cancel_timer: Option<oneshot::Sender<()>>,
+}
+
+#[derive(Debug, Clone)]
+struct ClarifyFieldSpec {
+    qid: String,
+    multi_select: bool,
 }
 
 enum StdinItem {
     Frame(Value),
     ParseError,
-    InvalidRequest,
+    InvalidRequest(&'static str),
     Overlong,
 }
 
@@ -110,6 +184,11 @@ enum JobReply {
         result: Result<OpenedSession, OpenError>,
     },
     PromptSubmitted {
+        session_id: String,
+        turn_seq: u64,
+        result: Result<Value, CallError>,
+    },
+    PromptReceipt {
         session_id: String,
         turn_seq: u64,
         result: Result<Value, CallError>,
@@ -131,14 +210,28 @@ pub async fn serve_streams<R, W>(
     connection: OpenConnection,
     options: ServeOptions,
     input: R,
-    output: W,
+    mut output: W,
 ) -> ServeOutcome
 where
     R: tokio::io::AsyncRead + Unpin + Send + 'static,
-    W: AsyncWrite + Unpin,
+    W: AsyncWrite + Unpin + Send + 'static,
 {
     let (stdin_tx, stdin_rx) = mpsc::channel(64);
     tokio::spawn(read_stdin_loop(BufReader::new(input), stdin_tx));
+
+    let (out_tx, mut out_rx) = mpsc::channel::<Vec<u8>>(1);
+    let writer_handle = tokio::spawn(async move {
+        while let Some(bytes) = out_rx.recv().await {
+            if output.write_all(&bytes).await.is_err() {
+                return false;
+            }
+            if output.flush().await.is_err() {
+                return false;
+            }
+        }
+        let _ = output.flush().await;
+        true
+    });
 
     let client = connection.link.client();
     let launch_id = new_launch_id();
@@ -152,21 +245,30 @@ where
             .flight_id
             .or_else(|| hermes_client::record::flight().and_then(|w| w.id().map(str::to_owned))),
         default_session: options.default_session,
+        max_pending_session_opens: options.max_pending_session_opens.max(1),
+        max_retained_sessions: options.max_retained_sessions.max(1),
+        pending_session_opens: 0,
         caps: ClientCapabilities::default(),
         sessions: HashMap::new(),
         pending_permissions: Vec::new(),
         pending_elicitations: Vec::new(),
+        pending_clarify_events: Vec::new(),
         settled_rpc_ids: VecDeque::new(),
         settled_rpc_set: HashSet::new(),
         next_server_rpc_id: 1,
         next_submission: 0,
         next_turn_seq: 0,
         jobs: JoinSet::new(),
-        output,
+        out_tx: Some(out_tx),
+        pending_out: VecDeque::new(),
+        pending_out_bytes: 0,
     };
 
     let outcome = bridge.run(stdin_rx).await;
+    bridge.drain_output().await;
     bridge.shutdown().await;
+    drop(bridge.out_tx.take());
+    let _ = tokio::time::timeout(SHUTDOWN_TIMEOUT, writer_handle).await;
     outcome
 }
 
@@ -228,17 +330,29 @@ async fn read_stdin_loop<R: AsyncBufRead + Unpin>(mut reader: R, sender: mpsc::S
     }
 }
 
+fn is_valid_jsonrpc_id(id: &Value) -> bool {
+    matches!(id, Value::Null | Value::Number(_) | Value::String(_))
+}
+
 fn parse_stdin_line(line: &[u8]) -> StdinItem {
     let trimmed = trim_cr(line);
     match serde_json::from_slice::<Value>(trimmed) {
         Ok(value) if value.is_object() => {
-            if value.get("jsonrpc").and_then(Value::as_str) == Some("2.0") {
-                StdinItem::Frame(value)
-            } else {
-                StdinItem::InvalidRequest
+            if value.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
+                return StdinItem::InvalidRequest(
+                    "Invalid Request: expected a JSON-RPC 2.0 object.",
+                );
             }
+            if let Some(id) = value.get("id")
+                && !is_valid_jsonrpc_id(id)
+            {
+                return StdinItem::InvalidRequest(
+                    "Invalid Request: JSON-RPC id must be a string, number, or null.",
+                );
+            }
+            StdinItem::Frame(value)
         }
-        Ok(_) => StdinItem::InvalidRequest,
+        Ok(_) => StdinItem::InvalidRequest("Invalid Request: expected a JSON-RPC 2.0 object."),
         Err(_) => StdinItem::ParseError,
     }
 }
@@ -247,34 +361,37 @@ fn trim_cr(bytes: &[u8]) -> &[u8] {
     bytes.strip_suffix(b"\r").unwrap_or(bytes)
 }
 
-struct Bridge<W: AsyncWrite + Unpin> {
+struct Bridge {
     connection: OpenConnection,
     client: Client,
     service: SessionService,
     launch_id: String,
     flight_id: Option<String>,
     default_session: Option<String>,
+    max_pending_session_opens: usize,
+    max_retained_sessions: usize,
+    pending_session_opens: usize,
     caps: ClientCapabilities,
     sessions: HashMap<String, BridgedSession>,
     pending_permissions: Vec<PendingPermission>,
     pending_elicitations: Vec<PendingElicitation>,
+    pending_clarify_events: Vec<PendingClarifyEvent>,
     settled_rpc_ids: VecDeque<String>,
     settled_rpc_set: HashSet<String>,
     next_server_rpc_id: u64,
     next_submission: u64,
     next_turn_seq: u64,
     jobs: JoinSet<JobReply>,
-    output: W,
+    out_tx: Option<mpsc::Sender<Vec<u8>>>,
+    pending_out: VecDeque<Vec<u8>>,
+    pending_out_bytes: usize,
 }
 
-impl<W: AsyncWrite + Unpin> Bridge<W> {
+impl Bridge {
     async fn run(&mut self, mut stdin_rx: mpsc::Receiver<StdinItem>) -> ServeOutcome {
         loop {
-            let next_deadline = self
-                .pending_permissions
-                .iter()
-                .map(|pending| pending.deadline)
-                .min();
+            let next_deadline = self.next_prompt_deadline();
+            let has_output = !self.pending_out.is_empty() && self.out_tx.is_some();
 
             tokio::select! {
                 stdin_item = stdin_rx.recv() => {
@@ -317,10 +434,55 @@ impl<W: AsyncWrite + Unpin> Bridge<W> {
                         return ServeOutcome::OutputClosed;
                     }
                 }
+                permit = reserve_output(self.out_tx.as_ref()), if has_output => {
+                    match permit {
+                        Ok(permit) => {
+                            if let Some(bytes) = self.pending_out.pop_front() {
+                                self.pending_out_bytes =
+                                    self.pending_out_bytes.saturating_sub(bytes.len());
+                                permit.send(bytes);
+                            }
+                        }
+                        Err(()) => return ServeOutcome::OutputClosed,
+                    }
+                }
                 () = wait_deadline(next_deadline) => {
-                    self.expire_permissions().await;
+                    self.prune_expired_prompts().await;
                 }
             }
+        }
+    }
+
+    async fn drain_output(&mut self) {
+        let Some(tx) = self.out_tx.clone() else {
+            return;
+        };
+        let _ = tokio::time::timeout(SHUTDOWN_TIMEOUT, async {
+            while let Some(bytes) = self.pending_out.pop_front() {
+                self.pending_out_bytes = self.pending_out_bytes.saturating_sub(bytes.len());
+                if tx.send(bytes).await.is_err() {
+                    break;
+                }
+            }
+        })
+        .await;
+    }
+
+    fn next_prompt_deadline(&self) -> Option<Instant> {
+        let perm_min = self
+            .pending_permissions
+            .iter()
+            .map(|pending| pending.deadline)
+            .min();
+        let clarify_min = self
+            .pending_clarify_events
+            .iter()
+            .map(|pending| pending.deadline)
+            .min();
+        match (perm_min, clarify_min) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (Some(a), None) | (None, Some(a)) => Some(a),
+            (None, None) => None,
         }
     }
 
@@ -341,18 +503,46 @@ impl<W: AsyncWrite + Unpin> Bridge<W> {
     async fn shutdown(&mut self) {
         let now_pending = std::mem::take(&mut self.pending_permissions);
         let mut cleanup = JoinSet::new();
-        for perm in now_pending {
-            let client = self.client.clone();
-            cleanup.spawn(async move {
-                let _ = send_approval_decision(
-                    &client,
-                    &perm.session_id,
-                    perm.execution_generation,
-                    &perm.prompt_id,
-                    "deny",
-                )
-                .await;
-            });
+        for mut perm in now_pending {
+            let _ = perm.cancel_timer.take();
+            if perm
+                .settled
+                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+            {
+                let client = self.client.clone();
+                cleanup.spawn(async move {
+                    let _ = send_approval_decision(
+                        &client,
+                        &perm.session_id,
+                        perm.execution_generation,
+                        &perm.prompt_id,
+                        "deny",
+                    )
+                    .await;
+                });
+            }
+        }
+        let open_clarify_events = std::mem::take(&mut self.pending_clarify_events);
+        for mut pending in open_clarify_events {
+            let _ = pending.cancel_timer.take();
+            if pending
+                .settled
+                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+            {
+                let client = self.client.clone();
+                cleanup.spawn(async move {
+                    let _ = send_clarify_event_answer(
+                        &client,
+                        &pending.session_id,
+                        pending.execution_generation,
+                        &pending.prompt_id,
+                        "",
+                    )
+                    .await;
+                });
+            }
         }
         let open_elicitations = std::mem::take(&mut self.pending_elicitations);
         for pending in open_elicitations {
@@ -381,15 +571,48 @@ impl<W: AsyncWrite + Unpin> Bridge<W> {
         .await;
         cleanup.abort_all();
         self.jobs.abort_all();
-        let _ = self.output.flush().await;
     }
 
     async fn write_frame(&mut self, frame: &Value) -> std::io::Result<()> {
+        let Some(tx) = &self.out_tx else {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                "stdout closed",
+            ));
+        };
+        if tx.is_closed() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                "stdout writer closed",
+            ));
+        }
         let mut bytes = serde_json::to_vec(frame)
             .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
         bytes.push(b'\n');
-        self.output.write_all(&bytes).await?;
-        self.output.flush().await
+        // Fast path: hand straight to the writer task without queuing when idle.
+        if self.pending_out.is_empty() {
+            match tx.try_send(bytes) {
+                Ok(()) => return Ok(()),
+                Err(mpsc::error::TrySendError::Full(returned)) => {
+                    bytes = returned;
+                }
+                Err(mpsc::error::TrySendError::Closed(_)) => {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::BrokenPipe,
+                        "stdout writer closed",
+                    ));
+                }
+            }
+        }
+        if self.pending_out_bytes.saturating_add(bytes.len()) > MAX_PENDING_OUTPUT_BYTES {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::WriteZero,
+                "stdout output queue exceeded maximum pending bytes",
+            ));
+        }
+        self.pending_out_bytes = self.pending_out_bytes.saturating_add(bytes.len());
+        self.pending_out.push_back(bytes);
+        Ok(())
     }
 
     async fn send_result(&mut self, id: Value, result: Value) -> std::io::Result<()> {
@@ -402,9 +625,14 @@ impl<W: AsyncWrite + Unpin> Bridge<W> {
     }
 
     async fn send_error(&mut self, id: Value, code: i64, message: &str) -> std::io::Result<()> {
+        let safe_id = if is_valid_jsonrpc_id(&id) {
+            id
+        } else {
+            Value::Null
+        };
         self.write_frame(&json!({
             "jsonrpc": "2.0",
-            "id": id,
+            "id": safe_id,
             "error": {
                 "code": code,
                 "message": sanitize_line(message),
@@ -461,6 +689,30 @@ impl<W: AsyncWrite + Unpin> Bridge<W> {
         bridge_meta(hermes_session_id, self.flight_id.as_deref())
     }
 
+    fn session_open_capacity_error(&self, existing_session_id: Option<&str>) -> Option<String> {
+        if self.pending_session_opens >= self.max_pending_session_opens {
+            return Some(format!(
+                "Too many concurrent session open requests (limit: {}).",
+                self.max_pending_session_opens
+            ));
+        }
+        let already_retained =
+            existing_session_id.is_some_and(|sid| self.sessions.contains_key(sid));
+        if !already_retained
+            && self
+                .sessions
+                .len()
+                .saturating_add(self.pending_session_opens)
+                >= self.max_retained_sessions
+        {
+            return Some(format!(
+                "Maximum retained sessions reached (limit: {}).",
+                self.max_retained_sessions
+            ));
+        }
+        None
+    }
+
     async fn handle_stdin(&mut self, item: StdinItem) -> std::io::Result<()> {
         match item {
             StdinItem::ParseError => {
@@ -472,13 +724,9 @@ impl<W: AsyncWrite + Unpin> Bridge<W> {
                 )
                 .await
             }
-            StdinItem::InvalidRequest => {
-                self.send_error(
-                    Value::Null,
-                    JSONRPC_INVALID_REQUEST,
-                    "Invalid Request: expected a JSON-RPC 2.0 object.",
-                )
-                .await
+            StdinItem::InvalidRequest(reason) => {
+                self.send_error(Value::Null, JSONRPC_INVALID_REQUEST, reason)
+                    .await
             }
             StdinItem::Overlong => {
                 record_acp_flight_event(
@@ -496,6 +744,17 @@ impl<W: AsyncWrite + Unpin> Bridge<W> {
     }
 
     async fn handle_frame(&mut self, frame: Value) -> std::io::Result<()> {
+        if let Some(id) = frame.get("id")
+            && !is_valid_jsonrpc_id(id)
+        {
+            return self
+                .send_error(
+                    Value::Null,
+                    JSONRPC_INVALID_REQUEST,
+                    "Invalid Request: JSON-RPC id must be a string, number, or null.",
+                )
+                .await;
+        }
         if let Some(method) = frame.get("method").and_then(Value::as_str) {
             let id = frame.get("id").cloned();
             let params = frame.get("params").cloned().unwrap_or(Value::Null);
@@ -558,6 +817,10 @@ impl<W: AsyncWrite + Unpin> Bridge<W> {
             }
             "session/new" => {
                 let Some(id) = id else { return Ok(()) };
+                let existing_hint = self.default_session.as_deref();
+                if let Some(reason) = self.session_open_capacity_error(existing_hint) {
+                    return self.send_error(id, JSONRPC_SERVER_ERROR, &reason).await;
+                }
                 let cwd = params
                     .get("cwd")
                     .and_then(Value::as_str)
@@ -581,6 +844,7 @@ impl<W: AsyncWrite + Unpin> Bridge<W> {
                         reasoning: None,
                     })
                 };
+                self.pending_session_opens = self.pending_session_opens.saturating_add(1);
                 let service = self.service.clone();
                 self.jobs.spawn(async move {
                     let result = service.open_planned(request).await;
@@ -605,9 +869,13 @@ impl<W: AsyncWrite + Unpin> Bridge<W> {
                         )
                         .await;
                 };
+                if let Some(reason) = self.session_open_capacity_error(Some(&session_id)) {
+                    return self.send_error(id, JSONRPC_SERVER_ERROR, &reason).await;
+                }
                 if self.default_session.as_deref() == Some(session_id.as_str()) {
                     self.default_session = None;
                 }
+                self.pending_session_opens = self.pending_session_opens.saturating_add(1);
                 let service = self.service.clone();
                 self.jobs.spawn(async move {
                     let result = service
@@ -667,25 +935,22 @@ impl<W: AsyncWrite + Unpin> Bridge<W> {
                         return self.send_error(id, JSONRPC_INTERNAL_ERROR, &reason).await;
                     }
                 };
+                let submit_generation = session.link_generation;
                 session.active_prompt = Some(ActivePrompt {
                     turn_seq,
                     rpc_id: id,
+                    submission_id: sub_id,
+                    text,
                     admission_id: None,
                     execution_generation: Some(session.opened.execution_generation),
                     cancel_requested: false,
+                    submit_state: SubmitState::InFlight,
+                    submit_generation,
+                    resubmit_attempts: 0,
+                    saw_gap: false,
+                    buffered_completions: Vec::new(),
                 });
-                let client = self.client.clone();
-                let target = session_id.clone();
-                self.jobs.spawn(async move {
-                    let result = client
-                        .call_raw("prompt.submit", wire_params, CallOptions::default())
-                        .await;
-                    JobReply::PromptSubmitted {
-                        session_id: target,
-                        turn_seq,
-                        result,
-                    }
-                });
+                self.spawn_prompt_submit(session_id, turn_seq, wire_params);
                 Ok(())
             }
             "session/cancel" => {
@@ -709,6 +974,70 @@ impl<W: AsyncWrite + Unpin> Bridge<W> {
                 }
                 Ok(())
             }
+        }
+    }
+
+    fn spawn_prompt_submit(&mut self, session_id: String, turn_seq: u64, wire_params: Value) {
+        let client = self.client.clone();
+        self.jobs.spawn(async move {
+            let result = client
+                .call_raw("prompt.submit", wire_params, CallOptions::default())
+                .await;
+            JobReply::PromptSubmitted {
+                session_id,
+                turn_seq,
+                result,
+            }
+        });
+    }
+
+    fn spawn_prompt_receipt(&mut self, session_id: String, turn_seq: u64, admission_id: String) {
+        let client = self.client.clone();
+        self.jobs.spawn(async move {
+            let result = client
+                .call_raw(
+                    "prompt.receipt",
+                    json!({
+                        "session_id": session_id,
+                        "admission_id": admission_id,
+                        "include_result": true,
+                    }),
+                    CallOptions::default(),
+                )
+                .await;
+            JobReply::PromptReceipt {
+                session_id,
+                turn_seq,
+                result,
+            }
+        });
+    }
+
+    fn maybe_resubmit_unknown_prompt(&mut self, session_id: &str) {
+        let resubmit = {
+            let Some(session) = self.sessions.get_mut(session_id) else {
+                return;
+            };
+            let Some(active) = session.active_prompt.as_mut() else {
+                return;
+            };
+            if active.submit_state != SubmitState::UnknownAfterDisconnect
+                || active.resubmit_attempts >= MAX_RESUBMIT_ATTEMPTS
+            {
+                return;
+            }
+            let Ok(wire_params) =
+                build_prompt_submit_wire(session_id, &active.text, &active.submission_id)
+            else {
+                return;
+            };
+            active.resubmit_attempts = active.resubmit_attempts.saturating_add(1);
+            active.submit_state = SubmitState::InFlight;
+            active.submit_generation = session.link_generation;
+            Some((active.turn_seq, wire_params))
+        };
+        if let Some((turn_seq, wire_params)) = resubmit {
+            self.spawn_prompt_submit(session_id.to_owned(), turn_seq, wire_params);
         }
     }
 
@@ -770,20 +1099,64 @@ impl<W: AsyncWrite + Unpin> Bridge<W> {
             .iter()
             .position(|pending| pending.rpc_id == id)
         {
-            let pending = self.pending_permissions.remove(pos);
-            let choice = permission_choice_from_reply(&frame, &pending.valid_choices).to_owned();
-            let client = self.client.clone();
-            self.jobs.spawn(async move {
-                let _ = send_approval_decision(
-                    &client,
-                    &pending.session_id,
-                    pending.execution_generation,
-                    &pending.prompt_id,
-                    &choice,
-                )
-                .await;
-                JobReply::Ignored
-            });
+            let mut pending = self.pending_permissions.remove(pos);
+            let _ = pending.cancel_timer.take();
+            let now = Instant::now();
+            let choice =
+                apply_permission_reply(&frame, &pending.valid_choices, pending.deadline, now)
+                    .to_owned();
+            if pending
+                .settled
+                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+            {
+                let client = self.client.clone();
+                self.jobs.spawn(async move {
+                    let _ = send_approval_decision(
+                        &client,
+                        &pending.session_id,
+                        pending.execution_generation,
+                        &pending.prompt_id,
+                        &choice,
+                    )
+                    .await;
+                    JobReply::Ignored
+                });
+            }
+            return;
+        }
+
+        if let Some(pos) = self
+            .pending_clarify_events
+            .iter()
+            .position(|pending| pending.rpc_id == id)
+        {
+            let mut pending = self.pending_clarify_events.remove(pos);
+            let _ = pending.cancel_timer.take();
+            let now = Instant::now();
+            let answer = if now >= pending.deadline {
+                String::new()
+            } else {
+                clarify_event_answer_from_reply(&frame, &pending.prompt_id, pending.multi_select)
+            };
+            if pending
+                .settled
+                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+            {
+                let client = self.client.clone();
+                self.jobs.spawn(async move {
+                    let _ = send_clarify_event_answer(
+                        &client,
+                        &pending.session_id,
+                        pending.execution_generation,
+                        &pending.prompt_id,
+                        &answer,
+                    )
+                    .await;
+                    JobReply::Ignored
+                });
+            }
             return;
         }
 
@@ -793,7 +1166,7 @@ impl<W: AsyncWrite + Unpin> Bridge<W> {
             .position(|pending| pending.rpc_id == id)
         {
             let pending = self.pending_elicitations.remove(pos);
-            let reply = clarification_from_reply(&frame, &pending.qids);
+            let reply = clarification_from_reply(&frame, &pending.questions);
             self.jobs.spawn(async move {
                 let _ = pending.responder.respond(&reply).await;
                 JobReply::Ignored
@@ -801,110 +1174,231 @@ impl<W: AsyncWrite + Unpin> Bridge<W> {
             return;
         }
 
-        // Late responses to permissions settled by another viewer or timed out are ignored cleanly.
+        // Late responses to permissions/clarifications settled by another viewer or timed out are ignored cleanly.
         let _ = self.settled_rpc_set.contains(&id.to_string());
     }
 
-    async fn expire_permissions(&mut self) {
+    async fn prune_expired_prompts(&mut self) {
         let now = Instant::now();
-        let mut expired = Vec::new();
-        let mut remaining = Vec::with_capacity(self.pending_permissions.len());
+        let mut expired_perms = Vec::new();
+        let mut remaining_perms = Vec::with_capacity(self.pending_permissions.len());
         for pending in self.pending_permissions.drain(..) {
-            if pending.deadline <= now {
-                expired.push(pending);
+            if pending.deadline <= now || pending.settled.load(Ordering::Acquire) {
+                expired_perms.push(pending);
             } else {
-                remaining.push(pending);
+                remaining_perms.push(pending);
             }
         }
-        self.pending_permissions = remaining;
-        for perm in expired {
+        self.pending_permissions = remaining_perms;
+        for mut perm in expired_perms {
+            let _ = perm.cancel_timer.take();
             self.remember_settled_rpc_id(&perm.rpc_id);
-            let client = self.client.clone();
-            self.jobs.spawn(async move {
-                let _ = send_approval_decision(
-                    &client,
-                    &perm.session_id,
-                    perm.execution_generation,
-                    &perm.prompt_id,
-                    "deny",
-                )
-                .await;
-                JobReply::Ignored
-            });
+            if perm
+                .settled
+                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+            {
+                let client = self.client.clone();
+                self.jobs.spawn(async move {
+                    let _ = send_approval_decision(
+                        &client,
+                        &perm.session_id,
+                        perm.execution_generation,
+                        &perm.prompt_id,
+                        "deny",
+                    )
+                    .await;
+                    JobReply::Ignored
+                });
+            }
+        }
+
+        let mut expired_clarifies = Vec::new();
+        let mut remaining_clarifies = Vec::with_capacity(self.pending_clarify_events.len());
+        for pending in self.pending_clarify_events.drain(..) {
+            if pending.deadline <= now || pending.settled.load(Ordering::Acquire) {
+                expired_clarifies.push(pending);
+            } else {
+                remaining_clarifies.push(pending);
+            }
+        }
+        self.pending_clarify_events = remaining_clarifies;
+        for mut clarify in expired_clarifies {
+            let _ = clarify.cancel_timer.take();
+            self.remember_settled_rpc_id(&clarify.rpc_id);
+            if clarify
+                .settled
+                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+            {
+                let client = self.client.clone();
+                self.jobs.spawn(async move {
+                    let _ = send_clarify_event_answer(
+                        &client,
+                        &clarify.session_id,
+                        clarify.execution_generation,
+                        &clarify.prompt_id,
+                        "",
+                    )
+                    .await;
+                    JobReply::Ignored
+                });
+            }
         }
     }
 
     async fn handle_job_reply(&mut self, reply: JobReply) -> std::io::Result<()> {
         match reply {
-            JobReply::SessionOpened { rpc_id, result } => match result {
-                Ok(opened) => {
-                    let sid = opened.session_id.clone();
-                    let cursor = opened.cursor.clone();
-                    if let Some(existing) = self.sessions.get_mut(&sid) {
-                        existing.opened = opened;
-                    } else {
-                        self.sessions.insert(
-                            sid.clone(),
-                            BridgedSession {
-                                opened,
-                                active_prompt: None,
-                            },
-                        );
-                    }
-                    self.connection.link.track(&sid, cursor);
-                    let meta = self.metadata(&sid);
-                    self.send_result(
-                        rpc_id,
-                        json!({
-                            "sessionId": sid,
-                            "_meta": meta,
-                        }),
-                    )
-                    .await
-                }
-                Err(error) => {
-                    let message = open_error_message(&error);
-                    self.send_error(rpc_id, JSONRPC_SERVER_ERROR, &message)
+            JobReply::SessionOpened { rpc_id, result } => {
+                self.pending_session_opens = self.pending_session_opens.saturating_sub(1);
+                match result {
+                    Ok(opened) => {
+                        let sid = opened.session_id.clone();
+                        if !self.sessions.contains_key(&sid)
+                            && self.sessions.len() >= self.max_retained_sessions
+                        {
+                            let service = self.service.clone();
+                            self.jobs.spawn(async move {
+                                let _ = service.detach(&opened).await;
+                                JobReply::Ignored
+                            });
+                            let reason = format!(
+                                "Maximum retained sessions reached (limit: {}).",
+                                self.max_retained_sessions
+                            );
+                            return self.send_error(rpc_id, JSONRPC_SERVER_ERROR, &reason).await;
+                        }
+                        let cursor = opened.cursor.clone();
+                        if let Some(existing) = self.sessions.get_mut(&sid) {
+                            existing.opened = opened;
+                        } else {
+                            self.sessions.insert(
+                                sid.clone(),
+                                BridgedSession {
+                                    opened,
+                                    active_prompt: None,
+                                    link_generation: 0,
+                                },
+                            );
+                        }
+                        self.connection.link.track(&sid, cursor);
+                        let meta = self.metadata(&sid);
+                        self.send_result(
+                            rpc_id,
+                            json!({
+                                "sessionId": sid,
+                                "_meta": meta,
+                            }),
+                        )
                         .await
+                    }
+                    Err(error) => {
+                        let message = open_error_message(&error);
+                        self.send_error(rpc_id, JSONRPC_SERVER_ERROR, &message)
+                            .await
+                    }
                 }
-            },
+            }
             JobReply::PromptSubmitted {
                 session_id,
                 turn_seq,
                 result,
             } => {
-                let Some(session) = self.sessions.get_mut(&session_id) else {
-                    return Ok(());
-                };
-                let matches_turn = session
-                    .active_prompt
-                    .as_ref()
+                let matches_turn = self
+                    .sessions
+                    .get(&session_id)
+                    .and_then(|session| session.active_prompt.as_ref())
                     .is_some_and(|active| active.turn_seq == turn_seq);
                 if !matches_turn {
                     return Ok(());
                 }
                 match result {
                     Ok(value) => {
+                        let admission_id = value
+                            .get("admission_id")
+                            .and_then(Value::as_str)
+                            .filter(|id| !id.is_empty())
+                            .map(str::to_owned);
+                        let status = value.get("status").and_then(Value::as_str);
+                        let outcome = value.get("outcome").and_then(Value::as_str);
+                        let generation = value.get("execution_generation").and_then(Value::as_i64);
+
                         let mut send_cancel = None;
-                        if let Some(active) = session.active_prompt.as_mut() {
-                            active.admission_id = value
-                                .get("admission_id")
-                                .and_then(Value::as_str)
-                                .map(str::to_owned);
-                            if let Some(generation) =
-                                value.get("execution_generation").and_then(Value::as_i64)
+                        let mut buffered_match = None;
+                        let mut reconcile_receipt = None;
+                        let mut immediate_terminal = None;
+
+                        if let Some(session) = self.sessions.get_mut(&session_id)
+                            && let Some(active) = session.active_prompt.as_mut()
+                        {
+                            active.admission_id = admission_id.clone();
+                            active.submit_state = SubmitState::Admitted;
+                            if let Some(exec_gen) = generation {
+                                active.execution_generation = Some(exec_gen);
+                                session.opened.execution_generation = exec_gen;
+                            }
+
+                            if status == Some("terminal") {
+                                if let Some(out) = outcome {
+                                    immediate_terminal =
+                                        Some((out.to_owned(), active.cancel_requested));
+                                } else if let Some(adm) = admission_id.clone() {
+                                    reconcile_receipt = Some(adm);
+                                } else {
+                                    immediate_terminal =
+                                        Some(("completed".to_owned(), active.cancel_requested));
+                                }
+                            } else if let Some(adm) = admission_id.as_deref()
+                                && let Some(matched) =
+                                    active.buffered_completions.iter().find(|item| {
+                                        item.admission_id.as_deref() == Some(adm)
+                                            || item.submission_id.as_deref()
+                                                == Some(active.submission_id.as_str())
+                                    })
                             {
-                                active.execution_generation = Some(generation);
-                                session.opened.execution_generation = generation;
+                                buffered_match = Some(matched.stop_reason);
+                            } else {
+                                active.buffered_completions.clear();
+                                if active.saw_gap
+                                    && let Some(adm) = admission_id.clone()
+                                {
+                                    reconcile_receipt = Some(adm);
+                                }
+                                if active.cancel_requested {
+                                    send_cancel = Some((
+                                        active
+                                            .execution_generation
+                                            .unwrap_or(session.opened.execution_generation),
+                                        active.admission_id.clone(),
+                                    ));
+                                }
                             }
-                            if active.cancel_requested {
-                                send_cancel = Some((
-                                    active
-                                        .execution_generation
-                                        .unwrap_or(session.opened.execution_generation),
-                                    active.admission_id.clone(),
-                                ));
-                            }
+                        }
+
+                        if let Some((out, cancelled)) = immediate_terminal {
+                            return self
+                                .resolve_terminal_outcome(&session_id, &out, cancelled)
+                                .await;
+                        }
+                        if let Some(stop_reason) = buffered_match
+                            && let Some(active) = self
+                                .sessions
+                                .get_mut(&session_id)
+                                .and_then(|session| session.active_prompt.take())
+                        {
+                            let meta = self.metadata(&session_id);
+                            return self
+                                .send_result(
+                                    active.rpc_id,
+                                    json!({
+                                        "stopReason": stop_reason,
+                                        "_meta": meta,
+                                    }),
+                                )
+                                .await;
+                        }
+                        if let Some(adm) = reconcile_receipt {
+                            self.spawn_prompt_receipt(session_id.clone(), turn_seq, adm);
                         }
                         if let Some((generation, admission_id)) = send_cancel {
                             self.spawn_cancel_call(session_id, generation, admission_id);
@@ -912,7 +1406,39 @@ impl<W: AsyncWrite + Unpin> Bridge<W> {
                         Ok(())
                     }
                     Err(error) => {
-                        let Some(active) = session.active_prompt.take() else {
+                        if error.outcome_unknown() {
+                            let mut retry_now = false;
+                            let mut exhausted_rpc_id = None;
+                            if let Some(session) = self.sessions.get_mut(&session_id)
+                                && let Some(active) = session.active_prompt.as_mut()
+                            {
+                                if active.resubmit_attempts >= MAX_RESUBMIT_ATTEMPTS {
+                                    exhausted_rpc_id =
+                                        session.active_prompt.take().map(|a| a.rpc_id);
+                                } else {
+                                    active.submit_state = SubmitState::UnknownAfterDisconnect;
+                                    retry_now = session.link_generation > active.submit_generation;
+                                }
+                            }
+                            if let Some(rpc_id) = exhausted_rpc_id {
+                                return self
+                                    .send_error(
+                                        rpc_id,
+                                        JSONRPC_SERVER_ERROR,
+                                        "Prompt submission outcome remained unknown after reconnect.",
+                                    )
+                                    .await;
+                            }
+                            if retry_now {
+                                self.maybe_resubmit_unknown_prompt(&session_id);
+                            }
+                            return Ok(());
+                        }
+                        let Some(active) = self
+                            .sessions
+                            .get_mut(&session_id)
+                            .and_then(|session| session.active_prompt.take())
+                        else {
                             return Ok(());
                         };
                         let message = format!("Hermes rejected prompt.submit: {error}");
@@ -921,14 +1447,126 @@ impl<W: AsyncWrite + Unpin> Bridge<W> {
                     }
                 }
             }
+            JobReply::PromptReceipt {
+                session_id,
+                turn_seq,
+                result,
+            } => {
+                let matches_turn = self
+                    .sessions
+                    .get(&session_id)
+                    .and_then(|session| session.active_prompt.as_ref())
+                    .is_some_and(|active| active.turn_seq == turn_seq);
+                if !matches_turn {
+                    return Ok(());
+                }
+                match result {
+                    Ok(receipt) => {
+                        let status = receipt.get("status").and_then(Value::as_str);
+                        let outcome = receipt.get("outcome").and_then(Value::as_str);
+                        if status == Some("terminal")
+                            || matches!(outcome, Some("completed" | "cancelled" | "failed"))
+                        {
+                            let cancel_requested = self
+                                .sessions
+                                .get(&session_id)
+                                .and_then(|s| s.active_prompt.as_ref())
+                                .is_some_and(|a| a.cancel_requested);
+                            return self
+                                .resolve_terminal_outcome(
+                                    &session_id,
+                                    outcome.unwrap_or("completed"),
+                                    cancel_requested,
+                                )
+                                .await;
+                        }
+                        if matches!(status, Some("running" | "queued" | "started")) {
+                            return Ok(());
+                        }
+                        let Some(active) = self
+                            .sessions
+                            .get_mut(&session_id)
+                            .and_then(|session| session.active_prompt.take())
+                        else {
+                            return Ok(());
+                        };
+                        self.send_error(
+                            active.rpc_id,
+                            JSONRPC_SERVER_ERROR,
+                            "Replay gap occurred while prompt was active; turn state could not be reconciled.",
+                        )
+                        .await
+                    }
+                    Err(_) => {
+                        let Some(active) = self
+                            .sessions
+                            .get_mut(&session_id)
+                            .and_then(|session| session.active_prompt.take())
+                        else {
+                            return Ok(());
+                        };
+                        self.send_error(
+                            active.rpc_id,
+                            JSONRPC_SERVER_ERROR,
+                            "Replay gap occurred while prompt was active; turn receipt could not be read.",
+                        )
+                        .await
+                    }
+                }
+            }
             JobReply::Recovered { session_id, result } => match result {
                 Ok(opened) => {
+                    let turn_running = matches!(opened.state.turn(), TurnState::Running);
+                    let mut action = RecoveryAction::None;
                     if let Some(session) = self.sessions.get_mut(&session_id) {
                         let cursor = opened.cursor.clone();
                         session.opened = opened;
+                        session.link_generation = session.link_generation.saturating_add(1);
                         self.connection.link.resync(&session_id, cursor);
+                        if let Some(active) = session.active_prompt.as_mut() {
+                            active.saw_gap = true;
+                            if active.submit_state == SubmitState::UnknownAfterDisconnect {
+                                action = RecoveryAction::Resubmit;
+                            } else if let Some(adm) = active.admission_id.clone() {
+                                action = RecoveryAction::ReconcileReceipt {
+                                    turn_seq: active.turn_seq,
+                                    admission_id: adm,
+                                };
+                            } else if !turn_running && active.submit_state != SubmitState::InFlight
+                            {
+                                action = RecoveryAction::FailGap;
+                            }
+                        }
                     }
-                    Ok(())
+                    match action {
+                        RecoveryAction::None => Ok(()),
+                        RecoveryAction::Resubmit => {
+                            self.maybe_resubmit_unknown_prompt(&session_id);
+                            Ok(())
+                        }
+                        RecoveryAction::ReconcileReceipt {
+                            turn_seq,
+                            admission_id,
+                        } => {
+                            self.spawn_prompt_receipt(session_id, turn_seq, admission_id);
+                            Ok(())
+                        }
+                        RecoveryAction::FailGap => {
+                            if let Some(active) = self
+                                .sessions
+                                .get_mut(&session_id)
+                                .and_then(|session| session.active_prompt.take())
+                            {
+                                self.send_error(
+                                    active.rpc_id,
+                                    JSONRPC_SERVER_ERROR,
+                                    "Replay gap occurred while prompt was active; turn completion was lost.",
+                                )
+                                .await?;
+                            }
+                            Ok(())
+                        }
+                    }
                 }
                 Err(error) => {
                     let pending = self
@@ -945,6 +1583,41 @@ impl<W: AsyncWrite + Unpin> Bridge<W> {
             },
             JobReply::Ignored => Ok(()),
         }
+    }
+
+    async fn resolve_terminal_outcome(
+        &mut self,
+        session_id: &str,
+        outcome: &str,
+        cancel_requested: bool,
+    ) -> std::io::Result<()> {
+        let Some(active) = self
+            .sessions
+            .get_mut(session_id)
+            .and_then(|session| session.active_prompt.take())
+        else {
+            return Ok(());
+        };
+        if outcome == "failed" {
+            return self
+                .send_error(active.rpc_id, JSONRPC_SERVER_ERROR, "Hermes turn failed.")
+                .await;
+        }
+        let stop_reason = if outcome == "cancelled" || outcome == "interrupted" || cancel_requested
+        {
+            "cancelled"
+        } else {
+            "end_turn"
+        };
+        let meta = self.metadata(session_id);
+        self.send_result(
+            active.rpc_id,
+            json!({
+                "stopReason": stop_reason,
+                "_meta": meta,
+            }),
+        )
+        .await
     }
 
     async fn handle_link_event(&mut self, event: LinkEvent) -> std::io::Result<()> {
@@ -981,11 +1654,26 @@ impl<W: AsyncWrite + Unpin> Bridge<W> {
             } => {
                 if let Some(session) = self.sessions.get_mut(&session_id) {
                     session.opened.subscription_id = subscription_id;
+                    session.link_generation = session.link_generation.saturating_add(1);
+                }
+                self.maybe_resubmit_unknown_prompt(&session_id);
+                Ok(())
+            }
+            LinkEvent::State(LinkState::Connected { .. }) => {
+                let sids: Vec<String> = self.sessions.keys().cloned().collect();
+                for sid in sids {
+                    if let Some(session) = self.sessions.get_mut(&sid) {
+                        session.link_generation = session.link_generation.saturating_add(1);
+                    }
+                    self.maybe_resubmit_unknown_prompt(&sid);
                 }
                 Ok(())
             }
             LinkEvent::Gap(gap) => {
-                if self.sessions.contains_key(&gap.session_id) {
+                if let Some(session) = self.sessions.get_mut(&gap.session_id) {
+                    if let Some(active) = session.active_prompt.as_mut() {
+                        active.saw_gap = true;
+                    }
                     let session_id = gap.session_id.clone();
                     let service = self.service.clone();
                     self.jobs.spawn(async move {
@@ -1022,14 +1710,42 @@ impl<W: AsyncWrite + Unpin> Bridge<W> {
         if matches!(kind, "approval.settled" | "approval.cancelled") {
             if let Some(prompt_id) = payload.get("prompt_id").and_then(Value::as_str) {
                 let mut settled_ids = Vec::new();
-                self.pending_permissions.retain(|pending| {
+                let mut remaining = Vec::with_capacity(self.pending_permissions.len());
+                for mut pending in self.pending_permissions.drain(..) {
                     let matched = pending.prompt_id == prompt_id
                         && session_id.is_none_or(|sid| sid == pending.session_id);
                     if matched {
-                        settled_ids.push(pending.rpc_id.clone());
+                        pending.settled.store(true, Ordering::Release);
+                        let _ = pending.cancel_timer.take();
+                        settled_ids.push(pending.rpc_id);
+                    } else {
+                        remaining.push(pending);
                     }
-                    !matched
-                });
+                }
+                self.pending_permissions = remaining;
+                for rpc_id in settled_ids {
+                    self.remember_settled_rpc_id(&rpc_id);
+                }
+            }
+            return Ok(());
+        }
+
+        if matches!(kind, "clarify.settled" | "clarify.cancelled") {
+            if let Some(prompt_id) = payload.get("prompt_id").and_then(Value::as_str) {
+                let mut settled_ids = Vec::new();
+                let mut remaining = Vec::with_capacity(self.pending_clarify_events.len());
+                for mut pending in self.pending_clarify_events.drain(..) {
+                    let matched = pending.prompt_id == prompt_id
+                        && session_id.is_none_or(|sid| sid == pending.session_id);
+                    if matched {
+                        pending.settled.store(true, Ordering::Release);
+                        let _ = pending.cancel_timer.take();
+                        settled_ids.push(pending.rpc_id);
+                    } else {
+                        remaining.push(pending);
+                    }
+                }
+                self.pending_clarify_events = remaining;
                 for rpc_id in settled_ids {
                     self.remember_settled_rpc_id(&rpc_id);
                 }
@@ -1136,32 +1852,28 @@ impl<W: AsyncWrite + Unpin> Bridge<W> {
             "approval.request" => {
                 self.handle_approval_event(session_id, raw, payload).await?;
             }
+            "clarify.request" => {
+                self.handle_clarify_event(session_id, raw, payload).await?;
+            }
             "message.complete" => {
                 let event_admission = payload
                     .get("admission_id")
                     .and_then(Value::as_str)
                     .or_else(|| raw.get("admission_id").and_then(Value::as_str));
+                let event_submission = payload
+                    .get("submission_id")
+                    .and_then(Value::as_str)
+                    .or_else(|| raw.get("submission_id").and_then(Value::as_str));
+                let outcome = payload.get("outcome").and_then(Value::as_str);
+                let status = payload.get("status").and_then(Value::as_str);
+
                 let completed = {
                     let Some(session) = self.sessions.get_mut(session_id) else {
                         return Ok(());
                     };
-                    let should_complete = match (&session.active_prompt, event_admission) {
-                        (Some(active), Some(ev_adm)) => active
-                            .admission_id
-                            .as_deref()
-                            .is_none_or(|known| known == ev_adm),
-                        (Some(_), None) => true,
-                        (None, _) => false,
+                    let Some(active) = session.active_prompt.as_mut() else {
+                        return Ok(());
                     };
-                    if should_complete {
-                        session.active_prompt.take()
-                    } else {
-                        None
-                    }
-                };
-                if let Some(active) = completed {
-                    let outcome = payload.get("outcome").and_then(Value::as_str);
-                    let status = payload.get("status").and_then(Value::as_str);
                     let stop_reason = if outcome == Some("cancelled")
                         || status == Some("interrupted")
                         || (active.cancel_requested && outcome != Some("completed"))
@@ -1170,6 +1882,25 @@ impl<W: AsyncWrite + Unpin> Bridge<W> {
                     } else {
                         "end_turn"
                     };
+                    match correlate_completion(active, event_admission, event_submission) {
+                        CompletionMatch::Matches => {
+                            let active = session.active_prompt.take();
+                            active.map(|a| (a, stop_reason))
+                        }
+                        CompletionMatch::BufferUntilAck => {
+                            if active.buffered_completions.len() < MAX_BUFFERED_COMPLETIONS {
+                                active.buffered_completions.push(BufferedCompletion {
+                                    admission_id: event_admission.map(str::to_owned),
+                                    submission_id: event_submission.map(str::to_owned),
+                                    stop_reason,
+                                });
+                            }
+                            None
+                        }
+                        CompletionMatch::OtherTurn => None,
+                    }
+                };
+                if let Some((active, stop_reason)) = completed {
                     let meta = self.metadata(session_id);
                     self.send_result(
                         active.rpc_id,
@@ -1249,6 +1980,20 @@ impl<W: AsyncWrite + Unpin> Bridge<W> {
             .filter(|secs| secs.is_finite() && *secs > 0.0)
             .map(|secs| Duration::from_secs_f64(secs.clamp(0.05, 300.0)))
             .unwrap_or(DEFAULT_PERMISSION_TIMEOUT);
+        let deadline = Instant::now() + timeout;
+        let settled = Arc::new(AtomicBool::new(false));
+        let (cancel_tx, cancel_rx) = oneshot::channel();
+
+        // Independent deadline task so even a blocked stdout writer never postpones denial to Hermes.
+        spawn_permission_deadline_watcher(
+            self.client.clone(),
+            session_id.to_owned(),
+            execution_generation,
+            prompt_id.clone(),
+            deadline,
+            Arc::clone(&settled),
+            cancel_rx,
+        );
 
         let rpc_id = self.alloc_server_rpc_id();
         self.pending_permissions.push(PendingPermission {
@@ -1257,7 +2002,9 @@ impl<W: AsyncWrite + Unpin> Bridge<W> {
             prompt_id,
             execution_generation,
             valid_choices,
-            deadline: Instant::now() + timeout,
+            deadline,
+            settled,
+            cancel_timer: Some(cancel_tx),
         });
 
         self.write_frame(&json!({
@@ -1268,6 +2015,122 @@ impl<W: AsyncWrite + Unpin> Bridge<W> {
                 "sessionId": session_id,
                 "toolCall": tool_call,
                 "options": options,
+            },
+        }))
+        .await
+    }
+
+    async fn handle_clarify_event(
+        &mut self,
+        session_id: &str,
+        raw: &Value,
+        payload: &Value,
+    ) -> std::io::Result<()> {
+        let Some(prompt_id) = payload
+            .get("prompt_id")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned)
+        else {
+            return Ok(());
+        };
+        if self
+            .pending_clarify_events
+            .iter()
+            .any(|pending| pending.prompt_id == prompt_id && pending.session_id == session_id)
+        {
+            return Ok(());
+        }
+        let execution_generation = payload
+            .get("execution_generation")
+            .and_then(Value::as_i64)
+            .or_else(|| raw.get("execution_generation").and_then(Value::as_i64))
+            .or_else(|| {
+                self.sessions
+                    .get(session_id)
+                    .map(|session| session.opened.execution_generation)
+            })
+            .unwrap_or(1);
+
+        if !self.caps.form_elicitation {
+            let client = self.client.clone();
+            let sid = session_id.to_owned();
+            let pid = prompt_id.clone();
+            self.jobs.spawn(async move {
+                let _ =
+                    send_clarify_event_answer(&client, &sid, execution_generation, &pid, "").await;
+                JobReply::Ignored
+            });
+            self.send_notice(
+                session_id,
+                "Hermes asked a clarification question that requires ACP form elicitation; skipped because this editor did not negotiate elicitation.",
+            )
+            .await?;
+            return Ok(());
+        }
+
+        let question = payload
+            .get("question")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("Hermes requested clarification.");
+        let choices: Vec<String> = payload
+            .get("choices")
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let multi_select = payload
+            .get("multi_select")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let timeout = payload
+            .get("timeout_s")
+            .and_then(Value::as_f64)
+            .filter(|secs| secs.is_finite() && *secs > 0.0)
+            .map(|secs| Duration::from_secs_f64(secs.clamp(0.05, 300.0)))
+            .unwrap_or(DEFAULT_PERMISSION_TIMEOUT);
+        let deadline = Instant::now() + timeout;
+        let settled = Arc::new(AtomicBool::new(false));
+        let (cancel_tx, cancel_rx) = oneshot::channel();
+
+        spawn_clarify_deadline_watcher(
+            self.client.clone(),
+            session_id.to_owned(),
+            execution_generation,
+            prompt_id.clone(),
+            deadline,
+            Arc::clone(&settled),
+            cancel_rx,
+        );
+
+        let schema = build_single_clarify_schema(&prompt_id, question, &choices, multi_select);
+        let rpc_id = self.alloc_server_rpc_id();
+        self.pending_clarify_events.push(PendingClarifyEvent {
+            rpc_id: rpc_id.clone(),
+            session_id: session_id.to_owned(),
+            prompt_id,
+            execution_generation,
+            multi_select,
+            deadline,
+            settled,
+            cancel_timer: Some(cancel_tx),
+        });
+
+        self.write_frame(&json!({
+            "jsonrpc": "2.0",
+            "id": rpc_id,
+            "method": "elicitation/create",
+            "params": {
+                "sessionId": session_id,
+                "mode": "form",
+                "message": question,
+                "requestedSchema": schema,
             },
         }))
         .await
@@ -1366,12 +2229,12 @@ impl<W: AsyncWrite + Unpin> Bridge<W> {
             return Ok(());
         }
 
-        let (schema, qids, message) = build_elicitation_schema(&params);
+        let (schema, questions, message) = build_elicitation_schema(&params);
         let rpc_id = self.alloc_server_rpc_id();
         self.pending_elicitations.push(PendingElicitation {
             rpc_id: rpc_id.clone(),
             responder,
-            qids,
+            questions,
         });
         self.write_frame(&json!({
             "jsonrpc": "2.0",
@@ -1386,6 +2249,115 @@ impl<W: AsyncWrite + Unpin> Bridge<W> {
         }))
         .await
     }
+}
+
+enum RecoveryAction {
+    None,
+    Resubmit,
+    ReconcileReceipt { turn_seq: u64, admission_id: String },
+    FailGap,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CompletionMatch {
+    Matches,
+    BufferUntilAck,
+    OtherTurn,
+}
+
+fn correlate_completion(
+    active: &ActivePrompt,
+    event_admission: Option<&str>,
+    event_submission: Option<&str>,
+) -> CompletionMatch {
+    if let Some(ev_sub) = event_submission {
+        return if ev_sub == active.submission_id {
+            CompletionMatch::Matches
+        } else {
+            CompletionMatch::OtherTurn
+        };
+    }
+    if let Some(known_adm) = active.admission_id.as_deref() {
+        return match event_admission {
+            Some(ev_adm) if ev_adm == known_adm => CompletionMatch::Matches,
+            Some(_) => CompletionMatch::OtherTurn,
+            None => CompletionMatch::Matches,
+        };
+    }
+    // Submission acknowledgement has not arrived yet: never let another viewer's turn resolve
+    // the editor's prompt prematurely. Buffer until `prompt.submit` returns our `admission_id`.
+    CompletionMatch::BufferUntilAck
+}
+
+fn spawn_permission_deadline_watcher(
+    client: Client,
+    session_id: String,
+    execution_generation: i64,
+    prompt_id: String,
+    deadline: Instant,
+    settled: Arc<AtomicBool>,
+    cancel_rx: oneshot::Receiver<()>,
+) {
+    tokio::spawn(async move {
+        tokio::select! {
+            _ = cancel_rx => {}
+            () = tokio::time::sleep_until(deadline) => {
+                if settled
+                    .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                    .is_ok()
+                {
+                    let _ = send_approval_decision(
+                        &client,
+                        &session_id,
+                        execution_generation,
+                        &prompt_id,
+                        "deny",
+                    )
+                    .await;
+                }
+            }
+        }
+    });
+}
+
+fn spawn_clarify_deadline_watcher(
+    client: Client,
+    session_id: String,
+    execution_generation: i64,
+    prompt_id: String,
+    deadline: Instant,
+    settled: Arc<AtomicBool>,
+    cancel_rx: oneshot::Receiver<()>,
+) {
+    tokio::spawn(async move {
+        tokio::select! {
+            _ = cancel_rx => {}
+            () = tokio::time::sleep_until(deadline) => {
+                if settled
+                    .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                    .is_ok()
+                {
+                    let _ = send_clarify_event_answer(
+                        &client,
+                        &session_id,
+                        execution_generation,
+                        &prompt_id,
+                        "",
+                    )
+                    .await;
+                }
+            }
+        }
+    });
+}
+
+async fn reserve_output(
+    tx: Option<&mpsc::Sender<Vec<u8>>>,
+) -> Result<mpsc::OwnedPermit<Vec<u8>>, ()> {
+    let Some(tx) = tx else {
+        return std::future::pending().await;
+    };
+    tx.clone().reserve_owned().await.map_err(|_| ())
 }
 
 async fn wait_deadline(deadline: Option<Instant>) {
@@ -1410,6 +2382,29 @@ async fn send_approval_decision(
                 "execution_generation": execution_generation,
                 "prompt_id": prompt_id,
                 "choice": choice,
+            }),
+            CallOptions {
+                timeout: Some(Duration::from_secs(300)),
+            },
+        )
+        .await
+}
+
+async fn send_clarify_event_answer(
+    client: &Client,
+    session_id: &str,
+    execution_generation: i64,
+    prompt_id: &str,
+    answer: &str,
+) -> Result<Value, CallError> {
+    client
+        .call_raw(
+            "clarify.respond",
+            json!({
+                "session_id": session_id,
+                "execution_generation": execution_generation,
+                "prompt_id": prompt_id,
+                "answer": answer,
             }),
             CallOptions {
                 timeout: Some(Duration::from_secs(300)),
@@ -1468,15 +2463,13 @@ fn build_prompt_submit_wire(
 }
 
 fn bridge_meta(hermes_session_id: &str, flight_id: Option<&str>) -> Value {
-    let mut meta = Map::new();
-    meta.insert(
-        "hermes_session_id".into(),
-        Value::String(hermes_session_id.to_owned()),
-    );
-    if let Some(flight_id) = flight_id.filter(|id| !id.is_empty()) {
-        meta.insert("flight_id".into(), Value::String(flight_id.to_owned()));
-    }
-    Value::Object(meta)
+    let flight = flight_id
+        .filter(|id| !id.is_empty())
+        .map_or(Value::Null, |id| Value::String(id.to_owned()));
+    json!({
+        "hermes_session_id": hermes_session_id,
+        "flight_id": flight,
+    })
 }
 
 fn build_permission_options(raw_choices: &[String]) -> (Vec<String>, Vec<Value>) {
@@ -1525,6 +2518,18 @@ fn build_permission_options(raw_choices: &[String]) -> (Vec<String>, Vec<Value>)
     (ordered, options)
 }
 
+fn apply_permission_reply<'a>(
+    frame: &'a Value,
+    valid_choices: &'a [String],
+    deadline: Instant,
+    now: Instant,
+) -> &'a str {
+    if now >= deadline {
+        return "deny";
+    }
+    permission_choice_from_reply(frame, valid_choices)
+}
+
 fn permission_choice_from_reply<'a>(frame: &'a Value, valid_choices: &'a [String]) -> &'a str {
     if frame.get("error").is_some() {
         return "deny";
@@ -1546,27 +2551,63 @@ fn permission_choice_from_reply<'a>(frame: &'a Value, valid_choices: &'a [String
     "deny"
 }
 
-fn build_elicitation_schema(params: &ClarifyRequestParams) -> (Value, Vec<String>, String) {
-    let mut properties = Map::new();
-    let mut required = Vec::new();
-    let mut qids = Vec::new();
-    let mut prompts = Vec::new();
-    for question in &params.questions {
-        let mut field = Map::new();
+fn build_clarify_field_schema(question: &str, choices: &[String], multi_select: bool) -> Value {
+    let mut field = Map::new();
+    field.insert("title".into(), Value::String(question.to_owned()));
+    field.insert("description".into(), Value::String(question.to_owned()));
+    if multi_select {
+        field.insert("type".into(), Value::String("array".into()));
+        let mut items = Map::new();
+        items.insert("type".into(), Value::String("string".into()));
+        if !choices.is_empty() {
+            items.insert("enum".into(), json!(choices));
+        }
+        field.insert("items".into(), Value::Object(items));
+    } else {
         field.insert("type".into(), Value::String("string".into()));
-        field.insert("title".into(), Value::String(question.question.clone()));
-        field.insert(
-            "description".into(),
-            Value::String(question.question.clone()),
-        );
-        if let Some(choices) = &question.choices
-            && !choices.is_empty()
-        {
+        if !choices.is_empty() {
             field.insert("enum".into(), json!(choices));
         }
-        properties.insert(question.qid.clone(), Value::Object(field));
+    }
+    Value::Object(field)
+}
+
+fn build_single_clarify_schema(
+    prompt_id: &str,
+    question: &str,
+    choices: &[String],
+    multi_select: bool,
+) -> Value {
+    let mut properties = Map::new();
+    properties.insert(
+        prompt_id.to_owned(),
+        build_clarify_field_schema(question, choices, multi_select),
+    );
+    json!({
+        "type": "object",
+        "properties": properties,
+        "required": [prompt_id],
+    })
+}
+
+fn build_elicitation_schema(
+    params: &ClarifyRequestParams,
+) -> (Value, Vec<ClarifyFieldSpec>, String) {
+    let mut properties = Map::new();
+    let mut required = Vec::new();
+    let mut questions = Vec::new();
+    let mut prompts = Vec::new();
+    for question in &params.questions {
+        let choices = question.choices.as_deref().unwrap_or(&[]);
+        properties.insert(
+            question.qid.clone(),
+            build_clarify_field_schema(&question.question, choices, question.multi_select),
+        );
         required.push(Value::String(question.qid.clone()));
-        qids.push(question.qid.clone());
+        questions.push(ClarifyFieldSpec {
+            qid: question.qid.clone(),
+            multi_select: question.multi_select,
+        });
         prompts.push(question.question.clone());
     }
     let message = if prompts.is_empty() {
@@ -1579,10 +2620,71 @@ fn build_elicitation_schema(params: &ClarifyRequestParams) -> (Value, Vec<String
         "properties": properties,
         "required": required,
     });
-    (schema, qids, message)
+    (schema, questions, message)
 }
 
-fn clarification_from_reply(frame: &Value, qids: &[String]) -> Value {
+fn encode_clarify_answer(value: &Value, multi_select: bool) -> Option<String> {
+    match value {
+        Value::Null => None,
+        Value::Array(items) => {
+            let strings: Vec<String> = items
+                .iter()
+                .filter_map(|item| match item {
+                    Value::String(text) if !text.is_empty() => Some(text.clone()),
+                    Value::Null => None,
+                    other => Some(other.to_string()),
+                })
+                .collect();
+            if strings.is_empty() {
+                Some(String::new())
+            } else {
+                serde_json::to_string(&strings).ok()
+            }
+        }
+        Value::String(text) => {
+            if multi_select {
+                if text.trim().is_empty() {
+                    Some(String::new())
+                } else if serde_json::from_str::<Vec<String>>(text).is_ok() {
+                    Some(text.clone())
+                } else {
+                    serde_json::to_string(&[text]).ok()
+                }
+            } else {
+                Some(text.clone())
+            }
+        }
+        other => {
+            let rendered = other.to_string();
+            if multi_select {
+                serde_json::to_string(&[rendered]).ok()
+            } else {
+                Some(rendered)
+            }
+        }
+    }
+}
+
+fn clarify_event_answer_from_reply(frame: &Value, prompt_id: &str, multi_select: bool) -> String {
+    if frame.get("error").is_some() {
+        return String::new();
+    }
+    if frame.pointer("/result/action").and_then(Value::as_str) != Some("accept") {
+        return String::new();
+    }
+    let Some(content) = frame.pointer("/result/content").and_then(Value::as_object) else {
+        return String::new();
+    };
+    let value = content
+        .get(prompt_id)
+        .or_else(|| content.get("answer"))
+        .or_else(|| content.values().next());
+    value
+        .and_then(|val| encode_clarify_answer(val, multi_select))
+        .unwrap_or_default()
+}
+
+fn clarification_from_reply(frame: &Value, questions: &[ClarifyFieldSpec]) -> Value {
     if frame.get("error").is_some() {
         return json!({"outcome": "cancelled"});
     }
@@ -1593,14 +2695,13 @@ fn clarification_from_reply(frame: &Value, qids: &[String]) -> Value {
         return json!({"outcome": "cancelled"});
     };
     let mut answers = Map::new();
-    for qid in qids {
-        if let Some(value) = content.get(qid) {
-            let mapped = match value {
-                Value::String(text) => Value::String(text.clone()),
-                Value::Null => Value::Null,
-                other => Value::String(other.to_string()),
+    for spec in questions {
+        if let Some(value) = content.get(&spec.qid) {
+            let mapped = match encode_clarify_answer(value, spec.multi_select) {
+                Some(text) => Value::String(text),
+                None => Value::Null,
             };
-            answers.insert(qid.clone(), mapped);
+            answers.insert(spec.qid.clone(), mapped);
         }
     }
     json!({
@@ -1656,7 +2757,7 @@ fn server_request_name(request: &ContractRequest) -> &'static str {
         ContractRequest::VaultSaveLogin(_) => "vault.save_login",
         ContractRequest::VaultUnlockPrompt(_) => "vault.unlock_prompt",
         ContractRequest::WindowRead(_) => "window.read",
-        ContractRequest::Unknown(_) => "unknown",
+        _ => "unknown",
     }
 }
 
@@ -1691,7 +2792,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn bridge_meta_carries_only_session_and_flight_ids() {
+    fn bridge_meta_carries_only_session_and_flight_ids_and_null_when_off() {
         let full = bridge_meta("sess-1", Some("0123456789abcdef0123456789abcdef"));
         let object = full.as_object().expect("meta object");
         assert_eq!(object.len(), 2);
@@ -1699,7 +2800,10 @@ mod tests {
         assert_eq!(object["flight_id"], "0123456789abcdef0123456789abcdef");
 
         let without_flight = bridge_meta("sess-1", None);
-        assert_eq!(without_flight, json!({"hermes_session_id": "sess-1"}));
+        let obj = without_flight.as_object().expect("meta object");
+        assert_eq!(obj.len(), 2);
+        assert_eq!(obj["hermes_session_id"], "sess-1");
+        assert!(obj["flight_id"].is_null());
     }
 
     #[test]
@@ -1738,14 +2842,25 @@ mod tests {
     }
 
     #[test]
-    fn permission_reply_defaults_to_deny_on_error_cancel_or_unknown() {
+    fn permission_reply_enforces_deadline_and_defaults_to_deny() {
         let valid = vec!["once".into(), "always".into(), "deny".into()];
+        let now = Instant::now();
+        let future = now + Duration::from_secs(5);
+        let past = now - Duration::from_millis(1);
+        let allow_once =
+            json!({"result": {"outcome": {"outcome": "selected", "optionId": "once"}}});
+
         assert_eq!(
-            permission_choice_from_reply(
-                &json!({"result": {"outcome": {"outcome": "selected", "optionId": "once"}}}),
-                &valid
-            ),
+            apply_permission_reply(&allow_once, &valid, future, now),
             "once"
+        );
+        assert_eq!(
+            apply_permission_reply(&allow_once, &valid, past, now),
+            "deny"
+        );
+        assert_eq!(
+            apply_permission_reply(&allow_once, &valid, now, now),
+            "deny"
         );
         assert_eq!(
             permission_choice_from_reply(
@@ -1786,56 +2901,141 @@ mod tests {
     }
 
     #[test]
-    fn clarification_reply_maps_accept_and_cancels_decline_or_error() {
-        let qids = vec!["label".into(), "count".into()];
+    fn clarification_reply_preserves_multi_select_and_cancels_decline_or_error() {
+        let specs = vec![
+            ClarifyFieldSpec {
+                qid: "label".into(),
+                multi_select: false,
+            },
+            ClarifyFieldSpec {
+                qid: "envs".into(),
+                multi_select: true,
+            },
+        ];
         let accepted = clarification_from_reply(
-            &json!({"result": {"action": "accept", "content": {"label": "rc1", "count": 3}}}),
-            &qids,
+            &json!({"result": {"action": "accept", "content": {
+                "label": "rc1",
+                "envs": ["staging", "prod"]
+            }}}),
+            &specs,
         );
         assert_eq!(
             accepted,
-            json!({"answers": {"label": "rc1", "count": "3"}, "outcome": "submitted"})
+            json!({
+                "answers": {"label": "rc1", "envs": "[\"staging\",\"prod\"]"},
+                "outcome": "submitted"
+            })
         );
         assert_eq!(
-            clarification_from_reply(&json!({"result": {"action": "decline"}}), &qids),
+            clarification_from_reply(&json!({"result": {"action": "decline"}}), &specs),
             json!({"outcome": "cancelled"})
         );
         assert_eq!(
             clarification_from_reply(
                 &json!({"error": {"code": -32603, "message": "boom"}}),
-                &qids
+                &specs
             ),
             json!({"outcome": "cancelled"})
+        );
+
+        let multi_schema = build_single_clarify_schema(
+            "env-q",
+            "Which environments?",
+            &["staging".into(), "prod".into()],
+            true,
+        );
+        assert_eq!(multi_schema["properties"]["env-q"]["type"], "array");
+        assert_eq!(
+            multi_schema["properties"]["env-q"]["items"]["enum"],
+            json!(["staging", "prod"])
+        );
+        assert_eq!(
+            clarify_event_answer_from_reply(
+                &json!({"result": {"action": "accept", "content": {"env-q": ["staging", "prod"]}}}),
+                "env-q",
+                true
+            ),
+            "[\"staging\",\"prod\"]"
         );
     }
 
     #[test]
-    fn extract_prompt_text_and_parse_stdin_line_handle_valid_and_invalid_inputs() {
-        let prompt = json!({
-            "prompt": [
-                {"type": "text", "text": "first"},
-                "second",
-                {"type": "image", "data": "ignored"}
-            ]
-        });
-        assert_eq!(
-            extract_prompt_text(&prompt).as_deref(),
-            Some("first\nsecond")
-        );
-        assert!(extract_prompt_text(&json!({})).is_none());
-
+    fn parse_stdin_line_validates_jsonrpc_id_type() {
         assert!(matches!(
             parse_stdin_line(b"{bad json}"),
             StdinItem::ParseError
         ));
-        assert!(matches!(parse_stdin_line(b"[]"), StdinItem::InvalidRequest));
+        assert!(matches!(
+            parse_stdin_line(b"[]"),
+            StdinItem::InvalidRequest(_)
+        ));
         assert!(matches!(
             parse_stdin_line(br#"{"id":1,"method":"initialize"}"#),
-            StdinItem::InvalidRequest
+            StdinItem::InvalidRequest(_)
         ));
-        assert!(matches!(
-            parse_stdin_line(br#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#),
-            StdinItem::Frame(_)
-        ));
+        for bad in [
+            br#"{"jsonrpc":"2.0","id":true,"method":"initialize"}"#.as_slice(),
+            br#"{"jsonrpc":"2.0","id":[1,2],"method":"initialize"}"#.as_slice(),
+            br#"{"jsonrpc":"2.0","id":{"a":1},"method":"initialize"}"#.as_slice(),
+        ] {
+            assert!(
+                matches!(parse_stdin_line(bad), StdinItem::InvalidRequest(_)),
+                "expected invalid id for {}",
+                String::from_utf8_lossy(bad)
+            );
+        }
+        for good in [
+            br#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#.as_slice(),
+            br#"{"jsonrpc":"2.0","id":"req-1","method":"initialize"}"#.as_slice(),
+            br#"{"jsonrpc":"2.0","id":null,"method":"initialize"}"#.as_slice(),
+            br#"{"jsonrpc":"2.0","method":"session/cancel"}"#.as_slice(),
+        ] {
+            assert!(
+                matches!(parse_stdin_line(good), StdinItem::Frame(_)),
+                "expected valid frame for {}",
+                String::from_utf8_lossy(good)
+            );
+        }
+    }
+
+    #[test]
+    fn correlate_completion_buffers_until_ack_and_rejects_other_viewer_turn() {
+        let mut active = ActivePrompt {
+            turn_seq: 1,
+            rpc_id: json!(3),
+            submission_id: "sub-editor-1".into(),
+            text: "hi".into(),
+            admission_id: None,
+            execution_generation: Some(1),
+            cancel_requested: false,
+            submit_state: SubmitState::InFlight,
+            submit_generation: 0,
+            resubmit_attempts: 0,
+            saw_gap: false,
+            buffered_completions: Vec::new(),
+        };
+        assert_eq!(
+            correlate_completion(&active, Some("adm-other"), None),
+            CompletionMatch::BufferUntilAck
+        );
+        assert_eq!(
+            correlate_completion(&active, Some("adm-other"), Some("sub-other")),
+            CompletionMatch::OtherTurn
+        );
+        assert_eq!(
+            correlate_completion(&active, None, Some("sub-editor-1")),
+            CompletionMatch::Matches
+        );
+
+        active.admission_id = Some("adm-editor".into());
+        active.submit_state = SubmitState::Admitted;
+        assert_eq!(
+            correlate_completion(&active, Some("adm-other"), None),
+            CompletionMatch::OtherTurn
+        );
+        assert_eq!(
+            correlate_completion(&active, Some("adm-editor"), None),
+            CompletionMatch::Matches
+        );
     }
 }

@@ -203,7 +203,7 @@ fn run_serve(serve_args: ServeArgs) -> u8 {
         folder: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
         record: None,
         bench_replay: None,
-        no_ensure: false,
+        no_ensure: true,
     };
 
     let opened = runtime.block_on(async {
@@ -237,6 +237,7 @@ fn run_serve(serve_args: ServeArgs) -> u8 {
         ServeOptions {
             default_session: serve_args.session,
             flight_id,
+            ..ServeOptions::default()
         },
     ));
 

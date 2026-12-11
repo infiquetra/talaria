@@ -10,7 +10,7 @@ Because Hermes owns the session, you can open the terminal client on the same li
 talaria acp serve [--profile <name> | --remote <name>] [--session <id>]
 ```
 
-- `--profile <name>`: attach to a local Hermes profile.
+- `--profile <name>`: attach to a local Hermes profile using attach-only discovery (never spawns `hermes gateway ensure`).
 - `--remote <name>`: attach to a configured remote gateway (see [remote gateways](remote-gateways.md)).
 - `--session <id>`: optional Hermes session identifier attached on the first `session/new` call instead of creating a new session.
 
@@ -129,10 +129,10 @@ require("avante").setup({
 
 ### Session metadata and flight recordings
 
-Every `session/new`, `session/load`, and completed `session/prompt` result carries `_meta` with at most two keys:
+Every `session/new`, `session/load`, and completed `session/prompt` result carries `_meta` with exactly two keys:
 
 - `hermes_session_id`: the authoritative Hermes session identifier (pass to `talaria attach <hermes_session_id>`).
-- `flight_id`: the local Flight Recorder identifier for this bridge run (omitted only if flight recording is disabled).
+- `flight_id`: the local Flight Recorder identifier for this bridge run, or `null` when flight recording is disabled or unavailable.
 
 No tokens, home paths, or host names are included in `_meta`. Inspect the redacted recording with:
 
@@ -144,7 +144,9 @@ See [flight bundle format](formats/flight-bundle-v1.md) for local inspection and
 
 ### Reconnect and replay
 
-If the Hermes WebSocket drops mid-turn, `talaria acp serve` holds the pending `session/prompt` request open while `hermes-client::Link` reconnects and replays missed events (`session.resume` and `session.events.since`). Replayed sequence numbers are deduplicated so the editor receives missed updates without duplicate `session/update` chunks. The turn fails cleanly only if reconnect gives up or reports an unrecoverable replay gap.
+If the Hermes WebSocket drops mid-turn, `talaria acp serve` holds the pending `session/prompt` request open while `hermes-client::Link` reconnects and replays missed events (`session.resume` and `session.events.since`). Replayed sequence numbers are deduplicated so the editor receives missed updates without duplicate `session/update` chunks.
+
+If the connection drops before Hermes acknowledges `prompt.submit`, the bridge preserves the same `submission_id` across reconnect so Hermes deduplicates the submission idempotently. If a replay gap occurs while a prompt is active, the bridge reconciles the pending admission through `prompt.receipt` after snapshot recovery, or returns a definite JSON-RPC error if the turn state cannot be reconciled. Completions are correlated strictly to the editor's submission or admission identifier so another viewer's turn finishing on the same session cannot resolve the editor's prompt prematurely.
 
 ## Approvals, masked requests, and clarifications
 
@@ -152,21 +154,21 @@ If the Hermes WebSocket drops mid-turn, `talaria acp serve` holds the pending `s
 
 Each Hermes `approval.request` becomes an ACP `session/request_permission` request with options mapped from Hermes choices (`once`, `session`, `always`, `deny`). The `always` option is explicitly labelled as permanent in its option name so editors can warn before persisting a profile-level rule.
 
-If the editor disconnects, cancels, returns an error, or lets the approval timeout expire, the bridge answers `deny` to Hermes. If a concurrent viewer attached via `talaria attach` settles the approval first (`approval.settled`), the bridge clears its pending permission state without sending a conflicting response.
+If the editor disconnects, cancels, returns an error, replies after the approval deadline, or stops draining stdout past the timeout, an independent deadline watcher answers `deny` to Hermes. If a concurrent viewer attached via `talaria attach` settles the approval first (`approval.settled`), the bridge clears its pending permission state without sending a conflicting response.
 
 ### Masked requests
 
-Hermes `sudo`, secret, and vault input requests require masked entry that ACP does not provide. The bridge refuses those server requests to Hermes with JSON-RPC error `-32601` and emits a plain `session/update` notice telling the user to answer in a terminal viewer or adjust the command.
+Hermes `sudo`, `display.install.sudo`, secret, and vault input requests require masked entry that ACP does not provide. The bridge refuses those server requests to Hermes with JSON-RPC error `-32601` and emits a plain `session/update` notice telling the user to answer in a terminal viewer or adjust the command.
 
-### Clarification requests (`clarify.request`)
+### Clarification requests (`clarify.request` and `clarify`)
 
-Handling depends on the capabilities the editor advertised during `initialize`:
+Handling covers both Hermes `clarify.request` / `clarify.settled` session events (the default per-question gateway transport) and `clarify` server requests, depending on the capabilities the editor advertised during `initialize`:
 
-- **Pure ACP v1 (no form elicitation capability negotiated):** the bridge refuses free-text or multi-question `clarify.request` prompts cleanly to Hermes with JSON-RPC error `-32601` and emits an informative `session/update` notice to the editor. The turn never hangs or silently drops the question.
-- **Negotiated v2 form elicitation (`clientCapabilities.elicitation.form`):** while retaining `protocolVersion: 1` framing, the bridge translates `clarify.request` questions into an `elicitation/create` request (`mode: "form"` with a JSON Schema `requestedSchema`) and sends the editor's submitted answers back to Hermes. If the editor declines, cancels, or errors, the bridge returns a refusal to Hermes cleanly.
+- **Pure ACP v1 (no form elicitation capability negotiated):** for a `clarify.request` event, the bridge answers `clarify.respond` with an empty skip answer so Hermes does not stall and emits an informative `session/update` notice to the editor; for a `clarify` server request, the bridge refuses cleanly with JSON-RPC error `-32601` and emits the same plain `session/update` notice. The turn never hangs or silently drops the question.
+- **Negotiated v2 form elicitation (`clientCapabilities.elicitation.form`):** while retaining `protocolVersion: 1` framing, the bridge translates `clarify.request` events and `clarify` server requests into `elicitation/create` (`mode: "form"` with a JSON Schema `requestedSchema`). Multi-select questions (`multi_select: true`) map to array-typed schema fields and encode selected items back to Hermes as a JSON array string (`clarify.respond` for events, `answers` map for server requests). If the editor declines, cancels, times out, or errors, the bridge settles the clarification cleanly with Hermes.
 
 ## Security and wire invariants
 
 - **Standard output carries protocol frames only:** every line on `stdout` is one JSON-RPC 2.0 object, with zero banners, ANSI escape sequences, logs, or flight notices. All diagnostics and flight notices go strictly to `stderr`.
-- **No local execution:** `talaria acp serve` does not embed an agent loop, does not run local commands, and does not read or write local files on editor request. It never advertises or calls ACP `fs/*` or `terminal/*` client capabilities. Prompts are forwarded to Hermes with `unattended` kept `false` and `hermes_launched` never set.
-- **Bounded input handling:** invalid JSON returns JSON-RPC `-32700` (parse error), unknown methods return `-32601` (method not found), and lines exceeding 4 MiB are rejected cleanly without panicking or allocating unbounded memory.
+- **No local execution:** `talaria acp serve` does not embed an agent loop, does not launch a Hermes gateway (`no_ensure`), does not run local commands, and does not read or write local files on editor request. It never advertises or calls ACP `fs/*` or `terminal/*` client capabilities. Prompts are forwarded to Hermes with `unattended` kept `false` and `hermes_launched` never set.
+- **Bounded input and session capacity:** invalid JSON returns JSON-RPC `-32700` (parse error), non-string/number/null request IDs return `-32600` with `"id": null`, unknown methods return `-32601`, lines exceeding 4 MiB are rejected cleanly, and concurrent pending session opens (8) and retained sessions (64) are bounded with JSON-RPC errors at capacity.

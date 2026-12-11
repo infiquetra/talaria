@@ -884,3 +884,300 @@ fn signed_out_remote_exits_with_a_login_hint_while_editor_input_is_open() {
     assert_eq!(rig.gateway.websocket_connections(), 0);
     assert!(rig.gateway.control_requests().is_empty());
 }
+
+#[test]
+fn local_serve_uses_attach_only_discovery_without_spawning_hermes() {
+    let home = tempfile::tempdir().expect("isolated home");
+    let marker = home.path().join("hermes-spawned");
+    let fake_hermes = home.path().join("hermes");
+    fs::write(
+        &fake_hermes,
+        "#!/bin/sh\nprintf spawned > \"$HERMES_MARKER\"\nexit 0\n",
+    )
+    .expect("write fake hermes");
+    fs::set_permissions(&fake_hermes, fs::Permissions::from_mode(0o700))
+        .expect("chmod fake hermes");
+    let mut command = support::talaria(&["acp", "serve", "--profile", "fixture"], home.path());
+    command
+        .env("TALARIA_CONFIG_DIR", home.path())
+        .env("TALARIA_FLIGHT_DIR", home.path().join("flights"))
+        .env("HERMES_MARKER", &marker)
+        .env("PATH", home.path());
+    let mut editor = Editor::spawn(home.path(), command);
+    let status = editor.finish();
+    assert!(status.code().is_some_and(|code| code != 0));
+    assert!(
+        editor.frames.is_empty(),
+        "startup error leaked to stdout: {:?}",
+        editor.frames
+    );
+    assert!(
+        !marker.exists(),
+        "talaria acp serve spawned hermes instead of using attach-only discovery"
+    );
+}
+
+#[test]
+fn clarify_request_events_handle_v1_skip_v2_multi_select_and_concurrent_settlement() {
+    // 1. Pure ACP v1 editor: clarify.request event skips cleanly via clarify.respond and notifies.
+    let rig_v1 = Rig::new();
+    let mut v1 = rig_v1.editor(false);
+    let created = v1.new_session();
+    let session = session_id(&created);
+    rig_v1.gateway.block_on(rig_v1.gateway.clarify_request(
+        "clarify-v1",
+        1,
+        "Which target?",
+        &["staging", "prod"],
+        false,
+    ));
+    let skipped = rig_v1.seen("clarify.respond", 0);
+    assert_eq!(skipped.params["prompt_id"], "clarify-v1");
+    assert_eq!(skipped.params["answer"], "");
+    v1.until("a plain notice about the skipped clarify event", |frame| {
+        chunk(frame, session).is_some_and(|text| {
+            let lower = text.to_lowercase();
+            lower.contains("clarif") || lower.contains("elicitation")
+        })
+    });
+    v1.disconnect();
+    assert!(
+        v1.frames
+            .iter()
+            .all(|frame| frame["method"] != "elicitation/create"),
+        "v1 editor received elicitation/create: {:?}",
+        v1.frames
+    );
+
+    // 2. Negotiated form elicitation editor: preserves multi_select and handles clarify.settled.
+    let rig_v2 = Rig::new();
+    let mut v2 = rig_v2.editor(true);
+    let created = v2.new_session();
+    let session = session_id(&created);
+    rig_v2.gateway.block_on(rig_v2.gateway.clarify_request(
+        "env-multi",
+        1,
+        "Which environments?",
+        &["staging", "prod", "qa"],
+        true,
+    ));
+    let req = v2.server_request("elicitation/create");
+    assert_eq!(req["params"]["sessionId"], session);
+    assert_eq!(req["params"]["mode"], "form");
+    let field = &req["params"]["requestedSchema"]["properties"]["env-multi"];
+    assert_eq!(field["type"], "array");
+    assert_eq!(field["items"]["enum"], json!(["staging", "prod", "qa"]));
+    v2.send(json!({
+        "jsonrpc": "2.0",
+        "id": req["id"],
+        "result": {"action": "accept", "content": {"env-multi": ["staging", "prod"]}},
+    }));
+    let answered = rig_v2.seen("clarify.respond", 0);
+    assert_eq!(answered.params["prompt_id"], "env-multi");
+    assert_eq!(answered.params["answer"], "[\"staging\",\"prod\"]");
+
+    // A second clarify.request settled elsewhere ignores a late editor reply.
+    rig_v2.gateway.block_on(rig_v2.gateway.clarify_request(
+        "settled-clarify",
+        1,
+        "Any notes?",
+        &[],
+        false,
+    ));
+    let late_req = v2.server_request("elicitation/create");
+    rig_v2.gateway.block_on(async {
+        rig_v2.gateway.clarify_settled("settled-clarify", 1).await;
+        rig_v2
+            .gateway
+            .send_event(
+                "message.delta",
+                json!({"text": "Clarification settled elsewhere."}),
+            )
+            .await;
+    });
+    v2.until("the update after external clarify settlement", |frame| {
+        chunk(frame, session) == Some("Clarification settled elsewhere.")
+    });
+    v2.send(json!({
+        "jsonrpc": "2.0",
+        "id": late_req["id"],
+        "result": {"action": "accept", "content": {"settled-clarify": "too late"}},
+    }));
+    v2.disconnect();
+    assert_eq!(rig_v2.gateway.requests("clarify.respond").len(), 1);
+}
+
+#[test]
+fn another_viewers_completion_before_submit_ack_does_not_resolve_editor_prompt() {
+    let rig = Rig::new();
+    let mut editor = rig.editor(false);
+    let created = editor.new_session();
+    let session = session_id(&created);
+
+    // Delay prompt.submit's reply without blocking the mock gateway's event loop.
+    rig.gateway.queue_behavior(
+        "prompt.submit",
+        capabilities_fixture::mock_gateway::Behavior::Delay(Duration::from_millis(300)),
+    );
+    editor.prompt(3, session, "Editor turn");
+    let _ = rig.seen("prompt.submit", 0);
+
+    // Another viewer's turn completes while our prompt.submit ack is still in flight.
+    rig.complete("adm-other", "completed", "Other viewer finished.");
+    std::thread::sleep(Duration::from_millis(400));
+
+    // Now finish our own turn and verify only our admission resolves request 3.
+    rig.gateway.block_on(
+        rig.gateway
+            .send_event("message.delta", json!({"text": "Editor answer."})),
+    );
+    rig.complete("adm-1", "completed", "Editor answer.");
+
+    let completed = editor.result(3);
+    assert_eq!(completed["stopReason"], "end_turn");
+    assert!(
+        editor
+            .frames
+            .iter()
+            .any(|frame| chunk(frame, session) == Some("Editor answer.")),
+        "editor prompt resolved before its own turn ran: {:?}",
+        editor.frames
+    );
+    editor.disconnect();
+}
+
+#[test]
+fn lost_submit_ack_preserves_submission_id_and_replay_gap_reconciles_via_receipt() {
+    // 1. Drop before prompt.submit reply: bridge preserves the exact submission_id across reconnect.
+    let rig_drop = Rig::new();
+    let mut editor = rig_drop.editor(false);
+    let created = editor.new_session();
+    let session = session_id(&created);
+    let snapshot = recorded_create_snapshot();
+    let epoch = &snapshot["replay_epoch"];
+    let last_seq = snapshot["last_sequence"].as_u64().unwrap_or(0);
+    rig_drop.gateway.push_method_result(
+        "session.events.since",
+        json!({
+            "events": [],
+            "latest_seq": last_seq,
+            "last_sequence": last_seq,
+            "epoch": epoch,
+            "replay_epoch": epoch,
+            "truncated": false,
+            "snapshot_required": false,
+            "count": 0,
+        }),
+    );
+    rig_drop.gateway.queue_behavior(
+        "prompt.submit",
+        capabilities_fixture::mock_gateway::Behavior::DropBeforeReply,
+    );
+    editor.prompt(3, session, "Survive lost ack");
+    let first = rig_drop.seen("prompt.submit", 0);
+    let second = rig_drop.seen("prompt.submit", 1);
+    assert_eq!(
+        first.params["submission_id"], second.params["submission_id"],
+        "submission_id changed across reconnect retry"
+    );
+    rig_drop.complete("adm-2", "completed", "Recovered turn.");
+    let done = editor.result(3);
+    assert_eq!(done["stopReason"], "end_turn");
+    editor.disconnect();
+
+    // 2. Replay gap while a prompt is running reconciles via prompt.receipt instead of hanging.
+    let rig_gap = Rig::new();
+    let mut editor = rig_gap.editor(false);
+    let created = editor.new_session();
+    let session = session_id(&created);
+    editor.prompt(3, session, "Turn across gap");
+    let _ = rig_gap.seen("prompt.submit", 0);
+    rig_gap.gateway.block_on(rig_gap.gateway.send_event(
+        "session.replay_gap",
+        json!({"latest_seq": 50, "replay_epoch": "epoch-gap"}),
+    ));
+    let receipt = rig_gap.seen("prompt.receipt", 0);
+    assert_eq!(receipt.params["session_id"], SESSION_ID);
+    assert_eq!(receipt.params["admission_id"], "adm-1");
+    let done = editor.result(3);
+    assert_eq!(done["stopReason"], "end_turn");
+    editor.disconnect();
+}
+
+#[test]
+fn session_open_capacity_and_invalid_jsonrpc_ids_return_protocol_errors() {
+    let rig = Rig::new();
+    let mut editor = rig.editor(false);
+
+    // Invalid JSON-RPC id types must be rejected with id: null and -32600.
+    for bad in [
+        r#"{"jsonrpc":"2.0","id":[1,2],"method":"initialize"}"#,
+        r#"{"jsonrpc":"2.0","id":true,"method":"initialize"}"#,
+    ] {
+        editor.send_line(bad);
+        let err = editor.until("invalid request error", |frame| {
+            frame.get("error").is_some()
+        });
+        assert!(err["id"].is_null(), "echoed invalid id: {err}");
+        assert_eq!(err["error"]["code"], -32600, "{err}");
+    }
+
+    // Hold session.create and send MAX_PENDING_SESSION_OPENS + 1 opens: the extra call fails fast.
+    rig.gateway.hold("session.create");
+    let limit = talaria_app::acp::MAX_PENDING_SESSION_OPENS;
+    for idx in 0..=limit {
+        let req_id = 100 + idx as u64;
+        editor.request(req_id, "session/new", json!({"cwd": CWD, "mcpServers": []}));
+    }
+    let overflow_id = 100 + limit as u64;
+    let overflow = editor.response(overflow_id);
+    assert_eq!(overflow["error"]["code"], -32000, "{overflow}");
+    let msg = overflow["error"]["message"].as_str().unwrap_or("");
+    assert!(msg.to_lowercase().contains("limit"), "{overflow}");
+
+    rig.gateway.release("session.create");
+    let first = editor.result(100);
+    assert_metadata(&first, SESSION_ID);
+    editor.disconnect();
+}
+
+#[test]
+fn blocked_stdout_does_not_postpone_permission_timeout_denial() {
+    let rig = Rig::new();
+    let mut child = rig
+        .command(&["acp", "serve", "--profile", "fixture"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn acp serve");
+    let mut stdin = child.stdin.take().expect("child stdin");
+    // Deliberately keep child.stdout unopened/unread so its OS pipe fills up completely.
+    let _blocked_stdout = child.stdout.take().expect("child stdout");
+
+    for line in [
+        json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{}}}),
+        json!({"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":CWD,"mcpServers":[]}}),
+    ] {
+        writeln!(stdin, "{line}").expect("write request");
+    }
+    stdin.flush().expect("flush");
+    let _ = rig.seen("session.create", 0);
+
+    // Flood stdout past typical 64 KiB OS pipe buffers and the 128-frame writer queue.
+    let chunk_text = "x".repeat(4096);
+    rig.gateway.block_on(async {
+        for _ in 0..200 {
+            rig.gateway
+                .send_event("message.delta", json!({"text": chunk_text}))
+                .await;
+        }
+    });
+
+    rig.approval("blocked-stdout-timeout", 0.25);
+    rig.assert_decision(0, "blocked-stdout-timeout", "deny");
+
+    drop(stdin);
+    drop(_blocked_stdout);
+    let _ = child.wait();
+}
