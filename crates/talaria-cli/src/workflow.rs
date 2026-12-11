@@ -157,7 +157,7 @@ pub enum WorkflowCommand {
     /// List, show, install or check the workflows that ship with Talaria.
     Builtins(builtins::BuiltinArgs),
     /// Start a workflow run from a script, a named workflow or an approved Hivecode plan.
-    Run(RunArgs),
+    Run(Box<RunArgs>),
     /// Continue a run that stopped, using its saved journal.
     Resume(ResumeArgs),
     /// List recent runs with their status, progress and spend.
@@ -1467,7 +1467,7 @@ pub async fn run(args: WorkflowArgs) -> u8 {
             let exit = runner::run_resume(req, &mut |event| renderer.emit(event)).await;
             if renderer.failed { 1 } else { exit_code(exit) }
         }
-        WorkflowCommand::Run(args) => run_command(args).await,
+        WorkflowCommand::Run(args) => run_command(*args).await,
         WorkflowCommand::Builtins(args) => builtins::execute(args),
         WorkflowCommand::Compile(args) => compile_command::execute(args).await,
         WorkflowCommand::Check(args) => crate::workflow_check::execute(args).await,
