@@ -975,8 +975,7 @@ pub struct AppState {
     mcp_waiting: Vec<talaria_core::mcp::McpEffect>,
     pub models: ModelsState,
     model_service: Option<Arc<crate::models::ModelService>>,
-    model_options_request_id: u64,
-    model_options_session_epoch: u64,
+    model_evidence: ModelEvidence,
     model_notice_counter: u64,
     model_warnings: BTreeSet<String>,
     attention: talaria_core::attention::AttentionTracker,
@@ -1320,8 +1319,7 @@ impl AppState {
             mcp_waiting: Vec::new(),
             models: ModelsState::new(&format!("{launch_id}-model"), Ok(SavedModels::empty())),
             model_service: None,
-            model_options_request_id: 0,
-            model_options_session_epoch: 0,
+            model_evidence: ModelEvidence::default(),
             model_notice_counter: 0,
             model_warnings: BTreeSet::new(),
             seat_reporting: true,
@@ -1724,6 +1722,11 @@ impl AppState {
         wake.redraw
     }
 
+    /// Issue a monotonic evidence token for an outgoing `model.options` or effort read.
+    pub fn issue_model_options_token(&mut self) -> ModelOptionsToken {
+        next_model_options_token(self)
+    }
+
     /// A copy of the state a switch or a branch works on. The copy holds the handles the
     /// work needs and leaves the live state alone, so the loop keeps running while the
     /// network call is in flight.
@@ -1740,8 +1743,7 @@ impl AppState {
         copy.remote_gateway = self.remote_gateway;
         copy.remote_host = self.remote_host.clone();
         copy.connection_generation = self.connection_generation;
-        copy.model_options_request_id = self.model_options_request_id;
-        copy.model_options_session_epoch = self.model_options_session_epoch;
+        copy.model_evidence = self.model_evidence.clone();
         copy.opened = self.opened.clone();
         copy.profile = self.profile.clone();
         copy.fleet_enabled = self.fleet_enabled;
@@ -1958,12 +1960,44 @@ pub enum TranscriptAction {
     Changed,
 }
 
-/// Ownership token for an in-flight `model.options` read.
+/// Monotonic serial ordering cockpit, model, effort, and provider evidence writes in one `AppState`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct EvidenceSerial(u64);
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct RouteEvidence {
+    serial: EvidenceSerial,
+    model: Option<String>,
+    provider: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct SessionEvidence {
+    route: RouteEvidence,
+    effort: EvidenceSerial,
+    catalogue: EvidenceSerial,
+}
+
+#[derive(Debug, Clone, Default)]
+struct ModelEvidence {
+    issued: EvidenceSerial,
+    auth: EvidenceSerial,
+    sessions: BTreeMap<String, SessionEvidence>,
+    picker_load: Option<(String, ModelOptionsToken)>,
+}
+
+impl ModelEvidence {
+    fn issue(&mut self) -> EvidenceSerial {
+        self.issued = EvidenceSerial(self.issued.0.saturating_add(1));
+        self.issued
+    }
+}
+
+/// Ownership token for an in-flight `model.options` or effort read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ModelOptionsToken {
-    pub request_id: u64,
+    pub serial: EvidenceSerial,
     pub connection_generation: u64,
-    pub session_epoch: u64,
 }
 
 /// One input to [`update`].
@@ -2110,6 +2144,7 @@ pub enum AppMessage {
     Profiles(ProfilesInput),
     Providers {
         generation: u64,
+        serial: Option<EvidenceSerial>,
         input: ProvidersInput,
     },
     ProviderReady {
@@ -2857,59 +2892,199 @@ fn confirmed_authenticated_providers(
 }
 
 fn next_model_options_token(state: &mut AppState) -> ModelOptionsToken {
-    state.model_options_request_id = state.model_options_request_id.wrapping_add(1).max(1);
     ModelOptionsToken {
-        request_id: state.model_options_request_id,
+        serial: state.model_evidence.issue(),
         connection_generation: state.connection_generation,
-        session_epoch: state.model_options_session_epoch,
     }
 }
 
-fn invalidate_model_options(state: &mut AppState) {
-    state.model_options_request_id = state.model_options_request_id.wrapping_add(1).max(1);
+enum EvidenceWrite<'a> {
+    Auth {
+        count: Option<usize>,
+    },
+    KeySavedAuth,
+    Route {
+        session_id: &'a str,
+        model: Option<String>,
+        provider: Option<String>,
+        replace_missing: bool,
+        force_foreground: bool,
+    },
+    Effort {
+        session_id: &'a str,
+        level: Option<String>,
+        wire: Option<Option<String>>,
+        keep_wire_if_same: bool,
+        force_foreground: bool,
+    },
+    EffortFailed {
+        session_id: &'a str,
+    },
+    Catalogue {
+        session_id: &'a str,
+    },
 }
 
-fn is_current_model_options(
-    state: &AppState,
-    token: ModelOptionsToken,
-    input: &ModelsInput,
-) -> bool {
-    if token.request_id == 0
-        || token.request_id != state.model_options_request_id
-        || token.connection_generation != state.connection_generation
-        || token.session_epoch != state.model_options_session_epoch
-    {
-        return false;
-    }
-    match input {
-        ModelsInput::OptionsLoaded { session_id, .. }
-        | ModelsInput::OptionsFailed { session_id, .. } => {
-            state.opened.as_ref().map(|s| s.session_id.as_str()) == Some(session_id.as_str())
+/// Apply one evidence write under last-writer-wins per field (`serial > current`).
+/// Every cockpit and status-line writer (`authenticated_providers`, `model`, `provider`,
+/// `effort`, and per-session `catalogue`) routes through this function.
+fn apply_evidence(state: &mut AppState, serial: EvidenceSerial, write: EvidenceWrite<'_>) -> bool {
+    match write {
+        EvidenceWrite::Auth { count } => {
+            if serial <= state.model_evidence.auth {
+                return false;
+            }
+            state.model_evidence.auth = serial;
+            state.authenticated_providers = count;
+            true
         }
-        _ => true,
+        EvidenceWrite::KeySavedAuth => {
+            if serial <= state.model_evidence.auth {
+                return false;
+            }
+            state.model_evidence.auth = serial;
+            if state.authenticated_providers == Some(0) {
+                state.authenticated_providers = Some(1);
+            }
+            true
+        }
+        EvidenceWrite::Route {
+            session_id,
+            model,
+            provider,
+            replace_missing,
+            force_foreground,
+        } => {
+            let entry = state
+                .model_evidence
+                .sessions
+                .entry(session_id.to_owned())
+                .or_default();
+            if serial <= entry.route.serial {
+                return false;
+            }
+            entry.route.serial = serial;
+            if replace_missing {
+                entry.route.model = model;
+                entry.route.provider = provider;
+            } else {
+                if let Some(m) = model {
+                    entry.route.model = Some(m);
+                }
+                if let Some(p) = provider {
+                    entry.route.provider = Some(p);
+                }
+            }
+            let route_model = entry.route.model.clone();
+            let route_provider = entry.route.provider.clone();
+            let is_front = force_foreground
+                || state.opened.as_ref().map(|s| s.session_id.as_str()) == Some(session_id);
+            if is_front {
+                if replace_missing {
+                    state.model = route_model;
+                } else if let Some(m) = route_model {
+                    state.model = Some(m);
+                }
+                if let Some(opened) = &mut state.opened {
+                    if replace_missing {
+                        opened.info.provider = route_provider;
+                    } else if let Some(p) = route_provider {
+                        opened.info.provider = Some(p);
+                    }
+                }
+            }
+            true
+        }
+        EvidenceWrite::Effort {
+            session_id,
+            level,
+            wire,
+            keep_wire_if_same,
+            force_foreground,
+        } => {
+            let entry = state
+                .model_evidence
+                .sessions
+                .entry(session_id.to_owned())
+                .or_default();
+            if serial <= entry.effort {
+                return false;
+            }
+            entry.effort = serial;
+            let is_front = force_foreground
+                || state.opened.as_ref().map(|s| s.session_id.as_str()) == Some(session_id);
+            if is_front {
+                if keep_wire_if_same {
+                    // What Hermes sends on the route still holds while the level is the one it answered.
+                    if state.effort.as_deref() != level.as_deref() {
+                        state.effort_wire = None;
+                    }
+                    state.effort = level;
+                } else {
+                    state.effort = level;
+                    if let Some(w) = wire {
+                        state.effort_wire = w;
+                    }
+                }
+            }
+            true
+        }
+        EvidenceWrite::EffortFailed { session_id } => {
+            let entry = state
+                .model_evidence
+                .sessions
+                .entry(session_id.to_owned())
+                .or_default();
+            if serial <= entry.effort {
+                return false;
+            }
+            entry.effort = serial;
+            true
+        }
+        EvidenceWrite::Catalogue { session_id } => {
+            let entry = state
+                .model_evidence
+                .sessions
+                .entry(session_id.to_owned())
+                .or_default();
+            if serial <= entry.catalogue {
+                return false;
+            }
+            entry.catalogue = serial;
+            true
+        }
     }
 }
 
 fn providers_input(state: &mut AppState, input: ProvidersInput) -> Vec<AppEffect> {
+    providers_input_with_serial(state, input, None)
+}
+
+fn providers_input_with_serial(
+    state: &mut AppState,
+    input: ProvidersInput,
+    serial: Option<EvidenceSerial>,
+) -> Vec<AppEffect> {
     if let ProvidersInput::OptionsLoaded(Ok(catalogue)) = &input {
-        state.authenticated_providers = confirmed_authenticated_providers(
-            catalogue
-                .providers
-                .iter()
-                .map(|provider| provider.authenticated),
-        );
-        if state.providers.is_open() {
-            invalidate_model_options(state);
+        if let Some(serial) = serial {
+            apply_evidence(
+                state,
+                serial,
+                EvidenceWrite::Auth {
+                    count: confirmed_authenticated_providers(
+                        catalogue
+                            .providers
+                            .iter()
+                            .map(|provider| provider.authenticated),
+                    ),
+                },
+            );
         }
     } else if let ProvidersInput::KeySaved(Ok(Some(row))) = &input
         && row.authenticated == Some(true)
     {
-        if state.authenticated_providers == Some(0) {
-            state.authenticated_providers = Some(1);
-        }
-        if state.providers.is_open() {
-            invalidate_model_options(state);
-        }
+        let serial = state.model_evidence.issue();
+        apply_evidence(state, serial, EvidenceWrite::KeySavedAuth);
     }
     if matches!(&input, ProvidersInput::Open { .. }) {
         state.providers_model_return = None;
@@ -3170,111 +3345,16 @@ fn cron_not_connected(effect: CronEffect) -> Option<CronInput> {
     })
 }
 
-pub(crate) fn models_input(state: &mut AppState, input: ModelsInput) -> Vec<AppEffect> {
-    state.models.update(ModelsInput::Connection {
-        connected: state.link_state == LinkView::Connected,
-    });
-    let current = state.opened.as_ref().map(|s| s.session_id.as_str());
-    match &input {
-        ModelsInput::OptionsLoaded { session_id, result }
-            if Some(session_id.as_str()) == current =>
-        {
-            if !result.model.trim().is_empty() {
-                state.model = Some(result.model.clone());
-            }
-            state.authenticated_providers = confirmed_authenticated_providers(
-                result
-                    .providers
-                    .iter()
-                    .map(|provider| provider.authenticated),
-            );
-            if !result.provider.trim().is_empty()
-                && let Some(opened) = &mut state.opened
-            {
-                opened.info.provider = Some(result.provider.clone());
-            }
-        }
-        ModelsInput::EffortRead { session_id, value } if Some(session_id.as_str()) == current => {
-            let level = value.clone().unwrap_or_else(|| "medium".into());
-            // What Hermes sends on the route still holds while the level is the one it answered.
-            if state.effort.as_deref() != Some(level.as_str()) {
-                state.effort_wire = None;
-            }
-            state.effort = Some(level);
-        }
-        ModelsInput::SessionEvent {
-            session_id,
-            payload,
-            type_name,
-        } if Some(session_id.as_str()) == current
-            && type_name == "session.updated"
-            && payload.get("status").and_then(Value::as_str) == Some("confirmation_required") =>
-        {
-            if let Some(model) = payload.get("committed_model").and_then(Value::as_str) {
-                state.model = Some(model.into());
-            }
-        }
-        ModelsInput::SessionEvent {
-            session_id,
-            payload,
-            type_name,
-        } if Some(session_id.as_str()) == current && type_name == "session.info" => {
-            if let Some(model) = payload.get("model").and_then(Value::as_str) {
-                state.model = Some(model.into());
-            }
-            if let Some(provider) = payload.get("provider").and_then(Value::as_str)
-                && let Some(opened) = &mut state.opened
-            {
-                opened.info.provider = Some(provider.into());
-            }
-            if let Some(effort) = payload
-                .get("reasoning_effort")
-                .or_else(|| payload.get("reasoning"))
-                .and_then(Value::as_str)
-            {
-                state.effort = Some(effort.into());
-                state.effort_wire = payload
-                    .get("reasoning_effort_wire")
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_owned);
-            }
-        }
-        ModelsInput::MutationReturned {
-            request,
-            outcome: talaria_core::mutation::MutationOutcome::Committed(receipt),
-        } if Some(request.session_id.as_str()) == current => {
-            if let Some(model) = receipt.get("model").and_then(Value::as_str) {
-                state.model = Some(model.into());
-            }
-            if let Some(effort) = receipt.get("effort").and_then(Value::as_str) {
-                state.effort = Some(effort.into());
-                state.effort_wire = receipt
-                    .get("reasoning_effort_wire")
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_owned);
-            } else if receipt.get("effort").is_some() {
-                state.effort = None;
-                state.effort_wire = None;
-            }
-            if let Some(provider) = receipt.get("provider").and_then(Value::as_str)
-                && let Some(opened) = &mut state.opened
-            {
-                opened.info.provider = Some(provider.into());
-            }
-            if (receipt.get("model").is_some() || receipt.get("provider").is_some())
-                && state.models.view().is_none()
-            {
-                invalidate_model_options(state);
-            }
-        }
-        _ => {}
-    }
+fn dispatch_models_effects(state: &mut AppState, produced: Vec<ModelsEffect>) -> Vec<AppEffect> {
     let mut effects = Vec::new();
-    for effect in state.models.update(input) {
+    for effect in produced {
         match effect {
+            ModelsEffect::CloseOverlay => {
+                state.model_evidence.picker_load = None;
+                effects.push(AppEffect::Models(ModelsEffect::CloseOverlay));
+            }
             ModelsEffect::OpenProviders { slug } => {
+                state.model_evidence.picker_load = None;
                 let provider = slug.clone();
                 effects.extend(providers_input(
                     state,
@@ -3291,6 +3371,11 @@ pub(crate) fn models_input(state: &mut AppState, input: ModelsInput) -> Vec<AppE
                 refresh,
             } => {
                 let token = next_model_options_token(state);
+                if state.opened.as_ref().map(|s| s.session_id.as_str()) == Some(session_id.as_str())
+                    && state.models.view().is_some()
+                {
+                    state.model_evidence.picker_load = Some((session_id.clone(), token));
+                }
                 effects.push(AppEffect::ModelOptionsLoad {
                     token,
                     session_id,
@@ -3302,6 +3387,371 @@ pub(crate) fn models_input(state: &mut AppState, input: ModelsInput) -> Vec<AppE
     }
     choice::refresh_effort(state);
     effects
+}
+
+fn picker_is_waiting_for(state: &AppState, session_id: &str) -> bool {
+    state.opened.as_ref().map(|s| s.session_id.as_str()) == Some(session_id)
+        && state.models.view().is_some_and(|view| {
+            view.banner == Some("Loading models\u{2026}")
+                || view.refreshing
+                || (state.link_state != LinkView::Connected && view.rows.is_empty())
+        })
+}
+
+fn clear_picker_load_if_superseded(state: &mut AppState, session_id: &str, serial: EvidenceSerial) {
+    if state
+        .model_evidence
+        .picker_load
+        .as_ref()
+        .is_some_and(|(sid, pending)| sid == session_id && pending.serial <= serial)
+    {
+        state.model_evidence.picker_load = None;
+    }
+}
+
+fn settle_discarded_picker(
+    state: &mut AppState,
+    token: ModelOptionsToken,
+    session_id: &str,
+    reason: &str,
+) -> Option<Vec<AppEffect>> {
+    let owns_picker = state
+        .model_evidence
+        .picker_load
+        .as_ref()
+        .is_some_and(|(sid, pending)| sid == session_id && *pending == token);
+    if !owns_picker {
+        return None;
+    }
+    state.model_evidence.picker_load = None;
+    if !picker_is_waiting_for(state, session_id) {
+        return None;
+    }
+    let produced = state.models.update(ModelsInput::OptionsFailed {
+        session_id: session_id.to_owned(),
+        unknown_method: false,
+        reason: reason.to_owned(),
+    });
+    Some(dispatch_models_effects(state, produced))
+}
+
+fn model_options_message(
+    state: &mut AppState,
+    token: ModelOptionsToken,
+    input: ModelsInput,
+) -> Option<Vec<AppEffect>> {
+    if token.serial == EvidenceSerial(0) {
+        return None;
+    }
+    if token.connection_generation != state.connection_generation {
+        return match input {
+            ModelsInput::OptionsLoaded { session_id, .. }
+            | ModelsInput::OptionsFailed { session_id, .. } => {
+                settle_discarded_picker(state, token, &session_id, "connection changed")
+            }
+            _ => None,
+        };
+    }
+
+    state.models.update(ModelsInput::Connection {
+        connected: state.link_state == LinkView::Connected,
+    });
+    match input {
+        ModelsInput::OptionsLoaded {
+            session_id,
+            mut result,
+        } => {
+            if !apply_evidence(
+                state,
+                token.serial,
+                EvidenceWrite::Catalogue {
+                    session_id: &session_id,
+                },
+            ) {
+                return settle_discarded_picker(
+                    state,
+                    token,
+                    &session_id,
+                    "a newer model list was already loaded",
+                );
+            }
+            clear_picker_load_if_superseded(state, &session_id, token.serial);
+            let is_front =
+                state.opened.as_ref().map(|s| s.session_id.as_str()) == Some(session_id.as_str());
+            if is_front {
+                apply_evidence(
+                    state,
+                    token.serial,
+                    EvidenceWrite::Auth {
+                        count: confirmed_authenticated_providers(
+                            result
+                                .providers
+                                .iter()
+                                .map(|provider| provider.authenticated),
+                        ),
+                    },
+                );
+            }
+            let model = (!result.model.trim().is_empty()).then(|| result.model.clone());
+            let provider = (!result.provider.trim().is_empty()).then(|| result.provider.clone());
+            if model.is_some() || provider.is_some() {
+                apply_evidence(
+                    state,
+                    token.serial,
+                    EvidenceWrite::Route {
+                        session_id: &session_id,
+                        model,
+                        provider,
+                        replace_missing: false,
+                        force_foreground: false,
+                    },
+                );
+            }
+            if let Some(session_ev) = state.model_evidence.sessions.get(&session_id)
+                && token.serial < session_ev.route.serial
+            {
+                if let Some(recorded_model) = &session_ev.route.model {
+                    result.model = recorded_model.clone();
+                }
+                if let Some(recorded_provider) = &session_ev.route.provider {
+                    result.provider = recorded_provider.clone();
+                }
+            }
+            let produced = state
+                .models
+                .update(ModelsInput::OptionsLoaded { session_id, result });
+            Some(dispatch_models_effects(state, produced))
+        }
+        ModelsInput::OptionsFailed {
+            session_id,
+            unknown_method,
+            reason,
+        } => {
+            if !apply_evidence(
+                state,
+                token.serial,
+                EvidenceWrite::Catalogue {
+                    session_id: &session_id,
+                },
+            ) {
+                return settle_discarded_picker(state, token, &session_id, &reason);
+            }
+            clear_picker_load_if_superseded(state, &session_id, token.serial);
+            let produced = state.models.update(ModelsInput::OptionsFailed {
+                session_id,
+                unknown_method,
+                reason,
+            });
+            Some(dispatch_models_effects(state, produced))
+        }
+        ModelsInput::EffortRead { session_id, value } => {
+            let level = value.clone().unwrap_or_else(|| "medium".into());
+            if !apply_evidence(
+                state,
+                token.serial,
+                EvidenceWrite::Effort {
+                    session_id: &session_id,
+                    level: Some(level),
+                    wire: None,
+                    keep_wire_if_same: true,
+                    force_foreground: false,
+                },
+            ) {
+                return None;
+            }
+            let produced = state
+                .models
+                .update(ModelsInput::EffortRead { session_id, value });
+            Some(dispatch_models_effects(state, produced))
+        }
+        ModelsInput::EffortReadFailed {
+            session_id,
+            unknown_method,
+            reason,
+        } => {
+            if !apply_evidence(
+                state,
+                token.serial,
+                EvidenceWrite::EffortFailed {
+                    session_id: &session_id,
+                },
+            ) {
+                return None;
+            }
+            let produced = state.models.update(ModelsInput::EffortReadFailed {
+                session_id,
+                unknown_method,
+                reason,
+            });
+            Some(dispatch_models_effects(state, produced))
+        }
+        other => Some(models_input(state, other)),
+    }
+}
+
+pub(crate) fn models_input(state: &mut AppState, input: ModelsInput) -> Vec<AppEffect> {
+    if matches!(
+        input,
+        ModelsInput::OptionsLoaded { .. }
+            | ModelsInput::OptionsFailed { .. }
+            | ModelsInput::EffortRead { .. }
+            | ModelsInput::EffortReadFailed { .. }
+    ) {
+        return Vec::new();
+    }
+    state.models.update(ModelsInput::Connection {
+        connected: state.link_state == LinkView::Connected,
+    });
+    match &input {
+        ModelsInput::SessionEvent {
+            session_id,
+            payload,
+            type_name,
+        } if type_name == "session.updated"
+            && payload.get("status").and_then(Value::as_str) == Some("confirmation_required") =>
+        {
+            if let Some(model) = payload
+                .get("committed_model")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+            {
+                let serial = state.model_evidence.issue();
+                apply_evidence(
+                    state,
+                    serial,
+                    EvidenceWrite::Route {
+                        session_id,
+                        model: Some(model.into()),
+                        provider: None,
+                        replace_missing: false,
+                        force_foreground: false,
+                    },
+                );
+            }
+        }
+        ModelsInput::SessionEvent {
+            session_id,
+            payload,
+            type_name,
+        } if type_name == "session.info" => {
+            let model = payload
+                .get("model")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_owned);
+            let provider = payload
+                .get("provider")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_owned);
+            let effort = payload
+                .get("reasoning_effort")
+                .or_else(|| payload.get("reasoning"))
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            let effort_wire = payload
+                .get("reasoning_effort_wire")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            if model.is_some() || provider.is_some() || effort.is_some() {
+                let serial = state.model_evidence.issue();
+                if model.is_some() || provider.is_some() {
+                    apply_evidence(
+                        state,
+                        serial,
+                        EvidenceWrite::Route {
+                            session_id,
+                            model,
+                            provider,
+                            replace_missing: false,
+                            force_foreground: false,
+                        },
+                    );
+                }
+                if let Some(effort) = effort {
+                    apply_evidence(
+                        state,
+                        serial,
+                        EvidenceWrite::Effort {
+                            session_id,
+                            level: Some(effort),
+                            wire: Some(effort_wire),
+                            keep_wire_if_same: false,
+                            force_foreground: false,
+                        },
+                    );
+                }
+            }
+        }
+        ModelsInput::MutationReturned {
+            request,
+            outcome: talaria_core::mutation::MutationOutcome::Committed(receipt),
+        } => {
+            let model = receipt
+                .get("model")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_owned);
+            let provider = receipt
+                .get("provider")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_owned);
+            let effort_field = receipt.get("effort");
+            if model.is_some() || provider.is_some() || effort_field.is_some() {
+                let serial = state.model_evidence.issue();
+                if model.is_some() || provider.is_some() {
+                    apply_evidence(
+                        state,
+                        serial,
+                        EvidenceWrite::Route {
+                            session_id: &request.session_id,
+                            model,
+                            provider,
+                            replace_missing: false,
+                            force_foreground: false,
+                        },
+                    );
+                }
+                if let Some(effort_val) = effort_field {
+                    if let Some(effort) = effort_val.as_str() {
+                        let effort_wire = receipt
+                            .get("reasoning_effort_wire")
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_owned);
+                        apply_evidence(
+                            state,
+                            serial,
+                            EvidenceWrite::Effort {
+                                session_id: &request.session_id,
+                                level: Some(effort.into()),
+                                wire: Some(effort_wire),
+                                keep_wire_if_same: false,
+                                force_foreground: false,
+                            },
+                        );
+                    } else {
+                        apply_evidence(
+                            state,
+                            serial,
+                            EvidenceWrite::Effort {
+                                session_id: &request.session_id,
+                                level: None,
+                                wire: Some(None),
+                                keep_wire_if_same: false,
+                                force_foreground: false,
+                            },
+                        );
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+    let produced = state.models.update(input);
+    dispatch_models_effects(state, produced)
 }
 
 /// Wall-clock milliseconds, for the double Esc window and the prompts' ages.
@@ -4009,11 +4459,15 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
             }
         }
         AppMessage::DoctorRestart(input) => doctor_restart_input(state, input),
-        AppMessage::Providers { generation, input } => {
+        AppMessage::Providers {
+            generation,
+            serial,
+            input,
+        } => {
             if generation != state.provider_generation {
                 return Vec::new();
             }
-            providers_input(state, input)
+            providers_input_with_serial(state, input, serial)
         }
         AppMessage::ProviderReady { generation, result } => {
             if generation != state.provider_generation {
@@ -4071,12 +4525,20 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
             }
             background_event(state, session_id.as_str(), event)
         }
+        AppMessage::Models(
+            ModelsInput::OptionsLoaded { .. }
+            | ModelsInput::OptionsFailed { .. }
+            | ModelsInput::EffortRead { .. }
+            | ModelsInput::EffortReadFailed { .. },
+        ) => {
+            return Vec::new();
+        }
         AppMessage::Models(input) => models_input(state, input),
         AppMessage::ModelOptions { token, input } => {
-            if !is_current_model_options(state, token, &input) {
+            let Some(effects) = model_options_message(state, token, input) else {
                 return Vec::new();
-            }
-            models_input(state, input)
+            };
+            effects
         }
         AppMessage::Profiles(input) => profiles_input(state, input),
         AppMessage::Mcp { binding, input } => {
@@ -5059,8 +5521,7 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
                     left,
                 } => {
                     state.opened = None;
-                    state.model_options_session_epoch =
-                        state.model_options_session_epoch.wrapping_add(1);
+                    state.model_evidence.picker_load = None;
                     state.workflow_agent = None;
                     state.workflow_origin = None;
                     state.workflow_return = None;
@@ -12466,15 +12927,34 @@ fn opened_session(
         opened.carry_background_from(&old);
     }
     state.opened_profile = Some(state.profile.clone());
-    state.model = opened.info.model.clone();
-    state.effort = opened.effort.clone();
-    state.effort_wire = None;
+    let snapshot_serial = state.model_evidence.issue();
+    apply_evidence(
+        state,
+        snapshot_serial,
+        EvidenceWrite::Route {
+            session_id: &opened.session_id,
+            model: opened.info.model.clone(),
+            provider: opened.info.provider.clone(),
+            replace_missing: true,
+            force_foreground: true,
+        },
+    );
+    apply_evidence(
+        state,
+        snapshot_serial,
+        EvidenceWrite::Effort {
+            session_id: &opened.session_id,
+            level: opened.effort.clone(),
+            wire: Some(None),
+            keep_wire_if_same: false,
+            force_foreground: true,
+        },
+    );
     // The snapshot's fences are the ones a later mutation must present.
     state
         .ledger
         .fences_mut(&opened.session_id)
         .adopt(Some(opened.revision), Some(opened.execution_generation));
-    state.model_options_session_epoch = state.model_options_session_epoch.wrapping_add(1);
     let mut effects = models_input(
         state,
         ModelsInput::ForegroundChanged {
@@ -15965,6 +16445,7 @@ fn apply<S: Screen>(
                     if !matches!(opened, Ok(Some(_))) {
                         let _ = sender.send(AppMessage::Providers {
                             generation,
+                            serial: None,
                             input: ProvidersInput::OpenFailed,
                         });
                     }
@@ -16031,6 +16512,8 @@ fn apply<S: Screen>(
                 let service = state.provider_service.clone();
                 let sender = executor.sender.clone();
                 let generation = state.provider_generation;
+                let serial = matches!(effect, ProvidersEffect::LoadOptions)
+                    .then(|| state.model_evidence.issue());
                 executor.defer(move || {
                     tokio::spawn(async move {
                         let inputs = match service {
@@ -16045,7 +16528,11 @@ fn apply<S: Screen>(
                             .collect(),
                         };
                         for input in inputs {
-                            let _ = sender.send(AppMessage::Providers { generation, input });
+                            let _ = sender.send(AppMessage::Providers {
+                                generation,
+                                serial,
+                                input,
+                            });
                         }
                     });
                 });
@@ -16476,6 +16963,20 @@ fn apply<S: Screen>(
                                     session_id,
                                     refresh,
                                 })
+                                .await
+                            {
+                                let _ = sender.send(AppMessage::ModelOptions { token, input });
+                            }
+                        });
+                    }
+                }
+                ModelsEffect::ReadEffort { session_id } => {
+                    let token = next_model_options_token(state);
+                    if let Some(service) = state.model_service.clone() {
+                        let sender = executor.sender.clone();
+                        tokio::spawn(async move {
+                            for input in service
+                                .execute(ModelsEffect::ReadEffort { session_id })
                                 .await
                             {
                                 let _ = sender.send(AppMessage::ModelOptions { token, input });
@@ -17795,8 +18296,9 @@ fn forget_profile_views(state: &mut AppState) {
     state.connectors_reads.clear();
     state.connectors_generation = state.connectors_generation.wrapping_add(1);
     state.connectors = talaria_core::connectors::ConnectorsState::new();
-    state.authenticated_providers = None;
-    state.model_options_session_epoch = state.model_options_session_epoch.wrapping_add(1);
+    state.model_evidence.picker_load = None;
+    let reset_serial = state.model_evidence.issue();
+    apply_evidence(state, reset_serial, EvidenceWrite::Auth { count: None });
 }
 
 /// Bind the services that hold a client to the foreground link's client: Hermes commands,
@@ -19250,7 +19752,7 @@ async fn run_inner<S: Screen>(
                 let _ = apply(&mut state, AppMessage::AttachmentTick(now), screen, &executor);
                 if provider_deadline.is_some_and(|due| due <= now) {
                     let generation = state.provider_generation;
-                    let _ = apply(&mut state, AppMessage::Providers { generation, input: ProvidersInput::Tick }, screen, &executor);
+                    let _ = apply(&mut state, AppMessage::Providers { generation, serial: None, input: ProvidersInput::Tick }, screen, &executor);
                 }
                 if talaria_core::mcp::next_deadline(&state.mcp).is_some_and(|due| due <= now) {
                     let binding = state.mcp_binding;
@@ -20639,25 +21141,39 @@ mod providers_command_tests {
                 notice: None,
             },
         );
-        models_input(
+        let open_effects = models_input(
             &mut state,
             ModelsInput::OpenPicker {
                 session_id: Some(sid.clone()),
                 profile: "fixture".into(),
             },
         );
-        models_input(
+        let load_token = open_effects
+            .iter()
+            .find_map(|effect| match effect {
+                AppEffect::ModelOptionsLoad { token, .. } => Some(*token),
+                _ => None,
+            })
+            .expect("OpenPicker emits ModelOptionsLoad");
+        update(
             &mut state,
-            ModelsInput::OptionsLoaded {
-                session_id: sid.clone(),
-                result: model_setup_catalogue(),
+            AppMessage::ModelOptions {
+                token: load_token,
+                input: ModelsInput::OptionsLoaded {
+                    session_id: sid.clone(),
+                    result: model_setup_catalogue(),
+                },
             },
         );
-        models_input(
+        let effort_token = next_model_options_token(&mut state);
+        update(
             &mut state,
-            ModelsInput::EffortRead {
-                session_id: sid.clone(),
-                value: Some("high".into()),
+            AppMessage::ModelOptions {
+                token: effort_token,
+                input: ModelsInput::EffortRead {
+                    session_id: sid.clone(),
+                    value: Some("high".into()),
+                },
             },
         );
         for ch in "Example setup".chars() {
@@ -26176,6 +26692,7 @@ mod workflow_agent_session_tests {
                 {"name": "Anthropic", "slug": "anthropic", "models": [], "authenticated": false}
             ]),
         );
+        let token = next_model_options_token(&mut state);
         let _ = update(
             &mut state,
             AppMessage::ModelOptions {
@@ -26198,6 +26715,7 @@ mod workflow_agent_session_tests {
                 "models": ["gpt-5"]
             }]),
         );
+        let token = next_model_options_token(&mut state);
         let _ = update(
             &mut state,
             AppMessage::ModelOptions {
@@ -26221,6 +26739,7 @@ mod workflow_agent_session_tests {
                 {"name": "Other", "slug": "other", "models": ["other-1"]}
             ]),
         );
+        let token = next_model_options_token(&mut state);
         let _ = update(
             &mut state,
             AppMessage::ModelOptions {
@@ -26242,6 +26761,7 @@ mod workflow_agent_session_tests {
                 {"name": "Other", "slug": "other", "models": ["other-1"]}
             ]),
         );
+        let token = next_model_options_token(&mut state);
         let _ = update(
             &mut state,
             AppMessage::ModelOptions {
@@ -26263,6 +26783,7 @@ mod workflow_agent_session_tests {
                 {"name": "Other", "slug": "other", "models": [], "authenticated": false}
             ]),
         );
+        let token = next_model_options_token(&mut state);
         let _ = update(
             &mut state,
             AppMessage::ModelOptions {
@@ -26296,12 +26817,11 @@ mod workflow_agent_session_tests {
             },
         );
         let picker_token = model_options_load_token(&picker_effects, "s-race");
-        assert!(picker_token.request_id > startup_token.request_id);
+        assert!(picker_token.serial > startup_token.serial);
         assert_eq!(
             picker_token.connection_generation,
             startup_token.connection_generation
         );
-        assert_eq!(picker_token.session_epoch, startup_token.session_epoch);
 
         // 3. The newer /model reply arrives first with current-model and an authenticated provider.
         let newer = model_options_catalogue(
@@ -26467,9 +26987,9 @@ mod workflow_agent_session_tests {
                 .any(|row| row.text.contains("current-model"))
         );
 
-        // Case B: overlapping in-order — /model opens before startup replies; startup reply
-        // (or failure) arrives first and is discarded, then /model reply arrives and populates
-        // both cockpit and picker.
+        // Case B: overlapping in-order — no read cancels another, so startup's earlier reply
+        // populates the open picker immediately, a duplicate failure at the same serial is
+        // ignored, and /model's higher-serial reply upgrades cockpit and picker cleanly.
         let mut overlapping = AppState::new("model-options-overlapping");
         overlapping.link_state = LinkView::Connected;
         overlapping.connection_generation = 1;
@@ -26484,22 +27004,46 @@ mod workflow_agent_session_tests {
             },
         );
         let picker_token = model_options_load_token(&picker_effects, "s-ovl");
+        assert!(picker_token.serial > startup_token.serial);
 
-        let stale_reply = update(
+        let first_reply = update(
             &mut overlapping,
             AppMessage::ModelOptions {
                 token: startup_token,
                 input: ModelsInput::OptionsLoaded {
                     session_id: "s-ovl".into(),
-                    result: model_options_catalogue("previous-model", "old", json!([])),
+                    result: model_options_catalogue(
+                        "previous-model",
+                        "old",
+                        json!([{
+                            "name": "Old",
+                            "slug": "old",
+                            "models": ["previous-model"],
+                            "authenticated": false
+                        }]),
+                    ),
                 },
             },
         );
-        assert!(stale_reply.is_empty(), "{stale_reply:?}");
-        assert_eq!(overlapping.view().authenticated_providers, None);
-        assert_ne!(overlapping.view().model, Some("previous-model"));
+        assert!(!first_reply.is_empty());
+        assert_eq!(overlapping.view().authenticated_providers, Some(0));
+        assert_eq!(overlapping.view().model, Some("previous-model"));
+        let view_after_first = overlapping
+            .models
+            .view()
+            .expect("picker loaded from earlier read");
+        assert_ne!(view_after_first.banner, Some("Loading models\u{2026}"));
+        assert!(!view_after_first.rows.is_empty());
+        assert!(
+            view_after_first
+                .browse
+                .and_then(|browse| browse.current)
+                .is_some_and(|current| current.contains("previous-model")),
+            "{:?}",
+            view_after_first.browse
+        );
 
-        let stale_failure = update(
+        let duplicate_failure = update(
             &mut overlapping,
             AppMessage::ModelOptions {
                 token: startup_token,
@@ -26510,17 +27054,7 @@ mod workflow_agent_session_tests {
                 },
             },
         );
-        assert!(stale_failure.is_empty(), "{stale_failure:?}");
-        let view_before_newer = overlapping.models.view().expect("picker stays open");
-        assert_eq!(view_before_newer.banner, Some("Loading models\u{2026}"));
-        assert!(
-            !view_before_newer
-                .rows
-                .iter()
-                .any(|row| row.text.contains("late timeout") || row.text.contains("previous-model")),
-            "{:?}",
-            view_before_newer.rows
-        );
+        assert!(duplicate_failure.is_empty(), "{duplicate_failure:?}");
 
         let _ = update(
             &mut overlapping,
@@ -26538,7 +27072,7 @@ mod workflow_agent_session_tests {
             overlapping
                 .models
                 .view()
-                .expect("picker loaded")
+                .expect("picker upgraded")
                 .rows
                 .iter()
                 .any(|row| row.text.contains("current-model"))
@@ -26572,10 +27106,10 @@ mod workflow_agent_session_tests {
         assert!(stale_conn.is_empty(), "{stale_conn:?}");
         assert_eq!(state.view().authenticated_providers, None);
 
-        // Re-opening even the same session id advances session_epoch: old epoch token is discarded.
+        // Re-opening issues a newer serial on connection_generation 2.
         let reopen_effects = opened_session(&mut state, session("s-1", "stored-1", None), None);
         let reopen_token = model_options_load_token(&reopen_effects, "s-1");
-        assert!(reopen_token.session_epoch > first_token.session_epoch);
+        assert!(reopen_token.serial > first_token.serial);
         assert_eq!(reopen_token.connection_generation, 2);
 
         // Apply the reopen result so authenticated_providers becomes Some(1).
@@ -26595,9 +27129,8 @@ mod workflow_agent_session_tests {
         );
         assert_eq!(state.view().authenticated_providers, Some(1));
 
-        // Switching to a second session on the same profile does not re-fetch model.options
-        // (authenticated_providers is already known), yet advances session_epoch so any late
-        // reply from the prior epoch is rejected.
+        // Switching to a second session on the same profile rejects re-delivered older tokens
+        // for s-1 and preserves s-2's cockpit and authenticated_providers.
         let _ = opened_session(&mut state, session("s-2", "stored-2", None), None);
         let stale_session = update(
             &mut state,
@@ -26611,9 +27144,10 @@ mod workflow_agent_session_tests {
         );
         assert!(stale_session.is_empty(), "{stale_session:?}");
         assert_eq!(state.view().authenticated_providers, Some(1));
+        assert_eq!(state.view().model, None);
 
-        // Loading provider options through /providers invalidates an earlier in-flight startup
-        // model.options read so it cannot overwrite the freshly observed provider auth state.
+        // Loading provider options through /providers carries a newer EvidenceSerial so an
+        // earlier in-flight startup model.options read cannot overwrite auth evidence.
         let mut via_providers = AppState::new("model-options-providers-race");
         via_providers.link_state = LinkView::Connected;
         via_providers.connection_generation = 1;
@@ -26623,24 +27157,36 @@ mod workflow_agent_session_tests {
             None,
         );
         let startup_token = model_options_load_token(&startup, "s-prov");
-        let _ = update(
+        let open_prov = update(
             &mut via_providers,
             AppMessage::User(UserAction::Submit("/providers".into())),
         );
         assert!(via_providers.providers.is_open());
-        let _ = providers_input(
+        assert!(
+            open_prov
+                .iter()
+                .any(|e| matches!(e, AppEffect::Providers(ProvidersEffect::LoadOptions)))
+        );
+        let prov_serial = via_providers.model_evidence.issue();
+        assert!(prov_serial > startup_token.serial);
+        let prov_generation = via_providers.provider_generation;
+        let _ = update(
             &mut via_providers,
-            ProvidersInput::OptionsLoaded(Ok(model_options_catalogue(
-                "current-model",
-                "openai",
-                json!([
-                    {"name": "OpenAI", "slug": "openai", "models": ["current-model"], "authenticated": true},
-                    {"name": "Other", "slug": "other", "models": ["other-1"]}
-                ]),
-            ))),
+            AppMessage::Providers {
+                generation: prov_generation,
+                serial: Some(prov_serial),
+                input: ProvidersInput::OptionsLoaded(Ok(model_options_catalogue(
+                    "current-model",
+                    "openai",
+                    json!([
+                        {"name": "OpenAI", "slug": "openai", "models": ["current-model"], "authenticated": true},
+                        {"name": "Other", "slug": "other", "models": ["other-1"]}
+                    ]),
+                ))),
+            },
         );
         assert_eq!(via_providers.view().authenticated_providers, None);
-        let late_startup = update(
+        let _ = update(
             &mut via_providers,
             AppMessage::ModelOptions {
                 token: startup_token,
@@ -26650,7 +27196,1027 @@ mod workflow_agent_session_tests {
                 },
             },
         );
-        assert!(late_startup.is_empty(), "{late_startup:?}");
         assert_eq!(via_providers.view().authenticated_providers, None);
+    }
+
+    fn authed_catalogue(
+        model: &str,
+        provider: &str,
+    ) -> hermes_contract::schemas::ModelOptionsResult {
+        model_options_catalogue(
+            model,
+            provider,
+            json!([{
+                "name": provider,
+                "slug": provider,
+                "models": [model],
+                "authenticated": true
+            }]),
+        )
+    }
+
+    fn empty_catalogue(
+        model: &str,
+        provider: &str,
+    ) -> hermes_contract::schemas::ModelOptionsResult {
+        model_options_catalogue(model, provider, json!([]))
+    }
+
+    fn first_mutation_request(effects: &[AppEffect]) -> talaria_core::mutation::MutationRequest {
+        effects
+            .iter()
+            .find_map(|effect| match effect {
+                AppEffect::Models(ModelsEffect::Mutate(request)) => Some(request.clone()),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("expected ModelsEffect::Mutate: {effects:?}"))
+    }
+
+    #[test]
+    fn provider_read_older_than_picker_read_cannot_replace_auth() {
+        for picker_first in [true, false] {
+            let mut state = AppState::new("prov-vs-picker");
+            state.link_state = LinkView::Connected;
+            state.connection_generation = 1;
+            let _ = opened_session(&mut state, session("s-1", "stored-1", None), None);
+
+            // 1. Open and close /providers (issues an older provider LoadOptions read).
+            let open_prov = update(
+                &mut state,
+                AppMessage::User(UserAction::Submit("/providers".into())),
+            );
+            assert!(
+                open_prov
+                    .iter()
+                    .any(|e| matches!(e, AppEffect::Providers(ProvidersEffect::LoadOptions)))
+            );
+            let prov_serial = state.model_evidence.issue();
+            let prov_gen = state.provider_generation;
+            let _ = providers_input(
+                &mut state,
+                talaria_core::providers::ProvidersInput::Key(
+                    talaria_core::providers::ProvidersKey::Esc,
+                ),
+            );
+            assert!(!state.providers.is_open());
+
+            // 2. Open /model (issues a newer picker LoadOptions read).
+            let picker_effects = models_input(
+                &mut state,
+                ModelsInput::OpenPicker {
+                    session_id: Some("s-1".into()),
+                    profile: "default".into(),
+                },
+            );
+            let picker_token = model_options_load_token(&picker_effects, "s-1");
+            assert!(picker_token.serial > prov_serial);
+
+            let send_provider = |state: &mut AppState| {
+                let _ = update(
+                    state,
+                    AppMessage::Providers {
+                        generation: prov_gen,
+                        serial: Some(prov_serial),
+                        input: ProvidersInput::OptionsLoaded(Ok(empty_catalogue("old", "old"))),
+                    },
+                );
+            };
+            let send_picker = |state: &mut AppState| {
+                let _ = update(
+                    state,
+                    AppMessage::ModelOptions {
+                        token: picker_token,
+                        input: ModelsInput::OptionsLoaded {
+                            session_id: "s-1".into(),
+                            result: authed_catalogue("current-model", "openai"),
+                        },
+                    },
+                );
+            };
+
+            if picker_first {
+                send_picker(&mut state);
+                send_provider(&mut state);
+            } else {
+                send_provider(&mut state);
+                send_picker(&mut state);
+            }
+            assert_eq!(
+                state.view().authenticated_providers,
+                Some(1),
+                "picker_first={picker_first}"
+            );
+        }
+    }
+
+    #[test]
+    fn startup_read_older_than_closed_provider_read_cannot_replace_auth() {
+        let mut state = AppState::new("startup-vs-closed-prov");
+        state.link_state = LinkView::Connected;
+        state.connection_generation = 1;
+        let startup = opened_session(&mut state, session("s-1", "stored-1", None), None);
+        let startup_token = model_options_load_token(&startup, "s-1");
+
+        // Open /providers (dispatches newer LoadOptions), then close overlay before reply.
+        let open_prov = update(
+            &mut state,
+            AppMessage::User(UserAction::Submit("/providers".into())),
+        );
+        assert!(
+            open_prov
+                .iter()
+                .any(|e| matches!(e, AppEffect::Providers(ProvidersEffect::LoadOptions)))
+        );
+        let prov_serial = state.model_evidence.issue();
+        let prov_gen = state.provider_generation;
+        assert!(prov_serial > startup_token.serial);
+        let _ = providers_input(
+            &mut state,
+            talaria_core::providers::ProvidersInput::Key(
+                talaria_core::providers::ProvidersKey::Esc,
+            ),
+        );
+        assert!(!state.providers.is_open());
+
+        // Newer provider reply arrives after the overlay closed.
+        let _ = update(
+            &mut state,
+            AppMessage::Providers {
+                generation: prov_gen,
+                serial: Some(prov_serial),
+                input: ProvidersInput::OptionsLoaded(Ok(authed_catalogue(
+                    "provider-model",
+                    "openai",
+                ))),
+            },
+        );
+        assert_eq!(state.view().authenticated_providers, Some(1));
+
+        // Delayed startup read arrives with zero authenticated providers: auth stays Some(1).
+        let _ = update(
+            &mut state,
+            AppMessage::ModelOptions {
+                token: startup_token,
+                input: ModelsInput::OptionsLoaded {
+                    session_id: "s-1".into(),
+                    result: empty_catalogue("startup-model", "old"),
+                },
+            },
+        );
+        assert_eq!(state.view().authenticated_providers, Some(1));
+    }
+
+    #[test]
+    fn key_saved_outranks_older_read() {
+        let mut state = AppState::new("key-saved-outranks");
+        state.link_state = LinkView::Connected;
+        state.connection_generation = 1;
+        let startup = opened_session(&mut state, session("s-1", "stored-1", None), None);
+        let startup_token = model_options_load_token(&startup, "s-1");
+
+        // Confirm zero providers first, then issue an older read before saving a key.
+        let _ = update(
+            &mut state,
+            AppMessage::ModelOptions {
+                token: startup_token,
+                input: ModelsInput::OptionsLoaded {
+                    session_id: "s-1".into(),
+                    result: empty_catalogue("", ""),
+                },
+            },
+        );
+        assert_eq!(state.view().authenticated_providers, Some(0));
+
+        let older_read = next_model_options_token(&mut state);
+        let prov_generation = state.provider_generation;
+        let _ = update(
+            &mut state,
+            AppMessage::Providers {
+                generation: prov_generation,
+                serial: None,
+                input: ProvidersInput::KeySaved(Ok(Some(
+                    serde_json::from_value(json!({
+                        "name": "OpenAI",
+                        "slug": "openai",
+                        "models": ["gpt-5"],
+                        "authenticated": true
+                    }))
+                    .expect("provider row"),
+                ))),
+            },
+        );
+        assert_eq!(state.view().authenticated_providers, Some(1));
+
+        // Older in-flight read reporting zero providers must not revert KeySaved.
+        let _ = update(
+            &mut state,
+            AppMessage::ModelOptions {
+                token: older_read,
+                input: ModelsInput::OptionsLoaded {
+                    session_id: "s-1".into(),
+                    result: empty_catalogue("", ""),
+                },
+            },
+        );
+        assert_eq!(state.view().authenticated_providers, Some(1));
+    }
+
+    #[test]
+    fn profile_switch_rejects_older_auth() {
+        let mut state = AppState::new("profile-switch-auth");
+        state.link_state = LinkView::Connected;
+        state.connection_generation = 1;
+        let startup = opened_session(&mut state, session("s-a", "stored-a", None), None);
+        let old_model_token = model_options_load_token(&startup, "s-a");
+        let old_prov_serial = state.model_evidence.issue();
+        let old_prov_gen = state.provider_generation;
+
+        // Profile switch resets auth through forget_profile_views and advances generations.
+        forget_profile_views(&mut state);
+        state.provider_generation = state.provider_generation.wrapping_add(1);
+        state.connection_generation = 2;
+        assert_eq!(state.view().authenticated_providers, None);
+
+        // Old model.options reply (old connection_generation) is rejected.
+        let _ = update(
+            &mut state,
+            AppMessage::ModelOptions {
+                token: old_model_token,
+                input: ModelsInput::OptionsLoaded {
+                    session_id: "s-a".into(),
+                    result: authed_catalogue("old-model", "openai"),
+                },
+            },
+        );
+        assert_eq!(state.view().authenticated_providers, None);
+
+        // Even with the new connection_generation, an older serial predating profile reset is rejected.
+        let new_conn_gen = state.connection_generation;
+        let _ = update(
+            &mut state,
+            AppMessage::ModelOptions {
+                token: ModelOptionsToken {
+                    serial: old_model_token.serial,
+                    connection_generation: new_conn_gen,
+                },
+                input: ModelsInput::OptionsLoaded {
+                    session_id: "s-a".into(),
+                    result: authed_catalogue("old-model", "openai"),
+                },
+            },
+        );
+        assert_eq!(state.view().authenticated_providers, None);
+
+        // Old /providers reply (both old generation and old serial) is rejected.
+        let _ = update(
+            &mut state,
+            AppMessage::Providers {
+                generation: old_prov_gen,
+                serial: Some(old_prov_serial),
+                input: ProvidersInput::OptionsLoaded(Ok(authed_catalogue("old-model", "openai"))),
+            },
+        );
+        let new_prov_gen = state.provider_generation;
+        let _ = update(
+            &mut state,
+            AppMessage::Providers {
+                generation: new_prov_gen,
+                serial: Some(old_prov_serial),
+                input: ProvidersInput::OptionsLoaded(Ok(authed_catalogue("old-model", "openai"))),
+            },
+        );
+        assert_eq!(state.view().authenticated_providers, None);
+    }
+
+    #[test]
+    fn background_recovery_read_does_not_strand_front_picker() {
+        for recovery_first in [true, false] {
+            let mut state = AppState::new("bg-recovery-front-picker");
+            state.link_state = LinkView::Connected;
+            state.connection_generation = 1;
+            let _ = opened_session(&mut state, session("s-a", "stored-a", None), None);
+
+            // 1. Submit a model mutation in session A.
+            let switch_effects = models_input(
+                &mut state,
+                ModelsInput::Command {
+                    session_id: Some("s-a".into()),
+                    profile: "default".into(),
+                    command: Ok(talaria_core::models::ModelCommandOrEffort::Model(
+                        talaria_core::models::ModelCommand::Switch {
+                            model: "model-a".into(),
+                            provider: Some("openai".into()),
+                            effort: None,
+                            save_default: false,
+                        },
+                    )),
+                },
+            );
+            let request = first_mutation_request(&switch_effects);
+
+            // 2. Switch to session B and open B's /model picker.
+            let _ = opened_session(&mut state, session("s-b", "stored-b", None), None);
+            let picker_effects = models_input(
+                &mut state,
+                ModelsInput::OpenPicker {
+                    session_id: Some("s-b".into()),
+                    profile: "default".into(),
+                },
+            );
+            let picker_b_token = model_options_load_token(&picker_effects, "s-b");
+            assert_eq!(
+                state.models.view().expect("B picker open").banner,
+                Some("Loading models\u{2026}")
+            );
+
+            // 3. Unreadable reply to A's earlier mutation triggers A's recovery read (higher serial).
+            let recovery_effects = update(
+                &mut state,
+                AppMessage::Models(ModelsInput::MutationReturned {
+                    request,
+                    outcome: talaria_core::mutation::MutationOutcome::Unreadable,
+                }),
+            );
+            let recovery_a_token = model_options_load_token(&recovery_effects, "s-a");
+            assert!(recovery_a_token.serial > picker_b_token.serial);
+
+            let deliver_a = |state: &mut AppState| {
+                let _ = update(
+                    state,
+                    AppMessage::ModelOptions {
+                        token: recovery_a_token,
+                        input: ModelsInput::OptionsLoaded {
+                            session_id: "s-a".into(),
+                            result: authed_catalogue("model-a", "openai"),
+                        },
+                    },
+                );
+            };
+            let deliver_b = |state: &mut AppState| {
+                let _ = update(
+                    state,
+                    AppMessage::ModelOptions {
+                        token: picker_b_token,
+                        input: ModelsInput::OptionsLoaded {
+                            session_id: "s-b".into(),
+                            result: authed_catalogue("model-b", "anthropic"),
+                        },
+                    },
+                );
+            };
+
+            if recovery_first {
+                deliver_a(&mut state);
+                deliver_b(&mut state);
+            } else {
+                deliver_b(&mut state);
+                deliver_a(&mut state);
+            }
+
+            let view = state.models.view().expect("B picker still open");
+            assert_ne!(
+                view.banner,
+                Some("Loading models\u{2026}"),
+                "recovery_first={recovery_first}"
+            );
+            assert!(
+                view.rows.iter().any(|row| row.text.contains("model-b")),
+                "B picker rows missing (recovery_first={recovery_first}): {:?}",
+                view.rows
+            );
+            assert_eq!(state.view().model, Some("model-b"));
+            assert_eq!(
+                state
+                    .opened
+                    .as_ref()
+                    .and_then(|s| s.info.provider.as_deref()),
+                Some("anthropic")
+            );
+            assert_eq!(state.view().authenticated_providers, Some(1));
+            assert_eq!(
+                state.models.effort_offered("s-a", "openai", "model-a"),
+                Some(true),
+                "A's recovery catalogue must be stored under s-a"
+            );
+        }
+    }
+
+    #[test]
+    fn reconnect_settles_waiting_picker_and_writes_nothing() {
+        let mut state = AppState::new("reconnect-settles-picker");
+        state.link_state = LinkView::Connected;
+        state.connection_generation = 1;
+        let _ = opened_session(&mut state, session("s-reconn", "stored-reconn", None), None);
+        let picker_effects = models_input(
+            &mut state,
+            ModelsInput::OpenPicker {
+                session_id: Some("s-reconn".into()),
+                profile: "default".into(),
+            },
+        );
+        let picker_token = model_options_load_token(&picker_effects, "s-reconn");
+        assert_eq!(
+            state.models.view().expect("picker waiting").banner,
+            Some("Loading models\u{2026}")
+        );
+
+        // Reconnect advances connection_generation.
+        let _ = update(
+            &mut state,
+            AppMessage::Link(LinkEvent::State(LinkState::Connected { generation: 2 })),
+        );
+
+        // Pre-reconnect reply arrives: settles waiting picker without writing any evidence.
+        let effects = update(
+            &mut state,
+            AppMessage::ModelOptions {
+                token: picker_token,
+                input: ModelsInput::OptionsLoaded {
+                    session_id: "s-reconn".into(),
+                    result: authed_catalogue("stale-model", "openai"),
+                },
+            },
+        );
+        assert!(!effects.is_empty(), "picker settle must trigger redraw");
+        let view = state.models.view().expect("picker stays open");
+        assert_ne!(view.banner, Some("Loading models\u{2026}"));
+        assert!(view.banner.is_some(), "settled picker should explain retry");
+        assert!(view.rows.is_empty());
+        assert_eq!(state.view().model, None);
+        assert_eq!(state.view().authenticated_providers, None);
+        assert_eq!(
+            state
+                .opened
+                .as_ref()
+                .and_then(|s| s.info.provider.as_deref()),
+            None
+        );
+        assert_eq!(
+            state
+                .models
+                .effort_offered("s-reconn", "openai", "stale-model"),
+            None
+        );
+    }
+
+    #[test]
+    fn reply_for_switched_away_session_is_stored_not_shown() {
+        let mut state = AppState::new("switched-away-stored");
+        state.link_state = LinkView::Connected;
+        state.connection_generation = 1;
+        let effects_a = opened_session(&mut state, session("s-a", "stored-a", None), None);
+        let token_a = model_options_load_token(&effects_a, "s-a");
+
+        // Switch to session B with its own snapshot model/provider.
+        let mut sess_b = session("s-b", "stored-b", None);
+        sess_b.info.model = Some("b-model".into());
+        sess_b.info.provider = Some("b-provider".into());
+        let _ = opened_session(&mut state, sess_b, None);
+        assert_eq!(state.view().model, Some("b-model"));
+        assert_eq!(
+            state
+                .opened
+                .as_ref()
+                .and_then(|s| s.info.provider.as_deref()),
+            Some("b-provider")
+        );
+
+        // Session A's earlier read arrives while B is in front.
+        let _ = update(
+            &mut state,
+            AppMessage::ModelOptions {
+                token: token_a,
+                input: ModelsInput::OptionsLoaded {
+                    session_id: "s-a".into(),
+                    result: authed_catalogue("a-model", "a-provider"),
+                },
+            },
+        );
+
+        // Cockpit and status line stay strictly on B.
+        assert_eq!(state.view().model, Some("b-model"));
+        assert_eq!(
+            state
+                .opened
+                .as_ref()
+                .and_then(|s| s.info.provider.as_deref()),
+            Some("b-provider")
+        );
+        assert_eq!(state.view().authenticated_providers, None);
+        // Session A's catalogue was stored under s-a in state.models.
+        assert_eq!(
+            state.models.effort_offered("s-a", "a-provider", "a-model"),
+            Some(true)
+        );
+    }
+
+    #[test]
+    fn pushed_session_info_outranks_older_startup_catalogue() {
+        let mut state = AppState::new("pushed-info-outranks-startup");
+        state.link_state = LinkView::Connected;
+        state.connection_generation = 1;
+        let startup = opened_session(&mut state, session("s-push", "stored-push", None), None);
+        let startup_token = model_options_load_token(&startup, "s-push");
+
+        // Hermes pushes session.info before startup's model.options returns.
+        let _ = update(
+            &mut state,
+            AppMessage::Models(ModelsInput::SessionEvent {
+                session_id: "s-push".into(),
+                type_name: "session.info".into(),
+                payload: json!({
+                    "model": "pushed-model",
+                    "provider": "anthropic"
+                }),
+            }),
+        );
+        assert_eq!(state.view().model, Some("pushed-model"));
+        assert_eq!(
+            state
+                .opened
+                .as_ref()
+                .and_then(|s| s.info.provider.as_deref()),
+            Some("anthropic")
+        );
+
+        // Delayed startup catalogue returns with previous-model/openai and valid auth count.
+        let delayed = model_options_catalogue(
+            "previous-model",
+            "openai",
+            json!([
+                {"name": "OpenAI", "slug": "openai", "models": ["previous-model"], "authenticated": true},
+                {"name": "Anthropic", "slug": "anthropic", "models": ["pushed-model"], "authenticated": true}
+            ]),
+        );
+        let _ = update(
+            &mut state,
+            AppMessage::ModelOptions {
+                token: startup_token,
+                input: ModelsInput::OptionsLoaded {
+                    session_id: "s-push".into(),
+                    result: delayed,
+                },
+            },
+        );
+
+        // Cockpit keeps pushed route while still accepting current authentication count.
+        assert_eq!(state.view().model, Some("pushed-model"));
+        assert_eq!(
+            state
+                .opened
+                .as_ref()
+                .and_then(|s| s.info.provider.as_deref()),
+            Some("anthropic")
+        );
+        assert_eq!(state.view().authenticated_providers, Some(2));
+
+        // Opening the picker shows the cached catalogue with pushed-model/Anthropic as current.
+        let _ = models_input(
+            &mut state,
+            ModelsInput::OpenPicker {
+                session_id: Some("s-push".into()),
+                profile: "default".into(),
+            },
+        );
+        let current = state
+            .models
+            .view()
+            .expect("picker open")
+            .browse
+            .expect("browse view")
+            .current
+            .expect("current route");
+        assert!(
+            current.contains("pushed-model") && current.contains("Anthropic"),
+            "delayed startup catalogue reverted picker route: {current}"
+        );
+    }
+
+    #[test]
+    fn catalogue_issued_after_session_info_replaces_route() {
+        let mut state = AppState::new("catalogue-after-info");
+        state.link_state = LinkView::Connected;
+        state.connection_generation = 1;
+        let _ = opened_session(&mut state, session("s-after", "stored-after", None), None);
+
+        let _ = update(
+            &mut state,
+            AppMessage::Models(ModelsInput::SessionEvent {
+                session_id: "s-after".into(),
+                type_name: "session.info".into(),
+                payload: json!({
+                    "model": "pushed-model",
+                    "provider": "anthropic"
+                }),
+            }),
+        );
+        assert_eq!(state.view().model, Some("pushed-model"));
+
+        // A catalogue read issued AFTER session.info has a higher serial and replaces the route.
+        let picker_effects = models_input(
+            &mut state,
+            ModelsInput::OpenPicker {
+                session_id: Some("s-after".into()),
+                profile: "default".into(),
+            },
+        );
+        let picker_token = model_options_load_token(&picker_effects, "s-after");
+        let _ = update(
+            &mut state,
+            AppMessage::ModelOptions {
+                token: picker_token,
+                input: ModelsInput::OptionsLoaded {
+                    session_id: "s-after".into(),
+                    result: authed_catalogue("newer-model", "openai"),
+                },
+            },
+        );
+        assert_eq!(state.view().model, Some("newer-model"));
+        assert_eq!(
+            state
+                .opened
+                .as_ref()
+                .and_then(|s| s.info.provider.as_deref()),
+            Some("openai")
+        );
+        let current = state
+            .models
+            .view()
+            .expect("picker open")
+            .browse
+            .expect("browse view")
+            .current
+            .expect("current route");
+        assert!(current.contains("newer-model"), "{current}");
+    }
+
+    #[test]
+    fn committed_receipt_outranks_older_read_with_picker_open_and_closed() {
+        for picker_open in [false, true] {
+            let mut state = AppState::new("committed-vs-older-read");
+            state.link_state = LinkView::Connected;
+            state.connection_generation = 1;
+            let startup = opened_session(&mut state, session("s-mut", "stored-mut", None), None);
+            let old_token = if picker_open {
+                let picker_effects = models_input(
+                    &mut state,
+                    ModelsInput::OpenPicker {
+                        session_id: Some("s-mut".into()),
+                        profile: "default".into(),
+                    },
+                );
+                model_options_load_token(&picker_effects, "s-mut")
+            } else {
+                model_options_load_token(&startup, "s-mut")
+            };
+
+            // Submit and commit a model change while the older read is still in flight.
+            let switch_effects = models_input(
+                &mut state,
+                ModelsInput::Command {
+                    session_id: Some("s-mut".into()),
+                    profile: "default".into(),
+                    command: Ok(talaria_core::models::ModelCommandOrEffort::Model(
+                        talaria_core::models::ModelCommand::Switch {
+                            model: "committed-model".into(),
+                            provider: Some("anthropic".into()),
+                            effort: None,
+                            save_default: false,
+                        },
+                    )),
+                },
+            );
+            let request = first_mutation_request(&switch_effects);
+            let _ = update(
+                &mut state,
+                AppMessage::Models(ModelsInput::MutationReturned {
+                    request,
+                    outcome: talaria_core::mutation::MutationOutcome::Committed(json!({
+                        "model": "committed-model",
+                        "provider": "anthropic",
+                        "revision": 2,
+                        "execution_generation": 1
+                    })),
+                }),
+            );
+            assert_eq!(state.view().model, Some("committed-model"));
+            assert_eq!(
+                state
+                    .opened
+                    .as_ref()
+                    .and_then(|s| s.info.provider.as_deref()),
+                Some("anthropic")
+            );
+
+            // Older read now returns with old-model/openai: must not overwrite committed route,
+            // and when picker is open must still settle the picker with committed-model.
+            let stale_cat = model_options_catalogue(
+                "old-model",
+                "openai",
+                json!([
+                    {"name": "OpenAI", "slug": "openai", "models": ["old-model"], "authenticated": true},
+                    {"name": "Anthropic", "slug": "anthropic", "models": ["committed-model"], "authenticated": true}
+                ]),
+            );
+            let _ = update(
+                &mut state,
+                AppMessage::ModelOptions {
+                    token: old_token,
+                    input: ModelsInput::OptionsLoaded {
+                        session_id: "s-mut".into(),
+                        result: stale_cat,
+                    },
+                },
+            );
+            assert_eq!(
+                state.view().model,
+                Some("committed-model"),
+                "picker_open={picker_open}"
+            );
+            assert_eq!(
+                state
+                    .opened
+                    .as_ref()
+                    .and_then(|s| s.info.provider.as_deref()),
+                Some("anthropic"),
+                "picker_open={picker_open}"
+            );
+            if picker_open {
+                let view = state.models.view().expect("picker still open");
+                assert_ne!(view.banner, Some("Loading models\u{2026}"));
+                let current = view
+                    .browse
+                    .expect("browse view")
+                    .current
+                    .expect("current route");
+                assert!(
+                    current.contains("committed-model") && current.contains("Anthropic"),
+                    "open picker reverted committed route: {current}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn older_failure_after_newer_success_and_older_success_after_newer_failure_are_ignored() {
+        // Sub-case A: older failure after newer success is ignored.
+        let mut a = AppState::new("older-fail-after-success");
+        a.link_state = LinkView::Connected;
+        a.connection_generation = 1;
+        let startup = opened_session(&mut a, session("s-a", "stored-a", None), None);
+        let old_token = model_options_load_token(&startup, "s-a");
+        let picker = models_input(
+            &mut a,
+            ModelsInput::OpenPicker {
+                session_id: Some("s-a".into()),
+                profile: "default".into(),
+            },
+        );
+        let new_token = model_options_load_token(&picker, "s-a");
+
+        let _ = update(
+            &mut a,
+            AppMessage::ModelOptions {
+                token: new_token,
+                input: ModelsInput::OptionsLoaded {
+                    session_id: "s-a".into(),
+                    result: authed_catalogue("current-model", "openai"),
+                },
+            },
+        );
+        let ignored_fail = update(
+            &mut a,
+            AppMessage::ModelOptions {
+                token: old_token,
+                input: ModelsInput::OptionsFailed {
+                    session_id: "s-a".into(),
+                    unknown_method: false,
+                    reason: "old timeout".into(),
+                },
+            },
+        );
+        assert!(ignored_fail.is_empty(), "{ignored_fail:?}");
+        let view_a = a.models.view().expect("picker open");
+        assert!(view_a.banner.is_none(), "{:?}", view_a.banner);
+        assert!(view_a.rows.iter().any(|r| r.text.contains("current-model")));
+        assert_eq!(a.view().authenticated_providers, Some(1));
+
+        // Sub-case B: older success after newer failure is ignored (failure advances catalogue).
+        let mut b = AppState::new("older-success-after-fail");
+        b.link_state = LinkView::Connected;
+        b.connection_generation = 1;
+        let startup_b = opened_session(&mut b, session("s-b", "stored-b", None), None);
+        let old_token_b = model_options_load_token(&startup_b, "s-b");
+        let picker_b = models_input(
+            &mut b,
+            ModelsInput::OpenPicker {
+                session_id: Some("s-b".into()),
+                profile: "default".into(),
+            },
+        );
+        let new_token_b = model_options_load_token(&picker_b, "s-b");
+
+        let _ = update(
+            &mut b,
+            AppMessage::ModelOptions {
+                token: new_token_b,
+                input: ModelsInput::OptionsFailed {
+                    session_id: "s-b".into(),
+                    unknown_method: false,
+                    reason: "gateway timeout".into(),
+                },
+            },
+        );
+        let view_after_fail = b.models.view().expect("picker shows failure");
+        assert!(
+            view_after_fail
+                .banner
+                .is_some_and(|banner| banner.contains("gateway timeout")),
+            "{:?}",
+            view_after_fail.banner
+        );
+
+        let ignored_success = update(
+            &mut b,
+            AppMessage::ModelOptions {
+                token: old_token_b,
+                input: ModelsInput::OptionsLoaded {
+                    session_id: "s-b".into(),
+                    result: authed_catalogue("stale-model", "openai"),
+                },
+            },
+        );
+        assert!(ignored_success.is_empty(), "{ignored_success:?}");
+        let view_b = b.models.view().expect("picker retains failure");
+        assert!(view_b.rows.is_empty());
+        assert!(
+            view_b
+                .banner
+                .is_some_and(|banner| banner.contains("gateway timeout")),
+            "{:?}",
+            view_b.banner
+        );
+        assert_eq!(b.view().model, None);
+        assert_eq!(b.view().authenticated_providers, None);
+    }
+
+    #[test]
+    fn older_effort_read_cannot_override_pushed_effort() {
+        let mut state = AppState::new("older-effort-vs-pushed");
+        state.link_state = LinkView::Connected;
+        state.connection_generation = 1;
+        let _ = opened_session(&mut state, session("s-eff", "stored-eff", None), None);
+
+        // Issue an older effort read token before Hermes pushes a newer session.info effort.
+        let old_effort_token = next_model_options_token(&mut state);
+        let _ = update(
+            &mut state,
+            AppMessage::Models(ModelsInput::SessionEvent {
+                session_id: "s-eff".into(),
+                type_name: "session.info".into(),
+                payload: json!({
+                    "reasoning_effort": "xhigh",
+                    "reasoning_effort_wire": "high"
+                }),
+            }),
+        );
+        assert_eq!(state.view().effort, Some("xhigh"));
+        assert_eq!(state.view().effort_wire, Some("high"));
+
+        // Older effort read (and older effort failure) cannot override pushed effort.
+        let ignored = update(
+            &mut state,
+            AppMessage::ModelOptions {
+                token: old_effort_token,
+                input: ModelsInput::EffortRead {
+                    session_id: "s-eff".into(),
+                    value: Some("low".into()),
+                },
+            },
+        );
+        assert!(ignored.is_empty(), "{ignored:?}");
+        assert_eq!(state.view().effort, Some("xhigh"));
+        assert_eq!(state.view().effort_wire, Some("high"));
+
+        let ignored_fail = update(
+            &mut state,
+            AppMessage::ModelOptions {
+                token: old_effort_token,
+                input: ModelsInput::EffortReadFailed {
+                    session_id: "s-eff".into(),
+                    unknown_method: false,
+                    reason: "late error".into(),
+                },
+            },
+        );
+        assert!(ignored_fail.is_empty(), "{ignored_fail:?}");
+        assert_eq!(state.view().effort, Some("xhigh"));
+        assert_eq!(state.view().effort_wire, Some("high"));
+
+        // A newer effort read issued AFTER session.info updates effort normally.
+        let newer_effort_token = next_model_options_token(&mut state);
+        let applied = update(
+            &mut state,
+            AppMessage::ModelOptions {
+                token: newer_effort_token,
+                input: ModelsInput::EffortRead {
+                    session_id: "s-eff".into(),
+                    value: Some("low".into()),
+                },
+            },
+        );
+        assert!(!applied.is_empty());
+        assert_eq!(state.view().effort, Some("low"));
+        assert_eq!(state.view().effort_wire, None);
+    }
+
+    #[test]
+    fn untagged_read_replies_write_nothing() {
+        let mut state = AppState::new("untagged-read-replies");
+        state.link_state = LinkView::Connected;
+        state.connection_generation = 1;
+        let mut sess = session("s-untagged", "stored-untagged", None);
+        sess.info.model = Some("initial-model".into());
+        sess.info.provider = Some("initial-provider".into());
+        sess.effort = Some("medium".into());
+        let _ = opened_session(&mut state, sess, None);
+        let _ = models_input(
+            &mut state,
+            ModelsInput::OpenPicker {
+                session_id: Some("s-untagged".into()),
+                profile: "default".into(),
+            },
+        );
+
+        // Untagged AppMessage::Models read replies write nothing and do not alter the picker.
+        for untagged in [
+            ModelsInput::OptionsLoaded {
+                session_id: "s-untagged".into(),
+                result: authed_catalogue("rogue-model", "rogue-provider"),
+            },
+            ModelsInput::OptionsFailed {
+                session_id: "s-untagged".into(),
+                unknown_method: false,
+                reason: "rogue failure".into(),
+            },
+            ModelsInput::EffortRead {
+                session_id: "s-untagged".into(),
+                value: Some("low".into()),
+            },
+            ModelsInput::EffortReadFailed {
+                session_id: "s-untagged".into(),
+                unknown_method: false,
+                reason: "rogue effort failure".into(),
+            },
+        ] {
+            let effects = update(&mut state, AppMessage::Models(untagged));
+            assert!(effects.is_empty(), "{effects:?}");
+        }
+
+        // Untagged AppMessage::Providers OptionsLoaded (serial: None) writes nothing to auth.
+        let prov_generation = state.provider_generation;
+        let _ = update(
+            &mut state,
+            AppMessage::Providers {
+                generation: prov_generation,
+                serial: None,
+                input: ProvidersInput::OptionsLoaded(Ok(authed_catalogue(
+                    "rogue-model",
+                    "rogue-provider",
+                ))),
+            },
+        );
+
+        // Zero-serial ModelOptionsToken writes nothing.
+        let conn_generation = state.connection_generation;
+        let zero_effects = update(
+            &mut state,
+            AppMessage::ModelOptions {
+                token: ModelOptionsToken {
+                    serial: EvidenceSerial(0),
+                    connection_generation: conn_generation,
+                },
+                input: ModelsInput::OptionsLoaded {
+                    session_id: "s-untagged".into(),
+                    result: authed_catalogue("rogue-model", "rogue-provider"),
+                },
+            },
+        );
+        assert!(zero_effects.is_empty(), "{zero_effects:?}");
+
+        assert_eq!(state.view().model, Some("initial-model"));
+        assert_eq!(
+            state
+                .opened
+                .as_ref()
+                .and_then(|s| s.info.provider.as_deref()),
+            Some("initial-provider")
+        );
+        assert_eq!(state.view().effort, Some("medium"));
+        assert_eq!(state.view().authenticated_providers, None);
+        assert_eq!(
+            state.models.view().expect("picker still waiting").banner,
+            Some("Loading models\u{2026}")
+        );
     }
 }
