@@ -1290,3 +1290,773 @@ fn resolve_flight_dir_table_covers_four_level_precedence() {
     assert_eq!(policy.max_age_days, 5);
     assert_eq!(policy.max_pinned_bytes, 19_876_543);
 }
+
+#[path = "../../talaria-app/tests/support/mock_gateway.rs"]
+mod fork_gateway;
+#[path = "support/mod.rs"]
+mod fork_terminal;
+
+mod fork_tests {
+    use super::fork_gateway::{StandaloneGateway, recorded_resume_snapshot};
+    use super::*;
+
+    const SOURCE: &str = "local-session-1";
+    const PRIVATE: &str = "transcript canary stays in the recording";
+    const MODEL: &str = "fixture-alternate-model";
+
+    fn snapshot(count: usize) -> Value {
+        let mut snap = recorded_resume_snapshot();
+        let messages = [
+            json!({"row_id":101,"role":"user","content":PRIVATE}),
+            json!({"row_id":202,"role":"assistant","content":"later reply"}),
+        ];
+        snap["session_id"] = json!(SOURCE);
+        snap["stored_session_id"] = json!(SOURCE);
+        snap["running"] = json!(false);
+        snap["prompts"] = json!([]);
+        snap["revision"] = json!(7);
+        snap["execution_generation"] = json!(4);
+        snap["messages"] = json!(messages[..count]);
+        snap["display_messages"] = snap["messages"].clone();
+        snap["message_count"] = json!(count);
+        snap
+    }
+
+    fn write_events(dir: &Path, events: &[Value]) {
+        let mut file = File::create(dir.join("events.jsonl")).unwrap();
+        for event in events {
+            writeln!(file, "{event}").unwrap();
+        }
+    }
+
+    // A recorded resume reply identifies the durable row. The sequence number,
+    // turn number and row id deliberately differ, and the live session has moved on.
+    fn source_flight(store: &Path, mode: &str) -> PathBuf {
+        let dir = seed(store, ID, false);
+        let path = dir.join("manifest.json");
+        let mut manifest: Value = serde_json::from_reader(File::open(&path).unwrap()).unwrap();
+        manifest["mode"] = json!(mode);
+        manifest["event_count"] = json!(9);
+        manifest["marks"] = json!([5]);
+        manifest["first_error_seq"] = Value::Null;
+        fs::write(path, manifest.to_string()).unwrap();
+        let wire = |seq: u64, outbound: bool, id: u64, count: usize| {
+            let (name, kind, frame) = if outbound {
+                (
+                    "wire.ws.outbound",
+                    "request",
+                    json!({"jsonrpc":"2.0","id":id,"method":"session.resume","params":{"session_id":SOURCE}}),
+                )
+            } else {
+                (
+                    "wire.ws.inbound",
+                    "reply",
+                    json!({"jsonrpc":"2.0","id":id,"result":snapshot(count)}),
+                )
+            };
+            let mut attrs = json!({"role":"foreground","generation":1,"method":"session.resume","frame_type":kind});
+            if mode == "full" {
+                attrs["frame"] = frame;
+            }
+            let mut event = row(seq, name, None, attrs);
+            event["request_id"] = json!(id.to_string());
+            event["severity"] = json!("info");
+            event
+        };
+        let turn = |seq, name, id| row(seq, name, None, json!({"turn_id":id,"session_id":SOURCE}));
+        write_events(
+            &dir,
+            &[
+                turn(1, "turn.started", "1"),
+                wire(2, true, 70, 1),
+                wire(3, false, 70, 1),
+                turn(4, "turn.settled", "1"),
+                row(5, "user.mark", Some(4), json!({"note":"before-change"})),
+                turn(6, "turn.started", "2"),
+                wire(7, true, 71, 2),
+                wire(8, false, 71, 2),
+                turn(9, "turn.settled", "2"),
+            ],
+        );
+        dir
+    }
+
+    fn gateway(home: &Path) -> StandaloneGateway {
+        let gateway = StandaloneGateway::start(home);
+        gateway.set_resume_snapshot(snapshot(2));
+        gateway.set_live_session_ids([SOURCE]);
+        gateway.set_mutation_state(SOURCE, 7, 4, "original", false, 2);
+        // The mock models the branch and model handlers separately. The child
+        // inherits revision 8 and generation 4 from the branch receipt.
+        gateway.set_mutate_fences(8, 4);
+        gateway
+    }
+
+    fn fork(home: &Path, args: &[&str]) -> Output {
+        let mut cmd = fork_terminal::talaria(&["flight", "fork", ID], home);
+        cmd.env("TALARIA_FLIGHT_DIR", home.join("store"))
+            .args(args)
+            .stdin(Stdio::null());
+        fork_terminal::captured(cmd, std::time::Duration::from_secs(15))
+    }
+
+    fn refuses(out: Output, reasons: &[&str]) {
+        let stderr = String::from_utf8_lossy(&out.stderr).to_lowercase();
+        assert!(!out.status.success() && out.status.code().is_some());
+        assert!(
+            !stderr.contains("unrecognized subcommand") && !stderr.contains("panicked"),
+            "{stderr}"
+        );
+        assert!(
+            !stderr.contains('\u{1b}') && reasons.iter().any(|reason| stderr.contains(reason)),
+            "{stderr}"
+        );
+    }
+
+    #[test]
+    fn fork_branches_live_session_and_refuses_content_scrubbed_recordings() {
+        for (selector, anchor, seq, through) in [
+            ("--at-turn", "1", 3..=4, 101),
+            ("--at-seq", "8", 8..=8, 202),
+            ("--at-mark", "before-change", 5..=5, 101),
+        ] {
+            let home = TempDir::new().unwrap();
+            let store = home.path().join("store");
+            let dir = source_flight(&store, "full");
+            let gateway = gateway(home.path());
+            let doc: Value = serde_json::from_slice(&success(fork(
+                home.path(),
+                &[selector, anchor, "--model", MODEL, "--json"],
+            )))
+            .unwrap();
+            let keys: BTreeSet<_> = doc
+                .as_object()
+                .unwrap()
+                .keys()
+                .map(String::as_str)
+                .collect();
+            assert_eq!(
+                keys,
+                BTreeSet::from([
+                    "forked_session_id",
+                    "source_flight_id",
+                    "fork_seq",
+                    "attach_command"
+                ])
+            );
+            assert_eq!(doc["forked_session_id"], "child-1");
+            assert_eq!(doc["source_flight_id"], ID);
+            assert!(seq.contains(&doc["fork_seq"].as_u64().unwrap()), "{doc}");
+            let attach = doc["attach_command"].as_str().unwrap();
+            assert!(
+                attach.contains("talaria") && attach.contains("child-1"),
+                "{attach}"
+            );
+            let requests = gateway.requests("session.mutate");
+            let branches: Vec<_> = requests
+                .iter()
+                .filter(|request| request.params["operation"] == "branch")
+                .collect();
+            assert_eq!(branches.len(), 1);
+            assert_eq!(branches[0].params["session_id"], SOURCE);
+            assert_eq!(branches[0].params["payload"]["through_message_id"], through);
+            assert!(gateway.requests("prompt.submit").is_empty());
+            assert!(
+                gateway
+                    .seen()
+                    .iter()
+                    .all(|request| !request.raw.to_string().contains(PRIVATE))
+            );
+            let changes: Vec<_> = requests
+                .iter()
+                .filter(|request| request.params["operation"] == "model")
+                .collect();
+            assert_eq!(changes.len(), 1);
+            assert_eq!(changes[0].params["session_id"], "child-1");
+            assert_eq!(changes[0].params["payload"]["model"], MODEL);
+            assert!(changes[0].index > branches[0].index);
+
+            // Use the actual scrubber, then materialize its event stream in the
+            // source recording. Its mode still says full but the frames are gone.
+            let archive = home.path().join("scrubbed.json.gz");
+            run(
+                &store,
+                &[
+                    "bundle",
+                    ID,
+                    "--scrub-content",
+                    "--output",
+                    archive.to_str().unwrap(),
+                ],
+            );
+            let scrubbed: Value =
+                serde_json::from_reader(GzDecoder::new(File::open(archive).unwrap())).unwrap();
+            write_events(&dir, scrubbed["events"].as_array().unwrap());
+            refuses(
+                fork(home.path(), &["--at-seq", "8"]),
+                &["scrub", "transcript", "content", "payload"],
+            );
+            assert_eq!(gateway.requests("session.mutate").len(), requests.len());
+            assert!(gateway.requests("session.create").is_empty());
+        }
+    }
+
+    #[test]
+    fn fork_refuses_metadata_open_on_pipe_and_unmapped_anchor_before_branching() {
+        for (mode, args, reasons) in [
+            (
+                "metadata",
+                vec!["--at-seq", "8"],
+                vec!["metadata", "transcript", "content"],
+            ),
+            (
+                "full",
+                vec!["--open", "--at-seq", "8"],
+                vec!["terminal", "tty"],
+            ),
+            (
+                "full",
+                vec!["--at-seq", "1"],
+                vec!["anchor", "message", "mapping", "transcript"],
+            ),
+        ] {
+            let home = TempDir::new().unwrap();
+            source_flight(&home.path().join("store"), mode);
+            let gateway = gateway(home.path());
+            refuses(fork(home.path(), &args), &reasons);
+            assert!(gateway.requests("session.mutate").is_empty());
+            assert!(gateway.requests("session.create").is_empty());
+        }
+    }
+
+    #[test]
+    fn fork_open_enters_the_child_session_on_a_terminal() {
+        use std::time::Duration;
+        let home = TempDir::new().unwrap();
+        let store = home.path().join("store");
+        source_flight(&store, "full");
+        let gateway = gateway(home.path());
+        let limit = Duration::from_secs(10);
+        let mut terminal = fork_terminal::Launch::new(home.path())
+            .args(&["flight", "fork", ID, "--at-seq", "8", "--open"])
+            .env("TALARIA_FLIGHT_DIR", store.to_str().unwrap())
+            .answer_queries()
+            .spawn();
+        assert!(
+            terminal.wait_for_text(PRIVATE, limit),
+            "{}",
+            terminal.screen_text()
+        );
+        assert!(
+            gateway
+                .attaches()
+                .iter()
+                .any(|attach| attach.session_id == "child-1")
+        );
+        terminal.type_keys("follow up on the child");
+        assert!(terminal.wait_for_text("follow up on the child", limit));
+        terminal.type_keys("\r");
+        let request = gateway
+            .wait_request("prompt.submit", 0, limit)
+            .expect("child submission");
+        assert_eq!(request.params["session_id"], "child-1");
+    }
+
+    #[test]
+    fn fork_refuses_missing_source_and_conflicting_selectors() {
+        let home = TempDir::new().unwrap();
+        source_flight(&home.path().join("store"), "full");
+        let gateway = StandaloneGateway::start(home.path());
+        gateway.set_live_session_ids(Vec::<String>::new());
+        gateway.set_behavior(
+            "session.resume",
+            fork_gateway::Behavior::Refuse("not_found".into()),
+        );
+        refuses(
+            fork(home.path(), &["--at-seq", "8"]),
+            &["source", "session", "not found"],
+        );
+        let out = fork(home.path(), &["--at-turn", "1", "--at-seq", "2"]);
+        assert_eq!(out.status.code(), Some(2));
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            err.contains("--at-turn") && err.contains("--at-seq"),
+            "{err}"
+        );
+        assert!(gateway.requests("session.create").is_empty());
+        assert!(gateway.requests("prompt.submit").is_empty());
+    }
+
+    #[test]
+    fn fork_uses_no_raw_gateway_call() {
+        for module in ["flight.rs", "flight_fork.rs"] {
+            let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("src")
+                .join(module);
+            let source = fs::read_to_string(&path).unwrap_or_else(|e| {
+                panic!(
+                    "could not inspect {} for typed gateway calls: {e}",
+                    path.display()
+                )
+            });
+            assert!(
+                !source.contains(".call_raw("),
+                "{module} bypasses the typed gateway API"
+            );
+        }
+    }
+}
+
+mod eval_and_diff {
+    use super::*;
+    use flight_recorder::redact::{REDACTED, redact_text};
+
+    const PROMPT: &str = "Look in the synthetic notebook";
+    const ARGUMENT: &str = "synthetic-notebook.txt";
+    const RESULT: &str = "A private notebook passage";
+    const REPLY: &str = "The private notebook answer";
+
+    fn notification(kind: &str, payload: Value) -> Value {
+        json!({"jsonrpc":"2.0","method":"event","params":{
+            "session_id":"fixture-session","type":kind,"payload":payload}})
+    }
+
+    // Write at the on-disk boundary, bypassing capture-time redaction on purpose.
+    // The export must also protect recordings produced by older clients.
+    fn recording(root: &Path, id: &str, changed: bool, content: [&str; 4]) -> PathBuf {
+        let [prompt, argument, result, reply] = content;
+        let dir = root.join(id);
+        fs::create_dir_all(&dir).unwrap();
+        let mut file = File::create(dir.join("events.jsonl")).unwrap();
+        let mut seq = 0;
+        let mut now = 1_000;
+        for turn in 1..=2 {
+            let second = turn == 2;
+            let differs = second && changed;
+            let tool = if differs { "search_files" } else { "read_file" };
+            let tool_id = format!("call-{turn}");
+            let turn_id = turn.to_string();
+            let mut emit = |name: &str, attrs: Value, elapsed: u64, severity: &str| {
+                seq += 1;
+                now += elapsed;
+                let mut event = row(seq, name, None, attrs);
+                event["ts_ms"] = json!(now);
+                event["severity"] = json!(severity);
+                event["span_id"] = Value::Null;
+                event["request_id"] = Value::Null;
+                writeln!(file, "{event}").unwrap();
+            };
+            let turn_attrs = json!({"turn_id":turn_id,"session_id":"fixture-session"});
+            emit("turn.started", turn_attrs.clone(), 0, "info");
+            let submit = json!({"jsonrpc":"2.0","id":turn,"method":"prompt.submit","params":{
+                "session_id":"fixture-session","submission_id":turn_id,
+                "text":if second { prompt } else { "first turn question" }}});
+            emit(
+                "wire.ws.outbound",
+                json!({"frame":submit,"method":"prompt.submit"}),
+                1,
+                "info",
+            );
+            let start = notification(
+                "tool.start",
+                json!({"name":tool,"tool_id":tool_id,
+                "args":{"path":if second { argument } else { "first-turn.txt" }}}),
+            );
+            emit(
+                "wire.ws.inbound",
+                json!({"frame":start,"method":"event"}),
+                1,
+                "info",
+            );
+            let end = notification(
+                "tool.complete",
+                json!({"name":tool,"tool_id":tool_id,
+                "is_error":differs,"result":if second { result } else { "first turn tool result" }}),
+            );
+            emit(
+                "wire.ws.inbound",
+                json!({"frame":end,"method":"event"}),
+                if differs { 81 } else { 1 },
+                "info",
+            );
+            let usage = notification(
+                "session.usage",
+                json!({
+                    "model":if differs { "model-b" } else { "model-a" },
+                    "provider":if differs { "provider-b" } else { "provider-a" },
+                    "total_tokens":if differs { 174 } else { 100 },
+                    "session_cost":{"estimated_cost_usd":if differs { 0.625 } else { 0.125 },"cost_status":"estimated"}
+                }),
+            );
+            emit(
+                "wire.ws.inbound",
+                json!({"frame":usage,"method":"event"}),
+                1,
+                "info",
+            );
+            let complete = notification(
+                "message.complete",
+                json!({
+                "text":if second { reply } else { "first turn answer" },
+                "status":if differs { "error" } else { "complete" },
+                "outcome":if differs { "failed" } else { "completed" }}),
+            );
+            emit(
+                "wire.ws.inbound",
+                json!({"frame":complete,"method":"event"}),
+                1,
+                "info",
+            );
+            if second {
+                emit(
+                    "app.notice",
+                    json!({"level":if differs { "error" } else { "info" },"message":reply}),
+                    1,
+                    if differs { "error" } else { "info" },
+                );
+            } else {
+                emit("user.mark", json!({"note":"checkpoint"}), 1, "info");
+            }
+            emit("turn.settled", turn_attrs, 1, "info");
+        }
+        fs::write(
+            dir.join("manifest.json"),
+            json!({
+                "schema_version":1,"flight_id":id,"command":"talaria","mode":"full",
+                "started_at_ms":1000,"ended_at_ms":now,"terminal":{"cols":80,"rows":24},
+                "app_name":"talaria","app_version":"0.9.5","exit_code":if changed { 1 } else { 0 },
+                "pinned":false,"pin_reasons":[],"dropped_events":0,"event_count":seq,
+                "first_error_seq":if changed { Some(15) } else { None },"marks":[7]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        dir
+    }
+
+    fn export(root: &Path, id: &str, path: &Path, args: &[&str]) -> Vec<Value> {
+        success(
+            command(root)
+                .args(["to-eval", id])
+                .args(args)
+                .arg("--output")
+                .arg(path)
+                .output()
+                .unwrap(),
+        );
+        let lines = fs::read_to_string(path).unwrap();
+        assert!(!lines.is_empty(), "empty evaluation dataset");
+        lines
+            .lines()
+            .map(|line| {
+                let case: Value = serde_json::from_str(line).expect("one JSON case per line");
+                assert!(case["case_id"].as_str().is_some_and(|id| !id.is_empty()));
+                assert_eq!(case["source_flight_id"], id);
+                assert!(case["anchor_seq"].is_u64());
+                for field in [
+                    "conversation_prefix",
+                    "observed_tool_trajectory",
+                    "observed_outcome",
+                    "rubric_hints",
+                ] {
+                    assert!(!case[field].is_null(), "missing {field} in {case}");
+                }
+                assert_redacted(&case);
+                case
+            })
+            .collect()
+    }
+
+    fn assert_redacted(value: &Value) {
+        match value {
+            Value::String(text) => assert_eq!(text, &redact_text(text), "exported sensitive text"),
+            Value::Array(items) => items.iter().for_each(assert_redacted),
+            Value::Object(fields) => {
+                for (key, value) in fields {
+                    assert_eq!(key, &redact_text(key));
+                    assert_redacted(value);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    #[test]
+    fn to_eval_writes_redacted_jsonl_outside_store() {
+        let root = TempDir::new().unwrap();
+        let out = TempDir::new().unwrap();
+        // Only the tool result carries this credential. A marker in the trajectory
+        // cannot come from an argument or the prompt.
+        let credential = format!("sk-{}", "synthetic01234".repeat(3));
+        let result = format!("tool returned {credential}");
+        assert_eq!(redact_text(&result), REDACTED);
+        recording(root.path(), ID, true, [PROMPT, ARGUMENT, &result, REPLY]);
+        let selected = export(
+            root.path(),
+            ID,
+            &out.path().join("turn.jsonl"),
+            &["--turn", "2"],
+        );
+        for case in &selected {
+            assert!((9..=16).contains(&case["anchor_seq"].as_u64().unwrap()));
+        }
+        let text = json!(selected).to_string();
+        assert!(text.contains(PROMPT) && text.contains(ARGUMENT));
+        assert!(!text.contains(&credential));
+        assert!(
+            selected
+                .iter()
+                .any(|c| c["observed_tool_trajectory"].to_string().contains(REDACTED))
+        );
+        let repeated = export(
+            root.path(),
+            ID,
+            &out.path().join("again.jsonl"),
+            &["--turn", "2"],
+        );
+        assert_eq!(selected, repeated, "dataset changed on a second export");
+
+        for (name, selector, anchor) in [
+            ("mark", &["--at-mark", "checkpoint"][..], 7),
+            ("error", &["--around-error"][..], 15),
+        ] {
+            let cases = export(root.path(), ID, &out.path().join(name), selector);
+            assert!(
+                cases.iter().any(|case| case["anchor_seq"] == anchor),
+                "{name}: {cases:?}"
+            );
+            if name == "mark" {
+                assert!(
+                    !json!(cases).to_string().contains(PROMPT),
+                    "later turn leaked into bookmark"
+                );
+            }
+        }
+        let scrubbed = export(
+            root.path(),
+            ID,
+            &out.path().join("structural.jsonl"),
+            &["--turn", "2", "--scrub-content"],
+        );
+        let structural = json!(scrubbed).to_string();
+        for raw in [
+            PROMPT,
+            ARGUMENT,
+            REPLY,
+            "call-2",
+            "provider-b",
+            "first turn question",
+            "first turn tool result",
+            &credential,
+        ] {
+            assert!(!structural.contains(raw), "scrubbed export contains {raw}");
+        }
+    }
+
+    #[test]
+    fn to_eval_redacts_prompt_arguments_and_outcome() {
+        let root = TempDir::new().unwrap();
+        let out = TempDir::new().unwrap();
+        let taint = |field| format!("Bearer synthetic-{field}-fixture");
+        let sensitive = [taint("prompt"), taint("argument"), taint("reply")];
+        for raw in &sensitive {
+            assert_eq!(redact_text(raw), REDACTED);
+        }
+        recording(
+            root.path(),
+            ID,
+            true,
+            [&sensitive[0], &sensitive[1], RESULT, &sensitive[2]],
+        );
+        let cases = export(
+            root.path(),
+            ID,
+            &out.path().join("cases.jsonl"),
+            &["--turn", "2"],
+        );
+        for field in ["conversation_prefix", "observed_tool_trajectory"] {
+            assert!(
+                cases
+                    .iter()
+                    .any(|c| c[field].to_string().contains(REDACTED)),
+                "missing redaction in {field}"
+            );
+        }
+        assert!(
+            cases
+                .iter()
+                .any(|c| c["observed_tool_trajectory"].to_string().contains(RESULT))
+        );
+        for raw in sensitive {
+            assert!(!json!(cases).to_string().contains(&raw));
+        }
+    }
+
+    #[test]
+    fn metadata_flight_supports_structural_eval_and_diff() {
+        use flight_recorder::{Event, FlightConfig, FlightMode, FlightRedactor, FlightWriter};
+        let root = TempDir::new().unwrap();
+        let out = TempDir::new().unwrap();
+        let writer = FlightWriter::open(
+            root.path(),
+            FlightConfig {
+                mode: FlightMode::Metadata,
+                ..FlightConfig::for_app("talaria", "0.9.5")
+            },
+        );
+        for name in ["turn.started", "app.notice", "turn.settled"] {
+            let mut event = Event::new(name);
+            event.attrs = json!({"turn_id":"1","message":PROMPT});
+            writer
+                .enqueue(FlightRedactor::event(event, writer.mode()))
+                .unwrap();
+        }
+        writer.finish(0).unwrap();
+        let id = writer.id().unwrap();
+        let cases = export(
+            root.path(),
+            id,
+            &out.path().join("metadata.jsonl"),
+            &["--scrub-content"],
+        );
+        assert!(!json!(cases).to_string().contains(PROMPT));
+        let report = json_run(root.path(), &["diff", id, id, "--json"]);
+        assert_eq!(report.get("first_divergence"), Some(&Value::Null));
+    }
+
+    #[test]
+    fn to_eval_refuses_in_store_paths_and_preserves_existing_output() {
+        let home = TempDir::new().unwrap();
+        let root = home.path().join("configured-store");
+        let dir = recording(&root, ID, false, [PROMPT, ARGUMENT, RESULT, REPLY]);
+        write_config(home.path(), &format!("[flight]\ndir = {:?}\n", root));
+        let existing = home.path().join("cases.jsonl");
+        fs::write(&existing, b"previous evaluation\n").unwrap();
+        for (path, diagnostic) in [
+            (root.join("cases.jsonl"), "outside the flight store"),
+            (dir.join("cases.jsonl"), "outside the flight store"),
+            (existing.clone(), "already exists"),
+        ] {
+            let out = flight_cmd_with_home(home.path())
+                .args(["to-eval", ID, "--output"])
+                .arg(&path)
+                .output()
+                .unwrap();
+            assert!(!out.status.success());
+            let err = String::from_utf8_lossy(&out.stderr);
+            assert!(err.contains(diagnostic), "{err}");
+            if path != existing {
+                assert!(!path.exists());
+            }
+        }
+        assert_eq!(fs::read(existing).unwrap(), b"previous evaluation\n");
+    }
+
+    #[test]
+    fn diff_identifies_first_divergence_and_cost_latency_deltas() {
+        let root = TempDir::new().unwrap();
+        recording(root.path(), ID, false, [PROMPT, ARGUMENT, RESULT, REPLY]);
+        recording(root.path(), OTHER, true, [PROMPT, ARGUMENT, RESULT, REPLY]);
+        let args = ["diff", ID, OTHER, "--json"];
+        let report = json_run(root.path(), &args);
+        assert!(report.is_object());
+        assert_eq!(report, json_run(root.path(), &args));
+        let first = &report["first_divergence"];
+        assert_eq!(first["turn"], 2);
+        assert_eq!(first["seq"], 11, "the first changed tool.start in turn 2");
+        for tool in ["read_file", "search_files"] {
+            assert!(
+                first.to_string().contains(tool),
+                "unidentified tool in {first}"
+            );
+        }
+        let deltas = &report["deltas"];
+        assert_eq!(deltas["turns"], 0);
+        assert_eq!(deltas["duration_ms"], 80);
+        assert_eq!(deltas["total_tokens"], 74);
+        assert_eq!(deltas["cost_usd"], 0.5);
+        let reverse = json_run(root.path(), &["diff", OTHER, ID, "--json"]);
+        assert_eq!(reverse["deltas"]["duration_ms"], -80);
+        assert_eq!(reverse["deltas"]["total_tokens"], -74);
+        assert_eq!(reverse["deltas"]["cost_usd"], -0.5);
+        let human = String::from_utf8(run(root.path(), &["diff", ID, OTHER])).unwrap();
+        let machine = report.to_string();
+        for output in [&human, &machine] {
+            for label in [
+                "read_file",
+                "search_files",
+                "model-a",
+                "model-b",
+                "provider-a",
+                "provider-b",
+                "error",
+            ] {
+                assert!(
+                    output.to_lowercase().contains(label),
+                    "missing {label} in {output}"
+                );
+            }
+            for private in [
+                PROMPT,
+                ARGUMENT,
+                RESULT,
+                REPLY,
+                "first turn question",
+                "first-turn.txt",
+                "first turn answer",
+            ] {
+                assert!(!output.contains(private), "diff disclosed {private}");
+            }
+        }
+        for value in ["80", "74", "0.5"] {
+            assert!(human.contains(value), "missing delta {value} in {human}");
+        }
+    }
+
+    #[test]
+    fn diff_locates_a_changed_tool_error_when_the_call_sequence_matches() {
+        let root = TempDir::new().unwrap();
+        recording(root.path(), ID, false, [PROMPT, ARGUMENT, RESULT, REPLY]);
+        let dir = recording(root.path(), OTHER, false, [PROMPT, ARGUMENT, RESULT, REPLY]);
+        let path = dir.join("events.jsonl");
+        let mut events: Vec<Value> = fs::read_to_string(&path)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        let result = &mut events[11];
+        assert_eq!(result["seq"], 12);
+        let params = &mut result["attrs"]["frame"]["params"];
+        assert_eq!(params["type"], "tool.complete");
+        params["payload"]["is_error"] = json!(true);
+        let mut stream = File::create(path).unwrap();
+        for event in events {
+            writeln!(stream, "{event}").unwrap();
+        }
+        let report = json_run(root.path(), &["diff", ID, OTHER, "--json"]);
+        let first = &report["first_divergence"];
+        assert_eq!(first["turn"], 2);
+        assert_eq!(first["seq"], 12);
+        assert!(
+            first.to_string().to_lowercase().contains("error"),
+            "{first}"
+        );
+    }
+
+    #[test]
+    fn diff_ignores_changes_to_private_text_when_structure_matches() {
+        let root = TempDir::new().unwrap();
+        recording(root.path(), ID, false, [PROMPT, ARGUMENT, RESULT, REPLY]);
+        recording(
+            root.path(),
+            OTHER,
+            false,
+            ["new question", "other.txt", "other passage", "new answer"],
+        );
+        let report = json_run(root.path(), &["diff", ID, OTHER, "--json"]);
+        assert_eq!(report.get("first_divergence"), Some(&Value::Null));
+        assert_eq!(report["deltas"]["duration_ms"], 0);
+        assert_eq!(report["deltas"]["total_tokens"], 0);
+        assert_eq!(report["deltas"]["cost_usd"].as_f64(), Some(0.0));
+    }
+}
