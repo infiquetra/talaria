@@ -66,6 +66,19 @@ pub enum MaskedKind {
     VaultUnlockPrompt,
 }
 
+impl MaskedKind {
+    /// Wire server-request method name for this masked kind.
+    #[must_use]
+    pub const fn method(self) -> &'static str {
+        match self {
+            Self::Sudo => "sudo",
+            Self::Secret => "secret",
+            Self::VaultCode => "vault.code",
+            Self::VaultUnlockPrompt => "vault.unlock_prompt",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ServerRequestPolicy {
     Masked(MaskedKind),

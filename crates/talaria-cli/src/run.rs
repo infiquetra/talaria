@@ -501,6 +501,7 @@ pub struct TuiScreen {
     folder: std::path::PathBuf,
     pane: PaneReport,
     report_session: Option<(String, String)>,
+    seat_sidecar: Option<talaria_app::herdr::SeatSidecar>,
     expected: Arc<AtomicBool>,
     released: Arc<AtomicBool>,
     continued: Arc<AtomicBool>,
@@ -1354,8 +1355,16 @@ fn flush_draft_actions(composer: &mut Composer, now: Instant) -> Vec<UserAction>
 
 fn paste_actions(composer: &mut Composer, text: &str, now: Instant) -> Vec<UserAction> {
     let mut actions = flush_draft_actions(composer, now);
+    let body = if composer.is_empty()
+        && let Some(envelope) = talaria_tui::composer::parse_hc_envelope(text)
+    {
+        composer.apply_hc_envelope(&envelope.sender);
+        Some(envelope.body)
+    } else {
+        None
+    };
     actions.push(UserAction::Paste {
-        text: clean_text(text),
+        text: clean_text(body.as_deref().unwrap_or(text)),
         draft: composer.text().to_string(),
         caret: composer.caret(),
     });
@@ -1424,6 +1433,9 @@ fn composer_key_actions(
     let outcome = composer.handle_key(key, ctx, now);
     if let ComposerOutcome::Submit(text) = outcome {
         return vec![UserAction::Submit(text)];
+    }
+    if let ComposerOutcome::SubmitLiteral(text) = outcome {
+        return vec![UserAction::SubmitLiteral(text)];
     }
     let eligible = outcome == ComposerOutcome::Unchanged
         && composer.is_empty()
@@ -2743,7 +2755,7 @@ impl TuiScreen {
         }
         if !actions
             .iter()
-            .any(|action| matches!(action, UserAction::Submit(_)))
+            .any(|action| matches!(action, UserAction::Submit(_) | UserAction::SubmitLiteral(_)))
             && actions
                 .iter()
                 .any(|action| matches!(action, UserAction::DraftEdited { .. }))
@@ -2785,6 +2797,16 @@ impl TuiScreen {
         match outcome {
             ComposerOutcome::Submit(text) => {
                 let mut actions = vec![UserAction::Submit(text.clone())];
+                if should_record_submission(&text, has_session)
+                    && let Some(notice) =
+                        talaria_app::settings::append_history(&mut self.history, &text)
+                {
+                    actions.push(UserAction::Notice(notice));
+                }
+                actions
+            }
+            ComposerOutcome::SubmitLiteral(text) => {
+                let mut actions = vec![UserAction::SubmitLiteral(text.clone())];
                 if should_record_submission(&text, has_session)
                     && let Some(notice) =
                         talaria_app::settings::append_history(&mut self.history, &text)
@@ -2870,6 +2892,12 @@ impl TuiScreen {
                 UserAction::Submit(text) => actions.extend(
                     self.composer_action(ComposerOutcome::Submit(text), view.state.is_some()),
                 ),
+                UserAction::SubmitLiteral(text) => {
+                    actions.extend(self.composer_action(
+                        ComposerOutcome::SubmitLiteral(text),
+                        view.state.is_some(),
+                    ))
+                }
                 UserAction::Escape { eligible } => actions.push(UserAction::Escape {
                     eligible: eligible && !view.palette.open,
                 }),
@@ -3138,6 +3166,7 @@ impl TuiScreen {
             matches!(
                 action,
                 UserAction::Submit(_)
+                    | UserAction::SubmitLiteral(_)
                     | UserAction::Queue(
                         QueueIntent::SendDraftNow(_)
                             | QueueIntent::SteerText(_)
@@ -6830,6 +6859,9 @@ impl Screen for TuiScreen {
     }
 
     fn restore(&mut self) {
+        if let Some(sidecar) = &mut self.seat_sidecar {
+            sidecar.remove();
+        }
         let _ = self.terminal.restore();
         let _ = self.guard.leave_raw();
     }
@@ -6913,6 +6945,19 @@ impl Screen for TuiScreen {
 
     fn report_seat(&mut self, state: SeatState) {
         let _ = self.terminal.report_seat(state);
+    }
+
+    fn report_seat_sidecar(
+        &mut self,
+        state: SeatState,
+        session_id: Option<&str>,
+        prompt: Option<&talaria_core::session::PromptCell>,
+        updated_at_ms: u64,
+    ) {
+        if let Some(sidecar) = &mut self.seat_sidecar {
+            let flight_id = self.flight.as_ref().and_then(|flight| flight.writer.id());
+            let _ = sidecar.publish(state, session_id, flight_id, prompt, updated_at_ms);
+        }
     }
 }
 
@@ -7200,11 +7245,7 @@ fn run_selected(
     let mut setup = RunSetup {
         remote_gateway: remote.is_some(),
         remote_host,
-        herdr: loaded
-            .config
-            .herdr
-            .enabled
-            .then(|| loaded.config.herdr.fleet_config()),
+        herdr: None,
 
         home: home.clone(),
         launch_id: launch_id.clone(),
@@ -7373,6 +7414,19 @@ fn session(
     );
     composer.set_keyboard_enhancement(probe.caps.keyboard_enhancement);
     composer.set_style(theme.composer);
+    composer.set_allow_hc_slash_commands(config.herdr.allow_hc_slash_commands);
+    let seat_sidecar = std::env::var_os("HOME")
+        .map(std::path::PathBuf::from)
+        .and_then(|user_home| {
+            let terminal_id = std::env::var("HC_TERMINAL_ID").ok();
+            talaria_app::herdr::SeatSidecar::open(
+                &user_home,
+                terminal_id.as_deref(),
+                config.herdr.report_state,
+            )
+            .ok()
+            .flatten()
+        });
     // A resume can commit history before the first draw copies the view's choice.
     let reasoning = config.ui.reasoning;
     let mut screen = TuiScreen {
@@ -7396,6 +7450,7 @@ fn session(
             message: None,
         },
         report_session: None,
+        seat_sidecar,
         expected: Arc::new(AtomicBool::new(false)),
         released: Arc::new(AtomicBool::new(false)),
         continued: Arc::new(AtomicBool::new(false)),
@@ -7511,7 +7566,7 @@ fn sync_reported_draft(
 ) {
     if actions
         .iter()
-        .any(|action| matches!(action, UserAction::Submit(_)))
+        .any(|action| matches!(action, UserAction::Submit(_) | UserAction::SubmitLiteral(_)))
     {
         *reported = (String::new(), 0);
         return;
@@ -8547,6 +8602,45 @@ mod tests {
             Instant::now(),
         );
         assert_eq!(composer.text(), "?");
+    }
+
+    #[test]
+    fn paste_actions_unwraps_local_hc_envelope_and_honors_slash_setting() {
+        for allow_slash in [true, false] {
+            let mut composer = Composer::new(KeyMap::defaults());
+            composer.set_allow_hc_slash_commands(allow_slash);
+            let now = Instant::now();
+            let actions = paste_actions(&mut composer, r#"<hc from="t257">/help</hc>"#, now);
+            let Some(UserAction::Paste { text, draft, caret }) = actions.last() else {
+                panic!("expected paste action, got {} actions", actions.len());
+            };
+            assert_eq!(text, "/help");
+            assert!(draft.is_empty());
+            assert_eq!(*caret, 0);
+
+            // Simulate AttachmentEffect::EditDraft returning from the reducer into the composer.
+            composer.replace_range(0..0, text);
+            assert_eq!(composer.text(), "/help");
+            let submitted = composer_key_actions(
+                &mut composer,
+                Key::from(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+                ComposerContext {
+                    turn_running: false,
+                },
+                now,
+            );
+            if allow_slash {
+                assert!(matches!(
+                    submitted.as_slice(),
+                    [UserAction::Submit(line)] if line == "/help"
+                ));
+            } else {
+                assert!(matches!(
+                    submitted.as_slice(),
+                    [UserAction::SubmitLiteral(line)] if line == "/help"
+                ));
+            }
+        }
     }
 
     #[test]

@@ -1,7 +1,7 @@
-//! Discovery of live terminal agents.
+//! Herdr seat sidecar writer and retired configuration marker.
 
 mod config;
 mod service;
 
 pub use config::HerdrConfig;
-pub use service::{HerdrClient, HerdrError, list_panes};
+pub use service::SeatSidecar;

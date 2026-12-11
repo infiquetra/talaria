@@ -1,6 +1,7 @@
 //! Multi-line draft editor. It writes no escape sequence and calls no gateway.
 
 mod buffer;
+mod hc_envelope;
 pub mod paste_burst;
 pub mod recall;
 mod render;
@@ -8,6 +9,7 @@ mod vim;
 pub mod wrap;
 
 pub use buffer::clean_text;
+pub use hc_envelope::{HcEnvelope, parse_envelope as parse_hc_envelope};
 pub use render::ComposerSection;
 pub use vim::{VimMode, VimState, byte_of_cluster};
 
@@ -31,6 +33,8 @@ pub enum ComposerOutcome {
     Changed,
     /// Send this text. Trailing whitespace has already been removed.
     Submit(String),
+    /// Send this pasted text as a plain prompt without slash or shell routing.
+    SubmitLiteral(String),
     /// Stop the running turn. The draft is kept.
     Interrupt,
     /// The person confirmed they want to leave.
@@ -82,6 +86,10 @@ pub struct Composer {
     run: Vec<(usize, usize)>,
     exit_armed: Option<Instant>,
     title: Option<String>,
+    explicit_title: Option<String>,
+    allow_hc_slash_commands: bool,
+    hc_sender: Option<String>,
+    hc_literal_submit: bool,
     /// Border and prompt-marker styles; the default is the phase 1 look.
     style: crate::theme::ComposerStyle,
     keyboard_enhancement: bool,
@@ -114,6 +122,10 @@ impl Composer {
             run: Vec::new(),
             exit_armed: None,
             title: None,
+            explicit_title: None,
+            allow_hc_slash_commands: true,
+            hc_sender: None,
+            hc_literal_submit: false,
             style: crate::theme::ComposerStyle::default(),
             keyboard_enhancement: true,
             wrap_width: None,
@@ -204,7 +216,10 @@ impl Composer {
             && let Some(mut state) = self.vim.take()
         {
             let outcome = state.handle_key(self, key, action, ctx);
-            if matches!(outcome, ComposerOutcome::Submit(_)) {
+            if matches!(
+                outcome,
+                ComposerOutcome::Submit(_) | ComposerOutcome::SubmitLiteral(_)
+            ) {
                 state.submitted(self);
             }
             self.vim = Some(state);
@@ -252,14 +267,31 @@ impl Composer {
         if self.vim_mode().is_some_and(|mode| mode != VimMode::Insert)
             && let Some(mut state) = self.vim.take()
         {
-            let outcome = state.paste(self, text);
+            let body = if self.draft.text().is_empty()
+                && let Some(envelope) = hc_envelope::parse_envelope(text)
+            {
+                self.apply_hc_envelope(&envelope.sender);
+                Some(envelope.body)
+            } else {
+                None
+            };
+            let outcome = state.paste(self, body.as_deref().unwrap_or(text));
             self.vim = Some(state);
             return outcome;
         }
         let mut inserted = self.flush_burst();
         self.burst.reset();
         self.run.clear();
-        inserted |= self.insert_paste_text(text);
+        let pasted = if self.draft.text().is_empty()
+            && let Some(envelope) = hc_envelope::parse_envelope(text)
+        {
+            self.apply_hc_envelope(&envelope.sender);
+            inserted = true;
+            Some(envelope.body)
+        } else {
+            None
+        };
+        inserted |= self.insert_paste_text(pasted.as_deref().unwrap_or(text));
         if inserted {
             self.disarm();
             ComposerOutcome::Changed
@@ -323,6 +355,9 @@ impl Composer {
         self.burst.reset();
         self.run.clear();
         if self.draft.replace_range(range, &clean_text(text)) {
+            if self.draft.text().is_empty() {
+                self.clear_hc_envelope();
+            }
             self.recall.end();
             self.disarm();
             if let Some(state) = &mut self.vim {
@@ -419,11 +454,39 @@ impl Composer {
         self.burst.reset();
         self.run.clear();
         self.exit_armed = None;
+        self.clear_hc_envelope();
     }
 
     /// Title drawn on the top border. `None` clears it.
     pub fn set_title(&mut self, title: Option<String>) {
-        self.title = title;
+        self.explicit_title = title;
+        self.sync_effective_title();
+    }
+
+    /// Control whether `<hc from="...">...</hc>` bracketed pastes unwrap slash commands.
+    /// Defaults to `true`. When `false`, unwrapped bodies submit as literal prompt text.
+    pub fn set_allow_hc_slash_commands(&mut self, allow: bool) {
+        self.allow_hc_slash_commands = allow;
+    }
+
+    /// Record a parsed local bracketed-paste `<hc from>` sender badge and submission policy.
+    pub fn apply_hc_envelope(&mut self, sender: &str) {
+        self.hc_sender = Some(format!("from {sender}"));
+        self.hc_literal_submit = !self.allow_hc_slash_commands;
+        self.sync_effective_title();
+    }
+
+    fn clear_hc_envelope(&mut self) {
+        self.hc_sender = None;
+        self.hc_literal_submit = false;
+        self.sync_effective_title();
+    }
+
+    fn sync_effective_title(&mut self) {
+        self.title = self
+            .explicit_title
+            .clone()
+            .or_else(|| self.hc_sender.clone());
     }
 
     /// Border and prompt-marker styles from the current theme.
@@ -572,6 +635,8 @@ impl Composer {
         if text.trim().is_empty() {
             return ComposerOutcome::Unchanged;
         }
+        let literal = self.hc_literal_submit;
+        self.clear_hc_envelope();
         self.recall.add(text.clone());
         self.recall.end();
         self.draft.replace(String::new());
@@ -580,7 +645,11 @@ impl Composer {
             state.submitted(self);
             self.vim = Some(state);
         }
-        ComposerOutcome::Submit(text)
+        if literal {
+            ComposerOutcome::SubmitLiteral(text)
+        } else {
+            ComposerOutcome::Submit(text)
+        }
     }
 
     /// Insert the burst buffer, if one is collecting. True when text went in.
@@ -631,6 +700,9 @@ impl Composer {
                 let before = (self.draft.revision(), self.draft.caret());
                 let disarmed = self.disarm();
                 let moved = self.edit(action);
+                if self.draft.text().is_empty() {
+                    self.clear_hc_envelope();
+                }
                 if moved || disarmed || before != (self.draft.revision(), self.draft.caret()) {
                     ComposerOutcome::Changed
                 } else {
@@ -648,6 +720,7 @@ impl Composer {
             self.draft.replace(String::new());
             self.burst.reset();
             self.disarm();
+            self.clear_hc_envelope();
             return ComposerOutcome::Changed;
         }
         if ctx.turn_running {
@@ -887,6 +960,7 @@ impl Composer {
             return false;
         };
         self.draft.replace(shown);
+        self.clear_hc_envelope();
         self.last_history_recall = true;
         let rows = self.current_rows();
         let first = &rows[0];
@@ -907,6 +981,7 @@ impl Composer {
         match self.recall.newer(self.draft.text()) {
             Some(shown) => {
                 self.draft.replace(shown);
+                self.clear_hc_envelope();
                 self.last_history_recall = true;
                 true
             }

@@ -230,19 +230,14 @@ pub struct NotificationsConfig {
     pub fleet_finished: FleetScope,
 }
 
-/// Herdr pane state reporting.
+/// Herdr seat state reporting and envelope settings.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HerdrConfig {
     /// Report working, blocked and idle to Herdr when inside Herdr. The default is true.
     pub report_state: bool,
-    /// Discover live terminal agents in the fleet.
-    pub enabled: bool,
-    /// Terminal manager executable.
-    pub binary: PathBuf,
-    /// Discovery period in milliseconds.
-    pub poll_interval_ms: u64,
-    /// Optional workspace identifier.
-    pub workspace_filter: Option<String>,
+    /// Unwrap leading slash commands from local `<hc from="...">...</hc>` bracketed pastes.
+    /// The default is true.
+    pub allow_hc_slash_commands: bool,
 }
 
 /// Theme settings from `[theme]`.
@@ -329,10 +324,7 @@ impl Default for Config {
             },
             herdr: HerdrConfig {
                 report_state: true,
-                enabled: false,
-                binary: PathBuf::from("herdr"),
-                poll_interval_ms: 2_000,
-                workspace_filter: None,
+                allow_hc_slash_commands: true,
             },
             theme: ThemeConfig {
                 file: None,
@@ -1047,22 +1039,17 @@ fn read_comforts(table: &str, section: &Table, config: &mut Config, notices: &mu
                 Some(enabled) => if table=="history" { config.history.save=enabled; } else { config.herdr.report_state=enabled; },
                 None => notices.push(format!("{table}.{key} in {FILE} must be true or false; using true.")),
             },
-            ("herdr", "enabled") => match value.as_bool() {
-                Some(enabled) => config.herdr.enabled = enabled,
-                None => notices.push("[herdr] enabled must be true or false; using false.".into()),
+            ("herdr", "allow_hc_slash_commands") => match value.as_bool() {
+                Some(allow) => config.herdr.allow_hc_slash_commands = allow,
+                None => notices.push(format!(
+                    "herdr.allow_hc_slash_commands in {FILE} must be true or false; using true."
+                )),
             },
-            ("herdr", "binary") => match value.as_str().filter(|text| !text.trim().is_empty()) {
-                Some(text) => config.herdr.binary = PathBuf::from(text),
-                None => notices.push("[herdr] binary must be nonempty text; using herdr.".into()),
-            },
-            ("herdr", "poll_interval_ms") => match value.as_integer() {
-                Some(value) if (50..=300_000).contains(&value) => config.herdr.poll_interval_ms = value as u64,
-                _ => notices.push("[herdr] poll_interval_ms must be a whole number from 50 to 300000; using 2000.".into()),
-            },
-            ("herdr", "workspace_filter") => match value.as_str().filter(|text| !text.trim().is_empty()) {
-                Some(text) => config.herdr.workspace_filter = Some(text.to_owned()),
-                None => notices.push("[herdr] workspace_filter must be nonempty text; using all workspaces.".into()),
-            },
+            ("herdr", "enabled" | "binary" | "poll_interval_ms" | "workspace_filter") => {
+                notices.push(format!(
+                    "Ignoring herdr.{key} in {FILE}: legacy Herdr polling was retired; use hc ls --json."
+                ));
+            }
             ("notifications","done_after_seconds") => match value.as_integer() {
                 Some(n) if (0..=86400).contains(&n) => config.notifications.done_after_seconds=n as u64,
                 _ => notices.push("[notifications] done_after_seconds must be a whole number from 0 to 86400; using 20.".into()),
@@ -1140,18 +1127,6 @@ pub fn user_config_path(home: &Path) -> PathBuf {
 #[must_use]
 pub fn load_user_config(home: &Path) -> LoadedConfig {
     load_file_with_home(&user_config_path(home), Some(home))
-}
-
-impl HerdrConfig {
-    /// Discovery settings for the terminal-agent service.
-    pub fn fleet_config(&self) -> crate::herdr::HerdrConfig {
-        crate::herdr::HerdrConfig {
-            enabled: self.enabled,
-            binary: self.binary.clone(),
-            poll_interval_ms: self.poll_interval_ms,
-            workspace_filter: self.workspace_filter.clone(),
-        }
-    }
 }
 
 #[cfg(test)]

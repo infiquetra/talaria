@@ -183,13 +183,17 @@ fn a_reader_can_open_a_complete_record_throughout_replacement() {
             for _ in 0..256 {
                 let record = read(&target);
                 let stamp = record["updated_at_ms"].as_u64().unwrap();
-                let expected = if stamp % 2 == 0 { "idle" } else { "working" };
+                let expected = if stamp.is_multiple_of(2) {
+                    "idle"
+                } else {
+                    "working"
+                };
                 assert_eq!(record["state"], expected);
             }
         });
         ready.wait();
-        for stamp in 1..=32 {
-            let state = if stamp % 2 == 0 {
+        for stamp in 1u64..=32 {
+            let state = if stamp.is_multiple_of(2) {
                 SeatState::Idle
             } else {
                 SeatState::Working

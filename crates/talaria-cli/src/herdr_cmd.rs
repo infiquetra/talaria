@@ -1,54 +1,21 @@
-//! Live terminal agent diagnostics.
-
-use std::path::PathBuf;
+//! Retired legacy Herdr CLI stub.
+//!
+//! Pre-`hc` `herdr agent list` and `herdr agent get` subprocess polling was retired.
+//! This command starts no subprocess and points callers directly to `hc ls --json`.
 
 pub fn run(args: &[String]) -> u8 {
-    if args.len() < 2
-        || args[0] != "herdr"
-        || args[1] != "panes"
-        || args[2..].iter().any(|arg| arg != "--probe")
-        || args[2..].len() > 1
+    if args.len() >= 2
+        && args[0] == "herdr"
+        && args[1] == "panes"
+        && args[2..].len() <= 1
+        && args[2..].iter().all(|arg| arg == "--probe")
     {
-        eprintln!("usage: talaria herdr panes [--probe]");
+        eprintln!(
+            "talaria herdr panes is retired; legacy Herdr polling was removed. \
+             Use `hc ls --json` to inspect terminals and `~/.talaria/seats/<id>.json` for Talaria seat state."
+        );
         return 2;
     }
-    crate::args::start_flight("herdr");
-    let loaded = match std::env::var_os("HOME") {
-        Some(home) => talaria_app::config::load_user_config(&PathBuf::from(home)),
-        None => talaria_app::config::parse(""),
-    };
-    let config = loaded.config.herdr.fleet_config();
-    let runtime = match tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-    {
-        Ok(runtime) => runtime,
-        Err(_) => {
-            eprintln!("talaria herdr: unable to start the async runtime");
-            return 1;
-        }
-    };
-    match runtime.block_on(talaria_app::herdr::list_panes(&config, args.len() == 3)) {
-        Ok(panes) => {
-            for pane in panes {
-                let clean = |text: &str| talaria_core::text::sanitize(text).into_owned();
-                println!(
-                    "{}  {}  {}  {}  {}",
-                    clean(&pane.pane_id),
-                    clean(&pane.agent),
-                    clean(&pane.status),
-                    clean(&pane.workspace_id),
-                    clean(&pane.tab_id)
-                );
-            }
-            0
-        }
-        Err(error) => {
-            eprintln!(
-                "talaria herdr: {}",
-                talaria_core::text::sanitize(&error.to_string())
-            );
-            1
-        }
-    }
+    eprintln!("talaria herdr is retired. Use `hc ls --json` to list Herdr terminals.");
+    2
 }

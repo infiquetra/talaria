@@ -326,6 +326,8 @@ pub enum UserAction {
     ModelConfirm(ConfirmKey),
     /// The composer sent this text.
     Submit(String),
+    /// The composer sent pasted text as a plain prompt without slash or shell routing.
+    SubmitLiteral(String),
     /// Stop the running turn now (Ctrl+C, or Esc on a card).
     Interrupt,
     /// The interrupt key was pressed in the composer. While a turn runs the first press only
@@ -720,6 +722,15 @@ pub trait Screen: ComposerDeadline + StatusHost {
     ) {
     }
     fn report_seat(&mut self, _state: SeatState) {}
+    /// Publish the private Herdr seat sidecar record when seat reporting is active.
+    fn report_seat_sidecar(
+        &mut self,
+        _state: SeatState,
+        _session_id: Option<&str>,
+        _prompt: Option<&talaria_core::session::PromptCell>,
+        _updated_at_ms: u64,
+    ) {
+    }
     /// Configured alert channels for this interactive screen.
     fn attention_config(&self) -> talaria_core::attention::AttentionConfig {
         talaria_core::attention::AttentionConfig {
@@ -974,6 +985,8 @@ pub struct AppState {
     attention: talaria_core::attention::AttentionTracker,
     /// Whether foreground seat changes are reported to the terminal.
     pub seat_reporting: bool,
+    /// Last published sidecar key `(seat_state, session_id, active_prompt_id)`.
+    last_sidecar_report: Option<(SeatState, Option<String>, Option<String>)>,
     attention_at: Instant,
     /// The background attention hub: the fleet tracker, the shared gate and the holds.
     hub: AttentionHub,
@@ -1314,6 +1327,7 @@ impl AppState {
             model_notice_counter: 0,
             model_warnings: BTreeSet::new(),
             seat_reporting: true,
+            last_sidecar_report: None,
             attention: talaria_core::attention::AttentionTracker::new(
                 talaria_core::attention::AttentionConfig {
                     bell: vec![
@@ -2722,6 +2736,13 @@ pub enum AppEffect {
     ReportPane(talaria_core::attention::PaneReport),
     /// Report the foreground seat state.
     ReportSeat(SeatState),
+    /// Write the private Herdr seat sidecar snapshot.
+    ReportSeatSidecar {
+        state: SeatState,
+        session_id: Option<String>,
+        prompt: Option<Box<talaria_core::session::PromptCell>>,
+        updated_at_ms: u64,
+    },
     /// Emit a configured foreground alert.
     Alert(talaria_core::attention::Alert),
     Attachment(AttachmentEffect),
@@ -5101,6 +5122,33 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
             effects.push(AppEffect::Alert(alert));
         }
     }
+    if state.seat_reporting {
+        let seat = state.attention.seat_state();
+        let session_id = state
+            .opened
+            .as_ref()
+            .map(|opened| opened.session_id.clone());
+        let prompt = active_seat_prompt(state);
+        let key = (
+            seat,
+            session_id.clone(),
+            prompt.as_ref().map(|cell| cell.key.prompt_id.clone()),
+        );
+        if state.last_sidecar_report.as_ref() != Some(&key) {
+            state.last_sidecar_report = Some(key);
+            let updated_at_ms = if state.wall_s > 0.0 {
+                (state.wall_s * 1000.0) as u64
+            } else {
+                state.now_ms
+            };
+            effects.push(AppEffect::ReportSeatSidecar {
+                state: seat,
+                session_id,
+                prompt: prompt.map(Box::new),
+                updated_at_ms,
+            });
+        }
+    }
 
     // A first press of the interrupt key belongs to one running turn in one session.
     if !turn_running(state)
@@ -5323,6 +5371,54 @@ fn attention_snapshot(state: &AppState) -> crate::comforts::AttentionSnapshot {
         state.opened.as_ref().map_or(&empty, |o| &o.state),
         &masked,
     )
+}
+
+/// First open foreground prompt card for the private seat sidecar.
+/// Masked server requests are represented without any secret fields.
+fn active_seat_prompt(state: &AppState) -> Option<talaria_core::session::PromptCell> {
+    if let Some(opened) = state.opened.as_ref()
+        && let Some(cell) = opened.state.open_prompts().find(|prompt| {
+            prompt.kind != PromptKind::ServerRequest
+                || talaria_core::session::is_answerable(
+                    prompt.command.as_deref().unwrap_or_default(),
+                )
+        })
+    {
+        return Some(cell.clone());
+    }
+    let open_session = state.opened.as_ref().map(|o| o.session_id.as_str());
+    state
+        .masked
+        .iter()
+        .find(|m| {
+            m.session_id
+                .as_deref()
+                .is_none_or(|id| open_session.is_none_or(|open| open == id))
+        })
+        .map(|request| talaria_core::session::PromptCell {
+            id: talaria_core::session::CellId::new(0),
+            key: PromptKey {
+                session_id: SessionId::new(
+                    request
+                        .session_id
+                        .as_deref()
+                        .or(open_session)
+                        .unwrap_or("foreground"),
+                ),
+                prompt_id: request.id.clone(),
+                execution_generation: 0,
+            },
+            kind: PromptKind::ServerRequest,
+            command: Some(request.kind.method().to_owned()),
+            description: None,
+            question: None,
+            choices: Vec::new(),
+            multi_select: false,
+            edit: None,
+            timeout_s: None,
+            state: talaria_core::session::PromptState::Open,
+            sealed: false,
+        })
 }
 
 /// Whether the open session's turn is running.
@@ -7745,6 +7841,21 @@ fn user_action(state: &mut AppState, action: UserAction) -> Vec<AppEffect> {
                 )
             };
             effects.extend(submit(state, text));
+            effects
+        }
+        UserAction::SubmitLiteral(text) => {
+            let mut effects = if state.draft.is_empty() && !state.palette.open {
+                Vec::new()
+            } else {
+                palette_input(
+                    state,
+                    PaletteInput::DraftChanged {
+                        text: String::new(),
+                        caret: 0,
+                    },
+                )
+            };
+            effects.extend(submit_literal(state, text));
             effects
         }
         UserAction::Interrupt => {
@@ -10252,6 +10363,20 @@ fn submit_line(state: &mut AppState, text: String) -> Vec<AppEffect> {
             }
             return effects;
         }
+    }
+    submit_prose(state, text)
+}
+
+/// Submit pasted text as a plain prompt without local command, slash, or shell routing.
+fn submit_literal(state: &mut AppState, text: String) -> Vec<AppEffect> {
+    if text.trim().is_empty() {
+        return Vec::new();
+    }
+    if state.switching {
+        return vec![
+            AppEffect::CommitLines(vec![SWITCHING_NOTICE.to_owned()]),
+            AppEffect::LoadDraft(text),
+        ];
     }
     submit_prose(state, text)
 }
@@ -17270,6 +17395,17 @@ fn apply<S: Screen>(
                     .map(|o| (o.session_id.as_str(), state.profile.as_str())),
             ),
             AppEffect::ReportSeat(seat) => screen.report_seat(seat),
+            AppEffect::ReportSeatSidecar {
+                state: seat,
+                session_id,
+                prompt,
+                updated_at_ms,
+            } => screen.report_seat_sidecar(
+                seat,
+                session_id.as_deref(),
+                prompt.as_deref(),
+                updated_at_ms,
+            ),
             AppEffect::Alert(alert) => {
                 screen.alert(&alert);
                 if alert.speech

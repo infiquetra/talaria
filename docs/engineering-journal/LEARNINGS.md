@@ -2,6 +2,28 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-11 — Wire local paste transforms in both Composer::handle_paste and run::paste_actions
+
+**Evidence.** Adding `<hc from="...">...</hc>` bracketed-paste parsing only inside
+[`Composer::handle_paste`](../../crates/talaria-tui/src/composer/mod.rs) makes TUI composer
+integration tests pass, while the live terminal loop in
+[`run.rs`](../../crates/talaria-cli/src/run.rs) routes `Event::Paste` through `paste_actions` ->
+`UserAction::Paste` -> `AttachmentEffect::EditDraft` -> `Composer::replace_range`, bypassing
+`Composer::handle_paste` completely. In addition, `TuiScreen::sync_title` calls
+`composer.set_title(None)` whenever the draft is not in `!` shell mode, which would erase a
+pasted sender badge stored directly in `Composer::title`.
+
+**Mechanism.** Both `Composer::handle_paste` and `run::paste_actions` now call the pure
+[`hc_envelope::parse_envelope`](../../crates/talaria-tui/src/composer/hc_envelope.rs) helper when
+the draft is empty, applying the sanitized sender badge and per-draft literal-submit policy on
+`Composer` while keeping `explicit_title` separate from `hc_sender` so `set_title(None)` preserves
+the active sender badge until the draft is submitted, cleared, or emptied. Non-paste paths never
+call `parse_envelope`.
+
+**Generalizable rule.** Any behavior scoped to local terminal bracketed paste must be wired at
+both `Composer::handle_paste` and `run::paste_actions`, and composer border decorations owned by
+paste metadata must live separately from caller-controlled `set_title` state.
+
 ## 2026-12-08 — Save helper model assignments one at a time
 
 **Evidence.** The model roles page stayed on `Applying...` after two assignments requested

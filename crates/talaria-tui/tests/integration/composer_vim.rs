@@ -881,7 +881,7 @@ fn random_vim_keys_keep_invariants() {
                 rig.now,
             );
             match outcome {
-                ComposerOutcome::Submit(_) => {
+                ComposerOutcome::Submit(_) | ComposerOutcome::SubmitLiteral(_) => {
                     assert!(sample.kind == KeyKind::Enter, "submit from {sample:?}");
                 }
                 ComposerOutcome::Interrupt => {
