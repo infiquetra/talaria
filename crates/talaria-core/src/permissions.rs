@@ -172,6 +172,15 @@ pub fn hermes_command_finished(
     })
 }
 
+/// An in-flight session-bypass call detached when its session leaves the foreground.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PendingSessionCall {
+    /// The generation the call was sent with.
+    pub generation: u64,
+    /// `Some(off)` for a bypass write, or `None` for a bypass read.
+    pub write: Option<bool>,
+}
+
 /// One input to the permissions reducer.
 #[derive(Clone, Debug, PartialEq)]
 pub enum PermissionsInput {
@@ -181,6 +190,14 @@ pub enum PermissionsInput {
     SessionOpened {
         /// The session now in front.
         session_id: String,
+    },
+    /// A session returned to the foreground, optionally carrying an unsettled
+    /// session-bypass call detached when it moved out of the foreground.
+    SessionReturned {
+        /// The session now in front.
+        session_id: String,
+        /// The unsettled session-bypass call detached from this session, if any.
+        call: Option<PendingSessionCall>,
     },
     /// The foreground session closed.
     SessionClosed,
@@ -298,6 +315,8 @@ pub struct PermissionsState {
     /// The generation of the read in flight of each kind, if any.
     profile_read: Option<u64>,
     session_read: Option<u64>,
+    /// Every request from an earlier connection has generation below this floor.
+    connection_floor: u64,
     /// A reply whose generation is below the floor of its kind is stale.
     profile_floor: u64,
     session_floor: u64,
@@ -337,6 +356,7 @@ impl PermissionsState {
             next_generation,
             profile_read: None,
             session_read: None,
+            connection_floor: next_generation,
             profile_floor: next_generation,
             session_floor: next_generation,
             reread_profile: false,
@@ -431,16 +451,60 @@ impl PermissionsState {
         self.next_generation
     }
 
-    /// The generation of an in-flight session bypass write for `session_id`, if any.
-    pub fn pending_session_set(&self, session_id: &str) -> Option<u64> {
-        self.is_current(session_id)
-            .then(|| self.session_set.map(|(generation, _)| generation))
-            .flatten()
+    /// Readings safe for tool approval provenance: while a write of either kind is in flight,
+    /// that reading is reported as [`Reading::Pending`].
+    #[must_use]
+    pub fn provenance_readings(&self) -> (Reading<ApprovalMode>, Reading<bool>) {
+        let profile = if self.profile_set.is_some() {
+            Reading::Pending
+        } else {
+            self.profile
+        };
+        let session_off = if self.session_set.is_some() {
+            Reading::Pending
+        } else {
+            self.session_off
+        };
+        (profile, session_off)
     }
 
-    /// The generation of an in-flight profile approval-mode write, if any.
-    pub fn pending_profile_set(&self) -> Option<u64> {
-        self.profile_set
+    /// The in-flight session bypass write or read for `session_id`, if any.
+    #[must_use]
+    pub fn pending_session_call(&self, session_id: &str) -> Option<PendingSessionCall> {
+        if !self.is_current(session_id) {
+            return None;
+        }
+        if let Some((generation, off)) = self.session_set {
+            return Some(PendingSessionCall {
+                generation,
+                write: Some(off),
+            });
+        }
+        self.session_read.map(|generation| PendingSessionCall {
+            generation,
+            write: None,
+        })
+    }
+
+    /// Retire every outstanding request from the previous connection and mark confirmed
+    /// readings as pending until confirmed again on the new connection.
+    pub fn retire_connection(&mut self) {
+        self.connection_floor = self.next_generation;
+        self.profile_floor = self.next_generation;
+        self.session_floor = self.next_generation;
+        self.profile_read = None;
+        self.session_read = None;
+        self.reread_profile = false;
+        self.reread_session = false;
+        self.session_set = None;
+        self.profile_set = None;
+        self.wanted = None;
+        if self.profile != Reading::NotRead {
+            self.profile = Reading::Pending;
+        }
+        if self.session_off != Reading::NotRead {
+            self.session_off = Reading::Pending;
+        }
     }
 
     fn apply(
@@ -451,12 +515,16 @@ impl PermissionsState {
     ) {
         match input {
             PermissionsInput::ConnectionOpened => {
+                self.retire_connection();
                 self.off_confirm_until = None;
                 self.request_profile_read(effects);
                 self.request_session_read(effects);
             }
             PermissionsInput::SessionOpened { session_id } => {
-                self.open_session(session_id, effects);
+                self.open_session(session_id, None, effects);
+            }
+            PermissionsInput::SessionReturned { session_id, call } => {
+                self.open_session(session_id, call, effects);
             }
             PermissionsInput::SessionClosed => self.close_session(),
             PermissionsInput::TurnCompleted { session_id } => {
@@ -506,7 +574,12 @@ impl PermissionsState {
         generation
     }
 
-    fn open_session(&mut self, session_id: String, effects: &mut Vec<PermissionsEffect>) {
+    fn open_session(
+        &mut self,
+        session_id: String,
+        call: Option<PendingSessionCall>,
+        effects: &mut Vec<PermissionsEffect>,
+    ) {
         self.session_id = Some(session_id);
         self.session_off = Reading::Pending;
         self.session_set = None;
@@ -523,6 +596,14 @@ impl PermissionsState {
         self.session_read = None;
         self.reread_profile = false;
         self.reread_session = false;
+        if let Some(PendingSessionCall {
+            generation,
+            write: Some(off),
+        }) = call
+            && (self.connection_floor..self.next_generation).contains(&generation)
+        {
+            self.session_set = Some((generation, off));
+        }
         self.request_profile_read(effects);
         self.request_session_read(effects);
     }
@@ -834,7 +915,12 @@ impl PermissionsState {
                 notice(effects, NoticeKind::Warning, unconfirmed_text());
                 self.request_session_read(effects);
             }
-            Err(failure) => write_failed_notice(&failure, effects),
+            Err(failure) => {
+                write_failed_notice(&failure, effects);
+                if self.session_off == Reading::Pending {
+                    self.request_session_read(effects);
+                }
+            }
         }
     }
 
@@ -863,7 +949,12 @@ impl PermissionsState {
                 notice(effects, NoticeKind::Warning, unconfirmed_text());
                 self.request_profile_read(effects);
             }
-            Err(failure) => write_failed_notice(&failure, effects),
+            Err(failure) => {
+                write_failed_notice(&failure, effects);
+                if self.session_off == Reading::Pending {
+                    self.request_session_read(effects);
+                }
+            }
         }
     }
 

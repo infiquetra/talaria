@@ -3,7 +3,10 @@
 use crate::events::{SESSION, approval_request, ev, key};
 use serde_json::{Value, json};
 use talaria_core::permissions::{ApprovalMode, Reading};
-use talaria_core::session::{Cell, Event, SessionId, SessionState, tool_view, update};
+use talaria_core::session::{
+    ApprovalsOffSource, Cell, Event, SafetyEvent, SessionId, SessionState, ToolStatus, tool_view,
+    update,
+};
 
 fn session() -> SessionState {
     SessionState::empty(SessionId::new(SESSION))
@@ -662,4 +665,425 @@ fn explicit_null_approval_field_does_not_fall_back_to_approvals_off() {
             "explicit null approval field must not add approvals-off log entries"
         );
     }
+}
+
+#[test]
+fn reused_tool_id_restart_binds_verdict_to_second_command() {
+    let approval_note = "Command required approval (restart check) and was approved by the user.";
+    let expected = "Approved by user";
+    for mode in [ApprovalMode::Manual, ApprovalMode::Off] {
+        // Case 1: terminal call left running, then reused by a second terminal start + completion.
+        let mut state = session();
+        state.set_approval_mode(Reading::Known(mode), Reading::Known(false));
+        update(
+            &mut state,
+            ev(
+                1,
+                "tool.start",
+                json!({
+                    "tool_id": "reused-term",
+                    "name": "terminal",
+                    "args": {"command": "echo first"},
+                }),
+            ),
+        );
+        update(
+            &mut state,
+            ev(
+                2,
+                "tool.start",
+                json!({
+                    "tool_id": "reused-term",
+                    "name": "terminal",
+                    "args": {"command": "echo second"},
+                }),
+            ),
+        );
+        update(
+            &mut state,
+            ev(
+                3,
+                "tool.complete",
+                json!({
+                    "tool_id": "reused-term",
+                    "name": "terminal",
+                    "args": {"command": "echo second"},
+                    "result": {"output": "second", "exit_code": 0, "approval": approval_note},
+                }),
+            ),
+        );
+        let tools: Vec<_> = state
+            .cells()
+            .iter()
+            .filter_map(|cell| match cell {
+                Cell::Tool(tool) if tool.tool_id == "reused-term" => Some(tool),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(tools.len(), 2, "mode={mode:?}");
+        assert_eq!(tools[0].status, ToolStatus::Unfinished, "mode={mode:?}");
+        assert_eq!(tool_view(tools[0]).subject.as_deref(), Some("echo first"));
+        assert_eq!(tool_view(tools[0]).provenance, None);
+        assert_eq!(tools[1].status, ToolStatus::Succeeded, "mode={mode:?}");
+        assert_eq!(tool_view(tools[1]).subject.as_deref(), Some("echo second"));
+        assert_eq!(tool_view(tools[1]).provenance.as_deref(), Some(expected));
+        let tool_events: Vec<_> = state
+            .safety_log()
+            .entries()
+            .iter()
+            .filter(|entry| {
+                matches!(
+                    entry,
+                    SafetyEvent::ToolProvenance { .. } | SafetyEvent::ToolApprovalsOff { .. }
+                )
+            })
+            .collect();
+        assert_eq!(
+            tool_events,
+            vec![&SafetyEvent::ToolProvenance {
+                subject: "echo second".into(),
+                provenance: expected.into(),
+            }],
+            "mode={mode:?}"
+        );
+
+        // Case 2: non-terminal (`read_file`) left running, then reused by a terminal call.
+        let mut state = session();
+        state.set_approval_mode(Reading::Known(mode), Reading::Known(false));
+        update(
+            &mut state,
+            ev(
+                1,
+                "tool.start",
+                json!({
+                    "tool_id": "reused-after-read",
+                    "name": "read_file",
+                    "args": {"path": "README.md"},
+                }),
+            ),
+        );
+        update(
+            &mut state,
+            ev(
+                2,
+                "tool.start",
+                json!({
+                    "tool_id": "reused-after-read",
+                    "name": "terminal",
+                    "args": {"command": "echo after-read"},
+                }),
+            ),
+        );
+        update(
+            &mut state,
+            ev(
+                3,
+                "tool.complete",
+                json!({
+                    "tool_id": "reused-after-read",
+                    "name": "terminal",
+                    "args": {"command": "echo after-read"},
+                    "result": {"output": "ok", "exit_code": 0, "approval": approval_note},
+                }),
+            ),
+        );
+        let tools: Vec<_> = state
+            .cells()
+            .iter()
+            .filter_map(|cell| match cell {
+                Cell::Tool(tool) if tool.tool_id == "reused-after-read" => Some(tool),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(tools.len(), 2, "mode={mode:?}");
+        assert_eq!(tools[0].status, ToolStatus::Unfinished, "mode={mode:?}");
+        assert_eq!(tool_view(tools[0]).provenance, None);
+        assert_eq!(tools[1].status, ToolStatus::Succeeded, "mode={mode:?}");
+        assert_eq!(
+            tool_view(tools[1]).subject.as_deref(),
+            Some("echo after-read")
+        );
+        assert_eq!(tool_view(tools[1]).provenance.as_deref(), Some(expected));
+        assert!(
+            state
+                .safety_log()
+                .entries()
+                .contains(&SafetyEvent::ToolProvenance {
+                    subject: "echo after-read".into(),
+                    provenance: expected.into(),
+                }),
+            "mode={mode:?}: {:?}",
+            state.safety_log().entries()
+        );
+    }
+}
+
+#[test]
+fn reused_tool_id_after_completed_call_records_both() {
+    let first_note = "Command required approval (first) and was approved by the user.";
+    let second_note = "Command was flagged (second) and auto-approved by an 'always' approval the user saved earlier.";
+    for mode in [ApprovalMode::Manual, ApprovalMode::Off] {
+        let mut state = session();
+        state.set_approval_mode(Reading::Known(mode), Reading::Known(false));
+        update(
+            &mut state,
+            ev(
+                1,
+                "tool.start",
+                json!({
+                    "tool_id": "same-id",
+                    "name": "terminal",
+                    "args": {"command": "echo one"},
+                }),
+            ),
+        );
+        update(
+            &mut state,
+            ev(
+                2,
+                "tool.complete",
+                json!({
+                    "tool_id": "same-id",
+                    "name": "terminal",
+                    "args": {"command": "echo one"},
+                    "result": {"output": "1", "exit_code": 0, "approval": first_note},
+                }),
+            ),
+        );
+        update(
+            &mut state,
+            ev(
+                3,
+                "tool.start",
+                json!({
+                    "tool_id": "same-id",
+                    "name": "terminal",
+                    "args": {"command": "echo two"},
+                }),
+            ),
+        );
+        update(
+            &mut state,
+            ev(
+                4,
+                "tool.complete",
+                json!({
+                    "tool_id": "same-id",
+                    "name": "terminal",
+                    "args": {"command": "echo two"},
+                    "result": {"output": "2", "exit_code": 0, "approval": second_note},
+                }),
+            ),
+        );
+        let tools: Vec<_> = state
+            .cells()
+            .iter()
+            .filter_map(|cell| match cell {
+                Cell::Tool(tool) if tool.tool_id == "same-id" => Some(tool),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(tools.len(), 2, "mode={mode:?}");
+        assert_eq!(tools[0].status, ToolStatus::Succeeded);
+        assert_eq!(tool_view(tools[0]).subject.as_deref(), Some("echo one"));
+        assert_eq!(
+            tool_view(tools[0]).provenance.as_deref(),
+            Some("Approved by user")
+        );
+        assert_eq!(tools[1].status, ToolStatus::Succeeded);
+        assert_eq!(tool_view(tools[1]).subject.as_deref(), Some("echo two"));
+        assert_eq!(
+            tool_view(tools[1]).provenance.as_deref(),
+            Some("Auto-approved by saved 'always' rule")
+        );
+        let tool_events: Vec<_> = state
+            .safety_log()
+            .entries()
+            .iter()
+            .filter(|entry| matches!(entry, SafetyEvent::ToolProvenance { .. }))
+            .collect();
+        assert_eq!(
+            tool_events,
+            vec![
+                &SafetyEvent::ToolProvenance {
+                    subject: "echo one".into(),
+                    provenance: "Approved by user".into(),
+                },
+                &SafetyEvent::ToolProvenance {
+                    subject: "echo two".into(),
+                    provenance: "Auto-approved by saved 'always' rule".into(),
+                },
+            ],
+            "mode={mode:?}"
+        );
+    }
+}
+
+#[test]
+fn replayed_start_does_not_split_call() {
+    let note = "Command required approval (replay) and was approved by the user.";
+    for mode in [ApprovalMode::Manual, ApprovalMode::Off] {
+        let mut state = session();
+        state.set_approval_mode(Reading::Known(mode), Reading::Known(false));
+        let start_event = ev(
+            1,
+            "tool.start",
+            json!({
+                "tool_id": "replay-id",
+                "name": "terminal",
+                "args": {"command": "echo once"},
+            }),
+        );
+        update(&mut state, start_event.clone());
+        // Sequence gate drops a replayed start at the same or earlier seq.
+        update(&mut state, start_event);
+        update(
+            &mut state,
+            ev(
+                2,
+                "tool.complete",
+                json!({
+                    "tool_id": "replay-id",
+                    "name": "terminal",
+                    "args": {"command": "echo once"},
+                    "result": {"output": "ok", "exit_code": 0, "approval": note},
+                }),
+            ),
+        );
+        let tools: Vec<_> = state
+            .cells()
+            .iter()
+            .filter_map(|cell| match cell {
+                Cell::Tool(tool) if tool.tool_id == "replay-id" => Some(tool),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            tools.len(),
+            1,
+            "replayed start must not split the call (mode={mode:?})"
+        );
+        assert_eq!(tools[0].status, ToolStatus::Succeeded);
+        assert_eq!(tool_view(tools[0]).subject.as_deref(), Some("echo once"));
+        assert_eq!(
+            tool_view(tools[0]).provenance.as_deref(),
+            Some("Approved by user")
+        );
+    }
+}
+
+#[test]
+fn terminal_completion_with_other_args_records_nothing() {
+    let note = "Command required approval (mismatched args) and was approved by the user.";
+    for mode in [ApprovalMode::Manual, ApprovalMode::Off] {
+        let mut state = session();
+        state.set_approval_mode(Reading::Known(mode), Reading::Known(false));
+        let before = state.permissions_log();
+
+        // Both explicit wire approval and absent-field approvals-off must be suppressed when
+        // completion args disagree with the bound start args.
+        for (seq_base, id, result) in [
+            (
+                1,
+                "args-mismatch-wire",
+                json!({"output": "ok", "exit_code": 0, "approval": note}),
+            ),
+            (
+                3,
+                "args-mismatch-str",
+                Value::String(
+                    json!({"output": "ok", "exit_code": 0, "approval": note}).to_string(),
+                ),
+            ),
+            (
+                5,
+                "args-mismatch-absent",
+                json!({"output": "ok", "exit_code": 0}),
+            ),
+        ] {
+            update(
+                &mut state,
+                ev(
+                    seq_base,
+                    "tool.start",
+                    json!({
+                        "tool_id": id,
+                        "name": "terminal",
+                        "args": {"command": "echo started"},
+                    }),
+                ),
+            );
+            update(
+                &mut state,
+                ev(
+                    seq_base + 1,
+                    "tool.complete",
+                    json!({
+                        "tool_id": id,
+                        "name": "terminal",
+                        "args": {"command": "echo different"},
+                        "result": result,
+                    }),
+                ),
+            );
+            let prov = state
+                .cells()
+                .iter()
+                .find_map(|cell| match cell {
+                    Cell::Tool(tool) if tool.tool_id == id => Some(tool_view(tool).provenance),
+                    _ => None,
+                })
+                .expect("tool cell");
+            assert_eq!(
+                prov, None,
+                "mode={mode:?} id={id} mismatched args must produce no receipt provenance"
+            );
+        }
+        assert_eq!(
+            state.permissions_log(),
+            before,
+            "mode={mode:?} mismatched args must add no safety log entries"
+        );
+    }
+}
+
+#[test]
+fn reconfirmed_mode_after_pending_adds_no_entry() {
+    let mut state = session();
+    state.set_approval_mode(Reading::Known(ApprovalMode::Off), Reading::Known(false));
+    assert_eq!(state.safety_log().entries().len(), 1);
+    assert_eq!(
+        state.safety_log().confirmed_approvals_off(),
+        Some(ApprovalsOffSource::Profile)
+    );
+
+    // Simulating repeated reconnects that mark readings Pending and reconfirm the same values
+    // must never push duplicate ModeConfirmed entries (or evict real entries).
+    for _ in 0..5 {
+        state.set_approval_mode(Reading::Pending, Reading::Pending);
+        assert_eq!(state.safety_log().confirmed_approvals_off(), None);
+        state.set_approval_mode(Reading::Known(ApprovalMode::Off), Reading::Known(false));
+        assert_eq!(
+            state.safety_log().confirmed_approvals_off(),
+            Some(ApprovalsOffSource::Profile)
+        );
+    }
+    assert_eq!(
+        state.safety_log().entries().len(),
+        1,
+        "reconfirming unchanged values after Pending must not add log entries: {:?}",
+        state.safety_log().entries()
+    );
+
+    // Reconfirming through single-field setters also skips duplicates, while a real change logs.
+    state.set_profile_approval_mode(Reading::Pending);
+    state.set_profile_approval_mode(Reading::Known(ApprovalMode::Off));
+    state.set_session_approval_mode(Reading::Pending);
+    state.set_session_approval_mode(Reading::Known(false));
+    assert_eq!(state.safety_log().entries().len(), 1);
+
+    state.set_profile_approval_mode(Reading::Pending);
+    state.set_profile_approval_mode(Reading::Known(ApprovalMode::Manual));
+    assert_eq!(state.safety_log().entries().len(), 2);
+    assert_eq!(state.safety_log().confirmed_approvals_off(), None);
 }

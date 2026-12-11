@@ -1,6 +1,11 @@
 //! Test 10 (#237): every `/permissions` form parses, and bad input gives usage.
 
-use talaria_core::permissions::{ApprovalMode, PermissionsCommand, parse_permissions_command};
+use std::time::{Duration, Instant};
+
+use talaria_core::permissions::{
+    ApprovalMode, PendingSessionCall, PermissionsCommand, PermissionsEffect, PermissionsInput,
+    PermissionsState, Reading, parse_permissions_command,
+};
 
 #[test]
 fn parse_every_form_and_usage() {
@@ -85,4 +90,465 @@ fn parse_every_form_and_usage() {
             assert!(usage.contains(form), "missing {form} for {args:?}: {usage}");
         }
     }
+}
+
+fn read_gens(effects: &[PermissionsEffect]) -> (Vec<u64>, Vec<(String, u64)>) {
+    let mut profile = Vec::new();
+    let mut session = Vec::new();
+    for effect in effects {
+        match effect {
+            PermissionsEffect::ReadProfileMode { generation } => profile.push(*generation),
+            PermissionsEffect::ReadSessionOff {
+                session_id,
+                generation,
+            } => session.push((session_id.clone(), *generation)),
+            _ => {}
+        }
+    }
+    (profile, session)
+}
+
+#[test]
+fn reconnect_retires_stale_reads_and_unconfirms() {
+    let mut state = PermissionsState::new("fixture".into());
+    let open = state.update(
+        PermissionsInput::SessionOpened {
+            session_id: "sess-1".into(),
+        },
+        None,
+    );
+    let (p1, s1) = read_gens(&open);
+    assert_eq!(p1.len(), 1);
+    assert_eq!(s1.len(), 1);
+
+    // Confirm on connection 1, then start a turn-completion reread so reads are also in flight.
+    state.update(
+        PermissionsInput::ProfileModeRead {
+            generation: p1[0],
+            result: Ok(ApprovalMode::Off),
+        },
+        None,
+    );
+    state.update(
+        PermissionsInput::SessionOffRead {
+            session_id: "sess-1".into(),
+            generation: s1[0].1,
+            result: Ok(true),
+        },
+        None,
+    );
+    assert_eq!(*state.profile(), Reading::Known(ApprovalMode::Off));
+    assert_eq!(*state.session_off(), Reading::Known(true));
+
+    let turn_effects = state.update(
+        PermissionsInput::TurnCompleted {
+            session_id: "sess-1".into(),
+        },
+        None,
+    );
+    let (p_old, s_old) = read_gens(&turn_effects);
+    assert_eq!(p_old.len(), 1);
+    assert_eq!(s_old.len(), 1);
+
+    // Reconnect retires in-flight reads, unconfirms readings to Pending, and issues fresh reads.
+    let reconnect = state.update(PermissionsInput::ConnectionOpened, None);
+    assert_eq!(*state.profile(), Reading::Pending);
+    assert_eq!(*state.session_off(), Reading::Pending);
+    let (p_new, s_new) = read_gens(&reconnect);
+    assert_eq!(p_new.len(), 1);
+    assert_eq!(s_new.len(), 1);
+    assert!(p_new[0] > p_old[0]);
+    assert!(s_new[0].1 > s_old[0].1);
+
+    // Delayed replies from the previous connection are ignored.
+    state.update(
+        PermissionsInput::ProfileModeRead {
+            generation: p_old[0],
+            result: Ok(ApprovalMode::Off),
+        },
+        None,
+    );
+    state.update(
+        PermissionsInput::SessionOffRead {
+            session_id: "sess-1".into(),
+            generation: s_old[0].1,
+            result: Ok(true),
+        },
+        None,
+    );
+    assert_eq!(*state.profile(), Reading::Pending);
+    assert_eq!(*state.session_off(), Reading::Pending);
+
+    // Replies from the new connection confirm cleanly.
+    state.update(
+        PermissionsInput::ProfileModeRead {
+            generation: p_new[0],
+            result: Ok(ApprovalMode::Manual),
+        },
+        None,
+    );
+    state.update(
+        PermissionsInput::SessionOffRead {
+            session_id: "sess-1".into(),
+            generation: s_new[0].1,
+            result: Ok(false),
+        },
+        None,
+    );
+    assert_eq!(*state.profile(), Reading::Known(ApprovalMode::Manual));
+    assert_eq!(*state.session_off(), Reading::Known(false));
+}
+
+#[test]
+fn reconnect_retires_unsettled_write() {
+    let mut state = PermissionsState::new("fixture".into());
+    let open = state.update(
+        PermissionsInput::SessionOpened {
+            session_id: "sess-1".into(),
+        },
+        None,
+    );
+    let (p1, s1) = read_gens(&open);
+    state.update(
+        PermissionsInput::ProfileModeRead {
+            generation: p1[0],
+            result: Ok(ApprovalMode::Manual),
+        },
+        None,
+    );
+    state.update(
+        PermissionsInput::SessionOffRead {
+            session_id: "sess-1".into(),
+            generation: s1[0].1,
+            result: Ok(false),
+        },
+        None,
+    );
+
+    let now = Instant::now();
+    let sess_write = state.update(
+        PermissionsInput::Command {
+            command: PermissionsCommand::SessionOff,
+            now,
+        },
+        None,
+    );
+    let sess_gen = sess_write
+        .iter()
+        .find_map(|effect| match effect {
+            PermissionsEffect::SetSessionOff { generation, .. } => Some(*generation),
+            _ => None,
+        })
+        .expect("session write");
+    let prof_write = state.update(
+        PermissionsInput::Command {
+            command: PermissionsCommand::Profile(ApprovalMode::Smart),
+            now: now + Duration::from_secs(1),
+        },
+        None,
+    );
+    let prof_gen = prof_write
+        .iter()
+        .find_map(|effect| match effect {
+            PermissionsEffect::SetProfileMode { generation, .. } => Some(*generation),
+            _ => None,
+        })
+        .expect("profile write");
+
+    // Reconnect retires both writes and requests fresh reads.
+    let reconnect = state.update(PermissionsInput::ConnectionOpened, None);
+    let (p_new, s_new) = read_gens(&reconnect);
+    assert_eq!(p_new.len(), 1);
+    assert_eq!(s_new.len(), 1);
+    assert_eq!(*state.profile(), Reading::Pending);
+    assert_eq!(*state.session_off(), Reading::Pending);
+    assert_eq!(
+        state.pending_session_call("sess-1"),
+        Some(PendingSessionCall {
+            generation: s_new[0].1,
+            write: None,
+        })
+    );
+
+    // Late replies from the pre-reconnect writes are ignored.
+    state.update(
+        PermissionsInput::SessionOffSet {
+            session_id: "sess-1".into(),
+            generation: sess_gen,
+            sent: true,
+            result: Ok(true),
+        },
+        None,
+    );
+    state.update(
+        PermissionsInput::ProfileModeSet {
+            generation: prof_gen,
+            sent: ApprovalMode::Smart,
+            result: Ok(ApprovalMode::Smart),
+        },
+        None,
+    );
+    assert_eq!(*state.profile(), Reading::Pending);
+    assert_eq!(*state.session_off(), Reading::Pending);
+}
+
+#[test]
+fn session_returned_keeps_write_and_skips_read() {
+    let mut state = PermissionsState::new("fixture".into());
+    let open = state.update(
+        PermissionsInput::SessionOpened {
+            session_id: "sess-a".into(),
+        },
+        None,
+    );
+    let (p1, s1) = read_gens(&open);
+    state.update(
+        PermissionsInput::ProfileModeRead {
+            generation: p1[0],
+            result: Ok(ApprovalMode::Manual),
+        },
+        None,
+    );
+    state.update(
+        PermissionsInput::SessionOffRead {
+            session_id: "sess-a".into(),
+            generation: s1[0].1,
+            result: Ok(false),
+        },
+        None,
+    );
+
+    let write_effects = state.update(
+        PermissionsInput::Command {
+            command: PermissionsCommand::SessionOff,
+            now: Instant::now(),
+        },
+        None,
+    );
+    let write_gen = write_effects
+        .iter()
+        .find_map(|effect| match effect {
+            PermissionsEffect::SetSessionOff { generation, .. } => Some(*generation),
+            _ => None,
+        })
+        .expect("session write");
+    let detached = state
+        .pending_session_call("sess-a")
+        .expect("pending write call");
+    assert_eq!(
+        detached,
+        PendingSessionCall {
+            generation: write_gen,
+            write: Some(true),
+        }
+    );
+
+    // Move to sess-b, then return to sess-a carrying the unsettled write.
+    let _ = state.update(
+        PermissionsInput::SessionOpened {
+            session_id: "sess-b".into(),
+        },
+        None,
+    );
+    let returned = state.update(
+        PermissionsInput::SessionReturned {
+            session_id: "sess-a".into(),
+            call: Some(detached),
+        },
+        None,
+    );
+    let (prof_reads, sess_reads) = read_gens(&returned);
+    assert_eq!(prof_reads.len(), 1);
+    assert!(
+        sess_reads.is_empty(),
+        "returning with an unsettled write must skip ReadSessionOff: {sess_reads:?}"
+    );
+    assert_eq!(state.pending_session_call("sess-a"), Some(detached));
+    assert_eq!(state.provenance_readings().1, Reading::Pending);
+
+    // Settling the restored write confirms the session bypass.
+    state.update(
+        PermissionsInput::SessionOffSet {
+            session_id: "sess-a".into(),
+            generation: write_gen,
+            sent: true,
+            result: Ok(true),
+        },
+        None,
+    );
+    assert_eq!(*state.session_off(), Reading::Known(true));
+    assert_eq!(state.provenance_readings().1, Reading::Known(true));
+    assert_eq!(state.pending_session_call("sess-a"), None);
+}
+
+#[test]
+fn session_returned_refuses_write_from_earlier_connection() {
+    let mut state = PermissionsState::new("fixture".into());
+    let open = state.update(
+        PermissionsInput::SessionOpened {
+            session_id: "sess-a".into(),
+        },
+        None,
+    );
+    let (p1, s1) = read_gens(&open);
+    state.update(
+        PermissionsInput::ProfileModeRead {
+            generation: p1[0],
+            result: Ok(ApprovalMode::Manual),
+        },
+        None,
+    );
+    state.update(
+        PermissionsInput::SessionOffRead {
+            session_id: "sess-a".into(),
+            generation: s1[0].1,
+            result: Ok(false),
+        },
+        None,
+    );
+    let _ = state.update(
+        PermissionsInput::Command {
+            command: PermissionsCommand::SessionOff,
+            now: Instant::now(),
+        },
+        None,
+    );
+    let old_write = state
+        .pending_session_call("sess-a")
+        .expect("pending write before reconnect");
+
+    // Reconnect advances connection_floor past old_write.generation.
+    let _ = state.update(PermissionsInput::ConnectionOpened, None);
+    let returned = state.update(
+        PermissionsInput::SessionReturned {
+            session_id: "sess-a".into(),
+            call: Some(old_write),
+        },
+        None,
+    );
+    let (_, sess_reads) = read_gens(&returned);
+    assert_eq!(
+        sess_reads.len(),
+        1,
+        "stale write from earlier connection must not suppress ReadSessionOff"
+    );
+    assert_eq!(
+        state.pending_session_call("sess-a"),
+        Some(PendingSessionCall {
+            generation: sess_reads[0].1,
+            write: None,
+        })
+    );
+
+    // Delivering the stale write reply is ignored.
+    state.update(
+        PermissionsInput::SessionOffSet {
+            session_id: "sess-a".into(),
+            generation: old_write.generation,
+            sent: true,
+            result: Ok(true),
+        },
+        None,
+    );
+    assert_eq!(*state.session_off(), Reading::Pending);
+}
+
+#[test]
+fn provenance_readings_pending_during_write() {
+    let mut state = PermissionsState::new("fixture".into());
+    let open = state.update(
+        PermissionsInput::SessionOpened {
+            session_id: "sess-a".into(),
+        },
+        None,
+    );
+    let (p1, s1) = read_gens(&open);
+    state.update(
+        PermissionsInput::ProfileModeRead {
+            generation: p1[0],
+            result: Ok(ApprovalMode::Off),
+        },
+        None,
+    );
+    state.update(
+        PermissionsInput::SessionOffRead {
+            session_id: "sess-a".into(),
+            generation: s1[0].1,
+            result: Ok(true),
+        },
+        None,
+    );
+    assert_eq!(
+        state.provenance_readings(),
+        (Reading::Known(ApprovalMode::Off), Reading::Known(true))
+    );
+
+    // Starting a session bypass write makes session provenance Pending immediately while profile
+    // stays Known(Off).
+    let now = Instant::now();
+    let sess_effects = state.update(
+        PermissionsInput::Command {
+            command: PermissionsCommand::SessionDefault,
+            now,
+        },
+        None,
+    );
+    let sess_gen = sess_effects
+        .iter()
+        .find_map(|effect| match effect {
+            PermissionsEffect::SetSessionOff { generation, .. } => Some(*generation),
+            _ => None,
+        })
+        .expect("session write");
+    assert_eq!(
+        state.provenance_readings(),
+        (Reading::Known(ApprovalMode::Off), Reading::Pending)
+    );
+
+    // Starting a profile write makes profile provenance Pending as well.
+    let prof_effects = state.update(
+        PermissionsInput::Command {
+            command: PermissionsCommand::Profile(ApprovalMode::Manual),
+            now: now + Duration::from_secs(1),
+        },
+        None,
+    );
+    let prof_gen = prof_effects
+        .iter()
+        .find_map(|effect| match effect {
+            PermissionsEffect::SetProfileMode { generation, .. } => Some(*generation),
+            _ => None,
+        })
+        .expect("profile write");
+    assert_eq!(
+        state.provenance_readings(),
+        (Reading::Pending, Reading::Pending)
+    );
+
+    // Settling both writes restores confirmed provenance readings.
+    state.update(
+        PermissionsInput::SessionOffSet {
+            session_id: "sess-a".into(),
+            generation: sess_gen,
+            sent: false,
+            result: Ok(false),
+        },
+        None,
+    );
+    assert_eq!(
+        state.provenance_readings(),
+        (Reading::Pending, Reading::Known(false))
+    );
+    state.update(
+        PermissionsInput::ProfileModeSet {
+            generation: prof_gen,
+            sent: ApprovalMode::Manual,
+            result: Ok(ApprovalMode::Manual),
+        },
+        None,
+    );
+    assert_eq!(
+        state.provenance_readings(),
+        (Reading::Known(ApprovalMode::Manual), Reading::Known(false))
+    );
 }

@@ -487,7 +487,7 @@ fn memory_footer_key(label: &str) -> Option<talaria_core::memory::MemoryKey> {
 pub struct TuiScreen<W: io::Write = Stdout> {
     flight: Option<ScreenFlight>,
     workspace_history: Vec<WorkspaceCommit>,
-    workspace_has_unrecorded: bool,
+    workspace_private_visible: bool,
     menu: talaria_tui::workspace::menu::MenuState,
     workspace_source_epoch: u64,
     workspace_committed_cells: usize,
@@ -4821,6 +4821,7 @@ impl<W: io::Write> TuiScreen<W> {
         }
         let _ = self.terminal.open_overlay();
         self.transcript_overlay_open = true;
+        self.workspace_private_visible = false;
         let width = self.terminal.screen_area().width;
         let details = transcript.pager.details();
         let renderer = transcript_tool_renderer(details, width, self.color, &self.theme);
@@ -4963,16 +4964,14 @@ impl<W: io::Write> Screen for TuiScreen<W> {
             flight.drawn_overlay = surface;
         }
         flight.incognito |= self.composer.text().starts_with(' ');
-        let workspace_private = (view.layout.workspace_enabled() || view.layout.menu_transient)
-            && self.workspace_has_unrecorded;
         // Settings may deliberately reveal a stored credential in the visible inspector, and a
-        // workspace carrying unrecorded local output (such as `/permissions log`) must never be
-        // captured into cast frames or screen snapshots.
+        // workspace frame that currently draws unrecorded local output (such as `/permissions log`)
+        // must never be captured into cast frames or screen snapshots.
         flight.private_frame = masked
             || view.settings.is_some()
             || flight.incognito
             || flight.private_submission
-            || workspace_private
+            || self.workspace_private_visible
             || hermes_client::record::flight_content_hidden();
         for reason in std::mem::take(&mut flight.milestones) {
             flight.keyframe(&self.terminal, reason);
@@ -5483,6 +5482,7 @@ impl<W: io::Write> Screen for TuiScreen<W> {
     }
 
     fn draw(&mut self, view: &View<'_>) {
+        self.workspace_private_visible = false;
         self.question_rows = None;
         // Overlays return early, so the working row counts as hidden until it is pushed below.
         self.activity.begin_frame();
@@ -6644,9 +6644,11 @@ impl<W: io::Write> Screen for TuiScreen<W> {
             let render_workspace = &mut self.workspace_renderer;
             let style = &self.checklist_style;
             let hint = self.keymap.label(Action::ToggleTasks);
+            let mut workspace_drawn = false;
             let _ = self
                 .terminal
                 .draw_workspace_with_mouse(question_mouse, |area, buffer| {
+                    workspace_drawn = true;
                     render_workspace.draw_with_style_and_theme(
                         &workspace,
                         area,
@@ -6658,6 +6660,15 @@ impl<W: io::Write> Screen for TuiScreen<W> {
                         &self.theme.views,
                     );
                 });
+            if workspace_drawn
+                && let Some(first_visible) = self.workspace_renderer.first_visible_entry()
+            {
+                self.workspace_private_visible = self
+                    .workspace_history
+                    .iter()
+                    .skip(first_visible)
+                    .any(|entry| matches!(entry, WorkspaceCommit::UnrecordedLines(_)));
+            }
             if self.transcript.is_none()
                 && !self.terminal.is_released()
                 && let Some(wait) = work.agent_wake_ms.get()
@@ -6715,7 +6726,6 @@ impl<W: io::Write> Screen for TuiScreen<W> {
         if lines.is_empty() {
             return;
         }
-        self.workspace_has_unrecorded = true;
         self.workspace_history
             .push(WorkspaceCommit::UnrecordedLines(
                 lines.iter().cloned().map(Line::from).collect(),
@@ -7416,7 +7426,7 @@ fn session(
     let mut screen = TuiScreen {
         flight: writer.map(|writer| ScreenFlight::new(writer, &config.flight)),
         workspace_history: Vec::new(),
-        workspace_has_unrecorded: false,
+        workspace_private_visible: false,
         menu: talaria_tui::workspace::menu::MenuState::hidden(),
         workspace_source_epoch: 0,
         workspace_committed_cells: 0,
@@ -9361,7 +9371,7 @@ mod tests {
         let mut screen = TuiScreen {
             flight: Some(super::ScreenFlight::new(writer.clone(), &flight_settings)),
             workspace_history: Vec::new(),
-            workspace_has_unrecorded: false,
+            workspace_private_visible: false,
             menu: talaria_tui::workspace::menu::MenuState::hidden(),
             workspace_source_epoch: 0,
             workspace_committed_cells: 0,
@@ -9635,6 +9645,381 @@ mod tests {
         assert!(
             decoded_snapshots > 0,
             "expected at least one decoded screen snapshot from workspace flight_mark"
+        );
+    }
+
+    #[test]
+    fn permissions_log_privacy_follows_visible_frame() {
+        use std::sync::Mutex;
+        use talaria_app::app::{AppEffect, Screen};
+        use talaria_app::comforts::prompt_history::PromptHistory;
+        use talaria_app::config::{Config, FlightSettings};
+        use talaria_app::sessions::OpenedSession;
+        use talaria_core::session::{
+            Event as SessionEvent, PromptKey, SessionId, update as reduce_session,
+        };
+        use talaria_tui::terminal::{InlineTerminal, ProbeReply, RestoreLink};
+
+        #[derive(Clone, Default)]
+        struct SharedBuf(std::sync::Arc<Mutex<Vec<u8>>>);
+        impl std::io::Write for SharedBuf {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let flight_dir = tempfile::tempdir().expect("flight tempdir");
+        let writer = std::sync::Arc::new(flight_recorder::FlightWriter::open(
+            flight_dir.path(),
+            flight_recorder::FlightConfig {
+                app_name: "talaria".into(),
+                app_version: "0.0.0-test".into(),
+                command: "test".into(),
+                mode: flight_recorder::FlightMode::Full,
+                cast: true,
+                ..Default::default()
+            },
+        ));
+        let flight_settings = FlightSettings {
+            cast: true,
+            snapshots: true,
+            ..Default::default()
+        };
+
+        let buf = SharedBuf::default();
+        let terminal = InlineTerminal::new(
+            buf.clone(),
+            (100, 24),
+            4,
+            ProbeReply::default(),
+            RestoreLink::detached(),
+        )
+        .expect("inline terminal");
+        let look = super::Look {
+            follow_hermes_skin: false,
+            depth: (ColorDepth::None, DepthSource::Config),
+            motion: (Motion::Full, MotionSource::Default),
+            terminal: TerminalColors::default(),
+            polarity: (Polarity::Dark, PolaritySource::Config),
+        };
+        let resolved = look.resolve(&super::AppearanceView {
+            skin: None,
+            skipped: &[],
+            polarity: look.polarity,
+            file: None,
+            file_id: None,
+            file_source: None,
+            previewing: false,
+        });
+        let theme = std::sync::Arc::new(resolved.theme);
+        let keymap = KeyMap::defaults();
+        let checklist_style = super::checklist_style(&theme);
+        let rewind_theme = theme.views.rewind_theme(theme.color);
+        let history_dir = tempfile::tempdir().expect("history tempdir");
+        let (history, _) = PromptHistory::open(history_dir.path(), false, "test");
+        let (sender, _receiver) = tokio::sync::mpsc::unbounded_channel();
+        let mut screen = TuiScreen {
+            flight: Some(super::ScreenFlight::new(writer.clone(), &flight_settings)),
+            workspace_history: Vec::new(),
+            workspace_private_visible: false,
+            menu: talaria_tui::workspace::menu::MenuState::hidden(),
+            workspace_source_epoch: 0,
+            workspace_committed_cells: 0,
+            replies: super::ReplyCommits::new(),
+            workspace_renderer: talaria_tui::workspace::Workspace::default(),
+            providers: crate::providers_wiring::ProvidersWiring::new(),
+            providers_view: None,
+            guard: None,
+            input: None,
+            history,
+            search: None,
+            folder: history_dir.path().to_path_buf(),
+            config: Config::default(),
+            pane: super::PaneReport {
+                state: super::PaneState::Idle,
+                message: None,
+            },
+            report_session: None,
+            expected: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            released: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            continued: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            compact_started: true,
+            terminal,
+            composer: Composer::new(keymap.clone()),
+            prompts: talaria_tui::prompts::PromptStack::new(),
+            question_rows: None,
+            configure_prompts: talaria_tui::prompts::PromptStack::new(),
+            status: None,
+            external: super::ExternalDisplay::default(),
+            inputs: super::StatusInputs::default(),
+            palette: theme.status,
+            cells: tool_cells(&theme, &keymap),
+            clock: super::ToolClock::new(),
+            reasoning_clock: super::ReasoningClock::new(),
+            reasoning: talaria_core::layout::ReasoningDisplay::Full,
+            activity: super::ActivityClock::default(),
+            authoring_wake: None,
+            workflow_wake: None,
+            subagent_wake: None,
+            tool_theme: theme.tool.clone(),
+            look,
+            startup_theme_files: None,
+            theme_file_report: resolved.report,
+            composer_border: resolved.border,
+            in_force: super::InForce::new(&theme, &keymap),
+            color: theme.color,
+            theme,
+            captured: std::collections::HashMap::new(),
+            checklist_style,
+            sender,
+            connecting: false,
+            keymap,
+            reported: (String::new(), 0),
+            rows: 24,
+            picker: None,
+            profiles: super::ProfilesRenderer::default(),
+            overlay: super::Overlay::Live,
+            focus_help: None,
+            mcp_view: None,
+            mcp_wiring: crate::mcp_wiring::McpWiring::default(),
+            cron: None,
+            cron_gate: talaria_tui::cron::CronFrameGate::new(),
+            cron_history_focused: false,
+            cron_dirty: false,
+            connectors_wiring: crate::connectors_wiring::ConnectorsWiring::default(),
+            connectors_ssh: false,
+            peek_prompts: talaria_tui::prompts::PromptStack::new(),
+            acp_option: 0,
+            acp_responder: None,
+            agents: None,
+            agents_flash: None,
+            agents_pause_pending: false,
+            processes: super::ProcessesView::new(),
+            launch_dialog: None,
+            launch_draft: None,
+            launch_seen: 0,
+            confirmation: None,
+            confirmation_focused: None,
+            confirmation_wake: None,
+            rewind_open: false,
+            rewind_rows: 0,
+            rewind_theme,
+            attachments: AttachmentView::default(),
+            attachment_rule: talaria_core::attachments::CollapseRule::HERMES_DEFAULT,
+            transcript: None,
+            transcript_overlay_open: false,
+            transcript_actions: Vec::new(),
+            editing: None,
+            edit_closing: false,
+        };
+
+        let snapshot: hermes_contract::schemas::CanonicalSnapshot = serde_json::from_value(json!({
+            "session_id": "sess-vis-840",
+            "stored_session_id": "stored-vis-840",
+            "messages": [],
+            "message_count": 0,
+            "running": false,
+            "authority_epoch": 1,
+            "replay_epoch": "epoch-1",
+            "last_sequence": 0,
+            "subscription_id": "sub-vis-840",
+            "revision": 1,
+            "execution_generation": 1,
+            "pending": [],
+            "prompts": [],
+            "info": {"desktop_protocol": "1"},
+        }))
+        .expect("snapshot");
+        let mut opened = OpenedSession::from_snapshot(snapshot);
+        let private_marker = "private-log-marker-visible-frame-840";
+        let key = PromptKey {
+            session_id: SessionId::new("sess-vis-840"),
+            prompt_id: "p-vis-840".into(),
+            execution_generation: 1,
+        };
+        let raw = json!({
+            "session_id": "sess-vis-840",
+            "replay_epoch": "epoch-1",
+            "seq": 1,
+            "type": "approval.request",
+            "payload": {
+                "prompt_id": "p-vis-840",
+                "execution_generation": 1,
+                "command": private_marker,
+                "choices": ["once"],
+            },
+        });
+        reduce_session(
+            &mut opened.state,
+            SessionEvent::Session {
+                session_id: SessionId::new("sess-vis-840"),
+                frame: hermes_contract::events::EventFrame::from_params(&raw).expect("frame"),
+                raw,
+            },
+        );
+        reduce_session(
+            &mut opened.state,
+            SessionEvent::AnswerApproval {
+                key: key.clone(),
+                choice: "once".into(),
+            },
+        );
+        reduce_session(&mut opened.state, SessionEvent::AnswerAccepted { key });
+
+        let mut state = AppState::new("perm-visible-frame-test");
+        state.layout.preferences.work_panel = true;
+        let _ = update(
+            &mut state,
+            AppMessage::Opened {
+                opened,
+                notice: None,
+            },
+        );
+        // The earlier settled approval cell is already past the workspace live tail, so
+        // `private_marker` appears in the workspace transcript solely via `/permissions log`.
+        screen.workspace_committed_cells = state.opened.as_ref().unwrap().state.cells().len();
+
+        // 1. Log shown in workspace: withheld from cast and snapshots.
+        let effects = update(
+            &mut state,
+            AppMessage::ForegroundKey(UserAction::Submit("/permissions log".into())),
+        );
+        for effect in effects {
+            if let AppEffect::CommitUnrecordedLines(lines) = effect {
+                screen.commit_unrecorded_lines(lines);
+            }
+        }
+        {
+            let view = state.view();
+            screen.draw(&view);
+            screen.flight_after_draw(&view);
+        }
+        assert!(
+            screen.workspace_private_visible,
+            "workspace frame with visible log must be private"
+        );
+        assert!(screen.flight.as_ref().unwrap().private_frame);
+
+        // 2. Full-screen help overlay replaces workspace: recorded into terminal.cast.
+        let help_marker = "public-help-overlay-marker-840";
+        screen.focus_help = Some(help_marker.into());
+        screen.open_overlay(super::Overlay::FocusHelp);
+        {
+            let view = state.view();
+            screen.draw(&view);
+            screen.flight_after_draw(&view);
+        }
+        assert!(
+            !screen.workspace_private_visible,
+            "help overlay does not draw the private workspace"
+        );
+        assert!(!screen.flight.as_ref().unwrap().private_frame);
+
+        // 3. Pressing Esc closes help overlay and reveals log again: withheld again.
+        {
+            let view = state.view();
+            let _ = screen.terminal_input(
+                crossterm::event::Event::Key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)),
+                &view,
+                std::time::Instant::now(),
+            );
+            screen.draw(&view);
+            screen.flight_after_draw(&view);
+        }
+        assert!(
+            screen.overlay == super::Overlay::Live,
+            "Esc must close the help overlay"
+        );
+        assert!(
+            screen.workspace_private_visible,
+            "returning from help overlay with log visible must withhold cast again"
+        );
+        assert!(screen.flight.as_ref().unwrap().private_frame);
+        screen.flight_mark("back-on-private-workspace".into());
+
+        // 4. Push enough public workspace lines to scroll the private log off screen:
+        //    capture resumes for visible public workspace frames.
+        let public_scrolled_marker = "public-scrolled-past-log-840";
+        for i in 0..30 {
+            screen
+                .workspace_history
+                .push(super::WorkspaceCommit::Lines(vec![
+                    ratatui::text::Line::from(format!("· {public_scrolled_marker}-{i}")),
+                ]));
+        }
+        {
+            let view = state.view();
+            screen.draw(&view);
+            screen.flight_after_draw(&view);
+        }
+        assert!(
+            !screen.workspace_private_visible,
+            "once unrecorded log scrolls off screen, workspace frames become public again"
+        );
+        assert!(!screen.flight.as_ref().unwrap().private_frame);
+        screen.flight_mark("after-log-scrolled-off".into());
+
+        screen.flight = None;
+        let writer = std::sync::Arc::try_unwrap(writer)
+            .ok()
+            .expect("single writer ref");
+        let _ = writer.finish(0).expect("finish flight");
+
+        let flight_root = std::fs::read_dir(flight_dir.path())
+            .expect("flight root")
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .find(|path| path.join("events.jsonl").is_file())
+            .expect("flight bundle dir");
+        let events_text =
+            std::fs::read_to_string(flight_root.join("events.jsonl")).expect("events.jsonl");
+        let cast_text =
+            std::fs::read_to_string(flight_root.join("terminal.cast")).expect("terminal.cast");
+        assert!(
+            cast_text.contains(help_marker),
+            "help overlay marker must be captured in terminal.cast: {cast_text}"
+        );
+        assert!(
+            cast_text.contains(public_scrolled_marker),
+            "workspace frame after log scrolled off must resume cast capture: {cast_text}"
+        );
+        assert!(
+            !events_text.contains(private_marker),
+            "private log marker leaked into events.jsonl: {events_text}"
+        );
+        assert!(
+            !cast_text.contains(private_marker),
+            "private log marker leaked into terminal.cast: {cast_text}"
+        );
+        let snapshots_dir = flight_root.join("snapshots");
+        let mut saw_public_snapshot = false;
+        if snapshots_dir.is_dir() {
+            for entry in std::fs::read_dir(&snapshots_dir).expect("snapshots dir") {
+                let path = entry.expect("snapshot entry").path();
+                if path.is_file() {
+                    let file = std::fs::File::open(&path).expect("snapshot file");
+                    let value: serde_json::Value =
+                        serde_json::from_reader(flate2::read::GzDecoder::new(file))
+                            .expect("decode gzipped snapshot");
+                    let body = value.to_string();
+                    assert!(
+                        !body.contains(private_marker),
+                        "private log marker leaked into snapshot {}: {body}",
+                        path.display()
+                    );
+                    if body.contains(public_scrolled_marker) {
+                        saw_public_snapshot = true;
+                    }
+                }
+            }
+        }
+        assert!(
+            saw_public_snapshot,
+            "expected post-scroll-off workspace snapshot to capture visible public rows"
         );
     }
 }

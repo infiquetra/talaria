@@ -911,33 +911,18 @@ fn tool(state: &mut SessionState, name: &str, payload: &Value) {
     let Some(id) = payload["tool_id"].as_str() else {
         return;
     };
-    let index = if let Some(index) = state.tools.get(id).copied() {
-        if name == "tool.start" {
-            return;
+    let index = if name == "tool.start" {
+        if let Some(existing) = state.tools.get(id).copied()
+            && let Some(Cell::Tool(cell)) = state.cells.get_mut(existing)
+            && cell.status == ToolStatus::Running
+        {
+            cell.status = ToolStatus::Unfinished;
         }
+        push_tool_cell(state, id, payload)
+    } else if let Some(index) = state.tools.get(id).copied() {
         index
     } else {
-        let index = state.cells.len();
-        state.tools.insert(id.to_owned(), index);
-        state.cells.push(Cell::Tool(ToolCell {
-            id: state.next_id(),
-            tool_id: id.to_owned(),
-            name: payload["name"].as_str().unwrap_or("").to_owned(),
-            context: string(payload, "context").filter(|value| !value.is_empty()),
-            args: payload["args"]
-                .as_object()
-                .filter(|value| !value.is_empty())
-                .map(|value| Value::Object(value.clone())),
-            labels: payload["labels"].as_array().cloned().unwrap_or_default(),
-            status: ToolStatus::Running,
-            progress: None,
-            summary: None,
-            result: None,
-            diff: None,
-            duration_s: None,
-            approval_origin: None,
-        }));
-        index
+        push_tool_cell(state, id, payload)
     };
     if name != "tool.complete" {
         return;
@@ -965,8 +950,9 @@ fn tool(state: &mut SessionState, name: &str, payload: &Value) {
             cell.labels = payload["labels"].as_array().cloned().unwrap_or_default();
         }
         cell.summary = string(payload, "summary");
-        let is_terminal_producer =
-            cell.name == "terminal" && payload["name"].as_str() == Some("terminal");
+        let is_terminal_producer = cell.name == "terminal"
+            && payload["name"].as_str() == Some("terminal")
+            && args_agree(&cell.args, &payload["args"]);
         let parsed_result =
             process_tool_result(payload.get("result"), is_terminal_producer, confirmed_off);
         cell.result = parsed_result.result_text;
@@ -1002,6 +988,44 @@ fn tool(state: &mut SessionState, name: &str, payload: &Value) {
             state.safety_log.record_tool_approvals_off(&subject, source);
         }
     }
+}
+
+fn push_tool_cell(state: &mut SessionState, id: &str, payload: &Value) -> usize {
+    let index = state.cells.len();
+    state.tools.insert(id.to_owned(), index);
+    state.cells.push(Cell::Tool(ToolCell {
+        id: state.next_id(),
+        tool_id: id.to_owned(),
+        name: payload["name"].as_str().unwrap_or("").to_owned(),
+        context: string(payload, "context").filter(|value| !value.is_empty()),
+        args: payload["args"]
+            .as_object()
+            .filter(|value| !value.is_empty())
+            .map(|value| Value::Object(value.clone())),
+        labels: payload["labels"].as_array().cloned().unwrap_or_default(),
+        status: ToolStatus::Running,
+        progress: None,
+        summary: None,
+        result: None,
+        diff: None,
+        duration_s: None,
+        approval_origin: None,
+    }));
+    index
+}
+
+fn args_agree(start_args: &Option<Value>, complete_args: &Value) -> bool {
+    let Some(start) = start_args
+        .as_ref()
+        .and_then(Value::as_object)
+        .filter(|value| !value.is_empty())
+    else {
+        return true;
+    };
+    let Some(complete) = complete_args.as_object().filter(|value| !value.is_empty()) else {
+        return true;
+    };
+    start == complete
 }
 
 struct ProcessedToolResult {

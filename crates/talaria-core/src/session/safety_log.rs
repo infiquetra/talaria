@@ -97,6 +97,8 @@ pub enum SafetyEvent {
 pub struct SafetyLog {
     profile: Reading<ApprovalMode>,
     session_off: Reading<bool>,
+    last_confirmed_profile: Option<ApprovalMode>,
+    last_confirmed_session_off: Option<bool>,
     entries: VecDeque<SafetyEvent>,
     dropped: usize,
     recorded_prompts: VecDeque<PromptKey>,
@@ -107,6 +109,8 @@ impl Default for SafetyLog {
         Self {
             profile: Reading::NotRead,
             session_off: Reading::NotRead,
+            last_confirmed_profile: None,
+            last_confirmed_session_off: None,
             entries: VecDeque::new(),
             dropped: 0,
             recorded_prompts: VecDeque::new(),
@@ -121,9 +125,20 @@ impl SafetyLog {
         profile: Reading<ApprovalMode>,
         session_off: Reading<bool>,
     ) {
-        let profile_changed = matches!(profile, Reading::Known(_)) && profile != self.profile;
-        let session_changed =
-            matches!(session_off, Reading::Known(_)) && session_off != self.session_off;
+        let profile_changed = match profile {
+            Reading::Known(mode) if self.last_confirmed_profile != Some(mode) => {
+                self.last_confirmed_profile = Some(mode);
+                true
+            }
+            _ => false,
+        };
+        let session_changed = match session_off {
+            Reading::Known(off) if self.last_confirmed_session_off != Some(off) => {
+                self.last_confirmed_session_off = Some(off);
+                true
+            }
+            _ => false,
+        };
         self.profile = profile;
         self.session_off = session_off;
         if profile_changed || session_changed {
@@ -145,7 +160,13 @@ impl SafetyLog {
     /// Update only the shared profile approval reading (leaving this session's own bypass
     /// reading untouched), recording a confirmed mode transition when changed to a known value.
     pub fn set_profile_approval_mode(&mut self, profile: Reading<ApprovalMode>) {
-        let profile_changed = matches!(profile, Reading::Known(_)) && profile != self.profile;
+        let profile_changed = match profile {
+            Reading::Known(mode) if self.last_confirmed_profile != Some(mode) => {
+                self.last_confirmed_profile = Some(mode);
+                true
+            }
+            _ => false,
+        };
         self.profile = profile;
         if profile_changed {
             self.push(SafetyEvent::ModeConfirmed {
@@ -158,8 +179,13 @@ impl SafetyLog {
     /// Update only this session's bypass reading (leaving the shared profile reading
     /// untouched), recording a confirmed mode transition when changed to a known value.
     pub fn set_session_approval_mode(&mut self, session_off: Reading<bool>) {
-        let session_changed =
-            matches!(session_off, Reading::Known(_)) && session_off != self.session_off;
+        let session_changed = match session_off {
+            Reading::Known(off) if self.last_confirmed_session_off != Some(off) => {
+                self.last_confirmed_session_off = Some(off);
+                true
+            }
+            _ => false,
+        };
         self.session_off = session_off;
         if session_changed {
             self.push(SafetyEvent::ModeConfirmed {
