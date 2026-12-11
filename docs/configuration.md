@@ -1154,9 +1154,9 @@ cockpit shows.
 | `paste_burst` | string | auto | auto, always, off | auto |
 | `semantic_prompts` | boolean | true | true or false | true |
 
-`paste_burst` controls when the composer applies its 8 ms character-burst and 120 ms Enter-suppression fallback for terminals without bracketed paste. `auto` bypasses those heuristics whenever the terminal negotiated Kitty keyboard disambiguation (`CSI u`) and bracketed paste is active, while retaining them on legacy terminals and unenhanced multiplexers. `always` keeps the burst fallback on; `off` turns it off.
+`paste_burst` controls when the composer applies its 8 ms character-burst and 120 ms Enter-suppression fallback for terminals without bracketed paste. `auto` bypasses those heuristics whenever the terminal confirms both Kitty keyboard disambiguation (`CSI u`) and bracketed paste (`DECRQM ?2004$p`), while retaining them on legacy terminals and multiplexers where support is unknown or absent. `always` keeps the burst fallback on; `off` turns it off.
 
-`semantic_prompts` controls `OSC 133` semantic prompt and output zone markers around committed inline scrollback turns (`A`/`B`/`C`/`D`). Markers are suppressed automatically when `TERM=dumb`, inside `tmux` or `screen` by default, while an overlay or the optional full-screen workspace owns the screen, or when `semantic_prompts = false`. Tab progress (`OSC 9;4`) follows discrete foreground turn states (`working`, `blocked`, `error`, and clear on `done`/`idle`, normal exit, and panic restore) and is suppressed under `TERM=dumb` and terminal multiplexers.
+`semantic_prompts` controls `OSC 133` semantic prompt and output zone markers around committed inline scrollback turns (`A`/`B`/`C`/`D`). Markers are suppressed automatically when `TERM=dumb`, whenever `TMUX` or `STY` is set (or `TERM` names `tmux`/`screen`), while an overlay or the optional full-screen workspace owns the screen, or when `semantic_prompts = false`. Tab progress (`OSC 9;4`) follows discrete foreground turn states (`working`, `blocked`, `error`, and clear on `done`/`idle`, normal exit, and panic restore) and is suppressed under `TERM=dumb` and terminal multiplexers.
 
 ## Environment
 

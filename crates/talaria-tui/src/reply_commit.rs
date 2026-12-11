@@ -313,7 +313,7 @@ impl ReplyCommits {
             {
                 last.zone = ScrollbackZone::OutputEnd { exit_code };
                 *in_turn = false;
-            } else if chunks.is_empty() {
+            } else if chunks.is_empty() || *in_turn {
                 chunks.push(ZonedLines {
                     zone: ScrollbackZone::OutputEnd { exit_code },
                     lines: Vec::new(),

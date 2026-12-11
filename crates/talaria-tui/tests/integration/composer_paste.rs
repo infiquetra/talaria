@@ -342,3 +342,124 @@ fn paste_burst_setting_auto_always_and_off_honor_capabilities() {
         ComposerOutcome::Submit("hello".to_owned())
     );
 }
+
+#[test]
+fn probe_decrqm_2004_gates_csi_u_auto_bypass_and_retains_fallback_when_unconfirmed() {
+    use talaria_tui::composer::PasteBurstMode;
+    use talaria_tui::terminal::{
+        InlineTerminal, PROBE_QUERY, RestoreLink, parse_probe_reply_full,
+        read_probe_reply_full_with_input,
+    };
+
+    // Startup probe must query DECRQM ?2004$p before the terminating DA1 query.
+    let mode_2004 = b"\x1b[?2004$p";
+    let da1 = b"\x1b[c";
+    let pos_2004 = PROBE_QUERY
+        .windows(mode_2004.len())
+        .position(|w| w == mode_2004)
+        .expect("PROBE_QUERY must include DECRQM ?2004$p");
+    let pos_da1 = PROBE_QUERY
+        .windows(da1.len())
+        .position(|w| w == da1)
+        .expect("PROBE_QUERY must end with DA1");
+    assert!(pos_2004 < pos_da1);
+
+    // Status 1 (set), 2 (reset/supported), and 3 (permanently set) confirm bracketed paste;
+    // status 0 (not recognized), 4 (permanently reset), and absent reply do NOT confirm it.
+    for (reply, expected) in [
+        (b"\x1b[?1u\x1b[?2004;1$y\x1b[?62;c".as_slice(), true),
+        (b"\x1b[?1u\x1b[?2004;2$y\x1b[?62;c".as_slice(), true),
+        (b"\x1b[?1u\x1b[?2004;3$y\x1b[?62;c".as_slice(), true),
+        (b"\x1b[?1u\x1b[?2004;0$y\x1b[?62;c".as_slice(), false),
+        (b"\x1b[?1u\x1b[?2004;4$y\x1b[?62;c".as_slice(), false),
+        (b"\x1b[?1u\x1b[?62;c".as_slice(), false),
+    ] {
+        let (parsed, complete) = parse_probe_reply_full(reply);
+        assert!(complete);
+        assert!(parsed.reply.caps.keyboard_enhancement);
+        assert_eq!(
+            parsed.bracketed_paste, expected,
+            "unexpected bracketed_paste for {reply:?}"
+        );
+    }
+
+    // Verify DECRPM ?2004 replies are stripped from user input rather than leaking into composer.
+    let (read_fd, write_fd) = rustix::pipe::pipe().expect("pipe");
+    rustix::io::write(&write_fd, b"\x1b[?1u\x1b[?2004;2$yhi\x1b[?62;c").expect("write probe");
+    let (full, input) =
+        read_probe_reply_full_with_input(&read_fd, Duration::from_millis(200)).expect("read");
+    assert!(full.reply.caps.keyboard_enhancement);
+    assert!(full.bracketed_paste);
+    assert_eq!(input, b"hi");
+
+    // (a) CSI u + confirmed bracketed paste -> auto bypass enabled.
+    let (confirmed, complete) = parse_probe_reply_full(b"\x1b[?1u\x1b[?2004;2$y\x1b[?62;c");
+    assert!(complete);
+    let mut term_ok = InlineTerminal::new(
+        Vec::<u8>::new(),
+        (80, 24),
+        2,
+        confirmed.reply,
+        RestoreLink::detached(),
+    )
+    .expect("terminal");
+    term_ok.set_bracketed_paste_supported(confirmed.bracketed_paste);
+    assert!(term_ok.bracketed_paste_active());
+
+    let mut rig_ok = Rig::new();
+    rig_ok
+        .composer
+        .set_keyboard_enhancement(confirmed.reply.caps.keyboard_enhancement);
+    rig_ok
+        .composer
+        .set_bracketed_paste(term_ok.bracketed_paste_active());
+    rig_ok.composer.set_paste_burst_mode(PasteBurstMode::Auto);
+    assert!(!rig_ok.composer.paste_burst_enabled());
+
+    // (b) CSI u + unknown/unsupported bracketed paste -> paste-burst fallback retained under auto,
+    // so an unbracketed 2-line paste stays in the draft and does NOT submit line 1.
+    for unconfirmed_reply in [
+        b"\x1b[?1u\x1b[?62;c".as_slice(),
+        b"\x1b[?1u\x1b[?2004;0$y\x1b[?62;c".as_slice(),
+        b"\x1b[?1u\x1b[?2004;4$y\x1b[?62;c".as_slice(),
+    ] {
+        let (probed, complete) = parse_probe_reply_full(unconfirmed_reply);
+        assert!(complete);
+        let mut term = InlineTerminal::new(
+            Vec::<u8>::new(),
+            (80, 24),
+            2,
+            probed.reply,
+            RestoreLink::detached(),
+        )
+        .expect("terminal");
+        term.set_bracketed_paste_supported(probed.bracketed_paste);
+        assert!(
+            !term.bracketed_paste_active(),
+            "unconfirmed bracketed paste must not report active: {unconfirmed_reply:?}"
+        );
+
+        let mut rig = Rig::new();
+        rig.composer
+            .set_keyboard_enhancement(probed.reply.caps.keyboard_enhancement);
+        rig.composer
+            .set_bracketed_paste(term.bracketed_paste_active());
+        rig.composer.set_paste_burst_mode(PasteBurstMode::Auto);
+        assert!(rig.composer.paste_burst_enabled());
+
+        // Deliver a rapid 2-line unbracketed paste ("line one\nline two"): must NOT submit line 1.
+        rig.burst("line one");
+        rig.now += Duration::from_millis(1);
+        let enter = keys("enter").remove(0);
+        let outcome = rig.composer.handle_key(enter, idle(), rig.now);
+        assert_ne!(
+            outcome,
+            ComposerOutcome::Submit("line one".to_owned()),
+            "unconfirmed bracketed paste must not submit line 1 under auto"
+        );
+        rig.burst("line two");
+        rig.advance(10);
+        let _ = rig.tick();
+        assert_eq!(rig.composer.text(), "line one\nline two");
+    }
+}

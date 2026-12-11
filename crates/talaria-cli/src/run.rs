@@ -123,7 +123,7 @@ use talaria_tui::subagents::{
 };
 use talaria_tui::terminal::{
     InlineTerminal, InputThread, ScrollbackZone, TerminalError, TerminalFeatures, TerminalGuard,
-    ZonedLines, flight_cast_output, flight_cast_scrollback, probe_startup, spawn_input,
+    ZonedLines, flight_cast_output, flight_cast_scrollback, probe_startup_full, spawn_input,
     terminal_size,
 };
 use talaria_tui::theme::cells::{
@@ -546,8 +546,9 @@ pub struct TuiScreen {
     captured: HashMap<CellId, Arc<Theme>>,
     /// How much of the streaming reply is already in scrollback.
     replies: ReplyCommits,
-    /// Whether a user prompt or turn output has opened a semantic turn zone on this session.
-    turn_zone_active: bool,
+    /// Tracks the active `OSC 133` semantic turn zone across prompt admission, running turns,
+    /// overlays, and completion outcomes.
+    turn_zone: TurnZoneTracker,
     /// Whether `TMUX` was set at startup (read once so alerts and markers avoid per-call env reads).
     in_tmux: bool,
     /// What finished rows are committed with.
@@ -1807,6 +1808,149 @@ fn approvals_segment(segment: &ApprovalSegmentText) -> ApprovalsSegment {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum TurnZonePhase {
+    /// No active turn or pending prompt. Standalone notices classify as `ScrollbackZone::Plain`.
+    #[default]
+    Idle,
+    /// A user prompt was committed and its turn has not yet entered `Running` or finished.
+    /// `TurnState::Idle` or the previous turn's `TurnState::Finished` must not close it yet.
+    PromptSubmitted,
+    /// A submitted prompt failed before the turn started (`Event::SubmitFailed` error notice).
+    SubmitFailed,
+    /// The turn entered `Running` (or resumed history committed output rows) and closes with the
+    /// turn's exit code once committed and finished.
+    Active,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct TurnZoneTracker {
+    phase: TurnZonePhase,
+}
+
+impl TurnZoneTracker {
+    fn in_turn(&self) -> bool {
+        self.phase != TurnZonePhase::Idle
+    }
+
+    fn on_committed_cells(&mut self, cells: &[Cell], chunks: &[ZonedLines]) {
+        let last_zone = chunks
+            .iter()
+            .rev()
+            .map(|chunk| chunk.zone)
+            .find(|zone| *zone != ScrollbackZone::Plain);
+        match last_zone {
+            Some(ScrollbackZone::Prompt) => self.phase = TurnZonePhase::PromptSubmitted,
+            Some(ScrollbackZone::Output) => {
+                let error_notice_only = !cells.is_empty()
+                    && cells.iter().all(|cell| {
+                        matches!(
+                            cell,
+                            Cell::Notice(notice) if notice.kind == talaria_core::session::NoticeKind::Error
+                        )
+                    });
+                if self.phase == TurnZonePhase::PromptSubmitted && error_notice_only {
+                    self.phase = TurnZonePhase::SubmitFailed;
+                } else {
+                    self.phase = TurnZonePhase::Active;
+                }
+            }
+            Some(ScrollbackZone::OutputEnd { .. }) => self.phase = TurnZonePhase::Idle,
+            Some(ScrollbackZone::Plain) | None => {}
+        }
+    }
+
+    fn on_closed_block_output(&mut self) {
+        self.phase = TurnZonePhase::Active;
+    }
+
+    fn on_seat_state(&mut self, seat: SeatState, partial_reply: bool) -> Option<u8> {
+        match seat {
+            SeatState::Working | SeatState::Blocked(_) => {
+                if matches!(
+                    self.phase,
+                    TurnZonePhase::Idle | TurnZonePhase::PromptSubmitted
+                ) {
+                    self.phase = TurnZonePhase::Active;
+                }
+                None
+            }
+            SeatState::Done => {
+                if self.phase == TurnZonePhase::Active && !partial_reply {
+                    self.phase = TurnZonePhase::Idle;
+                    Some(0)
+                } else {
+                    None
+                }
+            }
+            SeatState::Error => {
+                if matches!(
+                    self.phase,
+                    TurnZonePhase::Active
+                        | TurnZonePhase::PromptSubmitted
+                        | TurnZonePhase::SubmitFailed
+                ) && !partial_reply
+                {
+                    self.phase = TurnZonePhase::Idle;
+                    Some(1)
+                } else {
+                    None
+                }
+            }
+            SeatState::Idle => {
+                if self.phase == TurnZonePhase::Active && !partial_reply {
+                    self.phase = TurnZonePhase::Idle;
+                    Some(1)
+                } else {
+                    None
+                }
+            }
+        }
+    }
+
+    fn on_draw_state(&mut self, state: &SessionState, partial_reply: bool) -> Option<u8> {
+        if matches!(state.turn(), talaria_core::session::TurnState::Running) {
+            self.phase = TurnZonePhase::Active;
+            return None;
+        }
+        if state.commit_cursor() < state.cells().len() || partial_reply {
+            return None;
+        }
+        match self.phase {
+            TurnZonePhase::Idle | TurnZonePhase::PromptSubmitted => None,
+            TurnZonePhase::SubmitFailed => {
+                self.phase = TurnZonePhase::Idle;
+                Some(1)
+            }
+            TurnZonePhase::Active => match state.turn() {
+                talaria_core::session::TurnState::Finished(
+                    talaria_core::session::TurnOutcome::Completed,
+                )
+                | talaria_core::session::TurnState::Idle => {
+                    self.phase = TurnZonePhase::Idle;
+                    Some(0)
+                }
+                talaria_core::session::TurnState::Finished(
+                    talaria_core::session::TurnOutcome::Failed
+                    | talaria_core::session::TurnOutcome::Interrupted,
+                ) => {
+                    self.phase = TurnZonePhase::Idle;
+                    Some(1)
+                }
+                talaria_core::session::TurnState::Running => None,
+            },
+        }
+    }
+
+    fn on_state_replaced(&mut self) {
+        self.phase = TurnZonePhase::Idle;
+    }
+}
+
+fn env_multiplexer_present(tmux: Option<&std::ffi::OsStr>, sty: Option<&std::ffi::OsStr>) -> bool {
+    tmux.is_some() || sty.is_some()
+}
+
 impl TuiScreen {
     fn commit_workspace_lines(&mut self, lines: Vec<Line<'static>>) {
         if !lines.is_empty() {
@@ -1850,25 +1994,11 @@ impl TuiScreen {
     }
 
     fn finish_turn_zone_if_done(&mut self, state: &SessionState) {
-        if state.commit_cursor() < state.cells().len() || self.replies.is_partial() {
-            return;
-        }
-        match state.turn() {
-            talaria_core::session::TurnState::Finished(
-                talaria_core::session::TurnOutcome::Completed,
-            )
-            | talaria_core::session::TurnState::Idle => {
-                let _ = self.terminal.finish_output_zone(0);
-                self.turn_zone_active = false;
-            }
-            talaria_core::session::TurnState::Finished(
-                talaria_core::session::TurnOutcome::Failed
-                | talaria_core::session::TurnOutcome::Interrupted,
-            ) => {
-                let _ = self.terminal.finish_output_zone(1);
-                self.turn_zone_active = false;
-            }
-            talaria_core::session::TurnState::Running => {}
+        if let Some(exit_code) = self
+            .turn_zone
+            .on_draw_state(state, self.replies.is_partial())
+        {
+            let _ = self.terminal.finish_output_zone(exit_code);
         }
     }
 
@@ -5076,7 +5206,9 @@ impl Screen for TuiScreen {
         self.config.ui.work_panel
     }
     fn seat_reporting(&self) -> bool {
-        self.config.herdr.report_state || self.terminal.features().tab_progress
+        self.config.herdr.report_state
+            || self.terminal.features().tab_progress
+            || self.terminal.features().semantic_prompts
     }
     fn menu_bar(&self) -> bool {
         self.config.ui.menu_bar
@@ -5112,7 +5244,7 @@ impl Screen for TuiScreen {
             } else {
                 let _ = self.terminal.finish_output_zone(1);
             }
-            self.turn_zone_active = false;
+            self.turn_zone.on_state_replaced();
             // The new source numbers its cells from the start again.
             self.reasoning_clock.follow_source(source_epoch);
         }
@@ -5573,6 +5705,11 @@ impl Screen for TuiScreen {
         let turn_elapsed = self
             .activity
             .turn(turn_running, view.now_ms, Instant::now());
+        // Record turn completion before workspace transitions or overlay early returns so
+        // queued scrollback chunks preserve each turn's real exit code.
+        if let Some(state) = view.state {
+            self.finish_turn_zone_if_done(state);
+        }
         if view.layout.workspace_enabled() || view.layout.menu_transient {
             let _ = self.terminal.enter_workspace();
         } else {
@@ -5965,9 +6102,6 @@ impl Screen for TuiScreen {
         );
         self.reasoning = view.layout.reasoning;
         self.sync_confirmation_focus(view, now);
-        if let Some(state) = view.state {
-            self.finish_turn_zone_if_done(state);
-        }
         if let Some(rewind) = &view.rewind {
             self.transcript_overlay_open = false;
             if !self.rewind_open {
@@ -6870,13 +7004,15 @@ impl Screen for TuiScreen {
             .in_force
             .cells(&self.captured, transcript_key.as_deref())
             .reasoning(self.reasoning, &self.reasoning_clock, now);
+        let mut in_turn = self.turn_zone.in_turn();
         let chunks = self.replies.final_lines_zoned(
             cells,
             &render,
             self.terminal.viewport().width,
-            &mut self.turn_zone_active,
+            &mut in_turn,
             None,
         );
+        self.turn_zone.on_committed_cells(cells, &chunks);
         self.commit_terminal_zoned(chunks);
         for id in cells.iter().filter_map(themed_cell_id) {
             self.captured.remove(&id);
@@ -7040,6 +7176,12 @@ impl Screen for TuiScreen {
     }
 
     fn report_seat(&mut self, state: SeatState) {
+        if let Some(exit_code) = self
+            .turn_zone
+            .on_seat_state(state, self.replies.is_partial())
+        {
+            let _ = self.terminal.finish_output_zone(exit_code);
+        }
         let _ = self.terminal.report_seat(state);
     }
 }
@@ -7075,7 +7217,7 @@ impl TuiScreen {
                 .iter()
                 .any(|chunk| chunk.zone == ScrollbackZone::Output)
             {
-                self.turn_zone_active = true;
+                self.turn_zone.on_closed_block_output();
             }
             self.commit_terminal_zoned(chunks);
         }
@@ -7096,9 +7238,17 @@ impl TuiScreen {
         if let Ok((cols, rows)) = terminal_size() {
             let _ = self.terminal.resize(cols, rows);
         }
-        let _ = self
-            .terminal
-            .reacquire(&mut || talaria_tui::terminal::probe_reacquire(PROBE_DEADLINE));
+        let mut bracketed_paste = None;
+        let _ = self.terminal.reacquire(&mut || {
+            let probed = talaria_tui::terminal::probe_reacquire_full(PROBE_DEADLINE)?;
+            bracketed_paste = Some(probed.bracketed_paste);
+            Ok(probed.reply)
+        });
+        if let Some(supported) = bracketed_paste {
+            self.terminal.set_bracketed_paste_supported(supported);
+        }
+        self.composer
+            .set_bracketed_paste(self.terminal.bracketed_paste_active());
         self.released.store(false, Ordering::SeqCst);
         if let Some(input) = &self.input {
             input.resume();
@@ -7461,7 +7611,8 @@ fn session(
         .map_or_else(Vec::new, ThemeFileSession::startup);
     let writer = hermes_client::record::flight();
     let guard = TerminalGuard::acquire_with_flight(writer.as_ref())?;
-    let probe = probe_startup(PROBE_DEADLINE)?;
+    let startup_probe = probe_startup_full(PROBE_DEADLINE)?;
+    let probe = startup_probe.reply;
     // Capture terminal detection once. The profile's saved background can override it.
     let look = Look {
         terminal: probe.colors,
@@ -7485,8 +7636,10 @@ fn session(
     let theme = Arc::new(resolved.theme);
     let size = terminal_size().map_err(TerminalError::Io)?;
     let term_env = std::env::var("TERM").ok();
-    let in_tmux = std::env::var_os("TMUX").is_some_and(|s| !s.is_empty());
-    let in_multiplexer = in_tmux || std::env::var_os("STY").is_some_and(|s| !s.is_empty());
+    let tmux_env = std::env::var_os("TMUX");
+    let sty_env = std::env::var_os("STY");
+    let in_tmux = tmux_env.as_deref().is_some_and(|s| !s.is_empty());
+    let in_multiplexer = env_multiplexer_present(tmux_env.as_deref(), sty_env.as_deref());
     let terminal_features = TerminalFeatures::resolve(
         term_env.as_deref(),
         in_multiplexer,
@@ -7494,6 +7647,7 @@ fn session(
     );
     let mut terminal = InlineTerminal::new(io::stdout(), size, LIVE_HEIGHT, probe, guard.link())
         .map_err(TerminalError::Io)?;
+    terminal.set_bracketed_paste_supported(startup_probe.bracketed_paste);
     terminal.set_features(terminal_features);
     terminal.set_status_reporting(config.herdr.report_state);
     terminal.set_inline_theme(inline_canvas, false);
@@ -7536,7 +7690,7 @@ fn session(
         workspace_source_epoch: 0,
         workspace_committed_cells: 0,
         replies: ReplyCommits::new(),
-        turn_zone_active: false,
+        turn_zone: TurnZoneTracker::default(),
         in_tmux,
         workspace_renderer: talaria_tui::workspace::Workspace::default(),
         providers: crate::providers_wiring::ProvidersWiring::new(),
@@ -9399,5 +9553,251 @@ mod tests {
         assert!(header.contains("‹U+202E›"), "{header}");
         assert!(!header.contains("foreground"), "{header}");
         assert!(!header.contains('\u{202e}'), "{header}");
+    }
+
+    #[test]
+    fn multiplexer_env_presence_suppresses_markers_even_when_empty() {
+        use std::ffi::OsStr;
+
+        assert!(!super::env_multiplexer_present(None, None));
+        assert!(super::env_multiplexer_present(Some(OsStr::new("")), None));
+        assert!(super::env_multiplexer_present(None, Some(OsStr::new(""))));
+        assert!(super::env_multiplexer_present(
+            Some(OsStr::new("/tmp/tmux-1000/default,123,0")),
+            None
+        ));
+
+        let features = talaria_tui::terminal::TerminalFeatures::resolve(
+            Some("xterm-256color"),
+            super::env_multiplexer_present(Some(OsStr::new("")), None),
+            true,
+        );
+        assert!(!features.semantic_prompts);
+        assert!(!features.tab_progress);
+    }
+
+    #[test]
+    fn turn_zone_tracker_handles_empty_error_interrupted_and_overlaid_turns() {
+        use std::io;
+        use std::sync::{Arc, Mutex};
+
+        use talaria_core::SeatState;
+        use talaria_core::session::{
+            AssistantCell, Cell, CellId, NoticeCell, NoticeKind, SessionId, SessionState, UserCell,
+        };
+        use talaria_tui::history::{PlainCellLines, ScrollbackZone, render_zoned_cells};
+        use talaria_tui::terminal::{InlineTerminal, ProbeReply, RestoreLink, TerminalFeatures};
+
+        #[derive(Clone, Default)]
+        struct Sink(Arc<Mutex<Vec<u8>>>);
+        impl io::Write for Sink {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let make_term = || {
+            let sink = Sink::default();
+            let mut term = InlineTerminal::new(
+                sink.clone(),
+                (80, 24),
+                2,
+                ProbeReply::default(),
+                RestoreLink::detached(),
+            )
+            .expect("terminal");
+            term.set_features(TerminalFeatures::resolve(
+                Some("xterm-ghostty"),
+                false,
+                true,
+            ));
+            sink.0.lock().unwrap().clear();
+            (term, sink)
+        };
+        let idle_state = SessionState::empty(SessionId::new("s-1"));
+        let user_cell = |id, text: &str| {
+            Cell::User(UserCell {
+                id: CellId::new(id),
+                text: text.to_owned(),
+                expanded_paste: None,
+            })
+        };
+        let notice_cell = |id, kind, text: &str| {
+            Cell::Notice(NoticeCell {
+                id: CellId::new(id),
+                kind,
+                text: text.to_owned(),
+                detail: None,
+                body: None,
+                refusal: false,
+            })
+        };
+        let assistant_cell = |id, text: &str| {
+            Cell::Assistant(AssistantCell {
+                id: CellId::new(id),
+                text: text.to_owned(),
+                sealed: true,
+                interim: false,
+                transformed: false,
+            })
+        };
+
+        // 1. Admitted prompt drawn while session still reports Idle stays in_turn; empty reply closes with 0.
+        let mut tracker = super::TurnZoneTracker::default();
+        let mut in_turn = tracker.in_turn();
+        let p = render_zoned_cells(
+            &[user_cell(1, "empty")],
+            &PlainCellLines,
+            80,
+            &mut in_turn,
+            None,
+        );
+        tracker.on_committed_cells(&[user_cell(1, "empty")], &p);
+        assert!(tracker.in_turn());
+        assert_eq!(tracker.on_draw_state(&idle_state, false), None);
+        assert!(
+            tracker.in_turn(),
+            "drawing while Idle before message.start must not clear the turn"
+        );
+        assert_eq!(tracker.on_seat_state(SeatState::Working, false), None);
+        assert_eq!(tracker.on_seat_state(SeatState::Done, false), Some(0));
+        assert!(!tracker.in_turn());
+
+        // 2. Error-only turn after Idle draw classifies error notice as Output and closes with 1.
+        let mut tracker = super::TurnZoneTracker::default();
+        let mut in_turn = tracker.in_turn();
+        let p = render_zoned_cells(
+            &[user_cell(1, "fail")],
+            &PlainCellLines,
+            80,
+            &mut in_turn,
+            None,
+        );
+        tracker.on_committed_cells(&[user_cell(1, "fail")], &p);
+        assert_eq!(tracker.on_draw_state(&idle_state, false), None);
+        assert_eq!(tracker.on_seat_state(SeatState::Working, false), None);
+        let mut in_turn = tracker.in_turn();
+        let err = notice_cell(2, NoticeKind::Error, "boom");
+        let err_chunks = render_zoned_cells(
+            std::slice::from_ref(&err),
+            &PlainCellLines,
+            80,
+            &mut in_turn,
+            None,
+        );
+        assert_eq!(err_chunks[0].zone, ScrollbackZone::Output);
+        tracker.on_committed_cells(std::slice::from_ref(&err), &err_chunks);
+        assert_eq!(tracker.on_seat_state(SeatState::Error, false), Some(1));
+        assert!(!tracker.in_turn());
+
+        // 3. Interrupted turn classifies interrupt notice as Output and closes with 1 on Idle.
+        let mut tracker = super::TurnZoneTracker::default();
+        let mut in_turn = tracker.in_turn();
+        let p = render_zoned_cells(
+            &[user_cell(1, "stop")],
+            &PlainCellLines,
+            80,
+            &mut in_turn,
+            None,
+        );
+        tracker.on_committed_cells(&[user_cell(1, "stop")], &p);
+        assert_eq!(tracker.on_seat_state(SeatState::Working, false), None);
+        let mut in_turn = tracker.in_turn();
+        let intr = notice_cell(2, NoticeKind::Diagnostic, "Interrupted.");
+        let intr_chunks = render_zoned_cells(
+            std::slice::from_ref(&intr),
+            &PlainCellLines,
+            80,
+            &mut in_turn,
+            None,
+        );
+        assert_eq!(intr_chunks[0].zone, ScrollbackZone::Output);
+        tracker.on_committed_cells(std::slice::from_ref(&intr), &intr_chunks);
+        assert_eq!(tracker.on_seat_state(SeatState::Idle, false), Some(1));
+        assert!(!tracker.in_turn());
+
+        // 4. Overlay open across failed turn 1 followed by succeeded turn 2 preserves exit 1 then 0.
+        let (mut term, sink) = make_term();
+        let mut tracker = super::TurnZoneTracker::default();
+        let p1_cell = user_cell(1, "turn 1");
+        let mut in_turn = tracker.in_turn();
+        let p1 = render_zoned_cells(
+            std::slice::from_ref(&p1_cell),
+            &PlainCellLines,
+            80,
+            &mut in_turn,
+            None,
+        );
+        tracker.on_committed_cells(std::slice::from_ref(&p1_cell), &p1);
+        term.commit_zoned(p1).expect("p1");
+        assert_eq!(tracker.on_seat_state(SeatState::Working, false), None);
+        term.open_overlay().expect("open /processes");
+        sink.0.lock().unwrap().clear();
+
+        let err_cell = notice_cell(2, NoticeKind::Error, "failed");
+        let mut in_turn = tracker.in_turn();
+        let err_chunks = render_zoned_cells(
+            std::slice::from_ref(&err_cell),
+            &PlainCellLines,
+            80,
+            &mut in_turn,
+            None,
+        );
+        tracker.on_committed_cells(std::slice::from_ref(&err_cell), &err_chunks);
+        term.commit_zoned(err_chunks).expect("err");
+        let code1 = tracker
+            .on_seat_state(SeatState::Error, false)
+            .expect("turn 1 exit code");
+        assert_eq!(code1, 1);
+        term.finish_output_zone(code1).expect("queue turn 1 exit");
+
+        let p2_cell = user_cell(3, "turn 2");
+        let mut in_turn = tracker.in_turn();
+        let p2 = render_zoned_cells(
+            std::slice::from_ref(&p2_cell),
+            &PlainCellLines,
+            80,
+            &mut in_turn,
+            None,
+        );
+        tracker.on_committed_cells(std::slice::from_ref(&p2_cell), &p2);
+        term.commit_zoned(p2).expect("p2");
+        assert_eq!(tracker.on_seat_state(SeatState::Working, false), None);
+        let r2_cell = assistant_cell(4, "succeeded");
+        let mut in_turn = tracker.in_turn();
+        let r2 = render_zoned_cells(
+            std::slice::from_ref(&r2_cell),
+            &PlainCellLines,
+            80,
+            &mut in_turn,
+            None,
+        );
+        tracker.on_committed_cells(std::slice::from_ref(&r2_cell), &r2);
+        term.commit_zoned(r2).expect("r2");
+        let code2 = tracker
+            .on_seat_state(SeatState::Done, false)
+            .expect("turn 2 exit code");
+        assert_eq!(code2, 0);
+        term.finish_output_zone(code2).expect("queue turn 2 exit");
+        term.close_overlay().expect("close /processes");
+
+        let flushed = sink.0.lock().unwrap().clone();
+        let d1 = flushed
+            .windows(b"\x1b]133;D;1\x07".len())
+            .position(|w| w == b"\x1b]133;D;1\x07")
+            .expect("turn 1 must emit D;1");
+        let a2 = flushed
+            .windows(b"\x1b]133;A\x07".len())
+            .position(|w| w == b"\x1b]133;A\x07")
+            .expect("turn 2 prompt must emit A");
+        let d2 = flushed
+            .windows(b"\x1b]133;D;0\x07".len())
+            .position(|w| w == b"\x1b]133;D;0\x07")
+            .expect("turn 2 must emit D;0");
+        assert!(d1 < a2 && a2 < d2, "expected D;1 < A < D;0");
     }
 }

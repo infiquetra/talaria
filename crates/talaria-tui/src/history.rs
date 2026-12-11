@@ -95,12 +95,19 @@ pub fn render_zoned_cells(
             });
         }
     }
-    if let Some(exit_code) = final_exit
-        && let Some(last) = chunks.last_mut()
-        && last.zone == ScrollbackZone::Output
-    {
-        last.zone = ScrollbackZone::OutputEnd { exit_code };
-        *in_turn = false;
+    if let Some(exit_code) = final_exit {
+        if let Some(last) = chunks.last_mut()
+            && last.zone == ScrollbackZone::Output
+        {
+            last.zone = ScrollbackZone::OutputEnd { exit_code };
+            *in_turn = false;
+        } else if *in_turn {
+            chunks.push(ZonedLines {
+                zone: ScrollbackZone::OutputEnd { exit_code },
+                lines: Vec::new(),
+            });
+            *in_turn = false;
+        }
     }
     chunks
 }

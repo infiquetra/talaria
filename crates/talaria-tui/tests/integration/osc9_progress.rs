@@ -276,3 +276,98 @@ fn suppressed_for_dumb_and_multiplexers_and_independent_of_7501_and_semantic_pro
         "OSC 9;4 must still emit when OSC 7501 and OSC 133 are disabled"
     );
 }
+
+#[test]
+fn panic_restore_racing_first_progress_write_still_clears_tab_progress() {
+    use std::io;
+    use std::sync::{Arc, Mutex, mpsc};
+    use std::thread;
+
+    struct PausingWriter {
+        stream: Arc<Mutex<Vec<u8>>>,
+        arm_pause: Arc<Mutex<bool>>,
+        entered_tx: Mutex<Option<mpsc::SyncSender<()>>>,
+        resume_rx: Mutex<Option<mpsc::Receiver<()>>>,
+    }
+
+    impl io::Write for PausingWriter {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.stream.lock().unwrap().extend_from_slice(buf);
+            if *self.arm_pause.lock().unwrap() && contains_bytes(buf, PROGRESS_WORKING) {
+                *self.arm_pause.lock().unwrap() = false;
+                if let Some(tx) = self.entered_tx.lock().unwrap().take() {
+                    let _ = tx.send(());
+                }
+                if let Some(rx) = self.resume_rx.lock().unwrap().take() {
+                    let _ = rx.recv();
+                }
+            }
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let stream = Arc::new(Mutex::new(Vec::new()));
+    let arm_pause = Arc::new(Mutex::new(false));
+    let (entered_tx, entered_rx) = mpsc::sync_channel(0);
+    let (resume_tx, resume_rx) = mpsc::sync_channel(0);
+
+    let link = RestoreLink::detached();
+    let writer = PausingWriter {
+        stream: Arc::clone(&stream),
+        arm_pause: Arc::clone(&arm_pause),
+        entered_tx: Mutex::new(Some(entered_tx)),
+        resume_rx: Mutex::new(Some(resume_rx)),
+    };
+    let mut term = InlineTerminal::new(writer, (80, 24), 2, ProbeReply::default(), link.clone())
+        .expect("inline terminal");
+    term.set_features(TerminalFeatures::resolve(
+        Some("xterm-ghostty"),
+        false,
+        true,
+    ));
+    stream.lock().unwrap().clear();
+    *arm_pause.lock().unwrap() = true;
+
+    let panic_link = link.clone();
+    let panic_stream = Arc::clone(&stream);
+    let panic_thread = thread::spawn(move || {
+        // Wait until the very first OSC 9;4;3 working bytes have been written and paused in flight.
+        entered_rx.recv().expect("writer entered progress write");
+        let mut panic_bytes = Vec::new();
+        assert!(
+            panic_link.restore_on_panic(&mut panic_bytes),
+            "panic restore must run during the in-flight progress write"
+        );
+        panic_stream.lock().unwrap().extend_from_slice(&panic_bytes);
+        resume_tx.send(()).expect("resume paused writer");
+        panic_bytes
+    });
+
+    term.report_seat(SeatState::Working)
+        .expect("in-flight progress write");
+    let panic_bytes = panic_thread.join().expect("panic thread");
+    assert!(
+        contains_bytes(&panic_bytes, PROGRESS_CLEAR),
+        "panic restore racing first progress write must emit OSC 9;4;0: {panic_bytes:?}"
+    );
+
+    // Subsequent clean restore is a no-op, and the combined output ends cleared (never stranded in working).
+    term.restore().expect("clean restore after panic");
+    let combined = stream.lock().unwrap().clone();
+    let last_working = combined
+        .windows(PROGRESS_WORKING.len())
+        .rposition(|w| w == PROGRESS_WORKING)
+        .expect("working bytes were written");
+    let last_clear = combined
+        .windows(PROGRESS_CLEAR.len())
+        .rposition(|w| w == PROGRESS_CLEAR)
+        .expect("clear bytes must follow working bytes");
+    assert!(
+        last_clear > last_working,
+        "terminal stream must end with OSC 9;4;0 after racing panic restore: {combined:?}"
+    );
+}

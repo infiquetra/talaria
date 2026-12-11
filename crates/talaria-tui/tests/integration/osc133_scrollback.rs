@@ -462,3 +462,337 @@ fn startup_notices_stay_plain_and_multi_turn_batches_close_each_turn() {
     assert!(!idle.drew && idle.bytes == 0);
     assert!(sink.take().is_empty());
 }
+
+#[test]
+fn zero_row_output_zones_emit_c_and_d_for_empty_reply_error_and_interrupt() {
+    let features = TerminalFeatures::resolve(Some("xterm-ghostty"), false, true);
+
+    // 1. Successful empty reply (no assistant text): A B C D;0.
+    let (mut term, sink) = make_terminal(features);
+    let mut in_turn = false;
+    let prompt = render_zoned_cells(
+        &[user(1, "empty reply please")],
+        &MarkdownCells,
+        80,
+        &mut in_turn,
+        None,
+    );
+    assert!(in_turn, "prompt must keep turn active until completion");
+    term.commit_zoned(prompt).expect("commit prompt");
+    term.finish_output_zone(0).expect("finish empty reply");
+    let bytes = sink.take();
+    assert_eq!(count_seq(&bytes, PROMPT_START), 1);
+    assert_eq!(count_seq(&bytes, PROMPT_END), 1);
+    assert_eq!(count_seq(&bytes, OUTPUT_START), 1);
+    assert_eq!(count_seq(&bytes, OUTPUT_OK), 1);
+    assert_eq!(count_seq(&bytes, OUTPUT_ERR), 0);
+    let b = find_seq(&bytes, PROMPT_END).unwrap();
+    let c = find_seq(&bytes, OUTPUT_START).unwrap();
+    let d = find_seq(&bytes, OUTPUT_OK).unwrap();
+    assert!(b < c && c < d, "expected B < C < D;0");
+
+    // 2. Zero-row interruption or failure without text: A B C D;1.
+    let (mut term, sink) = make_terminal(features);
+    let mut in_turn = false;
+    let prompt = render_zoned_cells(
+        &[user(1, "stop immediately")],
+        &MarkdownCells,
+        80,
+        &mut in_turn,
+        Some(1),
+    );
+    assert!(
+        !in_turn,
+        "final_exit closes in_turn even without output rows"
+    );
+    term.commit_zoned(prompt)
+        .expect("commit prompt + empty end");
+    let bytes = sink.take();
+    assert_eq!(count_seq(&bytes, PROMPT_START), 1);
+    assert_eq!(count_seq(&bytes, PROMPT_END), 1);
+    assert_eq!(count_seq(&bytes, OUTPUT_START), 1);
+    assert_eq!(count_seq(&bytes, OUTPUT_ERR), 1);
+    assert_eq!(count_seq(&bytes, OUTPUT_OK), 0);
+
+    // 3. Error notice and interrupted notice while in_turn stays true classify as Output.
+    for (kind, text) in [
+        (NoticeKind::Error, "Provider failed."),
+        (NoticeKind::Diagnostic, "Interrupted."),
+    ] {
+        let (mut term, sink) = make_terminal(features);
+        let mut in_turn = false;
+        let prompt = render_zoned_cells(
+            &[user(1, "run turn")],
+            &MarkdownCells,
+            80,
+            &mut in_turn,
+            None,
+        );
+        assert!(in_turn);
+        let notice_chunks = render_zoned_cells(
+            &[notice(2, kind, text)],
+            &MarkdownCells,
+            80,
+            &mut in_turn,
+            None,
+        );
+        assert_eq!(notice_chunks.len(), 1);
+        assert_eq!(notice_chunks[0].zone, ScrollbackZone::Output);
+        term.commit_zoned(prompt).expect("prompt");
+        term.commit_zoned(notice_chunks).expect("notice");
+        term.finish_output_zone(1).expect("finish");
+        let bytes = sink.take();
+        assert_eq!(count_seq(&bytes, PROMPT_START), 1);
+        assert_eq!(count_seq(&bytes, PROMPT_END), 1);
+        assert_eq!(count_seq(&bytes, OUTPUT_START), 1);
+        assert_eq!(count_seq(&bytes, OUTPUT_ERR), 1);
+        assert_eq!(count_seq(&bytes, OUTPUT_OK), 0);
+        let c = find_seq(&bytes, OUTPUT_START).unwrap();
+        let body = find_seq(&bytes, text.as_bytes()).unwrap();
+        let d = find_seq(&bytes, OUTPUT_ERR).unwrap();
+        assert!(c < body && body < d);
+    }
+}
+
+#[test]
+fn overlay_open_across_failed_turn_and_succeeded_turn_preserves_exit_codes_1_then_0() {
+    let features = TerminalFeatures::resolve(Some("xterm-ghostty"), false, true);
+    let (mut term, sink) = make_terminal(features);
+    let mut commits = ReplyCommits::new();
+    let mut in_turn = false;
+
+    // Turn 1 starts inline and streams one closed paragraph into scrollback.
+    let p1 = commits.final_lines_zoned(
+        &[user(1, "first prompt")],
+        &MarkdownCells,
+        80,
+        &mut in_turn,
+        None,
+    );
+    term.commit_zoned(p1).expect("commit p1");
+    let early = commits.before_frame_zoned(
+        &[assistant(
+            2,
+            "First paragraph.\n\nSecond paragraph.\n",
+            false,
+        )],
+        0,
+        true,
+        &MarkdownCells,
+        80,
+    );
+    term.commit_zoned(early).expect("commit early");
+    let before_overlay = sink.take();
+    assert_eq!(count_seq(&before_overlay, PROMPT_START), 1);
+    assert_eq!(count_seq(&before_overlay, OUTPUT_START), 1);
+    assert_eq!(count_seq(&before_overlay, OUTPUT_OK), 0);
+    assert_eq!(count_seq(&before_overlay, OUTPUT_ERR), 0);
+
+    // Open an overlay (such as `/processes`) while Turn 1 fails and queued Turn 2 succeeds.
+    term.open_overlay().expect("open overlay");
+    sink.take();
+
+    let rest_and_err = commits.final_lines_zoned(
+        &[
+            assistant(2, "First paragraph.\n\nSecond paragraph.\n", true),
+            notice(3, NoticeKind::Error, "Turn 1 failed."),
+        ],
+        &MarkdownCells,
+        80,
+        &mut in_turn,
+        None,
+    );
+    term.commit_zoned(rest_and_err).expect("queue turn 1 end");
+    term.finish_output_zone(1).expect("queue turn 1 exit=1");
+    in_turn = false;
+
+    let p2 = commits.final_lines_zoned(
+        &[user(4, "second prompt")],
+        &MarkdownCells,
+        80,
+        &mut in_turn,
+        None,
+    );
+    term.commit_zoned(p2).expect("queue p2");
+    let r2 = commits.final_lines_zoned(
+        &[assistant(5, "Second answer.", true)],
+        &MarkdownCells,
+        80,
+        &mut in_turn,
+        None,
+    );
+    term.commit_zoned(r2).expect("queue r2");
+    term.finish_output_zone(0).expect("queue turn 2 exit=0");
+    assert!(
+        sink.take().is_empty(),
+        "no OSC 133 bytes may be written while overlay is open"
+    );
+
+    // Closing the overlay must emit D;1 for Turn 1 followed by A B C D;0 for Turn 2.
+    term.close_overlay().expect("close overlay");
+    let after_close = sink.take();
+    assert_eq!(
+        count_seq(&after_close, OUTPUT_ERR),
+        1,
+        "turn 1 must close with D;1"
+    );
+    assert_eq!(
+        count_seq(&after_close, OUTPUT_OK),
+        1,
+        "turn 2 must close with D;0"
+    );
+    assert_eq!(count_seq(&after_close, PROMPT_START), 1);
+    assert_eq!(count_seq(&after_close, OUTPUT_START), 1);
+    let d1 = find_seq(&after_close, OUTPUT_ERR).unwrap();
+    let a2 = find_seq(&after_close, PROMPT_START).unwrap();
+    let d2 = find_seq(&after_close, OUTPUT_OK).unwrap();
+    assert!(
+        d1 < a2 && a2 < d2,
+        "expected turn 1 D;1 ({d1}) < turn 2 A ({a2}) < turn 2 D;0 ({d2})"
+    );
+}
+
+#[test]
+fn restore_and_panic_restore_close_open_output_zone_and_pending_prompt_as_interrupted() {
+    let features = TerminalFeatures::resolve(Some("xterm-ghostty"), false, true);
+
+    // 1. Clean /quit restore while a streaming reply has opened OSC 133;C emits OSC 133;D;1.
+    let (mut term, sink) = make_terminal(features);
+    let mut commits = ReplyCommits::new();
+    let mut in_turn = false;
+    let prompt = commits.final_lines_zoned(
+        &[user(1, "stream this")],
+        &MarkdownCells,
+        80,
+        &mut in_turn,
+        None,
+    );
+    term.commit_zoned(prompt).expect("prompt");
+    let partial = commits.before_frame_zoned(
+        &[assistant(
+            2,
+            "First paragraph.\n\nSecond paragraph.\n",
+            false,
+        )],
+        0,
+        true,
+        &MarkdownCells,
+        80,
+    );
+    term.commit_zoned(partial).expect("partial");
+    let streamed = sink.take();
+    assert_eq!(count_seq(&streamed, OUTPUT_START), 1);
+    assert_eq!(count_seq(&streamed, OUTPUT_ERR), 0);
+
+    term.restore().expect("restore during streaming");
+    let restored = sink.take();
+    assert_eq!(
+        count_seq(&restored, OUTPUT_ERR),
+        1,
+        "restore during open output zone must emit OSC 133;D;1: {restored:?}"
+    );
+
+    // 2. Clean restore while only prompt A/B was emitted closes with zero-row C + D;1.
+    let (mut term, sink) = make_terminal(features);
+    let mut in_turn = false;
+    let prompt = render_zoned_cells(
+        &[user(1, "quit before reply")],
+        &MarkdownCells,
+        80,
+        &mut in_turn,
+        None,
+    );
+    term.commit_zoned(prompt).expect("prompt");
+    sink.take();
+    term.restore().expect("restore with pending prompt");
+    let restored = sink.take();
+    assert_eq!(count_seq(&restored, OUTPUT_START), 1);
+    assert_eq!(count_seq(&restored, OUTPUT_ERR), 1);
+    assert!(find_seq(&restored, OUTPUT_START).unwrap() < find_seq(&restored, OUTPUT_ERR).unwrap());
+
+    // 3. Panic restore while output zone is open emits OSC 133;D;1.
+    let link = RestoreLink::detached();
+    let sink = ByteSink::default();
+    let mut term = InlineTerminal::new(
+        sink.clone(),
+        (80, 24),
+        2,
+        probe(false, false, Some((0, 23))),
+        link.clone(),
+    )
+    .expect("inline terminal");
+    term.set_features(features);
+    sink.take();
+    let mut in_turn = false;
+    let chunks = render_zoned_cells(
+        &[user(1, "panic mid-stream"), assistant(2, "half", false)],
+        &MarkdownCells,
+        80,
+        &mut in_turn,
+        None,
+    );
+    term.commit_zoned(chunks).expect("commit");
+    sink.take();
+    let mut panic_bytes = Vec::new();
+    assert!(link.restore_on_panic(&mut panic_bytes));
+    assert_eq!(
+        count_seq(&panic_bytes, OUTPUT_ERR),
+        1,
+        "panic restore during open output zone must emit OSC 133;D;1: {panic_bytes:?}"
+    );
+
+    // 4. Clean restore after a properly closed turn emits zero extra OSC 133 bytes.
+    let (mut term, sink) = make_terminal(features);
+    let mut in_turn = false;
+    let chunks = render_zoned_cells(
+        &[user(1, "done"), assistant(2, "ok", true)],
+        &MarkdownCells,
+        80,
+        &mut in_turn,
+        Some(0),
+    );
+    term.commit_zoned(chunks).expect("commit closed turn");
+    sink.take();
+    term.restore().expect("restore after closed turn");
+    assert_eq!(count_seq(&sink.take(), b"\x1b]133;"), 0);
+}
+
+#[test]
+fn covered_finish_output_zone_tracks_pending_zone_incrementally_across_many_chunks() {
+    let features = TerminalFeatures::resolve(Some("xterm-ghostty"), false, true);
+    let (mut term, sink) = make_terminal(features);
+    term.open_overlay().expect("open overlay");
+    sink.take();
+
+    let mut in_turn = false;
+    let prompt = render_zoned_cells(
+        &[user(1, "long turn")],
+        &MarkdownCells,
+        80,
+        &mut in_turn,
+        None,
+    );
+    term.commit_zoned(prompt).expect("queue prompt");
+    for i in 0..200 {
+        let chunk = render_zoned_cells(
+            &[assistant(i + 2, &format!("chunk {i}"), true)],
+            &MarkdownCells,
+            80,
+            &mut in_turn,
+            None,
+        );
+        term.commit_zoned(chunk).expect("queue output chunk");
+    }
+    // Repeated redraw finishes while covered must remain O(1) and emit only one end marker.
+    for _ in 0..200 {
+        term.finish_output_zone(1).expect("finish while covered");
+    }
+    assert!(sink.take().is_empty());
+
+    term.close_overlay().expect("close overlay");
+    let flushed = sink.take();
+    assert_eq!(count_seq(&flushed, PROMPT_START), 1);
+    assert_eq!(count_seq(&flushed, OUTPUT_START), 1);
+    assert_eq!(count_seq(&flushed, OUTPUT_ERR), 1);
+    assert_eq!(count_seq(&flushed, OUTPUT_OK), 0);
+}
