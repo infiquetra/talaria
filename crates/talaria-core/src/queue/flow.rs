@@ -99,7 +99,19 @@ pub(crate) fn session_info(
     replay_epoch: Option<&str>,
     seq: Option<u64>,
 ) -> Vec<Effect> {
+    let held = payload.get("queue_held").and_then(Value::as_bool);
     if payload.get("pending").is_none_or(Value::is_null) {
+        if let Some(held) = held
+            && let Ok(info) = SessionInfoFrame::from_payload(payload)
+        {
+            let (epoch, seq) = match (replay_epoch, seq) {
+                (Some(epoch), Some(seq)) if !epoch.is_empty() => (epoch, seq),
+                _ => ("", 0),
+            };
+            if state.queue.apply_held_fanout(&info, held, epoch, seq) {
+                return reconcile_in_flight(state);
+            }
+        }
         return Vec::new();
     }
     let Ok(info) = SessionInfoFrame::from_payload(payload) else {
@@ -129,6 +141,9 @@ pub(crate) fn session_info(
     let delta = state.queue.apply_fanout(&info, epoch, seq);
     if !delta.applied {
         return Vec::new();
+    }
+    if let Some(held) = held {
+        state.queue.set_held(held);
     }
     for row in &delta.started {
         draw_started_row(state, row);
@@ -411,6 +426,17 @@ pub(crate) fn on_event(state: &mut SessionState, event: &Event) -> Vec<Effect> {
             on_unknown(state, action, admission_id, submission_id)
         }
         Event::SteerResult(result) => on_steer_result(state, result),
+        Event::QueueResumed => {
+            if state
+                .queue
+                .in_flight
+                .as_ref()
+                .is_some_and(|call| call.action == QueueAction::Resume)
+            {
+                state.queue.in_flight = None;
+            }
+            Vec::new()
+        }
         Event::QueueReconcileDue {
             action,
             submission_id,
@@ -482,7 +508,7 @@ fn on_result(
             on_steer_queued_receipt(state, &id);
             Vec::new()
         }
-        QueueAction::SteerText => Vec::new(),
+        QueueAction::SteerText | QueueAction::Resume => Vec::new(),
     }
 }
 
@@ -859,7 +885,7 @@ fn on_refused(
             stop_plan(state, true);
             Vec::new()
         }
-        QueueAction::Remove | QueueAction::Discard | QueueAction::Steer => {
+        QueueAction::Remove | QueueAction::Discard | QueueAction::Steer | QueueAction::Resume => {
             state.queue.in_flight = None;
             // A row that started or was lost stays in the queue until the next fanout says so.
             note(state, kind, text);
@@ -1271,6 +1297,17 @@ fn reconcile_in_flight(state: &mut SessionState) -> Vec<Effect> {
                     state,
                     NoticeKind::Warning,
                     notices::STEER_RETURNED.to_string(),
+                );
+            }
+            Vec::new()
+        }
+        QueueAction::Resume => {
+            state.queue.in_flight = None;
+            if state.queue.held() {
+                note(
+                    state,
+                    NoticeKind::Warning,
+                    notices::RESUME_UNCONFIRMED.to_string(),
                 );
             }
             Vec::new()

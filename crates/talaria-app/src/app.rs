@@ -1724,6 +1724,7 @@ impl AppState {
         copy.client_voice_config = self.client_voice_config.clone();
         copy.client_voice_worker = self.client_voice_worker.clone();
         copy.remote_gateway = self.remote_gateway;
+        copy.attachments.set_remote_gateway(self.remote_gateway);
         copy.remote_host = self.remote_host.clone();
         copy.connection_generation = self.connection_generation;
         copy.opened = self.opened.clone();
@@ -1749,6 +1750,7 @@ impl AppState {
     /// the gateway machine, so a remote attachment must refuse it.
     pub fn attached_to_remote_gateway(&mut self) {
         self.remote_gateway = true;
+        self.attachments.set_remote_gateway(true);
     }
 
     /// Select the configured backend for a newly started application.
@@ -7211,7 +7213,8 @@ fn route(
             | Effect::ReplaceQueued { .. }
             | Effect::SteerQueued { .. }
             | Effect::Steer { .. }
-            | Effect::ResolveUnknown { .. } => effects.push(AppEffect::Queue(effect)),
+            | Effect::ResolveUnknown { .. }
+            | Effect::ResumeQueue { .. } => effects.push(AppEffect::Queue(effect)),
             Effect::Background(effect) => {
                 if let Some(session_id) = state
                     .opened
@@ -7763,7 +7766,7 @@ fn user_action(state: &mut AppState, action: UserAction) -> Vec<AppEffect> {
                     ),
                 );
             }
-            if state.interrupting {
+            if state.interrupting || reclaimed_foreground(state).is_some() {
                 return Vec::new();
             }
             reduce(state, Event::Interrupt)
@@ -7799,7 +7802,7 @@ fn user_action(state: &mut AppState, action: UserAction) -> Vec<AppEffect> {
             let Some(opened) = state
                 .opened
                 .as_ref()
-                .filter(|opened| opened.session_id == session_id)
+                .filter(|opened| opened.session_id == session_id && !opened.state.reclaimed())
             else {
                 return Vec::new();
             };
@@ -7854,8 +7857,16 @@ fn user_action(state: &mut AppState, action: UserAction) -> Vec<AppEffect> {
                 None,
             )
         }
-        UserAction::CorrectApproval { key, text } => correct_approval(state, key, text),
+        UserAction::CorrectApproval { key, text } => {
+            if reclaimed_foreground(state).is_some() {
+                return Vec::new();
+            }
+            correct_approval(state, key, text)
+        }
         UserAction::Approve { key, choice, note } => {
+            if reclaimed_foreground(state).is_some() {
+                return Vec::new();
+            }
             if state
                 .corrections
                 .get(&key)
@@ -7878,24 +7889,34 @@ fn user_action(state: &mut AppState, action: UserAction) -> Vec<AppEffect> {
             );
             route(state, produced, note)
         }
-        UserAction::Clarify { key, answer } => reduce(state, Event::AnswerClarify { key, answer }),
-        UserAction::UsageLimit { confirm } => usage_limit_answer(state, confirm),
-        UserAction::Masked { target, value } => match target {
-            MaskedTarget::Recovered { request_id } => {
-                if state.opened.as_ref().is_some_and(|opened| {
-                    opened.state.open_prompts().any(|prompt| {
-                        prompt.kind == PromptKind::ServerRequest
-                            && prompt.state == PromptState::Open
-                            && prompt.key.prompt_id == request_id
-                    })
-                }) {
-                    vec![PromptService::answer_recovered(&request_id, value)]
-                } else {
-                    Vec::new()
-                }
+        UserAction::Clarify { key, answer } => {
+            if reclaimed_foreground(state).is_some() {
+                return Vec::new();
             }
-            MaskedTarget::Live(target) => vec![AppEffect::AnswerMasked { target, value }],
-        },
+            reduce(state, Event::AnswerClarify { key, answer })
+        }
+        UserAction::UsageLimit { confirm } => usage_limit_answer(state, confirm),
+        UserAction::Masked { target, value } => {
+            if reclaimed_foreground(state).is_some() {
+                return Vec::new();
+            }
+            match target {
+                MaskedTarget::Recovered { request_id } => {
+                    if state.opened.as_ref().is_some_and(|opened| {
+                        opened.state.open_prompts().any(|prompt| {
+                            prompt.kind == PromptKind::ServerRequest
+                                && prompt.state == PromptState::Open
+                                && prompt.key.prompt_id == request_id
+                        })
+                    }) {
+                        vec![PromptService::answer_recovered(&request_id, value)]
+                    } else {
+                        Vec::new()
+                    }
+                }
+                MaskedTarget::Live(target) => vec![AppEffect::AnswerMasked { target, value }],
+            }
+        }
         UserAction::Notice(text) => {
             let notice = notice_lines(&text);
             if let Some(board) = &mut state.kanban {
@@ -10148,6 +10169,21 @@ fn submit_line(state: &mut AppState, text: String) -> Vec<AppEffect> {
             Err(reason) => vec![notice_lines(&reason), AppEffect::LoadDraft(text)],
         };
     }
+    if matches!(slash_line(&text), Slash::Quit) {
+        state.quitting = true;
+        return vec![AppEffect::Quit];
+    }
+    if let Some(session_id) = reclaimed_foreground(state) {
+        return vec![
+            AppEffect::LoadDraft(text),
+            AppEffect::Recover(hermes_client::replay::ReplayGap {
+                session_id,
+                reason: hermes_client::replay::GapReason::SnapshotRequired,
+                latest_seq: None,
+                replay_epoch: None,
+            }),
+        ];
+    }
     match classify(&text) {
         Submission::ShellEmpty => {
             return local_notice(state, Event::ShellEmpty, SHELL_EMPTY_HINT, text);
@@ -10438,7 +10474,11 @@ fn correct_approval(state: &mut AppState, key: PromptKey, text: String) -> Vec<A
         launch_id: state.launch_id.clone(),
         counter: Arc::clone(&state.counter),
     };
-    let Some(opened) = state.opened.as_mut() else {
+    let Some(opened) = state
+        .opened
+        .as_mut()
+        .filter(|opened| !opened.state.reclaimed())
+    else {
         return Vec::new();
     };
     // The text is sent as typed. Paste labels and the composer's draft belong to the composer.
@@ -10677,7 +10717,11 @@ fn deny_after_correction(state: &mut AppState, key: &PromptKey, asked: bool) -> 
     {
         return Vec::new();
     }
-    let Some(opened) = state.opened.as_mut() else {
+    let Some(opened) = state
+        .opened
+        .as_mut()
+        .filter(|opened| !opened.state.reclaimed())
+    else {
         return Vec::new();
     };
     let produced = talaria_core::session::update(
@@ -11232,7 +11276,11 @@ fn queue_intent(state: &mut AppState, mut intent: QueueIntent) -> Vec<AppEffect>
         launch_id: state.launch_id.clone(),
         counter: Arc::clone(&state.counter),
     };
-    let Some(opened) = state.opened.as_mut() else {
+    let Some(opened) = state
+        .opened
+        .as_mut()
+        .filter(|opened| !opened.state.reclaimed())
+    else {
         return Vec::new();
     };
     if !opened.state.queue.busy()
@@ -11590,6 +11638,36 @@ fn is_open_session(state: &AppState, session_id: &str) -> bool {
         .is_some_and(|opened| opened.session_id == session_id)
 }
 
+fn reclaimed_foreground(state: &AppState) -> Option<String> {
+    let opened = state.opened.as_ref()?;
+    opened.state.reclaimed().then(|| opened.session_id.clone())
+}
+
+fn bind_reclaimed_session(raw: &mut Value) {
+    if raw.get("type").and_then(Value::as_str) != Some("session.reclaimed") {
+        return;
+    }
+    if raw
+        .get("session_id")
+        .and_then(Value::as_str)
+        .is_some_and(|id| !id.trim().is_empty())
+    {
+        return;
+    }
+    let Some(target) = raw
+        .pointer("/payload/session_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned)
+    else {
+        return;
+    };
+    if let Some(object) = raw.as_object_mut() {
+        object.insert("session_id".to_owned(), Value::String(target));
+    }
+}
+
 fn link_event(state: &mut AppState, event: LinkEvent) -> Vec<AppEffect> {
     let now_ms = state.now_ms;
     match event {
@@ -11748,6 +11826,7 @@ fn link_event(state: &mut AppState, event: LinkEvent) -> Vec<AppEffect> {
             }
             Inbound::Event(mut inbound) => {
                 bind_approval_cancelled_session(&mut inbound.raw);
+                bind_reclaimed_session(&mut inbound.raw);
                 let mut request_cancel = request_cancel_effect(&inbound.frame);
                 if state.pending_switch.as_ref().is_some_and(|target| {
                     target.profile == state.profile
@@ -11953,6 +12032,8 @@ fn link_event(state: &mut AppState, event: LinkEvent) -> Vec<AppEffect> {
                 let cells_before = opened.state.cells().len();
                 let produced =
                     apply_inbound(&mut opened.state, &session_id, inbound.frame, inbound.raw);
+                let foreground_reclaimed =
+                    type_name == "session.reclaimed" && opened.state.reclaimed();
                 // Only the notice this failed completion added can open the card.
                 let limit_card = (completed
                     && payload.get("status").and_then(Value::as_str) == Some("error"))
@@ -11983,7 +12064,7 @@ fn link_event(state: &mut AppState, event: LinkEvent) -> Vec<AppEffect> {
                     card.session_id = session_id.clone();
                     state.usage_limit_offers += 1;
                     state.usage_limit_owner = Some(crate::usage_limit::UsageLimitOwner {
-                        session: row,
+                        session: row.clone(),
                         offer: state.usage_limit_offers,
                     });
                     state.usage_limit = Some(card);
@@ -11995,6 +12076,22 @@ fn link_event(state: &mut AppState, event: LinkEvent) -> Vec<AppEffect> {
                 {
                     state.usage_limit = None;
                     state.usage_limit_owner = None;
+                }
+                if foreground_reclaimed {
+                    state.masked.clear();
+                    if state
+                        .usage_limit_owner
+                        .as_ref()
+                        .is_some_and(|owner| owner.session == row)
+                    {
+                        state.usage_limit = None;
+                        state.usage_limit_owner = None;
+                    }
+                    for pending in state.corrections.values_mut() {
+                        if pending.op.origin == row {
+                            pending.retired = true;
+                        }
+                    }
                 }
                 effects.extend(route(state, produced, None));
                 // The move's fences and the folder come from this session's own events (#237).

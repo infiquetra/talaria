@@ -212,6 +212,7 @@ pub struct AttachmentsState {
     clipboard_hint_shown: bool,
     home: PathBuf,
     workspace: PathBuf,
+    remote: bool,
 }
 
 impl AttachmentsState {
@@ -229,12 +230,18 @@ impl AttachmentsState {
             clipboard_hint_shown: false,
             home: PathBuf::from("~"),
             workspace: PathBuf::new(),
+            remote: false,
         }
     }
 
     /// Supply the operating-system home from application startup.
     pub fn set_home(&mut self, home: PathBuf) {
         self.home = home;
+    }
+
+    /// Record whether `@file` references name paths on a remote gateway.
+    pub fn set_remote_gateway(&mut self, remote: bool) {
+        self.remote = remote;
     }
 
     /// Supply the folder `@file` references are resolved against.
@@ -290,7 +297,12 @@ impl AttachmentsState {
                 Action::CompletionAccept | Action::Submit if self.mention.has_items() => {
                     let selected = self.mention.selected().map(|item| item.text.clone());
                     let refused = selected.is_some_and(|text| {
-                        file_reference_is_credential(&text, &self.workspace, &self.home)
+                        file_reference_is_credential(
+                            &text,
+                            &self.workspace,
+                            &self.home,
+                            self.remote,
+                        )
                     });
                     if refused {
                         self.mention.close();
@@ -692,11 +704,11 @@ impl AttachmentsState {
 
     /// Expand the text for a submission route that does not carry attachment metadata.
     pub fn expand_pastes<'a>(&self, draft: &'a str) -> Result<Cow<'a, str>, String> {
-        if file_reference_is_credential(draft, &self.workspace, &self.home) {
+        if file_reference_is_credential(draft, &self.workspace, &self.home, self.remote) {
             return Err(CREDENTIAL_FILE.to_owned());
         }
         let expanded = self.chips.expand_pastes(draft).map_err(expand_notice)?;
-        if file_reference_is_credential(&expanded, &self.workspace, &self.home) {
+        if file_reference_is_credential(&expanded, &self.workspace, &self.home, self.remote) {
             return Err(CREDENTIAL_FILE.to_owned());
         }
         Ok(expanded)
@@ -704,11 +716,11 @@ impl AttachmentsState {
 
     /// Expand the draft. The error is the notice and the draft stays.
     pub fn on_submit(&mut self, draft: &str) -> Result<Expanded, String> {
-        if file_reference_is_credential(draft, &self.workspace, &self.home) {
+        if file_reference_is_credential(draft, &self.workspace, &self.home, self.remote) {
             return Err(CREDENTIAL_FILE.to_owned());
         }
         let expanded = self.chips.expand(draft).map_err(expand_notice)?;
-        if file_reference_is_credential(&expanded.text, &self.workspace, &self.home) {
+        if file_reference_is_credential(&expanded.text, &self.workspace, &self.home, self.remote) {
             return Err(CREDENTIAL_FILE.to_owned());
         }
         self.mention.close();
@@ -1197,7 +1209,7 @@ fn inspect_file(
     home: &Path,
 ) -> Result<(std::fs::File, PathBuf), String> {
     let target = std::fs::canonicalize(path).map_err(|_| unreadable(path))?;
-    if credential_path(path, home) || credential_path(&target, home) {
+    if credential_path(path, home, true) || credential_path(&target, home, true) {
         return Err(CREDENTIAL_FILE.to_owned());
     }
     if !metadata.is_file() {
@@ -1228,7 +1240,7 @@ fn inspect_file(
 
 fn verify_target(path: &Path, expected: &Path, home: &Path) -> Result<(), String> {
     let target = std::fs::canonicalize(path).map_err(|_| unreadable(path))?;
-    if credential_path(&target, home) {
+    if credential_path(&target, home, true) {
         return Err(CREDENTIAL_FILE.to_owned());
     }
     if target != expected {
@@ -1249,16 +1261,13 @@ fn absolute_path(path: &Path, folder: &Path, home: &Path) -> PathBuf {
     expanded.components().collect()
 }
 
-fn credential_path(path: &Path, home: &Path) -> bool {
+fn credential_path(path: &Path, home: &Path, follow_symlinks: bool) -> bool {
     let path = normalize_path(path);
     if env_or_private_key_name(&path) {
         return true;
     }
     let home = normalize_path(home);
-    let canonical_home = std::fs::canonicalize(&home).unwrap_or_else(|_| home.clone());
-    let hermes = std::env::var_os("HERMES_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| home.join(".hermes"));
+    let hermes = hermes_client::default_home();
     let hermes = if hermes.is_absolute() {
         hermes
     } else {
@@ -1266,11 +1275,18 @@ fn credential_path(path: &Path, home: &Path) -> bool {
             .map(|cwd| cwd.join(&hermes))
             .unwrap_or(hermes)
     };
-    let homes = [home, canonical_home];
-    if homes.iter().any(|home| home_credential(&path, home)) {
+    let home_hermes = home.join(".hermes");
+    if home_credential(&path, &home, follow_symlinks) {
         return true;
     }
-    under_directory(&path, &hermes)
+    if follow_symlinks {
+        let canonical_home = std::fs::canonicalize(&home).unwrap_or_else(|_| home.clone());
+        if canonical_home != home && home_credential(&path, &canonical_home, true) {
+            return true;
+        }
+    }
+    under_directory(&path, &home_hermes, follow_symlinks)
+        || under_directory(&path, &hermes, follow_symlinks)
 }
 
 /// Env files and private-key material are credential names in any directory.
@@ -1290,8 +1306,8 @@ fn env_or_private_key_name(path: &Path) -> bool {
         .any(|extension| name.ends_with(extension))
 }
 
-/// Home stores include nested paths and the canonical target of a symlinked store.
-fn home_credential(path: &Path, home: &Path) -> bool {
+/// Home stores include nested paths, and on local gateways the canonical target of a symlinked store.
+fn home_credential(path: &Path, home: &Path, follow_symlinks: bool) -> bool {
     const STORES: &[&str] = &[
         ".ssh",
         ".aws",
@@ -1325,19 +1341,21 @@ fn home_credential(path: &Path, home: &Path) -> bool {
     ];
     STORES
         .iter()
-        .any(|directory| under_directory(path, &home.join(directory)))
+        .any(|directory| under_directory(path, &home.join(directory), follow_symlinks))
         || FILES.iter().any(|file| {
             let denied = home.join(file);
             path_eq_ci(path, &normalize_path(&denied))
-                || std::fs::canonicalize(&denied).is_ok_and(|denied| path_eq_ci(path, &denied))
+                || (follow_symlinks
+                    && std::fs::canonicalize(&denied).is_ok_and(|denied| path_eq_ci(path, &denied)))
         })
 }
 
-fn under_directory(path: &Path, directory: &Path) -> bool {
+fn under_directory(path: &Path, directory: &Path, follow_symlinks: bool) -> bool {
     let directory = normalize_path(directory);
     path_has_prefix_ci(path, &directory)
-        || std::fs::canonicalize(&directory)
-            .is_ok_and(|directory| path_has_prefix_ci(path, &directory))
+        || (follow_symlinks
+            && std::fs::canonicalize(&directory)
+                .is_ok_and(|directory| path_has_prefix_ci(path, &directory)))
 }
 
 fn ascii_lower(bytes: &[u8]) -> Vec<u8> {
@@ -1367,16 +1385,19 @@ fn path_eq_ci(path: &Path, other: &Path) -> bool {
     path == other
 }
 
-fn file_reference_is_credential(text: &str, workspace: &Path, home: &Path) -> bool {
+fn file_reference_is_credential(text: &str, workspace: &Path, home: &Path, remote: bool) -> bool {
     file_reference_values(text)
         .iter()
-        .any(|value| credential_reference(Path::new(value), workspace, home))
+        .any(|value| credential_reference(Path::new(value), workspace, home, remote))
 }
 
-fn credential_reference(path: &Path, workspace: &Path, home: &Path) -> bool {
+fn credential_reference(path: &Path, workspace: &Path, home: &Path, remote: bool) -> bool {
     let lexical = absolute_path(path, workspace, home);
-    credential_path(&lexical, home)
-        || std::fs::canonicalize(&lexical).is_ok_and(|target| credential_path(&target, home))
+    if remote {
+        return credential_path(&lexical, home, false);
+    }
+    credential_path(&lexical, home, true)
+        || std::fs::canonicalize(&lexical).is_ok_and(|target| credential_path(&target, home, true))
 }
 
 fn file_reference_values(text: &str) -> Vec<String> {
@@ -1465,7 +1486,7 @@ fn gateway_attach_path(target: &Path, home: &Path) -> Result<String, String> {
     let reinterpreted = hermes_reinterpreted_path(serialized, home);
     if hermes_pathname_unstable(serialized)
         || reinterpreted != serialized
-        || credential_path(Path::new(&reinterpreted), home)
+        || credential_path(Path::new(&reinterpreted), home, true)
     {
         return Err(CREDENTIAL_FILE.to_owned());
     }

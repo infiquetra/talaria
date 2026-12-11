@@ -2,6 +2,28 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-11 — Keep `runtime.describe` after `client.hello` and disable local symlink resolution on remote `@file` checks
+
+**Evidence.** Wiring Hermes v1.0.0 `client.hello` in
+[`connect.rs`](../../crates/hermes-client/src/connect.rs) (`handshake_hello.rs`) and remote `@`
+mention filtering in [`attachments.rs`](../../crates/talaria-app/src/attachments.rs)
+(`attachments_service.rs::remote_mentions`).
+
+**Mechanism.** Neither `GatewayReadyPayload` nor `SessionResumedResult` in Hermes v1.0.0 carries
+authenticated `instance_id` or `profile_id`, so skipping `runtime.describe` after `client.hello`
+would bypass `HandshakeError::IdentityChanged`. Keeping the two-call sequence (`client.hello` then
+`runtime.describe`, or `client.hello` -> `-32601` -> `client.capabilities` -> `runtime.describe`)
+negotiates v1.0.0 capabilities while keeping identity verification unconditional and last. On the
+attachment side, `credential_path` and `under_directory` previously called `std::fs::canonicalize`
+on both the candidate path and local credential stores (such as `~/.ssh`), so a local symlinked
+store could misclassify a remote workspace path while remote lexical filtering was active; skipping
+canonicalization in all four helper paths when `remote == true` keeps every lexical credential rule
+intact without touching local symlinks.
+
+**Generalizable rule.** Never drop `runtime.describe` unless the replacement frame carries
+authenticated instance and profile identity, and when disabling local filesystem canonicalization
+for remote paths, disable it on both the target path and the denylist directory roots.
+
 ## 2026-12-10 — Omit new default request wire keys and register new server requests in the contract decoder
 
 **Evidence.** Regenerating `crates/hermes-contract` against Hermes v1.0.0 (`2e0157dd`) added

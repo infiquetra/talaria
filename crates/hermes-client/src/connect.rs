@@ -7,7 +7,10 @@ use std::time::Duration;
 use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{SinkExt, StreamExt};
 use hermes_contract::{
-    methods::{canonical::runtime_describe, legacy::client_capabilities},
+    methods::{
+        canonical::{client_hello, runtime_describe},
+        legacy::client_capabilities,
+    },
     native::NativeMethod,
 };
 use serde_json::Value;
@@ -23,7 +26,8 @@ use crate::record::{FlightRole, FlightSocket, Recorder};
 use crate::rpc::parse_frame;
 use crate::ticket::Ticket;
 use hermes_contract::schemas::{
-    ClientCapabilitiesResult, GatewayReadyPayload, RuntimeDescribeResult,
+    ClientCapabilitiesParams, ClientCapabilitiesResult, ClientHelloParams, GatewayReadyPayload,
+    RuntimeDescribeResult, SessionResumedResult,
 };
 
 pub type WsStreamInner =
@@ -575,31 +579,54 @@ pub async fn handshake_with(
     .map_err(|_| HandshakeError::ReadyTimeout)??;
     let ready_time = started.elapsed();
     let started = tokio::time::Instant::now();
-    let caps = call::<client_capabilities::Marker>(
-        conn,
-        1,
-        client_capabilities::Params {
-            client: None,
-            desktop_local: false,
-            device: hermes_contract::schemas::Device::Null,
-            server_requests: true,
-        },
-        options.call_timeout,
-    )
-    .await;
-    let server_requests = match caps {
-        Ok(value) if value.get("error").is_none() => {
-            serde_json::from_value(value["result"].clone()).ok()
+    let mut next_id = 1u64;
+    let capabilities_params = || ClientCapabilitiesParams {
+        client: None,
+        desktop_local: false,
+        device: hermes_contract::schemas::Device::Null,
+        server_requests: true,
+    };
+    let server_requests = if ready.resumed_handshake == Some(true) {
+        let hello_id = next_id;
+        next_id += 1;
+        let reply = call::<client_hello::Marker>(
+            conn,
+            hello_id,
+            ClientHelloParams {
+                capabilities: Some(capabilities_params()),
+                replay_epoch: None,
+                session_epochs: std::collections::HashMap::new(),
+                session_profiles: std::collections::HashMap::new(),
+                watermarks: std::collections::HashMap::new(),
+            },
+            options.call_timeout,
+        )
+        .await?;
+        if let Some(error) = reply.get("error") {
+            if error["code"].as_i64() == Some(-32601) {
+                let caps_id = next_id;
+                next_id += 1;
+                legacy_capabilities(conn, caps_id, capabilities_params(), options.call_timeout)
+                    .await?
+            } else {
+                return Err(HandshakeError::BadFrame);
+            }
+        } else {
+            let resumed: SessionResumedResult = serde_json::from_value(reply["result"].clone())
+                .map_err(|_| HandshakeError::BadFrame)?;
+            Some(resumed.capabilities_result)
         }
-        Ok(_) => None,
-        Err(HandshakeError::CallTimeout { .. }) => None,
-        Err(err) => return Err(err),
+    } else {
+        let caps_id = next_id;
+        next_id += 1;
+        legacy_capabilities(conn, caps_id, capabilities_params(), options.call_timeout).await?
     };
     let capabilities_time = started.elapsed();
     let started = tokio::time::Instant::now();
+    let describe_id = next_id;
     let value = call::<runtime_describe::Marker>(
         conn,
-        2,
+        describe_id,
         hermes_contract::schemas::RuntimeDescribeParams(serde_json::Map::new()),
         options.call_timeout,
     )
@@ -683,6 +710,21 @@ async fn read_frame(conn: &mut Connection) -> Result<(String, Value), HandshakeE
 
 fn is_reply(value: &Value) -> bool {
     value.get("id").is_some() && (value.get("result").is_some() || value.get("error").is_some())
+}
+
+async fn legacy_capabilities(
+    conn: &mut Connection,
+    id: u64,
+    params: ClientCapabilitiesParams,
+    timeout: Duration,
+) -> Result<Option<ClientCapabilitiesResult>, HandshakeError> {
+    match call::<client_capabilities::Marker>(conn, id, params, timeout).await {
+        Ok(value) if value.get("error").is_none() => {
+            Ok(serde_json::from_value(value["result"].clone()).ok())
+        }
+        Ok(_) | Err(HandshakeError::CallTimeout { .. }) => Ok(None),
+        Err(err) => Err(err),
+    }
 }
 
 async fn call<M: NativeMethod>(

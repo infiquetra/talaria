@@ -167,6 +167,7 @@ pub struct SessionState {
     pub(crate) execution_generation: Option<i64>,
     pub(crate) subscription_id: Option<String>,
     pub(crate) stored_session_id: Option<String>,
+    pub(crate) reclaimed: bool,
     pub(crate) needs_resume: bool,
     pub(crate) unknown: Vec<String>,
     pub(crate) queued_admissions_ignored: usize,
@@ -226,6 +227,7 @@ impl SessionState {
             execution_generation: None,
             subscription_id: None,
             stored_session_id: None,
+            reclaimed: false,
             needs_resume: false,
             unknown: Vec::new(),
             queued_admissions_ignored: 0,
@@ -242,7 +244,10 @@ impl SessionState {
     /// Rows come from `display_messages` when that array is present, otherwise `messages`.
     /// Open prompts come from `prompts`. `pending` is not turned into cells.
     pub fn from_snapshot(snapshot: CanonicalSnapshot) -> Self {
-        super::snapshot::from_snapshot(snapshot)
+        let held = snapshot.queue_held.unwrap_or(false);
+        let mut state = super::snapshot::from_snapshot(snapshot);
+        state.queue.set_held(held);
+        state
     }
 
     /// Every cell, oldest first.
@@ -427,6 +432,54 @@ impl SessionState {
     /// Set on `session.replay_gap` or an epoch change. The reducer emits no resume effect.
     pub fn needs_resume(&self) -> bool {
         self.needs_resume
+    }
+
+    /// True after `session.reclaimed` unloaded this session's in-memory worker.
+    #[must_use]
+    pub fn reclaimed(&self) -> bool {
+        self.reclaimed
+    }
+
+    /// Stored session id from the snapshot or a `session.reclaimed` frame.
+    #[must_use]
+    pub fn stored_session_id(&self) -> Option<&str> {
+        self.stored_session_id.as_deref()
+    }
+
+    /// Settle the active turn and any open prompts when Hermes reclaims this session.
+    pub(crate) fn reclaim(&mut self, stored_session_id: Option<&str>) {
+        if let Some(stored) = stored_session_id.map(str::trim).filter(|id| !id.is_empty()) {
+            self.stored_session_id = Some(stored.to_owned());
+        }
+        if self.reclaimed {
+            return;
+        }
+        self.reclaimed = true;
+        self.seal_all();
+        if self.turn == TurnState::Running {
+            self.turn = TurnState::Idle;
+        }
+        self.activity = None;
+        self.drafting = None;
+        self.interrupted = false;
+        self.connection_card = None;
+        for cell in &mut self.cells {
+            if let Cell::Prompt(prompt) = cell
+                && matches!(prompt.state, PromptState::Open | PromptState::Answering(_))
+            {
+                prompt.state = PromptState::Settled(Settlement::Elsewhere);
+                prompt.sealed = true;
+                self.settled_order.push_back(prompt.key.clone());
+            }
+        }
+        self.open_prompt_count = 0;
+        self.notice(
+            NoticeKind::System,
+            "Hermes unloaded this idle session. Your history and draft are kept; send a message to resume it."
+                .to_owned(),
+            None,
+        );
+        self.advance_prefix();
     }
 
     /// Unknown event types noted on this connection, in the order first seen. At most 8.

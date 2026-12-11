@@ -5,12 +5,13 @@
 use hermes_client::Client;
 use hermes_client::rpc::CallError;
 use hermes_contract::methods::canonical::{
-    prompt_cancel, prompt_replace_queued, prompt_resolve_unknown, prompt_steer_queued,
-    session_steer,
+    prompt_cancel, prompt_replace_queued, prompt_resolve_unknown, prompt_resume_queue,
+    prompt_steer_queued, session_steer,
 };
 use hermes_contract::schemas::{
     AdmissionStatus, CanonicalCorrectionParams, CanonicalReplaceQueuedParams,
-    CanonicalSteerQueuedParams, PromptCancelParams, PromptResolveUnknownParams,
+    CanonicalSessionParams, CanonicalSteerQueuedParams, PromptCancelParams,
+    PromptResolveUnknownParams,
 };
 use serde_json::Value;
 use talaria_core::queue::{AdmissionId, QueueAction, QueueIntent, SubmissionId};
@@ -121,6 +122,20 @@ impl QueueService {
                     .await;
                 row_event(QueueAction::Discard, admission_id, None, reply)
             }
+            Effect::ResumeQueue { session_id } => {
+                let params = CanonicalSessionParams {
+                    profile: None,
+                    session_id: session_id.as_str().to_string(),
+                };
+                match self
+                    .client
+                    .call::<prompt_resume_queue::Marker>(params)
+                    .await
+                {
+                    Ok(_) => Event::QueueResumed,
+                    Err(error) => failure_event(QueueAction::Resume, None, None, error),
+                }
+            }
             // Not queue calls; the session service runs these.
             Effect::SendPrompt { .. }
             | Effect::RunShell { .. }
@@ -172,7 +187,11 @@ fn failure_event(
         CallError::Rpc(error) => Event::QueueCallRefused {
             action,
             admission_id,
-            reason: error.reason.unwrap_or_else(|| "refused".to_string()),
+            reason: if error.code == -32601 {
+                "unknown_method".to_string()
+            } else {
+                error.reason.unwrap_or_else(|| "refused".to_string())
+            },
             detail: error
                 .data
                 .as_ref()

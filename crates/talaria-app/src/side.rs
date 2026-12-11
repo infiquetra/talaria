@@ -76,6 +76,7 @@ impl SideService {
             | Effect::SteerQueued { .. }
             | Effect::Steer { .. }
             | Effect::ResolveUnknown { .. }
+            | Effect::ResumeQueue { .. }
             | Effect::Interrupt { .. }
             | Effect::RespondApproval { .. }
             | Effect::RespondConnection { .. }

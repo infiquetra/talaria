@@ -153,6 +153,7 @@ Typing `/` in the composer opens the slash command palette under the composer. A
 | Queue move up | Shift+K, Shift+Up | Move the selected prompt earlier. | `queue_move_up` |
 | Queue move down | Shift+J, Shift+Down | Move the selected prompt later. | `queue_move_down` |
 | Queue leave | Esc | Leave queue selection. | `queue_leave` |
+| Queue resume | R | Resume a held queue. | `queue_resume` |
 
 ## Session picker keys
 

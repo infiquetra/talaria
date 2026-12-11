@@ -185,6 +185,8 @@ pub struct QueueState {
     pub(crate) minted: u64,
     /// Steering rows whose steer the transcript already shows.
     pub(crate) steer_noted: BTreeSet<AdmissionId>,
+    /// True when the gateway has held queued admissions until `prompt.resume_queue`.
+    pub(crate) held: bool,
     waiting_since: BTreeMap<AdmissionId, WaitingSince>,
     now_ms: u64,
 }
@@ -365,14 +367,47 @@ impl QueueState {
         self.counted().count()
     }
 
-    /// True when the oldest counted row is lost.
+    /// Record whether the gateway is holding queued admissions.
+    pub fn set_held(&mut self, held: bool) {
+        self.held = held;
+    }
+
+    /// True when the gateway is holding queued admissions until `prompt.resume_queue`.
+    #[must_use]
+    pub fn held(&self) -> bool {
+        self.held
+    }
+
+    /// Update the held flag from a `session.info` frame without a `pending` list.
+    pub(crate) fn apply_held_fanout(
+        &mut self,
+        info: &SessionInfoFrame,
+        held: bool,
+        replay_epoch: &str,
+        seq: u64,
+    ) -> bool {
+        if self.is_stale(info, replay_epoch, seq) {
+            return false;
+        }
+        self.advance_fences(info, replay_epoch, seq);
+        self.held = held;
+        true
+    }
+
+    /// True when the oldest counted row is lost across a gateway restart.
+    #[must_use]
+    pub(crate) fn unknown_head(&self) -> bool {
+        self.counted()
+            .next()
+            .is_some_and(|row| row.status == RowStatus::Unknown)
+    }
+
+    /// True when the queue is paused behind a lost row or held by the gateway.
     ///
     /// Issue 232. Queue and steer.
     #[must_use]
     pub fn paused(&self) -> bool {
-        self.counted()
-            .next()
-            .is_some_and(|row| row.status == RowStatus::Unknown)
+        self.held || self.unknown_head()
     }
 
     /// Rows the screen may show. `running` comes from the session turn.
@@ -645,6 +680,8 @@ pub enum QueueAction {
     Move,
     /// Move to the head and interrupt.
     SendNow,
+    /// Release a held queue via `prompt.resume_queue`.
+    Resume,
 }
 
 /// An edit that has not been saved or cancelled.
@@ -730,6 +767,8 @@ pub enum QueueIntent {
     SendDraftNow(String),
     /// Enter selection on the newest counted row.
     EnterSelection,
+    /// Release a held queue without resubmitting any prompt.
+    Resume,
 }
 
 /// Mints the submission ids a plan and a submit need.

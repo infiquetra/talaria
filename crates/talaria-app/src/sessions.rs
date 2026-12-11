@@ -380,6 +380,7 @@ impl SessionService {
             | Effect::SteerQueued { .. }
             | Effect::Steer { .. }
             | Effect::ResolveUnknown { .. }
+            | Effect::ResumeQueue { .. }
             | Effect::Background(_) => {
                 return (
                     ExecuteOutcome::Refused {
