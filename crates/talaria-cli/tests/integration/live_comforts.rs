@@ -158,6 +158,37 @@ fn wait_idle(terminal: &mut Terminal, quiet: Duration, limit: Duration) -> bool 
     false
 }
 
+/// Locate the first OSC 9 desktop notification (`\x1b]9;...`), ignoring `OSC 9;4;...` tab progress.
+fn find_desktop_notification(bytes: &[u8]) -> Option<usize> {
+    bytes.windows(4).enumerate().find_map(|(index, window)| {
+        (window == [0x1b, b']', b'9', b';'] && !bytes[index + 4..].starts_with(b"4;"))
+            .then_some(index)
+    })
+}
+
+/// Locate the first standalone BEL (`0x07`) outside OSC sequences (`\x1b]...\x07`).
+fn find_standalone_bell(bytes: &[u8]) -> Option<usize> {
+    let mut index = 0;
+    let mut in_osc = false;
+    while index < bytes.len() {
+        if in_osc {
+            if bytes[index] == 0x07 {
+                in_osc = false;
+            } else if bytes[index] == 0x1b && bytes.get(index + 1) == Some(&b'\\') {
+                in_osc = false;
+                index += 1;
+            }
+        } else if bytes[index] == 0x1b && bytes.get(index + 1) == Some(&b']') {
+            in_osc = true;
+            index += 1;
+        } else if bytes[index] == 0x07 {
+            return Some(index);
+        }
+        index += 1;
+    }
+    None
+}
+
 #[ignore = "needs a running gateway"]
 #[test]
 fn live_alerts_and_herdr_state() {
@@ -229,9 +260,7 @@ fn live_alerts_and_herdr_state() {
     assert!(wait_idle(&mut terminal, Duration::from_secs(2), TURN_LIMIT));
     let first_turn_bytes = terminal.raw_output().len();
     assert!(
-        !terminal.raw_output()[..first_turn_bytes]
-            .windows(4)
-            .any(|window| window == [0x1b, b']', b'9', b';']),
+        find_desktop_notification(&terminal.raw_output()[..first_turn_bytes]).is_none(),
         "no desktop notification during the short first turn"
     );
 
@@ -247,10 +276,8 @@ fn live_alerts_and_herdr_state() {
     assert!(wait_idle(&mut terminal, Duration::from_secs(2), TURN_LIMIT));
     let raw = terminal.raw_output();
     let second = &raw[first_turn_bytes..];
-    let bell = second.iter().position(|byte| *byte == 0x07);
-    let osc = second
-        .windows(4)
-        .position(|window| window == [0x1b, b']', b'9', b';']);
+    let bell = find_standalone_bell(second);
+    let osc = find_desktop_notification(second);
     let (Some(bell), Some(osc)) = (bell, osc) else {
         panic!("a bell and a desktop notification follow the approval");
     };
@@ -269,4 +296,21 @@ fn live_alerts_and_herdr_state() {
     );
 
     println!("LIVE_COMFORTS_RESULT: PASSED");
+}
+
+#[test]
+fn desktop_notification_and_bell_detection_ignores_osc9_4_progress_and_osc_terminators() {
+    let progress_only = b"\x1b]133;A\x07> hi\x1b]133;B\x07\x1b]9;4;3\x07\x1b]133;C\x07ready\x1b]133;D;0\x07\x1b]9;4;0\x07";
+    assert_eq!(find_desktop_notification(progress_only), None);
+    assert_eq!(find_standalone_bell(progress_only), None);
+
+    let mut with_alert = progress_only.to_vec();
+    let expected_bell = with_alert.len();
+    with_alert.push(0x07);
+    let expected_osc = with_alert.len();
+    with_alert.extend_from_slice(b"\x1b]9;Talaria: needs you: approval: rm\x07");
+
+    assert_eq!(find_standalone_bell(&with_alert), Some(expected_bell));
+    assert_eq!(find_desktop_notification(&with_alert), Some(expected_osc));
+    assert!(expected_bell < expected_osc);
 }

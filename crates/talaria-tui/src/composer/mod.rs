@@ -8,6 +8,7 @@ mod vim;
 pub mod wrap;
 
 pub use buffer::clean_text;
+pub use paste_burst::PasteBurstMode;
 pub use render::ComposerSection;
 pub use vim::{VimMode, VimState, byte_of_cluster};
 
@@ -85,6 +86,8 @@ pub struct Composer {
     /// Border and prompt-marker styles; the default is the phase 1 look.
     style: crate::theme::ComposerStyle,
     keyboard_enhancement: bool,
+    bracketed_paste: bool,
+    paste_burst_mode: PasteBurstMode,
     /// The wrap width of the last draw; `None` before the first, when each logical line is a row.
     wrap_width: Option<usize>,
     cache: Option<RowCache>,
@@ -116,6 +119,8 @@ impl Composer {
             title: None,
             style: crate::theme::ComposerStyle::default(),
             keyboard_enhancement: true,
+            bracketed_paste: false,
+            paste_burst_mode: PasteBurstMode::Auto,
             wrap_width: None,
             cache: None,
             scroll_top: 0,
@@ -434,6 +439,41 @@ impl Composer {
     /// Whether Shift+Enter can be sent. The default is true.
     pub fn set_keyboard_enhancement(&mut self, on: bool) {
         self.keyboard_enhancement = on;
+        if !self.paste_burst_enabled() {
+            self.flush_burst();
+            self.burst.reset();
+            self.run.clear();
+        }
+    }
+
+    /// Whether the host terminal has bracketed paste active (`PASTE_ON`).
+    ///
+    /// Defaults to `false` until the terminal enables bracketed paste so standalone callers
+    /// retain burst detection unless bracketed paste and keyboard enhancement are both active.
+    pub fn set_bracketed_paste(&mut self, active: bool) {
+        self.bracketed_paste = active;
+        if !self.paste_burst_enabled() {
+            self.flush_burst();
+            self.burst.reset();
+            self.run.clear();
+        }
+    }
+
+    /// Configure the `[terminal] paste_burst` policy (`auto`, `always`, or `off`).
+    pub fn set_paste_burst_mode(&mut self, mode: PasteBurstMode) {
+        self.paste_burst_mode = mode;
+        if !self.paste_burst_enabled() {
+            self.flush_burst();
+            self.burst.reset();
+            self.run.clear();
+        }
+    }
+
+    /// Whether paste-burst timing heuristics are active on the key path right now.
+    #[must_use]
+    pub fn paste_burst_enabled(&self) -> bool {
+        self.paste_burst_mode
+            .is_enabled(self.keyboard_enhancement, self.bracketed_paste)
     }
 
     /// Prepare wrapping for this width and return the section to draw.
@@ -501,9 +541,18 @@ impl Composer {
         ComposerSection::new(self)
     }
 
-    /// Type one plain character, through the burst detector.
+    /// Type one plain character, through the burst detector when enabled.
     fn type_char(&mut self, c: char, now: Instant) -> ComposerOutcome {
         let disarmed = self.disarm();
+        if !self.paste_burst_enabled() {
+            let before = self.draft.text().len();
+            self.draft.insert(&c.to_string());
+            return if self.draft.text().len() != before || disarmed {
+                ComposerOutcome::Changed
+            } else {
+                ComposerOutcome::Unchanged
+            };
+        }
         match self.burst.on_char(c, now) {
             CharStep::Insert => {
                 if self.burst_run_restarted() {
@@ -547,9 +596,16 @@ impl Composer {
         self.burst.run_len() == 1
     }
 
-    /// Enter on `submit` or `newline`, through the burst detector.
+    /// Enter on `submit` or `newline`, through the burst detector when enabled.
     fn enter(&mut self, action: Action, now: Instant) -> ComposerOutcome {
         self.run.clear();
+        if !self.paste_burst_enabled() {
+            return if action == Action::Newline {
+                self.insert_newline()
+            } else {
+                self.submit()
+            };
+        }
         match self.burst.on_enter(now) {
             EnterStep::Append => {
                 self.disarm();

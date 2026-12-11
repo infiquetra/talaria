@@ -33,7 +33,8 @@ use rustix::io::Errno;
 use talaria_core::session::Cell;
 use talaria_core::{BlockKind, SeatState};
 
-use crate::history::{CellLines, sanitize_line, wrap_lines};
+use crate::history::{CellLines, render_zoned_cells, sanitize_line, wrap_lines};
+pub use crate::history::{ScrollbackZone, ZonedLines};
 use crate::live::{FrameStats, LiveView, max_live_height};
 
 const SYNC_BEGIN: &[u8] = b"\x1b[?2026h";
@@ -55,6 +56,15 @@ const RESET_STYLE: &[u8] = b"\x1b[0m";
 const CLEAR_BELOW: &[u8] = b"\x1b[J";
 const CLEAR_LINE: &[u8] = b"\x1b[K";
 const CLEAR_SCREEN: &[u8] = b"\x1b[2J";
+/// FinalTerm / Ghostty / Kitty / WezTerm semantic prompt/output zone markers (`OSC 133`).
+const OSC133_PROMPT_START: &[u8] = b"\x1b]133;A\x07";
+const OSC133_PROMPT_END: &[u8] = b"\x1b]133;B\x07";
+const OSC133_OUTPUT_START: &[u8] = b"\x1b]133;C\x07";
+/// ConEmu / Ghostty / Kitty / Windows Terminal tab progress states (`OSC 9;4`).
+const OSC9_PROGRESS_CLEAR: &[u8] = b"\x1b]9;4;0\x07";
+const OSC9_PROGRESS_WORKING: &[u8] = b"\x1b]9;4;3\x07";
+const OSC9_PROGRESS_PAUSED: &[u8] = b"\x1b]9;4;4\x07";
+const OSC9_PROGRESS_ERROR: &[u8] = b"\x1b]9;4;2;100\x07";
 
 /// After a probe deadline passes with no end marker, input is drained until it has been quiet
 /// this long, for at most [`DRAIN_LIMIT`].
@@ -125,6 +135,66 @@ pub fn status_record(state: SeatState, support: StatusSupport) -> Option<Vec<u8>
 /// Clear the status owned by this terminal application.
 pub fn clear_status_record() -> &'static [u8] {
     b"\x1b]7501;state=clear\x07"
+}
+
+/// Host terminal marker capabilities resolved once at startup (zero environment reads inside
+/// `terminal.rs`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TerminalFeatures {
+    /// Emit `OSC 133` semantic prompt/output zone markers around committed inline turns.
+    pub semantic_prompts: bool,
+    /// Emit `OSC 9;4` tab/dock progress indicators on discrete `SeatState` transitions.
+    pub tab_progress: bool,
+}
+
+impl TerminalFeatures {
+    /// Resolve marker support from startup environment values and `[terminal]` configuration.
+    ///
+    /// Suppresses both `OSC 133` and `OSC 9;4` when `TERM=dumb` or inside a terminal
+    /// multiplexer (`in_multiplexer` or `TERM` naming `tmux`/`screen`).
+    #[must_use]
+    pub fn resolve(term: Option<&str>, in_multiplexer: bool, semantic_prompts: bool) -> Self {
+        let dumb = term.is_some_and(|t| t.trim().eq_ignore_ascii_case("dumb"));
+        let mux_term = term.is_some_and(is_multiplexer_term);
+        if dumb || in_multiplexer || mux_term {
+            Self {
+                semantic_prompts: false,
+                tab_progress: false,
+            }
+        } else {
+            Self {
+                semantic_prompts,
+                tab_progress: true,
+            }
+        }
+    }
+}
+
+fn is_multiplexer_term(term: &str) -> bool {
+    let t = term.trim().to_ascii_lowercase();
+    t == "tmux"
+        || t.starts_with("tmux-")
+        || t.starts_with("tmux.")
+        || t == "screen"
+        || t.starts_with("screen-")
+        || t.starts_with("screen.")
+}
+
+/// Encode the `OSC 9;4` tab/dock progress sequence for `state`.
+#[must_use]
+pub fn progress_record(state: SeatState) -> &'static [u8] {
+    match state {
+        SeatState::Working => OSC9_PROGRESS_WORKING,
+        SeatState::Blocked(_) => OSC9_PROGRESS_PAUSED,
+        SeatState::Error => OSC9_PROGRESS_ERROR,
+        SeatState::Idle | SeatState::Done => OSC9_PROGRESS_CLEAR,
+    }
+}
+
+/// Clear the `OSC 9;4` tab/dock progress indicator.
+#[must_use]
+pub fn clear_progress_record() -> &'static [u8] {
+    OSC9_PROGRESS_CLEAR
 }
 
 /// One control sequence (`ESC [` …) read from a probe reply.
@@ -655,10 +725,13 @@ struct RestoreState {
 }
 
 /// The restore sequence for this state.
-fn restore_sequence(state: &RestoreState, clear_status: bool) -> Vec<u8> {
+fn restore_sequence(state: &RestoreState, clear_status: bool, clear_progress: bool) -> Vec<u8> {
     let mut bytes = Vec::new();
     if clear_status {
         bytes.extend_from_slice(clear_status_record());
+    }
+    if clear_progress {
+        bytes.extend_from_slice(clear_progress_record());
     }
     if state.in_sync {
         bytes.extend_from_slice(SYNC_END);
@@ -705,10 +778,15 @@ fn restore_sequence(state: &RestoreState, clear_status: bool) -> Vec<u8> {
 }
 
 /// What the panic hook writes when the state is locked by the panicking code.
-fn minimal_restore(clear_status: bool) -> Vec<u8> {
+fn minimal_restore(clear_status: bool, clear_progress: bool) -> Vec<u8> {
     [
         if clear_status {
             clear_status_record()
+        } else {
+            b""
+        },
+        if clear_progress {
+            clear_progress_record()
         } else {
             b""
         },
@@ -726,6 +804,8 @@ struct SharedRestoreState {
     state: Mutex<RestoreState>,
     /// Kept outside the mutex so a panic can clear status while that mutex is held.
     status_written: AtomicBool,
+    /// Kept outside the mutex so a panic can clear `OSC 9;4` progress while that mutex is held.
+    progress_written: AtomicBool,
 }
 
 /// The shared state the restore routine runs from.
@@ -765,24 +845,28 @@ impl RestoreLink {
             return Ok(false);
         };
         let clear_status = self.shared.status_written.load(Ordering::SeqCst);
-        w.write_all(&restore_sequence(&state, clear_status))?;
+        let clear_progress = self.shared.progress_written.load(Ordering::SeqCst);
+        w.write_all(&restore_sequence(&state, clear_status, clear_progress))?;
         if clear_status {
             self.shared.status_written.store(false, Ordering::SeqCst);
+        }
+        if clear_progress {
+            self.shared.progress_written.store(false, Ordering::SeqCst);
         }
         w.flush()?;
         Ok(true)
     }
 
     /// The panic hook's restore. True when it wrote something.
-    fn restore_on_panic(&self, w: &mut dyn io::Write) -> bool {
+    pub fn restore_on_panic(&self, w: &mut dyn io::Write) -> bool {
         let clear_status = self.shared.status_written.load(Ordering::SeqCst);
+        let clear_progress = self.shared.progress_written.load(Ordering::SeqCst);
         let bytes = match self.shared.state.try_lock() {
-            Ok(mut state) => {
-                Self::claim(&mut state).map(|state| restore_sequence(&state, clear_status))
-            }
+            Ok(mut state) => Self::claim(&mut state)
+                .map(|state| restore_sequence(&state, clear_status, clear_progress)),
             Err(TryLockError::Poisoned(state)) => Self::claim(&mut state.into_inner())
-                .map(|state| restore_sequence(&state, clear_status)),
-            Err(TryLockError::WouldBlock) => Some(minimal_restore(clear_status)),
+                .map(|state| restore_sequence(&state, clear_status, clear_progress)),
+            Err(TryLockError::WouldBlock) => Some(minimal_restore(clear_status, clear_progress)),
         };
         let Some(bytes) = bytes else {
             return false;
@@ -790,6 +874,9 @@ impl RestoreLink {
         if w.write_all(&bytes).is_ok() {
             if clear_status {
                 self.shared.status_written.store(false, Ordering::SeqCst);
+            }
+            if clear_progress {
+                self.shared.progress_written.store(false, Ordering::SeqCst);
             }
             let _ = w.flush();
         }
@@ -877,11 +964,20 @@ pub struct InlineTerminal<W: io::Write> {
     out: W,
     link: RestoreLink,
     caps: TerminalCaps,
+    features: TerminalFeatures,
     status: Option<StatusSupport>,
+    /// Whether `OSC 7501` status reporting is enabled (`[herdr] report_state`).
+    status_reporting: bool,
     /// The latest requested state, including requests received while released.
     last_seat: Option<SeatState>,
     /// Bytes of the last written status record, for deduplication.
     last_status: Option<Vec<u8>>,
+    /// Bytes of the last written `OSC 9;4` progress record, for deduplication.
+    last_progress: Option<&'static [u8]>,
+    /// Whether an `OSC 133;C` output zone is open on the main scrollback right now.
+    output_zone_open: bool,
+    /// Turn-tracking bit for direct [`Self::commit`] calls.
+    in_turn: bool,
     cols: u16,
     rows: u16,
     /// The viewport's first row, 0-based. Exact while `anchored`; after a resize it is the row
@@ -912,7 +1008,7 @@ pub struct InlineTerminal<W: io::Write> {
     /// Persistent alternate-screen owner, independent of a temporary picker or pager.
     workspace: Option<Overlay>,
     /// Lines held while an overlay is open or the screen is too small, sanitized, not wrapped.
-    queued: Vec<Line<'static>>,
+    queued: Vec<ZonedLines>,
     /// A write failed; the next write starts by undoing whatever it left open.
     dirty: bool,
     /// `restore` ran; nothing more is written.
@@ -949,9 +1045,14 @@ impl<W: io::Write> InlineTerminal<W> {
             out: w,
             link,
             caps: probe.caps,
+            features: TerminalFeatures::default(),
             status: probe.status,
+            status_reporting: true,
             last_seat: None,
             last_status: None,
+            last_progress: None,
+            output_zone_open: false,
+            in_turn: false,
             cols,
             rows,
             top: 0,
@@ -1017,10 +1118,36 @@ impl<W: io::Write> InlineTerminal<W> {
         Ok(term)
     }
 
+    /// Configure host terminal marker features resolved once at startup.
+    pub fn set_features(&mut self, features: TerminalFeatures) {
+        self.features = features;
+    }
+
+    /// Host terminal marker features configured on this terminal.
+    #[must_use]
+    pub fn features(&self) -> TerminalFeatures {
+        self.features
+    }
+
+    /// Enable or disable `OSC 7501` status records independently of `OSC 9;4` tab progress.
+    pub fn set_status_reporting(&mut self, enabled: bool) {
+        self.status_reporting = enabled;
+    }
+
+    /// Whether bracketed paste (`PASTE_ON`) is currently active on this terminal.
+    #[must_use]
+    pub fn bracketed_paste_active(&self) -> bool {
+        !self.closed && !self.released
+    }
+
     /// Render the cells and commit their lines.
     pub fn commit(&mut self, cells: &[Cell], render: &dyn CellLines) -> io::Result<()> {
         if cells.is_empty() {
             return Ok(());
+        }
+        if self.features.semantic_prompts {
+            let chunks = render_zoned_cells(cells, render, self.cols, &mut self.in_turn, None);
+            return self.commit_zoned(chunks);
         }
         let lines = cells
             .iter()
@@ -1060,11 +1187,31 @@ impl<W: io::Write> InlineTerminal<W> {
         self.close_overlay()?;
         // Even a terminal too short for an inline viewport must retain orderly-quit output.
         if !self.placed && !self.queued.is_empty() {
-            let lines = std::mem::take(&mut self.queued);
+            let chunks = std::mem::take(&mut self.queued);
             let mut batch = self.begin();
-            for row in wrap_lines(lines, self.cols.max(1)) {
-                batch.styled_row(&row)?;
-                batch.put(b"\r\n");
+            let enabled = self.features.semantic_prompts;
+            for chunk in chunks {
+                let rows = wrap_lines(chunk.lines, self.cols.max(1));
+                if rows.is_empty() {
+                    if enabled
+                        && let ScrollbackZone::OutputEnd { exit_code } = chunk.zone
+                        && self.output_zone_open
+                    {
+                        batch.put(format!("\x1b]133;D;{exit_code}\x07").as_bytes());
+                        self.output_zone_open = false;
+                    }
+                    continue;
+                }
+                for (index, row) in rows.iter().enumerate() {
+                    if index == 0 && enabled {
+                        self.push_zone_prefix(&mut batch, chunk.zone);
+                    }
+                    batch.styled_row(row)?;
+                    if index + 1 == rows.len() && enabled {
+                        self.push_zone_suffix(&mut batch, chunk.zone);
+                    }
+                    batch.put(b"\r\n");
+                }
             }
             self.send(batch)?;
         }
@@ -1113,23 +1260,155 @@ impl<W: io::Write> InlineTerminal<W> {
         if self.closed || lines.is_empty() {
             return Ok(());
         }
-        let mut lines: Vec<Line<'static>> = lines.into_iter().map(sanitize_line).collect();
-        if let Some(background) = self.history_background {
-            for line in &mut lines {
-                crate::theme::native_history_line(line, background);
-            }
-        }
-        if self.released || self.overlay.is_some() || self.workspace.is_some() || !self.placed {
-            self.queued.extend(lines);
+        self.commit_zoned(vec![ZonedLines {
+            zone: ScrollbackZone::Plain,
+            lines,
+        }])
+    }
+
+    /// Write zone-tagged chunks into the scrollback above the viewport, once.
+    ///
+    /// When `features.semantic_prompts` is enabled and the terminal is inline, wraps prompt chunks
+    /// in `OSC 133;A`/`B`, opens `OSC 133;C` once per turn, and closes with `OSC 133;D;<exit>` on
+    /// [`ScrollbackZone::OutputEnd`]. While an overlay or workspace owns the screen, no `OSC 133`
+    /// bytes are written; chunks queue in order until the inline screen returns.
+    pub fn commit_zoned(&mut self, chunks: Vec<ZonedLines>) -> io::Result<()> {
+        if self.closed || chunks.is_empty() {
             return Ok(());
         }
-        let rows = wrap_lines(lines, self.cols);
+        let mut prepared = Vec::with_capacity(chunks.len());
+        for chunk in chunks {
+            let mut lines: Vec<Line<'static>> =
+                chunk.lines.into_iter().map(sanitize_line).collect();
+            if let Some(background) = self.history_background {
+                for line in &mut lines {
+                    crate::theme::native_history_line(line, background);
+                }
+            }
+            if lines.is_empty() && !matches!(chunk.zone, ScrollbackZone::OutputEnd { .. }) {
+                continue;
+            }
+            prepared.push(ZonedLines {
+                zone: chunk.zone,
+                lines,
+            });
+        }
+        if prepared.is_empty() {
+            return Ok(());
+        }
+        if self.released || self.overlay.is_some() || self.workspace.is_some() || !self.placed {
+            self.queued.extend(prepared);
+            return Ok(());
+        }
+        let wrapped: Vec<ZonedLines> = prepared
+            .into_iter()
+            .map(|chunk| ZonedLines {
+                zone: chunk.zone,
+                lines: if chunk.lines.is_empty() {
+                    Vec::new()
+                } else {
+                    wrap_lines(chunk.lines, self.cols)
+                },
+            })
+            .collect();
+        let has_rows = wrapped.iter().any(|chunk| !chunk.lines.is_empty());
+        if !has_rows {
+            for chunk in wrapped {
+                if let ScrollbackZone::OutputEnd { exit_code } = chunk.zone {
+                    self.finish_output_zone(exit_code)?;
+                }
+            }
+            return Ok(());
+        }
         let mut batch = self.begin();
         self.sync_on(&mut batch);
-        self.insert_rows(&mut batch, &rows)?;
+        self.insert_zoned_chunks(&mut batch, &wrapped)?;
         self.park(&mut batch);
         self.sync_off(&mut batch);
         self.send(batch).map(drop)
+    }
+
+    /// Close any open `OSC 133;C` output zone with `OSC 133;D;<exit_code>` without adding rows
+    /// or redrawing the live region. Queues while covered by an overlay or workspace.
+    pub fn finish_output_zone(&mut self, exit_code: u8) -> io::Result<()> {
+        self.in_turn = false;
+        if self.closed || !self.features.semantic_prompts {
+            return Ok(());
+        }
+        if self.released || self.overlay.is_some() || self.workspace.is_some() || !self.placed {
+            if self.effective_output_zone_open() {
+                if let Some(last) = self.queued.last_mut()
+                    && last.zone == ScrollbackZone::Output
+                {
+                    last.zone = ScrollbackZone::OutputEnd { exit_code };
+                } else {
+                    self.queued.push(ZonedLines {
+                        zone: ScrollbackZone::OutputEnd { exit_code },
+                        lines: Vec::new(),
+                    });
+                }
+            }
+            return Ok(());
+        }
+        if !self.output_zone_open {
+            return Ok(());
+        }
+        let marker = format!("\x1b]133;D;{exit_code}\x07");
+        self.out.write_all(marker.as_bytes())?;
+        self.out.flush()?;
+        self.output_zone_open = false;
+        Ok(())
+    }
+
+    fn effective_output_zone_open(&self) -> bool {
+        let mut open = self.output_zone_open;
+        for chunk in &self.queued {
+            match chunk.zone {
+                ScrollbackZone::Plain => {}
+                ScrollbackZone::Prompt => open = false,
+                ScrollbackZone::Output => {
+                    if !chunk.lines.is_empty() {
+                        open = true;
+                    }
+                }
+                ScrollbackZone::OutputEnd { .. } => open = false,
+            }
+        }
+        open
+    }
+
+    fn push_zone_prefix(&mut self, batch: &mut Batch, zone: ScrollbackZone) {
+        match zone {
+            ScrollbackZone::Plain => {}
+            ScrollbackZone::Prompt => {
+                if self.output_zone_open {
+                    batch.put(b"\x1b]133;D;0\x07");
+                    self.output_zone_open = false;
+                }
+                batch.put(OSC133_PROMPT_START);
+            }
+            ScrollbackZone::Output | ScrollbackZone::OutputEnd { .. } => {
+                if !self.output_zone_open {
+                    batch.put(OSC133_OUTPUT_START);
+                    self.output_zone_open = true;
+                }
+            }
+        }
+    }
+
+    fn push_zone_suffix(&mut self, batch: &mut Batch, zone: ScrollbackZone) {
+        match zone {
+            ScrollbackZone::Plain | ScrollbackZone::Output => {}
+            ScrollbackZone::Prompt => {
+                batch.put(OSC133_PROMPT_END);
+            }
+            ScrollbackZone::OutputEnd { exit_code } => {
+                if self.output_zone_open {
+                    batch.put(format!("\x1b]133;D;{exit_code}\x07").as_bytes());
+                    self.output_zone_open = false;
+                }
+            }
+        }
     }
 
     /// Redraw the live region, writing only the cells that changed. Nothing changed, nothing
@@ -1525,12 +1804,19 @@ impl<W: io::Write> InlineTerminal<W> {
             return Ok(());
         };
         let clear_status = self.link.shared.status_written.load(Ordering::SeqCst);
+        let clear_progress = self.link.shared.progress_written.load(Ordering::SeqCst);
         self.out
-            .write_all(&restore_sequence(&state, clear_status))?;
+            .write_all(&restore_sequence(&state, clear_status, clear_progress))?;
         if clear_status {
             self.link
                 .shared
                 .status_written
+                .store(false, Ordering::SeqCst);
+        }
+        if clear_progress {
+            self.link
+                .shared
+                .progress_written
                 .store(false, Ordering::SeqCst);
         }
         self.out.flush()
@@ -1900,31 +2186,74 @@ impl<W: io::Write> InlineTerminal<W> {
 
     /// Write the lines that waited, once, in order.
     fn write_queue(&mut self, batch: &mut Batch) -> io::Result<()> {
-        let lines = std::mem::take(&mut self.queued);
-        if lines.is_empty() {
+        let chunks = std::mem::take(&mut self.queued);
+        if chunks.is_empty() {
             return Ok(());
         }
-        let rows = wrap_lines(lines, self.cols);
-        self.insert_rows(batch, &rows)
+        let wrapped: Vec<ZonedLines> = chunks
+            .into_iter()
+            .map(|chunk| ZonedLines {
+                zone: chunk.zone,
+                lines: if chunk.lines.is_empty() {
+                    Vec::new()
+                } else {
+                    wrap_lines(chunk.lines, self.cols)
+                },
+            })
+            .collect();
+        self.insert_zoned_chunks(batch, &wrapped)
     }
 
     /// The insertion itself, relative to the cursor: from the viewport's top row, clear the
-    /// live region, write each row (a newline at the last row scrolls the oldest row into
-    /// scrollback), then write the live rows again below them.
-    fn insert_rows(&mut self, batch: &mut Batch, rows: &[Line<'static>]) -> io::Result<()> {
-        if rows.is_empty() {
+    /// live region, write each chunk's rows with any enabled `OSC 133` zone markers (a newline
+    /// at the last row scrolls the oldest row into scrollback), then write the live rows again
+    /// below them.
+    fn insert_zoned_chunks(&mut self, batch: &mut Batch, chunks: &[ZonedLines]) -> io::Result<()> {
+        let total_rows: usize = chunks.iter().map(|chunk| chunk.lines.len()).sum();
+        let enabled = self.features.semantic_prompts;
+        if total_rows == 0 {
+            if enabled {
+                for chunk in chunks {
+                    if let ScrollbackZone::OutputEnd { exit_code } = chunk.zone
+                        && self.output_zone_open
+                    {
+                        batch.put(format!("\x1b]133;D;{exit_code}\x07").as_bytes());
+                        self.output_zone_open = false;
+                    }
+                }
+            }
             return Ok(());
         }
-        let count = u16::try_from(rows.len()).unwrap_or(u16::MAX);
+        let count = u16::try_from(total_rows).unwrap_or(u16::MAX);
         self.spilled = 0;
         self.clear_from_top_relative(batch);
-        for (index, row) in rows.iter().enumerate() {
-            if index > 0 {
-                self.newline(batch);
+        let mut wrote_any = false;
+        for chunk in chunks {
+            if chunk.lines.is_empty() {
+                if enabled
+                    && let ScrollbackZone::OutputEnd { exit_code } = chunk.zone
+                    && self.output_zone_open
+                {
+                    batch.put(format!("\x1b]133;D;{exit_code}\x07").as_bytes());
+                    self.output_zone_open = false;
+                }
+                continue;
             }
-            batch.put(RESET_STYLE);
-            batch.put(CLEAR_LINE);
-            batch.styled_row(row)?;
+            for (index, row) in chunk.lines.iter().enumerate() {
+                if wrote_any {
+                    self.newline(batch);
+                }
+                batch.put(RESET_STYLE);
+                batch.put(CLEAR_LINE);
+                if index == 0 && enabled {
+                    self.push_zone_prefix(batch, chunk.zone);
+                }
+                batch.styled_row(row)?;
+                if index + 1 == chunk.lines.len() && enabled {
+                    self.push_zone_suffix(batch, chunk.zone);
+                }
+                wrote_any = true;
+            }
         }
         batch.put(RESET_STYLE);
         self.top = self.top.saturating_add(count).min(self.rows - self.height);
@@ -2569,6 +2898,7 @@ impl<W: io::Write> InlineTerminal<W> {
             self.out.flush()?;
         }
         self.write_seat_record(true)?;
+        self.write_progress_record(true)?;
         Ok(())
     }
 
@@ -2581,10 +2911,14 @@ impl<W: io::Write> InlineTerminal<W> {
         if self.released {
             return Ok(());
         }
-        self.write_seat_record(false)
+        self.write_seat_record(false)?;
+        self.write_progress_record(false)
     }
 
     fn write_seat_record(&mut self, resend: bool) -> io::Result<()> {
+        if !self.status_reporting {
+            return Ok(());
+        }
         let Some((state, support)) = self.last_seat.zip(self.status) else {
             return Ok(());
         };
@@ -2600,6 +2934,29 @@ impl<W: io::Write> InlineTerminal<W> {
             .status_written
             .store(true, Ordering::SeqCst);
         self.last_status = Some(bytes);
+        self.out.flush()
+    }
+
+    fn write_progress_record(&mut self, resend: bool) -> io::Result<()> {
+        if !self.features.tab_progress {
+            return Ok(());
+        }
+        let Some(state) = self.last_seat else {
+            return Ok(());
+        };
+        let bytes = progress_record(state);
+        if self.last_progress.is_none() && bytes == OSC9_PROGRESS_CLEAR {
+            return Ok(());
+        }
+        if !resend && self.last_progress == Some(bytes) {
+            return Ok(());
+        }
+        self.out.write_all(bytes)?;
+        self.link
+            .shared
+            .progress_written
+            .store(true, Ordering::SeqCst);
+        self.last_progress = Some(bytes);
         self.out.flush()
     }
 
@@ -2749,5 +3106,33 @@ mod reacquire_tests {
                 parser.screen().contents()
             );
         }
+    }
+
+    #[test]
+    fn restore_on_panic_clears_progress_even_when_state_mutex_is_held() {
+        let link = RestoreLink::detached();
+        let mut sink = Vec::new();
+        let mut term =
+            InlineTerminal::new(&mut sink, (80, 24), 2, ProbeReply::default(), link.clone())
+                .expect("terminal");
+        term.set_features(TerminalFeatures::resolve(
+            Some("xterm-256color"),
+            false,
+            true,
+        ));
+        term.report_seat(SeatState::Working).expect("working");
+        drop(term);
+
+        // Hold the restore-state mutex so `restore_on_panic` must take the `WouldBlock`
+        // minimal-restore path and still clear OSC 9;4 via the atomic `progress_written` flag.
+        let _held = link.shared.state.lock().expect("lock state");
+        let mut panic_out = Vec::new();
+        assert!(link.restore_on_panic(&mut panic_out));
+        assert!(
+            panic_out
+                .windows(clear_progress_record().len())
+                .any(|w| w == clear_progress_record()),
+            "minimal panic restore must clear OSC 9;4 progress: {panic_out:?}"
+        );
     }
 }

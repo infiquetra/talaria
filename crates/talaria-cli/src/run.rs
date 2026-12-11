@@ -73,7 +73,9 @@ use talaria_tui::background::{BackgroundSection, BackgroundTheme, ProcessesView}
 use talaria_tui::checklist::{
     ChecklistSection, ChecklistStyle, PANEL_MAX_ROWS, SHORT_TERMINAL_ROWS, committed_block_lines,
 };
-use talaria_tui::composer::{Composer, ComposerContext, ComposerOutcome, VimMode, clean_text};
+use talaria_tui::composer::{
+    Composer, ComposerContext, ComposerOutcome, PasteBurstMode, VimMode, clean_text,
+};
 use talaria_tui::context_view::{
     CompactingSection, compact_block, context_block, error_block, notice_block, prebuild_block,
     usage_block,
@@ -120,8 +122,9 @@ use talaria_tui::subagents::{
     AgentsPanel, PanelHeader, PanelMode, SubagentDock, SubagentStyle, TailView, batch_block_lines,
 };
 use talaria_tui::terminal::{
-    InlineTerminal, InputThread, TerminalError, TerminalGuard, flight_cast_output,
-    flight_cast_scrollback, probe_startup, spawn_input, terminal_size,
+    InlineTerminal, InputThread, ScrollbackZone, TerminalError, TerminalFeatures, TerminalGuard,
+    ZonedLines, flight_cast_output, flight_cast_scrollback, probe_startup, spawn_input,
+    terminal_size,
 };
 use talaria_tui::theme::cells::{
     ReasoningClock, ThemedCells, reasoning_collapses, reasoning_summary_lines, themed_cell_id,
@@ -543,6 +546,10 @@ pub struct TuiScreen {
     captured: HashMap<CellId, Arc<Theme>>,
     /// How much of the streaming reply is already in scrollback.
     replies: ReplyCommits,
+    /// Whether a user prompt or turn output has opened a semantic turn zone on this session.
+    turn_zone_active: bool,
+    /// Whether `TMUX` was set at startup (read once so alerts and markers avoid per-call env reads).
+    in_tmux: bool,
     /// What finished rows are committed with.
     in_force: InForce,
     /// The checklist's styles: the same choice of colour the Markdown renderer makes.
@@ -1810,18 +1817,58 @@ impl TuiScreen {
     }
 
     fn commit_terminal_lines(&mut self, lines: Vec<Line<'static>>) {
+        if lines.is_empty() {
+            return;
+        }
+        self.commit_terminal_zoned(vec![ZonedLines {
+            zone: ScrollbackZone::Plain,
+            lines,
+        }]);
+    }
+
+    fn commit_terminal_zoned(&mut self, chunks: Vec<ZonedLines>) {
+        if chunks.is_empty() {
+            return;
+        }
         let cast = self.flight.as_ref().and_then(|flight| {
+            let flat: Vec<Line<'static>> = chunks
+                .iter()
+                .flat_map(|chunk| chunk.lines.iter().cloned())
+                .collect();
             (flight.cast
-                && !lines.is_empty()
+                && !flat.is_empty()
                 && !flight.private_submission
                 && !hermes_client::record::flight_content_hidden())
-            .then(|| flight_cast_scrollback(&lines, self.rows))
+            .then(|| flight_cast_scrollback(&flat, self.rows))
         });
-        if self.terminal.commit_lines(lines).is_ok()
+        if self.terminal.commit_zoned(chunks).is_ok()
             && let (Some(flight), Some(cast)) = (&mut self.flight, cast)
         {
             flight.record(FlightEvent::new("screen.output"), Some(cast));
             flight.last_cast = None;
+        }
+    }
+
+    fn finish_turn_zone_if_done(&mut self, state: &SessionState) {
+        if state.commit_cursor() < state.cells().len() || self.replies.is_partial() {
+            return;
+        }
+        match state.turn() {
+            talaria_core::session::TurnState::Finished(
+                talaria_core::session::TurnOutcome::Completed,
+            )
+            | talaria_core::session::TurnState::Idle => {
+                let _ = self.terminal.finish_output_zone(0);
+                self.turn_zone_active = false;
+            }
+            talaria_core::session::TurnState::Finished(
+                talaria_core::session::TurnOutcome::Failed
+                | talaria_core::session::TurnOutcome::Interrupted,
+            ) => {
+                let _ = self.terminal.finish_output_zone(1);
+                self.turn_zone_active = false;
+            }
+            talaria_core::session::TurnState::Running => {}
         }
     }
 
@@ -5029,7 +5076,7 @@ impl Screen for TuiScreen {
         self.config.ui.work_panel
     }
     fn seat_reporting(&self) -> bool {
-        self.config.herdr.report_state
+        self.config.herdr.report_state || self.terminal.features().tab_progress
     }
     fn menu_bar(&self) -> bool {
         self.config.ui.menu_bar
@@ -5057,10 +5104,15 @@ impl Screen for TuiScreen {
                 reasoning: self.reasoning,
                 reasoning_clock: Some((&self.reasoning_clock, Instant::now())),
             };
-            let lines = self
+            if let Some(cut_off) = self
                 .replies
-                .replaced(&render, self.terminal.viewport().width);
-            self.commit_terminal_lines(lines);
+                .replaced_zoned(&render, self.terminal.viewport().width)
+            {
+                self.commit_terminal_zoned(vec![cut_off]);
+            } else {
+                let _ = self.terminal.finish_output_zone(1);
+            }
+            self.turn_zone_active = false;
             // The new source numbers its cells from the start again.
             self.reasoning_clock.follow_source(source_epoch);
         }
@@ -5913,6 +5965,9 @@ impl Screen for TuiScreen {
         );
         self.reasoning = view.layout.reasoning;
         self.sync_confirmation_focus(view, now);
+        if let Some(state) = view.state {
+            self.finish_turn_zone_if_done(state);
+        }
         if let Some(rewind) = &view.rewind {
             self.transcript_overlay_open = false;
             if !self.rewind_open {
@@ -5965,6 +6020,7 @@ impl Screen for TuiScreen {
         let width = self.terminal.viewport().width;
         if let Some(state) = view.state {
             self.commit_closed_blocks(state, view, width);
+            self.finish_turn_zone_if_done(state);
         }
         let tail = view
             .state
@@ -6814,10 +6870,14 @@ impl Screen for TuiScreen {
             .in_force
             .cells(&self.captured, transcript_key.as_deref())
             .reasoning(self.reasoning, &self.reasoning_clock, now);
-        let lines = self
-            .replies
-            .final_lines(cells, &render, self.terminal.viewport().width);
-        self.commit_terminal_lines(lines);
+        let chunks = self.replies.final_lines_zoned(
+            cells,
+            &render,
+            self.terminal.viewport().width,
+            &mut self.turn_zone_active,
+            None,
+        );
+        self.commit_terminal_zoned(chunks);
         for id in cells.iter().filter_map(themed_cell_id) {
             self.captured.remove(&id);
         }
@@ -6963,9 +7023,12 @@ impl Screen for TuiScreen {
     }
 
     fn alert(&mut self, alert: &Alert) {
-        let tmux = std::env::var_os("TMUX").is_some_and(|s| !s.is_empty());
-        let bytes =
-            talaria_tui::terminal::alert_bytes(&alert.text, alert.bell, alert.desktop, tmux);
+        let bytes = talaria_tui::terminal::alert_bytes(
+            &alert.text,
+            alert.bell,
+            alert.desktop,
+            self.in_tmux,
+        );
         let _ = self
             .terminal
             .alert(bytes, talaria_core::attention::urgency(alert.kind));
@@ -7000,15 +7063,21 @@ impl TuiScreen {
             .in_force
             .cells(&self.captured, transcript_key.as_deref())
             .reasoning(self.reasoning, &self.reasoning_clock, Instant::now());
-        let lines = self.replies.before_frame(
+        let chunks = self.replies.before_frame_zoned(
             state.cells(),
             state.final_prefix_len(),
             allowed,
             &render,
             width,
         );
-        if !lines.is_empty() {
-            self.commit_terminal_lines(lines);
+        if !chunks.is_empty() {
+            if chunks
+                .iter()
+                .any(|chunk| chunk.zone == ScrollbackZone::Output)
+            {
+                self.turn_zone_active = true;
+            }
+            self.commit_terminal_zoned(chunks);
         }
     }
 
@@ -7415,8 +7484,18 @@ fn session(
     let inline_canvas = resolved.inline_canvas(look.terminal);
     let theme = Arc::new(resolved.theme);
     let size = terminal_size().map_err(TerminalError::Io)?;
+    let term_env = std::env::var("TERM").ok();
+    let in_tmux = std::env::var_os("TMUX").is_some_and(|s| !s.is_empty());
+    let in_multiplexer = in_tmux || std::env::var_os("STY").is_some_and(|s| !s.is_empty());
+    let terminal_features = TerminalFeatures::resolve(
+        term_env.as_deref(),
+        in_multiplexer,
+        config.terminal.semantic_prompts,
+    );
     let mut terminal = InlineTerminal::new(io::stdout(), size, LIVE_HEIGHT, probe, guard.link())
         .map_err(TerminalError::Io)?;
+    terminal.set_features(terminal_features);
+    terminal.set_status_reporting(config.herdr.report_state);
     terminal.set_inline_theme(inline_canvas, false);
     let (sender, receiver) = mpsc::unbounded_channel();
     let color = theme.color;
@@ -7441,6 +7520,12 @@ fn session(
         config::composer_starts_with_vim(&config),
     );
     composer.set_keyboard_enhancement(probe.caps.keyboard_enhancement);
+    composer.set_bracketed_paste(terminal.bracketed_paste_active());
+    composer.set_paste_burst_mode(match config.terminal.paste_burst {
+        talaria_app::config::PasteBurstSetting::Auto => PasteBurstMode::Auto,
+        talaria_app::config::PasteBurstSetting::Always => PasteBurstMode::Always,
+        talaria_app::config::PasteBurstSetting::Off => PasteBurstMode::Off,
+    });
     composer.set_style(theme.composer);
     // A resume can commit history before the first draw copies the view's choice.
     let reasoning = config.ui.reasoning;
@@ -7451,6 +7536,8 @@ fn session(
         workspace_source_epoch: 0,
         workspace_committed_cells: 0,
         replies: ReplyCommits::new(),
+        turn_zone_active: false,
+        in_tmux,
         workspace_renderer: talaria_tui::workspace::Workspace::default(),
         providers: crate::providers_wiring::ProvidersWiring::new(),
         providers_view: None,

@@ -237,3 +237,108 @@ fn burst_preserves_graphemes_at_both_insertion_boundaries() {
     assert_eq!(after_base.composer.text(), "e\u{301}ab");
     assert_eq!(after_base.composer.caret(), "e\u{301}ab".len());
 }
+
+#[test]
+fn csi_u_with_bracketed_paste_bypasses_burst_and_enter_suppression_in_auto_mode() {
+    use talaria_tui::composer::PasteBurstMode;
+
+    let mut rig = Rig::new();
+    rig.composer.set_keyboard_enhancement(true);
+    rig.composer.set_bracketed_paste(true);
+    rig.composer.set_paste_burst_mode(PasteBurstMode::Auto);
+    assert!(!rig.composer.paste_burst_enabled());
+
+    // 5 characters + Enter arriving within 4 ms must neither take back nor turn Enter into newline.
+    let origin = rig.now;
+    let mut expected = String::new();
+    for (index, ch) in ['h', 'e', 'l', 'l', 'o'].into_iter().enumerate() {
+        rig.now = origin + Duration::from_millis(index as u64);
+        let key = keys(&ch.to_string()).remove(0);
+        let outcome = rig.composer.handle_key(key, idle(), rig.now);
+        assert_eq!(outcome, ComposerOutcome::Changed);
+        expected.push(ch);
+        assert_eq!(
+            rig.composer.text(),
+            expected,
+            "CSI u must not take back typed characters into a burst buffer"
+        );
+        assert!(!rig.composer.is_collecting_burst());
+        assert_eq!(rig.composer.next_tick(), None);
+    }
+
+    rig.now = origin + Duration::from_millis(4);
+    let enter = keys("enter").remove(0);
+    assert_eq!(
+        rig.composer.handle_key(enter, idle(), rig.now),
+        ComposerOutcome::Submit("hello".to_owned()),
+        "Enter within 4 ms under CSI u + bracketed paste must submit immediately"
+    );
+
+    // Bracketed paste events still insert literally and never submit.
+    assert_eq!(
+        rig.composer.handle_paste("line 1\nline 2"),
+        ComposerOutcome::Changed
+    );
+    assert_eq!(rig.composer.text(), "line 1\nline 2");
+}
+
+#[test]
+fn paste_burst_setting_auto_always_and_off_honor_capabilities() {
+    use talaria_tui::composer::PasteBurstMode;
+
+    // 1. Auto without keyboard_enhancement retains full PasteBurst (TakeBack + Enter newline).
+    let mut legacy = Rig::new();
+    legacy.composer.set_keyboard_enhancement(false);
+    legacy.composer.set_bracketed_paste(true);
+    legacy.composer.set_paste_burst_mode(PasteBurstMode::Auto);
+    assert!(legacy.composer.paste_burst_enabled());
+    legacy.burst("hello");
+    assert!(legacy.composer.is_collecting_burst());
+    legacy.advance(8);
+    assert_eq!(legacy.tick(), ComposerOutcome::Changed);
+    legacy.advance(40);
+    let enter = keys("enter").remove(0);
+    assert_eq!(
+        legacy.composer.handle_key(enter, idle(), legacy.now),
+        ComposerOutcome::Changed
+    );
+    assert_eq!(legacy.composer.text(), "hello\n");
+
+    // 2. Auto with keyboard_enhancement but without bracketed paste retains PasteBurst.
+    let mut mux = Rig::new();
+    mux.composer.set_keyboard_enhancement(true);
+    mux.composer.set_bracketed_paste(false);
+    mux.composer.set_paste_burst_mode(PasteBurstMode::Auto);
+    assert!(mux.composer.paste_burst_enabled());
+    mux.burst("hello");
+    assert!(mux.composer.is_collecting_burst());
+
+    // 3. Always forces PasteBurst on even when both CSI u and bracketed paste are active.
+    let mut always = Rig::new();
+    always.composer.set_keyboard_enhancement(true);
+    always.composer.set_bracketed_paste(true);
+    always.composer.set_paste_burst_mode(PasteBurstMode::Always);
+    assert!(always.composer.paste_burst_enabled());
+    always.burst("hello");
+    assert!(always.composer.is_collecting_burst());
+    // Turning off mid-burst flushes buffered characters without losing text.
+    always.composer.set_paste_burst_mode(PasteBurstMode::Off);
+    assert!(!always.composer.is_collecting_burst());
+    assert_eq!(always.composer.text(), "hello");
+
+    // 4. Off disables PasteBurst even without CSI u or bracketed paste.
+    let mut off = Rig::new();
+    off.composer.set_keyboard_enhancement(false);
+    off.composer.set_bracketed_paste(false);
+    off.composer.set_paste_burst_mode(PasteBurstMode::Off);
+    assert!(!off.composer.paste_burst_enabled());
+    off.burst("hello");
+    assert!(!off.composer.is_collecting_burst());
+    assert_eq!(off.composer.text(), "hello");
+    off.advance(1);
+    let enter = keys("enter").remove(0);
+    assert_eq!(
+        off.composer.handle_key(enter, idle(), off.now),
+        ComposerOutcome::Submit("hello".to_owned())
+    );
+}

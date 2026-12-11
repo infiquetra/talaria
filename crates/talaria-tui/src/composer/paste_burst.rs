@@ -17,6 +17,31 @@ pub const BURST_IDLE_TIMEOUT: Duration = Duration::from_millis(8);
 /// How long after the last burst event an Enter still adds a line.
 pub const ENTER_SUPPRESS_WINDOW: Duration = Duration::from_millis(120);
 
+/// Policy governing when [`PasteBurst`] timing heuristics run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PasteBurstMode {
+    /// Bypass timing heuristics when Kitty keyboard disambiguation (`CSI u`) and bracketed
+    /// paste are both active; keep heuristics active on legacy or unenhanced terminals.
+    #[default]
+    Auto,
+    /// Always run paste-burst timing heuristics regardless of terminal capabilities.
+    Always,
+    /// Never run paste-burst timing heuristics.
+    Off,
+}
+
+impl PasteBurstMode {
+    /// Whether paste-burst timing heuristics should run for these terminal capabilities.
+    #[must_use]
+    pub fn is_enabled(self, keyboard_enhancement: bool, bracketed_paste: bool) -> bool {
+        match self {
+            Self::Always => true,
+            Self::Off => false,
+            Self::Auto => !(keyboard_enhancement && bracketed_paste),
+        }
+    }
+}
+
 /// What to do with one plain character.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CharStep {

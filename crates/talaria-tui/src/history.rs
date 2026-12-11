@@ -21,6 +21,90 @@ pub trait CellLines {
     }
 }
 
+/// Semantic turn-zone role for an inline scrollback commit chunk.
+///
+/// The terminal module translates these roles into `OSC 133` sequences when enabled;
+/// no escape sequences live outside `terminal.rs`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScrollbackZone {
+    /// Ordinary unzoned scrollback lines (such as standalone notices outside a turn).
+    Plain,
+    /// A committed user prompt (`OSC 133;A` before, `OSC 133;B` after).
+    Prompt,
+    /// Output rows belonging to an active turn (`OSC 133;C` opened once).
+    Output,
+    /// Final output rows that close the active turn (`OSC 133;D;<exit_code>`).
+    OutputEnd { exit_code: u8 },
+}
+
+/// One contiguous scrollback chunk paired with its semantic turn zone.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ZonedLines {
+    pub zone: ScrollbackZone,
+    pub lines: Vec<Line<'static>>,
+}
+
+/// Render `cells` into contiguous scrollback chunks tagged with their semantic turn zone.
+///
+/// `Cell::User` forms a `Prompt` zone. Other conversation cells form an `Output` zone, except
+/// standalone `Cell::Notice` cells when `in_turn` is false (such as startup notices), which stay
+/// `Plain`. When a new `Cell::User` follows output in the same slice, the preceding output chunk
+/// closes with exit code `0`. When `final_exit` is `Some(code)`, a trailing `Output` chunk closes
+/// with `OutputEnd { exit_code: code }`.
+pub fn render_zoned_cells(
+    cells: &[Cell],
+    render: &dyn CellLines,
+    width: u16,
+    in_turn: &mut bool,
+    final_exit: Option<u8>,
+) -> Vec<ZonedLines> {
+    let mut chunks: Vec<ZonedLines> = Vec::new();
+    for cell in cells {
+        let rendered = render.lines(cell, width);
+        if rendered.is_empty() {
+            if matches!(cell, Cell::User(_)) {
+                *in_turn = true;
+            }
+            continue;
+        }
+        let zone = match cell {
+            Cell::User(_) => {
+                if let Some(prev) = chunks.last_mut()
+                    && prev.zone == ScrollbackZone::Output
+                {
+                    prev.zone = ScrollbackZone::OutputEnd { exit_code: 0 };
+                }
+                *in_turn = true;
+                ScrollbackZone::Prompt
+            }
+            Cell::Notice(_) if !*in_turn => ScrollbackZone::Plain,
+            _ => {
+                *in_turn = true;
+                ScrollbackZone::Output
+            }
+        };
+        if let Some(last) = chunks.last_mut()
+            && last.zone == zone
+            && zone != ScrollbackZone::Prompt
+        {
+            last.lines.extend(rendered);
+        } else {
+            chunks.push(ZonedLines {
+                zone,
+                lines: rendered,
+            });
+        }
+    }
+    if let Some(exit_code) = final_exit
+        && let Some(last) = chunks.last_mut()
+        && last.zone == ScrollbackZone::Output
+    {
+        last.zone = ScrollbackZone::OutputEnd { exit_code };
+        *in_turn = false;
+    }
+    chunks
+}
+
 /// The role gutter used by the inline conversation and the workspace transcript.
 pub(crate) enum Speaker {
     User,

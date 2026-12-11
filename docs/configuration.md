@@ -427,6 +427,10 @@ snapshots = true
 # binary = "~/.local/bin/hermes"
 # home = "~/.hermes"
 # default_remote = "work"
+
+[terminal]
+paste_burst = "auto"
+semantic_prompts = true
 ```
 
 ## Settings
@@ -1142,6 +1146,17 @@ cockpit shows.
 | `default_remote` | string | not set | remote name from `remotes.toml` (1–32 lowercase letters, digits, or hyphens starting with a letter or digit) | `work` |
 
 `[hermes]` is read only from user-level `~/.talaria/config.toml`; repository-local files are ignored. Command-line flags and `HERMES_HOME` take precedence over `[hermes]`, which takes precedence over `PATH` and `~/.hermes`. When `default_remote` is set, bare `talaria` and `talaria doctor` target that remote unless `--remote`, `--profile`, or `HERMES_HOME` overrides it; local-only commands (`-p`, `--bg`, `--worktree`, and `talaria workflow`) exit 2 naming `default_remote` unless an explicit local override is passed. Run `talaria setup` to update `[hermes]` safely, or `talaria setup --check` to verify the active target read-only.
+
+### `terminal`
+
+| Key | Type | Default | Range | Example |
+|---|---|---|---|---|
+| `paste_burst` | string | auto | auto, always, off | auto |
+| `semantic_prompts` | boolean | true | true or false | true |
+
+`paste_burst` controls when the composer applies its 8 ms character-burst and 120 ms Enter-suppression fallback for terminals without bracketed paste. `auto` bypasses those heuristics whenever the terminal negotiated Kitty keyboard disambiguation (`CSI u`) and bracketed paste is active, while retaining them on legacy terminals and unenhanced multiplexers. `always` keeps the burst fallback on; `off` turns it off.
+
+`semantic_prompts` controls `OSC 133` semantic prompt and output zone markers around committed inline scrollback turns (`A`/`B`/`C`/`D`). Markers are suppressed automatically when `TERM=dumb`, inside `tmux` or `screen` by default, while an overlay or the optional full-screen workspace owns the screen, or when `semantic_prompts = false`. Tab progress (`OSC 9;4`) follows discrete foreground turn states (`working`, `blocked`, `error`, and clear on `done`/`idle`, normal exit, and panic restore) and is suppressed under `TERM=dumb` and terminal multiplexers.
 
 ## Environment
 
