@@ -2,11 +2,13 @@
 
 use talaria_core::permissions::{ApprovalMode, PermissionsCommand, parse_permissions_command};
 
-const USAGE: &str = "Usage: /permissions [manual | smart | off | session off | session default]";
-
 #[test]
 fn parse_every_form_and_usage() {
     assert_eq!(parse_permissions_command(""), Ok(PermissionsCommand::Show));
+    assert_eq!(
+        parse_permissions_command("  LOG "),
+        Ok(PermissionsCommand::Log)
+    );
     assert_eq!(
         parse_permissions_command("   "),
         Ok(PermissionsCommand::Show)
@@ -68,11 +70,19 @@ fn parse_every_form_and_usage() {
         "session off please",
         "sessions off",
         "default",
+        "log off",
     ] {
-        assert_eq!(
-            parse_permissions_command(args),
-            Err(USAGE.to_owned()),
-            "args {args:?}"
-        );
+        let usage = parse_permissions_command(args).unwrap_err();
+        assert!(usage.starts_with("Usage: /permissions "), "{usage}");
+        for form in [
+            "log",
+            "manual",
+            "smart",
+            "off",
+            "session off",
+            "session default",
+        ] {
+            assert!(usage.contains(form), "missing {form} for {args:?}: {usage}");
+        }
     }
 }

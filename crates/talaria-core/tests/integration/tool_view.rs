@@ -263,6 +263,63 @@ fn failed_as_success(result: &str) -> ToolCell {
 }
 
 #[test]
+fn approval_notes_identify_the_hermes_source_and_keep_interruption() {
+    // Hermes approval/provenance.py and tools/terminal_tool{,_result}.py.
+    let cases = [
+        (
+            "Command was flagged (fixture) and auto-approved by the command_allowlist entry `demo-rule` in config.yaml",
+            "demo-rule",
+        ),
+        (
+            "Command was flagged (fixture) and auto-approved by an 'always' approval the user saved earlier",
+            "always",
+        ),
+        (
+            "Command was flagged (fixture) and auto-approved by an approval the user gave earlier in this session",
+            "session",
+        ),
+        (
+            "Command was flagged (fixture) and auto-approved by smart approval",
+            "smart",
+        ),
+        (
+            "Command required approval (fixture) and was approved by the user",
+            "user",
+        ),
+    ];
+    for (note, source) in cases {
+        for (suffix, interrupted) in [(".", false), (", then interrupted.", true)] {
+            let wire = format!("{note}{suffix}");
+            let result = json!({"output": "ok", "approval": wire}).to_string();
+            let line = tool_view(&failed_as_success(&result)).provenance.unwrap();
+            assert!(line.to_lowercase().contains(source), "{line}");
+            assert!(line.len() < wire.len(), "expected concise wording: {line}");
+            assert_eq!(
+                line.to_lowercase().contains("interrupt"),
+                interrupted,
+                "{line}"
+            );
+        }
+    }
+}
+
+#[test]
+fn unknown_approval_preserves_text_and_bounds_untrusted_content() {
+    let note = "Gateway policy: \u{1b}[31mfuture\u{1b}[0m reason";
+    let project = |note: &str| {
+        let result = json!({"output": "ok", "approval": note}).to_string();
+        tool_view(&failed_as_success(&result)).provenance.unwrap()
+    };
+    assert!(project(note).contains("Gateway policy: future reason"));
+    let long = format!("{note}\n\u{7}{}", "界".repeat(8192));
+    let line = project(&long);
+    assert!(line.contains("Gateway policy: future reason"));
+    assert!(!line.chars().any(char::is_control));
+    // Once saturated, doubling the same suffix must not grow the receipt.
+    assert_eq!(project(&(long.clone() + &"界".repeat(8192))), line);
+}
+
+#[test]
 fn output_cleanup_strips_escapes_and_carriage_returns() {
     let result = "{\"output\": \"\\u001b[31mred\\u001b[0m\\r\\nnext\\n10%\\r50%\\r100%\\n\\n\"}";
     let view = tool_view(&failed_as_success(result));

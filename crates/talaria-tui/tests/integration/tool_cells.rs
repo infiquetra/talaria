@@ -52,6 +52,58 @@ fn rows(lines: &[Line<'_>]) -> Vec<String> {
     lines.iter().map(row).collect()
 }
 
+#[test]
+fn compact_receipt_wraps_all_provenance_in_its_theme_color_at_sixty_columns() {
+    use talaria_tui::theme::{
+        ColorDepth, DepthSource, Motion, MotionSource, Polarity, PolaritySource, TerminalColors,
+        ThemeInputs, resolve_with_theme_file,
+    };
+    let file = talaria_app::theme_file::parse(
+        "schema = 1\nextends = 'dark'\n[elements.\"tool.provenance\"]\nfg = '#59efc9'\n",
+    )
+    .expect("tool.provenance is a public theme element");
+    let inputs = ThemeInputs {
+        skin: None,
+        skipped: &[],
+        follow_hermes_skin: false,
+        polarity: (Polarity::Dark, PolaritySource::Config),
+        depth: (ColorDepth::TrueColor, DepthSource::Config),
+        motion: (Motion::Full, MotionSource::Default),
+        terminal: TerminalColors::default(),
+    };
+    let mut opts = options(60);
+    opts.theme = resolve_with_theme_file(&inputs, Some(&file)).theme.tool;
+    let render = ToolCellLines::new(Box::new(PlainCellLines), opts).in_conversation();
+    let note = "Future gateway policy reviewed this example command under the extended verification policy for this session";
+    let mut tool = cell("terminal", ToolStatus::Succeeded);
+    tool.result = Some(json!({"output": "ordinary output", "approval": note}).to_string());
+    let lines = render.lines(&Cell::Tool(tool), 60);
+    let mut colored = Vec::new();
+    for line in &lines {
+        assert!(line.width() <= 60, "{line}");
+        let text: String = line
+            .spans
+            .iter()
+            .filter(|span| line.style.patch(span.style).fg == Some(Color::Rgb(89, 239, 201)))
+            .map(|span| span.content.as_ref())
+            .collect();
+        if !text.trim().is_empty() {
+            colored.push(text);
+        }
+    }
+    assert!(colored.len() >= 2, "{lines:?}");
+    let text = colored
+        .join(" ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(text.contains(note), "{text}");
+    assert!(
+        !text.contains("ordinary output") && !text.contains("Shell"),
+        "{text}"
+    );
+}
+
 /// The inner document is longer than 65,536 characters. The outer result keeps 32,768.
 fn hermes_cut() -> (String, String) {
     let mut inner = String::from("{\"output\": \"");
