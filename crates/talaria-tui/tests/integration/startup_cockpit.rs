@@ -285,6 +285,24 @@ fn two_zone_content_covers_local_remote_zero_providers_fleet_and_sanitization() 
         Some(Color::Rgb(0xff, 0xaa, 0x00))
     );
 
+    // 3b. Unknown provider count (None, e.g. partial catalogue) avoids the zero-provider warning
+    //     and keeps `/resume` primary instead of `/providers`.
+    let unknown_providers_cockpit = StartupCockpit {
+        authenticated_providers: None,
+        ..sample_local_cockpit()
+    };
+    let unknown_providers = ConversationStart::from_views(&views)
+        .with_terminal_rows(30)
+        .with_cockpit(unknown_providers_cockpit);
+    let (_, rows) = render_rows(&unknown_providers, 100, 7);
+    let text = rows.join("\n");
+    assert!(!text.contains("no provider configured"), "{text}");
+    assert!(
+        rows[3].contains("/resume"),
+        "unknown provider count should keep /resume primary:\n{text}"
+    );
+    assert!(!text.contains("/providers"), "{text}");
+
     // 4. Waiting / working fleet sessions -> `/fleet` primary callout with attention token.
     let fleet_cockpit = StartupCockpit {
         fleet_waiting: 2,
