@@ -23,8 +23,8 @@ use std::{
     about = "Inspect local flight recordings"
 )]
 struct Flight {
-    /// Root of the flight store (defaults to TALARIA_FLIGHT_DIR, then ~/.talaria/flights).
-    #[arg(long, global = true)]
+    /// Root of the flight store (precedence: --flight-dir, TALARIA_FLIGHT_DIR, [flight] dir, ~/.talaria/flights).
+    #[arg(long, global = true, value_parser = crate::args::required_path)]
     flight_dir: Option<PathBuf>,
     /// Write compact machine-readable JSON. Tail writes one JSON value per line.
     #[arg(long, global = true)]
@@ -198,7 +198,7 @@ enum Command {
         #[arg(long)]
         output: PathBuf,
     },
-    /// Report flight counts, disk usage and default retention thresholds.
+    /// Report flight counts, disk usage and configured retention thresholds.
     Status,
     /// Delete inactive flights after checking their locks and pins.
     Purge {
@@ -238,13 +238,50 @@ fn parse_age(s: &str) -> Result<u64, &'static str> {
         .ok_or("expected a duration such as 7d or 12h")
 }
 
-fn store_root(explicit: Option<PathBuf>) -> Result<PathBuf, FlightError> {
-    explicit
-        .or_else(|| env::var_os("TALARIA_FLIGHT_DIR").map(PathBuf::from))
-        .or_else(|| env::var_os("HOME").map(|p| PathBuf::from(p).join(".talaria/flights")))
-        .ok_or(FlightError::Invalid(
-            "set --flight-dir or TALARIA_FLIGHT_DIR",
-        ))
+/// Resolve the flight store folder in precedence order:
+/// `--flight-dir`, then `TALARIA_FLIGHT_DIR`, then `[flight] dir`,
+/// then `<home>/.talaria/flights`.
+pub fn resolve_flight_dir(
+    flag: Option<&Path>,
+    env: Option<&Path>,
+    config_dir: Option<&Path>,
+    home: Option<&Path>,
+) -> Option<PathBuf> {
+    flag.filter(|p| !p.as_os_str().is_empty())
+        .or_else(|| env.filter(|p| !p.as_os_str().is_empty()))
+        .or_else(|| config_dir.filter(|p| !p.as_os_str().is_empty()))
+        .map(Path::to_path_buf)
+        .or_else(|| {
+            home.filter(|p| !p.as_os_str().is_empty())
+                .map(|p| p.join(".talaria").join("flights"))
+        })
+}
+
+/// Build a ring retention policy from loaded `[flight]` configuration.
+pub fn ring_policy(settings: &talaria_app::config::FlightSettings) -> RingPolicy {
+    RingPolicy {
+        max_bytes: settings.max_bytes,
+        max_age_days: settings.max_age_days,
+        max_pinned_bytes: settings.max_pinned_bytes,
+    }
+}
+
+pub(crate) fn load_flight_settings(home: Option<&Path>) -> talaria_app::config::FlightSettings {
+    home.filter(|p| !p.as_os_str().is_empty())
+        .map(talaria_app::config::load_user_config)
+        .map(|loaded| loaded.config.flight)
+        .unwrap_or_default()
+}
+
+fn store_root(
+    explicit: Option<&Path>,
+    config_dir: Option<&Path>,
+    home: Option<&Path>,
+) -> Result<PathBuf, FlightError> {
+    let env_dir = env::var_os("TALARIA_FLIGHT_DIR").map(PathBuf::from);
+    resolve_flight_dir(explicit, env_dir.as_deref(), config_dir, home).ok_or(FlightError::Invalid(
+        "set --flight-dir, TALARIA_FLIGHT_DIR, [flight] dir, or HOME",
+    ))
 }
 
 fn recording(root: &Path, select: Select) -> Result<Recording, FlightError> {
@@ -366,11 +403,18 @@ fn show_list(
 }
 
 fn execute(cli: Flight) -> Result<(), FlightError> {
-    let root = store_root(cli.flight_dir)?;
+    let home = env::var_os("HOME").map(PathBuf::from);
+    let settings = load_flight_settings(home.as_deref());
+    let root = store_root(
+        cli.flight_dir.as_deref(),
+        settings.dir.as_deref(),
+        home.as_deref(),
+    )?;
+    let policy = ring_policy(&settings);
     let mut out = io::stdout().lock();
     let (title, value) = match cli.command {
         Command::Ls { limit, all } => return show_list(&mut out, &root, limit, all, cli.json),
-        Command::Status => ("Flight store", query::status(&root, RingPolicy::default())?),
+        Command::Status => ("Flight store", query::status(&root, policy)?),
         Command::Summary(select) => {
             let (dir, m) = query::select(&root, select.flight_id.as_deref())?;
             ("Flight summary", query::summary(&dir, &m)?)
