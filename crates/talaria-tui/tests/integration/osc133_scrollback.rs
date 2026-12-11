@@ -900,3 +900,306 @@ fn panic_during_paused_first_output_batch_never_emits_d_before_c() {
         "OSC 133;D;1 must never be emitted before OSC 133;C: {combined:?}"
     );
 }
+
+fn extract_osc133_markers(bytes: &[u8]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i + 6 <= bytes.len() {
+        if &bytes[i..i + 6] == b"\x1b]133;" {
+            let start = i + 6;
+            if let Some(rel_end) = bytes[start..].iter().position(|&b| b == 0x07) {
+                out.push(String::from_utf8_lossy(&bytes[start..start + rel_end]).into_owned());
+                i = start + rel_end + 1;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
+#[test]
+fn panic_during_first_reply_batch_after_prompt_emits_single_balanced_zone() {
+    use std::io;
+    use std::sync::{Arc, Mutex, mpsc};
+    use std::thread;
+
+    struct PauseOnMarker {
+        stream: Arc<Mutex<Vec<u8>>>,
+        needle: &'static [u8],
+        armed: Arc<Mutex<bool>>,
+        pause_after_write: bool,
+        entered_tx: Mutex<Option<mpsc::SyncSender<()>>>,
+        resume_rx: Mutex<Option<mpsc::Receiver<()>>>,
+    }
+
+    impl io::Write for PauseOnMarker {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            let trigger = *self.armed.lock().unwrap() && find_seq(buf, self.needle).is_some();
+            if trigger && !self.pause_after_write {
+                *self.armed.lock().unwrap() = false;
+                if let Some(tx) = self.entered_tx.lock().unwrap().take() {
+                    let _ = tx.send(());
+                }
+                if let Some(rx) = self.resume_rx.lock().unwrap().take() {
+                    let _ = rx.recv();
+                }
+            }
+            self.stream.lock().unwrap().extend_from_slice(buf);
+            if trigger && self.pause_after_write {
+                *self.armed.lock().unwrap() = false;
+                if let Some(tx) = self.entered_tx.lock().unwrap().take() {
+                    let _ = tx.send(());
+                }
+                if let Some(rx) = self.resume_rx.lock().unwrap().take() {
+                    let _ = rx.recv();
+                }
+            }
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    // Cover both pausing BEFORE the first reply's `OSC 133;C` bytes reach the sink and AFTER
+    // they reach the sink (before `send` finishes), starting from an already emitted `A B` prompt.
+    for pause_after_write in [false, true] {
+        let stream = Arc::new(Mutex::new(Vec::new()));
+        let armed = Arc::new(Mutex::new(false));
+        let (entered_tx, entered_rx) = mpsc::sync_channel(0);
+        let (resume_tx, resume_rx) = mpsc::sync_channel(0);
+        let link = RestoreLink::detached();
+        let writer = PauseOnMarker {
+            stream: Arc::clone(&stream),
+            needle: OUTPUT_START,
+            armed: Arc::clone(&armed),
+            pause_after_write,
+            entered_tx: Mutex::new(Some(entered_tx)),
+            resume_rx: Mutex::new(Some(resume_rx)),
+        };
+        let mut term = InlineTerminal::new(
+            writer,
+            (80, 24),
+            2,
+            probe(false, false, Some((0, 23))),
+            link.clone(),
+        )
+        .expect("inline terminal");
+        term.set_features(TerminalFeatures::resolve(
+            Some("xterm-ghostty"),
+            false,
+            true,
+        ));
+        stream.lock().unwrap().clear();
+
+        // Emit the preceding prompt (`A B`) first so `ZONE_PROMPT_PENDING` is published.
+        let mut in_turn = false;
+        let prompt = render_zoned_cells(
+            &[user(1, "preceding prompt")],
+            &MarkdownCells,
+            80,
+            &mut in_turn,
+            None,
+        );
+        term.commit_zoned(prompt).expect("prompt commit");
+        *armed.lock().unwrap() = true;
+
+        let panic_link = link.clone();
+        let panic_stream = Arc::clone(&stream);
+        let panic_thread = thread::spawn(move || {
+            entered_rx.recv().expect("writer entered first output");
+            let mut panic_bytes = Vec::new();
+            assert!(panic_link.restore_on_panic(&mut panic_bytes));
+            panic_stream.lock().unwrap().extend_from_slice(&panic_bytes);
+            resume_tx.send(()).expect("resume first output");
+        });
+
+        let output = render_zoned_cells(
+            &[assistant(2, "streaming first reply", false)],
+            &MarkdownCells,
+            80,
+            &mut in_turn,
+            None,
+        );
+        term.commit_zoned(output)
+            .expect("first reply batch during panic");
+        panic_thread.join().expect("panic thread");
+        term.restore().expect("clean teardown after panic");
+
+        let combined = stream.lock().unwrap().clone();
+        assert_eq!(
+            extract_osc133_markers(&combined),
+            vec!["A", "B", "C", "D;1"],
+            "panic during first reply batch after A B must emit single balanced zone (pause_after_write={pause_after_write}): {combined:?}"
+        );
+    }
+}
+
+#[test]
+fn panic_during_finish_output_zone_and_output_end_emits_single_end_marker() {
+    use std::io;
+    use std::sync::{Arc, Mutex, mpsc};
+    use std::thread;
+
+    struct PauseOnEnd {
+        stream: Arc<Mutex<Vec<u8>>>,
+        armed: Arc<Mutex<bool>>,
+        pause_after_write: bool,
+        entered_tx: Mutex<Option<mpsc::SyncSender<()>>>,
+        resume_rx: Mutex<Option<mpsc::Receiver<()>>>,
+    }
+
+    impl io::Write for PauseOnEnd {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            let trigger = *self.armed.lock().unwrap() && find_seq(buf, OUTPUT_OK).is_some();
+            if trigger && !self.pause_after_write {
+                *self.armed.lock().unwrap() = false;
+                if let Some(tx) = self.entered_tx.lock().unwrap().take() {
+                    let _ = tx.send(());
+                }
+                if let Some(rx) = self.resume_rx.lock().unwrap().take() {
+                    let _ = rx.recv();
+                }
+            }
+            self.stream.lock().unwrap().extend_from_slice(buf);
+            if trigger && self.pause_after_write {
+                *self.armed.lock().unwrap() = false;
+                if let Some(tx) = self.entered_tx.lock().unwrap().take() {
+                    let _ = tx.send(());
+                }
+                if let Some(rx) = self.resume_rx.lock().unwrap().take() {
+                    let _ = rx.recv();
+                }
+            }
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    // 1. Panic claiming while `finish_output_zone(0)` is paused before or after writing `D;0`.
+    // 2. Panic claiming while an `OutputEnd` batch is paused before or after writing `D;0`.
+    for (via_batch, pause_after_write) in
+        [(false, false), (false, true), (true, false), (true, true)]
+    {
+        let stream = Arc::new(Mutex::new(Vec::new()));
+        let armed = Arc::new(Mutex::new(false));
+        let (entered_tx, entered_rx) = mpsc::sync_channel(0);
+        let (resume_tx, resume_rx) = mpsc::sync_channel(0);
+        let link = RestoreLink::detached();
+        let writer = PauseOnEnd {
+            stream: Arc::clone(&stream),
+            armed: Arc::clone(&armed),
+            pause_after_write,
+            entered_tx: Mutex::new(Some(entered_tx)),
+            resume_rx: Mutex::new(Some(resume_rx)),
+        };
+        let mut term = InlineTerminal::new(
+            writer,
+            (80, 24),
+            2,
+            probe(false, false, Some((0, 23))),
+            link.clone(),
+        )
+        .expect("inline terminal");
+        term.set_features(TerminalFeatures::resolve(
+            Some("xterm-ghostty"),
+            false,
+            true,
+        ));
+        stream.lock().unwrap().clear();
+
+        let mut in_turn = false;
+        let open = render_zoned_cells(
+            &[user(1, "prompt"), assistant(2, "first half", false)],
+            &MarkdownCells,
+            80,
+            &mut in_turn,
+            None,
+        );
+        term.commit_zoned(open).expect("open turn");
+        *armed.lock().unwrap() = true;
+
+        let panic_link = link.clone();
+        let panic_stream = Arc::clone(&stream);
+        let panic_thread = thread::spawn(move || {
+            entered_rx.recv().expect("writer paused on D;0");
+            let mut panic_bytes = Vec::new();
+            assert!(panic_link.restore_on_panic(&mut panic_bytes));
+            panic_stream.lock().unwrap().extend_from_slice(&panic_bytes);
+            resume_tx.send(()).expect("resume D;0 write");
+        });
+
+        if via_batch {
+            let end = render_zoned_cells(
+                &[assistant(3, "final half", true)],
+                &MarkdownCells,
+                80,
+                &mut in_turn,
+                Some(0),
+            );
+            term.commit_zoned(end).expect("output end batch");
+        } else {
+            term.finish_output_zone(0).expect("finish output zone");
+        }
+        panic_thread.join().expect("panic thread");
+        term.restore().expect("clean teardown");
+
+        let combined = stream.lock().unwrap().clone();
+        assert_eq!(
+            extract_osc133_markers(&combined),
+            vec!["A", "B", "C", "D;0"],
+            "must emit exactly one start and one end (via_batch={via_batch}, pause_after_write={pause_after_write}): {combined:?}"
+        );
+    }
+
+    // 3. Panic claiming BEFORE `finish_output_zone(0)` starts: panic emits `D;1`, finish emits nothing.
+    let stream = Arc::new(Mutex::new(Vec::new()));
+    let link = RestoreLink::detached();
+    let writer = PauseOnEnd {
+        stream: Arc::clone(&stream),
+        armed: Arc::new(Mutex::new(false)),
+        pause_after_write: false,
+        entered_tx: Mutex::new(None),
+        resume_rx: Mutex::new(None),
+    };
+    let mut term = InlineTerminal::new(
+        writer,
+        (80, 24),
+        2,
+        probe(false, false, Some((0, 23))),
+        link.clone(),
+    )
+    .expect("inline terminal");
+    term.set_features(TerminalFeatures::resolve(
+        Some("xterm-ghostty"),
+        false,
+        true,
+    ));
+    stream.lock().unwrap().clear();
+    let mut in_turn = false;
+    let open = render_zoned_cells(
+        &[user(1, "prompt"), assistant(2, "reply", false)],
+        &MarkdownCells,
+        80,
+        &mut in_turn,
+        None,
+    );
+    term.commit_zoned(open).expect("open turn");
+    let mut panic_bytes = Vec::new();
+    assert!(link.restore_on_panic(&mut panic_bytes));
+    stream.lock().unwrap().extend_from_slice(&panic_bytes);
+    term.finish_output_zone(0)
+        .expect("finish after panic is a no-op");
+    term.restore().expect("clean restore after panic");
+    let combined = stream.lock().unwrap().clone();
+    assert_eq!(
+        extract_osc133_markers(&combined),
+        vec!["A", "B", "C", "D;1"],
+        "panic before finish_output_zone must emit exactly one D;1 and zero D;0: {combined:?}"
+    );
+}

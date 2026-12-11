@@ -768,6 +768,11 @@ struct RestoreState {
 const ZONE_NONE: u8 = 0;
 const ZONE_PROMPT_PENDING: u8 = 1;
 const ZONE_OUTPUT_OPEN: u8 = 2;
+const ZONE_MASK: u8 = 0x03;
+/// A normal terminal writer holds exclusive ownership of an in-flight `OSC 133` zone transition.
+const ZONE_IN_FLIGHT: u8 = 0x04;
+/// Terminal restore (`restore_into` or `restore_on_panic`, including `WouldBlock`) has been claimed.
+const ZONE_RESTORE_CLAIMED: u8 = 0x08;
 
 fn close_open_zone_bytes(open_zone: u8) -> &'static [u8] {
     match open_zone {
@@ -862,15 +867,15 @@ fn minimal_restore(clear_status: bool, clear_progress: bool, open_zone: u8) -> V
 #[derive(Default)]
 struct SharedRestoreState {
     state: Mutex<RestoreState>,
-    /// Published atomically on every restore path — including `restore_on_panic`'s nonblocking
-    /// `WouldBlock` fallback — so in-flight terminal writers always observe a claimed restore.
-    restore_claimed: AtomicBool,
     /// Kept outside the mutex so a panic can clear status while that mutex is held.
     status_written: AtomicBool,
     /// Kept outside the mutex so a panic can clear `OSC 9;4` progress while that mutex is held.
     progress_written: AtomicBool,
-    /// Kept outside the mutex so exit or panic restore can close an open `OSC 133` turn zone.
-    open_zone: AtomicU8,
+    /// Single unified atomic ownership word for `OSC 133` turn zones and restore claims:
+    /// low 2 bits = visible open zone (`ZONE_NONE` / `ZONE_PROMPT_PENDING` / `ZONE_OUTPUT_OPEN`),
+    /// bit 2 = `ZONE_IN_FLIGHT` (normal writer owns the active zone transition),
+    /// bit 3 = `ZONE_RESTORE_CLAIMED` (published on every restore path, including `WouldBlock`).
+    zone_state: AtomicU8,
 }
 
 /// The shared state the restore routine runs from.
@@ -894,7 +899,77 @@ impl RestoreLink {
     }
 
     fn is_restore_claimed(&self) -> bool {
-        self.shared.restore_claimed.load(Ordering::SeqCst)
+        (self.shared.zone_state.load(Ordering::SeqCst) & ZONE_RESTORE_CLAIMED) != 0
+    }
+
+    /// Atomically claim terminal restoration for `OSC 133` zones and publish `ZONE_RESTORE_CLAIMED`
+    /// to every in-flight writer (status, progress, and zone batches).
+    ///
+    /// Returns the visible zone that this restore path must close (`ZONE_NONE` if no zone is open,
+    /// if restore was already claimed by an earlier `WouldBlock` panic fallback, or if a normal
+    /// zone-mutating write currently holds `ZONE_IN_FLIGHT` and will emit the single close marker
+    /// when its write finishes).
+    fn claim_restore_zone(&self) -> u8 {
+        let mut owned_zone = ZONE_NONE;
+        let _ = self
+            .shared
+            .zone_state
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |cur| {
+                if (cur & ZONE_RESTORE_CLAIMED) != 0 {
+                    owned_zone = ZONE_NONE;
+                    return Some(cur);
+                }
+                if (cur & ZONE_IN_FLIGHT) != 0 {
+                    owned_zone = ZONE_NONE;
+                    Some(ZONE_IN_FLIGHT | ZONE_RESTORE_CLAIMED)
+                } else {
+                    owned_zone = cur & ZONE_MASK;
+                    Some(ZONE_RESTORE_CLAIMED)
+                }
+            });
+        owned_zone
+    }
+
+    /// Acquire exclusive in-flight ownership of the `OSC 133` zone state for a zone-mutating write.
+    /// Returns `None` if restore has already been claimed (meaning restore owns closing any open
+    /// zone and this writer must not emit new zone bytes).
+    fn begin_zone_write(&self) -> Option<u8> {
+        let mut prior_zone = ZONE_NONE;
+        self.shared
+            .zone_state
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |cur| {
+                if (cur & ZONE_RESTORE_CLAIMED) != 0 {
+                    return None;
+                }
+                debug_assert_eq!(cur & ZONE_IN_FLIGHT, 0);
+                prior_zone = cur & ZONE_MASK;
+                Some(prior_zone | ZONE_IN_FLIGHT)
+            })
+            .ok()
+            .map(|_| prior_zone)
+    }
+
+    /// Release exclusive in-flight zone ownership and publish `effective_zone`.
+    ///
+    /// If restore was claimed while this write held `ZONE_IN_FLIGHT`, restore emitted zero
+    /// `OSC 133` bytes and delegated closing `effective_zone` to this writer; the returned zone
+    /// must be closed immediately by this writer (`ZONE_NONE` when nothing needs closing).
+    fn end_zone_write(&self, effective_zone: u8) -> u8 {
+        let effective_zone = effective_zone & ZONE_MASK;
+        let mut close_now = ZONE_NONE;
+        let _ = self
+            .shared
+            .zone_state
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |cur| {
+                if (cur & ZONE_RESTORE_CLAIMED) != 0 {
+                    close_now = effective_zone;
+                    Some(ZONE_RESTORE_CLAIMED)
+                } else {
+                    close_now = ZONE_NONE;
+                    Some(effective_zone)
+                }
+            });
+        close_now
     }
 
     /// Mark the restore as done and return the state to write it from, unless it was already
@@ -904,7 +979,6 @@ impl RestoreLink {
             return None;
         }
         state.restored = true;
-        self.shared.restore_claimed.store(true, Ordering::SeqCst);
         Some(*state)
     }
 
@@ -913,9 +987,9 @@ impl RestoreLink {
         let claimed = {
             let mut state = self.lock();
             self.claim(&mut state).map(|snapshot| {
+                let open_zone = self.claim_restore_zone();
                 let clear_status = self.shared.status_written.swap(false, Ordering::SeqCst);
                 let clear_progress = self.shared.progress_written.swap(false, Ordering::SeqCst);
-                let open_zone = self.shared.open_zone.swap(ZONE_NONE, Ordering::SeqCst);
                 (snapshot, clear_status, clear_progress, open_zone)
             })
         };
@@ -936,24 +1010,23 @@ impl RestoreLink {
     pub fn restore_on_panic(&self, w: &mut dyn io::Write) -> bool {
         let plan = match self.shared.state.try_lock() {
             Ok(mut state) => self.claim(&mut state).map(|snapshot| {
+                let open_zone = self.claim_restore_zone();
                 let clear_status = self.shared.status_written.swap(false, Ordering::SeqCst);
                 let clear_progress = self.shared.progress_written.swap(false, Ordering::SeqCst);
-                let open_zone = self.shared.open_zone.swap(ZONE_NONE, Ordering::SeqCst);
                 restore_sequence(&snapshot, clear_status, clear_progress, open_zone)
             }),
             Err(TryLockError::Poisoned(state)) => {
                 self.claim(&mut state.into_inner()).map(|snapshot| {
+                    let open_zone = self.claim_restore_zone();
                     let clear_status = self.shared.status_written.swap(false, Ordering::SeqCst);
                     let clear_progress = self.shared.progress_written.swap(false, Ordering::SeqCst);
-                    let open_zone = self.shared.open_zone.swap(ZONE_NONE, Ordering::SeqCst);
                     restore_sequence(&snapshot, clear_status, clear_progress, open_zone)
                 })
             }
             Err(TryLockError::WouldBlock) => {
-                self.shared.restore_claimed.store(true, Ordering::SeqCst);
+                let open_zone = self.claim_restore_zone();
                 let clear_status = self.shared.status_written.swap(false, Ordering::SeqCst);
                 let clear_progress = self.shared.progress_written.swap(false, Ordering::SeqCst);
-                let open_zone = self.shared.open_zone.swap(ZONE_NONE, Ordering::SeqCst);
                 Some(minimal_restore(clear_status, clear_progress, open_zone))
             }
         };
@@ -984,6 +1057,95 @@ enum Mark {
     ZoneClosed,
     ZonePromptPending,
     ZoneOutputOpen,
+}
+
+impl Mark {
+    fn is_zone(self) -> bool {
+        matches!(
+            self,
+            Self::ZoneClosed | Self::ZonePromptPending | Self::ZoneOutputOpen
+        )
+    }
+}
+
+fn effective_zone_at(prior_zone: u8, marks: &[(usize, Mark)], written: usize) -> u8 {
+    let mut zone = prior_zone & ZONE_MASK;
+    for &(at, mark) in marks {
+        if at > written {
+            break;
+        }
+        match mark {
+            Mark::ZoneClosed => zone = ZONE_NONE,
+            Mark::ZonePromptPending => zone = ZONE_PROMPT_PENDING,
+            Mark::ZoneOutputOpen => zone = ZONE_OUTPUT_OPEN,
+            Mark::SyncOn | Mark::SyncOff | Mark::OverlayOn | Mark::OverlayOff | Mark::Recovered => {
+            }
+        }
+    }
+    zone
+}
+
+/// Holds exclusive `ZONE_IN_FLIGHT` ownership across a zone-mutating write and guarantees
+/// single-writer closing on both normal completion and same-thread unwind.
+struct ZoneWriteGuard<'a, W: io::Write> {
+    link: &'a RestoreLink,
+    out: &'a mut W,
+    prior_zone: u8,
+    unwind_zone: u8,
+    active: bool,
+}
+
+impl<'a, W: io::Write> ZoneWriteGuard<'a, W> {
+    fn new(link: &'a RestoreLink, out: &'a mut W, prior_zone: u8) -> Self {
+        Self {
+            link,
+            out,
+            prior_zone,
+            unwind_zone: prior_zone,
+            active: true,
+        }
+    }
+
+    fn untracked(link: &'a RestoreLink, out: &'a mut W) -> Self {
+        Self {
+            link,
+            out,
+            prior_zone: ZONE_NONE,
+            unwind_zone: ZONE_NONE,
+            active: false,
+        }
+    }
+
+    fn finish(mut self, effective_zone: u8) {
+        if !self.active {
+            return;
+        }
+        self.active = false;
+        let close_now = self.link.end_zone_write(effective_zone);
+        if close_now != ZONE_NONE {
+            let close = close_open_zone_bytes(close_now);
+            if !close.is_empty() {
+                let _ = self.out.write_all(close);
+                let _ = self.out.flush();
+            }
+        }
+    }
+}
+
+impl<W: io::Write> Drop for ZoneWriteGuard<'_, W> {
+    fn drop(&mut self) {
+        if !self.active {
+            return;
+        }
+        let close_now = self.link.end_zone_write(self.unwind_zone);
+        if close_now != ZONE_NONE {
+            let close = close_open_zone_bytes(close_now);
+            if !close.is_empty() {
+                let _ = self.out.write_all(close);
+                let _ = self.out.flush();
+            }
+        }
+    }
 }
 
 /// The bytes of one operation, written in one go.
@@ -1115,6 +1277,9 @@ pub struct InlineTerminal<W: io::Write> {
     anchored: bool,
     /// A resize arrived while an overlay or workspace covered the main screen.
     covered_resize: bool,
+    /// Test-only scheduling barrier fired right after `begin_zone_write` in `finish_output_zone`.
+    #[cfg(test)]
+    before_finish_write: Option<Box<dyn FnOnce() + Send>>,
 }
 
 impl<W: io::Write> InlineTerminal<W> {
@@ -1180,6 +1345,8 @@ impl<W: io::Write> InlineTerminal<W> {
             held_alert: None,
             anchored: true,
             covered_resize: false,
+            #[cfg(test)]
+            before_finish_write: None,
         };
         let pushed = term.caps.keyboard_enhancement;
         term.link.lock().active = true;
@@ -1471,34 +1638,51 @@ impl<W: io::Write> InlineTerminal<W> {
         if !self.output_zone_open && !self.prompt_pending {
             return Ok(());
         }
-        if self.link.is_restore_claimed() {
+        let Some(prior_zone) = self.link.begin_zone_write() else {
             self.output_zone_open = false;
             self.prompt_pending = false;
             self.sync_queued_zone_from_live();
             return Ok(());
-        }
-        let prev_zone = self.link.shared.open_zone.swap(ZONE_NONE, Ordering::SeqCst);
-        if self.link.is_restore_claimed() {
-            self.output_zone_open = false;
-            self.prompt_pending = false;
-            self.sync_queued_zone_from_live();
-            return Ok(());
-        }
-        let marker = if self.output_zone_open {
-            format!("\x1b]133;D;{exit_code}\x07")
-        } else {
-            format!("\x1b]133;C\x07\x1b]133;D;{exit_code}\x07")
         };
-        let result = self
+        if prior_zone == ZONE_NONE {
+            let _ = self.link.end_zone_write(ZONE_NONE);
+            self.output_zone_open = false;
+            self.prompt_pending = false;
+            self.sync_queued_zone_from_live();
+            return Ok(());
+        }
+        let before_write = {
+            #[cfg(test)]
+            {
+                self.before_finish_write.take()
+            }
+            #[cfg(not(test))]
+            {
+                None::<()>
+            }
+        };
+        let marker = match prior_zone {
+            ZONE_OUTPUT_OPEN => format!("\x1b]133;D;{exit_code}\x07"),
+            ZONE_PROMPT_PENDING => format!("\x1b]133;C\x07\x1b]133;D;{exit_code}\x07"),
+            _ => unreachable!("prior_zone is masked to known non-none zone"),
+        };
+        let guard = ZoneWriteGuard::new(&self.link, &mut self.out, prior_zone);
+        #[cfg(test)]
+        if let Some(hook) = before_write {
+            hook();
+        }
+        #[cfg(not(test))]
+        let _ = before_write;
+        let result = guard
             .out
             .write_all(marker.as_bytes())
-            .and_then(|()| self.out.flush());
-        if result.is_err() && !self.link.is_restore_claimed() {
-            self.link
-                .shared
-                .open_zone
-                .store(prev_zone, Ordering::SeqCst);
-        }
+            .and_then(|()| guard.out.flush());
+        let effective_zone = if result.is_ok() {
+            ZONE_NONE
+        } else {
+            prior_zone
+        };
+        guard.finish(effective_zone);
         result?;
         self.output_zone_open = false;
         self.prompt_pending = false;
@@ -1543,6 +1727,7 @@ impl<W: io::Write> InlineTerminal<W> {
             self.prompt_pending = false;
         } else if self.prompt_pending {
             batch.put(OSC133_OUTPUT_START);
+            batch.mark(Mark::ZoneOutputOpen);
             batch.put(format!("\x1b]133;D;{exit_code}\x07").as_bytes());
             batch.mark(Mark::ZoneClosed);
             self.prompt_pending = false;
@@ -1560,6 +1745,7 @@ impl<W: io::Write> InlineTerminal<W> {
                     self.prompt_pending = false;
                 } else if self.prompt_pending {
                     batch.put(OSC133_OUTPUT_START);
+                    batch.mark(Mark::ZoneOutputOpen);
                     batch.put(b"\x1b]133;D;0\x07");
                     batch.mark(Mark::ZoneClosed);
                     self.prompt_pending = false;
@@ -2437,33 +2623,48 @@ impl<W: io::Write> InlineTerminal<W> {
     /// Write the batch. The state it planned is kept whatever happens; on an error the batch is
     /// dropped, not retried, and the next write starts by recovering.
     fn send(&mut self, batch: Batch) -> io::Result<usize> {
-        if self.link.is_restore_claimed() {
-            return Ok(0);
-        }
+        let has_zone_marks = batch.marks.iter().any(|(_, mark)| mark.is_zone());
+        let mut guard = if has_zone_marks {
+            let Some(prior_zone) = self.link.begin_zone_write() else {
+                return Ok(0);
+            };
+            ZoneWriteGuard::new(&self.link, &mut self.out, prior_zone)
+        } else {
+            if self.link.is_restore_claimed() {
+                return Ok(0);
+            }
+            ZoneWriteGuard::untracked(&self.link, &mut self.out)
+        };
         let total = batch.bytes.len();
         let mut written = 0;
         let mut result = Ok(());
-        while written < total {
-            match self.out.write(&batch.bytes[written..]) {
-                Ok(0) => {
-                    result = Err(io::Error::from(io::ErrorKind::WriteZero));
-                    break;
-                }
-                Ok(count) => written += count,
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-                Err(error) => {
-                    result = Err(error);
-                    break;
+        if !self.link.is_restore_claimed() {
+            while written < total {
+                match guard.out.write(&batch.bytes[written..]) {
+                    Ok(0) => {
+                        result = Err(io::Error::from(io::ErrorKind::WriteZero));
+                        break;
+                    }
+                    Ok(count) => {
+                        written += count;
+                        if guard.active {
+                            guard.unwind_zone =
+                                effective_zone_at(guard.prior_zone, &batch.marks, written);
+                        }
+                    }
+                    Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                    Err(error) => {
+                        result = Err(error);
+                        break;
+                    }
                 }
             }
-        }
-        if result.is_ok() && total > 0 {
-            result = self.out.flush();
+            if result.is_ok() && total > 0 {
+                result = guard.out.flush();
+            }
         }
 
         let mut recovered = false;
-        let mut zone_after: Option<u8> = None;
-        let mut close_after_restore = ZONE_NONE;
         {
             let mut state = self.link.lock();
             for &(at, mark) in &batch.marks {
@@ -2476,41 +2677,19 @@ impl<W: io::Write> InlineTerminal<W> {
                     Mark::OverlayOn => state.overlay_open = true,
                     Mark::OverlayOff => state.overlay_open = false,
                     Mark::Recovered => recovered = true,
-                    Mark::ZoneClosed => zone_after = Some(ZONE_NONE),
-                    Mark::ZonePromptPending => zone_after = Some(ZONE_PROMPT_PENDING),
-                    Mark::ZoneOutputOpen => zone_after = Some(ZONE_OUTPUT_OPEN),
-                }
-            }
-            if let Some(zone) = zone_after {
-                if state.restored || self.link.is_restore_claimed() {
-                    close_after_restore = zone;
-                } else {
-                    self.link.shared.open_zone.store(zone, Ordering::SeqCst);
+                    Mark::ZoneClosed | Mark::ZonePromptPending | Mark::ZoneOutputOpen => {}
                 }
             }
             state.top = self.top;
             state.placed = self.placed;
             state.anchored = self.anchored;
         }
-        if close_after_restore == ZONE_NONE
-            && let Some(zone) = zone_after
-            && zone != ZONE_NONE
-            && self.link.is_restore_claimed()
-            && self.link.shared.open_zone.swap(ZONE_NONE, Ordering::SeqCst) != ZONE_NONE
-        {
-            close_after_restore = zone;
-        }
-        if close_after_restore != ZONE_NONE {
-            let close = close_open_zone_bytes(close_after_restore);
-            if !close.is_empty() {
-                let _ = self.out.write_all(close);
-                let _ = self.out.flush();
-            }
-            self.link
-                .shared
-                .open_zone
-                .store(ZONE_NONE, Ordering::SeqCst);
-        }
+        let effective_zone = if guard.active {
+            effective_zone_at(guard.prior_zone, &batch.marks, written)
+        } else {
+            ZONE_NONE
+        };
+        guard.finish(effective_zone);
         if recovered {
             self.dirty = false;
         }
@@ -3039,6 +3218,7 @@ impl<W: io::Write> InlineTerminal<W> {
         batch.put(RESET_STYLE);
         batch.put(SHOW_CURSOR);
         self.send(batch)?;
+        self.link.lock().flags_pushed = false;
         self.released = true;
         Ok(())
     }
@@ -3051,6 +3231,12 @@ impl<W: io::Write> InlineTerminal<W> {
         if !self.released || self.closed {
             return Ok(());
         }
+        // Invalidate previously probed capabilities before any fallible write so an early
+        // reacquisition error never leaves stale startup capabilities on the terminal or composer.
+        self.caps = TerminalCaps::default();
+        self.status = None;
+        self.bracketed_paste_supported = false;
+        self.link.lock().flags_pushed = false;
         // Refresh this screen's saved cursor before forcing an alternate-screen exit.
         // Some terminals restore it even when the child has already left alternate mode.
         self.out
@@ -3093,7 +3279,12 @@ impl<W: io::Write> InlineTerminal<W> {
             self.write_queue(&mut batch)?;
             self.park(&mut batch);
         }
-        self.send(batch)?;
+        if let Err(error) = self.send(batch) {
+            self.caps = TerminalCaps::default();
+            self.status = None;
+            self.bracketed_paste_supported = false;
+            return Err(error);
+        }
         self.released = false;
         if let Some((_, bytes)) = self.held_alert.take() {
             self.out.write_all(&bytes)?;
@@ -3495,6 +3686,308 @@ mod reacquire_tests {
                 .windows(OSC9_PROGRESS_WORKING.len())
                 .any(|w| w == OSC9_PROGRESS_WORKING),
             "working must not be emitted after contended panic claimed restore: {sink2:?}"
+        );
+    }
+
+    fn extract_osc133_markers(bytes: &[u8]) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i + 6 <= bytes.len() {
+            if &bytes[i..i + 6] == b"\x1b]133;" {
+                let start = i + 6;
+                if let Some(rel_end) = bytes[start..].iter().position(|&b| b == 0x07) {
+                    out.push(String::from_utf8_lossy(&bytes[start..start + rel_end]).into_owned());
+                    i = start + rel_end + 1;
+                    continue;
+                }
+            }
+            i += 1;
+        }
+        out
+    }
+
+    #[test]
+    fn panic_during_finish_output_zone_barrier_emits_exactly_one_end_marker() {
+        use std::sync::mpsc;
+        use std::thread;
+
+        #[derive(Clone, Default)]
+        struct SharedBuf(Arc<Mutex<Vec<u8>>>);
+
+        impl io::Write for SharedBuf {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(buf);
+                Ok(buf.len())
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        // Cover both open output zone (`A B C` -> `D;0`) and pending prompt (`A B` -> `C D;0`),
+        // under both uncontended panic restore and mutex-held `WouldBlock` panic fallback.
+        for (with_output, hold_mutex) in
+            [(true, false), (true, true), (false, false), (false, true)]
+        {
+            let link = RestoreLink::detached();
+            let stream = SharedBuf::default();
+            let mut term = InlineTerminal::new(
+                stream.clone(),
+                (80, 24),
+                3,
+                ProbeReply::default(),
+                link.clone(),
+            )
+            .expect("terminal");
+            term.set_features(TerminalFeatures::resolve(
+                Some("xterm-256color"),
+                false,
+                true,
+            ));
+            term.commit_zoned(vec![ZonedLines {
+                zone: ScrollbackZone::Prompt,
+                lines: vec![Line::from("prompt")],
+            }])
+            .expect("prompt");
+            if with_output {
+                term.commit_zoned(vec![ZonedLines {
+                    zone: ScrollbackZone::Output,
+                    lines: vec![Line::from("reply")],
+                }])
+                .expect("output");
+            }
+
+            let (arrived_tx, arrived_rx) = mpsc::sync_channel(0);
+            let (resume_tx, resume_rx) = mpsc::sync_channel(0);
+            term.before_finish_write = Some(Box::new(move || {
+                arrived_tx.send(()).expect("signal barrier");
+                resume_rx.recv().expect("resume after panic");
+            }));
+
+            let panic_link = link.clone();
+            let panic_stream = stream.clone();
+            let panic_thread = thread::spawn(move || {
+                arrived_rx
+                    .recv()
+                    .expect("entered finish_output_zone barrier");
+                let held = hold_mutex.then(|| panic_link.shared.state.lock().expect("hold lock"));
+                let mut panic_bytes = Vec::new();
+                assert!(panic_link.restore_on_panic(&mut panic_bytes));
+                panic_stream
+                    .0
+                    .lock()
+                    .unwrap()
+                    .extend_from_slice(&panic_bytes);
+                drop(held);
+                resume_tx.send(()).expect("release barrier");
+                panic_bytes
+            });
+
+            term.finish_output_zone(0).expect("finish output zone");
+            let panic_bytes = panic_thread.join().expect("panic thread");
+            term.restore().expect("clean teardown after panic");
+
+            assert!(
+                extract_osc133_markers(&panic_bytes).is_empty(),
+                "panic restore must defer OSC 133 close while finish_output_zone holds in-flight ownership (with_output={with_output}, hold_mutex={hold_mutex}): {panic_bytes:?}"
+            );
+            let combined = stream.0.lock().unwrap().clone();
+            assert_eq!(
+                extract_osc133_markers(&combined),
+                vec!["A", "B", "C", "D;0"],
+                "must emit exact balanced turn markers with 1 start and 1 end (with_output={with_output}, hold_mutex={hold_mutex}): {combined:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn panic_during_first_reply_batch_after_prompt_under_would_block_emits_single_zone() {
+        use std::sync::mpsc;
+        use std::thread;
+
+        struct PauseOnOutput {
+            stream: Arc<Mutex<Vec<u8>>>,
+            armed: Arc<Mutex<bool>>,
+            pause_after_write: bool,
+            entered_tx: Mutex<Option<mpsc::SyncSender<()>>>,
+            resume_rx: Mutex<Option<mpsc::Receiver<()>>>,
+        }
+
+        impl io::Write for PauseOnOutput {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                let trigger = *self.armed.lock().unwrap()
+                    && buf
+                        .windows(OSC133_OUTPUT_START.len())
+                        .any(|w| w == OSC133_OUTPUT_START);
+                if trigger && !self.pause_after_write {
+                    *self.armed.lock().unwrap() = false;
+                    if let Some(tx) = self.entered_tx.lock().unwrap().take() {
+                        let _ = tx.send(());
+                    }
+                    if let Some(rx) = self.resume_rx.lock().unwrap().take() {
+                        let _ = rx.recv();
+                    }
+                }
+                self.stream.lock().unwrap().extend_from_slice(buf);
+                if trigger && self.pause_after_write {
+                    *self.armed.lock().unwrap() = false;
+                    if let Some(tx) = self.entered_tx.lock().unwrap().take() {
+                        let _ = tx.send(());
+                    }
+                    if let Some(rx) = self.resume_rx.lock().unwrap().take() {
+                        let _ = rx.recv();
+                    }
+                }
+                Ok(buf.len())
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        for (pause_after_write, hold_mutex) in
+            [(false, false), (true, false), (false, true), (true, true)]
+        {
+            let stream = Arc::new(Mutex::new(Vec::new()));
+            let armed = Arc::new(Mutex::new(false));
+            let (entered_tx, entered_rx) = mpsc::sync_channel(0);
+            let (resume_tx, resume_rx) = mpsc::sync_channel(0);
+            let link = RestoreLink::detached();
+            let writer = PauseOnOutput {
+                stream: Arc::clone(&stream),
+                armed: Arc::clone(&armed),
+                pause_after_write,
+                entered_tx: Mutex::new(Some(entered_tx)),
+                resume_rx: Mutex::new(Some(resume_rx)),
+            };
+            let mut term =
+                InlineTerminal::new(writer, (80, 24), 3, ProbeReply::default(), link.clone())
+                    .expect("terminal");
+            term.set_features(TerminalFeatures::resolve(
+                Some("xterm-ghostty"),
+                false,
+                true,
+            ));
+            // Emit the real preceding prompt (`A B`) first so `zone_state == ZONE_PROMPT_PENDING`.
+            term.commit_zoned(vec![ZonedLines {
+                zone: ScrollbackZone::Prompt,
+                lines: vec![Line::from("prompt")],
+            }])
+            .expect("prompt");
+            *armed.lock().unwrap() = true;
+
+            let panic_link = link.clone();
+            let panic_stream = Arc::clone(&stream);
+            let panic_thread = thread::spawn(move || {
+                entered_rx.recv().expect("writer paused on first output");
+                let held = hold_mutex.then(|| panic_link.shared.state.lock().expect("hold lock"));
+                let mut panic_bytes = Vec::new();
+                assert!(panic_link.restore_on_panic(&mut panic_bytes));
+                panic_stream.lock().unwrap().extend_from_slice(&panic_bytes);
+                drop(held);
+                resume_tx.send(()).expect("resume output batch");
+            });
+
+            term.commit_zoned(vec![ZonedLines {
+                zone: ScrollbackZone::Output,
+                lines: vec![Line::from("first reply")],
+            }])
+            .expect("first reply batch");
+            panic_thread.join().expect("panic thread");
+            term.restore().expect("clean teardown");
+
+            let combined = stream.lock().unwrap().clone();
+            assert_eq!(
+                extract_osc133_markers(&combined),
+                vec!["A", "B", "C", "D;1"],
+                "panic during first reply after A B must emit single balanced zone (pause_after_write={pause_after_write}, hold_mutex={hold_mutex}): {combined:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn reacquire_early_write_error_invalidates_startup_capabilities_and_flags() {
+        struct FailNextWrite {
+            bytes: Arc<Mutex<Vec<u8>>>,
+            fail: Arc<AtomicBool>,
+        }
+
+        impl io::Write for FailNextWrite {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                if self.fail.swap(false, Ordering::SeqCst) {
+                    return Err(io::Error::new(
+                        io::ErrorKind::BrokenPipe,
+                        "simulated early reacquire reset error",
+                    ));
+                }
+                self.bytes.lock().unwrap().extend_from_slice(buf);
+                Ok(buf.len())
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let bytes = Arc::new(Mutex::new(Vec::new()));
+        let fail = Arc::new(AtomicBool::new(false));
+        let link = RestoreLink::detached();
+        let writer = FailNextWrite {
+            bytes: Arc::clone(&bytes),
+            fail: Arc::clone(&fail),
+        };
+        let mut term = InlineTerminal::new(
+            writer,
+            (80, 24),
+            2,
+            ProbeReply {
+                caps: TerminalCaps {
+                    synchronized_output: true,
+                    keyboard_enhancement: true,
+                },
+                cursor: Some((0, 23)),
+                ..ProbeReply::default()
+            },
+            link.clone(),
+        )
+        .expect("terminal");
+        term.set_bracketed_paste_supported(true);
+        assert!(term.caps().keyboard_enhancement);
+        assert!(term.bracketed_paste_active());
+        assert!(link.lock().flags_pushed);
+
+        term.release().expect("release");
+        assert!(term.is_released());
+        assert!(!link.lock().flags_pushed);
+        bytes.lock().unwrap().clear();
+
+        // Fail the initial reset write inside `reacquire`, before the probe closure can run.
+        fail.store(true, Ordering::SeqCst);
+        let mut probe_calls = 0usize;
+        let err = term
+            .reacquire(&mut || {
+                probe_calls += 1;
+                Ok(ProbeReply::default())
+            })
+            .expect_err("initial reset write error must propagate");
+        assert_eq!(err.kind(), io::ErrorKind::BrokenPipe);
+        assert_eq!(probe_calls, 0, "probe must not run after reset write error");
+        assert!(
+            !term.caps().keyboard_enhancement,
+            "stale startup keyboard_enhancement must be invalidated before initial reset write"
+        );
+        assert!(!term.caps().synchronized_output);
+        assert!(!term.bracketed_paste_active());
+        assert!(term.is_released());
+        assert!(!link.lock().flags_pushed);
+
+        term.restore().expect("restore after failed reacquire");
+        let restored = bytes.lock().unwrap().clone();
+        assert!(
+            !restored.windows(FLAGS_POP.len()).any(|w| w == FLAGS_POP),
+            "restore after failed reacquire must not emit duplicate FLAGS_POP: {restored:?}"
         );
     }
 }

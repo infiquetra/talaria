@@ -576,3 +576,117 @@ fn reacquire_after_external_editor_refreshes_keyboard_enhancement_and_bracketed_
         "restore must not pop enhanced keyboard flags when reacquire left them off: {restore_bytes:?}"
     );
 }
+
+#[test]
+fn early_reacquire_write_error_resets_terminal_and_composer_capabilities() {
+    use std::io;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
+    use talaria_tui::composer::PasteBurstMode;
+    use talaria_tui::terminal::{InlineTerminal, RestoreLink, parse_probe_reply_full};
+
+    const FLAGS_POP: &[u8] = b"\x1b[<1u";
+
+    struct FailInitialResetWrite {
+        bytes: Arc<Mutex<Vec<u8>>>,
+        fail_next: Arc<AtomicBool>,
+    }
+
+    impl io::Write for FailInitialResetWrite {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            if self.fail_next.swap(false, Ordering::SeqCst) {
+                return Err(io::Error::new(
+                    io::ErrorKind::BrokenPipe,
+                    "transient reset write failure",
+                ));
+            }
+            self.bytes.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    // Startup confirms BOTH enhanced keys (CSI u) and bracketed paste (DECRQM 2004).
+    let (startup, complete) = parse_probe_reply_full(b"\x1b[?1u\x1b[?2004;2$y\x1b[?62;c");
+    assert!(complete);
+    assert!(startup.reply.caps.keyboard_enhancement);
+    assert!(startup.bracketed_paste);
+
+    let bytes = Arc::new(Mutex::new(Vec::new()));
+    let fail_next = Arc::new(AtomicBool::new(false));
+    let writer = FailInitialResetWrite {
+        bytes: Arc::clone(&bytes),
+        fail_next: Arc::clone(&fail_next),
+    };
+    let mut term = InlineTerminal::new(writer, (80, 24), 2, startup.reply, RestoreLink::detached())
+        .expect("terminal");
+    term.set_bracketed_paste_supported(startup.bracketed_paste);
+
+    let mut rig = Rig::new();
+    rig.composer
+        .set_keyboard_enhancement(term.caps().keyboard_enhancement);
+    rig.composer
+        .set_bracketed_paste(term.bracketed_paste_active());
+    rig.composer.set_paste_burst_mode(PasteBurstMode::Auto);
+    assert!(!rig.composer.paste_burst_enabled());
+
+    // Release for external editor (Ctrl+G), then fail the initial reset write inside `reacquire`.
+    term.release().expect("release");
+    bytes.lock().unwrap().clear();
+    fail_next.store(true, Ordering::SeqCst);
+
+    let mut probe_calls = 0usize;
+    let reacquired = term.reacquire(&mut || {
+        probe_calls += 1;
+        Ok(startup.reply)
+    });
+    assert!(reacquired.is_err(), "early reset write error must surface");
+    assert_eq!(probe_calls, 0, "probe must not run when reset write fails");
+    assert!(
+        !term.caps().keyboard_enhancement,
+        "terminal must clear stale keyboard_enhancement before reset write"
+    );
+    assert!(!term.bracketed_paste_active());
+    assert!(term.is_released());
+
+    // Propagate the cleared capabilities to composer even on reacquire error.
+    rig.composer
+        .set_keyboard_enhancement(term.caps().keyboard_enhancement);
+    rig.composer
+        .set_bracketed_paste(term.bracketed_paste_active());
+    assert!(rig.composer.paste_burst_enabled());
+
+    // Prove composer's own `keyboard_enhancement` was cleared (not merely masked by
+    // `bracketed_paste == false`): enabling bracketed paste alone must STILL retain fallback.
+    rig.composer.set_bracketed_paste(true);
+    assert!(
+        rig.composer.paste_burst_enabled(),
+        "composer keyboard_enhancement must be false after early reacquire write error"
+    );
+    rig.composer
+        .set_bracketed_paste(term.bracketed_paste_active());
+
+    // Rapid two-line input must stay in the draft and never submit line 1.
+    rig.burst("first");
+    rig.now += Duration::from_millis(1);
+    let enter = keys("enter").remove(0);
+    let outcome = rig.composer.handle_key(enter, idle(), rig.now);
+    assert_ne!(outcome, ComposerOutcome::Submit("first".to_owned()));
+    rig.burst("second");
+    rig.advance(10);
+    let _ = rig.tick();
+    assert_eq!(rig.composer.text(), "first\nsecond");
+
+    // Clean restore must not emit a duplicate FLAGS_POP.
+    term.restore().expect("restore");
+    let restore_bytes = bytes.lock().unwrap().clone();
+    assert!(
+        !restore_bytes
+            .windows(FLAGS_POP.len())
+            .any(|w| w == FLAGS_POP),
+        "restore after failed reacquire must not emit stray FLAGS_POP: {restore_bytes:?}"
+    );
+}

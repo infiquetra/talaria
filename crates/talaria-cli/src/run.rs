@@ -5539,7 +5539,7 @@ impl Screen for TuiScreen {
             }
         };
         if let Err(error) = self.release_terminal() {
-            self.take_terminal();
+            let _ = self.take_terminal();
             return Some(RawEdit::Failed(format!(
                 "Could not release the terminal ({:?}).",
                 error.kind()
@@ -5709,7 +5709,9 @@ impl Screen for TuiScreen {
         let yield_scale = view.effort_scale.is_some() && self.prompts.section().is_some();
         let mut actions = match input {
             ScreenInput::ProfileEdited(result) => {
-                self.take_terminal();
+                if self.take_terminal().is_err() {
+                    return vec![UserAction::Quit];
+                }
                 self.draw(view);
                 vec![UserAction::Profiles(ProfilesInput::EditorReturned(result))]
             }
@@ -5719,7 +5721,9 @@ impl Screen for TuiScreen {
                 Vec::new()
             }
             ScreenInput::Edited(result) => {
-                self.take_terminal();
+                if self.take_terminal().is_err() {
+                    return vec![UserAction::Quit];
+                }
                 match result {
                     editor::EditResult::Loaded(text) => {
                         self.composer.load(text);
@@ -5737,8 +5741,10 @@ impl Screen for TuiScreen {
                 }
             }
             ScreenInput::Resumed(result) => {
-                self.take_terminal();
                 self.expected.store(false, Ordering::SeqCst);
+                if self.take_terminal().is_err() {
+                    return vec![UserAction::Quit];
+                }
                 if result == suspend::SuspendResult::NotStopped {
                     vec![UserAction::Notice(
                         "Suspend did not take effect: the stop signal is ignored in this terminal."
@@ -7309,26 +7315,33 @@ impl TuiScreen {
         Ok(())
     }
 
-    fn take_terminal(&mut self) {
+    fn take_terminal(&mut self) -> io::Result<()> {
+        if !self.terminal.is_released() {
+            let _ = self.guard.enter_raw();
+            self.released.store(false, Ordering::SeqCst);
+            if let Some(input) = &self.input {
+                input.resume();
+            }
+            return Ok(());
+        }
         let _ = self.guard.enter_raw();
         if let Ok((cols, rows)) = terminal_size() {
             let _ = self.terminal.resize(cols, rows);
         }
-        let mut bracketed_paste = false;
-        let _ = self.terminal.reacquire(&mut || {
-            let probed = talaria_tui::terminal::probe_reacquire_full(PROBE_DEADLINE)?;
-            bracketed_paste = probed.bracketed_paste;
-            Ok(probed.reply)
-        });
-        self.terminal.set_bracketed_paste_supported(bracketed_paste);
-        self.composer
-            .set_keyboard_enhancement(self.terminal.caps().keyboard_enhancement);
-        self.composer
-            .set_bracketed_paste(self.terminal.bracketed_paste_active());
+        let result = reacquire_terminal_and_sync_composer(
+            &mut self.terminal,
+            &mut self.composer,
+            &mut || talaria_tui::terminal::probe_reacquire_full(PROBE_DEADLINE),
+        );
+        if let Err(error) = result {
+            self.released.store(true, Ordering::SeqCst);
+            return Err(error);
+        }
         self.released.store(false, Ordering::SeqCst);
         if let Some(input) = &self.input {
             input.resume();
         }
+        Ok(())
     }
 
     fn start_editor(&mut self) -> Vec<UserAction> {
@@ -7343,7 +7356,9 @@ impl TuiScreen {
             }
         };
         if let Err(error) = self.release_terminal() {
-            self.take_terminal();
+            if self.take_terminal().is_err() {
+                return vec![UserAction::Quit];
+            }
             return vec![UserAction::Notice(format!(
                 "Could not release the terminal ({:?}).",
                 error.kind()
@@ -7366,8 +7381,10 @@ impl TuiScreen {
         self.continued.store(false, Ordering::SeqCst);
         self.expected.store(true, Ordering::SeqCst);
         if self.release_terminal().is_err() {
-            self.take_terminal();
             self.expected.store(false, Ordering::SeqCst);
+            if self.take_terminal().is_err() {
+                return vec![UserAction::Quit];
+            }
             return Vec::new();
         }
         let flag = Arc::clone(&self.continued);
@@ -7378,6 +7395,29 @@ impl TuiScreen {
         });
         Vec::new()
     }
+}
+
+/// Reacquire a released inline terminal and always sync the resulting capability state to the
+/// composer, including resetting both flags to `false` when reacquisition fails before probing.
+fn reacquire_terminal_and_sync_composer<W: io::Write>(
+    terminal: &mut InlineTerminal<W>,
+    composer: &mut Composer,
+    probe: &mut dyn FnMut() -> io::Result<talaria_tui::terminal::StartupProbe>,
+) -> io::Result<()> {
+    let mut bracketed_paste = false;
+    let result = terminal.reacquire(&mut || {
+        let probed = probe()?;
+        bracketed_paste = probed.bracketed_paste;
+        Ok(probed.reply)
+    });
+    if result.is_ok() {
+        terminal.set_bracketed_paste_supported(bracketed_paste);
+    } else {
+        terminal.set_bracketed_paste_supported(false);
+    }
+    composer.set_keyboard_enhancement(result.is_ok() && terminal.caps().keyboard_enhancement);
+    composer.set_bracketed_paste(result.is_ok() && terminal.bracketed_paste_active());
+    result
 }
 
 fn executable_on_path(name: &str) -> bool {
@@ -9991,6 +10031,87 @@ mod tests {
         assert!(
             err_pos < d1 && d1 < a2 && a2 < c2 && c2 < ok_pos && ok_pos < d2,
             "expected err < D;1 < A2 < C2 < ok < D;0"
+        );
+    }
+
+    #[test]
+    fn reacquire_terminal_and_sync_composer_clears_capabilities_on_early_write_error() {
+        use std::io;
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use talaria_tui::composer::PasteBurstMode;
+        use talaria_tui::terminal::{
+            InlineTerminal, RestoreLink, StartupProbe, parse_probe_reply_full,
+        };
+
+        struct FailOnceWriter {
+            fail_next: Arc<AtomicBool>,
+        }
+
+        impl io::Write for FailOnceWriter {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                if self.fail_next.swap(false, Ordering::SeqCst) {
+                    return Err(io::Error::new(
+                        io::ErrorKind::BrokenPipe,
+                        "early reset write error",
+                    ));
+                }
+                Ok(buf.len())
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let (startup, complete) = parse_probe_reply_full(b"\x1b[?1u\x1b[?2004;2$y\x1b[?62;c");
+        assert!(complete);
+        let fail_next = Arc::new(AtomicBool::new(false));
+        let mut term = InlineTerminal::new(
+            FailOnceWriter {
+                fail_next: Arc::clone(&fail_next),
+            },
+            (80, 24),
+            2,
+            startup.reply,
+            RestoreLink::detached(),
+        )
+        .expect("terminal");
+        term.set_bracketed_paste_supported(startup.bracketed_paste);
+
+        let mut composer =
+            talaria_tui::composer::Composer::new(talaria_tui::keys::KeyMap::defaults());
+        composer.set_paste_burst_mode(PasteBurstMode::Auto);
+        composer.set_keyboard_enhancement(term.caps().keyboard_enhancement);
+        composer.set_bracketed_paste(term.bracketed_paste_active());
+        assert!(!composer.paste_burst_enabled());
+
+        term.release().expect("release");
+        fail_next.store(true, Ordering::SeqCst);
+
+        let mut probe_calls = 0usize;
+        let err =
+            super::reacquire_terminal_and_sync_composer(&mut term, &mut composer, &mut || {
+                probe_calls += 1;
+                Ok(StartupProbe {
+                    reply: startup.reply,
+                    bracketed_paste: true,
+                })
+            })
+            .expect_err("early reset write failure must propagate");
+        assert_eq!(err.kind(), io::ErrorKind::BrokenPipe);
+        assert_eq!(probe_calls, 0);
+        assert!(!term.caps().keyboard_enhancement);
+        assert!(!term.bracketed_paste_active());
+        assert!(term.is_released());
+        assert!(composer.paste_burst_enabled());
+
+        // Setting bracketed paste alone must still keep paste-burst enabled, proving composer's
+        // `keyboard_enhancement` flag was actually reset to `false`.
+        composer.set_bracketed_paste(true);
+        assert!(
+            composer.paste_burst_enabled(),
+            "composer must have keyboard_enhancement=false after early reacquire failure"
         );
     }
 }
