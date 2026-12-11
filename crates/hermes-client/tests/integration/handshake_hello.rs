@@ -304,3 +304,357 @@ async fn reconnect_does_not_auto_resume_a_reclaimed_session() {
     );
     link.close().await;
 }
+
+/// Real Hermes v1.0.0 reclaim broadcasts use `_broadcast_global_event("session.reclaimed", ...)`
+/// which writes an empty envelope `session_id: ""` and puts the affected session id inside
+/// `payload.session_id`. The link must untrack the payload session id immediately before
+/// publishing the notification so a concurrent drop/reconnect never fires `session.resume`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reconnect_does_not_auto_resume_after_hermes_v1_empty_envelope_reclaim_broadcast() {
+    use futures_util::{SinkExt, StreamExt};
+    use hermes_client::liveness::{
+        Dial, DialFailure, Dialed, Link, LinkConfig, LinkEvent, LinkState,
+    };
+    use hermes_client::replay::Cursor;
+    use hermes_client::{
+        ConnectOptions, Endpoint, HandshakeOptions, Ticket, connect_with, handshake_with,
+    };
+    use hermes_contract::methods::canonical::session_resume;
+    use hermes_contract::schemas::CanonicalResumeParams;
+    use std::future::Future;
+    use std::sync::{Arc, Mutex};
+    use tokio::net::TcpListener;
+    use tokio::sync::Notify;
+    use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
+    use tokio_tungstenite::tungstenite::{Message, Utf8Bytes};
+
+    const SID: &str = "live-reclaimed-v1";
+    const STORED: &str = "stored-reclaimed-v1";
+    const INST: &str = "inst-reclaim-v1";
+    const PROF: &str = "prof-reclaim-v1";
+
+    struct BroadcastState {
+        resumes: Vec<(u64, Value)>,
+        reclaim_now: Arc<Notify>,
+    }
+
+    let state = Arc::new(BroadcastState {
+        resumes: Vec::new(),
+        reclaim_now: Arc::new(Notify::new()),
+    });
+    let resumes = Arc::new(Mutex::new(Vec::<(u64, Value)>::new()));
+    let reclaim_now = Arc::clone(&state.reclaim_now);
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let port = listener.local_addr().expect("addr").port();
+    let server_resumes = Arc::clone(&resumes);
+    let server_reclaim = Arc::clone(&reclaim_now);
+
+    tokio::spawn(async move {
+        let mut conn_no = 0u64;
+        while let Ok((stream, _)) = listener.accept().await {
+            conn_no += 1;
+            let conn = conn_no;
+            let resumes = Arc::clone(&server_resumes);
+            let reclaim_now = Arc::clone(&server_reclaim);
+            tokio::spawn(async move {
+                #[allow(clippy::result_large_err)]
+                let callback =
+                    |req: &Request, mut resp: Response| -> Result<Response, ErrorResponse> {
+                        let proto = req
+                            .headers()
+                            .get("Sec-WebSocket-Protocol")
+                            .and_then(|v| v.to_str().ok())
+                            .unwrap_or("");
+                        if let Some(version) = proto.split(',').map(str::trim).next()
+                            && !version.is_empty()
+                        {
+                            resp.headers_mut()
+                                .insert("Sec-WebSocket-Protocol", version.parse().unwrap());
+                        }
+                        Ok(resp)
+                    };
+                let Ok(mut ws) = tokio_tungstenite::accept_hdr_async(stream, callback).await else {
+                    return;
+                };
+
+                let ready = json!({
+                    "jsonrpc": "2.0",
+                    "method": "event",
+                    "params": {
+                        "type": "gateway.ready",
+                        "payload": {
+                            "skin": {"name": "mock"},
+                            "change_events": true,
+                            "replay_epoch": "proc-v1",
+                            "session_authority": true,
+                            "heartbeat": true
+                        }
+                    }
+                })
+                .to_string();
+                let _ = ws.send(Message::Text(Utf8Bytes::from(ready))).await;
+
+                loop {
+                    tokio::select! {
+                        _ = reclaim_now.notified(), if conn == 1 => {
+                            // Exact Hermes v1.0.0 `_broadcast_global_event("session.reclaimed", ...)`
+                            // frame: empty envelope `session_id`, no `seq` or `replay_epoch`,
+                            // affected live session id inside `payload.session_id`.
+                            let broadcast = json!({
+                                "jsonrpc": "2.0",
+                                "method": "event",
+                                "params": {
+                                    "type": "session.reclaimed",
+                                    "session_id": "",
+                                    "payload": {
+                                        "session_id": SID,
+                                        "stored_session_id": STORED,
+                                        "reason": "idle_timeout"
+                                    }
+                                }
+                            })
+                            .to_string();
+                            let _ = ws.send(Message::Text(Utf8Bytes::from(broadcast))).await;
+                            // Drop connection 1 right after flushing the broadcast so the
+                            // reconnect races ahead of any app-side `link.untrack(...)`.
+                            let _ = ws.flush().await;
+                            tokio::time::sleep(Duration::from_millis(15)).await;
+                            drop(ws);
+                            return;
+                        }
+                        incoming = ws.next() => {
+                            let Some(Ok(Message::Text(text))) = incoming else {
+                                return;
+                            };
+                            let Ok(req) = serde_json::from_str::<Value>(&text) else {
+                                continue;
+                            };
+                            let id = req.get("id").cloned().unwrap_or(Value::Null);
+                            let method = req["method"].as_str().unwrap_or("");
+                            let params = req.get("params").cloned().unwrap_or(Value::Null);
+                            let reply = match method {
+                                "gateway.ping" => json!({
+                                    "jsonrpc": "2.0",
+                                    "id": id,
+                                    "result": {"ok": true}
+                                }),
+                                "client.capabilities" => json!({
+                                    "jsonrpc": "2.0",
+                                    "id": id,
+                                    "result": {
+                                        "server_requests": [],
+                                        "declines_not_shown": true
+                                    }
+                                }),
+                                "runtime.describe" => json!({
+                                    "jsonrpc": "2.0",
+                                    "id": id,
+                                    "result": {
+                                        "instance_id": INST,
+                                        "profile_id": PROF,
+                                        "authority_epoch": 7,
+                                        "capabilities": ["event-replay-v1", "session-authority-v1"],
+                                        "session_create": {"sources": ["local"], "parameters": ["text"]}
+                                    }
+                                }),
+                                "session.resume" => {
+                                    resumes.lock().expect("resumes").push((conn, params));
+                                    json!({
+                                        "jsonrpc": "2.0",
+                                        "id": id,
+                                        "result": {
+                                            "session_id": SID,
+                                            "stored_session_id": STORED,
+                                            "messages": [],
+                                            "message_count": 0,
+                                            "running": false,
+                                            "authority_epoch": 7,
+                                            "replay_epoch": "epoch-v1",
+                                            "last_sequence": 1,
+                                            "subscription_id": format!("sub-{conn}"),
+                                            "revision": 1,
+                                            "execution_generation": 1,
+                                            "pending": [],
+                                            "prompts": [],
+                                            "info": {"desktop_protocol": "1"}
+                                        }
+                                    })
+                                }
+                                "session.events.since" => json!({
+                                    "jsonrpc": "2.0",
+                                    "id": id,
+                                    "result": {
+                                        "sessions": {},
+                                        "open_requests": []
+                                    }
+                                }),
+                                _ => json!({
+                                    "jsonrpc": "2.0",
+                                    "id": id,
+                                    "result": {}
+                                }),
+                            };
+                            let _ = ws.send(Message::Text(Utf8Bytes::from(reply.to_string()))).await;
+                        }
+                    }
+                }
+            });
+        }
+    });
+
+    struct BroadcastDial {
+        port: u16,
+        home: tempfile::TempDir,
+        ticket_seq: u64,
+    }
+
+    impl Dial for BroadcastDial {
+        fn dial(
+            &mut self,
+            _generation: u64,
+        ) -> impl Future<Output = Result<Dialed, DialFailure>> + Send {
+            self.ticket_seq += 1;
+            let seq = self.ticket_seq;
+            let port = self.port;
+            let home = self.home.path().to_path_buf();
+            async move {
+                let canonical = home.canonicalize().unwrap_or(home.clone());
+                let identify = json!({
+                    "runtime_protocol": 1,
+                    "state": "ready",
+                    "capabilities": ["session-authority-v1"],
+                    "authority_epoch": 7,
+                    "instance_id": INST,
+                    "api_origin": format!("http://127.0.0.1:{port}"),
+                    "supervisor": "none",
+                    "served_profiles": [{"home": canonical, "profile_id": PROF}]
+                });
+                let endpoint =
+                    Endpoint::from_identify(&identify, &home).map_err(|e| DialFailure::Retry {
+                        reason: e.to_string(),
+                        next_step: "retry".into(),
+                    })?;
+                let secret = format!("ticket_{seq:036}");
+                let ticket = Ticket::parse(secret).map_err(|e| DialFailure::Retry {
+                    reason: e.to_string(),
+                    next_step: "retry".into(),
+                })?;
+                let mut conn = connect_with(
+                    &endpoint,
+                    ticket,
+                    &ConnectOptions {
+                        timeout: Duration::from_secs(5),
+                    },
+                )
+                .await
+                .map_err(|e| DialFailure::Retry {
+                    reason: e.to_string(),
+                    next_step: "retry".into(),
+                })?;
+                let hs = handshake_with(
+                    &mut conn,
+                    &HandshakeOptions {
+                        ready_timeout: Duration::from_secs(5),
+                        call_timeout: Duration::from_secs(5),
+                    },
+                )
+                .await
+                .map_err(|e| DialFailure::Retry {
+                    reason: e.to_string(),
+                    next_step: "retry".into(),
+                })?;
+                Ok(Dialed {
+                    process_epoch: hs.ready.replay_epoch,
+                    heartbeat: hs.ready.heartbeat == Some(true),
+                    capabilities: hs.describe.capabilities,
+                    parts: conn.into_parts(),
+                })
+            }
+        }
+    }
+
+    let dial = BroadcastDial {
+        port,
+        home: tempfile::TempDir::new().expect("home"),
+        ticket_seq: 0,
+    };
+    let (link, mut rx) = Link::start(dial, LinkConfig::scaled_for_tests())
+        .await
+        .expect("link starts");
+
+    while let Some(event) = rx.recv().await {
+        if matches!(
+            event,
+            LinkEvent::State(LinkState::Connected { generation: 1 })
+        ) {
+            break;
+        }
+    }
+
+    let params: CanonicalResumeParams =
+        serde_json::from_value(json!({ "session_id": SID })).expect("resume params");
+    let snapshot = link
+        .client()
+        .call::<session_resume::Marker>(params)
+        .await
+        .expect("initial resume");
+    link.track(
+        SID,
+        Cursor {
+            replay_epoch: snapshot.replay_epoch,
+            last_sequence: snapshot.last_sequence as u64,
+        },
+    );
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    assert_eq!(resumes.lock().expect("resumes").len(), 1);
+
+    // Trigger the empty-envelope global broadcast + immediate disconnect WITHOUT ever calling
+    // `link.untrack(SID)` from the application.
+    reclaim_now.notify_one();
+
+    let mut saw_reclaimed = false;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let event = tokio::time::timeout_at(deadline, rx.recv())
+            .await
+            .expect("timed out waiting for reconnect after empty-envelope reclaim")
+            .expect("link stream open");
+        if matches!(
+            event,
+            LinkEvent::Inbound {
+                item: hermes_client::Inbound::Event(ref ev),
+                ..
+            } if ev.raw["type"] == "session.reclaimed"
+                && ev.raw["session_id"].as_str() == Some("")
+                && ev.raw["payload"]["session_id"].as_str() == Some(SID)
+        ) {
+            saw_reclaimed = true;
+        }
+        if matches!(
+            event,
+            LinkEvent::State(LinkState::Connected { generation: 2 })
+        ) {
+            break;
+        }
+    }
+    assert!(
+        saw_reclaimed,
+        "link must deliver the empty-envelope Hermes v1.0.0 session.reclaimed broadcast"
+    );
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    let gen2_resumes: Vec<_> = resumes
+        .lock()
+        .expect("resumes")
+        .iter()
+        .filter(|(conn, _)| *conn >= 2)
+        .cloned()
+        .collect();
+    assert!(
+        gen2_resumes.is_empty(),
+        "reconnect must not call session.resume after empty-envelope session.reclaimed broadcast: {gen2_resumes:?}"
+    );
+    let _ = state.resumes.len();
+    link.close().await;
+}

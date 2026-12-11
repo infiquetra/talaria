@@ -908,10 +908,21 @@ impl LinkTask {
                             continue;
                         }
                         if let Inbound::Event(event) = &item
-                            && matches!(event.frame.notification, Notification::SessionReclaimed(_))
+                            && let Notification::SessionReclaimed(payload) =
+                                &event.frame.notification
                         {
-                            if let Some(sid) = event.frame.session_id.as_deref() {
+                            let envelope_sid = event
+                                .frame
+                                .session_id
+                                .as_deref()
+                                .map(str::trim)
+                                .filter(|sid| !sid.is_empty());
+                            let payload_sid = payload.session_id.trim();
+                            if let Some(sid) = envelope_sid {
                                 self.tracker.untrack(sid);
+                            }
+                            if !payload_sid.is_empty() && Some(payload_sid) != envelope_sid {
+                                self.tracker.untrack(payload_sid);
                             }
                             self.emit(LinkEvent::Inbound {
                                 item,

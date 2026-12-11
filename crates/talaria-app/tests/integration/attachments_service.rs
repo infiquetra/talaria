@@ -1591,4 +1591,138 @@ mod remote_mentions {
             }
         }
     }
+
+    #[test]
+    fn remote_gateway_blocks_custom_service_account_home_credentials() {
+        let client_home = PathBuf::from("/Users/local-client");
+        let gateway_workspace = PathBuf::from("/srv/hermes/workspace/project");
+        let mut state = opened(&client_home, &gateway_workspace, true);
+        for denied in [
+            "/srv/hermes/.aws/credentials",
+            "/var/lib/svc/.ssh/id_ed25519",
+            "/var/lib/svc/.ssh/config",
+            "/srv/hermes/.gnupg/private-keys-v1.d/key",
+            "/srv/hermes/.hermes/config.yaml",
+            "/var/lib/svc/.config/gcloud/credentials.db",
+            "/opt/svc/.kube/config",
+            "/srv/hermes/.netrc",
+            "/srv/hermes/.pgpass",
+            "/srv/hermes/.docker/config.json",
+            "/srv/hermes/.talaria/remotes.toml",
+            "/srv/hermes/Library/Keychains/login.keychain",
+            "../svc/.aws/credentials",
+        ] {
+            let accepted = answer_query(&mut state, denied);
+            assert!(
+                has_refusal(&accepted),
+                "remote completion accepted custom-home credential {denied}"
+            );
+            let effects = update(
+                &mut state,
+                AppMessage::User(UserAction::Submit(format!("inspect @file:{denied}"))),
+            );
+            assert!(
+                has_refusal(&effects),
+                "remote submission accepted custom-home credential {denied}"
+            );
+            assert!(
+                !effects
+                    .iter()
+                    .any(|e| matches!(e, AppEffect::Send(_) | AppEffect::Attachment(_)))
+            );
+        }
+
+        for folder in [
+            "@folder:/srv/hermes/.aws/",
+            "@folder:/var/lib/svc/.ssh/",
+            "@folder:/srv/hermes/.hermes/",
+        ] {
+            let effects = update(
+                &mut state,
+                AppMessage::User(UserAction::Submit(format!("inspect {folder}"))),
+            );
+            assert!(
+                has_refusal(&effects),
+                "remote submission accepted custom-home credential folder {folder}"
+            );
+        }
+
+        // Known custom gateway Hermes home (not named `.hermes`) is also blocked when reported
+        // via `runtime.describe.profile_id`.
+        state
+            .attachments
+            .set_gateway_profile_id("/srv/custom-hermes/profiles/default");
+        let custom_secret = "/srv/custom-hermes/auth.json";
+        assert!(
+            has_refusal(&answer_query(&mut state, custom_secret)),
+            "remote completion accepted known gateway Hermes home file {custom_secret}"
+        );
+        let effects = update(
+            &mut state,
+            AppMessage::User(UserAction::Submit(format!("inspect @file:{custom_secret}"))),
+        );
+        assert!(
+            has_refusal(&effects),
+            "remote submission accepted known gateway Hermes home file {custom_secret}"
+        );
+
+        // Ordinary files under `/srv` or `/var/lib` remain allowed.
+        for allowed in [
+            "/srv/hermes/workspace/notes.md",
+            "/var/lib/svc/app/src/main.rs",
+        ] {
+            assert!(
+                !has_refusal(&answer_query(&mut state, allowed)),
+                "remote completion falsely refused {allowed}"
+            );
+            let effects = update(
+                &mut state,
+                AppMessage::User(UserAction::Submit(format!("read @file:{allowed}"))),
+            );
+            assert!(
+                !has_refusal(&effects),
+                "remote submission falsely refused {allowed}"
+            );
+            assert!(effects.iter().any(|e| matches!(
+                e,
+                AppEffect::Send(Effect::SendPrompt { text, .. })
+                    if text == &format!("read @file:{allowed}")
+            )));
+        }
+    }
+
+    #[test]
+    fn folder_reference_lexical_filter_is_scoped_to_remote_gateways() {
+        let home = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+
+        let mut local = opened(home.path(), project.path(), false);
+        let local_effects = update(
+            &mut local,
+            AppMessage::User(UserAction::Submit("inspect @folder:~/.aws/".into())),
+        );
+        assert!(
+            !has_refusal(&local_effects),
+            "local gateway must keep pre-existing @folder: behavior: {local_effects:?}"
+        );
+        assert!(local_effects.iter().any(|e| matches!(
+            e,
+            AppEffect::Send(Effect::SendPrompt { text, .. }) if text == "inspect @folder:~/.aws/"
+        )));
+
+        let mut remote = opened(home.path(), project.path(), true);
+        let remote_effects = update(
+            &mut remote,
+            AppMessage::User(UserAction::Submit("inspect @folder:~/.aws/".into())),
+        );
+        assert!(
+            has_refusal(&remote_effects),
+            "remote gateway must refuse credential @folder: references: {remote_effects:?}"
+        );
+        assert!(
+            !remote_effects
+                .iter()
+                .any(|e| matches!(e, AppEffect::Send(_)))
+        );
+    }
 }

@@ -213,6 +213,8 @@ pub struct AttachmentsState {
     home: PathBuf,
     workspace: PathBuf,
     remote: bool,
+    gateway_home: Option<PathBuf>,
+    gateway_hermes_home: Option<PathBuf>,
 }
 
 impl AttachmentsState {
@@ -231,6 +233,8 @@ impl AttachmentsState {
             home: PathBuf::from("~"),
             workspace: PathBuf::new(),
             remote: false,
+            gateway_home: None,
+            gateway_hermes_home: None,
         }
     }
 
@@ -242,6 +246,21 @@ impl AttachmentsState {
     /// Record whether `@file` references name paths on a remote gateway.
     pub fn set_remote_gateway(&mut self, remote: bool) {
         self.remote = remote;
+    }
+
+    /// Record the remote gateway's home directory when known.
+    pub fn set_gateway_home(&mut self, home: Option<PathBuf>) {
+        self.gateway_home = home;
+    }
+
+    /// Derive the remote gateway's Hermes home (and user home, when rooted at `.hermes`) from
+    /// an absolute `runtime.describe` profile path such as `/srv/hermes/.hermes/profiles/default`.
+    pub fn set_gateway_profile_id(&mut self, profile_id: &str) {
+        let (gateway_hermes_home, gateway_home) = derive_gateway_homes(profile_id);
+        self.gateway_hermes_home = gateway_hermes_home;
+        if gateway_home.is_some() {
+            self.gateway_home = gateway_home;
+        }
     }
 
     /// Supply the folder `@file` references are resolved against.
@@ -302,6 +321,8 @@ impl AttachmentsState {
                             &self.workspace,
                             &self.home,
                             self.remote,
+                            self.gateway_home.as_deref(),
+                            self.gateway_hermes_home.as_deref(),
                         )
                     });
                     if refused {
@@ -704,11 +725,25 @@ impl AttachmentsState {
 
     /// Expand the text for a submission route that does not carry attachment metadata.
     pub fn expand_pastes<'a>(&self, draft: &'a str) -> Result<Cow<'a, str>, String> {
-        if file_reference_is_credential(draft, &self.workspace, &self.home, self.remote) {
+        if file_reference_is_credential(
+            draft,
+            &self.workspace,
+            &self.home,
+            self.remote,
+            self.gateway_home.as_deref(),
+            self.gateway_hermes_home.as_deref(),
+        ) {
             return Err(CREDENTIAL_FILE.to_owned());
         }
         let expanded = self.chips.expand_pastes(draft).map_err(expand_notice)?;
-        if file_reference_is_credential(&expanded, &self.workspace, &self.home, self.remote) {
+        if file_reference_is_credential(
+            &expanded,
+            &self.workspace,
+            &self.home,
+            self.remote,
+            self.gateway_home.as_deref(),
+            self.gateway_hermes_home.as_deref(),
+        ) {
             return Err(CREDENTIAL_FILE.to_owned());
         }
         Ok(expanded)
@@ -716,11 +751,25 @@ impl AttachmentsState {
 
     /// Expand the draft. The error is the notice and the draft stays.
     pub fn on_submit(&mut self, draft: &str) -> Result<Expanded, String> {
-        if file_reference_is_credential(draft, &self.workspace, &self.home, self.remote) {
+        if file_reference_is_credential(
+            draft,
+            &self.workspace,
+            &self.home,
+            self.remote,
+            self.gateway_home.as_deref(),
+            self.gateway_hermes_home.as_deref(),
+        ) {
             return Err(CREDENTIAL_FILE.to_owned());
         }
         let expanded = self.chips.expand(draft).map_err(expand_notice)?;
-        if file_reference_is_credential(&expanded.text, &self.workspace, &self.home, self.remote) {
+        if file_reference_is_credential(
+            &expanded.text,
+            &self.workspace,
+            &self.home,
+            self.remote,
+            self.gateway_home.as_deref(),
+            self.gateway_hermes_home.as_deref(),
+        ) {
             return Err(CREDENTIAL_FILE.to_owned());
         }
         self.mention.close();
@@ -1350,10 +1399,65 @@ fn home_credential(path: &Path, home: &Path, follow_symlinks: bool) -> bool {
         })
 }
 
-/// Match credential store prefixes or credential filenames against a relative tail under a
-/// gateway user home directory (case-insensitive ASCII components, no local filesystem access).
-fn matches_home_relative_credential(tail: &[Vec<u8>]) -> bool {
-    if tail.is_empty() {
+/// Derive `(gateway_hermes_home, gateway_home)` from an absolute `runtime.describe` profile path
+/// of the form `<hermes_home>/profiles/<name>` when `<hermes_home>` has at least two normal
+/// components (so root or `/tmp` is never treated as a Hermes home).
+fn derive_gateway_homes(profile_id: &str) -> (Option<PathBuf>, Option<PathBuf>) {
+    let path = Path::new(profile_id.trim());
+    if !path.is_absolute() {
+        return (None, None);
+    }
+    let normalized = normalize_path(path);
+    let Some(profiles_dir) = normalized.parent() else {
+        return (None, None);
+    };
+    if profiles_dir.file_name().and_then(|name| name.to_str()) != Some("profiles") {
+        return (None, None);
+    }
+    let Some(hermes_home) = profiles_dir.parent() else {
+        return (None, None);
+    };
+    let normal_count = hermes_home
+        .components()
+        .filter(|component| matches!(component, std::path::Component::Normal(_)))
+        .count();
+    if normal_count < 2 {
+        return (None, None);
+    }
+    let gateway_home = hermes_home
+        .file_name()
+        .map(|name| ascii_lower(name.as_encoded_bytes()))
+        .filter(|name| name.as_slice() == b".hermes")
+        .and_then(|_| hermes_home.parent())
+        .map(Path::to_path_buf);
+    (Some(hermes_home.to_path_buf()), gateway_home)
+}
+
+/// Extract lowercase normal path segments, dropping prefixes, roots, `.`, `..`, and any leading
+/// `~` or `~user` tilde segment.
+fn normal_segments(path: &Path) -> Vec<Vec<u8>> {
+    let mut segments: Vec<Vec<u8>> = path
+        .components()
+        .filter_map(|component| match component {
+            std::path::Component::Normal(_) => Some(component_key(component)),
+            _ => None,
+        })
+        .collect();
+    if segments
+        .first()
+        .is_some_and(|first| first.starts_with(b"~"))
+    {
+        segments.remove(0);
+    }
+    segments
+}
+
+/// Conservative lexical check for remote gateway paths when the gateway user's home location may
+/// be anywhere (such as `/srv/hermes` or `/var/lib/svc`) or unknown: reject any path containing a
+/// known credential store segment sequence (including `.hermes`) or naming a known home credential
+/// file.
+fn matches_remote_credential_segments(segments: &[Vec<u8>]) -> bool {
+    if segments.is_empty() {
         return false;
     }
     let store_match = HOME_CREDENTIAL_STORES
@@ -1364,93 +1468,52 @@ fn matches_home_relative_credential(tail: &[Vec<u8>]) -> bool {
                 .split('/')
                 .map(|part| ascii_lower(part.as_bytes()))
                 .collect();
-            tail.len() >= parts.len()
-                && tail
-                    .iter()
-                    .zip(parts.iter())
-                    .all(|(left, right)| left == right)
+            segments
+                .windows(parts.len())
+                .any(|window| window == parts.as_slice())
         });
     if store_match {
         return true;
     }
-    tail.len() == 1
-        && HOME_CREDENTIAL_FILES
+    segments.last().is_some_and(|file| {
+        HOME_CREDENTIAL_FILES
             .iter()
-            .any(|file| tail[0].as_slice() == ascii_lower(file.as_bytes()).as_slice())
+            .any(|denied| file.as_slice() == ascii_lower(denied.as_bytes()).as_slice())
+    })
 }
 
 /// Apply home-directory credential rules to remote gateway paths regardless of whether the
-/// gateway user's home directory matches the client's `$HOME`.
-fn remote_gateway_home_credential(raw: &Path, lexical: &Path) -> bool {
-    // 1. Check absolute gateway home namespaces: `/home/<user>/...`, `/Users/<user>/...`,
-    //    `/root/...`, `/var/root/...`, or `~<user>/...`.
-    for candidate in [raw, lexical] {
-        let normalized = normalize_path(candidate);
-        let components: Vec<std::path::Component<'_>> = normalized.components().collect();
-        let keys: Vec<Vec<u8>> = components.iter().copied().map(component_key).collect();
+/// gateway user's home directory matches the client's `$HOME` or uses a non-standard prefix.
+fn remote_gateway_home_credential(
+    raw: &Path,
+    lexical: &Path,
+    gateway_home: Option<&Path>,
+    gateway_hermes_home: Option<&Path>,
+) -> bool {
+    let normalized_raw = normalize_path(raw);
+    let normalized_lexical = normalize_path(lexical);
 
-        // `~<user>/...` (or literal `~/...`)
-        if let Some(first) = keys.first()
-            && first.starts_with(b"~")
-            && matches_home_relative_credential(&keys[1..])
-        {
-            return true;
-        }
-
-        // Absolute POSIX / macOS / Windows-drive home roots
-        let start = usize::from(matches!(
-            components.first(),
-            Some(std::path::Component::Prefix(_))
-        )) + usize::from(matches!(
-            components.get(usize::from(matches!(
-                components.first(),
-                Some(std::path::Component::Prefix(_))
-            ))),
-            Some(std::path::Component::RootDir)
-        ));
-        if start > 0 && start < keys.len() {
-            let after_root = &keys[start..];
-            // `/home/<user>/<tail>` or `/Users/<user>/<tail>`
-            if after_root.len() >= 3
-                && matches!(after_root[0].as_slice(), b"home" | b"users")
-                && matches_home_relative_credential(&after_root[2..])
-            {
-                return true;
-            }
-            // `/root/<tail>`
-            if after_root.len() >= 2
-                && after_root[0].as_slice() == b"root"
-                && matches_home_relative_credential(&after_root[1..])
-            {
-                return true;
-            }
-            // `/var/root/<tail>`
-            if after_root.len() >= 3
-                && after_root[0].as_slice() == b"var"
-                && after_root[1].as_slice() == b"root"
-                && matches_home_relative_credential(&after_root[2..])
+    if let Some(gw_home) = gateway_home {
+        let gw_home = normalize_path(gw_home);
+        for candidate in [&normalized_raw, &normalized_lexical] {
+            if home_credential(candidate, &gw_home, false)
+                || under_directory(candidate, &gw_home.join(".hermes"), false)
             {
                 return true;
             }
         }
     }
+    if let Some(gw_hermes) = gateway_hermes_home {
+        for candidate in [&normalized_raw, &normalized_lexical] {
+            if under_directory(candidate, gw_hermes, false) {
+                return true;
+            }
+        }
+    }
 
-    // 2. Check relative gateway paths (e.g. `.aws/credentials`, `../.aws/credentials`,
-    //    `../../.config/gh/hosts.yml`, `../.netrc`, `.hermes/config.yaml`) after normalizing
-    //    and stripping leading `.` / `..` traversal components.
-    if !raw.is_absolute() {
-        let normalized_raw = normalize_path(raw);
-        let tail: Vec<Vec<u8>> = normalized_raw
-            .components()
-            .skip_while(|c| {
-                matches!(
-                    c,
-                    std::path::Component::CurDir | std::path::Component::ParentDir
-                )
-            })
-            .map(component_key)
-            .collect();
-        if matches_home_relative_credential(&tail) {
+    for candidate in [raw, &normalized_raw, lexical, &normalized_lexical] {
+        let segments = normal_segments(candidate);
+        if matches_remote_credential_segments(&segments) {
             return true;
         }
     }
@@ -1492,24 +1555,45 @@ fn path_eq_ci(path: &Path, other: &Path) -> bool {
     path == other
 }
 
-fn file_reference_is_credential(text: &str, workspace: &Path, home: &Path, remote: bool) -> bool {
-    file_reference_values(text)
-        .iter()
-        .any(|value| credential_reference(Path::new(value), workspace, home, remote))
+fn file_reference_is_credential(
+    text: &str,
+    workspace: &Path,
+    home: &Path,
+    remote: bool,
+    gateway_home: Option<&Path>,
+    gateway_hermes_home: Option<&Path>,
+) -> bool {
+    file_reference_values(text, remote).iter().any(|value| {
+        credential_reference(
+            Path::new(value),
+            workspace,
+            home,
+            remote,
+            gateway_home,
+            gateway_hermes_home,
+        )
+    })
 }
 
-fn credential_reference(path: &Path, workspace: &Path, home: &Path, remote: bool) -> bool {
+fn credential_reference(
+    path: &Path,
+    workspace: &Path,
+    home: &Path,
+    remote: bool,
+    gateway_home: Option<&Path>,
+    gateway_hermes_home: Option<&Path>,
+) -> bool {
     let lexical = absolute_path(path, workspace, home);
     if remote {
         return credential_path(&lexical, home, false)
             || under_directory(&normalize_path(&lexical), &home.join(".hermes"), false)
-            || remote_gateway_home_credential(path, &lexical);
+            || remote_gateway_home_credential(path, &lexical, gateway_home, gateway_hermes_home);
     }
     credential_path(&lexical, home, true)
         || std::fs::canonicalize(&lexical).is_ok_and(|target| credential_path(&target, home, true))
 }
 
-fn file_reference_values(text: &str) -> Vec<String> {
+fn file_reference_values(text: &str, include_folders: bool) -> Vec<String> {
     let mut values = Vec::new();
     let mut consumed = 0;
     for (at, ch) in text.char_indices() {
@@ -1526,7 +1610,7 @@ fn file_reference_values(text: &str) -> Vec<String> {
         let tail = &text[at + 1..];
         let (prefix_len, value) = if let Some(value) = tail.strip_prefix("file:") {
             ("file:".len(), value)
-        } else if let Some(value) = tail.strip_prefix("folder:") {
+        } else if include_folders && let Some(value) = tail.strip_prefix("folder:") {
             ("folder:".len(), value)
         } else {
             continue;

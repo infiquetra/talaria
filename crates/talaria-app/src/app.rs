@@ -990,6 +990,12 @@ pub struct AppState {
     /// Whether the foreground session's process overlay is open.
     pub processes_open: bool,
     pub(crate) retained_sessions: BTreeMap<RowKey, OpenedSession>,
+    /// Monotonic reclaim generation per `(profile, session_id)`, incremented on every reclaim so
+    /// pre-reclaim queued submits, replay-gap recoveries, and rewind replies are fenced out.
+    reclaim_generations: BTreeMap<RowKey, u64>,
+    /// Explicit user-requested recovery generation for a reclaimed session, distinguishing
+    /// operator-triggered recovery from automatic pre-reclaim replay-gap recovery.
+    explicit_recovery: BTreeMap<RowKey, u64>,
     connection_generation: u64,
     background_generation_base: u64,
     background_stop_bindings: BTreeMap<(String, u64), BackgroundBinding>,
@@ -1357,6 +1363,8 @@ impl AppState {
             opened_profile: None,
             processes_open: false,
             retained_sessions: BTreeMap::new(),
+            reclaim_generations: BTreeMap::new(),
+            explicit_recovery: BTreeMap::new(),
             connection_generation: 0,
             background_generation_base: 0,
             background_stop_bindings: BTreeMap::new(),
@@ -1728,6 +1736,8 @@ impl AppState {
         copy.remote_host = self.remote_host.clone();
         copy.connection_generation = self.connection_generation;
         copy.opened = self.opened.clone();
+        copy.opened_profile = self.opened_profile.clone();
+        copy.reclaim_generations = self.reclaim_generations.clone();
         copy.profile = self.profile.clone();
         copy.fleet_enabled = self.fleet_enabled;
         copy.model = self.model.clone();
@@ -1751,6 +1761,19 @@ impl AppState {
     pub fn attached_to_remote_gateway(&mut self) {
         self.remote_gateway = true;
         self.attachments.set_remote_gateway(true);
+    }
+
+    /// Current reclaim generation for `(profile, session_id)`.
+    #[must_use]
+    pub fn reclaim_generation(&self, owner: &RowKey) -> u64 {
+        self.reclaim_generations.get(owner).copied().unwrap_or(0)
+    }
+
+    /// Increment and return the reclaim generation for `(profile, session_id)`.
+    fn bump_reclaim_generation(&mut self, owner: RowKey) -> u64 {
+        let entry = self.reclaim_generations.entry(owner).or_insert(0);
+        *entry = entry.wrapping_add(1);
+        *entry
     }
 
     /// Select the configured backend for a newly started application.
@@ -2120,6 +2143,14 @@ pub enum AppMessage {
         session_id: String,
         result: Result<OpenedSession, OpenError>,
     },
+    /// A fenced recovery snapshot stamped with its originating session, reclaim generation,
+    /// and whether the user explicitly requested recovery while reclaimed.
+    RecoveryDone {
+        owner: RowKey,
+        reclaim_generation: u64,
+        explicit: bool,
+        result: Result<OpenedSession, OpenError>,
+    },
     Models(ModelsInput),
     /// A result for the fleet overlay.
     FleetView(talaria_core::fleet_view::FleetViewInput),
@@ -2169,9 +2200,9 @@ pub enum AppMessage {
         notices: Vec<String>,
         masked: Option<Vec<MaskedRequestInfo>>,
     },
-    /// Queue call or reconcile timer result bound to the originating session.
+    /// Queue call or reconcile timer result bound to the originating profile and session.
     QueueDone {
-        session_id: SessionId,
+        owner: RowKey,
         events: Vec<Event>,
     },
     /// The steer that carried a correction finished.
@@ -2203,6 +2234,13 @@ pub enum AppMessage {
     /// A rewind call's reply, bound to the session that issued it.
     RewindReply {
         owner: RowKey,
+        input: talaria_core::rewind::RewindInput,
+    },
+    /// A rewind call's reply fenced by reclaim generation so pre-reclaim replies cannot
+    /// reactivate or resubmit against a reclaimed session.
+    RewindReplyFenced {
+        owner: RowKey,
+        reclaim_generation: u64,
         input: talaria_core::rewind::RewindInput,
     },
     /// A local command's answer came back.
@@ -2582,9 +2620,10 @@ pub enum AppEffect {
     OfferDraft(String),
     /// Clear the matching composer contents after a draft action is accepted.
     ClearSubmittedDraft(String),
-    /// Feed this event once the reconcile wait has passed for the originating session. Issue #232.
+    /// Feed this event once the reconcile wait has passed for the originating profile and session.
+    /// Issue #232.
     ReconcileLater {
-        session_id: SessionId,
+        owner: RowKey,
         event: Box<Event>,
     },
     /// Deny open approvals, then `session.interrupt`.
@@ -2609,11 +2648,16 @@ pub enum AppEffect {
         method: String,
         reason: String,
     },
-    /// Retire live masked server requests belonging to a reclaimed session without disturbing
-    /// other sessions' live responders.
+    /// Retire live masked server requests explicitly scoped to a reclaimed session without
+    /// disturbing unscoped or other sessions' live responders.
     RetireMasked {
         session_id: String,
-        include_unscoped: bool,
+    },
+    /// Advance the serial sender worker's reclaim fence so already-queued submits and retries
+    /// for a reclaimed session are dropped before reaching the wire.
+    FenceReclaimed {
+        owner: RowKey,
+        generation: u64,
     },
     ConnectionOpened(u64),
     /// Remove masked duplicates of the requests restored by a snapshot.
@@ -3218,6 +3262,11 @@ fn rewind_command(state: &mut AppState, action: LocalAction, argument: &str) -> 
     let Some(opened) = state.opened.as_ref().filter(|_| !state.session_gone) else {
         return vec![notice_lines(&no_session_notice(name))];
     };
+    if opened.state.reclaimed() {
+        return vec![notice_lines(
+            "Hermes unloaded this idle session. Send a message to resume it first.",
+        )];
+    }
     let turn_running = *opened.state.turn() == talaria_core::session::TurnState::Running;
     let input = match action {
         LocalAction::Rewind => RewindInput::Open { turn_running },
@@ -3263,10 +3312,10 @@ fn bind_rewind_session(state: &mut AppState, owner: Option<RowKey>) {
 
 /// Apply one rewind input and carry out what it asks for.
 fn rewind_input(state: &mut AppState, input: RewindInput) -> Vec<AppEffect> {
-    let owner = state.opened.as_ref().map(|opened| RowKey {
-        profile: state.profile.clone(),
-        session_id: opened.session_id.clone(),
-    });
+    if reclaimed_foreground(state).is_some() {
+        return Vec::new();
+    }
+    let owner = foreground_row(state);
     bind_rewind_session(state, owner);
     let mut effects = Vec::new();
     for effect in rewind_update(&mut state.rewind, input, wall_ms()) {
@@ -3733,11 +3782,27 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
                 !matches!(event, Event::Session { frame, .. } if frame.type_name() == Some("todo.updated"))
             })
         }
-        AppMessage::QueueDone { session_id, events } => {
-            is_open_session(state, session_id.as_str()) && !events.is_empty()
+        AppMessage::QueueDone { owner, events } => {
+            is_open_row(state, owner) && !events.is_empty()
         }
         AppMessage::Link(LinkEvent::Inbound { item: Inbound::Event(event), .. }) => {
-            !event.raw.get("session_id").and_then(Value::as_str).is_some_and(|id| !is_open_session(state, id))
+            let target = event
+                .raw
+                .get("session_id")
+                .and_then(Value::as_str)
+                .filter(|id| !id.trim().is_empty())
+                .or_else(|| {
+                    (event.raw.get("type").and_then(Value::as_str) == Some("session.reclaimed"))
+                        .then(|| {
+                            event
+                                .raw
+                                .pointer("/payload/session_id")
+                                .and_then(Value::as_str)
+                        })
+                        .flatten()
+                        .filter(|id| !id.trim().is_empty())
+                });
+            !target.is_some_and(|id| !is_open_session(state, id))
                 && !matches!(event.frame.type_name(), Some("todo.updated" | "agent.terminal.output"))
         }
         AppMessage::Connectors { .. }
@@ -3946,10 +4011,42 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
             model_roles_input(state, input)
         }
         AppMessage::BackgroundRecovered { session_id, result } => {
-            if is_open_session(state, &session_id) {
+            if is_session_reclaimed(state, Some(&session_id)) {
+                redraw = false;
+                Vec::new()
+            } else if is_open_session(state, &session_id) {
+                if let Some(row) = foreground_row(state) {
+                    state.explicit_recovery.remove(&row);
+                }
                 recovered(state, result)
             } else {
+                if let Some(key) = retained_key(state, &session_id) {
+                    state.explicit_recovery.remove(&key);
+                }
                 recover_retained(state, &session_id, result)
+            }
+        }
+        AppMessage::RecoveryDone {
+            owner,
+            reclaim_generation,
+            explicit,
+            result,
+        } => {
+            if reclaim_generation != state.reclaim_generation(&owner)
+                || (is_session_reclaimed_row(state, &owner) && !explicit)
+            {
+                redraw = false;
+                Vec::new()
+            } else if is_open_row(state, &owner) {
+                state.explicit_recovery.remove(&owner);
+                recovered(state, result)
+            } else if state.retained_sessions.contains_key(&owner) && owner.profile == state.profile
+            {
+                state.explicit_recovery.remove(&owner);
+                recover_retained(state, &owner.session_id, result)
+            } else {
+                redraw = false;
+                Vec::new()
             }
         }
         AppMessage::BackgroundDone {
@@ -4544,7 +4641,7 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
             }
             effects
         }
-        AppMessage::QueueDone { session_id, events } => queue_done(state, session_id, events),
+        AppMessage::QueueDone { owner, events } => queue_done(state, owner, events),
         AppMessage::Kanban { board, input } => {
             if state.kanban.as_ref().is_some_and(|s| s.board == board) {
                 kanban_input(state, input)
@@ -4599,9 +4696,25 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
         AppMessage::Recovered(result) => recovered(state, result),
         AppMessage::Rewind(input) => rewind_input(state, input),
         AppMessage::RewindReply { owner, input } => {
-            if state.rewind_owner.as_ref() == Some(&owner)
-                && state.profile == owner.profile
-                && is_open_session(state, &owner.session_id)
+            if !is_session_reclaimed_row(state, &owner)
+                && state.rewind_owner.as_ref() == Some(&owner)
+                && foreground_row(state).as_ref() == Some(&owner)
+            {
+                rewind_input(state, input)
+            } else {
+                redraw = false;
+                Vec::new()
+            }
+        }
+        AppMessage::RewindReplyFenced {
+            owner,
+            reclaim_generation,
+            input,
+        } => {
+            if reclaim_generation == state.reclaim_generation(&owner)
+                && !is_session_reclaimed_row(state, &owner)
+                && state.rewind_owner.as_ref() == Some(&owner)
+                && foreground_row(state).as_ref() == Some(&owner)
             {
                 rewind_input(state, input)
             } else {
@@ -10200,12 +10313,7 @@ fn submit_line(state: &mut AppState, text: String) -> Vec<AppEffect> {
     if let Some(session_id) = reclaimed_foreground(state) {
         return vec![
             AppEffect::LoadDraft(text),
-            AppEffect::Recover(hermes_client::replay::ReplayGap {
-                session_id,
-                reason: hermes_client::replay::GapReason::SnapshotRequired,
-                latest_seq: None,
-                replay_epoch: None,
-            }),
+            request_reclaimed_recovery(state, session_id),
         ];
     }
     match classify(&text) {
@@ -11312,12 +11420,7 @@ fn queue_intent(state: &mut AppState, mut intent: QueueIntent) -> Vec<AppEffect>
             | QueueIntent::SendDraftNow(text)
             | QueueIntent::SteerText(text) => vec![
                 AppEffect::LoadDraft(text),
-                AppEffect::Recover(hermes_client::replay::ReplayGap {
-                    session_id,
-                    reason: hermes_client::replay::GapReason::SnapshotRequired,
-                    latest_seq: None,
-                    replay_epoch: None,
-                }),
+                request_reclaimed_recovery(state, session_id),
             ],
             QueueIntent::CancelEdit => {
                 if state.draft.is_empty() {
@@ -11395,12 +11498,7 @@ fn submit_prose(state: &mut AppState, text: String) -> Vec<AppEffect> {
     if let Some(session_id) = reclaimed_foreground(state) {
         return vec![
             AppEffect::LoadDraft(text),
-            AppEffect::Recover(hermes_client::replay::ReplayGap {
-                session_id,
-                reason: hermes_client::replay::GapReason::SnapshotRequired,
-                latest_seq: None,
-                replay_epoch: None,
-            }),
+            request_reclaimed_recovery(state, session_id),
         ];
     }
     if state.opened.is_none() {
@@ -11456,12 +11554,7 @@ fn side_request(state: &mut AppState, draft: String, event: Event) -> Vec<AppEff
     if let Some(session_id) = reclaimed_foreground(state) {
         return vec![
             AppEffect::LoadDraft(draft),
-            AppEffect::Recover(hermes_client::replay::ReplayGap {
-                session_id,
-                reason: hermes_client::replay::GapReason::SnapshotRequired,
-                latest_seq: None,
-                replay_epoch: None,
-            }),
+            request_reclaimed_recovery(state, session_id),
         ];
     }
     reduce(state, event)
@@ -11486,12 +11579,7 @@ fn send_text(state: &mut AppState, text: String) -> Vec<AppEffect> {
     if let Some(session_id) = reclaimed_foreground(state) {
         return vec![
             AppEffect::LoadDraft(text),
-            AppEffect::Recover(hermes_client::replay::ReplayGap {
-                session_id,
-                reason: hermes_client::replay::GapReason::SnapshotRequired,
-                latest_seq: None,
-                replay_epoch: None,
-            }),
+            request_reclaimed_recovery(state, session_id),
         ];
     }
     state
@@ -11717,27 +11805,67 @@ fn is_open_session(state: &AppState, session_id: &str) -> bool {
         .is_some_and(|opened| opened.session_id == session_id)
 }
 
+fn is_open_row(state: &AppState, owner: &RowKey) -> bool {
+    foreground_row(state).as_ref() == Some(owner)
+}
+
+fn session_owner_row(state: &AppState, session_id: &str) -> RowKey {
+    if let Some(row) = foreground_row(state).filter(|row| row.session_id == session_id) {
+        return row;
+    }
+    if let Some(key) = retained_key(state, session_id) {
+        return key;
+    }
+    RowKey {
+        profile: state.profile.clone(),
+        session_id: session_id.to_owned(),
+    }
+}
+
+fn request_reclaimed_recovery(state: &mut AppState, session_id: String) -> AppEffect {
+    let owner = session_owner_row(state, &session_id);
+    let generation = state.reclaim_generation(&owner);
+    state.explicit_recovery.insert(owner, generation);
+    AppEffect::Recover(hermes_client::replay::ReplayGap {
+        session_id,
+        reason: hermes_client::replay::GapReason::SnapshotRequired,
+        latest_seq: None,
+        replay_epoch: None,
+    })
+}
+
 fn reclaimed_foreground(state: &AppState) -> Option<String> {
     let opened = state.opened.as_ref()?;
     opened.state.reclaimed().then(|| opened.session_id.clone())
 }
 
-fn is_session_reclaimed(state: &AppState, session_id: Option<&str>) -> bool {
-    match session_id {
-        Some(id) => {
-            if let Some(opened) = state
-                .opened
-                .as_ref()
-                .filter(|opened| opened.session_id == id)
-            {
-                return opened.state.reclaimed();
-            }
-            retained_key(state, id)
-                .and_then(|key| state.retained_sessions.get(&key))
-                .is_some_and(|retained| retained.state.reclaimed())
-        }
-        None => reclaimed_foreground(state).is_some(),
+fn is_session_reclaimed_row(state: &AppState, owner: &RowKey) -> bool {
+    if is_open_row(state, owner) {
+        return state
+            .opened
+            .as_ref()
+            .is_some_and(|opened| opened.state.reclaimed());
     }
+    state
+        .retained_sessions
+        .get(owner)
+        .is_some_and(|retained| retained.state.reclaimed())
+}
+
+fn is_session_reclaimed(state: &AppState, session_id: Option<&str>) -> bool {
+    let Some(id) = session_id.map(str::trim).filter(|id| !id.is_empty()) else {
+        return false;
+    };
+    if let Some(opened) = state
+        .opened
+        .as_ref()
+        .filter(|opened| opened.session_id == id)
+    {
+        return opened.state.reclaimed();
+    }
+    retained_key(state, id)
+        .and_then(|key| state.retained_sessions.get(&key))
+        .is_some_and(|retained| retained.state.reclaimed())
 }
 
 fn queue_effect_session_id(effect: &Effect) -> Option<SessionId> {
@@ -11752,8 +11880,8 @@ fn queue_effect_session_id(effect: &Effect) -> Option<SessionId> {
     }
 }
 
-fn queue_done(state: &mut AppState, session_id: SessionId, events: Vec<Event>) -> Vec<AppEffect> {
-    if is_open_session(state, session_id.as_str()) {
+fn queue_done(state: &mut AppState, owner: RowKey, events: Vec<Event>) -> Vec<AppEffect> {
+    if is_open_row(state, &owner) {
         let mut effects = Vec::new();
         for event in events {
             if let Event::Submit {
@@ -11770,14 +11898,41 @@ fn queue_done(state: &mut AppState, session_id: SessionId, events: Vec<Event>) -
         }
         return effects;
     }
-    if let Some(key) = retained_key(state, session_id.as_str())
-        && let Some(retained) = state.retained_sessions.get_mut(&key)
-    {
-        for event in events {
-            let _ = talaria_core::session::update(&mut retained.state, event);
+    let Some(retained) = state.retained_sessions.get_mut(&owner) else {
+        return Vec::new();
+    };
+    let mut produced = Vec::new();
+    for event in events {
+        produced.extend(talaria_core::session::update(&mut retained.state, event));
+    }
+    if retained.state.reclaimed() || owner.profile != state.profile {
+        return Vec::new();
+    }
+    let mut effects = Vec::new();
+    for effect in produced {
+        match effect {
+            Effect::SendPrompt { .. } => effects.push(AppEffect::Send(effect)),
+            Effect::Interrupt { .. } => effects.push(AppEffect::Interrupt(effect)),
+            Effect::CancelQueued { .. }
+            | Effect::ReplaceQueued { .. }
+            | Effect::SteerQueued { .. }
+            | Effect::Steer { .. }
+            | Effect::ResolveUnknown { .. }
+            | Effect::ResumeQueue { .. } => effects.push(AppEffect::Queue(effect)),
+            Effect::Background(effect) => effects.extend(background_effects(
+                SessionId::new(owner.session_id.clone()),
+                vec![effect],
+                false,
+            )),
+            Effect::RunShell { .. }
+            | Effect::AskSide { .. }
+            | Effect::RespondApproval { .. }
+            | Effect::RespondConnection { .. }
+            | Effect::RespondClarify { .. }
+            | Effect::RefuseAnswer { .. } => {}
         }
     }
-    Vec::new()
+    effects
 }
 
 fn bind_reclaimed_session(raw: &mut Value) {
@@ -12092,19 +12247,23 @@ fn link_event(state: &mut AppState, event: LinkEvent) -> Vec<AppEffect> {
                         state.usage_limit_owner = None;
                     }
                     if retained_reclaimed {
+                        let owner = key.clone().unwrap_or_else(|| RowKey {
+                            profile: state.profile.clone(),
+                            session_id: session_id.clone(),
+                        });
+                        let generation = state.bump_reclaim_generation(owner.clone());
+                        state.explicit_recovery.remove(&owner);
                         state
                             .masked
                             .retain(|info| info.session_id.as_deref() != Some(session_id.as_str()));
-                        if let Some(row) = key.as_ref() {
-                            for pending in state.corrections.values_mut() {
-                                if pending.op.origin == *row {
-                                    pending.retired = true;
-                                }
+                        for pending in state.corrections.values_mut() {
+                            if pending.op.origin == owner {
+                                pending.retired = true;
                             }
                         }
+                        hub_effects.push(AppEffect::FenceReclaimed { owner, generation });
                         hub_effects.push(AppEffect::RetireMasked {
                             session_id: session_id.clone(),
-                            include_unscoped: false,
                         });
                         hub_effects.push(AppEffect::Untrack(session_id.clone()));
                     }
@@ -12235,13 +12394,19 @@ fn link_event(state: &mut AppState, event: LinkEvent) -> Vec<AppEffect> {
                     state.usage_limit_owner = None;
                 }
                 if foreground_reclaimed {
-                    state.masked.retain(|info| {
-                        info.session_id.is_some()
-                            && info.session_id.as_deref() != Some(session_id.as_str())
+                    let generation = state.bump_reclaim_generation(row.clone());
+                    state.explicit_recovery.remove(&row);
+                    state.rewind.change_session();
+                    state.rewind_owner = None;
+                    state
+                        .masked
+                        .retain(|info| info.session_id.as_deref() != Some(session_id.as_str()));
+                    effects.push(AppEffect::FenceReclaimed {
+                        owner: row.clone(),
+                        generation,
                     });
                     effects.push(AppEffect::RetireMasked {
                         session_id: session_id.clone(),
-                        include_unscoped: true,
                     });
                     effects.push(AppEffect::Untrack(session_id.clone()));
                     if state
@@ -12592,6 +12757,7 @@ fn opened_session(
         opened.state.queue.carry_waiting_from(&old.state.queue);
         opened.carry_background_from(&old);
     }
+    state.explicit_recovery.remove(&key);
     state.opened_profile = Some(state.profile.clone());
     state.model = opened.info.model.clone();
     state.effort = opened.effort.clone();
@@ -13017,6 +13183,13 @@ fn submit_outcome(state: &mut AppState, id: String, outcome: ExecuteOutcome) -> 
             }
         }
     }
+    if matches!(&outcome, ExecuteOutcome::Refused { reason } if reason == "session_reclaimed") {
+        let mut effects = voice_effects;
+        effects.extend(attachment_notices);
+        effects.extend(restore_failed_attachments(state));
+        effects.extend(remembered.map(AppEffect::OfferDraft));
+        return effects;
+    }
     let (reason, notice) = match outcome {
         ExecuteOutcome::Sent => return attachment_notices,
         ExecuteOutcome::Refused { reason } => ("refused", failure::prompt_refused_notice(&reason)),
@@ -13064,12 +13237,12 @@ fn submit_outcome(state: &mut AppState, id: String, outcome: ExecuteOutcome) -> 
 /// A lost submit reply is not a failure yet: the composer shows `Sending…` until the next queue
 /// frame or the reconcile wait, and the reducer then retries once with the same id (#232).
 fn lost_submit(state: &mut AppState, id: String) -> Vec<AppEffect> {
-    let Some(session_id) = state
-        .opened
-        .as_ref()
-        .filter(|opened| !opened.state.reclaimed())
-        .map(|opened| SessionId::new(&opened.session_id))
-    else {
+    let Some(owner) = foreground_row(state).filter(|_| {
+        state
+            .opened
+            .as_ref()
+            .is_some_and(|opened| !opened.state.reclaimed())
+    }) else {
         return Vec::new();
     };
     let submission_id = Some(SubmissionId(id));
@@ -13082,7 +13255,7 @@ fn lost_submit(state: &mut AppState, id: String) -> Vec<AppEffect> {
         },
     );
     effects.push(AppEffect::ReconcileLater {
-        session_id,
+        owner,
         event: Box::new(Event::QueueReconcileDue {
             action: QueueAction::Submit,
             admission_id: None,
@@ -14383,6 +14556,15 @@ fn held_text(held: &VecDeque<String>) -> String {
 /// A unit of work that waits for the next frame.
 type Deferred = Box<dyn FnOnce() + Send + 'static>;
 
+/// One queued submission waiting for the serial prompt worker.
+struct PromptJob {
+    service: SessionService,
+    effect: Effect,
+    correction: Option<CorrectionOp>,
+    owner: RowKey,
+    reclaim_generation: u64,
+}
+
 /// The executor side of the loop: everything it needs to start a call.
 struct Executor {
     sender: mpsc::UnboundedSender<AppMessage>,
@@ -14392,7 +14574,10 @@ struct Executor {
     started: Instant,
     /// Prompts go through one worker, one call at a time, so they reach the gateway in the
     /// order they were submitted.
-    prompts: mpsc::UnboundedSender<(SessionService, Effect, Option<CorrectionOp>)>,
+    prompts: mpsc::UnboundedSender<PromptJob>,
+    /// Latest reclaim generation per `(profile, session_id)` read by the serial prompt worker
+    /// right before sending so queued submits and retries are dropped after reclaim.
+    reclaim_generations: Arc<std::sync::Mutex<BTreeMap<RowKey, u64>>>,
     model_files: mpsc::UnboundedSender<ModelFileJob>,
     /// The side connection: the listing, the picker renames and the exports.
     side: Arc<Mutex<DirectoryService>>,
@@ -14410,16 +14595,49 @@ enum ModelFileJob {
 
 impl Executor {
     fn new(sender: mpsc::UnboundedSender<AppMessage>) -> Self {
-        let (prompts, mut queue) =
-            mpsc::unbounded_channel::<(SessionService, Effect, Option<CorrectionOp>)>();
+        let (prompts, mut queue) = mpsc::unbounded_channel::<PromptJob>();
+        let reclaim_generations: Arc<std::sync::Mutex<BTreeMap<RowKey, u64>>> =
+            Arc::new(std::sync::Mutex::new(BTreeMap::new()));
+        let worker_generations = Arc::clone(&reclaim_generations);
         let results = sender.clone();
         tokio::spawn(async move {
-            while let Some((service, effect, correction)) = queue.recv().await {
-                let Effect::SendPrompt { submission_id, .. } = &effect else {
+            while let Some(job) = queue.recv().await {
+                let Effect::SendPrompt { submission_id, .. } = &job.effect else {
                     continue;
                 };
                 let submission_id = submission_id.clone();
-                let (outcome, receipt) = service.execute_with_receipt(effect).await;
+                let current_generation = worker_generations
+                    .lock()
+                    .ok()
+                    .and_then(|generations| generations.get(&job.owner).copied())
+                    .unwrap_or(0);
+                if current_generation != job.reclaim_generation {
+                    let outcome = ExecuteOutcome::Refused {
+                        reason: "session_reclaimed".into(),
+                    };
+                    let closed = if let Some(op) = job.correction {
+                        results
+                            .send(AppMessage::CorrectionSubmitDone {
+                                op,
+                                submission_id,
+                                outcome,
+                                events: Vec::new(),
+                            })
+                            .is_err()
+                    } else {
+                        results
+                            .send(AppMessage::SubmitDone {
+                                submission_id,
+                                outcome,
+                            })
+                            .is_err()
+                    };
+                    if closed {
+                        break;
+                    }
+                    continue;
+                }
+                let (outcome, receipt) = job.service.execute_with_receipt(job.effect).await;
                 // The queue ledger matches this prompt's cell by its admission (#232).
                 let receipt = receipt.map(|result| Event::QueueCallResult {
                     action: QueueAction::Submit,
@@ -14427,7 +14645,7 @@ impl Executor {
                     submission_id: Some(SubmissionId(submission_id.clone())),
                     result,
                 });
-                if let Some(op) = correction {
+                if let Some(op) = job.correction {
                     // A correction's prompt reports to the session that sent it, which may
                     // no longer be the one in front.
                     if results
@@ -14486,12 +14704,20 @@ impl Executor {
             sender,
             doctor_posted_at: Arc::new(Mutex::new(None)),
             prompts,
+            reclaim_generations,
             model_files,
             started: Instant::now(),
             side: Arc::new(Mutex::new(DirectoryService::new())),
             side_open: Arc::new(AtomicBool::new(false)),
             workflow_connections: Arc::default(),
             deferred: std::sync::Mutex::new(Vec::new()),
+        }
+    }
+
+    fn fence_reclaimed(&self, owner: RowKey, generation: u64) {
+        if let Ok(mut generations) = self.reclaim_generations.lock() {
+            let entry = generations.entry(owner).or_insert(0);
+            *entry = (*entry).max(generation);
         }
     }
 
@@ -14512,23 +14738,22 @@ impl Executor {
     }
 
     /// One queue call on a task; its events come back as one message bound to its originating
-    /// session. A lost reply also arms the reconcile wait, whose end comes back as
+    /// profile and session. A lost reply also arms the reconcile wait, whose end comes back as
     /// `QueueReconcileDue` (#232).
-    fn queue_call(&self, client: hermes_client::Client, session_id: SessionId, effect: Effect) {
+    fn queue_call(&self, client: hermes_client::Client, owner: RowKey, effect: Effect) {
         let sender = self.sender.clone();
         tokio::spawn(async move {
-            let events = QueueService::new(client, session_id.clone())
-                .run(effect)
-                .await;
+            let session_id = SessionId::new(owner.session_id.clone());
+            let events = QueueService::new(client, session_id).run(effect).await;
             let lost: Vec<Event> = events.iter().filter_map(reconcile_due).collect();
             let _ = sender.send(AppMessage::QueueDone {
-                session_id: session_id.clone(),
+                owner: owner.clone(),
                 events,
             });
             if !lost.is_empty() {
                 tokio::time::sleep(RECONCILE_WAIT).await;
                 let _ = sender.send(AppMessage::QueueDone {
-                    session_id,
+                    owner,
                     events: lost,
                 });
             }
@@ -16399,11 +16624,9 @@ fn apply<S: Screen>(
                 ticket,
                 call,
             } => {
-                let current = state.profile == owner.profile
-                    && state
-                        .opened
-                        .as_ref()
-                        .is_some_and(|opened| opened.session_id == owner.session_id);
+                let current = foreground_row(state).as_ref() == Some(&owner)
+                    && !is_session_reclaimed_row(state, &owner);
+                let reclaim_generation = state.reclaim_generation(&owner);
                 let client = current
                     .then(|| {
                         state
@@ -16428,7 +16651,11 @@ fn apply<S: Screen>(
                             )),
                         },
                     };
-                    AppMessage::RewindReply { owner, input }
+                    AppMessage::RewindReplyFenced {
+                        owner,
+                        reclaim_generation,
+                        input,
+                    }
                 });
             }
             AppEffect::Profiles(effect) => match effect {
@@ -16658,20 +16885,32 @@ fn apply<S: Screen>(
                 redraw = true;
             }
             AppEffect::Send(effect) => {
-                if let Effect::SendPrompt {
+                let Effect::SendPrompt {
                     session_id,
                     submission_id,
                     ..
                 } = &effect
-                {
-                    state
-                        .voice_submissions
-                        .insert(submission_id.clone(), session_id.as_str().to_owned());
+                else {
+                    continue;
+                };
+                let owner = session_owner_row(state, session_id.as_str());
+                if is_session_reclaimed_row(state, &owner) {
+                    continue;
                 }
+                let reclaim_generation = state.reclaim_generation(&owner);
+                state
+                    .voice_submissions
+                    .insert(submission_id.clone(), session_id.as_str().to_owned());
                 let Some(service) = state.service.clone() else {
                     continue;
                 };
-                let _ = executor.prompts.send((service, effect, None));
+                let _ = executor.prompts.send(PromptJob {
+                    service,
+                    effect,
+                    correction: None,
+                    owner,
+                    reclaim_generation,
+                });
             }
             AppEffect::Side { key, effect } => {
                 let client = state
@@ -16693,16 +16932,24 @@ fn apply<S: Screen>(
                 });
             }
             AppEffect::Interrupt(effect) => {
-                let (Some(service), Some(opened)) = (state.service.clone(), &state.opened) else {
+                let snapshot = match &effect {
+                    Effect::Interrupt { session_id, .. } => state
+                        .opened
+                        .as_ref()
+                        .filter(|opened| opened.session_id == session_id.as_str())
+                        .map(|opened| opened.state.clone())
+                        .or_else(|| {
+                            retained_key(state, session_id.as_str())
+                                .and_then(|key| state.retained_sessions.get(&key))
+                                .map(|retained| retained.state.clone())
+                        }),
+                    _ => state.opened.as_ref().map(|opened| opened.state.clone()),
+                };
+                let (Some(service), Some(snapshot)) = (state.service.clone(), snapshot) else {
                     state.interrupting = false;
                     continue;
                 };
-                let task = interrupt_sequence(
-                    service,
-                    state.prompts.clone(),
-                    opened.state.clone(),
-                    effect,
-                );
+                let task = interrupt_sequence(service, state.prompts.clone(), snapshot, effect);
                 executor.send_later(async move {
                     let (outcome, notices) = task.await;
                     AppMessage::InterruptDone { outcome, notices }
@@ -16739,10 +16986,10 @@ fn apply<S: Screen>(
                     );
                 }
             }
-            AppEffect::ReconcileLater { session_id, event } => executor.send_later(async move {
+            AppEffect::ReconcileLater { owner, event } => executor.send_later(async move {
                 tokio::time::sleep(RECONCILE_WAIT).await;
                 AppMessage::QueueDone {
-                    session_id,
+                    owner,
                     events: vec![*event],
                 }
             }),
@@ -16763,7 +17010,11 @@ fn apply<S: Screen>(
                 }) else {
                     continue;
                 };
-                executor.queue_call(client, session_id, effect);
+                let owner = session_owner_row(state, session_id.as_str());
+                if is_session_reclaimed_row(state, &owner) {
+                    continue;
+                }
+                executor.queue_call(client, owner, effect);
             }
             AppEffect::CorrectionSteer { op, effect } => {
                 let client = state
@@ -16783,12 +17034,31 @@ fn apply<S: Screen>(
                     continue;
                 };
                 let submission_id = submission_id.clone();
+                let owner = op.origin.clone();
+                if is_session_reclaimed_row(state, &owner) {
+                    let _ = executor.sender.send(AppMessage::CorrectionSubmitDone {
+                        op,
+                        submission_id,
+                        outcome: ExecuteOutcome::Refused {
+                            reason: "session_reclaimed".into(),
+                        },
+                        events: Vec::new(),
+                    });
+                    continue;
+                }
+                let reclaim_generation = state.reclaim_generation(&owner);
                 state
                     .voice_submissions
                     .insert(submission_id.clone(), session_id.as_str().to_owned());
                 match state.service.clone() {
                     Some(service) => {
-                        let _ = executor.prompts.send((service, effect, Some(op)));
+                        let _ = executor.prompts.send(PromptJob {
+                            service,
+                            effect,
+                            correction: Some(op),
+                            owner,
+                            reclaim_generation,
+                        });
                     }
                     None => {
                         let _ = executor.sender.send(AppMessage::CorrectionSubmitDone {
@@ -16988,10 +17258,7 @@ fn apply<S: Screen>(
                     (Vec::new(), notice_texts(notices))
                 });
             }
-            AppEffect::RetireMasked {
-                session_id,
-                include_unscoped,
-            } => {
+            AppEffect::RetireMasked { session_id } => {
                 let Some(prompts) = &state.prompts else {
                     continue;
                 };
@@ -17000,10 +17267,7 @@ fn apply<S: Screen>(
                     let stale: Vec<(String, &'static str)> = prompts
                         .masked_requests()
                         .into_iter()
-                        .filter(|info| {
-                            info.session_id.as_deref() == Some(session_id.as_str())
-                                || (include_unscoped && info.session_id.is_none())
-                        })
+                        .filter(|info| info.session_id.as_deref() == Some(session_id.as_str()))
                         .map(|info| {
                             let method = match info.kind {
                                 crate::prompts::MaskedKind::Sudo => "sudo",
@@ -17021,6 +17285,9 @@ fn apply<S: Screen>(
                     }
                     (Vec::new(), Vec::new())
                 });
+            }
+            AppEffect::FenceReclaimed { owner, generation } => {
+                executor.fence_reclaimed(owner, generation);
             }
             AppEffect::Track { session_id, cursor } => {
                 if let Some(link) = &state.link {
@@ -17041,10 +17308,15 @@ fn apply<S: Screen>(
                 let Some(service) = state.service.clone() else {
                     continue;
                 };
+                let owner = session_owner_row(state, &gap.session_id);
+                let reclaim_generation = state.reclaim_generation(&owner);
+                let explicit = is_session_reclaimed_row(state, &owner)
+                    && state.explicit_recovery.get(&owner).copied() == Some(reclaim_generation);
                 executor.send_later(async move {
-                    let session_id = gap.session_id.clone();
-                    AppMessage::BackgroundRecovered {
-                        session_id,
+                    AppMessage::RecoveryDone {
+                        owner,
+                        reclaim_generation,
+                        explicit,
                         result: service.recover(gap).await,
                     }
                 });
@@ -17870,6 +18142,11 @@ fn install(state: &mut AppState, ready: Ready, executor: &Executor) -> AppMessag
         describe,
         ..
     } = connection;
+    if state.remote_gateway {
+        state
+            .attachments
+            .set_gateway_profile_id(&describe.profile_id);
+    }
     // The launch skin is applied before any history is committed, so committed lines are
     // drawn with the profile's skin.
     let skin = describe
@@ -26245,5 +26522,322 @@ mod workflow_agent_session_tests {
             )),
             "{sent:?}"
         );
+    }
+}
+
+#[cfg(test)]
+mod reclaim_r3_tests {
+    use super::*;
+    use futures_util::{SinkExt, StreamExt};
+    use hermes_client::{Generation, Responder, ServerRequest};
+    use hermes_contract::schemas::SudoRequestParams;
+    use tokio::net::TcpListener;
+    use tokio::sync::Notify;
+    use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
+    use tokio_tungstenite::tungstenite::{Message, Utf8Bytes};
+
+    struct SilentScreen;
+
+    impl ComposerDeadline for SilentScreen {
+        fn tick(&mut self, _: Instant) {}
+        fn next_tick(&self) -> Option<Instant> {
+            None
+        }
+    }
+    impl StatusHost for SilentScreen {
+        fn on_tick(&mut self, _: Instant) {}
+        fn next_wake(&self, _: Instant) -> Option<Instant> {
+            None
+        }
+        async fn shutdown(&mut self) {}
+    }
+
+    impl Screen for SilentScreen {
+        type Input = ();
+        fn input(&mut self, _: (), _: &View<'_>, _: Instant) -> Vec<UserAction> {
+            Vec::new()
+        }
+        fn draw(&mut self, _: &View<'_>) {}
+        fn commit_lines(&mut self, _: Vec<String>) {}
+        fn commit_context(&mut self, _: &ContextBlock) {}
+        fn commit_cells(&mut self, _: &[Cell]) {}
+        fn load_draft(&mut self, _: &str) {}
+        fn restore(&mut self) {}
+    }
+
+    fn opened_state(id: &str) -> AppState {
+        let mut state = AppState::new("reclaim-r3-test");
+        state.link_state = LinkView::Connected;
+        let snapshot: hermes_contract::schemas::CanonicalSnapshot = serde_json::from_value(json!({
+            "session_id": id,
+            "stored_session_id": "stored-r3",
+            "messages": [],
+            "message_count": 0,
+            "running": true,
+            "authority_epoch": 1,
+            "replay_epoch": "epoch-1",
+            "last_sequence": 1,
+            "subscription_id": "sub-1",
+            "revision": 1,
+            "execution_generation": 1,
+            "pending": [],
+            "prompts": [],
+            "info": {"desktop_protocol": "1"},
+        }))
+        .expect("snapshot");
+        let _ = update(
+            &mut state,
+            AppMessage::Opened {
+                opened: OpenedSession::from_snapshot(snapshot),
+                notice: None,
+            },
+        );
+        state
+    }
+
+    fn reclaim_event(id: &str) -> AppMessage {
+        let raw = json!({
+            "type": "session.reclaimed",
+            "session_id": "",
+            "payload": {
+                "session_id": id,
+                "stored_session_id": "stored-r3",
+                "reason": "idle_timeout"
+            }
+        });
+        let frame = hermes_contract::events::EventFrame::from_params(&raw).expect("frame");
+        AppMessage::Link(LinkEvent::Inbound {
+            item: Inbound::Event(hermes_client::channel::InboundEvent {
+                generation: Generation(1),
+                frame,
+                raw,
+            }),
+            replayed: false,
+        })
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn serial_sender_fence_drops_queued_submit_after_reclaim_without_wire_send() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let seen_submits = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let first_arrived = Arc::new(Notify::new());
+        let release_first = Arc::new(Notify::new());
+
+        let server_seen = Arc::clone(&seen_submits);
+        let server_arrived = Arc::clone(&first_arrived);
+        let server_release = Arc::clone(&release_first);
+        tokio::spawn(async move {
+            let Ok((stream, _)) = listener.accept().await else {
+                return;
+            };
+            #[allow(clippy::result_large_err)]
+            let callback = |req: &Request, mut resp: Response| -> Result<Response, ErrorResponse> {
+                let proto = req
+                    .headers()
+                    .get("Sec-WebSocket-Protocol")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("");
+                if let Some(version) = proto.split(',').map(str::trim).next()
+                    && !version.is_empty()
+                {
+                    resp.headers_mut()
+                        .insert("Sec-WebSocket-Protocol", version.parse().unwrap());
+                }
+                Ok(resp)
+            };
+            let Ok(mut ws) = tokio_tungstenite::accept_hdr_async(stream, callback).await else {
+                return;
+            };
+            let mut count = 0usize;
+            while let Some(Ok(Message::Text(text))) = ws.next().await {
+                let Ok(req) = serde_json::from_str::<Value>(&text) else {
+                    continue;
+                };
+                if req["method"].as_str() == Some("prompt.submit") {
+                    count += 1;
+                    let sub_id = req["params"]["submission_id"]
+                        .as_str()
+                        .unwrap_or("")
+                        .to_owned();
+                    server_seen.lock().expect("seen").push(sub_id);
+                    if count == 1 {
+                        server_arrived.notify_one();
+                        server_release.notified().await;
+                    }
+                    let reply = json!({
+                        "jsonrpc": "2.0",
+                        "id": req["id"],
+                        "result": {
+                            "admission_id": format!("adm-{count}"),
+                            "authority_epoch": 1,
+                            "execution_generation": 1,
+                            "outcome": null,
+                            "ref": {"profile_id": "default", "session_id": "live-1"},
+                            "sequence": count,
+                            "status": "queued"
+                        }
+                    })
+                    .to_string();
+                    let _ = ws.send(Message::Text(Utf8Bytes::from(reply))).await;
+                }
+            }
+        });
+
+        let home = tempfile::tempdir().expect("home");
+        let canonical = home
+            .path()
+            .canonicalize()
+            .unwrap_or_else(|_| home.path().to_path_buf());
+        let identify = json!({
+            "runtime_protocol": 1,
+            "state": "ready",
+            "capabilities": ["session-authority-v1"],
+            "authority_epoch": 1,
+            "instance_id": "inst-r3",
+            "api_origin": format!("http://127.0.0.1:{port}"),
+            "supervisor": "none",
+            "served_profiles": [{"home": canonical, "profile_id": "prof-r3"}]
+        });
+        let endpoint = hermes_client::Endpoint::from_identify(&identify, home.path()).expect("ep");
+        let ticket =
+            hermes_client::Ticket::parse("ticket_000000000000000000000000000000000001".to_string())
+                .expect("ticket");
+        let conn = hermes_client::connect_with(
+            &endpoint,
+            ticket,
+            &hermes_client::ConnectOptions {
+                timeout: Duration::from_secs(5),
+            },
+        )
+        .await
+        .expect("connect");
+        let parts = conn.into_parts();
+        let (client, _inbound) = hermes_client::Client::start(parts);
+
+        let mut state = opened_state("live-1");
+        state.service = Some(SessionService::with_client("launch-r3", client));
+        let mut screen = SilentScreen;
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let executor = Executor::new(tx);
+
+        // Submit #1 blocks on the server; submit #2 queues behind it in the serial worker channel.
+        let _ = apply(
+            &mut state,
+            AppMessage::User(UserAction::Submit("first in-flight".into())),
+            &mut screen,
+            &executor,
+        );
+        tokio::time::timeout(Duration::from_secs(3), first_arrived.notified())
+            .await
+            .expect("first submit reached server");
+
+        let _ = apply(
+            &mut state,
+            AppMessage::User(UserAction::Submit("second queued behind first".into())),
+            &mut screen,
+            &executor,
+        );
+
+        // Reclaim arrives before first submit completes: must synchronously advance the serial
+        // sender fence via AppEffect::FenceReclaimed.
+        let _ = apply(&mut state, reclaim_event("live-1"), &mut screen, &executor);
+        assert!(state.opened.as_ref().unwrap().state.reclaimed());
+
+        // Release submit #1 on the server and wait for both SubmitDone results.
+        release_first.notify_one();
+        let mut outcomes = Vec::new();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        while outcomes.len() < 2 {
+            let msg = tokio::time::timeout_at(deadline, rx.recv())
+                .await
+                .expect("timed out waiting for SubmitDone")
+                .expect("channel open");
+            if let AppMessage::SubmitDone {
+                submission_id,
+                outcome,
+            } = msg
+            {
+                outcomes.push((submission_id, outcome));
+            }
+        }
+
+        let sent = seen_submits.lock().expect("seen").clone();
+        assert_eq!(
+            sent.len(),
+            1,
+            "queued submit #2 must be dropped by the reclaim fence before hitting the wire: {sent:?}"
+        );
+        assert!(
+            matches!(
+                &outcomes[1].1,
+                ExecuteOutcome::Refused { reason } if reason == "session_reclaimed"
+            ),
+            "fenced queued submit must report session_reclaimed refusal: {outcomes:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn retire_masked_preserves_unscoped_responder_in_prompt_service() {
+        let mut state = opened_state("live-1");
+        let prompts = Arc::new(Mutex::new(PromptService::new(Box::new(|| {
+            "sub-r3-1".to_owned()
+        }))));
+        {
+            let mut service = prompts.lock().await;
+            let _ = service
+                .on_server_request(ServerRequest {
+                    generation: Generation(1),
+                    id: "srq-fg".into(),
+                    session_id: Some("live-1".into()),
+                    request: hermes_contract::server_requests::ServerRequest::Sudo(
+                        SudoRequestParams {
+                            command: "ls".into(),
+                            session_id: "live-1".into(),
+                        },
+                    ),
+                    responder: Responder::detached(Arc::new(AtomicU64::new(0))),
+                })
+                .await;
+            let _ = service
+                .on_server_request(ServerRequest {
+                    generation: Generation(1),
+                    id: "srq-unscoped".into(),
+                    session_id: None,
+                    request: hermes_contract::server_requests::ServerRequest::Sudo(
+                        SudoRequestParams {
+                            command: "vault".into(),
+                            session_id: "   ".into(),
+                        },
+                    ),
+                    responder: Responder::detached(Arc::new(AtomicU64::new(0))),
+                })
+                .await;
+            state.masked = service.masked_requests();
+        }
+        assert_eq!(state.masked.len(), 2);
+        state.prompts = Some(Arc::clone(&prompts));
+
+        let mut screen = SilentScreen;
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let executor = Executor::new(tx);
+        let _ = apply(&mut state, reclaim_event("live-1"), &mut screen, &executor);
+
+        // Wait for the spawned RetireMasked prompt_task to complete and emit PromptDone.
+        let msg = tokio::time::timeout(Duration::from_secs(3), rx.recv())
+            .await
+            .expect("timed out waiting for PromptDone")
+            .expect("channel open");
+        let AppMessage::PromptDone { masked, .. } = msg else {
+            panic!("expected PromptDone after RetireMasked");
+        };
+        let remaining = masked.expect("PromptDone includes masked list");
+        assert_eq!(
+            remaining.len(),
+            1,
+            "only the foreground-scoped responder may be retired: {remaining:?}"
+        );
+        assert_eq!(remaining[0].id, "srq-unscoped");
+        assert_eq!(remaining[0].session_id, None);
     }
 }

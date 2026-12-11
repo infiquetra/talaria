@@ -302,10 +302,10 @@ fn reclaim_fences_pending_submit_reconcile_timer_from_resending() {
             outcome: ExecuteOutcome::OutcomeUnknown,
         },
     );
-    let (reconcile_session, reconcile_event) = unknown
+    let (reconcile_owner, reconcile_event) = unknown
         .into_iter()
         .find_map(|effect| match effect {
-            AppEffect::ReconcileLater { session_id, event } => Some((session_id, *event)),
+            AppEffect::ReconcileLater { owner, event } => Some((owner, *event)),
             _ => None,
         })
         .expect("unknown submit arms ReconcileLater");
@@ -315,7 +315,7 @@ fn reclaim_fences_pending_submit_reconcile_timer_from_resending() {
     let timer_effects = update(
         &mut state,
         AppMessage::QueueDone {
-            session_id: reconcile_session,
+            owner: reconcile_owner,
             events: vec![reconcile_event],
         },
     );
@@ -402,10 +402,7 @@ fn reclaim_retires_only_affected_sessions_masked_prompts_and_checks_owner() {
     assert!(
         effects.iter().any(|e| matches!(
             e,
-            AppEffect::RetireMasked {
-                session_id,
-                include_unscoped: true
-            } if session_id == LIVE
+            AppEffect::RetireMasked { session_id } if session_id == LIVE
         )),
         "reclaim must retire foreground session's live masked responders: {effects:?}"
     );
@@ -537,5 +534,316 @@ fn reclaim_during_active_queue_edit_closes_edit_and_preserves_text() {
             .iter()
             .any(|e| matches!(e, AppEffect::LoadDraft(text) if text == "edited queue text")),
         "same-frame SaveEdit must preserve edited text: {save_race:?}"
+    );
+}
+
+#[test]
+fn reclaim_emits_serial_sender_fence_with_monotonic_generation() {
+    use talaria_core::directory::rows::RowKey;
+
+    let mut state = foreground(false);
+    let owner = RowKey {
+        profile: state.profile.clone(),
+        session_id: LIVE.into(),
+    };
+    assert_eq!(state.reclaim_generation(&owner), 0);
+
+    let effects = reclaim(&mut state, LIVE, STORED);
+    assert_eq!(state.reclaim_generation(&owner), 1);
+    assert!(
+        effects.iter().any(|e| matches!(
+            e,
+            AppEffect::FenceReclaimed { owner: o, generation: 1 } if *o == owner
+        )),
+        "reclaim must emit FenceReclaimed for the serial sender worker: {effects:?}"
+    );
+}
+
+#[test]
+fn pre_reclaim_background_recovered_and_recovery_done_cannot_reactivate_reclaimed_session() {
+    use talaria_core::directory::rows::RowKey;
+
+    let mut state = foreground(true);
+    let owner = RowKey {
+        profile: state.profile.clone(),
+        session_id: LIVE.into(),
+    };
+    let pre_reclaim_gen = state.reclaim_generation(&owner);
+    assert_eq!(pre_reclaim_gen, 0);
+
+    let _ = reclaim(&mut state, LIVE, STORED);
+    assert!(state.opened.as_ref().unwrap().state.reclaimed());
+    assert_eq!(state.reclaim_generation(&owner), 1);
+
+    // 1. Direct BackgroundRecovered arriving after reclaim must be dropped.
+    let stale_bg = update(
+        &mut state,
+        AppMessage::BackgroundRecovered {
+            session_id: LIVE.into(),
+            result: Ok(snapshot(LIVE, false)),
+        },
+    );
+    assert!(
+        !stale_bg.iter().any(attaches),
+        "stale BackgroundRecovered must not emit Resync or reattach: {stale_bg:?}"
+    );
+    assert!(
+        state.opened.as_ref().unwrap().state.reclaimed(),
+        "stale BackgroundRecovered must not clear reclaimed state"
+    );
+
+    // 2. Pre-reclaim fenced RecoveryDone (generation 0, explicit=false) must be dropped.
+    let stale_fenced = update(
+        &mut state,
+        AppMessage::RecoveryDone {
+            owner: owner.clone(),
+            reclaim_generation: pre_reclaim_gen,
+            explicit: false,
+            result: Ok(snapshot(LIVE, false)),
+        },
+    );
+    assert!(
+        !stale_fenced.iter().any(attaches),
+        "pre-reclaim RecoveryDone must not emit Resync: {stale_fenced:?}"
+    );
+    assert!(
+        state.opened.as_ref().unwrap().state.reclaimed(),
+        "pre-reclaim RecoveryDone must not clear reclaimed state"
+    );
+
+    // 3. Even a non-explicit RecoveryDone at current generation must not clear reclaim.
+    let current_gen = state.reclaim_generation(&owner);
+    let non_explicit = update(
+        &mut state,
+        AppMessage::RecoveryDone {
+            owner: owner.clone(),
+            reclaim_generation: current_gen,
+            explicit: false,
+            result: Ok(snapshot(LIVE, false)),
+        },
+    );
+    assert!(
+        !non_explicit.iter().any(attaches),
+        "non-explicit RecoveryDone while reclaimed must not reactivate session: {non_explicit:?}"
+    );
+    assert!(state.opened.as_ref().unwrap().state.reclaimed());
+
+    // 4. Explicit user recovery at current generation (1) DOES reactivate the session.
+    let explicit_req = update(
+        &mut state,
+        AppMessage::User(UserAction::Submit("resume now".into())),
+    );
+    assert!(
+        explicit_req
+            .iter()
+            .any(|e| matches!(e, AppEffect::Recover(gap) if gap.session_id == LIVE)),
+        "explicit submit requests recovery"
+    );
+    let explicit_done = update(
+        &mut state,
+        AppMessage::RecoveryDone {
+            owner: owner.clone(),
+            reclaim_generation: 1,
+            explicit: true,
+            result: Ok(snapshot(LIVE, false)),
+        },
+    );
+    assert!(
+        explicit_done
+            .iter()
+            .any(|e| matches!(e, AppEffect::Resync { session_id, .. } if session_id == LIVE)),
+        "explicit user recovery should install snapshot and resync: {explicit_done:?}"
+    );
+    assert!(!state.opened.as_ref().unwrap().state.reclaimed());
+
+    // 5. A very late pre-reclaim RecoveryDone (generation 0) arriving even AFTER recovery is
+    //    still dropped because its generation is stale.
+    let very_late = update(
+        &mut state,
+        AppMessage::RecoveryDone {
+            owner,
+            reclaim_generation: pre_reclaim_gen,
+            explicit: false,
+            result: Ok(snapshot(LIVE, true)),
+        },
+    );
+    assert!(
+        !very_late.iter().any(attaches),
+        "stale pre-reclaim RecoveryDone arriving post-recovery must be dropped: {very_late:?}"
+    );
+}
+
+#[test]
+fn pre_reclaim_rewind_reply_cannot_rebuild_or_resubmit_after_reclaim() {
+    use talaria_core::rewind::{Reply, RewindInput, SessionRead};
+
+    let mut state = foreground(false);
+    let started = update(
+        &mut state,
+        AppMessage::User(UserAction::Submit("/retry".into())),
+    );
+    let (owner, ticket) = started
+        .iter()
+        .find_map(|effect| match effect {
+            AppEffect::Rewind { owner, ticket, .. } => Some((owner.clone(), *ticket)),
+            _ => None,
+        })
+        .expect("/retry before reclaim emits AppEffect::Rewind");
+    let pre_reclaim_gen = state.reclaim_generation(&owner);
+
+    let _ = reclaim(&mut state, LIVE, STORED);
+    assert!(state.opened.as_ref().unwrap().state.reclaimed());
+
+    let mut raw: Value = serde_json::from_str(include_str!("../data/open_approval.json")).unwrap();
+    raw["session_id"] = json!(LIVE);
+    raw["running"] = json!(false);
+    raw["prompts"] = json!([]);
+    let read = SessionRead {
+        raw: raw.clone(),
+        revision: 2,
+        execution_generation: 1,
+        running: false,
+        pending: 0,
+        messages: vec![json!({"id": 1, "role": "user", "content": "Remove the cache."})],
+    };
+
+    // Unfenced RewindReply racing reclaim must be dropped.
+    let late_unfenced = update(
+        &mut state,
+        AppMessage::RewindReply {
+            owner: owner.clone(),
+            input: RewindInput::Reply {
+                ticket,
+                reply: Reply::SessionRead(read.clone()),
+            },
+        },
+    );
+    assert!(
+        !late_unfenced
+            .iter()
+            .any(|e| attaches(e) || sends_input(e) || matches!(e, AppEffect::Rewind { .. })),
+        "pre-reclaim RewindReply must not rebuild, resync, or resubmit: {late_unfenced:?}"
+    );
+    assert!(state.opened.as_ref().unwrap().state.reclaimed());
+
+    // Fenced RewindReplyFenced from pre-reclaim generation must also be dropped.
+    let late_fenced = update(
+        &mut state,
+        AppMessage::RewindReplyFenced {
+            owner,
+            reclaim_generation: pre_reclaim_gen,
+            input: RewindInput::Reply {
+                ticket,
+                reply: Reply::SessionRead(read),
+            },
+        },
+    );
+    assert!(
+        !late_fenced
+            .iter()
+            .any(|e| attaches(e) || sends_input(e) || matches!(e, AppEffect::Rewind { .. })),
+        "pre-reclaim RewindReplyFenced must not rebuild, resync, or resubmit: {late_fenced:?}"
+    );
+    assert!(state.opened.as_ref().unwrap().state.reclaimed());
+
+    // Invoking `/retry` directly while reclaimed must not start a rewind call or send input.
+    let retry_while_reclaimed = update(
+        &mut state,
+        AppMessage::User(UserAction::Submit("/retry".into())),
+    );
+    assert!(
+        !retry_while_reclaimed
+            .iter()
+            .any(|e| sends_input(e) || matches!(e, AppEffect::Rewind { .. })),
+        "/retry while reclaimed must not send rewind or prompt RPCs: {retry_while_reclaimed:?}"
+    );
+}
+
+#[test]
+fn unscoped_masked_request_survives_foreground_reclaim_and_session_switch() {
+    use talaria_app::prompts::{MaskedKind, MaskedRequestInfo, MaskedTarget};
+    use zeroize::Zeroizing;
+
+    let mut state = foreground(true);
+    let fg_card = MaskedRequestInfo {
+        id: "sudo-fg".into(),
+        token: "tok-fg".into(),
+        generation: 1,
+        instance_id: 1,
+        service_id: 1,
+        session_id: Some(LIVE.into()),
+        kind: MaskedKind::Sudo,
+        fields: Vec::new(),
+    };
+    let unscoped_card = MaskedRequestInfo {
+        id: "vault-unscoped".into(),
+        token: "tok-unscoped".into(),
+        generation: 1,
+        instance_id: 2,
+        service_id: 1,
+        session_id: None,
+        kind: MaskedKind::VaultUnlockPrompt,
+        fields: Vec::new(),
+    };
+    state.masked = vec![fg_card.clone(), unscoped_card.clone()];
+
+    // Foreground reclaim removes only the explicitly scoped foreground card; unscoped survives.
+    let _ = reclaim(&mut state, LIVE, STORED);
+    assert_eq!(state.masked.len(), 1);
+    assert_eq!(state.masked[0].id, "vault-unscoped");
+    assert_eq!(state.masked[0].session_id, None);
+
+    // PromptDone republication while foreground is reclaimed keeps the unscoped card and filters
+    // only the reclaimed foreground card.
+    let _ = update(
+        &mut state,
+        AppMessage::PromptDone {
+            events: Vec::new(),
+            notices: Vec::new(),
+            masked: Some(vec![fg_card, unscoped_card.clone()]),
+        },
+    );
+    assert_eq!(state.masked.len(), 1);
+    assert_eq!(state.masked[0].id, "vault-unscoped");
+
+    // The unscoped card stays answerable even while the foreground session is reclaimed.
+    let answer = update(
+        &mut state,
+        AppMessage::User(UserAction::Masked {
+            target: MaskedTarget::Live(unscoped_card.target()),
+            value: Zeroizing::new("passphrase".into()),
+        }),
+    );
+    assert!(
+        answer.iter().any(
+            |e| matches!(e, AppEffect::AnswerMasked { target, .. } if target.token == "tok-unscoped")
+        ),
+        "unscoped masked request must stay answerable during foreground reclaim: {answer:?}"
+    );
+
+    // Switching to another session and reclaiming that session also leaves the unscoped card alone.
+    let second_id = "second-live";
+    let _ = update(
+        &mut state,
+        AppMessage::Opened {
+            opened: snapshot(second_id, true),
+            notice: None,
+        },
+    );
+    let _ = reclaim(&mut state, second_id, "stored-2");
+    assert_eq!(state.masked.len(), 1);
+    assert_eq!(state.masked[0].id, "vault-unscoped");
+    let answer_after_switch = update(
+        &mut state,
+        AppMessage::User(UserAction::Masked {
+            target: MaskedTarget::Live(unscoped_card.target()),
+            value: Zeroizing::new("passphrase".into()),
+        }),
+    );
+    assert!(
+        answer_after_switch.iter().any(
+            |e| matches!(e, AppEffect::AnswerMasked { target, .. } if target.token == "tok-unscoped")
+        ),
+        "unscoped masked request must stay answerable after switch + reclaim: {answer_after_switch:?}"
     );
 }
