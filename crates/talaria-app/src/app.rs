@@ -2816,14 +2816,34 @@ fn sync_models<S: Screen>(state: &mut AppState, screen: &mut S) {
     );
 }
 
+fn confirmed_authenticated_providers(
+    providers: impl IntoIterator<Item = Option<bool>>,
+) -> Option<usize> {
+    let mut authenticated = 0usize;
+    let mut unknown = false;
+    for state in providers {
+        match state {
+            Some(true) => authenticated += 1,
+            Some(false) => {}
+            None => unknown = true,
+        }
+    }
+    if authenticated > 0 {
+        Some(authenticated)
+    } else if unknown {
+        None
+    } else {
+        Some(0)
+    }
+}
+
 fn providers_input(state: &mut AppState, input: ProvidersInput) -> Vec<AppEffect> {
     if let ProvidersInput::OptionsLoaded(Ok(catalogue)) = &input {
-        state.authenticated_providers = Some(
+        state.authenticated_providers = confirmed_authenticated_providers(
             catalogue
                 .providers
                 .iter()
-                .filter(|provider| provider.authenticated == Some(true))
-                .count(),
+                .map(|provider| provider.authenticated),
         );
     } else if let ProvidersInput::KeySaved(Ok(Some(row))) = &input
         && row.authenticated == Some(true)
@@ -3098,15 +3118,18 @@ pub(crate) fn models_input(state: &mut AppState, input: ModelsInput) -> Vec<AppE
         ModelsInput::OptionsLoaded { session_id, result }
             if Some(session_id.as_str()) == current =>
         {
-            state.model = Some(result.model.clone());
-            state.authenticated_providers = Some(
+            if !result.model.trim().is_empty() {
+                state.model = Some(result.model.clone());
+            }
+            state.authenticated_providers = confirmed_authenticated_providers(
                 result
                     .providers
                     .iter()
-                    .filter(|provider| provider.authenticated == Some(true))
-                    .count(),
+                    .map(|provider| provider.authenticated),
             );
-            if let Some(opened) = &mut state.opened {
+            if !result.provider.trim().is_empty()
+                && let Some(opened) = &mut state.opened
+            {
                 opened.info.provider = Some(result.provider.clone());
             }
         }
@@ -12379,6 +12402,12 @@ fn opened_session(
             execution_generation: Some(opened.execution_generation),
         },
     ));
+    if state.authenticated_providers.is_none() {
+        effects.push(AppEffect::Models(ModelsEffect::LoadOptions {
+            session_id: opened.session_id.clone(),
+            refresh: false,
+        }));
+    }
     for text in &opened.launch_notices {
         if !text.starts_with("~/.talaria/models.json could not be read (")
             || state.model_warnings.insert(text.clone())
@@ -25940,5 +25969,82 @@ mod workflow_agent_session_tests {
             )),
             "{sent:?}"
         );
+    }
+
+    #[test]
+    fn opened_session_fetches_model_options_and_distinguishes_zero_from_unknown_auth() {
+        let mut state = AppState::new("startup-providers");
+        state.link_state = LinkView::Connected;
+        let opened = session("s-fresh", "stored-fresh", None);
+
+        let effects = opened_session(&mut state, opened, None);
+        assert!(
+            effects.iter().any(|effect| matches!(
+                effect,
+                AppEffect::Models(ModelsEffect::LoadOptions {
+                    session_id,
+                    refresh: false,
+                }) if session_id == "s-fresh"
+            )),
+            "startup must asynchronously fetch model.options for the attached profile: {effects:?}"
+        );
+        assert_eq!(state.view().authenticated_providers, None);
+
+        // An empty provider catalogue confirms zero authenticated providers.
+        let empty: hermes_contract::schemas::ModelOptionsResult = serde_json::from_value(json!({
+            "model": "",
+            "provider": "",
+            "providers": []
+        }))
+        .expect("empty model.options");
+        let _ = update(
+            &mut state,
+            AppMessage::Models(ModelsInput::OptionsLoaded {
+                session_id: "s-fresh".into(),
+                result: empty,
+            }),
+        );
+        assert_eq!(state.view().authenticated_providers, Some(0));
+
+        // Omitting the optional `authenticated` field leaves authentication unknown (never claims zero).
+        let omitted_auth: hermes_contract::schemas::ModelOptionsResult =
+            serde_json::from_value(json!({
+                "model": "gpt-5",
+                "provider": "openai",
+                "providers": [{
+                    "name": "OpenAI",
+                    "slug": "openai",
+                    "models": ["gpt-5"]
+                }]
+            }))
+            .expect("omitted authenticated");
+        let _ = update(
+            &mut state,
+            AppMessage::Models(ModelsInput::OptionsLoaded {
+                session_id: "s-fresh".into(),
+                result: omitted_auth,
+            }),
+        );
+        assert_eq!(state.view().authenticated_providers, None);
+        assert_eq!(state.view().model, Some("gpt-5"));
+
+        // Explicit `authenticated: true` records the confirmed count.
+        let authed: hermes_contract::schemas::ModelOptionsResult = serde_json::from_value(json!({
+            "model": "gpt-5",
+            "provider": "openai",
+            "providers": [
+                {"name": "OpenAI", "slug": "openai", "models": ["gpt-5"], "authenticated": true},
+                {"name": "Other", "slug": "other", "models": [], "authenticated": false}
+            ]
+        }))
+        .expect("authenticated catalogue");
+        let _ = update(
+            &mut state,
+            AppMessage::Models(ModelsInput::OptionsLoaded {
+                session_id: "s-fresh".into(),
+                result: authed,
+            }),
+        );
+        assert_eq!(state.view().authenticated_providers, Some(1));
     }
 }

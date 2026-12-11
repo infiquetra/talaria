@@ -1954,8 +1954,6 @@ impl TuiScreen {
                 .is_none_or(|mode| mode == VimMode::Normal)
     }
 
-    /// No menu, panel, selector, search, card, confirmation, queue selection, list or overlay
-    /// takes the next key before the composer does.
     fn startup_cockpit(&self, view: &View<'_>) -> talaria_tui::live::StartupCockpit {
         let link = match view.link {
             LinkView::Connecting => talaria_tui::live::CockpitLink::Connecting,
@@ -1976,6 +1974,8 @@ impl TuiScreen {
             .and_then(|folder| folder.cwd.clone())
             .or_else(|| Some(view.launch_folder.to_string_lossy().into_owned()));
         let branch = view.folder.and_then(|folder| folder.branch.clone());
+        let (fleet_waiting, fleet_working) =
+            cockpit_fleet_counts(view.fleet_snapshot.map(|snapshot| &snapshot.counts));
         talaria_tui::live::StartupCockpit {
             talaria_version: Some(env!("CARGO_PKG_VERSION").to_owned()),
             link,
@@ -1988,11 +1988,13 @@ impl TuiScreen {
             home_dir: self.inputs.home_dir.clone(),
             branch,
             authenticated_providers: view.authenticated_providers,
-            fleet_waiting: view.fleet_counts.needs_you,
-            fleet_working: view.fleet_counts.working,
+            fleet_waiting,
+            fleet_working,
         }
     }
 
+    /// No menu, panel, selector, search, card, confirmation, queue selection, list or overlay
+    /// takes the next key before the composer does.
     fn composer_gets_keys(&self, view: &View<'_>) -> bool {
         !Self::menu_takes_keys(view)
             && view.layout.panel != talaria_core::layout::PanelVisibility::OverlayOpen
@@ -6373,6 +6375,19 @@ impl Screen for TuiScreen {
             || choice.is_some()
             || effort_scale.is_some()
             || self.search.is_some();
+        let workspace_cockpit_width = view
+            .layout
+            .plan(width, self.rows)
+            .transcript_columns
+            .min(78);
+        let workspace_cockpit_visible = workspace_enabled
+            && empty_conversation
+            && !turn_running
+            && view.workflow_run.is_none()
+            && view.workflow_agent.is_none()
+            && !transient_surface_open
+            && startup_density.resolve(self.rows, workspace_cockpit_width)
+                != talaria_tui::live::StartupDensity::Off;
         let start = (!workspace_enabled
             && composer_gets_keys
             && !turn_running
@@ -6412,7 +6427,7 @@ impl Screen for TuiScreen {
         if let Some(confirmation) = &confirmation {
             sections.push(confirmation);
         }
-        if self.connecting && start.is_none() {
+        if show_connecting_footer(self.connecting, start.is_some(), workspace_cockpit_visible) {
             sections.push(&connecting);
         }
         if view.compacting_line.is_some() {
@@ -6678,13 +6693,10 @@ impl Screen for TuiScreen {
             let render_workspace = &mut self.workspace_renderer;
             let style = &self.checklist_style;
             let hint = self.keymap.label(Action::ToggleTasks);
-            let workspace_header = if view.workflow_run.is_some()
-                || view.workflow_agent.is_some()
-                || transient_surface_open
-            {
-                talaria_tui::live::StartupDensity::Off
-            } else {
+            let workspace_header = if workspace_cockpit_visible {
                 startup_density
+            } else {
+                talaria_tui::live::StartupDensity::Off
             };
             let _ = self
                 .terminal
@@ -6698,7 +6710,7 @@ impl Screen for TuiScreen {
                         hint,
                         None,
                         &self.theme.views,
-                        Some(&cockpit),
+                        workspace_cockpit_visible.then_some(&cockpit),
                         workspace_header,
                     );
                 });
@@ -7635,6 +7647,23 @@ fn should_record_submission(text: &str, has_session: bool) -> bool {
             _ => true,
         },
     }
+}
+
+fn cockpit_fleet_counts(counts: Option<&talaria_core::fleet::FleetCounts>) -> (u32, u32) {
+    counts.map_or((0, 0), |counts| {
+        (
+            u32::try_from(counts.needs_you).unwrap_or(u32::MAX),
+            u32::try_from(counts.working).unwrap_or(u32::MAX),
+        )
+    })
+}
+
+fn show_connecting_footer(
+    connecting: bool,
+    inline_cockpit_visible: bool,
+    workspace_cockpit_visible: bool,
+) -> bool {
+    connecting && !inline_cockpit_visible && !workspace_cockpit_visible
 }
 
 #[cfg(test)]
@@ -9308,5 +9337,25 @@ mod tests {
         assert!(header.contains("‹U+202E›"), "{header}");
         assert!(!header.contains("foreground"), "{header}");
         assert!(!header.contains('\u{202e}'), "{header}");
+    }
+
+    #[test]
+    fn cockpit_fleet_counts_uses_background_waiting_sessions_not_request_items() {
+        let counts = talaria_core::fleet::FleetCounts {
+            needs_you: 1,
+            needs_you_items: 4,
+            working: 2,
+            ..Default::default()
+        };
+        assert_eq!(super::cockpit_fleet_counts(Some(&counts)), (1, 2));
+        assert_eq!(super::cockpit_fleet_counts(None), (0, 0));
+    }
+
+    #[test]
+    fn connecting_footer_is_suppressed_when_inline_or_workspace_cockpit_is_visible() {
+        assert!(!super::show_connecting_footer(true, true, false));
+        assert!(!super::show_connecting_footer(true, false, true));
+        assert!(super::show_connecting_footer(true, false, false));
+        assert!(!super::show_connecting_footer(false, false, false));
     }
 }

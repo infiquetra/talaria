@@ -6,8 +6,9 @@ The model and provider browsers use the `picker.*` family. The four picker names
 marked reserved are available for future use. The session browser uses `list.*`.
 The inline conversation uses `transcript.user.label` for the prompt marker.
 The Adaptive Startup Cockpit styles its posture and contextual actions through `status.accent`,
-`status.text`, `status.muted`, `status.model`, `status.connection`, `status.warning`,
-`status.attention`, `status.error`, and `workspace.empty` in both inline and workspace modes.
+`status.text`, `status.model`, `status.connection`, `status.warning`, `status.attention`,
+`status.error`, and `workspace.empty` (muted labels, descriptions, and framing) in both inline
+and workspace modes.
 See [themes](themes.md)
 for the format, layering, constraints and current drawing coverage.
 
