@@ -247,9 +247,10 @@ fn receive(state: &mut AppState, replayed: bool, seq: u64, kind: &str, payload: 
     assert_eq!(command_text(&effects), None, "{kind}, replayed={replayed}");
     assert_eq!(prompt_text(&effects), None, "{kind}, replayed={replayed}");
     assert!(
-        !effects
-            .iter()
-            .any(|effect| matches!(effect, AppEffect::LoadDraft(_))),
+        !effects.iter().any(|effect| matches!(
+            effect,
+            AppEffect::LoadDraft(_) | AppEffect::LoadLiteralDraft(_)
+        )),
         "{kind} unexpectedly entered the draft, replayed={replayed}"
     );
 }
@@ -292,5 +293,83 @@ fn gateway_and_replayed_assistant_and_tool_output_keep_the_envelope_literal() {
             "tool envelope missing from transcript, remote={remote}, replayed={replayed}"
         );
         assert!(state.draft.is_empty());
+    }
+}
+
+#[test]
+fn wrapped_shell_prefix_stays_plain_prompt_even_when_slash_enabled() {
+    let mut rig = Rig::new();
+    let mut state = opened_state();
+    rig.composer
+        .handle_paste(r#"<hc from="t257">!echo hi</hc>"#);
+    assert_eq!(rig.composer.text(), "!echo hi");
+    let effects = submit(&mut state, &mut rig);
+    assert_eq!(prompt_text(&effects), Some("!echo hi"));
+    assert_eq!(command_text(&effects), None);
+    assert!(
+        !effects
+            .iter()
+            .any(|effect| matches!(effect, AppEffect::Side { .. })),
+        "shell prefix inside <hc from> must never route to shell.exec: {effects:?}"
+    );
+
+    // Even if a slash envelope is edited into a shell prefix before Enter, it stays plain text.
+    let mut edited = Rig::new();
+    let mut state = opened_state();
+    edited.composer.handle_paste(ENVELOPE);
+    edited.composer.replace_range(0..5, "!whoami");
+    assert_eq!(edited.composer.text(), "!whoami");
+    let effects = submit(&mut state, &mut edited);
+    assert_eq!(prompt_text(&effects), Some("!whoami"));
+    assert!(
+        !effects
+            .iter()
+            .any(|effect| matches!(effect, AppEffect::Side { .. })),
+        "edited envelope must never route to shell.exec: {effects:?}"
+    );
+}
+
+#[test]
+fn returned_literal_draft_keeps_plain_text_policy_on_retry() {
+    for mode in ["switching", "link_failed"] {
+        let mut rig = Rig::new();
+        rig.composer.set_allow_hc_slash_commands(false);
+        rig.composer.handle_paste(ENVELOPE);
+        assert_eq!(rig.composer.text(), "/help");
+
+        let mut state = opened_state();
+        if mode == "switching" {
+            state.switching = true;
+        } else {
+            state.link_failed = true;
+        }
+        let first = submit(&mut state, &mut rig);
+        assert_eq!(prompt_text(&first), None);
+        assert_eq!(command_text(&first), None);
+        let returned = first
+            .iter()
+            .find_map(|effect| match effect {
+                AppEffect::LoadLiteralDraft(text) => Some(text.clone()),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("expected LoadLiteralDraft in {mode}, got {first:?}"));
+        assert_eq!(returned, "/help");
+
+        // Screen reloads the returned literal draft, condition clears, user retries Enter.
+        rig.composer.load_literal(returned);
+        state.switching = false;
+        state.link_failed = false;
+
+        let retried = submit(&mut state, &mut rig);
+        assert_eq!(
+            prompt_text(&retried),
+            Some("/help"),
+            "retried literal draft in {mode} must still submit as plain prompt text"
+        );
+        assert_eq!(
+            command_text(&retried),
+            None,
+            "retried literal draft in {mode} must never execute /help"
+        );
     }
 }

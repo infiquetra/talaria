@@ -270,12 +270,15 @@ impl Composer {
             let body = if self.draft.text().is_empty()
                 && let Some(envelope) = hc_envelope::parse_envelope(text)
             {
-                self.apply_hc_envelope(&envelope.sender);
+                self.apply_hc_envelope(&envelope.sender, &envelope.body);
                 Some(envelope.body)
             } else {
                 None
             };
             let outcome = state.paste(self, body.as_deref().unwrap_or(text));
+            if self.draft.text().is_empty() {
+                self.clear_hc_envelope();
+            }
             self.vim = Some(state);
             return outcome;
         }
@@ -285,13 +288,16 @@ impl Composer {
         let pasted = if self.draft.text().is_empty()
             && let Some(envelope) = hc_envelope::parse_envelope(text)
         {
-            self.apply_hc_envelope(&envelope.sender);
+            self.apply_hc_envelope(&envelope.sender, &envelope.body);
             inserted = true;
             Some(envelope.body)
         } else {
             None
         };
         inserted |= self.insert_paste_text(pasted.as_deref().unwrap_or(text));
+        if self.draft.text().is_empty() {
+            self.clear_hc_envelope();
+        }
         if inserted {
             self.disarm();
             ComposerOutcome::Changed
@@ -436,6 +442,15 @@ impl Composer {
         }
     }
 
+    /// Replace the draft with `text`, preserving literal plain-text submission policy so a
+    /// returned non-command draft cannot execute slash or shell routing on retry.
+    pub fn load_literal(&mut self, text: String) {
+        self.load(text);
+        if !self.draft.text().is_empty() {
+            self.hc_literal_submit = true;
+        }
+    }
+
     /// Remove the draft, end a history browse, and disarm exit.
     pub fn clear(&mut self) {
         let before = self.vim.as_ref().map(|_| vim::Snapshot::of(self));
@@ -470,9 +485,12 @@ impl Composer {
     }
 
     /// Record a parsed local bracketed-paste `<hc from>` sender badge and submission policy.
-    pub fn apply_hc_envelope(&mut self, sender: &str) {
+    ///
+    /// Only bodies starting with `/` are eligible for command routing (when enabled); all other
+    /// bodies, including `!` shell prefixes, stay plain literal prompt text.
+    pub fn apply_hc_envelope(&mut self, sender: &str, body: &str) {
         self.hc_sender = Some(format!("from {sender}"));
-        self.hc_literal_submit = !self.allow_hc_slash_commands;
+        self.hc_literal_submit = !self.allow_hc_slash_commands || !body.starts_with('/');
         self.sync_effective_title();
     }
 
@@ -635,7 +653,9 @@ impl Composer {
         if text.trim().is_empty() {
             return ComposerOutcome::Unchanged;
         }
-        let literal = self.hc_literal_submit;
+        let literal = self.hc_literal_submit
+            || (self.hc_sender.is_some()
+                && (!self.allow_hc_slash_commands || !text.starts_with('/')));
         self.clear_hc_envelope();
         self.recall.add(text.clone());
         self.recall.end();

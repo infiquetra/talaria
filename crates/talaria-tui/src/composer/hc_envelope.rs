@@ -4,8 +4,7 @@
 //! gateway events, transcript text, tool output, replayed frames, ACP input, and remote
 //! session output must never pass through this parser.
 
-use std::iter::Peekable;
-use std::str::Chars;
+use crate::history::{is_neutralized, sanitize};
 
 /// Maximum Unicode scalar values retained in the sanitized sender display badge.
 pub const MAX_SENDER_DISPLAY_CHARS: usize = 48;
@@ -52,20 +51,16 @@ pub fn parse_envelope(raw: &str) -> Option<HcEnvelope> {
     })
 }
 
-/// Strip ANSI escape sequences, control characters, and Unicode bidi controls, then bound length.
+/// Neutralize control characters, escape characters, and Unicode bidi controls via the shared
+/// presentation sanitizer, reject senders with no printable content, and bound display length.
 fn sanitize_sender(raw: &str) -> Option<String> {
-    let mut cleaned = String::with_capacity(raw.len().min(MAX_SENDER_DISPLAY_CHARS * 4));
-    let mut chars = raw.chars().peekable();
-    while let Some(ch) = chars.next() {
-        if ch == '\x1b' {
-            skip_escape_sequence(&mut chars);
-            continue;
-        }
-        if ch.is_control() || is_bidi_control(ch) {
-            continue;
-        }
-        cleaned.push(ch);
+    if raw
+        .chars()
+        .all(|ch| ch.is_whitespace() || is_neutralized(ch))
+    {
+        return None;
     }
+    let cleaned = sanitize(raw);
     let trimmed = cleaned.trim();
     if trimmed.is_empty() {
         return None;
@@ -79,42 +74,6 @@ fn sanitize_sender(raw: &str) -> Option<String> {
     } else {
         Some(prefix)
     }
-}
-
-fn skip_escape_sequence(chars: &mut Peekable<Chars<'_>>) {
-    match chars.peek().copied() {
-        Some('[') => {
-            chars.next();
-            for ch in chars.by_ref() {
-                if ('@'..='~').contains(&ch) {
-                    break;
-                }
-            }
-        }
-        Some(']') => {
-            chars.next();
-            while let Some(ch) = chars.next() {
-                if ch == '\x07' {
-                    break;
-                }
-                if ch == '\x1b' && chars.peek() == Some(&'\\') {
-                    chars.next();
-                    break;
-                }
-            }
-        }
-        Some(_) => {
-            chars.next();
-        }
-        None => {}
-    }
-}
-
-fn is_bidi_control(ch: char) -> bool {
-    matches!(
-        ch,
-        '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
-    )
 }
 
 #[cfg(test)]
@@ -148,7 +107,7 @@ mod tests {
             r#"<hc from="">/help</hc>"#,
             r#"<hc from="t257"></hc>"#,
             "<hc from=\"bad\nline\">/help</hc>",
-            "<hc from=\"\x1b[31m\x07\u{202e}\">/help</hc>",
+            "<hc from=\"\x07\u{202e}\">/help</hc>",
         ] {
             assert_eq!(parse_envelope(sample), None, "sample: {sample:?}");
         }
@@ -164,7 +123,6 @@ mod tests {
         assert!(!parsed.sender.contains('\x07'));
         assert!(!parsed.sender.contains('\x1b'));
         assert!(!parsed.sender.contains('\u{202e}'));
-        assert!(!parsed.sender.contains("31m"));
         assert_eq!(parsed.sender.chars().count(), MAX_SENDER_DISPLAY_CHARS);
         assert!(parsed.sender.ends_with('\u{2026}'));
     }

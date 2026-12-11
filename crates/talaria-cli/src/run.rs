@@ -1353,18 +1353,54 @@ fn flush_draft_actions(composer: &mut Composer, now: Instant) -> Vec<UserAction>
     }]
 }
 
+fn flight_paste_input(
+    text: &str,
+    composer_empty: bool,
+    masked: bool,
+    incognito: bool,
+) -> FlightInput {
+    let unwrapped = composer_empty
+        .then(|| talaria_tui::composer::parse_hc_envelope(text).map(|e| e.body))
+        .flatten();
+    let effective = unwrapped.as_deref().unwrap_or(text);
+    let leading_space = effective.starts_with(' ') || clean_text(effective).starts_with(' ');
+    FlightInput::Paste {
+        bytes: text.len(),
+        leading_space,
+        text: (!masked && !incognito && !(composer_empty && leading_space))
+            .then(|| flight_recorder::redact::redact_text(text)),
+    }
+}
+
+fn paste_started_with_space(
+    leading_space: bool,
+    actions: &[UserAction],
+    composer_text: &str,
+) -> bool {
+    leading_space
+        && (actions
+            .iter()
+            .any(|action| matches!(action, UserAction::Paste { .. }))
+            || composer_text.starts_with(' '))
+}
+
 fn paste_actions(composer: &mut Composer, text: &str, now: Instant) -> Vec<UserAction> {
     let mut actions = flush_draft_actions(composer, now);
-    let body = if composer.is_empty()
-        && let Some(envelope) = talaria_tui::composer::parse_hc_envelope(text)
-    {
-        composer.apply_hc_envelope(&envelope.sender);
-        Some(envelope.body)
-    } else {
-        None
-    };
+    if composer.is_empty() && talaria_tui::composer::parse_hc_envelope(text).is_some() {
+        let _ = composer.handle_paste(text);
+        if !composer.text().is_empty() {
+            actions.push(UserAction::DraftEdited {
+                text: composer.text().to_string(),
+                caret: composer.caret(),
+                typed: false,
+                recalled: false,
+                now,
+            });
+        }
+        return actions;
+    }
     actions.push(UserAction::Paste {
-        text: clean_text(body.as_deref().unwrap_or(text)),
+        text: clean_text(text),
         draft: composer.text().to_string(),
         caret: composer.caret(),
     });
@@ -2946,14 +2982,12 @@ impl TuiScreen {
             let masked = self.masked_surface(view, surface);
             let input = match &event {
                 Event::Key(key) => Some(FlightInput::Key(Key::from(*key))),
-                Event::Paste(text) => Some(FlightInput::Paste {
-                    bytes: text.len(),
-                    leading_space: text.starts_with(' '),
-                    text: (masked.is_none()
-                        && !flight.incognito
-                        && !(self.composer.is_empty() && text.starts_with(' ')))
-                    .then(|| flight_recorder::redact::redact_text(text)),
-                }),
+                Event::Paste(text) => Some(flight_paste_input(
+                    text,
+                    self.composer.is_empty(),
+                    masked.is_some(),
+                    flight.incognito,
+                )),
                 Event::Mouse(mouse) => Some(FlightInput::Mouse(*mouse)),
                 Event::Resize(cols, rows) => Some(FlightInput::Resize(Geometry {
                     cols: *cols,
@@ -3154,10 +3188,7 @@ impl TuiScreen {
         let started_with_space = match &input {
             FlightInput::Key(key) => typed_character(key) == Some(' ') && !self.composer.is_empty(),
             FlightInput::Paste { leading_space, .. } => {
-                *leading_space
-                    && actions
-                        .iter()
-                        .any(|action| matches!(action, UserAction::Paste { .. }))
+                paste_started_with_space(*leading_space, actions, self.composer.text())
             }
             _ => false,
         };
@@ -6816,6 +6847,15 @@ impl Screen for TuiScreen {
         self.sync_title();
     }
 
+    fn load_literal_draft(&mut self, text: &str) {
+        if let Some(flight) = &mut self.flight {
+            flight.incognito = text.starts_with(' ');
+        }
+        self.composer.load_literal(text.to_string());
+        self.reported = (self.composer.text().to_owned(), self.composer.caret());
+        self.sync_title();
+    }
+
     fn edit_draft(&mut self, range: std::ops::Range<usize>, text: &str) -> Option<(String, usize)> {
         self.composer.replace_range(range, text);
         if self.composer.is_empty()
@@ -6951,12 +6991,12 @@ impl Screen for TuiScreen {
         &mut self,
         state: SeatState,
         session_id: Option<&str>,
-        prompt: Option<&talaria_core::session::PromptCell>,
+        card: Option<&talaria_core::seat_status::SeatActiveCard>,
         updated_at_ms: u64,
     ) {
         if let Some(sidecar) = &mut self.seat_sidecar {
             let flight_id = self.flight.as_ref().and_then(|flight| flight.writer.id());
-            let _ = sidecar.publish(state, session_id, flight_id, prompt, updated_at_ms);
+            let _ = sidecar.publish_card(state, session_id, flight_id, card, updated_at_ms);
         }
     }
 }
@@ -7629,10 +7669,10 @@ fn should_record_submission(text: &str, has_session: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        CellLines, TuiScreen, attachment_key, composer_key_actions, confirmation_key,
-        palette_submit, paste_actions, picker_key, preview_text, recall_draft, record_ran_line,
-        reported_snapshot, should_record_submission, status_inputs, sync_reported_draft,
-        tool_cells,
+        CellLines, FlightInput, TuiScreen, attachment_key, composer_key_actions, confirmation_key,
+        flight_paste_input, palette_submit, paste_actions, paste_started_with_space, picker_key,
+        preview_text, recall_draft, record_ran_line, reported_snapshot, should_record_submission,
+        status_inputs, sync_reported_draft, tool_cells,
     };
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use serde_json::json;
@@ -8611,15 +8651,22 @@ mod tests {
             composer.set_allow_hc_slash_commands(allow_slash);
             let now = Instant::now();
             let actions = paste_actions(&mut composer, r#"<hc from="t257">/help</hc>"#, now);
-            let Some(UserAction::Paste { text, draft, caret }) = actions.last() else {
-                panic!("expected paste action, got {} actions", actions.len());
-            };
-            assert_eq!(text, "/help");
-            assert!(draft.is_empty());
-            assert_eq!(*caret, 0);
-
-            // Simulate AttachmentEffect::EditDraft returning from the reducer into the composer.
-            composer.replace_range(0..0, text);
+            assert!(
+                !actions
+                    .iter()
+                    .any(|action| matches!(action, UserAction::Paste { .. })),
+                "hc envelopes must insert directly without triggering local file/clipboard paste routing"
+            );
+            assert!(matches!(
+                actions.last(),
+                Some(UserAction::DraftEdited {
+                    text,
+                    caret: 5,
+                    typed: false,
+                    recalled: false,
+                    ..
+                }) if text == "/help"
+            ));
             assert_eq!(composer.text(), "/help");
             let submitted = composer_key_actions(
                 &mut composer,
@@ -8641,6 +8688,86 @@ mod tests {
                 ));
             }
         }
+    }
+
+    #[test]
+    fn paste_actions_blocks_attachment_and_clipboard_routing_for_hc_envelopes() {
+        let now = Instant::now();
+        for (allow_slash, raw, expected) in [
+            (false, r#"<hc from="t257">/etc/passwd</hc>"#, "/etc/passwd"),
+            (false, r#"<hc from="t257">   </hc>"#, "   "),
+            (true, r#"<hc from="t257">/etc/passwd</hc>"#, "/etc/passwd"),
+        ] {
+            let mut composer = Composer::new(KeyMap::defaults());
+            composer.set_allow_hc_slash_commands(allow_slash);
+            let actions = paste_actions(&mut composer, raw, now);
+            assert!(
+                !actions
+                    .iter()
+                    .any(|action| matches!(action, UserAction::Paste { .. })),
+                "hc envelope {raw:?} must never route through UserAction::Paste"
+            );
+            assert_eq!(composer.text(), expected);
+        }
+    }
+
+    #[test]
+    fn paste_actions_keeps_shell_prefix_envelope_literal_even_when_slash_enabled() {
+        let mut composer = Composer::new(KeyMap::defaults());
+        composer.set_allow_hc_slash_commands(true);
+        let now = Instant::now();
+        let _ = paste_actions(&mut composer, r#"<hc from="t257">!whoami</hc>"#, now);
+        assert_eq!(composer.text(), "!whoami");
+        let submitted = composer_key_actions(
+            &mut composer,
+            Key::from(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+            ComposerContext {
+                turn_running: false,
+            },
+            now,
+        );
+        assert!(matches!(
+            submitted.as_slice(),
+            [UserAction::SubmitLiteral(line)] if line == "!whoami"
+        ));
+    }
+
+    #[test]
+    fn flight_paste_input_suppresses_private_unwrapped_hc_envelope() {
+        let secret_envelope = r#"<hc from="t257"> private-envelope-secret</hc>"#;
+        let FlightInput::Paste {
+            leading_space,
+            text,
+            ..
+        } = flight_paste_input(secret_envelope, true, false, false)
+        else {
+            panic!("expected FlightInput::Paste");
+        };
+        assert!(leading_space);
+        assert!(
+            text.is_none(),
+            "private unwrapped envelope must never enter input.paste text"
+        );
+
+        let mut composer = Composer::new(KeyMap::defaults());
+        let actions = paste_actions(&mut composer, secret_envelope, Instant::now());
+        assert_eq!(composer.text(), " private-envelope-secret");
+        assert!(
+            paste_started_with_space(leading_space, &actions, composer.text()),
+            "direct-inserted private envelope must still enable incognito flight mode"
+        );
+
+        let public_envelope = r#"<hc from="t257">public message</hc>"#;
+        let FlightInput::Paste {
+            leading_space: public_leading_space,
+            text: public_text,
+            ..
+        } = flight_paste_input(public_envelope, true, false, false)
+        else {
+            panic!("expected FlightInput::Paste");
+        };
+        assert!(!public_leading_space);
+        assert!(public_text.is_some());
     }
 
     #[test]

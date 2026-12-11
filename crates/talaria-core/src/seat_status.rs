@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::session::{PromptCell, PromptKind};
+use crate::session::{ConnectionCard, PromptCell, PromptKind};
 
 /// Current JSON schema version for `~/.talaria/seats/<id>.json`.
 pub const SIDECAR_SCHEMA_VERSION: u32 = 1;
@@ -13,8 +13,9 @@ pub const MAX_TERMINAL_ID_LEN: usize = 128;
 /// Maximum length in Unicode scalar values of a decision summary in the sidecar.
 pub const MAX_SUMMARY_CHARS: usize = 240;
 
-/// Maximum length in Unicode scalar values of a decision identifier or option value.
-const MAX_FIELD_CHARS: usize = 128;
+/// Maximum incoming approval choices rendered by the approval card before canonical ordering.
+/// Matches `PromptStack` so option positions and digit keys stay identical.
+pub const MAX_RENDERED_CHOICES: usize = 16;
 
 /// What the foreground session is doing or how its last turn ended.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -146,22 +147,81 @@ fn is_valid_segment(segment: &str) -> bool {
 }
 
 /// Approval choices in the canonical display order used by the approval card:
-/// `once`, `session`, `always`, `deny`, then any unknown wire values in wire order.
+/// cap the incoming wire list to [`MAX_RENDERED_CHOICES`] first, then order
+/// `once`, `session`, `always`, `deny`, followed by any remaining values in wire order.
 #[must_use]
 pub fn approval_display_choices(offered: &[String]) -> Vec<&str> {
-    let mut ordered = Vec::with_capacity(offered.len());
+    let shown = &offered[..offered.len().min(MAX_RENDERED_CHOICES)];
+    let mut ordered = Vec::with_capacity(shown.len());
     for known in ["once", "session", "always", "deny"] {
-        if offered.iter().any(|choice| choice == known) {
+        if shown.iter().any(|choice| choice == known) {
             ordered.push(known);
         }
     }
     ordered.extend(
-        offered
+        shown
             .iter()
             .map(String::as_str)
             .filter(|choice| !matches!(*choice, "once" | "session" | "always" | "deny")),
     );
     ordered
+}
+
+/// Active card that currently owns foreground keyboard input, matching `PromptStack` priority:
+/// 1. Connection card (`connection.request`)
+/// 2. Live masked authentication request (`sudo`, `secret`, `vault.code`, `vault.unlock_prompt`)
+/// 3. Open session prompt (`approval`, `clarify`, or answerable recovered server request)
+#[derive(Clone, Debug, PartialEq)]
+pub enum SeatActiveCard {
+    /// Outstanding `connection.request` operation.
+    Connection(ConnectionCard),
+    /// Live masked authentication server request (contains no secret value).
+    MaskedAuth {
+        /// Wire request identifier.
+        request_id: String,
+        /// Server request method name (`sudo`, `secret`, `vault.code`, `vault.unlock_prompt`).
+        method: String,
+    },
+    /// Open session prompt card.
+    Prompt(PromptCell),
+}
+
+impl SeatActiveCard {
+    /// Block kind matching the active card that owns terminal keys.
+    #[must_use]
+    pub fn block_kind(&self) -> BlockKind {
+        match self {
+            Self::Connection(_) => BlockKind::Permission,
+            Self::MaskedAuth { .. } => BlockKind::Auth,
+            Self::Prompt(cell) => match cell.kind {
+                PromptKind::Approval => BlockKind::Permission,
+                PromptKind::Clarify => BlockKind::Question,
+                PromptKind::ServerRequest => BlockKind::Auth,
+            },
+        }
+    }
+
+    /// Monotonic revision or execution generation tag for change detection when refreshed.
+    #[must_use]
+    pub fn revision_tag(&self) -> Option<i64> {
+        match self {
+            Self::Connection(card) => Some(card.seq),
+            Self::MaskedAuth { .. } => None,
+            Self::Prompt(cell) => Some(cell.key.execution_generation),
+        }
+    }
+
+    /// Build the exact machine-readable decision anatomy for this active card.
+    #[must_use]
+    pub fn decision(&self) -> SeatDecision {
+        match self {
+            Self::Connection(card) => build_connection_decision(card),
+            Self::MaskedAuth { request_id, method } => {
+                build_masked_auth_decision(Some(request_id.as_str()), Some(method.as_str()))
+            }
+            Self::Prompt(cell) => build_prompt_decision(cell),
+        }
+    }
 }
 
 /// Structured decision anatomy written when a seat is blocked.
@@ -198,7 +258,7 @@ pub struct SeatSidecarRecord {
 }
 
 impl SeatSidecarRecord {
-    /// Build a version 1 sidecar record from pure core state.
+    /// Build a version 1 sidecar record from pure core state and an optional prompt cell.
     #[must_use]
     pub fn build(
         terminal_id: &ValidatedTerminalId,
@@ -209,15 +269,42 @@ impl SeatSidecarRecord {
         prompt: Option<&PromptCell>,
         updated_at_ms: u64,
     ) -> Self {
-        let block_kind = state.block_kind();
-        let decision = build_decision(state, prompt);
+        let card = prompt.cloned().map(SeatActiveCard::Prompt);
+        Self::build_for_card(
+            terminal_id,
+            pid,
+            session_id,
+            flight_id,
+            state,
+            card.as_ref(),
+            updated_at_ms,
+        )
+    }
+
+    /// Build a version 1 sidecar record from the active terminal card in `PromptStack` order.
+    #[must_use]
+    pub fn build_for_card(
+        terminal_id: &ValidatedTerminalId,
+        pid: u32,
+        session_id: Option<&str>,
+        flight_id: Option<&str>,
+        state: SeatState,
+        card: Option<&SeatActiveCard>,
+        updated_at_ms: u64,
+    ) -> Self {
+        let effective_state = match (state, card) {
+            (SeatState::Blocked(_), Some(active)) => SeatState::Blocked(Some(active.block_kind())),
+            (other, _) => other,
+        };
+        let block_kind = effective_state.block_kind();
+        let decision = build_decision(effective_state, card);
         Self {
             schema_version: SIDECAR_SCHEMA_VERSION,
             terminal_id: terminal_id.raw().to_owned(),
             pid,
             session_id: session_id.map(str::to_owned),
             flight_id: flight_id.map(str::to_owned),
-            state: state.label().to_owned(),
+            state: effective_state.label().to_owned(),
             block_kind: block_kind.map(|kind| kind.label().to_owned()),
             updated_at_ms,
             decision,
@@ -225,70 +312,110 @@ impl SeatSidecarRecord {
     }
 }
 
-fn build_decision(state: SeatState, prompt: Option<&PromptCell>) -> Option<SeatDecision> {
+fn build_decision(state: SeatState, card: Option<&SeatActiveCard>) -> Option<SeatDecision> {
     let SeatState::Blocked(kind) = state else {
         return None;
     };
-    if kind == Some(BlockKind::Auth)
-        || prompt.is_some_and(|cell| cell.kind == PromptKind::ServerRequest)
-    {
-        return Some(build_auth_decision(prompt));
+    if let Some(active) = card {
+        return Some(active.decision());
     }
-    let cell = prompt?;
+    if kind == Some(BlockKind::Auth) {
+        return Some(build_masked_auth_decision(None, None));
+    }
+    None
+}
+
+fn build_connection_decision(card: &ConnectionCard) -> SeatDecision {
+    let requires_env = card.targets.iter().any(|target| {
+        target
+            .required_env
+            .as_ref()
+            .is_some_and(|env| !env.is_empty())
+    });
+    let options: Vec<String> = if requires_env {
+        vec!["skip".to_owned(), "continue".to_owned()]
+    } else {
+        vec![
+            "approve".to_owned(),
+            "skip".to_owned(),
+            "continue".to_owned(),
+        ]
+    };
+    let keystrokes = choice_keystrokes(options.len());
+    let target_names: Vec<&str> = card
+        .targets
+        .iter()
+        .map(|target| target.name.trim())
+        .filter(|name| !name.is_empty())
+        .collect();
+    let raw_summary = if target_names.is_empty() {
+        "Connection operation requested".to_owned()
+    } else {
+        format!("Connection request: {}", target_names.join(", "))
+    };
+    SeatDecision {
+        prompt_id: card.op_id.clone(),
+        summary: sanitize_bounded(&raw_summary, MAX_SUMMARY_CHARS),
+        options,
+        keystrokes,
+        masked: None,
+        value_redacted: None,
+    }
+}
+
+fn build_prompt_decision(cell: &PromptCell) -> SeatDecision {
     match cell.kind {
         PromptKind::Approval => {
             let options: Vec<String> = approval_display_choices(&cell.choices)
                 .into_iter()
-                .map(|choice| sanitize_bounded(choice, MAX_FIELD_CHARS))
+                .map(str::to_owned)
                 .collect();
             let keystrokes = choice_keystrokes(options.len());
             let summary = approval_summary(cell);
-            Some(SeatDecision {
-                prompt_id: sanitize_bounded(&cell.key.prompt_id, MAX_FIELD_CHARS),
+            SeatDecision {
+                prompt_id: cell.key.prompt_id.clone(),
                 summary,
                 options,
                 keystrokes,
                 masked: None,
                 value_redacted: None,
-            })
+            }
         }
         PromptKind::Clarify => {
-            let options: Vec<String> = cell
-                .choices
-                .iter()
-                .map(|choice| sanitize_bounded(choice, MAX_FIELD_CHARS))
-                .collect();
+            let options: Vec<String> = cell.choices.clone();
             let keystrokes = choice_keystrokes(options.len());
             let summary = clarify_summary(cell);
-            Some(SeatDecision {
-                prompt_id: sanitize_bounded(&cell.key.prompt_id, MAX_FIELD_CHARS),
+            SeatDecision {
+                prompt_id: cell.key.prompt_id.clone(),
                 summary,
                 options,
                 keystrokes,
                 masked: None,
                 value_redacted: None,
-            })
+            }
         }
-        PromptKind::ServerRequest => Some(build_auth_decision(Some(cell))),
+        PromptKind::ServerRequest => {
+            let method = cell
+                .command
+                .as_deref()
+                .filter(|name| is_known_auth_method(name))
+                .or_else(|| {
+                    let id = cell.key.prompt_id.as_str();
+                    is_known_auth_method(id).then_some(id)
+                });
+            build_masked_auth_decision(Some(cell.key.prompt_id.as_str()), method)
+        }
     }
 }
 
-fn build_auth_decision(prompt: Option<&PromptCell>) -> SeatDecision {
+fn build_masked_auth_decision(prompt_id: Option<&str>, method: Option<&str>) -> SeatDecision {
     // Never read `edit`, `state` (which may hold `PromptState::Answering(secret)`),
     // `description`, `question`, or `choices` for an auth block.
-    let prompt_id = prompt
-        .map(|cell| sanitize_bounded(&cell.key.prompt_id, MAX_FIELD_CHARS))
+    let prompt_id = prompt_id
         .filter(|id| !id.is_empty())
+        .map(str::to_owned)
         .unwrap_or_else(|| "auth".to_owned());
-    let method = prompt
-        .and_then(|cell| cell.command.as_deref())
-        .filter(|name| is_known_auth_method(name))
-        .or_else(|| {
-            prompt
-                .map(|cell| cell.key.prompt_id.as_str())
-                .filter(|name| is_known_auth_method(name))
-        });
-    let summary = match method {
+    let summary = match method.filter(|name| is_known_auth_method(name)) {
         Some("sudo") => "Sudo password requested",
         Some("secret") => "Secret value requested",
         Some("vault.code") => "Vault code requested",
@@ -471,5 +598,122 @@ mod tests {
         assert_eq!(decision.value_redacted, Some(true));
         assert!(decision.options.is_empty());
         assert_eq!(decision.keystrokes, ["enter", "esc"]);
+    }
+
+    #[test]
+    fn approval_choices_cap_to_sixteen_before_ordering_and_preserve_long_wire_values() {
+        let mut offered: Vec<String> = (0..16).map(|index| format!("choice-{index:02}")).collect();
+        offered.push("once".into());
+        let ordered = approval_display_choices(&offered);
+        assert_eq!(ordered.len(), 16);
+        assert!(
+            !ordered.contains(&"once"),
+            "choices past position 16 must not displace displayed options: {ordered:?}"
+        );
+        assert_eq!(ordered[0], "choice-00");
+
+        let id = ValidatedTerminalId::parse("t1").expect("id");
+        let long_prefix = "p".repeat(150);
+        let long_prompt_id = format!("{long_prefix}-prompt-unique-end");
+        let long_choice_a = format!("{long_prefix}-option-alpha");
+        let long_choice_b = format!("{long_prefix}-option-beta");
+        let cell = PromptCell {
+            id: CellId::new(2),
+            key: PromptKey {
+                session_id: SessionId::new("s1"),
+                prompt_id: long_prompt_id.clone(),
+                execution_generation: 4,
+            },
+            kind: PromptKind::Approval,
+            command: Some("run".into()),
+            description: Some("Approve long wire values".into()),
+            question: None,
+            choices: vec![long_choice_a.clone(), long_choice_b.clone()],
+            multi_select: false,
+            edit: None,
+            timeout_s: None,
+            state: PromptState::Open,
+            sealed: false,
+        };
+        let record = SeatSidecarRecord::build(
+            &id,
+            123,
+            Some("s1"),
+            None,
+            SeatState::Blocked(Some(BlockKind::Permission)),
+            Some(&cell),
+            100,
+        );
+        let decision = record.decision.expect("approval decision");
+        assert_eq!(decision.prompt_id, long_prompt_id);
+        assert_eq!(decision.options, vec![long_choice_a, long_choice_b]);
+        assert_ne!(decision.options[0], decision.options[1]);
+    }
+
+    #[test]
+    fn connection_card_produces_populated_permission_decision() {
+        let id = ValidatedTerminalId::parse("t1").expect("id");
+        let plain_target = serde_json::from_value(json!({
+            "action": "connect",
+            "kind": "connector",
+            "name": "github",
+            "state": "pending",
+        }))
+        .expect("connection target");
+        let card = crate::session::ConnectionCard {
+            op_id: "conn-op-1".into(),
+            seq: 3,
+            deadline_at: 1_700_000_090.0,
+            targets: vec![plain_target],
+        };
+        let active = super::SeatActiveCard::Connection(card);
+        let record = SeatSidecarRecord::build_for_card(
+            &id,
+            123,
+            Some("s1"),
+            None,
+            SeatState::Blocked(Some(BlockKind::Permission)),
+            Some(&active),
+            200,
+        );
+        assert_eq!(record.state, "blocked");
+        assert_eq!(record.block_kind.as_deref(), Some("permission"));
+        let decision = record.decision.expect("connection decision");
+        assert_eq!(decision.prompt_id, "conn-op-1");
+        assert!(decision.summary.contains("github"));
+        assert_eq!(decision.options, ["approve", "skip", "continue"]);
+        assert_eq!(decision.keystrokes, ["1", "2", "3", "enter", "esc"]);
+
+        let env_target = serde_json::from_value(json!({
+            "action": "connect",
+            "kind": "connector",
+            "name": "slack",
+            "state": "pending",
+            "required_env": [{
+                "name": "SLACK_TOKEN",
+                "default": "",
+                "required": true,
+                "secret": true,
+            }],
+        }))
+        .expect("env target");
+        let env_card = super::SeatActiveCard::Connection(crate::session::ConnectionCard {
+            op_id: "conn-op-2".into(),
+            seq: 4,
+            deadline_at: 1_700_000_090.0,
+            targets: vec![env_target],
+        });
+        let env_record = SeatSidecarRecord::build_for_card(
+            &id,
+            123,
+            Some("s1"),
+            None,
+            SeatState::Blocked(Some(BlockKind::Permission)),
+            Some(&env_card),
+            201,
+        );
+        let env_decision = env_record.decision.expect("env connection decision");
+        assert_eq!(env_decision.options, ["skip", "continue"]);
+        assert_eq!(env_decision.keystrokes, ["1", "2", "enter", "esc"]);
     }
 }

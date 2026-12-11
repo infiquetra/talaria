@@ -694,6 +694,10 @@ pub trait Screen: ComposerDeadline + StatusHost {
     fn commit_cells(&mut self, cells: &[Cell]);
     /// Put text back into the composer.
     fn load_draft(&mut self, text: &str);
+    /// Put returned literal text back into the composer, preserving plain-text submission policy.
+    fn load_literal_draft(&mut self, text: &str) {
+        self.load_draft(text);
+    }
     /// Take a draft the composer recorded on Enter back out of Up-arrow recall.
     fn unrecord_submit(&mut self, _text: &str) {}
     /// Save a line the slash palette ran to Up-arrow recall and the history file. A notice
@@ -727,7 +731,7 @@ pub trait Screen: ComposerDeadline + StatusHost {
         &mut self,
         _state: SeatState,
         _session_id: Option<&str>,
-        _prompt: Option<&talaria_core::session::PromptCell>,
+        _card: Option<&talaria_core::seat_status::SeatActiveCard>,
         _updated_at_ms: u64,
     ) {
     }
@@ -985,8 +989,9 @@ pub struct AppState {
     attention: talaria_core::attention::AttentionTracker,
     /// Whether foreground seat changes are reported to the terminal.
     pub seat_reporting: bool,
-    /// Last published sidecar key `(seat_state, session_id, active_prompt_id)`.
-    last_sidecar_report: Option<(SeatState, Option<String>, Option<String>)>,
+    /// Last published sidecar decision snapshot key, used to rewrite whenever any publishable
+    /// field or card revision changes.
+    last_sidecar_report: Option<SidecarReportKey>,
     attention_at: Instant,
     /// The background attention hub: the fleet tracker, the shared gate and the holds.
     hub: AttentionHub,
@@ -1227,9 +1232,19 @@ pub struct AppState {
     connectors_reads: BTreeMap<String, u64>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct SidecarReportKey {
+    state: SeatState,
+    session_id: Option<String>,
+    decision: Option<talaria_core::seat_status::SeatDecision>,
+    revision: Option<i64>,
+    masked_token: Option<String>,
+}
+
 struct SubmittedAttachments {
     expanded: Expanded,
     media: Vec<Chip>,
+    literal: bool,
 }
 
 impl AppState {
@@ -2559,6 +2574,9 @@ pub enum AppEffect {
     /// The transcript screen is open, closed, or takes a key.
     Transcript(TranscriptAction),
     LoadDraft(String),
+    /// Return a plain-text literal draft to the composer so retrying it cannot run slash or
+    /// shell routing.
+    LoadLiteralDraft(String),
     /// Take the draft back out of Up-arrow recall: the composer recorded it on Enter, but it
     /// was a hint or a usage notice, not a prompt.
     UnrecordSubmit(String),
@@ -2740,7 +2758,7 @@ pub enum AppEffect {
     ReportSeatSidecar {
         state: SeatState,
         session_id: Option<String>,
-        prompt: Option<Box<talaria_core::session::PromptCell>>,
+        card: Option<Box<talaria_core::seat_status::SeatActiveCard>>,
         updated_at_ms: u64,
     },
     /// Emit a configured foreground alert.
@@ -5123,17 +5141,38 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
         }
     }
     if state.seat_reporting {
-        let seat = state.attention.seat_state();
+        let active = active_seat_card(state);
+        let (card, masked_token) = match active {
+            Some((card, token)) => (Some(card), token),
+            None => (None, None),
+        };
+        let seat = match card.as_ref() {
+            Some(active_card) => SeatState::Blocked(Some(active_card.block_kind())),
+            None => state.attention.seat_state(),
+        };
         let session_id = state
             .opened
             .as_ref()
             .map(|opened| opened.session_id.clone());
-        let prompt = active_seat_prompt(state);
-        let key = (
-            seat,
-            session_id.clone(),
-            prompt.as_ref().map(|cell| cell.key.prompt_id.clone()),
-        );
+        let decision = matches!(seat, SeatState::Blocked(_))
+            .then(|| {
+                card.as_ref()
+                    .map(talaria_core::seat_status::SeatActiveCard::decision)
+            })
+            .flatten();
+        let revision = matches!(seat, SeatState::Blocked(_))
+            .then(|| {
+                card.as_ref()
+                    .and_then(talaria_core::seat_status::SeatActiveCard::revision_tag)
+            })
+            .flatten();
+        let key = SidecarReportKey {
+            state: seat,
+            session_id: session_id.clone(),
+            decision,
+            revision,
+            masked_token,
+        };
         if state.last_sidecar_report.as_ref() != Some(&key) {
             state.last_sidecar_report = Some(key);
             let updated_at_ms = if state.wall_s > 0.0 {
@@ -5144,7 +5183,7 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
             effects.push(AppEffect::ReportSeatSidecar {
                 state: seat,
                 session_id,
-                prompt: prompt.map(Box::new),
+                card: card.map(Box::new),
                 updated_at_ms,
             });
         }
@@ -5373,9 +5412,32 @@ fn attention_snapshot(state: &AppState) -> crate::comforts::AttentionSnapshot {
     )
 }
 
-/// First open foreground prompt card for the private seat sidecar.
-/// Masked server requests are represented without any secret fields.
-fn active_seat_prompt(state: &AppState) -> Option<talaria_core::session::PromptCell> {
+/// Active card owning foreground terminal keys, in exact `PromptStack` priority order:
+/// 1. Connection card (`connection.request`)
+/// 2. Live masked authentication request (never exposes secret values)
+/// 3. First answerable open session prompt
+fn active_seat_card(
+    state: &AppState,
+) -> Option<(talaria_core::seat_status::SeatActiveCard, Option<String>)> {
+    if let Some(card) = state
+        .opened
+        .as_ref()
+        .and_then(|opened| opened.state.connection_card())
+    {
+        return Some((
+            talaria_core::seat_status::SeatActiveCard::Connection(card.clone()),
+            None,
+        ));
+    }
+    if let Some(request) = state.masked.first() {
+        return Some((
+            talaria_core::seat_status::SeatActiveCard::MaskedAuth {
+                request_id: request.id.clone(),
+                method: request.kind.method().to_owned(),
+            },
+            Some(request.token.clone()),
+        ));
+    }
     if let Some(opened) = state.opened.as_ref()
         && let Some(cell) = opened.state.open_prompts().find(|prompt| {
             prompt.kind != PromptKind::ServerRequest
@@ -5384,41 +5446,12 @@ fn active_seat_prompt(state: &AppState) -> Option<talaria_core::session::PromptC
                 )
         })
     {
-        return Some(cell.clone());
+        return Some((
+            talaria_core::seat_status::SeatActiveCard::Prompt(cell.clone()),
+            None,
+        ));
     }
-    let open_session = state.opened.as_ref().map(|o| o.session_id.as_str());
-    state
-        .masked
-        .iter()
-        .find(|m| {
-            m.session_id
-                .as_deref()
-                .is_none_or(|id| open_session.is_none_or(|open| open == id))
-        })
-        .map(|request| talaria_core::session::PromptCell {
-            id: talaria_core::session::CellId::new(0),
-            key: PromptKey {
-                session_id: SessionId::new(
-                    request
-                        .session_id
-                        .as_deref()
-                        .or(open_session)
-                        .unwrap_or("foreground"),
-                ),
-                prompt_id: request.id.clone(),
-                execution_generation: 0,
-            },
-            kind: PromptKind::ServerRequest,
-            command: Some(request.kind.method().to_owned()),
-            description: None,
-            question: None,
-            choices: Vec::new(),
-            multi_select: false,
-            edit: None,
-            timeout_s: None,
-            state: talaria_core::session::PromptState::Open,
-            sealed: false,
-        })
+    None
 }
 
 /// Whether the open session's turn is running.
@@ -10187,7 +10220,10 @@ fn submit(state: &mut AppState, text: String) -> Vec<AppEffect> {
         && effects.iter().any(|effect| {
             !matches!(
                 effect,
-                AppEffect::CommitLines(_) | AppEffect::LoadDraft(_) | AppEffect::Redraw
+                AppEffect::CommitLines(_)
+                    | AppEffect::LoadDraft(_)
+                    | AppEffect::LoadLiteralDraft(_)
+                    | AppEffect::Redraw
             )
         })
     {
@@ -10372,13 +10408,18 @@ fn submit_literal(state: &mut AppState, text: String) -> Vec<AppEffect> {
     if text.trim().is_empty() {
         return Vec::new();
     }
+    let mut effects = if state.palette.open {
+        palette_input(state, PaletteInput::Escape)
+    } else {
+        Vec::new()
+    };
     if state.switching {
-        return vec![
-            AppEffect::CommitLines(vec![SWITCHING_NOTICE.to_owned()]),
-            AppEffect::LoadDraft(text),
-        ];
+        effects.push(AppEffect::CommitLines(vec![SWITCHING_NOTICE.to_owned()]));
+        effects.push(AppEffect::LoadLiteralDraft(text));
+        return effects;
     }
-    submit_prose(state, text)
+    effects.extend(submit_prose_with_policy(state, text, true));
+    effects
 }
 
 /// Run what `/queue` or `/steer` asked for: an intent, a plain submit, or a notice (#232).
@@ -11413,15 +11454,27 @@ impl IdSource for QueueIds {
     }
 }
 
+fn load_returned_draft(text: String, literal: bool) -> AppEffect {
+    if literal {
+        AppEffect::LoadLiteralDraft(text)
+    } else {
+        AppEffect::LoadDraft(text)
+    }
+}
+
 /// Text for the model: held before the session exists, refused when the link is gone.
 fn submit_prose(state: &mut AppState, text: String) -> Vec<AppEffect> {
+    submit_prose_with_policy(state, text, false)
+}
+
+fn submit_prose_with_policy(state: &mut AppState, text: String, literal: bool) -> Vec<AppEffect> {
     if state.session_gone || state.link_failed {
         let notice = if state.session_gone {
             SESSION_GONE_NOTICE
         } else {
             LINK_STOPPED_NOTICE
         };
-        return vec![notice_lines(notice), AppEffect::LoadDraft(text)];
+        return vec![notice_lines(notice), load_returned_draft(text, literal)];
     }
     if state.opened.is_none() {
         return match hold_prompt(state, &text) {
@@ -11432,28 +11485,30 @@ fn submit_prose(state: &mut AppState, text: String) -> Vec<AppEffect> {
                 match state.attachments.on_submit(&text) {
                     Ok(expanded) => {
                         let media = state.attachments.chips.take_draft_payloads(&text);
-                        state
-                            .held_attachments
-                            .push_back(SubmittedAttachments { expanded, media });
+                        state.held_attachments.push_back(SubmittedAttachments {
+                            expanded,
+                            media,
+                            literal,
+                        });
                         clear_submitted_draft(state);
                         Vec::new()
                     }
                     Err(notice) => {
                         state.held.pop_back();
-                        vec![notice_lines(&notice), AppEffect::LoadDraft(text)]
+                        vec![notice_lines(&notice), load_returned_draft(text, literal)]
                     }
                 }
             }
-            Err(notice) => vec![notice_lines(&notice), AppEffect::LoadDraft(text)],
+            Err(notice) => vec![notice_lines(&notice), load_returned_draft(text, literal)],
         };
     }
     // A workflow agent's session is not an ordinary conversation: say so once, keep the text.
     if let Some(agent) = state.workflow_agent.as_mut()
         && let Some(warning) = agent.first_send_warning(&mut state.workflow_agent_warned)
     {
-        return vec![notice_lines(&warning), AppEffect::LoadDraft(text)];
+        return vec![notice_lines(&warning), load_returned_draft(text, literal)];
     }
-    send_text(state, text)
+    send_text_with_policy(state, text, literal)
 }
 
 /// A blank-command hint or the usage line: a notice with or without a session, and no call.
@@ -11491,16 +11546,23 @@ fn active_attachment_workspace(state: &AppState) -> PathBuf {
         .unwrap_or_else(|| state.attachment_folder.clone())
 }
 
-fn send_text(state: &mut AppState, text: String) -> Vec<AppEffect> {
+fn send_text_with_policy(state: &mut AppState, text: String, literal: bool) -> Vec<AppEffect> {
     state
         .attachments
         .set_workspace(active_attachment_workspace(state));
     let expanded = match state.attachments.on_submit(&text) {
         Ok(expanded) => expanded,
-        Err(notice) => return vec![notice_lines(&notice), AppEffect::LoadDraft(text)],
+        Err(notice) => return vec![notice_lines(&notice), load_returned_draft(text, literal)],
     };
     let media = state.attachments.chips.take_draft_payloads(&text);
-    send_expanded(state, SubmittedAttachments { expanded, media })
+    send_expanded(
+        state,
+        SubmittedAttachments {
+            expanded,
+            media,
+            literal,
+        },
+    )
 }
 
 fn clear_submitted_draft(state: &mut AppState) {
@@ -12710,7 +12772,7 @@ fn opened_session(
                 .expect("checked held payload");
             effects.extend(send_expanded(state, payload));
         } else {
-            effects.extend(send_text(state, text));
+            effects.extend(send_text_with_policy(state, text, false));
         }
     }
     effects
@@ -12719,7 +12781,7 @@ fn opened_session(
 /// Put a held prompt back in the composer, with its attachments, ahead of anything typed
 /// since.
 fn return_held_prompt(state: &mut AppState, text: String) -> Vec<AppEffect> {
-    let display = if state
+    let (display, literal) = if state
         .held_attachments
         .front()
         .is_some_and(|payload| payload.expanded.display == text)
@@ -12733,9 +12795,9 @@ fn return_held_prompt(state: &mut AppState, text: String) -> Vec<AppEffect> {
             .attachments
             .chips
             .restore_pastes(&payload.expanded.display);
-        payload.expanded.display
+        (payload.expanded.display, payload.literal)
     } else {
-        text
+        (text, false)
     };
     state.draft = if state.draft.is_empty() {
         display
@@ -12744,7 +12806,7 @@ fn return_held_prompt(state: &mut AppState, text: String) -> Vec<AppEffect> {
     };
     state.caret = state.draft.len();
     state.attachment_epoch = state.attachment_epoch.wrapping_add(1);
-    vec![AppEffect::LoadDraft(state.draft.clone())]
+    vec![load_returned_draft(state.draft.clone(), literal)]
 }
 
 fn restore_failed_attachments(state: &mut AppState) -> Vec<AppEffect> {
@@ -12760,6 +12822,7 @@ fn restore_failed_attachments(state: &mut AppState) -> Vec<AppEffect> {
         {
             continue;
         }
+        let literal = payload.literal;
         state.attachments.chips.restore_payloads(payload.media);
         state
             .attachments
@@ -12778,7 +12841,7 @@ fn restore_failed_attachments(state: &mut AppState) -> Vec<AppEffect> {
         state.draft = payload.expanded.display;
         state.caret = state.draft.len();
         state.attachment_epoch = state.attachment_epoch.wrapping_add(1);
-        effects.push(AppEffect::LoadDraft(state.draft.clone()));
+        effects.push(load_returned_draft(state.draft.clone(), literal));
         return effects;
     }
     Vec::new()
@@ -12915,7 +12978,12 @@ fn submit_outcome(state: &mut AppState, id: String, outcome: ExecuteOutcome) -> 
     effects.extend(attachment_notices);
     effects.extend(restore_failed_attachments(state));
     if voice_stopped {
-        effects.retain(|effect| !matches!(effect, AppEffect::LoadDraft(_)));
+        effects.retain(|effect| {
+            !matches!(
+                effect,
+                AppEffect::LoadDraft(_) | AppEffect::LoadLiteralDraft(_)
+            )
+        });
     }
     effects.extend(remembered.or(returned).map(AppEffect::OfferDraft));
     effects
@@ -16471,6 +16539,17 @@ fn apply<S: Screen>(
                     );
                 }
             }
+            AppEffect::LoadLiteralDraft(text) => {
+                screen.load_literal_draft(&text);
+                if let Some((text, caret)) = screen.draft_snapshot() {
+                    redraw |= apply(
+                        state,
+                        AppMessage::DraftSynced { text, caret },
+                        screen,
+                        executor,
+                    );
+                }
+            }
             AppEffect::Attachment(effect) => match effect {
                 AttachmentEffect::EditDraft { range, text } => {
                     if let Some((text, caret)) = screen.edit_draft(range, &text) {
@@ -17398,12 +17477,12 @@ fn apply<S: Screen>(
             AppEffect::ReportSeatSidecar {
                 state: seat,
                 session_id,
-                prompt,
+                card,
                 updated_at_ms,
             } => screen.report_seat_sidecar(
                 seat,
                 session_id.as_deref(),
-                prompt.as_deref(),
+                card.as_deref(),
                 updated_at_ms,
             ),
             AppEffect::Alert(alert) => {
@@ -25075,6 +25154,7 @@ mod voice_ownership_tests {
                         reference_count: 0,
                     },
                     media: Vec::new(),
+                    literal: false,
                 },
             ),
         );

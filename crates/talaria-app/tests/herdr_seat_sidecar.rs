@@ -1,13 +1,22 @@
 //! Exercise the seat reporter against an isolated home, using the prompt cells
 //! from which the foreground terminal gets its approval and question choices.
 
+use hermes_client::channel::{Decoded, Generation, Inbound, decode_frame};
+use hermes_client::liveness::LinkEvent;
+use hermes_client::replay::Cursor;
 use serde_json::{Value, json};
 use std::fs::{self, File};
 use std::io::Read;
 use std::os::unix::fs::{MetadataExt, symlink};
 use std::path::{Path, PathBuf};
+use talaria_app::app::{AppEffect, AppMessage, AppState, update};
 use talaria_app::herdr::SeatSidecar;
-use talaria_core::session::{CellId, PromptCell, PromptKey, PromptKind, PromptState, SessionId};
+use talaria_app::prompts::{MaskedKind, MaskedRequestInfo};
+use talaria_app::sessions::{OpenedSession, SessionInfoSummary};
+use talaria_core::seat_status::SeatActiveCard;
+use talaria_core::session::{
+    CellId, PromptCell, PromptKey, PromptKind, PromptState, SessionId, SessionState,
+};
 use talaria_core::{BlockKind, SeatState};
 
 const SESSION: &str = "session-fixture";
@@ -298,4 +307,317 @@ fn refuses_a_link_at_the_seats_directory_or_the_record() {
         assert_eq!(fs::read(sentinel).unwrap(), b"untouched");
         assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 1);
     }
+}
+
+#[test]
+fn older_exiting_writer_does_not_unlink_newer_writers_sidecar() {
+    let home = tempfile::tempdir().unwrap();
+    let target = path(home.path(), "shared-seat");
+
+    let mut older = open(home.path(), "shared-seat");
+    report(&mut older, SeatState::Idle, None, 10);
+    assert_eq!(read(&target)["state"], "idle");
+
+    let mut newer = open(home.path(), "shared-seat");
+    report(&mut newer, SeatState::Working, None, 20);
+    assert_eq!(read(&target)["state"], "working");
+
+    // Older writer exits after replacement: newer writer's record must remain intact.
+    drop(older);
+    assert!(target.is_file());
+    assert_eq!(read(&target)["state"], "working");
+    assert_eq!(read(&target)["updated_at_ms"], 20);
+
+    // Newer writer exits cleanly: its own record is removed.
+    drop(newer);
+    assert!(!target.exists());
+}
+
+fn opened_session_from_snapshot(snapshot: Value) -> OpenedSession {
+    let decoded: hermes_contract::schemas::CanonicalSnapshot =
+        serde_json::from_value(snapshot).expect("valid snapshot json");
+    let state = SessionState::from_snapshot(decoded);
+    OpenedSession {
+        state,
+        session_id: SESSION.into(),
+        stored_session_id: SESSION.into(),
+        subscription_id: "sidecar-sub".into(),
+        info: SessionInfoSummary {
+            model: None,
+            provider: None,
+            cwd: None,
+            branch: None,
+        },
+        title: None,
+        cursor: Cursor {
+            replay_epoch: "epoch-1".into(),
+            last_sequence: 1,
+        },
+        revision: 1,
+        execution_generation: 1,
+        launch_notices: Vec::new(),
+        effort: None,
+    }
+}
+
+fn snapshot_with_approval(
+    prompt_id: &str,
+    description: &str,
+    choices: &[&str],
+    generation: i64,
+) -> Value {
+    json!({
+        "session_id": SESSION,
+        "stored_session_id": SESSION,
+        "subscription_id": "sidecar-sub",
+        "authority_epoch": 1,
+        "running": true,
+        "revision": 1,
+        "replay_epoch": "epoch-1",
+        "last_sequence": 1,
+        "execution_generation": generation,
+        "info": {"desktop_protocol": "1"},
+        "message_count": 0,
+        "messages": [],
+        "pending": [],
+        "prompts": [{
+            "prompt_id": prompt_id,
+            "kind": "approval",
+            "command": "rm -rf build",
+            "description": description,
+            "choices": choices,
+            "execution_generation": generation,
+        }],
+    })
+}
+
+fn sidecar_reports(effects: &[AppEffect]) -> Vec<(SeatState, Option<&SeatActiveCard>, u64)> {
+    effects
+        .iter()
+        .filter_map(|effect| match effect {
+            AppEffect::ReportSeatSidecar {
+                state,
+                card,
+                updated_at_ms,
+                ..
+            } => Some((*state, card.as_deref(), *updated_at_ms)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn decode_event(seq: u64, kind: &str, payload: Value) -> Inbound {
+    let frame = json!({
+        "jsonrpc": "2.0",
+        "method": "event",
+        "params": {
+            "admission_id": "turn-1",
+            "authority_epoch": 1,
+            "execution_generation": 1,
+            "payload": payload,
+            "replay_epoch": "epoch-1",
+            "seq": seq,
+            "session_id": SESSION,
+            "type": kind,
+        }
+    });
+    let Decoded::Inbound(item @ Inbound::Event(_)) = decode_frame(
+        Generation(1),
+        &serde_json::to_vec(&frame).unwrap(),
+        &mut |_| panic!("expected event"),
+    ) else {
+        panic!("expected event frame");
+    };
+    item
+}
+
+#[test]
+fn active_card_priority_matches_terminal_stack_and_refreshed_snapshot_rewrites_sidecar() {
+    let mut state = AppState::new("sidecar-priority-test");
+    state.seat_reporting = true;
+
+    // 1. Open session with an approval prompt -> sidecar reports Permission + approval card.
+    let effects = update(
+        &mut state,
+        AppMessage::Opened {
+            opened: opened_session_from_snapshot(snapshot_with_approval(
+                "approve-1",
+                "Initial approval",
+                &["deny", "once"],
+                1,
+            )),
+            notice: None,
+        },
+    );
+    let reports = sidecar_reports(&effects);
+    assert_eq!(reports.len(), 1);
+    assert_eq!(
+        reports[0].0,
+        SeatState::Blocked(Some(BlockKind::Permission))
+    );
+    let initial_decision = reports[0].1.expect("approval card").decision();
+    assert_eq!(initial_decision.prompt_id, "approve-1");
+    assert_eq!(initial_decision.options, ["once", "deny"]);
+
+    // 2. Refresh snapshot for SAME session + prompt_id with revised options & summary ->
+    //    sidecar MUST rewrite immediately with updated options and summary.
+    let effects = update(
+        &mut state,
+        AppMessage::Recovered(Ok(opened_session_from_snapshot(snapshot_with_approval(
+            "approve-1",
+            "Revised approval summary",
+            &["deny", "always", "once"],
+            1,
+        )))),
+    );
+    let reports = sidecar_reports(&effects);
+    assert_eq!(reports.len(), 1);
+    let revised_decision = reports[0].1.expect("revised approval card").decision();
+    assert_eq!(revised_decision.prompt_id, "approve-1");
+    assert!(
+        revised_decision
+            .summary
+            .contains("Revised approval summary")
+    );
+    assert_eq!(revised_decision.options, ["once", "always", "deny"]);
+
+    // 3. Refresh snapshot with same options/summary but higher execution_generation ->
+    //    sidecar MUST rewrite.
+    let effects = update(
+        &mut state,
+        AppMessage::Recovered(Ok(opened_session_from_snapshot(snapshot_with_approval(
+            "approve-1",
+            "Revised approval summary",
+            &["deny", "always", "once"],
+            2,
+        )))),
+    );
+    assert_eq!(sidecar_reports(&effects).len(), 1);
+
+    // 4. Live masked auth request arrives while approval is STILL open ->
+    //    PromptStack puts masked ahead of session prompts, so sidecar MUST switch to Auth!
+    let effects = update(
+        &mut state,
+        AppMessage::PromptDone {
+            events: Vec::new(),
+            notices: Vec::new(),
+            masked: Some(vec![MaskedRequestInfo {
+                id: "sudo-req-1".into(),
+                token: "tok-1".into(),
+                generation: 1,
+                instance_id: 1,
+                service_id: 1,
+                session_id: Some(SESSION.into()),
+                kind: MaskedKind::Sudo,
+                fields: vec![("prompt", "secret-prompt".into())],
+            }]),
+        },
+    );
+    let reports = sidecar_reports(&effects);
+    assert_eq!(reports.len(), 1);
+    assert_eq!(reports[0].0, SeatState::Blocked(Some(BlockKind::Auth)));
+    let auth_decision = reports[0].1.expect("masked auth card").decision();
+    assert_eq!(auth_decision.prompt_id, "sudo-req-1");
+    assert_eq!(auth_decision.masked, Some(true));
+    assert_eq!(auth_decision.value_redacted, Some(true));
+    assert_eq!(auth_decision.keystrokes, ["enter", "esc"]);
+
+    // 5. Connection card arrives while masked auth + approval are BOTH open ->
+    //    PromptStack puts connection cards first, so sidecar MUST switch to Connection!
+    let conn_event = decode_event(
+        2,
+        "connection.request",
+        json!({
+            "op_id": "conn-op-99",
+            "seq": 1,
+            "deadline_at": 1_700_000_090.0,
+            "timeout_seconds": 600,
+            "targets": [{
+                "action": "connect",
+                "kind": "connector",
+                "name": "github",
+                "state": "pending",
+            }],
+        }),
+    );
+    let effects = update(
+        &mut state,
+        AppMessage::Link(LinkEvent::Inbound {
+            item: conn_event,
+            replayed: false,
+        }),
+    );
+    let reports = sidecar_reports(&effects);
+    assert_eq!(reports.len(), 1);
+    assert_eq!(
+        reports[0].0,
+        SeatState::Blocked(Some(BlockKind::Permission))
+    );
+    let conn_decision = reports[0].1.expect("connection card").decision();
+    assert_eq!(conn_decision.prompt_id, "conn-op-99");
+    assert_eq!(conn_decision.options, ["approve", "skip", "continue"]);
+    assert_eq!(conn_decision.keystrokes, ["1", "2", "3", "enter", "esc"]);
+
+    // 6. Lone connection card (no prompts, no masked auth) -> non-null populated decision!
+    let mut lone = AppState::new("lone-connection-test");
+    lone.seat_reporting = true;
+    let _ = update(
+        &mut lone,
+        AppMessage::Opened {
+            opened: OpenedSession {
+                state: SessionState::empty(SessionId::new(SESSION)),
+                session_id: SESSION.into(),
+                stored_session_id: SESSION.into(),
+                subscription_id: "lone-sub".into(),
+                info: SessionInfoSummary {
+                    model: None,
+                    provider: None,
+                    cwd: None,
+                    branch: None,
+                },
+                title: None,
+                cursor: Cursor {
+                    replay_epoch: "epoch-1".into(),
+                    last_sequence: 0,
+                },
+                revision: 1,
+                execution_generation: 1,
+                launch_notices: Vec::new(),
+                effort: None,
+            },
+            notice: None,
+        },
+    );
+    let lone_event = decode_event(
+        1,
+        "connection.request",
+        json!({
+            "op_id": "conn-lone",
+            "seq": 1,
+            "deadline_at": 1_700_000_090.0,
+            "timeout_seconds": 600,
+            "targets": [{
+                "action": "connect",
+                "kind": "connector",
+                "name": "linear",
+                "state": "pending",
+            }],
+        }),
+    );
+    let effects = update(
+        &mut lone,
+        AppMessage::Link(LinkEvent::Inbound {
+            item: lone_event,
+            replayed: false,
+        }),
+    );
+    let reports = sidecar_reports(&effects);
+    assert_eq!(reports.len(), 1);
+    assert_eq!(
+        reports[0].0,
+        SeatState::Blocked(Some(BlockKind::Permission))
+    );
+    let lone_decision = reports[0].1.expect("lone connection card").decision();
+    assert_eq!(lone_decision.prompt_id, "conn-lone");
+    assert_eq!(lone_decision.options, ["approve", "skip", "continue"]);
 }
