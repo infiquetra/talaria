@@ -59,8 +59,8 @@ use talaria_core::models::{
 };
 use talaria_core::mutation::{Confirmation, MutationLedger, MutationOutcome, MutationRequest};
 use talaria_core::permissions::{
-    ApprovalSegmentText, CallFailure as PermissionsFailure, PermissionsEffect, PermissionsInput,
-    PermissionsState, hermes_command_finished, parse_permissions_command,
+    ApprovalSegmentText, CallFailure as PermissionsFailure, PermissionsCommand, PermissionsEffect,
+    PermissionsInput, PermissionsState, hermes_command_finished, parse_permissions_command,
 };
 use talaria_core::profiles::{ProfilesEffect, ProfilesInput, ProfilesState, ProfilesView, RawEdit};
 use talaria_core::providers::{ProvidersEffect, ProvidersInput, ProvidersState, ProvidersView};
@@ -7320,6 +7320,14 @@ pub(crate) fn permissions(state: &mut AppState, input: PermissionsInput) -> Vec<
             effect => Some(AppEffect::Permissions(effect)),
         })
         .collect();
+    if let Some(opened) = state.opened.as_mut()
+        && let Some(perms) = state.permissions.as_ref()
+        && perms.session_id() == Some(opened.session_id.as_str())
+    {
+        opened
+            .state
+            .set_approval_mode(*perms.profile(), *perms.session_off());
+    }
     if let Some((session_id, sent)) = bypass {
         effects.extend(automation_event(
             state,
@@ -7340,6 +7348,20 @@ pub(crate) fn permissions(state: &mut AppState, input: PermissionsInput) -> Vec<
 /// `/permissions`: a parsed command goes to the reducer; anything else prints the usage line.
 fn permissions_command(state: &mut AppState, argument: &str) -> Vec<AppEffect> {
     match parse_permissions_command(argument) {
+        Ok(PermissionsCommand::Log) => {
+            let _ = permissions(
+                state,
+                PermissionsInput::Command {
+                    command: PermissionsCommand::Log,
+                    now: Instant::now(),
+                },
+            );
+            let text = match state.opened.as_ref().filter(|_| !state.session_gone) {
+                Some(opened) => opened.state.permissions_log(),
+                None => "No session is open, so there is no permissions log to show.".to_owned(),
+            };
+            vec![notice_lines(&text)]
+        }
         Ok(command) => permissions(
             state,
             PermissionsInput::Command {
@@ -25909,6 +25931,117 @@ mod workflow_agent_session_tests {
                 AppEffect::Interrupt(_) | AppEffect::Send(_) | AppEffect::Queue(_)
             )),
             "{sent:?}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod permissions_log_app_tests {
+    use super::*;
+    use talaria_core::permissions::{ApprovalMode, PermissionsInput};
+
+    #[test]
+    fn permissions_log_makes_no_gateway_calls_and_tracks_confirmed_modes() {
+        let mut state = AppState::new("perm-log");
+        // Without an open session, `/permissions log` emits only a local notice and no RPCs.
+        let no_session = permissions_command(&mut state, "log");
+        assert!(
+            no_session
+                .iter()
+                .all(|effect| matches!(effect, AppEffect::CommitLines(_))),
+            "{no_session:?}"
+        );
+
+        let opened = OpenedSession {
+            state: SessionState::empty(SessionId::new("sess-log")),
+            session_id: "sess-log".into(),
+            stored_session_id: "sess-log".into(),
+            subscription_id: "sub-1".into(),
+            title: None,
+            revision: 0,
+            execution_generation: 1,
+            launch_notices: Vec::new(),
+            effort: None,
+            info: SessionInfoSummary {
+                model: None,
+                provider: None,
+                cwd: Some("/work/proj".into()),
+                branch: None,
+            },
+            cursor: Cursor {
+                replay_epoch: "epoch-1".into(),
+                last_sequence: 0,
+            },
+        };
+        let _ = opened_session(&mut state, opened, None);
+
+        // Confirm session approvals off via the permissions reducer and verify it syncs into SessionState.
+        let _ = permissions(
+            &mut state,
+            PermissionsInput::SessionOffRead {
+                session_id: "sess-log".into(),
+                generation: 1,
+                result: Ok(true),
+            },
+        );
+        let effects = permissions_command(&mut state, "log");
+        assert!(
+            effects
+                .iter()
+                .all(|effect| matches!(effect, AppEffect::CommitLines(_))),
+            "must make zero gateway calls: {effects:?}"
+        );
+        let joined: String = effects
+            .into_iter()
+            .filter_map(|effect| match effect {
+                AppEffect::CommitLines(lines) => Some(lines.join("\n")),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let lower = joined.to_lowercase();
+        assert!(
+            lower.contains("--yolo") && lower.contains("gateway"),
+            "{joined}"
+        );
+        assert!(lower.contains("session approvals off"), "{joined}");
+        assert_eq!(
+            state
+                .permissions
+                .as_ref()
+                .map(|p| (*p.profile(), *p.session_off())),
+            Some((
+                talaria_core::permissions::Reading::NotRead,
+                talaria_core::permissions::Reading::Known(true)
+            ))
+        );
+
+        // Confirm profile mode too.
+        let _ = permissions(
+            &mut state,
+            PermissionsInput::ProfileModeRead {
+                generation: 0,
+                result: Ok(ApprovalMode::Manual),
+            },
+        );
+        let effects = permissions_command(&mut state, "log");
+        assert!(
+            effects
+                .iter()
+                .all(|effect| matches!(effect, AppEffect::CommitLines(_))),
+            "{effects:?}"
+        );
+        let joined: String = effects
+            .into_iter()
+            .filter_map(|effect| match effect {
+                AppEffect::CommitLines(lines) => Some(lines.join("\n")),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            joined.to_lowercase().contains("profile approvals manual"),
+            "{joined}"
         );
     }
 }

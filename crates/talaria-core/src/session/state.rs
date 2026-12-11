@@ -179,6 +179,7 @@ pub struct SessionState {
     /// Issue 232. Queue and steer. Empty until a snapshot or fanout is applied.
     pub queue: crate::queue::QueueState,
     pub(crate) background: BackgroundWork,
+    pub(crate) safety_log: super::safety_log::SafetyLog,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -234,6 +235,7 @@ impl SessionState {
             history_truncated: false,
             queue: crate::queue::QueueState::default(),
             background: BackgroundWork::default(),
+            safety_log: super::safety_log::SafetyLog::default(),
         }
     }
 
@@ -292,6 +294,28 @@ impl SessionState {
     /// Background processes and detached tasks, to change.
     pub fn background_mut(&mut self) -> &mut BackgroundWork {
         &mut self.background
+    }
+
+    /// Update the client-tracked approval readings for this session and record confirmed
+    /// mode transitions in the in-memory safety log.
+    pub fn set_approval_mode(
+        &mut self,
+        profile: crate::permissions::Reading<crate::permissions::ApprovalMode>,
+        session_off: crate::permissions::Reading<bool>,
+    ) {
+        self.safety_log.set_approval_mode(profile, session_off);
+    }
+
+    /// In-memory per-session approval provenance and mode log.
+    #[must_use]
+    pub fn safety_log(&self) -> &super::safety_log::SafetyLog {
+        &self.safety_log
+    }
+
+    /// Rendered `/permissions log` text for this session, beginning with the disclosure header.
+    #[must_use]
+    pub fn permissions_log(&self) -> String {
+        self.safety_log.render()
     }
 
     /// Insert one final cell at [`Self::final_prefix_len`], so it commits at once even while a

@@ -222,7 +222,7 @@ fn no_contrast_warnings() {
 
 #[test]
 fn every_token_resolves() {
-    assert_eq!(catalogue().len(), 332);
+    assert_eq!(catalogue().len(), 333);
     for id in BUILTIN_THEMES {
         let file = builtin_theme(id);
         let resolved = theme::resolve_with_theme_file(

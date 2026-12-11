@@ -32,6 +32,9 @@ pub struct ToolView {
     /// What a question row restored from history asked, and the answers it records. Empty for
     /// every other cell, a live question included: its prompt cell already shows both.
     pub questions: Vec<AskedQuestion>,
+    /// Concise approval provenance note when Hermes reported one on `tool.complete` or when a
+    /// terminal command ran while approvals were confirmed off.
+    pub provenance: Option<String>,
 }
 
 /// One question a restored question row asked.
@@ -488,6 +491,24 @@ fn asked_questions(cell: &ToolCell, parsed: Option<&Parsed>) -> Vec<AskedQuestio
         .collect()
 }
 
+fn provenance_of(cell: &ToolCell, parsed: Option<&Parsed>) -> Option<String> {
+    let map = parsed?.object.as_ref()?;
+    if let Some(raw) = map.get("approval").and_then(Value::as_str)
+        && let Some(formatted) = super::safety_log::format_wire_provenance(raw)
+    {
+        return Some(formatted);
+    }
+    if cell.status != ToolStatus::Unknown
+        && let Some(tag) = map
+            .get(super::safety_log::INTERNAL_APPROVAL_MODE_KEY)
+            .and_then(Value::as_str)
+        && let Some(source) = super::safety_log::ApprovalsOffSource::from_tag(tag)
+    {
+        return Some(source.provenance_line().to_owned());
+    }
+    None
+}
+
 /// Derive the view. Issue 221.
 #[must_use]
 pub fn tool_view(cell: &ToolCell) -> ToolView {
@@ -533,6 +554,7 @@ pub fn tool_view(cell: &ToolCell) -> ToolView {
         ToolStatus::Failed => failed_outcome(parsed.as_ref().unwrap_or(&Parsed::default())),
     };
     let questions = asked_questions(cell, parsed.as_ref());
+    let provenance = provenance_of(cell, parsed.as_ref());
     ToolView {
         title,
         subject,
@@ -543,6 +565,7 @@ pub fn tool_view(cell: &ToolCell) -> ToolView {
         diff,
         quiet,
         questions,
+        provenance,
     }
 }
 

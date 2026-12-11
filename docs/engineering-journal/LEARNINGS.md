@@ -2,6 +2,31 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-11 — Strip internal provenance keys on ingress and update all theme pin suites together
+
+**Evidence.** Adding the `tool.provenance` theme element and client-tracked approvals-off receipt
+provenance for `#840` required updating `catalogue.txt`, `docs/theme-tokens.md`, `legacy.rs`,
+`surfaces.rs`, and four pinned count/surface suites (`theme_file_catalogue.rs`, `theme_builtin.rs`,
+`theme_file_surfaces.rs`, `theme_file_depth.rs`). The anti-spoofing regression
+`wire_cannot_spoof_internal_approvals_off_marker_or_trigger_non_shell_provenance` in
+[`safety_log.rs`](../../crates/talaria-core/tests/integration/safety_log.rs) verifies that a wire
+`tool.complete` payload cannot forge client-tracked approvals-off provenance.
+
+**Mechanism.** `talaria_app::theme_file::parse` validates element names against `catalogue.txt`,
+which is pinned 1-to-1 against `docs/theme-tokens.md` and hardcoded counts across `talaria-app` and
+`talaria-tui`; concrete inline bindings in `surfaces.rs` are similarly pinned by exhaustive
+`ToolTheme` destructuring and exact binding counts in both `theme_file_surfaces.rs` and
+`theme_file_depth.rs`. In `talaria-core`, carrying confirmed approvals-off metadata on `ToolCell`
+results without widening `ToolCell` is safe only when [`reducer.rs`](../../crates/talaria-core/src/session/reducer.rs)
+strips any wire-supplied copy of the internal key before inspecting or writing it and
+[`tool_view.rs`](../../crates/talaria-core/src/session/tool_view.rs) ignores that key on restored
+snapshot rows (`ToolStatus::Unknown`).
+
+**Generalizable rule.** When adding a bound public theme element, update the catalogue,
+`docs/theme-tokens.md`, `legacy.rs`, `surfaces.rs`, and all four theme pin suites together; when
+attaching client-derived metadata to a wire JSON payload, strip any untrusted wire copy on ingress
+and ignore it on restored snapshot cells.
+
 ## 2026-12-08 — Save helper model assignments one at a time
 
 **Evidence.** The model roles page stayed on `Applying...` after two assignments requested

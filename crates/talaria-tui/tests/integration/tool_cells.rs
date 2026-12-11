@@ -890,3 +890,37 @@ fn counts_are_marked_partial_when_hermes_omitted_diff_lines() {
     let lines = tool_lines(&whole, &options(100));
     assert_eq!(row(&lines[0]), "⏺ Write big.txt  ✓ +1 -1");
 }
+
+#[test]
+fn full_detail_and_no_color_render_provenance_cleanly() {
+    let note = "Command was flagged (fixture) and auto-approved by smart approval.";
+    let mut tool = cell("terminal", ToolStatus::Succeeded);
+    tool.result = Some(json!({"output": "ok", "approval": note}).to_string());
+
+    let mut full = options(60);
+    full.detail = Detail::Full;
+    let lines = tool_lines(&tool, &full);
+    let text = rows(&lines).join("\n");
+    assert!(text.contains("Approval"), "{text}");
+    assert!(text.contains("Auto-approved by smart approval"), "{text}");
+    assert!(
+        lines.iter().all(|line| line.width() <= 60),
+        "wrapped within 60 columns: {lines:?}"
+    );
+
+    let mut plain = options(60);
+    plain.color = false;
+    let plain_lines = tool_lines(&tool, &plain);
+    let plain_text = rows(&plain_lines).join("\n");
+    assert!(
+        plain_text.contains("Auto-approved by smart approval"),
+        "{plain_text}"
+    );
+    assert!(
+        plain_lines
+            .iter()
+            .flat_map(|line| line.spans.iter())
+            .all(|span| span.style.fg.is_none() && span.style.bg.is_none()),
+        "NO_COLOR strips all color fields"
+    );
+}

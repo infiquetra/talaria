@@ -1,11 +1,13 @@
 //! The pure transition.
 
+use super::safety_log::{ApprovalsOffSource, INTERNAL_APPROVAL_MODE_KEY, format_wire_provenance};
 use super::text::{
     remove_whitespace, strip_terminal_escapes, text_after_non_whitespace, trim_leading_breaks,
 };
 use super::{
-    AssistantCell, Cell, Effect, Event, NoticeKind, NoticeRow, ReasoningCell, SessionState,
-    StatusNote, TodoState, ToolCell, ToolProgress, ToolStatus, TurnOutcome, TurnState,
+    AssistantCell, Cell, Effect, Event, NoticeKind, NoticeRow, PromptCell, PromptKey, PromptKind,
+    PromptState, ReasoningCell, SessionState, Settlement, StatusNote, TodoState, ToolCell,
+    ToolProgress, ToolStatus, TurnOutcome, TurnState,
 };
 use hermes_contract::events::Notification;
 use serde_json::Value;
@@ -198,7 +200,12 @@ pub fn update(state: &mut SessionState, event: Event) -> Vec<Effect> {
             let produced = crate::background::update(state.background_mut(), event.clone());
             fold_background(state, produced)
         }
-        _ => super::prompts::apply(state, &event),
+        _ => {
+            let before = approval_apply_snapshot(state, &event);
+            let effects = super::prompts::apply(state, &event);
+            record_approval_apply(state, &event, before);
+            effects
+        }
     };
     state.advance_prefix();
     effects
@@ -619,9 +626,21 @@ fn session(
                 state.seal_assistant();
                 state.seal_reasoning();
             }
-            super::prompts::session(state, name, payload)
+            let settled_before = if name == "approval.settled" {
+                approval_settled_snapshot(state, payload)
+            } else {
+                None
+            };
+            super::prompts::session(state, name, payload);
+            if let Some(before) = settled_before {
+                record_approval_settled(state, before);
+            }
         }
-        "approval.cancelled" => super::prompts::cancel_approvals(state, payload),
+        "approval.cancelled" => {
+            let open_before = open_approval_snapshots(state);
+            super::prompts::cancel_approvals(state, payload);
+            record_approvals_cancelled(state, open_before, payload["reason"].as_str());
+        }
         "error" => {
             if let Some(text) = payload["message"].as_str() {
                 state.notice(NoticeKind::Error, text.to_owned(), None);
@@ -922,6 +941,8 @@ fn tool(state: &mut SessionState, name: &str, payload: &Value) {
     if name != "tool.complete" {
         return;
     }
+    let confirmed_off = state.safety_log.confirmed_approvals_off();
+    let mut completed_tool: Option<(String, Option<String>)> = None;
     if let Cell::Tool(cell) = &mut state.cells[index] {
         if cell.status != ToolStatus::Running {
             return;
@@ -943,12 +964,231 @@ fn tool(state: &mut SessionState, name: &str, payload: &Value) {
             cell.labels = payload["labels"].as_array().cloned().unwrap_or_default();
         }
         cell.summary = string(payload, "summary");
-        cell.result = string(payload, "result");
+        let (sanitized_result, wire_provenance, used_approvals_off) =
+            process_tool_result(string(payload, "result"), &cell.name, confirmed_off);
+        cell.result = sanitized_result;
         cell.duration_s = payload["duration_s"].as_f64();
         cell.diff = payload["inline_diff"]
             .as_str()
             .map(strip_terminal_escapes)
             .filter(|text| !text.trim().is_empty());
+        if wire_provenance.is_some() || used_approvals_off {
+            let subject = super::tool_view::tool_view(cell)
+                .subject
+                .unwrap_or_else(|| cell.tool_id.clone());
+            completed_tool = Some((subject, wire_provenance));
+        }
+    }
+    if let Some((subject, wire_provenance)) = completed_tool {
+        if let Some(provenance) = wire_provenance {
+            state
+                .safety_log
+                .record_tool_provenance(&subject, &provenance);
+        } else if let Some(source) = confirmed_off {
+            state.safety_log.record_tool_approvals_off(&subject, source);
+        }
+    }
+}
+
+fn process_tool_result(
+    raw_result: Option<String>,
+    tool_name: &str,
+    confirmed_off: Option<ApprovalsOffSource>,
+) -> (Option<String>, Option<String>, bool) {
+    let Some(text) = raw_result else {
+        let used_off = tool_name == "terminal" && confirmed_off.is_some();
+        return (None, None, used_off);
+    };
+    let Ok(Value::Object(mut map)) = serde_json::from_str::<Value>(&text) else {
+        let used_off = tool_name == "terminal" && confirmed_off.is_some();
+        return (Some(text), None, used_off);
+    };
+    let stripped = map.remove(INTERNAL_APPROVAL_MODE_KEY).is_some();
+    let wire_provenance = map
+        .get("approval")
+        .and_then(Value::as_str)
+        .and_then(format_wire_provenance);
+    if wire_provenance.is_some() {
+        let out = if stripped {
+            serde_json::to_string(&Value::Object(map)).unwrap_or(text)
+        } else {
+            text
+        };
+        return (Some(out), wire_provenance, false);
+    }
+    if tool_name == "terminal"
+        && let Some(source) = confirmed_off
+    {
+        map.insert(
+            INTERNAL_APPROVAL_MODE_KEY.to_owned(),
+            Value::String(source.as_tag().to_owned()),
+        );
+        let out = serde_json::to_string(&Value::Object(map)).unwrap_or(text);
+        return (Some(out), None, true);
+    }
+    let out = if stripped {
+        serde_json::to_string(&Value::Object(map)).unwrap_or(text)
+    } else {
+        text
+    };
+    (Some(out), None, false)
+}
+
+fn prompt_label(prompt: &PromptCell) -> String {
+    prompt
+        .command
+        .as_deref()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .or_else(|| {
+            prompt
+                .description
+                .as_deref()
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+        })
+        .unwrap_or(prompt.key.prompt_id.as_str())
+        .to_owned()
+}
+
+fn prompt_ref<'a>(state: &'a SessionState, key: &PromptKey) -> Option<&'a PromptCell> {
+    let index = *state.prompts.get(key)?;
+    match state.cells.get(index)? {
+        Cell::Prompt(prompt) => Some(prompt),
+        _ => None,
+    }
+}
+
+struct ApprovalBefore {
+    key: PromptKey,
+    command: String,
+    state: PromptState,
+}
+
+fn approval_apply_snapshot(state: &SessionState, event: &Event) -> Option<ApprovalBefore> {
+    let key = match event {
+        Event::AnswerAccepted { key } | Event::AnswerAlreadyResolved { key } => key,
+        _ => return None,
+    };
+    let prompt = prompt_ref(state, key)?;
+    if prompt.kind != PromptKind::Approval {
+        return None;
+    }
+    Some(ApprovalBefore {
+        key: key.clone(),
+        command: prompt_label(prompt),
+        state: prompt.state.clone(),
+    })
+}
+
+fn record_approval_apply(state: &mut SessionState, event: &Event, before: Option<ApprovalBefore>) {
+    let Some(before) = before else {
+        return;
+    };
+    let Some(after) = prompt_ref(state, &before.key) else {
+        return;
+    };
+    match event {
+        Event::AnswerAccepted { .. }
+            if after.sealed
+                && matches!(after.state, PromptState::Settled(Settlement::Answered(_))) =>
+        {
+            let choice = match &before.state {
+                PromptState::Answering(choice)
+                | PromptState::Settled(Settlement::Answered(choice)) => choice.as_str(),
+                _ => match &after.state {
+                    PromptState::Settled(Settlement::Answered(choice)) => choice.as_str(),
+                    _ => return,
+                },
+            };
+            let choice = choice.to_owned();
+            state
+                .safety_log
+                .record_card_local(&before.key, &before.command, &choice);
+        }
+        Event::AnswerAlreadyResolved { .. }
+            if after.sealed
+                && matches!(after.state, PromptState::Settled(Settlement::Elsewhere)) =>
+        {
+            state
+                .safety_log
+                .record_card_elsewhere(&before.key, &before.command);
+        }
+        _ => {}
+    }
+}
+
+fn approval_settled_snapshot(state: &SessionState, payload: &Value) -> Option<ApprovalBefore> {
+    let key = payload["prompt_id"]
+        .as_str()
+        .zip(payload["execution_generation"].as_i64())
+        .map(|(id, generation)| PromptKey {
+            session_id: state.session_id.clone(),
+            prompt_id: id.to_owned(),
+            execution_generation: generation,
+        })?;
+    let prompt = prompt_ref(state, &key)?;
+    if prompt.kind != PromptKind::Approval {
+        return None;
+    }
+    Some(ApprovalBefore {
+        key,
+        command: prompt_label(prompt),
+        state: prompt.state.clone(),
+    })
+}
+
+fn record_approval_settled(state: &mut SessionState, before: ApprovalBefore) {
+    let Some(after) = prompt_ref(state, &before.key) else {
+        return;
+    };
+    match (&before.state, &after.state) {
+        (PromptState::Open, PromptState::Settled(Settlement::Elsewhere)) => {
+            state
+                .safety_log
+                .record_card_elsewhere(&before.key, &before.command);
+        }
+        (PromptState::Answering(choice), PromptState::Settled(Settlement::Answered(_)))
+            if after.sealed =>
+        {
+            let choice = choice.clone();
+            state
+                .safety_log
+                .record_card_local(&before.key, &before.command, &choice);
+        }
+        _ => {}
+    }
+}
+
+fn open_approval_snapshots(state: &SessionState) -> Vec<(PromptKey, String)> {
+    state
+        .cells
+        .iter()
+        .filter_map(|cell| match cell {
+            Cell::Prompt(prompt)
+                if prompt.kind == PromptKind::Approval
+                    && matches!(prompt.state, PromptState::Open | PromptState::Answering(_)) =>
+            {
+                Some((prompt.key.clone(), prompt_label(prompt)))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn record_approvals_cancelled(
+    state: &mut SessionState,
+    open_before: Vec<(PromptKey, String)>,
+    reason: Option<&str>,
+) {
+    for (key, command) in open_before {
+        if prompt_ref(state, &key)
+            .is_some_and(|prompt| matches!(prompt.state, PromptState::Settled(_)))
+        {
+            state
+                .safety_log
+                .record_card_withdrawn(&key, &command, reason);
+        }
     }
 }
 

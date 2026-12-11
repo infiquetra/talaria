@@ -12,7 +12,8 @@ use crate::commands::CommandOutcome;
 use crate::session::NoticeKind;
 
 /// The usage line shown for a `/permissions` line that does not parse.
-const USAGE: &str = "Usage: /permissions [manual | smart | off | session off | session default]";
+const USAGE: &str =
+    "Usage: /permissions [log | manual | smart | off | session off | session default]";
 
 /// How long a first `/permissions off` stays open for its confirming repeat.
 const OFF_CONFIRM_WINDOW: Duration = Duration::from_secs(30);
@@ -88,6 +89,8 @@ pub struct ApprovalSegmentText {
 pub enum PermissionsCommand {
     /// Show both settings.
     Show,
+    /// Show the per-session approval provenance and mode log.
+    Log,
     /// Set the profile's mode for every session of the profile.
     Profile(ApprovalMode),
     /// Approvals off for this session only.
@@ -102,6 +105,7 @@ pub fn parse_permissions_command(args: &str) -> Result<PermissionsCommand, Strin
     let words: Vec<&str> = lowered.split_whitespace().collect();
     match words.as_slice() {
         [] => Ok(PermissionsCommand::Show),
+        ["log"] => Ok(PermissionsCommand::Log),
         ["session", "off"] => Ok(PermissionsCommand::SessionOff),
         ["session", "default"] => Ok(PermissionsCommand::SessionDefault),
         [word] => ApprovalMode::parse(word)
@@ -396,9 +400,19 @@ impl PermissionsState {
         }
     }
 
+    /// The profile approval-mode reading.
+    pub fn profile(&self) -> &Reading<ApprovalMode> {
+        &self.profile
+    }
+
     /// The session-bypass reading.
     pub fn session_off(&self) -> &Reading<bool> {
         &self.session_off
+    }
+
+    /// The foreground session id currently tracked, if any.
+    pub fn session_id(&self) -> Option<&str> {
+        self.session_id.as_deref()
     }
 
     fn apply(
@@ -719,6 +733,7 @@ impl PermissionsState {
                 let text = self.show_text(key);
                 notice(effects, NoticeKind::System, text);
             }
+            PermissionsCommand::Log => {}
             PermissionsCommand::SessionOff => self.session_command(true, effects),
             PermissionsCommand::SessionDefault => self.session_command(false, effects),
             PermissionsCommand::Profile(mode) => self.profile_command(mode, now, effects),
