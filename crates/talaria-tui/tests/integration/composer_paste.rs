@@ -463,3 +463,116 @@ fn probe_decrqm_2004_gates_csi_u_auto_bypass_and_retains_fallback_when_unconfirm
         assert_eq!(rig.composer.text(), "line one\nline two");
     }
 }
+
+#[test]
+fn reacquire_after_external_editor_refreshes_keyboard_enhancement_and_bracketed_paste() {
+    use crate::support::ByteSink;
+    use talaria_tui::composer::PasteBurstMode;
+    use talaria_tui::terminal::{InlineTerminal, RestoreLink, parse_probe_reply_full};
+
+    const FLAGS_PUSH: &[u8] = b"\x1b[>1u";
+    const FLAGS_POP: &[u8] = b"\x1b[<1u";
+
+    // Startup probe confirms BOTH enhanced keys (CSI u) AND bracketed paste (DECRQM 2004).
+    let (startup, complete) = parse_probe_reply_full(b"\x1b[?1u\x1b[?2004;2$y\x1b[?62;c");
+    assert!(complete);
+    assert!(startup.reply.caps.keyboard_enhancement);
+    assert!(startup.bracketed_paste);
+
+    let sink = ByteSink::default();
+    let mut term = InlineTerminal::new(
+        sink.clone(),
+        (80, 24),
+        2,
+        startup.reply,
+        RestoreLink::detached(),
+    )
+    .expect("terminal");
+    term.set_bracketed_paste_supported(startup.bracketed_paste);
+    let startup_bytes = sink.take();
+    assert!(
+        startup_bytes
+            .windows(FLAGS_PUSH.len())
+            .any(|w| w == FLAGS_PUSH),
+        "startup should push enhanced keyboard flags when confirmed"
+    );
+
+    let mut rig = Rig::new();
+    rig.composer
+        .set_keyboard_enhancement(term.caps().keyboard_enhancement);
+    rig.composer
+        .set_bracketed_paste(term.bracketed_paste_active());
+    rig.composer.set_paste_burst_mode(PasteBurstMode::Auto);
+    assert!(
+        !rig.composer.paste_burst_enabled(),
+        "bypass enabled at startup when both CSI u and bracketed paste are confirmed"
+    );
+
+    // Release terminal for external editor (Ctrl+G): pops enhanced keyboard flags.
+    term.release().expect("release");
+    let release_bytes = sink.take();
+    assert!(
+        release_bytes
+            .windows(FLAGS_POP.len())
+            .any(|w| w == FLAGS_POP),
+        "release must pop startup enhanced keyboard flags"
+    );
+
+    // Second probe on reacquire confirms ONLY bracketed paste (no CSI u reply).
+    let (second, complete2) = parse_probe_reply_full(b"\x1b[?2004;2$y\x1b[?62;c");
+    assert!(complete2);
+    assert!(!second.reply.caps.keyboard_enhancement);
+    assert!(second.bracketed_paste);
+
+    let mut bracketed = false;
+    term.reacquire(&mut || {
+        bracketed = second.bracketed_paste;
+        Ok(second.reply)
+    })
+    .expect("reacquire");
+    term.set_bracketed_paste_supported(bracketed);
+    let reacquire_bytes = sink.take();
+    assert!(
+        !reacquire_bytes
+            .windows(FLAGS_PUSH.len())
+            .any(|w| w == FLAGS_PUSH),
+        "reacquire must NOT push enhanced keyboard flags when the second probe dropped CSI u: {reacquire_bytes:?}"
+    );
+    assert!(!term.caps().keyboard_enhancement);
+    assert!(term.bracketed_paste_active());
+
+    // Mirror `run.rs::take_terminal`: refresh both composer capability inputs from terminal.
+    rig.composer
+        .set_keyboard_enhancement(term.caps().keyboard_enhancement);
+    rig.composer
+        .set_bracketed_paste(term.bracketed_paste_active());
+    assert!(
+        rig.composer.paste_burst_enabled(),
+        "dropping CSI u on reacquire must re-enable paste-burst fallback under auto"
+    );
+
+    // Rapid two-line input ("first\rsecond") must stay in the draft and NEVER submit "first".
+    rig.burst("first");
+    rig.now += Duration::from_millis(1);
+    let enter = keys("enter").remove(0);
+    let outcome = rig.composer.handle_key(enter, idle(), rig.now);
+    assert_ne!(
+        outcome,
+        ComposerOutcome::Submit("first".to_owned()),
+        "stale enhanced-keys must not cause Enter to submit line 1 after editor return"
+    );
+    rig.burst("second");
+    rig.advance(10);
+    let _ = rig.tick();
+    assert_eq!(rig.composer.text(), "first\nsecond");
+
+    // Clean restore must NOT emit a stray FLAGS_POP since reacquire did not push enhanced keys.
+    term.restore().expect("restore");
+    let restore_bytes = sink.take();
+    assert!(
+        !restore_bytes
+            .windows(FLAGS_POP.len())
+            .any(|w| w == FLAGS_POP),
+        "restore must not pop enhanced keyboard flags when reacquire left them off: {restore_bytes:?}"
+    );
+}

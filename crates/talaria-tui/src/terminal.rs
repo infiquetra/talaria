@@ -862,6 +862,9 @@ fn minimal_restore(clear_status: bool, clear_progress: bool, open_zone: u8) -> V
 #[derive(Default)]
 struct SharedRestoreState {
     state: Mutex<RestoreState>,
+    /// Published atomically on every restore path — including `restore_on_panic`'s nonblocking
+    /// `WouldBlock` fallback — so in-flight terminal writers always observe a claimed restore.
+    restore_claimed: AtomicBool,
     /// Kept outside the mutex so a panic can clear status while that mutex is held.
     status_written: AtomicBool,
     /// Kept outside the mutex so a panic can clear `OSC 9;4` progress while that mutex is held.
@@ -890,13 +893,18 @@ impl RestoreLink {
             .unwrap_or_else(PoisonError::into_inner)
     }
 
+    fn is_restore_claimed(&self) -> bool {
+        self.shared.restore_claimed.load(Ordering::SeqCst)
+    }
+
     /// Mark the restore as done and return the state to write it from, unless it was already
     /// done or there is nothing to restore.
-    fn claim(state: &mut RestoreState) -> Option<RestoreState> {
+    fn claim(&self, state: &mut RestoreState) -> Option<RestoreState> {
         if state.restored || !state.active {
             return None;
         }
         state.restored = true;
+        self.shared.restore_claimed.store(true, Ordering::SeqCst);
         Some(*state)
     }
 
@@ -904,10 +912,10 @@ impl RestoreLink {
     pub fn restore_into(&self, w: &mut dyn io::Write) -> io::Result<bool> {
         let claimed = {
             let mut state = self.lock();
-            Self::claim(&mut state).map(|snapshot| {
-                let clear_status = self.shared.status_written.load(Ordering::SeqCst);
-                let clear_progress = self.shared.progress_written.load(Ordering::SeqCst);
-                let open_zone = self.shared.open_zone.load(Ordering::SeqCst);
+            self.claim(&mut state).map(|snapshot| {
+                let clear_status = self.shared.status_written.swap(false, Ordering::SeqCst);
+                let clear_progress = self.shared.progress_written.swap(false, Ordering::SeqCst);
+                let open_zone = self.shared.open_zone.swap(ZONE_NONE, Ordering::SeqCst);
                 (snapshot, clear_status, clear_progress, open_zone)
             })
         };
@@ -920,15 +928,6 @@ impl RestoreLink {
             clear_progress,
             open_zone,
         ))?;
-        if clear_status {
-            self.shared.status_written.store(false, Ordering::SeqCst);
-        }
-        if clear_progress {
-            self.shared.progress_written.store(false, Ordering::SeqCst);
-        }
-        if open_zone != ZONE_NONE {
-            self.shared.open_zone.store(ZONE_NONE, Ordering::SeqCst);
-        }
         w.flush()?;
         Ok(true)
     }
@@ -936,55 +935,32 @@ impl RestoreLink {
     /// The panic hook's restore. True when it wrote something.
     pub fn restore_on_panic(&self, w: &mut dyn io::Write) -> bool {
         let plan = match self.shared.state.try_lock() {
-            Ok(mut state) => Self::claim(&mut state).map(|snapshot| {
-                let clear_status = self.shared.status_written.load(Ordering::SeqCst);
-                let clear_progress = self.shared.progress_written.load(Ordering::SeqCst);
-                let open_zone = self.shared.open_zone.load(Ordering::SeqCst);
-                (
-                    restore_sequence(&snapshot, clear_status, clear_progress, open_zone),
-                    clear_status,
-                    clear_progress,
-                    open_zone,
-                )
+            Ok(mut state) => self.claim(&mut state).map(|snapshot| {
+                let clear_status = self.shared.status_written.swap(false, Ordering::SeqCst);
+                let clear_progress = self.shared.progress_written.swap(false, Ordering::SeqCst);
+                let open_zone = self.shared.open_zone.swap(ZONE_NONE, Ordering::SeqCst);
+                restore_sequence(&snapshot, clear_status, clear_progress, open_zone)
             }),
             Err(TryLockError::Poisoned(state)) => {
-                Self::claim(&mut state.into_inner()).map(|snapshot| {
-                    let clear_status = self.shared.status_written.load(Ordering::SeqCst);
-                    let clear_progress = self.shared.progress_written.load(Ordering::SeqCst);
-                    let open_zone = self.shared.open_zone.load(Ordering::SeqCst);
-                    (
-                        restore_sequence(&snapshot, clear_status, clear_progress, open_zone),
-                        clear_status,
-                        clear_progress,
-                        open_zone,
-                    )
+                self.claim(&mut state.into_inner()).map(|snapshot| {
+                    let clear_status = self.shared.status_written.swap(false, Ordering::SeqCst);
+                    let clear_progress = self.shared.progress_written.swap(false, Ordering::SeqCst);
+                    let open_zone = self.shared.open_zone.swap(ZONE_NONE, Ordering::SeqCst);
+                    restore_sequence(&snapshot, clear_status, clear_progress, open_zone)
                 })
             }
             Err(TryLockError::WouldBlock) => {
-                let clear_status = self.shared.status_written.load(Ordering::SeqCst);
-                let clear_progress = self.shared.progress_written.load(Ordering::SeqCst);
-                let open_zone = self.shared.open_zone.load(Ordering::SeqCst);
-                Some((
-                    minimal_restore(clear_status, clear_progress, open_zone),
-                    clear_status,
-                    clear_progress,
-                    open_zone,
-                ))
+                self.shared.restore_claimed.store(true, Ordering::SeqCst);
+                let clear_status = self.shared.status_written.swap(false, Ordering::SeqCst);
+                let clear_progress = self.shared.progress_written.swap(false, Ordering::SeqCst);
+                let open_zone = self.shared.open_zone.swap(ZONE_NONE, Ordering::SeqCst);
+                Some(minimal_restore(clear_status, clear_progress, open_zone))
             }
         };
-        let Some((bytes, clear_status, clear_progress, open_zone)) = plan else {
+        let Some(bytes) = plan else {
             return false;
         };
         if w.write_all(&bytes).is_ok() {
-            if clear_status {
-                self.shared.status_written.store(false, Ordering::SeqCst);
-            }
-            if clear_progress {
-                self.shared.progress_written.store(false, Ordering::SeqCst);
-            }
-            if open_zone != ZONE_NONE {
-                self.shared.open_zone.store(ZONE_NONE, Ordering::SeqCst);
-            }
             let _ = w.flush();
         }
         true
@@ -1256,6 +1232,12 @@ impl<W: io::Write> InlineTerminal<W> {
         self.status_reporting = enabled;
     }
 
+    /// The terminal capabilities confirmed by the latest startup or reacquire probe.
+    #[must_use]
+    pub fn caps(&self) -> TerminalCaps {
+        self.caps
+    }
+
     /// Record whether the startup or reacquire probe confirmed bracketed paste (`DECRQM ?2004$p`).
     pub fn set_bracketed_paste_supported(&mut self, supported: bool) {
         self.bracketed_paste_supported = supported;
@@ -1489,7 +1471,14 @@ impl<W: io::Write> InlineTerminal<W> {
         if !self.output_zone_open && !self.prompt_pending {
             return Ok(());
         }
-        if self.link.lock().restored {
+        if self.link.is_restore_claimed() {
+            self.output_zone_open = false;
+            self.prompt_pending = false;
+            self.sync_queued_zone_from_live();
+            return Ok(());
+        }
+        let prev_zone = self.link.shared.open_zone.swap(ZONE_NONE, Ordering::SeqCst);
+        if self.link.is_restore_claimed() {
             self.output_zone_open = false;
             self.prompt_pending = false;
             self.sync_queued_zone_from_live();
@@ -1500,14 +1489,19 @@ impl<W: io::Write> InlineTerminal<W> {
         } else {
             format!("\x1b]133;C\x07\x1b]133;D;{exit_code}\x07")
         };
-        self.out.write_all(marker.as_bytes())?;
-        self.out.flush()?;
+        let result = self
+            .out
+            .write_all(marker.as_bytes())
+            .and_then(|()| self.out.flush());
+        if result.is_err() && !self.link.is_restore_claimed() {
+            self.link
+                .shared
+                .open_zone
+                .store(prev_zone, Ordering::SeqCst);
+        }
+        result?;
         self.output_zone_open = false;
         self.prompt_pending = false;
-        self.link
-            .shared
-            .open_zone
-            .store(ZONE_NONE, Ordering::SeqCst);
         self.sync_queued_zone_from_live();
         Ok(())
     }
@@ -2443,27 +2437,8 @@ impl<W: io::Write> InlineTerminal<W> {
     /// Write the batch. The state it planned is kept whatever happens; on an error the batch is
     /// dropped, not retried, and the next write starts by recovering.
     fn send(&mut self, batch: Batch) -> io::Result<usize> {
-        let mut opens_output = false;
-        let mut opens_prompt = false;
-        for &(_, mark) in &batch.marks {
-            match mark {
-                Mark::ZoneOutputOpen => opens_output = true,
-                Mark::ZonePromptPending => opens_prompt = true,
-                _ => {}
-            }
-        }
-        if opens_output {
-            self.link
-                .shared
-                .open_zone
-                .store(ZONE_OUTPUT_OPEN, Ordering::SeqCst);
-        } else if opens_prompt {
-            let _ = self.link.shared.open_zone.compare_exchange(
-                ZONE_NONE,
-                ZONE_PROMPT_PENDING,
-                Ordering::SeqCst,
-                Ordering::SeqCst,
-            );
+        if self.link.is_restore_claimed() {
+            return Ok(0);
         }
         let total = batch.bytes.len();
         let mut written = 0;
@@ -2488,6 +2463,7 @@ impl<W: io::Write> InlineTerminal<W> {
 
         let mut recovered = false;
         let mut zone_after: Option<u8> = None;
+        let mut close_after_restore = ZONE_NONE;
         {
             let mut state = self.link.lock();
             for &(at, mark) in &batch.marks {
@@ -2505,14 +2481,35 @@ impl<W: io::Write> InlineTerminal<W> {
                     Mark::ZoneOutputOpen => zone_after = Some(ZONE_OUTPUT_OPEN),
                 }
             }
-            if !state.restored
-                && let Some(zone) = zone_after
-            {
-                self.link.shared.open_zone.store(zone, Ordering::SeqCst);
+            if let Some(zone) = zone_after {
+                if state.restored || self.link.is_restore_claimed() {
+                    close_after_restore = zone;
+                } else {
+                    self.link.shared.open_zone.store(zone, Ordering::SeqCst);
+                }
             }
             state.top = self.top;
             state.placed = self.placed;
             state.anchored = self.anchored;
+        }
+        if close_after_restore == ZONE_NONE
+            && let Some(zone) = zone_after
+            && zone != ZONE_NONE
+            && self.link.is_restore_claimed()
+            && self.link.shared.open_zone.swap(ZONE_NONE, Ordering::SeqCst) != ZONE_NONE
+        {
+            close_after_restore = zone;
+        }
+        if close_after_restore != ZONE_NONE {
+            let close = close_open_zone_bytes(close_after_restore);
+            if !close.is_empty() {
+                let _ = self.out.write_all(close);
+                let _ = self.out.flush();
+            }
+            self.link
+                .shared
+                .open_zone
+                .store(ZONE_NONE, Ordering::SeqCst);
         }
         if recovered {
             self.dirty = false;
@@ -3060,7 +3057,9 @@ impl<W: io::Write> InlineTerminal<W> {
             .write_all(b"\x1b7\x1b[?1049l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l")?;
         self.out.flush()?;
         let reply = probe().unwrap_or_default();
+        self.caps = reply.caps;
         self.status = reply.status;
+        self.link.lock().flags_pushed = self.caps.keyboard_enhancement;
         let mut batch = Batch::default();
         batch.put(PASTE_ON);
         batch.put(HIDE_CURSOR);
@@ -3135,7 +3134,7 @@ impl<W: io::Write> InlineTerminal<W> {
             .shared
             .status_written
             .store(true, Ordering::SeqCst);
-        if self.link.lock().restored {
+        if self.link.is_restore_claimed() {
             self.link
                 .shared
                 .status_written
@@ -3143,7 +3142,7 @@ impl<W: io::Write> InlineTerminal<W> {
             return Ok(());
         }
         let write_result = self.out.write_all(&bytes).and_then(|()| self.out.flush());
-        if self.link.lock().restored {
+        if self.link.is_restore_claimed() {
             let _ = self.out.write_all(clear_status_record());
             let _ = self.out.flush();
             self.link
@@ -3175,7 +3174,7 @@ impl<W: io::Write> InlineTerminal<W> {
             .shared
             .progress_written
             .store(true, Ordering::SeqCst);
-        if self.link.lock().restored {
+        if self.link.is_restore_claimed() {
             self.link
                 .shared
                 .progress_written
@@ -3183,7 +3182,7 @@ impl<W: io::Write> InlineTerminal<W> {
             return Ok(());
         }
         let write_result = self.out.write_all(bytes).and_then(|()| self.out.flush());
-        if self.link.lock().restored {
+        if self.link.is_restore_claimed() {
             let _ = self.out.write_all(clear_progress_record());
             let _ = self.out.flush();
             self.link
@@ -3375,6 +3374,127 @@ mod reacquire_tests {
                 .windows(clear_progress_record().len())
                 .any(|w| w == clear_progress_record()),
             "minimal panic restore must clear OSC 9;4 progress: {panic_out:?}"
+        );
+    }
+
+    #[test]
+    fn restore_on_panic_would_block_publishes_restore_claimed_to_in_flight_progress_writer() {
+        use std::sync::mpsc;
+        use std::thread;
+
+        struct PauseBeforeWrite {
+            stream: Arc<Mutex<Vec<u8>>>,
+            armed: Arc<Mutex<bool>>,
+            entered_tx: Mutex<Option<mpsc::SyncSender<()>>>,
+            resume_rx: Mutex<Option<mpsc::Receiver<()>>>,
+        }
+
+        impl io::Write for PauseBeforeWrite {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                if *self.armed.lock().unwrap() && buf == OSC9_PROGRESS_WORKING {
+                    *self.armed.lock().unwrap() = false;
+                    if let Some(tx) = self.entered_tx.lock().unwrap().take() {
+                        let _ = tx.send(());
+                    }
+                    if let Some(rx) = self.resume_rx.lock().unwrap().take() {
+                        let _ = rx.recv();
+                    }
+                }
+                self.stream.lock().unwrap().extend_from_slice(buf);
+                Ok(buf.len())
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        // Case 1: Panic takes `WouldBlock` (mutex held) while writer is paused BEFORE writing
+        // `working`. Writer emits `working`, observes `restore_claimed`, and emits trailing clear.
+        let stream = Arc::new(Mutex::new(Vec::new()));
+        let armed = Arc::new(Mutex::new(false));
+        let (entered_tx, entered_rx) = mpsc::sync_channel(0);
+        let (resume_tx, resume_rx) = mpsc::sync_channel(0);
+        let link = RestoreLink::detached();
+        let writer = PauseBeforeWrite {
+            stream: Arc::clone(&stream),
+            armed: Arc::clone(&armed),
+            entered_tx: Mutex::new(Some(entered_tx)),
+            resume_rx: Mutex::new(Some(resume_rx)),
+        };
+        let mut term =
+            InlineTerminal::new(writer, (80, 24), 2, ProbeReply::default(), link.clone())
+                .expect("terminal");
+        term.set_features(TerminalFeatures::resolve(
+            Some("xterm-ghostty"),
+            false,
+            true,
+        ));
+        stream.lock().unwrap().clear();
+        *armed.lock().unwrap() = true;
+
+        let panic_link = link.clone();
+        let panic_stream = Arc::clone(&stream);
+        let panic_thread = thread::spawn(move || {
+            entered_rx.recv().expect("writer entered write");
+            // Hold the restore-state mutex so `restore_on_panic` takes the `WouldBlock` fallback!
+            let _held = panic_link.shared.state.lock().expect("hold mutex");
+            let mut panic_bytes = Vec::new();
+            assert!(panic_link.restore_on_panic(&mut panic_bytes));
+            panic_stream.lock().unwrap().extend_from_slice(&panic_bytes);
+            drop(_held);
+            resume_tx.send(()).expect("resume writer");
+        });
+
+        term.report_seat(SeatState::Working)
+            .expect("working during contended panic");
+        panic_thread.join().expect("panic thread");
+        term.restore()
+            .expect("clean teardown after contended panic");
+
+        let combined = stream.lock().unwrap().clone();
+        let last_working = combined
+            .windows(OSC9_PROGRESS_WORKING.len())
+            .rposition(|w| w == OSC9_PROGRESS_WORKING)
+            .expect("working written");
+        let last_clear = combined
+            .windows(OSC9_PROGRESS_CLEAR.len())
+            .rposition(|w| w == OSC9_PROGRESS_CLEAR)
+            .expect("trailing clear must follow working");
+        assert!(
+            last_clear > last_working,
+            "contended panic must never leave tab progress in working state: {combined:?}"
+        );
+
+        // Case 2: Panic takes `WouldBlock` BEFORE `report_seat(Working)` enters `write_all`.
+        // Writer sees `restore_claimed` and suppresses `working` completely.
+        let link2 = RestoreLink::detached();
+        let mut sink2 = Vec::new();
+        let mut term2 = InlineTerminal::new(
+            &mut sink2,
+            (80, 24),
+            2,
+            ProbeReply::default(),
+            link2.clone(),
+        )
+        .expect("terminal");
+        term2.set_features(TerminalFeatures::resolve(
+            Some("xterm-ghostty"),
+            false,
+            true,
+        ));
+        {
+            let _held = link2.shared.state.lock().expect("hold mutex");
+            let mut panic_bytes = Vec::new();
+            assert!(link2.restore_on_panic(&mut panic_bytes));
+        }
+        term2.report_seat(SeatState::Working).expect("suppressed");
+        drop(term2);
+        assert!(
+            !sink2
+                .windows(OSC9_PROGRESS_WORKING.len())
+                .any(|w| w == OSC9_PROGRESS_WORKING),
+            "working must not be emitted after contended panic claimed restore: {sink2:?}"
         );
     }
 }

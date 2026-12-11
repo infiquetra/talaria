@@ -1826,11 +1826,25 @@ enum TurnZonePhase {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct TurnZoneTracker {
     phase: TurnZonePhase,
+    /// Deferred exit code recorded when `report_seat` signals turn end before the turn's final
+    /// cells commit. Applied to the ending turn's final rows (or on draw / next turn start when
+    /// the turn produced no trailing rows) so every turn closes once with its true exit code.
+    pending_exit: Option<u8>,
 }
 
 impl TurnZoneTracker {
     fn in_turn(&self) -> bool {
-        self.phase != TurnZonePhase::Idle
+        self.phase != TurnZonePhase::Idle || self.pending_exit.is_some()
+    }
+
+    fn pending_exit(&self) -> Option<u8> {
+        self.pending_exit
+    }
+
+    fn take_pending_exit(&mut self) -> Option<u8> {
+        let code = self.pending_exit.take()?;
+        self.phase = TurnZonePhase::Idle;
+        Some(code)
     }
 
     fn on_committed_cells(&mut self, cells: &[Cell], chunks: &[ZonedLines]) {
@@ -1840,7 +1854,10 @@ impl TurnZoneTracker {
             .map(|chunk| chunk.zone)
             .find(|zone| *zone != ScrollbackZone::Plain);
         match last_zone {
-            Some(ScrollbackZone::Prompt) => self.phase = TurnZonePhase::PromptSubmitted,
+            Some(ScrollbackZone::Prompt) => {
+                self.phase = TurnZonePhase::PromptSubmitted;
+                self.pending_exit = None;
+            }
             Some(ScrollbackZone::Output) => {
                 let error_notice_only = !cells.is_empty()
                     && cells.iter().all(|cell| {
@@ -1855,7 +1872,10 @@ impl TurnZoneTracker {
                     self.phase = TurnZonePhase::Active;
                 }
             }
-            Some(ScrollbackZone::OutputEnd { .. }) => self.phase = TurnZonePhase::Idle,
+            Some(ScrollbackZone::OutputEnd { .. }) => {
+                self.phase = TurnZonePhase::Idle;
+                self.pending_exit = None;
+            }
             Some(ScrollbackZone::Plain) | None => {}
         }
     }
@@ -1864,9 +1884,14 @@ impl TurnZoneTracker {
         self.phase = TurnZonePhase::Active;
     }
 
-    fn on_seat_state(&mut self, seat: SeatState, partial_reply: bool) -> Option<u8> {
+    fn on_seat_state(&mut self, seat: SeatState) -> Option<u8> {
         match seat {
-            SeatState::Working | SeatState::Blocked(_) => {
+            SeatState::Working => {
+                let previous = self.pending_exit.take();
+                self.phase = TurnZonePhase::Active;
+                previous
+            }
+            SeatState::Blocked(_) => {
                 if matches!(
                     self.phase,
                     TurnZonePhase::Idle | TurnZonePhase::PromptSubmitted
@@ -1876,12 +1901,10 @@ impl TurnZoneTracker {
                 None
             }
             SeatState::Done => {
-                if self.phase == TurnZonePhase::Active && !partial_reply {
-                    self.phase = TurnZonePhase::Idle;
-                    Some(0)
-                } else {
-                    None
+                if self.phase != TurnZonePhase::Idle {
+                    self.pending_exit = Some(0);
                 }
+                None
             }
             SeatState::Error => {
                 if matches!(
@@ -1889,32 +1912,36 @@ impl TurnZoneTracker {
                     TurnZonePhase::Active
                         | TurnZonePhase::PromptSubmitted
                         | TurnZonePhase::SubmitFailed
-                ) && !partial_reply
-                {
-                    self.phase = TurnZonePhase::Idle;
-                    Some(1)
-                } else {
-                    None
+                ) {
+                    self.pending_exit = Some(1);
                 }
+                None
             }
             SeatState::Idle => {
-                if self.phase == TurnZonePhase::Active && !partial_reply {
-                    self.phase = TurnZonePhase::Idle;
-                    Some(1)
-                } else {
-                    None
+                if self.phase == TurnZonePhase::Active {
+                    self.pending_exit = Some(1);
                 }
+                None
             }
         }
     }
 
     fn on_draw_state(&mut self, state: &SessionState, partial_reply: bool) -> Option<u8> {
         if matches!(state.turn(), talaria_core::session::TurnState::Running) {
+            let previous = if !partial_reply {
+                self.pending_exit.take()
+            } else {
+                None
+            };
             self.phase = TurnZonePhase::Active;
-            return None;
+            return previous;
         }
         if state.commit_cursor() < state.cells().len() || partial_reply {
             return None;
+        }
+        if let Some(code) = self.pending_exit.take() {
+            self.phase = TurnZonePhase::Idle;
+            return Some(code);
         }
         match self.phase {
             TurnZonePhase::Idle | TurnZonePhase::PromptSubmitted => None,
@@ -1944,7 +1971,58 @@ impl TurnZoneTracker {
 
     fn on_state_replaced(&mut self) {
         self.phase = TurnZonePhase::Idle;
+        self.pending_exit = None;
     }
+}
+
+/// Plan semantic scrollback chunks for newly final `cells`, consuming any deferred turn outcome on
+/// the ending turn's final rows so ordinary replies emit one `C ... D;<code>` zone and a queued
+/// successor prompt never closes a failed preceding turn with an implicit zero.
+fn plan_committed_zoned_chunks(
+    cells: &[Cell],
+    render: &dyn CellLines,
+    width: u16,
+    replies: &mut ReplyCommits,
+    turn_zone: &mut TurnZoneTracker,
+) -> (Option<u8>, Vec<ZonedLines>) {
+    let mut pre_finish = None;
+    let mut chunks = Vec::new();
+    let mut remaining = cells;
+
+    if let Some(exit_code) = turn_zone.pending_exit()
+        && let Some(user_pos) = remaining
+            .iter()
+            .position(|cell| matches!(cell, Cell::User(_)))
+    {
+        if user_pos == 0 {
+            pre_finish = turn_zone.take_pending_exit();
+        } else {
+            let head = &remaining[..user_pos];
+            let mut in_turn = turn_zone.in_turn();
+            let head_chunks =
+                replies.final_lines_zoned(head, render, width, &mut in_turn, Some(exit_code));
+            turn_zone.on_committed_cells(head, &head_chunks);
+            chunks.extend(head_chunks);
+            if let Some(code) = turn_zone.take_pending_exit() {
+                chunks.push(ZonedLines {
+                    zone: ScrollbackZone::OutputEnd { exit_code: code },
+                    lines: Vec::new(),
+                });
+            }
+            remaining = &remaining[user_pos..];
+        }
+    }
+
+    if !remaining.is_empty() {
+        let final_exit = turn_zone.pending_exit();
+        let mut in_turn = turn_zone.in_turn();
+        let tail_chunks =
+            replies.final_lines_zoned(remaining, render, width, &mut in_turn, final_exit);
+        turn_zone.on_committed_cells(remaining, &tail_chunks);
+        chunks.extend(tail_chunks);
+    }
+
+    (pre_finish, chunks)
 }
 
 fn env_multiplexer_present(tmux: Option<&std::ffi::OsStr>, sty: Option<&std::ffi::OsStr>) -> bool {
@@ -7004,15 +7082,16 @@ impl Screen for TuiScreen {
             .in_force
             .cells(&self.captured, transcript_key.as_deref())
             .reasoning(self.reasoning, &self.reasoning_clock, now);
-        let mut in_turn = self.turn_zone.in_turn();
-        let chunks = self.replies.final_lines_zoned(
+        let (pre_finish, chunks) = plan_committed_zoned_chunks(
             cells,
             &render,
             self.terminal.viewport().width,
-            &mut in_turn,
-            None,
+            &mut self.replies,
+            &mut self.turn_zone,
         );
-        self.turn_zone.on_committed_cells(cells, &chunks);
+        if let Some(code) = pre_finish {
+            let _ = self.terminal.finish_output_zone(code);
+        }
         self.commit_terminal_zoned(chunks);
         for id in cells.iter().filter_map(themed_cell_id) {
             self.captured.remove(&id);
@@ -7176,10 +7255,7 @@ impl Screen for TuiScreen {
     }
 
     fn report_seat(&mut self, state: SeatState) {
-        if let Some(exit_code) = self
-            .turn_zone
-            .on_seat_state(state, self.replies.is_partial())
-        {
+        if let Some(exit_code) = self.turn_zone.on_seat_state(state) {
             let _ = self.terminal.finish_output_zone(exit_code);
         }
         let _ = self.terminal.report_seat(state);
@@ -7238,15 +7314,15 @@ impl TuiScreen {
         if let Ok((cols, rows)) = terminal_size() {
             let _ = self.terminal.resize(cols, rows);
         }
-        let mut bracketed_paste = None;
+        let mut bracketed_paste = false;
         let _ = self.terminal.reacquire(&mut || {
             let probed = talaria_tui::terminal::probe_reacquire_full(PROBE_DEADLINE)?;
-            bracketed_paste = Some(probed.bracketed_paste);
+            bracketed_paste = probed.bracketed_paste;
             Ok(probed.reply)
         });
-        if let Some(supported) = bracketed_paste {
-            self.terminal.set_bracketed_paste_supported(supported);
-        }
+        self.terminal.set_bracketed_paste_supported(bracketed_paste);
+        self.composer
+            .set_keyboard_enhancement(self.terminal.caps().keyboard_enhancement);
         self.composer
             .set_bracketed_paste(self.terminal.bracketed_paste_active());
         self.released.store(false, Ordering::SeqCst);
@@ -9585,7 +9661,7 @@ mod tests {
         use talaria_core::session::{
             AssistantCell, Cell, CellId, NoticeCell, NoticeKind, SessionId, SessionState, UserCell,
         };
-        use talaria_tui::history::{PlainCellLines, ScrollbackZone, render_zoned_cells};
+        use talaria_tui::history::PlainCellLines;
         use talaria_tui::terminal::{InlineTerminal, ProbeReply, RestoreLink, TerminalFeatures};
 
         #[derive(Clone, Default)]
@@ -9646,158 +9722,275 @@ mod tests {
             })
         };
 
-        // 1. Admitted prompt drawn while session still reports Idle stays in_turn; empty reply closes with 0.
-        let mut tracker = super::TurnZoneTracker::default();
-        let mut in_turn = tracker.in_turn();
-        let p = render_zoned_cells(
-            &[user_cell(1, "empty")],
-            &PlainCellLines,
-            80,
-            &mut in_turn,
-            None,
-        );
-        tracker.on_committed_cells(&[user_cell(1, "empty")], &p);
-        assert!(tracker.in_turn());
-        assert_eq!(tracker.on_draw_state(&idle_state, false), None);
-        assert!(
-            tracker.in_turn(),
-            "drawing while Idle before message.start must not clear the turn"
-        );
-        assert_eq!(tracker.on_seat_state(SeatState::Working, false), None);
-        assert_eq!(tracker.on_seat_state(SeatState::Done, false), Some(0));
-        assert!(!tracker.in_turn());
+        // Helper mirroring `app.rs` real effect dispatch order:
+        // 1) `ReportSeat(seat)`
+        // 2) `CommitCells(cells)`
+        // 3) `Redraw` (`finish_turn_zone_if_done`)
+        let commit_cells = |cells: &[Cell],
+                            replies: &mut talaria_tui::reply_commit::ReplyCommits,
+                            tracker: &mut super::TurnZoneTracker,
+                            term: &mut InlineTerminal<Sink>| {
+            let (pre_finish, chunks) =
+                super::plan_committed_zoned_chunks(cells, &PlainCellLines, 80, replies, tracker);
+            if let Some(code) = pre_finish {
+                term.finish_output_zone(code).expect("pre finish");
+            }
+            term.commit_zoned(chunks).expect("commit zoned");
+        };
+        let report_seat = |seat: SeatState,
+                           tracker: &mut super::TurnZoneTracker,
+                           term: &mut InlineTerminal<Sink>| {
+            if let Some(code) = tracker.on_seat_state(seat) {
+                term.finish_output_zone(code).expect("seat finish");
+            }
+            term.report_seat(seat).expect("report seat");
+        };
+        let finish_on_draw = |state: &SessionState,
+                              replies: &talaria_tui::reply_commit::ReplyCommits,
+                              tracker: &mut super::TurnZoneTracker,
+                              term: &mut InlineTerminal<Sink>| {
+            if let Some(code) = tracker.on_draw_state(state, replies.is_partial()) {
+                term.finish_output_zone(code).expect("draw finish");
+            }
+        };
+        let count_seq = |haystack: &[u8], needle: &[u8]| {
+            haystack
+                .windows(needle.len())
+                .filter(|w| *w == needle)
+                .count()
+        };
+        let find_seq = |haystack: &[u8], needle: &[u8]| {
+            haystack.windows(needle.len()).position(|w| w == needle)
+        };
 
-        // 2. Error-only turn after Idle draw classifies error notice as Output and closes with 1.
-        let mut tracker = super::TurnZoneTracker::default();
-        let mut in_turn = tracker.in_turn();
-        let p = render_zoned_cells(
-            &[user_cell(1, "fail")],
-            &PlainCellLines,
-            80,
-            &mut in_turn,
-            None,
-        );
-        tracker.on_committed_cells(&[user_cell(1, "fail")], &p);
-        assert_eq!(tracker.on_draw_state(&idle_state, false), None);
-        assert_eq!(tracker.on_seat_state(SeatState::Working, false), None);
-        let mut in_turn = tracker.in_turn();
-        let err = notice_cell(2, NoticeKind::Error, "boom");
-        let err_chunks = render_zoned_cells(
-            std::slice::from_ref(&err),
-            &PlainCellLines,
-            80,
-            &mut in_turn,
-            None,
-        );
-        assert_eq!(err_chunks[0].zone, ScrollbackZone::Output);
-        tracker.on_committed_cells(std::slice::from_ref(&err), &err_chunks);
-        assert_eq!(tracker.on_seat_state(SeatState::Error, false), Some(1));
-        assert!(!tracker.in_turn());
-
-        // 3. Interrupted turn classifies interrupt notice as Output and closes with 1 on Idle.
-        let mut tracker = super::TurnZoneTracker::default();
-        let mut in_turn = tracker.in_turn();
-        let p = render_zoned_cells(
-            &[user_cell(1, "stop")],
-            &PlainCellLines,
-            80,
-            &mut in_turn,
-            None,
-        );
-        tracker.on_committed_cells(&[user_cell(1, "stop")], &p);
-        assert_eq!(tracker.on_seat_state(SeatState::Working, false), None);
-        let mut in_turn = tracker.in_turn();
-        let intr = notice_cell(2, NoticeKind::Diagnostic, "Interrupted.");
-        let intr_chunks = render_zoned_cells(
-            std::slice::from_ref(&intr),
-            &PlainCellLines,
-            80,
-            &mut in_turn,
-            None,
-        );
-        assert_eq!(intr_chunks[0].zone, ScrollbackZone::Output);
-        tracker.on_committed_cells(std::slice::from_ref(&intr), &intr_chunks);
-        assert_eq!(tracker.on_seat_state(SeatState::Idle, false), Some(1));
-        assert!(!tracker.in_turn());
-
-        // 4. Overlay open across failed turn 1 followed by succeeded turn 2 preserves exit 1 then 0.
+        // 1. Ordinary reply in real `app.rs` order (ReportSeat(Done) -> CommitCells([Assistant]) -> Redraw):
+        // must emit EXACTLY ONE output zone `A <prompt> B C <reply> D;0`.
         let (mut term, sink) = make_term();
+        let mut replies = talaria_tui::reply_commit::ReplyCommits::new();
         let mut tracker = super::TurnZoneTracker::default();
-        let p1_cell = user_cell(1, "turn 1");
-        let mut in_turn = tracker.in_turn();
-        let p1 = render_zoned_cells(
-            std::slice::from_ref(&p1_cell),
+        commit_cells(
+            &[user_cell(1, "hello")],
+            &mut replies,
+            &mut tracker,
+            &mut term,
+        );
+        finish_on_draw(&idle_state, &replies, &mut tracker, &mut term);
+        assert!(tracker.in_turn());
+        report_seat(SeatState::Working, &mut tracker, &mut term);
+        report_seat(SeatState::Done, &mut tracker, &mut term);
+        commit_cells(
+            &[assistant_cell(2, "single zone answer")],
+            &mut replies,
+            &mut tracker,
+            &mut term,
+        );
+        finish_on_draw(&idle_state, &replies, &mut tracker, &mut term);
+        assert!(!tracker.in_turn());
+        let bytes = sink.0.lock().unwrap().clone();
+        assert_eq!(count_seq(&bytes, b"\x1b]133;A\x07"), 1, "{bytes:?}");
+        assert_eq!(count_seq(&bytes, b"\x1b]133;B\x07"), 1, "{bytes:?}");
+        assert_eq!(
+            count_seq(&bytes, b"\x1b]133;C\x07"),
+            1,
+            "ordinary reply must open exactly one output zone: {bytes:?}"
+        );
+        assert_eq!(
+            count_seq(&bytes, b"\x1b]133;D;0\x07"),
+            1,
+            "ordinary reply must close with exactly one D;0: {bytes:?}"
+        );
+        let a = find_seq(&bytes, b"\x1b]133;A\x07").unwrap();
+        let prompt = find_seq(&bytes, b"hello").unwrap();
+        let b = find_seq(&bytes, b"\x1b]133;B\x07").unwrap();
+        let c = find_seq(&bytes, b"\x1b]133;C\x07").unwrap();
+        let ans = find_seq(&bytes, b"single zone answer").unwrap();
+        let d0 = find_seq(&bytes, b"\x1b]133;D;0\x07").unwrap();
+        assert!(
+            a < prompt && prompt < b && b < c && c < ans && ans < d0,
+            "expected A < prompt < B < C < answer < D;0"
+        );
+
+        // 2. Empty reply (ReportSeat(Done) with no trailing cells -> Redraw): `A B C D;0`.
+        let (mut term, sink) = make_term();
+        let mut replies = talaria_tui::reply_commit::ReplyCommits::new();
+        let mut tracker = super::TurnZoneTracker::default();
+        commit_cells(
+            &[user_cell(1, "empty")],
+            &mut replies,
+            &mut tracker,
+            &mut term,
+        );
+        finish_on_draw(&idle_state, &replies, &mut tracker, &mut term);
+        assert!(tracker.in_turn());
+        report_seat(SeatState::Working, &mut tracker, &mut term);
+        report_seat(SeatState::Done, &mut tracker, &mut term);
+        finish_on_draw(&idle_state, &replies, &mut tracker, &mut term);
+        assert!(!tracker.in_turn());
+        let bytes = sink.0.lock().unwrap().clone();
+        assert_eq!(count_seq(&bytes, b"\x1b]133;C\x07"), 1, "{bytes:?}");
+        assert_eq!(count_seq(&bytes, b"\x1b]133;D;0\x07"), 1, "{bytes:?}");
+        assert!(
+            find_seq(&bytes, b"\x1b]133;C\x07").unwrap()
+                < find_seq(&bytes, b"\x1b]133;D;0\x07").unwrap()
+        );
+
+        // 3. Error-only failure (ReportSeat(Error) -> CommitCells([Notice(Error)]) -> Redraw):
+        // diagnostic must appear INSIDE `C <diagnostic> D;1`.
+        let (mut term, sink) = make_term();
+        let mut replies = talaria_tui::reply_commit::ReplyCommits::new();
+        let mut tracker = super::TurnZoneTracker::default();
+        commit_cells(
+            &[user_cell(1, "fail")],
+            &mut replies,
+            &mut tracker,
+            &mut term,
+        );
+        finish_on_draw(&idle_state, &replies, &mut tracker, &mut term);
+        report_seat(SeatState::Working, &mut tracker, &mut term);
+        report_seat(SeatState::Error, &mut tracker, &mut term);
+        commit_cells(
+            &[notice_cell(2, NoticeKind::Error, "boom diagnostic")],
+            &mut replies,
+            &mut tracker,
+            &mut term,
+        );
+        finish_on_draw(&idle_state, &replies, &mut tracker, &mut term);
+        assert!(!tracker.in_turn());
+        let bytes = sink.0.lock().unwrap().clone();
+        assert_eq!(count_seq(&bytes, b"\x1b]133;C\x07"), 1, "{bytes:?}");
+        assert_eq!(count_seq(&bytes, b"\x1b]133;D;1\x07"), 1, "{bytes:?}");
+        assert_eq!(count_seq(&bytes, b"\x1b]133;D;0\x07"), 0, "{bytes:?}");
+        let c = find_seq(&bytes, b"\x1b]133;C\x07").unwrap();
+        let diag = find_seq(&bytes, b"boom diagnostic").unwrap();
+        let d1 = find_seq(&bytes, b"\x1b]133;D;1\x07").unwrap();
+        assert!(
+            c < diag && diag < d1,
+            "error diagnostic must stay inside C ... D;1"
+        );
+
+        // 4. Interrupted turn (ReportSeat(Idle) -> CommitCells([Notice(Diagnostic)]) -> Redraw):
+        // diagnostic stays inside `C <Interrupted.> D;1`.
+        let (mut term, sink) = make_term();
+        let mut replies = talaria_tui::reply_commit::ReplyCommits::new();
+        let mut tracker = super::TurnZoneTracker::default();
+        commit_cells(
+            &[user_cell(1, "stop")],
+            &mut replies,
+            &mut tracker,
+            &mut term,
+        );
+        report_seat(SeatState::Working, &mut tracker, &mut term);
+        report_seat(SeatState::Idle, &mut tracker, &mut term);
+        commit_cells(
+            &[notice_cell(2, NoticeKind::Diagnostic, "Interrupted.")],
+            &mut replies,
+            &mut tracker,
+            &mut term,
+        );
+        finish_on_draw(&idle_state, &replies, &mut tracker, &mut term);
+        assert!(!tracker.in_turn());
+        let bytes = sink.0.lock().unwrap().clone();
+        assert_eq!(count_seq(&bytes, b"\x1b]133;C\x07"), 1, "{bytes:?}");
+        assert_eq!(count_seq(&bytes, b"\x1b]133;D;1\x07"), 1, "{bytes:?}");
+        let c = find_seq(&bytes, b"\x1b]133;C\x07").unwrap();
+        let intr = find_seq(&bytes, b"Interrupted.").unwrap();
+        let d1 = find_seq(&bytes, b"\x1b]133;D;1\x07").unwrap();
+        assert!(
+            c < intr && intr < d1,
+            "interrupt diagnostic must stay inside C ... D;1"
+        );
+
+        // 5. Partial reply committed + `/processes` overlay open + back-to-back Turn 1 failure,
+        // queued Turn 2 start, and Turn 2 completion (zero redraws between events):
+        // must flush exit codes 1 then 0 (never 0, 0).
+        let (mut term, sink) = make_term();
+        let mut replies = talaria_tui::reply_commit::ReplyCommits::new();
+        let mut tracker = super::TurnZoneTracker::default();
+        commit_cells(
+            &[user_cell(1, "turn 1")],
+            &mut replies,
+            &mut tracker,
+            &mut term,
+        );
+        report_seat(SeatState::Working, &mut tracker, &mut term);
+        let streaming = Cell::Assistant(AssistantCell {
+            id: CellId::new(2),
+            text: "First paragraph.\n\nSecond paragraph.\n\nThird still streaming".to_owned(),
+            sealed: false,
+            interim: false,
+            transformed: false,
+        });
+        let early = replies.before_frame_zoned(
+            std::slice::from_ref(&streaming),
+            0,
+            true,
             &PlainCellLines,
             80,
-            &mut in_turn,
-            None,
         );
-        tracker.on_committed_cells(std::slice::from_ref(&p1_cell), &p1);
-        term.commit_zoned(p1).expect("p1");
-        assert_eq!(tracker.on_seat_state(SeatState::Working, false), None);
+        assert!(replies.is_partial(), "partial reply must be active");
+        tracker.on_closed_block_output();
+        term.commit_zoned(early).expect("early partial chunk");
+
+        // Open `/processes` overlay while partial reply is open.
         term.open_overlay().expect("open /processes");
         sink.0.lock().unwrap().clear();
 
-        let err_cell = notice_cell(2, NoticeKind::Error, "failed");
-        let mut in_turn = tracker.in_turn();
-        let err_chunks = render_zoned_cells(
-            std::slice::from_ref(&err_cell),
-            &PlainCellLines,
-            80,
-            &mut in_turn,
-            None,
+        // Back-to-back events with ZERO redraws in between:
+        // Turn 1 fails while `replies.is_partial()` is STILL true at ReportSeat(Error)!
+        report_seat(SeatState::Error, &mut tracker, &mut term);
+        let final_turn1 = Cell::Assistant(AssistantCell {
+            id: CellId::new(2),
+            text: "First paragraph.\n\nSecond paragraph.\n\nThird finished before error".to_owned(),
+            sealed: true,
+            interim: false,
+            transformed: false,
+        });
+        commit_cells(
+            &[
+                final_turn1,
+                notice_cell(3, NoticeKind::Error, "turn 1 failed"),
+            ],
+            &mut replies,
+            &mut tracker,
+            &mut term,
         );
-        tracker.on_committed_cells(std::slice::from_ref(&err_cell), &err_chunks);
-        term.commit_zoned(err_chunks).expect("err");
-        let code1 = tracker
-            .on_seat_state(SeatState::Error, false)
-            .expect("turn 1 exit code");
-        assert_eq!(code1, 1);
-        term.finish_output_zone(code1).expect("queue turn 1 exit");
+        // Queued Turn 2 starts immediately and completes before `/processes` closes.
+        report_seat(SeatState::Working, &mut tracker, &mut term);
+        commit_cells(
+            &[user_cell(4, "turn 2")],
+            &mut replies,
+            &mut tracker,
+            &mut term,
+        );
+        report_seat(SeatState::Done, &mut tracker, &mut term);
+        commit_cells(
+            &[assistant_cell(5, "turn 2 succeeded")],
+            &mut replies,
+            &mut tracker,
+            &mut term,
+        );
 
-        let p2_cell = user_cell(3, "turn 2");
-        let mut in_turn = tracker.in_turn();
-        let p2 = render_zoned_cells(
-            std::slice::from_ref(&p2_cell),
-            &PlainCellLines,
-            80,
-            &mut in_turn,
-            None,
+        let while_open = sink.0.lock().unwrap().clone();
+        assert_eq!(
+            count_seq(&while_open, b"\x1b]133;"),
+            0,
+            "no OSC 133 markers may be written while /processes overlay owns the screen: {while_open:?}"
         );
-        tracker.on_committed_cells(std::slice::from_ref(&p2_cell), &p2);
-        term.commit_zoned(p2).expect("p2");
-        assert_eq!(tracker.on_seat_state(SeatState::Working, false), None);
-        let r2_cell = assistant_cell(4, "succeeded");
-        let mut in_turn = tracker.in_turn();
-        let r2 = render_zoned_cells(
-            std::slice::from_ref(&r2_cell),
-            &PlainCellLines,
-            80,
-            &mut in_turn,
-            None,
-        );
-        tracker.on_committed_cells(std::slice::from_ref(&r2_cell), &r2);
-        term.commit_zoned(r2).expect("r2");
-        let code2 = tracker
-            .on_seat_state(SeatState::Done, false)
-            .expect("turn 2 exit code");
-        assert_eq!(code2, 0);
-        term.finish_output_zone(code2).expect("queue turn 2 exit");
+        sink.0.lock().unwrap().clear();
         term.close_overlay().expect("close /processes");
 
         let flushed = sink.0.lock().unwrap().clone();
-        let d1 = flushed
-            .windows(b"\x1b]133;D;1\x07".len())
-            .position(|w| w == b"\x1b]133;D;1\x07")
-            .expect("turn 1 must emit D;1");
-        let a2 = flushed
-            .windows(b"\x1b]133;A\x07".len())
-            .position(|w| w == b"\x1b]133;A\x07")
-            .expect("turn 2 prompt must emit A");
-        let d2 = flushed
-            .windows(b"\x1b]133;D;0\x07".len())
-            .position(|w| w == b"\x1b]133;D;0\x07")
-            .expect("turn 2 must emit D;0");
-        assert!(d1 < a2 && a2 < d2, "expected D;1 < A < D;0");
+        assert_eq!(count_seq(&flushed, b"\x1b]133;D;1\x07"), 1, "{flushed:?}");
+        assert_eq!(count_seq(&flushed, b"\x1b]133;D;0\x07"), 1, "{flushed:?}");
+        let err_pos = find_seq(&flushed, b"turn 1 failed").expect("turn 1 error text");
+        let d1 = find_seq(&flushed, b"\x1b]133;D;1\x07").expect("turn 1 must emit D;1");
+        let a2 = find_seq(&flushed, b"\x1b]133;A\x07").expect("turn 2 prompt must emit A");
+        let c2 = find_seq(&flushed, b"\x1b]133;C\x07").expect("turn 2 output must emit C");
+        let ok_pos = find_seq(&flushed, b"turn 2 succeeded").expect("turn 2 reply text");
+        let d2 = find_seq(&flushed, b"\x1b]133;D;0\x07").expect("turn 2 must emit D;0");
+        assert!(
+            err_pos < d1 && d1 < a2 && a2 < c2 && c2 < ok_pos && ok_pos < d2,
+            "expected err < D;1 < A2 < C2 < ok < D;0"
+        );
     }
 }

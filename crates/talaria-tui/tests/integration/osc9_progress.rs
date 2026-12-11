@@ -371,3 +371,89 @@ fn panic_restore_racing_first_progress_write_still_clears_tab_progress() {
         "terminal stream must end with OSC 9;4;0 after racing panic restore: {combined:?}"
     );
 }
+
+#[test]
+fn panic_before_first_progress_bytes_reach_sink_never_leaves_working_active() {
+    use std::io;
+    use std::sync::{Arc, Mutex, mpsc};
+    use std::thread;
+
+    struct PauseBeforeProgressBytes {
+        stream: Arc<Mutex<Vec<u8>>>,
+        armed: Arc<Mutex<bool>>,
+        entered_tx: Mutex<Option<mpsc::SyncSender<()>>>,
+        resume_rx: Mutex<Option<mpsc::Receiver<()>>>,
+    }
+
+    impl io::Write for PauseBeforeProgressBytes {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            // Pause BEFORE `PROGRESS_WORKING` reaches the sink so panic runs first.
+            if *self.armed.lock().unwrap() && contains_bytes(buf, PROGRESS_WORKING) {
+                *self.armed.lock().unwrap() = false;
+                if let Some(tx) = self.entered_tx.lock().unwrap().take() {
+                    let _ = tx.send(());
+                }
+                if let Some(rx) = self.resume_rx.lock().unwrap().take() {
+                    let _ = rx.recv();
+                }
+            }
+            self.stream.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let stream = Arc::new(Mutex::new(Vec::new()));
+    let armed = Arc::new(Mutex::new(false));
+    let (entered_tx, entered_rx) = mpsc::sync_channel(0);
+    let (resume_tx, resume_rx) = mpsc::sync_channel(0);
+
+    let link = RestoreLink::detached();
+    let writer = PauseBeforeProgressBytes {
+        stream: Arc::clone(&stream),
+        armed: Arc::clone(&armed),
+        entered_tx: Mutex::new(Some(entered_tx)),
+        resume_rx: Mutex::new(Some(resume_rx)),
+    };
+    let mut term = InlineTerminal::new(writer, (80, 24), 2, ProbeReply::default(), link.clone())
+        .expect("inline terminal");
+    term.set_features(TerminalFeatures::resolve(
+        Some("xterm-ghostty"),
+        false,
+        true,
+    ));
+    stream.lock().unwrap().clear();
+    *armed.lock().unwrap() = true;
+
+    let panic_link = link.clone();
+    let panic_stream = Arc::clone(&stream);
+    let panic_thread = thread::spawn(move || {
+        entered_rx.recv().expect("writer reached progress write");
+        let mut panic_bytes = Vec::new();
+        assert!(panic_link.restore_on_panic(&mut panic_bytes));
+        panic_stream.lock().unwrap().extend_from_slice(&panic_bytes);
+        resume_tx.send(()).expect("resume writer");
+    });
+
+    term.report_seat(SeatState::Working)
+        .expect("paused progress write");
+    panic_thread.join().expect("panic thread");
+    term.restore().expect("clean restore");
+
+    let combined = stream.lock().unwrap().clone();
+    let last_working = combined
+        .windows(PROGRESS_WORKING.len())
+        .rposition(|w| w == PROGRESS_WORKING)
+        .expect("working written");
+    let last_clear = combined
+        .windows(PROGRESS_CLEAR.len())
+        .rposition(|w| w == PROGRESS_CLEAR)
+        .expect("trailing clear must follow working");
+    assert!(
+        last_clear > last_working,
+        "stream must end cleared even when panic runs before working bytes reach sink: {combined:?}"
+    );
+}

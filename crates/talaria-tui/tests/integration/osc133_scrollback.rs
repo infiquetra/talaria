@@ -796,3 +796,107 @@ fn covered_finish_output_zone_tracks_pending_zone_incrementally_across_many_chun
     assert_eq!(count_seq(&flushed, OUTPUT_ERR), 1);
     assert_eq!(count_seq(&flushed, OUTPUT_OK), 0);
 }
+
+#[test]
+fn panic_during_paused_first_output_batch_never_emits_d_before_c() {
+    use std::io;
+    use std::sync::{Arc, Mutex, mpsc};
+    use std::thread;
+
+    struct PauseBeforeOutputBatch {
+        stream: Arc<Mutex<Vec<u8>>>,
+        armed: Arc<Mutex<bool>>,
+        entered_tx: Mutex<Option<mpsc::SyncSender<()>>>,
+        resume_rx: Mutex<Option<mpsc::Receiver<()>>>,
+    }
+
+    impl io::Write for PauseBeforeOutputBatch {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            // Pause BEFORE writing the first output batch containing `OSC 133;C` to the sink.
+            if *self.armed.lock().unwrap() && find_seq(buf, OUTPUT_START).is_some() {
+                *self.armed.lock().unwrap() = false;
+                if let Some(tx) = self.entered_tx.lock().unwrap().take() {
+                    let _ = tx.send(());
+                }
+                if let Some(rx) = self.resume_rx.lock().unwrap().take() {
+                    let _ = rx.recv();
+                }
+            }
+            self.stream.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let stream = Arc::new(Mutex::new(Vec::new()));
+    let armed = Arc::new(Mutex::new(false));
+    let (entered_tx, entered_rx) = mpsc::sync_channel(0);
+    let (resume_tx, resume_rx) = mpsc::sync_channel(0);
+    let link = RestoreLink::detached();
+    let writer = PauseBeforeOutputBatch {
+        stream: Arc::clone(&stream),
+        armed: Arc::clone(&armed),
+        entered_tx: Mutex::new(Some(entered_tx)),
+        resume_rx: Mutex::new(Some(resume_rx)),
+    };
+
+    let mut term = InlineTerminal::new(
+        writer,
+        (80, 24),
+        2,
+        probe(false, false, Some((0, 23))),
+        link.clone(),
+    )
+    .expect("inline terminal");
+    term.set_features(TerminalFeatures::resolve(
+        Some("xterm-ghostty"),
+        false,
+        true,
+    ));
+    stream.lock().unwrap().clear();
+    *armed.lock().unwrap() = true;
+
+    let panic_link = link.clone();
+    let panic_stream = Arc::clone(&stream);
+    let panic_thread = thread::spawn(move || {
+        entered_rx.recv().expect("writer entered output batch");
+        let mut panic_bytes = Vec::new();
+        assert!(panic_link.restore_on_panic(&mut panic_bytes));
+        panic_stream.lock().unwrap().extend_from_slice(&panic_bytes);
+        resume_tx.send(()).expect("resume output batch");
+    });
+
+    let mut in_turn = true;
+    let output_chunks = render_zoned_cells(
+        &[assistant(1, "streaming paragraph", false)],
+        &MarkdownCells,
+        80,
+        &mut in_turn,
+        None,
+    );
+    term.commit_zoned(output_chunks)
+        .expect("paused first output batch");
+    panic_thread.join().expect("panic thread");
+    term.restore().expect("clean teardown after panic");
+
+    let combined = stream.lock().unwrap().clone();
+    assert_eq!(
+        count_seq(&combined, OUTPUT_START),
+        1,
+        "expected exactly one C marker: {combined:?}"
+    );
+    assert_eq!(
+        count_seq(&combined, OUTPUT_ERR),
+        1,
+        "expected exactly one D;1 marker: {combined:?}"
+    );
+    let c = find_seq(&combined, OUTPUT_START).expect("C marker");
+    let d1 = find_seq(&combined, OUTPUT_ERR).expect("D;1 marker");
+    assert!(
+        c < d1,
+        "OSC 133;D;1 must never be emitted before OSC 133;C: {combined:?}"
+    );
+}
