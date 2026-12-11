@@ -192,6 +192,19 @@ pub struct QueueState {
 }
 
 impl QueueState {
+    /// Retire pending submission retries, in-flight row operations, and local selection/edit
+    /// state when Hermes reclaims this session's worker.
+    pub(crate) fn on_reclaimed(&mut self) {
+        self.selection = None;
+        self.edit = None;
+        self.plan = None;
+        self.in_flight = None;
+        for entry in self.ledger.values_mut() {
+            entry.awaiting_reconcile = false;
+            entry.retried = true;
+        }
+    }
+
     /// Supply elapsed application time. Returns true only when a displayed age changes.
     pub fn observe_time(&mut self, now_ms: u64) -> bool {
         let mut changed = false;

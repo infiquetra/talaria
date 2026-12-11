@@ -208,8 +208,11 @@ pub enum Event {
     },
     /// `session.steer` answered. Issue 232. Queue and steer.
     SteerResult(CanonicalCorrectionResult),
-    /// `prompt.resume_queue` succeeded.
-    QueueResumed,
+    /// `prompt.resume_queue` succeeded for this originating session.
+    QueueResumed {
+        /// Session whose queue hold was released.
+        session_id: SessionId,
+    },
     /// The wait after a lost queue reply has ended. Issue 232. Queue and steer.
     QueueReconcileDue {
         /// Call that was lost.

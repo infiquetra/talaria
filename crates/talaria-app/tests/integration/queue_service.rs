@@ -632,3 +632,122 @@ async fn unsupported_resume_keeps_the_queue_and_explains_the_older_gateway() {
     );
     assert!(!notices[0].contains("unknown_method"), "{notices:?}");
 }
+
+#[test]
+fn delayed_queue_resume_reply_after_session_switch_never_updates_other_session() {
+    use talaria_app::app::{AppMessage, AppState, UserAction, update};
+    use talaria_app::sessions::OpenedSession;
+    use talaria_core::queue::{QueueAction, QueueIntent};
+    use talaria_core::session::Cell;
+
+    fn opened_held(id: &str) -> OpenedSession {
+        let mut value: serde_json::Value =
+            serde_json::from_str(include_str!("../data/open_approval.json")).unwrap();
+        value["session_id"] = serde_json::json!(id);
+        value["running"] = serde_json::json!(false);
+        value["prompts"] = serde_json::json!([]);
+        value["pending"] = held_admissions();
+        let mut opened = OpenedSession::from_snapshot(serde_json::from_value(value).unwrap());
+        opened.state.queue.set_held(true);
+        opened
+    }
+
+    let mut state = AppState::new("queue-switch-isolation");
+    let _ = update(
+        &mut state,
+        AppMessage::Opened {
+            opened: opened_held("session-a"),
+            notice: None,
+        },
+    );
+    let _ = update(
+        &mut state,
+        AppMessage::User(UserAction::Queue(QueueIntent::Resume)),
+    );
+    assert!(
+        state
+            .opened
+            .as_ref()
+            .unwrap()
+            .state
+            .queue
+            .in_flight
+            .as_ref()
+            .is_some_and(|call| call.action == QueueAction::Resume)
+    );
+
+    // Switch foreground to session-b and start its own in-flight resume.
+    let _ = update(
+        &mut state,
+        AppMessage::Opened {
+            opened: opened_held("session-b"),
+            notice: None,
+        },
+    );
+    let _ = update(
+        &mut state,
+        AppMessage::User(UserAction::Queue(QueueIntent::Resume)),
+    );
+    let notices_before = state
+        .opened
+        .as_ref()
+        .unwrap()
+        .state
+        .cells()
+        .iter()
+        .filter(|cell| matches!(cell, Cell::Notice(_)))
+        .count();
+
+    // Delayed refusal from session-a must not clear session-b's in_flight or add a notice to session-b.
+    let _ = update(
+        &mut state,
+        AppMessage::QueueDone {
+            session_id: SessionId::new("session-a"),
+            events: vec![Event::QueueCallRefused {
+                action: QueueAction::Resume,
+                admission_id: None,
+                reason: "method_not_found".into(),
+                detail: None,
+            }],
+        },
+    );
+    let b = &state.opened.as_ref().unwrap().state;
+    assert!(
+        b.queue
+            .in_flight
+            .as_ref()
+            .is_some_and(|call| call.action == QueueAction::Resume),
+        "delayed refusal for session-a cleared session-b's in-flight resume"
+    );
+    assert_eq!(
+        b.cells()
+            .iter()
+            .filter(|cell| matches!(cell, Cell::Notice(_)))
+            .count(),
+        notices_before,
+        "delayed refusal for session-a leaked a notice into session-b"
+    );
+
+    // Delayed success from session-a must not clear session-b's in-flight resume either.
+    let _ = update(
+        &mut state,
+        AppMessage::QueueDone {
+            session_id: SessionId::new("session-a"),
+            events: vec![Event::QueueResumed {
+                session_id: SessionId::new("session-a"),
+            }],
+        },
+    );
+    assert!(
+        state
+            .opened
+            .as_ref()
+            .unwrap()
+            .state
+            .queue
+            .in_flight
+            .as_ref()
+            .is_some_and(|call| call.action == QueueAction::Resume),
+        "delayed success for session-a cleared session-b's in-flight resume"
+    );
+}

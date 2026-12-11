@@ -1458,4 +1458,137 @@ mod remote_mentions {
             }
         }
     }
+
+    #[test]
+    fn remote_startup_init_sequence_preserves_remote_gateway_mode_and_skips_local_canonicalize() {
+        let home = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let target = project.path().join(".env");
+        std::fs::write(&target, b"synthetic test fixture").unwrap();
+        symlink(&target, project.path().join("notes.md")).unwrap();
+
+        // Reproduce `run_inner` startup order: mark remote gateway BEFORE initializing attachments.
+        let mut state = AppState::new("remote-startup-init");
+        state.attached_to_remote_gateway();
+        talaria_app::app::configure_run_attachments(
+            &mut state,
+            CollapseRule::HERMES_DEFAULT,
+            project.path().to_path_buf(),
+            home.path().to_path_buf(),
+        );
+        let mut snapshot: hermes_contract::schemas::CanonicalSnapshot =
+            serde_json::from_str(include_str!("../data/open_approval.json")).unwrap();
+        snapshot.session_id = session().as_str().to_string();
+        snapshot.info.cwd = Some(project.path().display().to_string());
+        update(
+            &mut state,
+            AppMessage::Opened {
+                opened: OpenedSession::from_snapshot(snapshot),
+                notice: None,
+            },
+        );
+
+        let accepted = answer_query(&mut state, "notes.md");
+        assert!(
+            !has_refusal(&accepted),
+            "remote startup must keep remote mode after configure_run_attachments: {accepted:?}"
+        );
+        let effects = update(
+            &mut state,
+            AppMessage::User(UserAction::Submit("@file:notes.md".into())),
+        );
+        assert!(
+            !has_refusal(&effects),
+            "remote submission must not canonicalize local symlink after startup: {effects:?}"
+        );
+        assert!(effects.iter().any(|e| matches!(
+            e,
+            AppEffect::Send(Effect::SendPrompt { text, .. }) if text == "@file:notes.md"
+        )));
+    }
+
+    #[test]
+    fn remote_gateway_blocks_gateway_namespace_and_relative_home_credentials() {
+        let client_home = PathBuf::from("/Users/local-client");
+        for gateway_workspace in [
+            PathBuf::from("/home/gateway-user/workspace/project"),
+            PathBuf::from("."),
+        ] {
+            let mut state = opened(&client_home, &gateway_workspace, true);
+            for denied in [
+                "../.aws/credentials",
+                "../../.aws/config",
+                ".aws/credentials",
+                "../.ssh/config",
+                ".ssh/authorized_keys",
+                "../.hermes/config.yaml",
+                ".hermes/auth.json",
+                "../.config/gh/hosts.yml",
+                "../../.netrc",
+                "/home/gateway-user/.aws/credentials",
+                "/home/other/.kube/config",
+                "/Users/bob/.config/gcloud/credentials.db",
+                "/root/.netrc",
+                "~deploy/.docker/config.json",
+            ] {
+                let accepted = answer_query(&mut state, denied);
+                assert!(
+                    has_refusal(&accepted),
+                    "remote completion accepted {denied} in workspace {}",
+                    gateway_workspace.display()
+                );
+                let effects = update(
+                    &mut state,
+                    AppMessage::User(UserAction::Submit(format!("inspect @file:{denied}"))),
+                );
+                assert!(
+                    has_refusal(&effects),
+                    "remote submission accepted {denied} in workspace {}",
+                    gateway_workspace.display()
+                );
+                assert!(
+                    !effects
+                        .iter()
+                        .any(|e| matches!(e, AppEffect::Send(_) | AppEffect::Attachment(_)))
+                );
+            }
+
+            // `@folder:` completions/references into credential stores are also refused.
+            for folder in ["@folder:.aws/", "@folder:../.ssh/", "@folder:~/.hermes/"] {
+                let effects = update(
+                    &mut state,
+                    AppMessage::User(UserAction::Submit(format!("inspect {folder}"))),
+                );
+                assert!(
+                    has_refusal(&effects),
+                    "remote submission accepted {folder} in workspace {}",
+                    gateway_workspace.display()
+                );
+            }
+
+            // Ordinary remote workspace paths still pass.
+            for allowed in ["remote-only/notes.md", "src/main.rs", "../shared/README.md"] {
+                let accepted = answer_query(&mut state, allowed);
+                assert!(
+                    !has_refusal(&accepted),
+                    "remote completion falsely refused {allowed} in workspace {}",
+                    gateway_workspace.display()
+                );
+                let effects = update(
+                    &mut state,
+                    AppMessage::User(UserAction::Submit(format!("read @file:{allowed}"))),
+                );
+                assert!(
+                    !has_refusal(&effects),
+                    "remote submission falsely refused {allowed} in workspace {}",
+                    gateway_workspace.display()
+                );
+                assert!(effects.iter().any(|e| matches!(
+                    e,
+                    AppEffect::Send(Effect::SendPrompt { text, .. })
+                        if text == &format!("read @file:{allowed}")
+                )));
+            }
+        }
+    }
 }

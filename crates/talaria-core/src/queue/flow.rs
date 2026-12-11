@@ -426,12 +426,13 @@ pub(crate) fn on_event(state: &mut SessionState, event: &Event) -> Vec<Effect> {
             on_unknown(state, action, admission_id, submission_id)
         }
         Event::SteerResult(result) => on_steer_result(state, result),
-        Event::QueueResumed => {
-            if state
-                .queue
-                .in_flight
-                .as_ref()
-                .is_some_and(|call| call.action == QueueAction::Resume)
+        Event::QueueResumed { session_id } => {
+            if *session_id == state.session_id
+                && state
+                    .queue
+                    .in_flight
+                    .as_ref()
+                    .is_some_and(|call| call.action == QueueAction::Resume)
             {
                 state.queue.in_flight = None;
             }
@@ -885,15 +886,27 @@ fn on_refused(
             stop_plan(state, true);
             Vec::new()
         }
-        QueueAction::Remove | QueueAction::Discard | QueueAction::Steer | QueueAction::Resume => {
+        QueueAction::Remove | QueueAction::Discard | QueueAction::Steer => {
             state.queue.in_flight = None;
             // A row that started or was lost stays in the queue until the next fanout says so.
             note(state, kind, text);
             Vec::new()
         }
+        QueueAction::Resume => {
+            if state
+                .queue
+                .in_flight
+                .as_ref()
+                .is_some_and(|call| call.action == QueueAction::Resume)
+            {
+                state.queue.in_flight = None;
+            }
+            note(state, kind, text);
+            Vec::new()
+        }
         QueueAction::SteerText => {
             let flight = take_steer_flight(state);
-            let fallback = refused_before_delivery(reason);
+            let fallback = refused_before_delivery(reason) && !state.reclaimed();
             note(state, kind, text);
             match flight.text {
                 Some(text) if fallback => resubmit(state, &text, flight.submission_id),
@@ -1123,6 +1136,9 @@ fn on_unknown(
     admission_id: &Option<AdmissionId>,
     submission_id: &Option<SubmissionId>,
 ) -> Vec<Effect> {
+    if state.reclaimed() {
+        return Vec::new();
+    }
     match action {
         QueueAction::Submit => {
             if let Some(key) = submission_id {
@@ -1172,6 +1188,9 @@ fn on_due(
     action: QueueAction,
     submission_id: Option<&SubmissionId>,
 ) -> Vec<Effect> {
+    if state.reclaimed() {
+        return Vec::new();
+    }
     if action == QueueAction::Submit {
         let Some(key) = submission_id else {
             return Vec::new();
@@ -1192,6 +1211,9 @@ fn on_due(
 
 /// A lost submit reply, after a fanout or the deadline. Committed, retried once, or given up.
 fn settle_submit(state: &mut SessionState, key: &SubmissionId) -> Vec<Effect> {
+    if state.reclaimed() {
+        return Vec::new();
+    }
     let Some(entry) = state.queue.ledger.get_mut(key) else {
         return Vec::new();
     };
@@ -1232,6 +1254,9 @@ fn settle_submit(state: &mut SessionState, key: &SubmissionId) -> Vec<Effect> {
 
 /// Settle the one outstanding row call that lost its reply, from the queue as it is now.
 fn reconcile_in_flight(state: &mut SessionState) -> Vec<Effect> {
+    if state.reclaimed() {
+        return Vec::new();
+    }
     let Some(call) = state.queue.in_flight.clone() else {
         return Vec::new();
     };

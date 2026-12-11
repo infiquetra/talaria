@@ -692,6 +692,12 @@ impl LinkTask {
             }
             let event = match output {
                 Out::Deliver { item, replayed } => {
+                    if let Inbound::Event(event) = &item
+                        && matches!(event.frame.notification, Notification::SessionReclaimed(_))
+                        && let Some(sid) = event.frame.session_id.as_deref()
+                    {
+                        self.tracker.untrack(sid);
+                    }
                     if replayed {
                         self.stats
                             .lock()
@@ -899,6 +905,19 @@ impl LinkTask {
                         };
                         if generation != self.generation {
                             release_inbound(item);
+                            continue;
+                        }
+                        if let Inbound::Event(event) = &item
+                            && matches!(event.frame.notification, Notification::SessionReclaimed(_))
+                        {
+                            if let Some(sid) = event.frame.session_id.as_deref() {
+                                self.tracker.untrack(sid);
+                            }
+                            self.emit(LinkEvent::Inbound {
+                                item,
+                                replayed: false,
+                            })
+                            .await;
                             continue;
                         }
                         let stamp = match &item {

@@ -189,7 +189,7 @@ pub fn update(state: &mut SessionState, event: Event) -> Vec<Effect> {
         | Event::QueueCallRefused { .. }
         | Event::QueueCallUnknown { .. }
         | Event::SteerResult(_)
-        | Event::QueueResumed
+        | Event::QueueResumed { .. }
         | Event::QueueReconcileDue { .. } => crate::queue::flow::on_event(state, &event),
         Event::HermesCommand { cell } => {
             state.hermes_command(cell.clone());

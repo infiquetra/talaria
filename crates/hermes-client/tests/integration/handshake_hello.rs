@@ -197,3 +197,110 @@ async fn successful_hello_cannot_override_either_discovered_identity() {
         );
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reconnect_does_not_auto_resume_a_reclaimed_session() {
+    use crate::replay_mock::{MockDial, MockGateway, serial};
+    use hermes_client::Inbound;
+    use hermes_client::liveness::{Link, LinkConfig, LinkEvent, LinkState};
+    use hermes_client::replay::Cursor;
+    use hermes_contract::methods::canonical::session_resume;
+    use hermes_contract::schemas::CanonicalResumeParams;
+
+    let _guard = serial().await;
+    let gw = MockGateway::start().await;
+    let sid = gw.add_session();
+    let (link, mut rx) = Link::start(MockDial::new(&gw), LinkConfig::scaled_for_tests())
+        .await
+        .expect("link starts");
+
+    // Wait for initial connection.
+    while let Some(event) = rx.recv().await {
+        if matches!(
+            event,
+            LinkEvent::State(LinkState::Connected { generation: 1 })
+        ) {
+            break;
+        }
+    }
+
+    // Attach and track the session once initially (subscribes on the mock gateway).
+    let params: CanonicalResumeParams =
+        serde_json::from_value(json!({ "session_id": sid })).expect("resume params");
+    let snapshot = link
+        .client()
+        .call::<session_resume::Marker>(params)
+        .await
+        .expect("initial resume attaches session");
+    link.track(
+        &sid,
+        Cursor {
+            replay_epoch: snapshot.replay_epoch,
+            last_sequence: snapshot.last_sequence as u64,
+        },
+    );
+    let resumes_before = gw
+        .requests()
+        .into_iter()
+        .filter(|req| req.method == "session.resume")
+        .count();
+    assert_eq!(resumes_before, 1);
+    // Give the link loop a moment to process Track before pushing session.reclaimed.
+    tokio::time::sleep(Duration::from_millis(20)).await;
+
+    gw.publish(
+        &sid,
+        "session.reclaimed",
+        json!({
+            "session_id": sid,
+            "stored_session_id": "stored-1",
+            "reason": "idle"
+        }),
+    );
+
+    // Wait until the client observes the session.reclaimed notification.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    loop {
+        let event = tokio::time::timeout_at(deadline, rx.recv())
+            .await
+            .expect("timed out waiting for session.reclaimed")
+            .expect("link stream open");
+        if matches!(
+            event,
+            LinkEvent::Inbound {
+                item: Inbound::Event(ref ev),
+                ..
+            } if ev.raw["type"] == "session.reclaimed"
+        ) {
+            break;
+        }
+    }
+
+    // Drop the socket and wait for generation 2 reconnect.
+    gw.kill();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let event = tokio::time::timeout_at(deadline, rx.recv())
+            .await
+            .expect("timed out waiting for reconnect")
+            .expect("link stream open");
+        if matches!(
+            event,
+            LinkEvent::State(LinkState::Connected { generation: 2 })
+        ) {
+            break;
+        }
+    }
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    let resumes_after = gw
+        .requests()
+        .into_iter()
+        .filter(|req| req.method == "session.resume")
+        .count();
+    assert_eq!(
+        resumes_after, resumes_before,
+        "reconnect must never call session.resume for a reclaimed session"
+    );
+    link.close().await;
+}

@@ -132,7 +132,7 @@ impl QueueService {
                     .call::<prompt_resume_queue::Marker>(params)
                     .await
                 {
-                    Ok(_) => Event::QueueResumed,
+                    Ok(_) => Event::QueueResumed { session_id },
                     Err(error) => failure_event(QueueAction::Resume, None, None, error),
                 }
             }

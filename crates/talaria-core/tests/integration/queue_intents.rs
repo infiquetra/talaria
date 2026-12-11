@@ -1625,3 +1625,50 @@ fn a_busy_queue_sends_no_typed_steer_and_returns_the_text_once() {
         "the held call is untouched"
     );
 }
+
+#[test]
+fn queue_resume_completion_and_refusal_check_session_and_action() {
+    let mut state = running();
+    let other_call = InFlight {
+        action: QueueAction::Remove,
+        admission_id: Some(aid("adm-a")),
+        submission_id: None,
+        params_text: Some("alpha".into()),
+        retried: false,
+        awaiting_reconcile: false,
+    };
+    state.queue.in_flight = Some(other_call.clone());
+
+    // A stale Resume refusal must not clear a different in-flight operation.
+    let _ = update(
+        &mut state,
+        Event::QueueCallRefused {
+            action: QueueAction::Resume,
+            admission_id: None,
+            reason: "method_not_found".into(),
+            detail: None,
+        },
+    );
+    assert_eq!(state.queue.in_flight, Some(other_call));
+
+    // A QueueResumed for a different session must not clear this session's Resume in-flight call.
+    let resume_call = InFlight {
+        action: QueueAction::Resume,
+        admission_id: None,
+        submission_id: None,
+        params_text: None,
+        retried: false,
+        awaiting_reconcile: false,
+    };
+    state.queue.in_flight = Some(resume_call.clone());
+    let _ = update(
+        &mut state,
+        Event::QueueResumed {
+            session_id: SessionId::new("other-session"),
+        },
+    );
+    assert_eq!(state.queue.in_flight, Some(resume_call));
+
+    let _ = update(&mut state, Event::QueueResumed { session_id: sid() });
+    assert_eq!(state.queue.in_flight, None);
+}

@@ -463,6 +463,8 @@ impl SessionState {
         self.drafting = None;
         self.interrupted = false;
         self.connection_card = None;
+        self.queue.on_reclaimed();
+        self.submissions.clear();
         for cell in &mut self.cells {
             if let Cell::Prompt(prompt) = cell
                 && matches!(prompt.state, PromptState::Open | PromptState::Answering(_))

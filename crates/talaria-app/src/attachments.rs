@@ -1261,6 +1261,39 @@ fn absolute_path(path: &Path, folder: &Path, home: &Path) -> PathBuf {
     expanded.components().collect()
 }
 
+const HOME_CREDENTIAL_STORES: &[&str] = &[
+    ".ssh",
+    ".aws",
+    ".gnupg",
+    ".kube",
+    ".docker",
+    ".azure",
+    ".config/gh",
+    ".config/gcloud",
+    ".talaria",
+    "Library/Keychains",
+    ".password-store",
+    ".config/op",
+    ".config/1password",
+    ".local/share/keyrings",
+    ".config/age",
+    ".config/sops",
+    ".config/git/credentials",
+];
+
+const HOME_CREDENTIAL_FILES: &[&str] = &[
+    ".bashrc",
+    ".zshrc",
+    ".profile",
+    ".bash_profile",
+    ".zprofile",
+    ".netrc",
+    ".pgpass",
+    ".npmrc",
+    ".pypirc",
+    ".git-credentials",
+];
+
 fn credential_path(path: &Path, home: &Path, follow_symlinks: bool) -> bool {
     let path = normalize_path(path);
     if env_or_private_key_name(&path) {
@@ -1275,7 +1308,6 @@ fn credential_path(path: &Path, home: &Path, follow_symlinks: bool) -> bool {
             .map(|cwd| cwd.join(&hermes))
             .unwrap_or(hermes)
     };
-    let home_hermes = home.join(".hermes");
     if home_credential(&path, &home, follow_symlinks) {
         return true;
     }
@@ -1285,8 +1317,7 @@ fn credential_path(path: &Path, home: &Path, follow_symlinks: bool) -> bool {
             return true;
         }
     }
-    under_directory(&path, &home_hermes, follow_symlinks)
-        || under_directory(&path, &hermes, follow_symlinks)
+    under_directory(&path, &hermes, follow_symlinks)
 }
 
 /// Env files and private-key material are credential names in any directory.
@@ -1308,46 +1339,122 @@ fn env_or_private_key_name(path: &Path) -> bool {
 
 /// Home stores include nested paths, and on local gateways the canonical target of a symlinked store.
 fn home_credential(path: &Path, home: &Path, follow_symlinks: bool) -> bool {
-    const STORES: &[&str] = &[
-        ".ssh",
-        ".aws",
-        ".gnupg",
-        ".kube",
-        ".docker",
-        ".azure",
-        ".config/gh",
-        ".config/gcloud",
-        ".talaria",
-        "Library/Keychains",
-        ".password-store",
-        ".config/op",
-        ".config/1password",
-        ".local/share/keyrings",
-        ".config/age",
-        ".config/sops",
-        ".config/git/credentials",
-    ];
-    const FILES: &[&str] = &[
-        ".bashrc",
-        ".zshrc",
-        ".profile",
-        ".bash_profile",
-        ".zprofile",
-        ".netrc",
-        ".pgpass",
-        ".npmrc",
-        ".pypirc",
-        ".git-credentials",
-    ];
-    STORES
+    HOME_CREDENTIAL_STORES
         .iter()
         .any(|directory| under_directory(path, &home.join(directory), follow_symlinks))
-        || FILES.iter().any(|file| {
+        || HOME_CREDENTIAL_FILES.iter().any(|file| {
             let denied = home.join(file);
             path_eq_ci(path, &normalize_path(&denied))
                 || (follow_symlinks
                     && std::fs::canonicalize(&denied).is_ok_and(|denied| path_eq_ci(path, &denied)))
         })
+}
+
+/// Match credential store prefixes or credential filenames against a relative tail under a
+/// gateway user home directory (case-insensitive ASCII components, no local filesystem access).
+fn matches_home_relative_credential(tail: &[Vec<u8>]) -> bool {
+    if tail.is_empty() {
+        return false;
+    }
+    let store_match = HOME_CREDENTIAL_STORES
+        .iter()
+        .chain(std::iter::once(&".hermes"))
+        .any(|store| {
+            let parts: Vec<Vec<u8>> = store
+                .split('/')
+                .map(|part| ascii_lower(part.as_bytes()))
+                .collect();
+            tail.len() >= parts.len()
+                && tail
+                    .iter()
+                    .zip(parts.iter())
+                    .all(|(left, right)| left == right)
+        });
+    if store_match {
+        return true;
+    }
+    tail.len() == 1
+        && HOME_CREDENTIAL_FILES
+            .iter()
+            .any(|file| tail[0].as_slice() == ascii_lower(file.as_bytes()).as_slice())
+}
+
+/// Apply home-directory credential rules to remote gateway paths regardless of whether the
+/// gateway user's home directory matches the client's `$HOME`.
+fn remote_gateway_home_credential(raw: &Path, lexical: &Path) -> bool {
+    // 1. Check absolute gateway home namespaces: `/home/<user>/...`, `/Users/<user>/...`,
+    //    `/root/...`, `/var/root/...`, or `~<user>/...`.
+    for candidate in [raw, lexical] {
+        let normalized = normalize_path(candidate);
+        let components: Vec<std::path::Component<'_>> = normalized.components().collect();
+        let keys: Vec<Vec<u8>> = components.iter().copied().map(component_key).collect();
+
+        // `~<user>/...` (or literal `~/...`)
+        if let Some(first) = keys.first()
+            && first.starts_with(b"~")
+            && matches_home_relative_credential(&keys[1..])
+        {
+            return true;
+        }
+
+        // Absolute POSIX / macOS / Windows-drive home roots
+        let start = usize::from(matches!(
+            components.first(),
+            Some(std::path::Component::Prefix(_))
+        )) + usize::from(matches!(
+            components.get(usize::from(matches!(
+                components.first(),
+                Some(std::path::Component::Prefix(_))
+            ))),
+            Some(std::path::Component::RootDir)
+        ));
+        if start > 0 && start < keys.len() {
+            let after_root = &keys[start..];
+            // `/home/<user>/<tail>` or `/Users/<user>/<tail>`
+            if after_root.len() >= 3
+                && matches!(after_root[0].as_slice(), b"home" | b"users")
+                && matches_home_relative_credential(&after_root[2..])
+            {
+                return true;
+            }
+            // `/root/<tail>`
+            if after_root.len() >= 2
+                && after_root[0].as_slice() == b"root"
+                && matches_home_relative_credential(&after_root[1..])
+            {
+                return true;
+            }
+            // `/var/root/<tail>`
+            if after_root.len() >= 3
+                && after_root[0].as_slice() == b"var"
+                && after_root[1].as_slice() == b"root"
+                && matches_home_relative_credential(&after_root[2..])
+            {
+                return true;
+            }
+        }
+    }
+
+    // 2. Check relative gateway paths (e.g. `.aws/credentials`, `../.aws/credentials`,
+    //    `../../.config/gh/hosts.yml`, `../.netrc`, `.hermes/config.yaml`) after normalizing
+    //    and stripping leading `.` / `..` traversal components.
+    if !raw.is_absolute() {
+        let normalized_raw = normalize_path(raw);
+        let tail: Vec<Vec<u8>> = normalized_raw
+            .components()
+            .skip_while(|c| {
+                matches!(
+                    c,
+                    std::path::Component::CurDir | std::path::Component::ParentDir
+                )
+            })
+            .map(component_key)
+            .collect();
+        if matches_home_relative_credential(&tail) {
+            return true;
+        }
+    }
+    false
 }
 
 fn under_directory(path: &Path, directory: &Path, follow_symlinks: bool) -> bool {
@@ -1394,7 +1501,9 @@ fn file_reference_is_credential(text: &str, workspace: &Path, home: &Path, remot
 fn credential_reference(path: &Path, workspace: &Path, home: &Path, remote: bool) -> bool {
     let lexical = absolute_path(path, workspace, home);
     if remote {
-        return credential_path(&lexical, home, false);
+        return credential_path(&lexical, home, false)
+            || under_directory(&normalize_path(&lexical), &home.join(".hermes"), false)
+            || remote_gateway_home_credential(path, &lexical);
     }
     credential_path(&lexical, home, true)
         || std::fs::canonicalize(&lexical).is_ok_and(|target| credential_path(&target, home, true))
@@ -1415,7 +1524,11 @@ fn file_reference_values(text: &str) -> Vec<String> {
             continue;
         }
         let tail = &text[at + 1..];
-        let Some(value) = tail.strip_prefix("file:") else {
+        let (prefix_len, value) = if let Some(value) = tail.strip_prefix("file:") {
+            ("file:".len(), value)
+        } else if let Some(value) = tail.strip_prefix("folder:") {
+            ("folder:".len(), value)
+        } else {
             continue;
         };
         if value.is_empty() || value.starts_with(char::is_whitespace) {
@@ -1423,7 +1536,7 @@ fn file_reference_values(text: &str) -> Vec<String> {
         }
         let (raw, len) = take_reference_value(value);
         values.push(reference_path(raw).to_owned());
-        consumed = at + "file:".len() + 1 + len;
+        consumed = at + prefix_len + 1 + len;
     }
     values
 }
