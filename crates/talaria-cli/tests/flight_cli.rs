@@ -1555,6 +1555,7 @@ mod fork_tests {
         );
         terminal.type_keys("follow up on the child");
         assert!(terminal.wait_for_text("follow up on the child", limit));
+        terminal.settle();
         terminal.type_keys("\r");
         let request = gateway
             .wait_request("prompt.submit", 0, limit)

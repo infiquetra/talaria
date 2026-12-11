@@ -1,5 +1,11 @@
 //! Dispatch local inspection before the session or any runtime recorder is started.
-use crate::{flight_allowlist::TALARIA_SCRUB_ALLOWLIST, flight_harness::TalariaFixtureHarness};
+use crate::{
+    flight_allowlist::TALARIA_SCRUB_ALLOWLIST,
+    flight_diff,
+    flight_eval::{self, EvalOptions},
+    flight_fork::{self, ForkOptions},
+    flight_harness::TalariaFixtureHarness,
+};
 use clap::{Args, Parser, Subcommand};
 use flight_recorder::{
     FlightError, RingPolicy, fixture, perfetto,
@@ -9,12 +15,51 @@ use flight_recorder::{
 use serde_json::{Value, json};
 use std::{
     collections::HashSet,
-    env, fs,
+    env, fmt, fs,
     io::{self, Write},
     path::{Path, PathBuf},
     process::ExitCode,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
+
+#[derive(Debug)]
+pub(crate) enum FlightCmdError {
+    Flight(FlightError),
+    Message(String),
+}
+
+impl FlightCmdError {
+    pub(crate) fn msg(text: impl Into<String>) -> Self {
+        Self::Message(text.into())
+    }
+}
+
+impl fmt::Display for FlightCmdError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Flight(err) => write!(f, "{err}"),
+            Self::Message(msg) => f.write_str(msg),
+        }
+    }
+}
+
+impl From<FlightError> for FlightCmdError {
+    fn from(err: FlightError) -> Self {
+        Self::Flight(err)
+    }
+}
+
+impl From<io::Error> for FlightCmdError {
+    fn from(err: io::Error) -> Self {
+        Self::Flight(FlightError::Io(err))
+    }
+}
+
+impl From<serde_json::Error> for FlightCmdError {
+    fn from(err: serde_json::Error) -> Self {
+        Self::Flight(FlightError::Json(err))
+    }
+}
 
 #[derive(Parser)]
 #[command(
@@ -195,6 +240,64 @@ enum Command {
         #[command(flatten)]
         range: Range,
         /// New or empty fixture directory outside the flight store.
+        #[arg(long)]
+        output: PathBuf,
+    },
+    /// Branch a live Hermes session from a recorded flight anchor.
+    Fork {
+        #[command(flatten)]
+        select: Select,
+        /// Anchor at a recorded turn identifier.
+        #[arg(long, conflicts_with_all = ["at_seq", "at_mark"])]
+        at_turn: Option<String>,
+        /// Anchor at an exact event sequence number.
+        #[arg(long, conflicts_with_all = ["at_turn", "at_mark"])]
+        at_seq: Option<u64>,
+        /// Anchor at a bookmark label, sequence number, 1-based index, or "latest".
+        #[arg(long, conflicts_with_all = ["at_turn", "at_seq"], value_name = "MARK")]
+        at_mark: Option<String>,
+        /// Apply a model switch to the forked child session.
+        #[arg(long, value_parser = crate::args::required_text)]
+        model: Option<String>,
+        /// Attach the interactive terminal client to the forked child session (TTY only).
+        #[arg(long)]
+        open: bool,
+        /// Hermes profile for the live session (defaults to "default").
+        #[arg(long, value_parser = crate::args::required_text)]
+        profile: Option<String>,
+    },
+    /// Compare two flight recordings structurally and report latency, token, and cost deltas.
+    Diff {
+        /// Baseline flight identifier.
+        flight_a: String,
+        /// Candidate flight identifier.
+        flight_b: String,
+        /// Include redacted prompt and tool text snippets in divergence details.
+        #[arg(long)]
+        include_content: bool,
+    },
+    /// Export redacted evaluation cases as JSON Lines outside the flight store.
+    ToEval {
+        #[command(flatten)]
+        select: Select,
+        /// Anchor at the first recorded error.
+        #[arg(long, conflicts_with = "at_mark")]
+        around_error: bool,
+        /// Anchor at the latest bookmark, a sequence number, a 1-based bookmark index, or a bookmark label.
+        #[arg(
+            long,
+            visible_alias = "around-mark",
+            num_args = 0..=1,
+            default_missing_value = "latest",
+            value_name = "MARK"
+        )]
+        at_mark: Option<String>,
+        #[command(flatten)]
+        range: Range,
+        /// Strip conversation, tool arguments, tool results, and provider names, keeping structural fields only.
+        #[arg(long)]
+        scrub_content: bool,
+        /// New JSONL output file outside the flight store.
         #[arg(long)]
         output: PathBuf,
     },
@@ -402,7 +505,7 @@ fn show_list(
     Ok(())
 }
 
-fn execute(cli: Flight) -> Result<(), FlightError> {
+fn execute(cli: Flight) -> Result<ExitCode, FlightCmdError> {
     let home = env::var_os("HOME").map(PathBuf::from);
     let settings = load_flight_settings(home.as_deref());
     let root = store_root(
@@ -411,9 +514,41 @@ fn execute(cli: Flight) -> Result<(), FlightError> {
         home.as_deref(),
     )?;
     let policy = ring_policy(&settings);
+    if let Command::Fork {
+        select,
+        at_turn,
+        at_seq,
+        at_mark,
+        model,
+        open,
+        profile,
+    } = cli.command
+    {
+        let (dir, manifest) = query::select(&root, select.flight_id.as_deref())?;
+        let options = ForkOptions {
+            at_turn,
+            at_seq,
+            at_mark,
+            model,
+            open,
+            profile,
+        };
+        let outcome = flight_fork::run_fork(&dir, manifest, &options)?;
+        if open {
+            let launch = flight_fork::open_child_launch(&outcome)?;
+            return Ok(crate::run::run(launch));
+        }
+        let mut out = io::stdout().lock();
+        show(&mut out, "Flight fork", &outcome.to_json(), cli.json)?;
+        return Ok(ExitCode::SUCCESS);
+    }
     let mut out = io::stdout().lock();
     let (title, value) = match cli.command {
-        Command::Ls { limit, all } => return show_list(&mut out, &root, limit, all, cli.json),
+        Command::Fork { .. } => unreachable!(),
+        Command::Ls { limit, all } => {
+            show_list(&mut out, &root, limit, all, cli.json)?;
+            return Ok(ExitCode::SUCCESS);
+        }
         Command::Status => ("Flight store", query::status(&root, policy)?),
         Command::Summary(select) => {
             let (dir, m) = query::select(&root, select.flight_id.as_deref())?;
@@ -427,7 +562,8 @@ fn execute(cli: Flight) -> Result<(), FlightError> {
             let r = recording(&root, select)?;
             let anchor = r.anchor(focus.anchor()?.unwrap_or(Anchor::Last))?;
             let text = query::report(&r, &r.causal(anchor), budget.max_tokens, cli.json)?;
-            return Ok(out.write_all(text.as_bytes())?);
+            out.write_all(text.as_bytes())?;
+            return Ok(ExitCode::SUCCESS);
         }
         Command::Slice {
             select,
@@ -438,7 +574,8 @@ fn execute(cli: Flight) -> Result<(), FlightError> {
             let r = recording(&root, select)?;
             let indices = r.focused_window(&range.window(), focus.anchor()?)?;
             let text = query::report(&r, &indices, budget.max_tokens, cli.json)?;
-            return Ok(out.write_all(text.as_bytes())?);
+            out.write_all(text.as_bytes())?;
+            return Ok(ExitCode::SUCCESS);
         }
         Command::Tail {
             select,
@@ -448,7 +585,7 @@ fn execute(cli: Flight) -> Result<(), FlightError> {
             cast,
         } => {
             let (dir, _) = query::select(&root, select.flight_id.as_deref())?;
-            return query::tail(
+            query::tail(
                 &dir,
                 TailOptions {
                     once,
@@ -464,7 +601,8 @@ fn execute(cli: Flight) -> Result<(), FlightError> {
                     writeln!(out)?;
                     Ok(out.flush()?)
                 },
-            );
+            )?;
+            return Ok(ExitCode::SUCCESS);
         }
         Command::Purge {
             older_than,
@@ -494,7 +632,8 @@ fn execute(cli: Flight) -> Result<(), FlightError> {
                 write_new(&dest, |file| Ok(serde_json::to_writer(file, &trace)?))?;
                 ("Trace export", json!({"output":dest}))
             } else {
-                return show(&mut out, "Trace", &trace, true);
+                show(&mut out, "Trace", &trace, true)?;
+                return Ok(ExitCode::SUCCESS);
             }
         }
         Command::Bundle {
@@ -541,9 +680,7 @@ fn execute(cli: Flight) -> Result<(), FlightError> {
             if let Ok(meta) = dest.symlink_metadata()
                 && (!meta.is_dir() || dest.read_dir()?.next().is_some())
             {
-                return Err(FlightError::Invalid(
-                    "fixture directory must be new or empty",
-                ));
+                return Err(FlightError::Invalid("fixture directory must be new or empty").into());
             }
             let report = fixture::compile(
                 &r.dir,
@@ -558,8 +695,61 @@ fn execute(cli: Flight) -> Result<(), FlightError> {
                 json!({"output":dest,"fixture":report,"truncated_tail":r.truncated_tail}),
             )
         }
+        Command::Diff {
+            flight_a,
+            flight_b,
+            include_content,
+        } => {
+            let (dir_a, manifest_a) = query::select(&root, Some(&flight_a))?;
+            let (dir_b, manifest_b) = query::select(&root, Some(&flight_b))?;
+            let rec_a = Recording::open(dir_a, manifest_a)?;
+            let rec_b = Recording::open(dir_b, manifest_b)?;
+            let report = flight_diff::compare(&rec_a, &rec_b, include_content);
+            if cli.json {
+                serde_json::to_writer(&mut out, &report.json)?;
+                writeln!(out)?;
+            } else {
+                out.write_all(report.markdown.as_bytes())?;
+            }
+            return Ok(ExitCode::SUCCESS);
+        }
+        Command::ToEval {
+            select,
+            around_error,
+            at_mark,
+            range,
+            scrub_content,
+            output,
+        } => {
+            let r = recording(&root, select)?;
+            let dest = output_path(&root, &output)?;
+            let cases = flight_eval::build_cases(
+                &r,
+                &EvalOptions {
+                    around_error,
+                    at_mark: at_mark.as_deref(),
+                    from_seq: range.from_seq,
+                    to_seq: range.to_seq,
+                    from_ms: range.from_ms,
+                    to_ms: range.to_ms,
+                    turn: range.turn.as_deref(),
+                    scrub_content,
+                },
+            )?;
+            write_new(&dest, |file| flight_eval::write_jsonl(file, &cases))?;
+            (
+                "Evaluation export",
+                json!({
+                    "output": dest,
+                    "cases": cases.len(),
+                    "scrub_content": scrub_content,
+                    "truncated_tail": r.truncated_tail,
+                }),
+            )
+        }
     };
-    show(&mut out, title, &value, cli.json)
+    show(&mut out, title, &value, cli.json)?;
+    Ok(ExitCode::SUCCESS)
 }
 
 pub fn run(args: &[String]) -> ExitCode {
@@ -572,10 +762,14 @@ pub fn run(args: &[String]) -> ExitCode {
         }
     };
     match execute(cli) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(FlightError::Io(e)) if e.kind() == io::ErrorKind::BrokenPipe => ExitCode::SUCCESS,
+        Ok(code) => code,
+        Err(FlightCmdError::Flight(FlightError::Io(e)))
+            if e.kind() == io::ErrorKind::BrokenPipe =>
+        {
+            ExitCode::SUCCESS
+        }
         Err(e) => {
-            eprintln!("talaria flight: {e}");
+            eprintln!("talaria flight: {}", crate::terminal_text(&e.to_string()));
             ExitCode::FAILURE
         }
     }

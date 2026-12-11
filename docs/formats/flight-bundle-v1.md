@@ -158,7 +158,54 @@ raw blobs, screen rows, terminal output and free-form error messages.
 `steps.json`, and Rust test scaffolding in `regression.rs`. Use sequence
 bounds or an error or bookmark selector to choose a smaller recording.
 Inspect `unsupported_transports` for exchanges requiring a separate test
-driver. Keep all three files together under the test crate. Include the Rust
-module from an integration test and pass its replay helper a driver that handles
-the recorded input and frames. The helper compares the resulting screen with the
-recorded rows using Ratatui's `TestBackend` or a `vt100` terminal parser.
+driver. Keep all three files together under the test crate. include the Rust module from an integration test and pass its replay helper a
+driver that handles the recorded input and frames. The helper compares the
+resulting screen with the recorded rows using Ratatui's `TestBackend` or a
+`vt100` terminal parser.
+
+### Counterfactual fork
+
+`talaria flight fork [flight-id] [--at-turn <turn> | --at-seq <seq> | --at-mark <mark>] [--model <id>] [--profile <name>] [--open] [--json]`
+branches a live Hermes session at a verified durable message anchor using the
+typed `session.mutate` `branch` operation (`through_message_id`). The anchor
+selectors are mutually exclusive; `--at-mark` accepts `latest`, a sequence
+number, a one-based bookmark index, or a bookmark label.
+
+If `--model <id>` is given, Talaria applies a fenced `session.mutate` `model`
+update to the forked child session. With `--json`, the command prints one
+object containing `forked_session_id`, `source_flight_id`, `fork_seq`, and
+`attach_command`. Passing `--open` attaches the interactive terminal client
+directly to the child session and requires an interactive terminal (TTY).
+
+`fork` refuses metadata-only recordings, content-scrubbed recordings, anchors
+that cannot be mapped to a recorded durable message identifier, and missing
+live source sessions before mutating anything on the gateway.
+
+### Structural diff
+
+`talaria flight diff <flight-a> <flight-b> [--include-content] [--json]`
+compares two recordings deterministically across turns, events, errors, tool
+call sequences, model and provider routing, duration, total tokens, and
+estimated cost.
+
+By default, `diff` prints aggregate tables, deltas (`B - A`), and the first
+structural divergence without disclosing raw prompt text, tool arguments, tool
+results, or assistant replies. Changes that affect only private text while
+leaving structure, routing, errors, and usage intact report `first_divergence`
+as `null`. Pass `--include-content` to include redacted text snippets on the
+diverging step.
+
+### Evaluation export
+
+`talaria flight to-eval [flight-id] --output <file.jsonl> [--around-error | --at-mark <mark> | --turn <turn> | --from-seq <n> --to-seq <n>] [--scrub-content]`
+writes deterministic JSON Lines evaluation cases to a new file outside the
+flight store (existing files are never overwritten). Each line is one JSON
+object with `case_id`, `source_flight_id`, `anchor_seq`, `conversation_prefix`,
+`observed_tool_trajectory`, `observed_outcome`, and `rubric_hints`.
+
+Every exported string and object key passes unconditionally through
+`flight_recorder::redact::redact_text`, including prompts, tool arguments, tool
+results, assistant replies, and rubric hints. Passing `--scrub-content` (or
+exporting a metadata-only flight) omits conversation text, tool arguments and
+results, tool identifiers, and provider names, exporting structural fields
+only.

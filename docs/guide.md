@@ -119,7 +119,7 @@ Use `talaria flight summary` for the latest error and bookmark, or `talaria flig
 talaria flight bundle --last --scrub-content --output diagnostic.json.gz
 ```
 
-For a regression test, run `talaria flight to-fixture --last --around-error --output regression` and inspect the generated input steps, wire frames and screen expectations. A regression fixture can contain recorded text. The [flight bundle format](formats/flight-bundle-v1.md) describes the files and how to run them.
+For a regression test, run `talaria flight to-fixture --last --around-error --output regression` and inspect the generated input steps, wire frames and screen expectations. A regression fixture can contain recorded text. To branch a live Hermes session from a recorded anchor, compare two flights structurally, or export redacted evaluation cases as JSON Lines outside the store, use `talaria flight fork`, `talaria flight diff`, and `talaria flight to-eval`. The [flight bundle format](formats/flight-bundle-v1.md) describes the files, [counterfactual fork](formats/flight-bundle-v1.md#counterfactual-fork), [structural diff](formats/flight-bundle-v1.md#structural-diff), and [evaluation export](formats/flight-bundle-v1.md#evaluation-export).
 
 | What you see | Meaning | What to do |
 |---|---|---|
