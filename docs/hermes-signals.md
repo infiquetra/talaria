@@ -4,7 +4,7 @@ This document is the map a builder should use before adding a notice, a prompt, 
 
 ## 1. Purpose and scope
 
-The facts below were read from source. They were not observed by running a live gateway. Talaria is the tree at commit `ee5c4881` on `main`. Hermes was read at v0.22.4 and at v0.23.0 of the public repository NousResearch/hermes-agent. Where a behavior starts between those two tags, the note says so. The canonical `open_requests` field was also checked at Hermes v0.22.6, which is where that field starts on the canonical route.
+The original source trace used Talaria commit `ee5c4881` on `main` and Hermes v0.22.4 and v0.23.0 from NousResearch/hermes-agent. The client handlers listed under [What the client does today](#what-the-client-does-today) were checked against Talaria `main` at `e3e7fc87`. Other line references retain their original revisions. The canonical `open_requests` field was also checked at Hermes v0.22.6. These observations come from source inspection.
 
 The document covers the interactive session connection: discovery, the ticket, the WebSocket, and the events and server requests that connection can receive. It does not cover the Hypertext Transfer Protocol (HTTP) run Application Programming Interface (API), messaging platforms, or the dashboard page.
 
@@ -71,15 +71,15 @@ The session event stream is `SessionEvents.publish` (`gateway/session_events.py:
 
 The older per-session emit is `_emit` (`tui_gateway/server.py:593` at Hermes v0.23.0). It calls `write_json`, which writes to `_sessions[sid]["transport"]` when that older session table has a transport for the id (`tui_gateway/server.py:581`). Otherwise it writes the transport bound to the current call, or standard output (`tui_gateway/server.py:584`). Canonical `session.create` does not insert a row in `_sessions`. A frame built only by `_emit` does not reach Talaria.
 
-The older broadcast is `_broadcast_global_event` (`tui_gateway/server.py:632` at Hermes v0.23.0). It writes one frame to every socket in `_live_transports`, and Talaria's socket is in that set. The frame's session id is the empty string (`tui_gateway/server.py:643`). The payload may still carry a session id. Talaria drops a frame whose session id is empty before the session reducer (`crates/talaria-app/src/app.rs:8947`).
+The older broadcast is `_broadcast_global_event` (`tui_gateway/server.py:632` at Hermes v0.23.0). It writes one frame to every socket in `_live_transports`, and Talaria's socket is in that set. The frame's session id is the empty string (`tui_gateway/server.py:643`). For `approval.cancelled`, Talaria reads the target session from the payload before routing the frame (`crates/talaria-app/src/app.rs:11750`).
 
 | Path | Who receives it | Session id on the frame | Reaches Talaria? |
 | --- | --- | --- | --- |
 | Session event stream (`event_stream.publish`) | Sockets attached to that session | The real session id | Yes, after create or resume |
 | Older per-session emit (`_emit`) | The older session table's transport, or the call-bound transport | The id `_emit` was given | No, for a session Talaria created |
-| Older broadcast (`_broadcast_global_event`) | Every live WebSocket | Empty string | Yes, then Talaria drops it |
+| Older broadcast (`_broadcast_global_event`) | Every live WebSocket | Empty string | Yes. Approval cancellation uses the payload session id |
 
-An empty session id is not the open session, and it is not a retained session. `link_event` returns without calling the reducer (`crates/talaria-app/src/app.rs:8954`). The voice handler also requires a session id that matches an open or retained session (`crates/talaria-app/src/app.rs:16813`). If an empty id did reach the reducer, `update` would return immediately (`crates/talaria-core/src/session/reducer.rs:21`).
+After routing, the event still needs a matching session. Talaria looks for the session among its open and retained sessions (`crates/talaria-app/src/app.rs:11830`).
 
 ## 4. Signal by signal
 
@@ -107,7 +107,7 @@ The older terminal server also emits notices with `_emit` (`tui_gateway/agent_ca
 
 Credit kind is `sticky` except `credits.restored`, which is `ttl` (`agent/credits_tracker.py:162` at Hermes v0.23.0). The disk payload is `notice_payload` (`hermes_cli/prune_advisor.py:315`). Resume schedules the disk notice off the reply path (`gateway/session_controls.py:712` at Hermes v0.23.0).
 
-Talaria decodes both event names (`crates/hermes-contract/src/events.rs:215`). The session reducer has no arm for them. A known name that is not matched is ignored (`crates/talaria-core/src/session/reducer.rs:523`). Nothing is drawn.
+Talaria stores notices with nonempty text and clears a notice by its key (`crates/talaria-core/src/session/reducer.rs:565` and `:609`). Changed warning, error and sign-in text also appears in the conversation.
 
 ### Approval request and approval settled
 
@@ -145,9 +145,9 @@ A withdrawal or a timeout of sudo, secret, or the clarify server request is the 
 
 On the canonical route, `session.resume` and `session.events.since` first include `open_requests` at Hermes v0.22.6 (`gateway/session_controls.py:703` and `gateway/session_controls.py:751` at that tag). The same field is on those replies at v0.23.0 (`gateway/session_controls.py:709` and `gateway/session_controls.py:757`). A canonical gateway before v0.22.6 does not send the field. The older terminal server is a different gateway. It already returns `open_requests` at Hermes v0.22.4 on `session.resume`, `session.activate`, and `session.events.since` (`tui_gateway/server_requests.py:15` at Hermes v0.22.4).
 
-Talaria decodes the canonical replies into `CanonicalSnapshot` (`crates/hermes-contract/src/generated/schemas.rs:2682`) and `CanonicalEventsResult` (`schemas.rs:1994`). Neither struct has `open_requests` at commit ee5c4881. Neither struct denies unknown fields, so a canonical reply that includes the field is decoded and the field is dropped. No code under `crates/talaria-app/src` or `crates/talaria-core/src` reads `open_requests`. Snapshot restore walks `prompts` only. The redactor reads the JSON key at `crates/hermes-client/src/redact.rs:231` and does not build a card.
+The canonical reply types `CanonicalSnapshot` and `CanonicalEventsResult` both decode `open_requests`. During snapshot restore, Talaria builds a card for each entry except `clarify` and request ids already represented by an open prompt (`crates/talaria-core/src/session/snapshot.rs:175`).
 
-The older result types carry the field at this pin, and the reconnect path does not decode them. `SessionResumeResult` has `open_requests` (`schemas.rs:16695`). `SessionEventsSinceResult` requires `open_requests` (`schemas.rs:16058`). Each entry is `OpenRequestEntry`: `id`, `method`, and `params` (`schemas.rs:10845`).
+The older result types `SessionResumeResult` and `SessionEventsSinceResult` also carry `open_requests`. Each `OpenRequestEntry` contains an id, method and parameters. Talaria uses the canonical types for reconnect.
 
 ### Replay gap
 
@@ -197,38 +197,34 @@ The bytes can still arrive, because broadcast writes every live socket. Talaria 
 
 Talaria's approval card uses a `prompt_id` registered under the canonical route, shaped `namespace:local:dm:local-...` (`gateway/session.py:697` and `gateway/run_turn_runner.py:714` at Hermes v0.23.0). The older teardown lists the queue for the session id the older client passed to `session.resume`, not for that route. A lookup on `local-...` does not see entries stored under the route. The `request_ids` are not the prompt ids Talaria is showing.
 
-The event describes a session of the older terminal server. It cannot name an approval Talaria is showing. The frame is still written to every live socket, and Talaria drops it because the session id is empty (`crates/talaria-app/src/app.rs:8954`). The reducer would also ignore the name (`reducer.rs:530`).
+Talaria handles a cancellation by routing it to the session named in the payload (`crates/talaria-app/src/app.rs:11750`, `crates/talaria-app/src/sessions.rs:597`). An id that belongs only to an older server row cannot withdraw approvals from an unrelated Talaria session.
 
-What closes Talaria's card is `approval.settled`, described above, not `approval.cancelled`.
+For a matching session, the reducer withdraws approvals named in `request_ids`. If `cancelled_count` exceeds the number matched, it withdraws the remaining open approvals in that session (`crates/talaria-core/src/session/reducer.rs:624`, `crates/talaria-core/src/session/prompts.rs:137`). A canonical interrupt still closes its card via `approval.settled`.
 
 ### What the client does today
 
 | Signal | On the socket? | What Talaria does |
 | --- | --- | --- |
-| `notification.show`, `notification.clear` | Yes, session stream | Ignores the known name |
+| `notification.show`, `notification.clear` | Yes, session stream | Stores the notice or clears it by key (`crates/talaria-core/src/session/reducer.rs:565` and `:609`) |
 | `approval.request`, `approval.settled` | Yes, session stream | Draws or seals the card |
 | `clarify.request`, `clarify.settled` | Yes, session stream | Draws or seals the question |
 | `request.cancel` | Yes, session stream | Closes a masked sudo or secret card |
 | sudo, secret | Yes, server request on the fan-out | Masked prompt |
 | clarify as a method | Yes, server request on the fan-out | Refuses with `-32601` |
-| `open_requests` | Canonical replies from Hermes v0.22.6 on. The older terminal server already returns the field at v0.22.4 on types this client does not decode | Canonical types at commit ee5c4881 ignore the field |
+| `open_requests` | Canonical replies from Hermes v0.22.6 on | Restores outstanding requests from the snapshot, skipping `clarify` and duplicate prompt ids (`crates/talaria-core/src/session/snapshot.rs:175`) |
 | `session.replay_gap` | Yes, session stream, on overflow | Marks the session as needing resume |
 | `voice.interrupted` | Yes, after `voice.record` on this socket | Voice handler takes it |
 | MoA progress | Yes, when reasoning display is on | Ignores the known name |
 | `tool.output_risk` | No | Nothing arrives |
-| `session.reclaimed`, `approval.cancelled` | Yes, as an empty-id broadcast | Dropped before the reducer |
+| `session.reclaimed` | Yes, as an empty-id broadcast | Dropped before the reducer |
+| `approval.cancelled` | Yes, as an empty-id broadcast | Routes by payload session id and withdraws approvals in that session (`crates/talaria-app/src/app.rs:11750`, `crates/talaria-core/src/session/prompts.rs:137`) |
+| `connection.request` | Yes, session stream | Opens a connection card (`crates/talaria-core/src/session/reducer.rs:46`) |
+| `agent.print` | Yes, session stream | Adds nonblank text to the conversation as a system notice (`crates/talaria-core/src/session/reducer.rs:630`) |
+| `review.summary` | Yes, session stream | Adds the nonblank summary as a system notice (`crates/talaria-core/src/session/reducer.rs:644`) |
 
-## What v0.9.0 changes
+## Signal handling shipped in v0.9.0
 
-The sections above describe the client at commit ee5c4881. None of the behaviour in this section is in that tree. Each bullet names the unit that changes the handling.
-
-- `notification.show` and `notification.clear` are ignored by the reducer. SIG-1 stores them. SIG-2 draws the newest stored notice on the status row, commits a notice's detail into the conversation, and counts warnings. SIG-3 adds `/copy link` for the newest sign-in link.
-- `open_requests` is dropped by the canonical reply types. After the pin moves, SIG-4 builds cards from that list for a method that is not already a card. SIG-5 answers a recovered entry whose method Talaria already answers as a live server request, and shows every other method as a read-only card.
-- `connection.request` is ignored by the reducer. SIG-7 shows it as a card that counts as a waiting request and can be answered.
-- `agent.print` is ignored by the reducer. SIG-8 shows its text as one system notice in the conversation.
-- `review.summary` is ignored by the reducer. SIG-9 prints its text into the conversation.
-
-`session.reclaimed`, `approval.cancelled`, `tool.output_risk`, and the four Mixture of Agents events stay as the sections above describe them. No bullet in this section changes those.
+Version 0.9.0 added visible notices and `/copy link` for sign-in notices. Reconnecting restores outstanding server requests alongside pending prompts. Operators can answer connection requests in a card and read agent output and review summaries in the conversation.
 
 ## 5. What happens when a session Talaria holds goes away
 
@@ -247,9 +243,9 @@ Talaria's session stays in memory while a viewer is attached. Idle unload refuse
 
 ## 6. What a builder must not assume
 
-1. An event name in the contract does not mean the event reaches Talaria. `tool.output_risk`, `session.reclaimed`, and `approval.cancelled` are real names. The first is never written to this socket. The other two are broadcasts Talaria drops.
+1. Check how Hermes delivers a signal and how Talaria identifies the session. `tool.output_risk` does not reach this socket. `session.reclaimed` and `approval.cancelled` arrive as broadcasts.
 
-2. An empty session id means the older server broadcast the frame to every socket. Talaria will not apply it to the open session. Do not read a session id out of the payload to recover it. The client does not.
+2. An empty envelope session id does not identify the focused session. The `approval.cancelled` handler uses the id in the payload and only withdraws approvals belonging to that session.
 
 3. A frame from `_emit` is not a frame from the session stream. Copying an older terminal handler into a feature will not deliver it to a session Talaria created.
 
@@ -257,11 +253,11 @@ Talaria's session stays in memory while a viewer is attached. Idle unload refuse
 
 5. `approval.cancelled` is not the interrupt signal. Interrupt settles the canonical card with `approval.settled`.
 
-6. On a canonical reply, `open_requests` is absent before Hermes v0.22.6 and present from v0.22.6 on. Talaria's generated canonical snapshot type ignores the field at commit ee5c4881. The older terminal server already returns the field at v0.22.4, on result types this client does not decode for reconnect. Pending prompts on the snapshot are `prompts`, not `open_requests`.
+6. On canonical replies, `open_requests` is available from Hermes v0.22.6. Snapshot restore reads both `prompts` and `open_requests`. Older terminal result types also carry `open_requests`, but reconnect uses the canonical replies.
 
 7. A clarify server request is refused. The question card is the `clarify.request` event. Sudo and secret are server requests, and they are the ones `request.cancel` closes.
 
-8. Credit and usage-window notices are on the session stream for a local viewer, and Talaria ignores `notification.show`. Suppressing warning notifications, or a dead status adapter, means Hermes never sends them. A builder who only watches the older `tui_gateway` callback will miss the copy that actually arrives, and will still see nothing in the client until the reducer grows an arm.
+8. Credit and usage-window notices reach Talaria on the local viewer’s session stream. When warning notifications are suppressed or the status adapter is unavailable, Hermes may send nothing. Check the local-viewer callback when tracing a missing notice.
 
 ## 7. Not verified
 
