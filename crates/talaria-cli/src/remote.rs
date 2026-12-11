@@ -48,7 +48,16 @@ impl Remotes {
         Ok(Self { entries })
     }
     pub fn save(&self, home: &Path) -> Result<(), String> {
-        std::fs::create_dir_all(home).map_err(|_| "could not create the configuration folder")?;
+        ensure_safe_remote_dir(home)?;
+        let target = home.join("remotes.toml");
+        if let Ok(meta) = std::fs::symlink_metadata(&target) {
+            if meta.file_type().is_symlink() {
+                return Err("remotes.toml is a symbolic link; refusing to overwrite it".into());
+            }
+            if !meta.is_file() {
+                return Err("remotes.toml is not a regular file".into());
+            }
+        }
         let file = File {
             remotes: self
                 .entries
@@ -72,7 +81,7 @@ impl Remotes {
             .and_then(|_| temporary.as_file().sync_all())
             .map_err(|_| "could not write remotes.toml")?;
         temporary
-            .persist(home.join("remotes.toml"))
+            .persist(target)
             .map_err(|_| "could not replace remotes.toml")?;
         Ok(())
     }
@@ -130,6 +139,42 @@ pub fn validate_remote_url(text: &str) -> Result<url::Url, String> {
     base_url(text)
 }
 
+fn ensure_safe_remote_dir(home: &Path) -> Result<(), String> {
+    let raw = home.as_os_str().to_string_lossy();
+    let trimmed_str = raw.trim_end_matches('/');
+    let trimmed = if trimmed_str.is_empty() && raw.starts_with('/') {
+        PathBuf::from("/")
+    } else if trimmed_str.is_empty() {
+        home.to_path_buf()
+    } else {
+        PathBuf::from(trimmed_str)
+    };
+    match std::fs::symlink_metadata(&trimmed) {
+        Ok(meta) if meta.file_type().is_symlink() => Err(
+            "the configuration folder is a symbolic link; refusing to write through a link".into(),
+        ),
+        Ok(meta) if meta.is_dir() => Ok(()),
+        Ok(_) => Err("the configuration folder path is not a directory".into()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                std::fs::DirBuilder::new()
+                    .recursive(true)
+                    .mode(0o700)
+                    .create(&trimmed)
+                    .map_err(|_| "could not create the configuration folder".into())
+            }
+            #[cfg(not(unix))]
+            {
+                std::fs::create_dir_all(&trimmed)
+                    .map_err(|_| "could not create the configuration folder".into())
+            }
+        }
+        Err(_) => Err("could not inspect the configuration folder".into()),
+    }
+}
+
 /// Add or replace one remote entry in `remotes.toml` while preserving all other entries.
 pub fn upsert_remote(home: &Path, config: RemoteConfig) -> Result<(), String> {
     let mut remotes = Remotes::load(home)?;
@@ -144,9 +189,8 @@ pub fn upsert_remote(home: &Path, config: RemoteConfig) -> Result<(), String> {
     remotes.save(home)
 }
 
-/// Sign in to a configured remote gateway using PKCE and persist tokens in the owner-only store.
-pub async fn login_remote(
-    home: &Path,
+/// Run PKCE sign-in without mutating `remotes.toml` or `TokenStore`.
+pub async fn sign_in_remote(
     cfg: &RemoteConfig,
     no_browser: bool,
     paste: bool,
@@ -156,30 +200,50 @@ pub async fn login_remote(
         paste,
         cancel: tokio_util::sync::CancellationToken::new(),
     };
-    let tokens = hermes_client::remote::sign_in(cfg, opts)
+    hermes_client::remote::sign_in(cfg, opts)
         .await
-        .map_err(|e| e.to_string().replace("<name>", cfg.name.as_str()))?;
-    TokenStore::new(home, cfg.name.clone())
-        .save(&tokens)
-        .map_err(|e| e.to_string())?;
-    Ok(tokens)
+        .map_err(|e| e.to_string().replace("<name>", cfg.name.as_str()))
+}
+
+/// Persist tokens for a remote gateway into the owner-only token store under a verified folder.
+pub fn save_remote_tokens(
+    home: &Path,
+    name: RemoteName,
+    tokens: &hermes_client::remote::TokenSet,
+) -> Result<(), String> {
+    ensure_safe_remote_dir(home)?;
+    let token_dir = home.join("remote-tokens");
+    if let Ok(meta) = std::fs::symlink_metadata(&token_dir)
+        && meta.file_type().is_symlink()
+    {
+        return Err(
+            "remote-tokens is a symbolic link; refusing to write credentials through a link".into(),
+        );
+    }
+    TokenStore::new(home, name)
+        .save(tokens)
+        .map_err(|e| e.to_string())
 }
 
 /// Read-only status report for one configured remote gateway.
+///
+/// Separates local saved-token inspection from public gateway status reachability so the output
+/// never overstates server-side token validity or revocation.
 #[derive(Debug, Clone)]
 pub struct RemoteCheckReport {
     pub name: String,
     pub url: Option<String>,
     pub ok: bool,
     pub status: String,
+    pub token_state: String,
+    pub gateway_status: Option<String>,
     pub next_step: Option<String>,
-    pub user: Option<String>,
     pub provider: Option<String>,
     pub expires: Option<String>,
 }
 
-/// Inspect a remote gateway's configuration, saved token state and status endpoint without writing
-/// any file or reading environment credentials.
+/// Inspect a remote gateway's configuration, saved token state and public status endpoint without
+/// writing any file or reading environment credentials.
 pub async fn check_remote_readonly(home: &Path, name: &str) -> RemoteCheckReport {
     let parsed_name = match RemoteName::parse(name) {
         Ok(parsed) => parsed,
@@ -189,8 +253,9 @@ pub async fn check_remote_readonly(home: &Path, name: &str) -> RemoteCheckReport
                 url: None,
                 ok: false,
                 status: err.to_string(),
+                token_state: "not checked".into(),
+                gateway_status: None,
                 next_step: Some("Choose a valid remote name with talaria remote list.".into()),
-                user: None,
                 provider: None,
                 expires: None,
             };
@@ -204,8 +269,9 @@ pub async fn check_remote_readonly(home: &Path, name: &str) -> RemoteCheckReport
                 url: None,
                 ok: false,
                 status: err,
+                token_state: "not checked".into(),
+                gateway_status: None,
                 next_step: Some("Check ~/.talaria/remotes.toml.".into()),
-                user: None,
                 provider: None,
                 expires: None,
             };
@@ -219,11 +285,12 @@ pub async fn check_remote_readonly(home: &Path, name: &str) -> RemoteCheckReport
                 url: None,
                 ok: false,
                 status: format!("remote \"{}\" is not configured", parsed_name.as_str()),
+                token_state: "not configured".into(),
+                gateway_status: None,
                 next_step: Some(format!(
                     "Run talaria remote add {} <url> or talaria setup.",
                     parsed_name.as_str()
                 )),
-                user: None,
                 provider: None,
                 expires: None,
             };
@@ -239,8 +306,9 @@ pub async fn check_remote_readonly(home: &Path, name: &str) -> RemoteCheckReport
                 url: Some(url),
                 ok: false,
                 status: format!("not signed in to remote \"{}\"", cfg.name.as_str()),
+                token_state: "signed out (no local tokens saved)".into(),
+                gateway_status: None,
                 next_step: Some(format!("Run talaria remote login {}", cfg.name.as_str())),
-                user: None,
                 provider: None,
                 expires: None,
             };
@@ -251,8 +319,9 @@ pub async fn check_remote_readonly(home: &Path, name: &str) -> RemoteCheckReport
                 url: Some(url),
                 ok: false,
                 status: err.to_string(),
+                token_state: "unreadable local token store".into(),
+                gateway_status: None,
                 next_step: Some(format!("Run talaria remote login {}", cfg.name.as_str())),
-                user: None,
                 provider: None,
                 expires: None,
             };
@@ -261,42 +330,63 @@ pub async fn check_remote_readonly(home: &Path, name: &str) -> RemoteCheckReport
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() as i64);
-    if tokens.expires_at <= now {
-        return RemoteCheckReport {
-            name: cfg.name.as_str().to_owned(),
-            url: Some(url),
-            ok: false,
-            status: format!("sign-in for remote \"{}\" has expired", cfg.name.as_str()),
-            next_step: Some(format!("Run talaria remote login {}", cfg.name.as_str())),
-            user: Some(visible(&tokens.user_id)),
-            provider: Some(visible(&tokens.provider)),
-            expires: Some("expired".into()),
-        };
-    }
+    let access_expired = tokens.expires_at <= now;
+    // TokenStore::load requires both a non-empty access token and refresh token.
+    let token_state = if !access_expired {
+        format!(
+            "local tokens present (access token expires {}; revocation is not checked offline)",
+            expiry(tokens.expires_at)
+        )
+    } else {
+        "local tokens present (access token expired; attach will attempt a token refresh; revocation is not checked offline)".into()
+    };
+    let provider = Some(visible(&tokens.provider));
+    let expires = Some(if access_expired {
+        "expired (refreshable)".into()
+    } else {
+        expiry(tokens.expires_at)
+    });
     match hermes_client::remote::probe_status(&cfg.base_url).await {
-        Ok(_) => RemoteCheckReport {
-            name: cfg.name.as_str().to_owned(),
-            url: Some(url),
-            ok: true,
-            status: "signed in and reachable".into(),
-            next_step: None,
-            user: Some(visible(&tokens.user_id)),
-            provider: Some(visible(&tokens.provider)),
-            expires: Some(expiry(tokens.expires_at)),
-        },
+        Ok(gate) => {
+            let gateway_status = format!(
+                "public status endpoint reachable (auth_required={})",
+                gate.auth_required
+            );
+            let status = if access_expired {
+                "public gateway status reachable; local access token expired and will refresh on attach".into()
+            } else {
+                "public gateway status reachable; local tokens present (server-side revocation not verified)".into()
+            };
+            let next_step = Some(format!(
+                "Run talaria remote status {} to verify live session credentials.",
+                cfg.name.as_str()
+            ));
+            RemoteCheckReport {
+                name: cfg.name.as_str().to_owned(),
+                url: Some(url),
+                ok: true,
+                status,
+                token_state,
+                gateway_status: Some(gateway_status),
+                next_step,
+                provider,
+                expires,
+            }
+        }
         Err(err) => RemoteCheckReport {
             name: cfg.name.as_str().to_owned(),
             url: Some(url),
             ok: false,
             status: err.to_string(),
+            token_state,
+            gateway_status: Some(format!("public status endpoint unreachable ({err})")),
             next_step: Some(format!(
                 "Check remote \"{}\" or run talaria remote status {}.",
                 cfg.name.as_str(),
                 cfg.name.as_str()
             )),
-            user: Some(visible(&tokens.user_id)),
-            provider: Some(visible(&tokens.provider)),
-            expires: Some(expiry(tokens.expires_at)),
+            provider,
+            expires,
         },
     }
 }

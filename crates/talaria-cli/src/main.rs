@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::Parser;
-use talaria_cli::setup_cmd::SetupOutcome;
+use talaria_cli::setup_cmd::{SetupOutcome, TargetResolution};
 
 mod bench_replay;
 
@@ -138,67 +138,73 @@ fn dispatch(args: Vec<String>, started: std::time::Instant) -> ExitCode {
             if cli.remote.is_some() {
                 return talaria_cli::remote::attach(cli);
             }
-            if !explicit_local && let Some(remote_name) = hermes.default_remote.clone() {
-                if cli.print || cli.bg || cli.worktree || cli.name.is_some() {
-                    eprintln!(
-                        "talaria: [hermes] default_remote is set to \"{remote_name}\", and print or background commands require a local Hermes gateway.\nNext step: pass --profile <name> or set HERMES_HOME to use a local gateway, or change default_remote with talaria setup."
-                    );
-                    return ExitCode::from(2);
-                }
-                cli.remote = Some(remote_name);
-                return talaria_cli::remote::attach(cli);
-            }
-            if !talaria_cli::setup_cmd::local_target_resolves(&hermes) {
-                if !cli.bg
-                    && !cli.worktree
-                    && cli.name.is_none()
-                    && let Err(error) = talaria_cli::args::validate_print_options(&cli)
-                {
-                    eprint!("talaria: {}\nNext step: {}\n", error.what, error.next_step);
-                    return ExitCode::from(2);
-                }
-                let managed_seat =
-                    std::env::var_os("HC_TERMINAL_ID").is_some_and(|value| !value.is_empty());
-                let bare_launch = !cli.print
-                    && !cli.bg
-                    && !cli.worktree
-                    && cli.name.is_none()
-                    && !cli.no_ensure
-                    && !cli.continue_session
-                    && cli.resume.is_none()
-                    && cli.prompt.is_none();
-                let interactive_tty =
-                    std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
-                if bare_launch && interactive_tty && !managed_seat {
-                    match talaria_cli::setup_cmd::run_auto_entry() {
-                        SetupOutcome::LocalReady { binary, home } => {
-                            hermes_client::discovery::configure_hermes(
-                                hermes_client::discovery::ConfiguredHermes { binary, home },
-                            );
-                        }
-                        SetupOutcome::RemoteReady { name } => {
-                            cli.remote = Some(name);
-                            return talaria_cli::remote::attach(cli);
-                        }
-                        SetupOutcome::Done => return ExitCode::SUCCESS,
-                        SetupOutcome::Aborted(code) => return ExitCode::from(code),
-                    }
-                } else {
-                    eprintln!(
-                        "talaria: no local Hermes installation or default remote gateway is configured.\nNext step: run `talaria setup` in an interactive terminal to configure Hermes or connect a remote gateway."
-                    );
-                    let code = if cli.print || cli.bg { 4 } else { 1 };
-                    return ExitCode::from(code);
-                }
-            } else {
-                apply_hermes(&hermes);
-            }
-            if cli.bg || cli.worktree || cli.name.is_some() {
-                return ExitCode::from(talaria_cli::bg::run_bg(&cli, started));
-            }
             if let Err(error) = talaria_cli::args::validate_print_options(&cli) {
                 eprint!("talaria: {}\nNext step: {}\n", error.what, error.next_step);
                 return ExitCode::from(2);
+            }
+            if cli.print
+                && cli.input_format.as_deref() == Some("stream-json")
+                && std::io::stdin().is_terminal()
+            {
+                eprint!(
+                    "talaria: --input-format stream-json reads standard input, which is a terminal.\nNext step: pipe JSON lines into talaria, or use --input-format text.\n"
+                );
+                return ExitCode::from(2);
+            }
+            if let Err(error) = cli.clone().into_launch() {
+                let failure = talaria_app::failure::LaunchFailure::from(error);
+                eprint!("{}", failure.render());
+                return ExitCode::from(failure.exit_code);
+            }
+            match talaria_cli::setup_cmd::resolve_startup_target(&hermes, explicit_local) {
+                TargetResolution::Remote(remote_name) => {
+                    if cli.print || cli.bg || cli.worktree || cli.name.is_some() {
+                        eprintln!(
+                            "talaria: [hermes] default_remote is set to \"{remote_name}\", and print or background commands require a local Hermes gateway.\nNext step: pass --profile <name> or set HERMES_HOME to use a local gateway, or change default_remote with talaria setup."
+                        );
+                        return ExitCode::from(2);
+                    }
+                    cli.remote = Some(remote_name);
+                    return talaria_cli::remote::attach(cli);
+                }
+                TargetResolution::Local => {
+                    apply_hermes(&hermes);
+                }
+                TargetResolution::Missing { reason } => {
+                    let managed_seat = std::env::var_os("HC_TERMINAL_ID").is_some();
+                    let bare_launch = !cli.print
+                        && !cli.bg
+                        && !cli.worktree
+                        && cli.name.is_none()
+                        && !cli.no_ensure
+                        && !cli.continue_session
+                        && cli.resume.is_none()
+                        && cli.prompt.is_none();
+                    let interactive_tty =
+                        std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+                    if bare_launch && interactive_tty && !managed_seat {
+                        match talaria_cli::setup_cmd::run_auto_entry() {
+                            SetupOutcome::LocalReady { binary, home } => {
+                                hermes_client::discovery::configure_hermes(
+                                    hermes_client::discovery::ConfiguredHermes { binary, home },
+                                );
+                            }
+                            SetupOutcome::RemoteReady { name } => {
+                                cli.remote = Some(name);
+                                return talaria_cli::remote::attach(cli);
+                            }
+                            SetupOutcome::Done => return ExitCode::SUCCESS,
+                            SetupOutcome::Aborted(code) => return ExitCode::from(code),
+                        }
+                    } else {
+                        return ExitCode::from(talaria_cli::setup_cmd::emit_missing_target_error(
+                            &cli, &reason,
+                        ));
+                    }
+                }
+            }
+            if cli.bg || cli.worktree || cli.name.is_some() {
+                return ExitCode::from(talaria_cli::bg::run_bg(&cli, started));
             }
             if cli.print {
                 return ExitCode::from(talaria_cli::print::run_print(&cli, started));

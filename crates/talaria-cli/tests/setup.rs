@@ -765,6 +765,21 @@ fn remote_only_setup_pairs_using_the_paste_callback_and_existing_token_store() {
         dir.join("remote-tokens").metadata().unwrap().mode() & 0o777,
         0o700
     );
+    let exit = term.wait_exit(WAIT);
+    assert!(
+        !exit.timed_out && exit.code == Some(0),
+        "{}",
+        transcript(&term)
+    );
+    let final_out = transcript(&term);
+    assert!(
+        !final_out.contains("fixture-user"),
+        "setup must not print account identifiers: {final_out}"
+    );
+    assert!(
+        final_out.contains("/providers"),
+        "remote setup must inspect/report provider readiness: {final_out}"
+    );
     no_cast_frames(&f);
 }
 
@@ -798,4 +813,382 @@ fn signed_out_check_neither_accepts_nor_recommends_environment_credentials() {
             .join("work.json")
             .exists()
     );
+}
+
+#[test]
+fn remote_setup_refuses_changing_existing_remote_url_and_preserves_tokens() {
+    let f = Fixture::new();
+    let dir = f.config.parent().unwrap();
+    let remotes_path = dir.join("remotes.toml");
+    let orig_remotes = "[remotes.work]\nurl = \"http://127.0.0.1:1\"\n";
+    fs::write(&remotes_path, orig_remotes).unwrap();
+    let token_dir = dir.join("remote-tokens");
+    fs::create_dir_all(&token_dir).unwrap();
+    fs::set_permissions(&token_dir, fs::Permissions::from_mode(0o700)).unwrap();
+    let token_file = token_dir.join("work.json");
+    let orig_tokens = r#"{"version":1,"access_token":"orig-access","refresh_token":"orig-refresh","expires_at":4102444800,"provider":"basic","user_id":"orig","saved_at":1}"#;
+    fs::write(&token_file, orig_tokens).unwrap();
+    fs::set_permissions(&token_file, fs::Permissions::from_mode(0o600)).unwrap();
+
+    let mut term = f.terminal(&["setup", "--paste"]).spawn();
+    menu(&mut term);
+    term.type_keys("3\rwork\rhttp://127.0.0.1:2\r");
+    let exit = term.wait_exit(WAIT);
+    assert!(
+        !exit.timed_out && exit.code.is_some_and(|code| code != 0),
+        "{}",
+        transcript(&term)
+    );
+    let out = transcript(&term);
+    assert!(
+        out.contains("talaria remote remove work"),
+        "expected refusal directing removal first: {out}"
+    );
+    assert_eq!(fs::read_to_string(&remotes_path).unwrap(), orig_remotes);
+    assert_eq!(fs::read_to_string(&token_file).unwrap(), orig_tokens);
+    no_cast_frames(&f);
+}
+
+#[test]
+fn remote_setup_refuses_config_dir_inside_hermes_home_or_symlink_without_writing() {
+    let f = Fixture::new();
+    let hermes_home = f.home().join(".hermes");
+    fs::create_dir_all(&hermes_home).unwrap();
+    fs::write(hermes_home.join("sentinel"), b"keep").unwrap();
+    let before = snapshot(&hermes_home);
+
+    let nested = hermes_home.join("talaria-cfg");
+    let linked = f.home().join("linked-cfg");
+    symlink(&hermes_home, &linked).unwrap();
+
+    for bad_dir in [nested, linked] {
+        let mut term = f
+            .terminal(&["setup", "--paste"])
+            .env("TALARIA_CONFIG_DIR", bad_dir.to_str().unwrap())
+            .spawn();
+        menu(&mut term);
+        term.type_keys("3\r");
+        let exit = term.wait_exit(WAIT);
+        assert!(
+            !exit.timed_out && exit.code.is_some_and(|code| code != 0),
+            "{bad_dir:?}: {}",
+            transcript(&term)
+        );
+        assert_eq!(
+            snapshot(&hermes_home),
+            before,
+            "Hermes home was modified for {bad_dir:?}"
+        );
+    }
+    no_cast_frames(&f);
+}
+
+#[test]
+fn setup_preserves_multiline_toml_string_containing_hermes_and_replaces_quoted_header() {
+    let f = Fixture::new();
+    let (home, _gateway) = f.mock_home("custom-hermes");
+    let binary = f.hermes("custom-hermes");
+    let before =
+        "[editor]\ncommand = \"\"\"\n[hermes]\nbinary = \"/fake\"\n\"\"\"\n\n[ui]\nmouse = true\n";
+    fs::write(&f.config, before).unwrap();
+
+    let mut term = f.terminal(&["setup"]).spawn();
+    menu(&mut term);
+    term.type_keys(&format!(
+        "2\r{}\r{}\r",
+        binary.to_str().unwrap(),
+        home.to_str().unwrap()
+    ));
+    expect(&mut term, "/providers");
+    term.type_keys("\r");
+    let exit = term.wait_exit(WAIT);
+    assert!(
+        !exit.timed_out && exit.code == Some(0),
+        "{}",
+        transcript(&term)
+    );
+    let after = fs::read_to_string(&f.config).unwrap();
+    let parsed: toml::Table = toml::from_str(&after).unwrap();
+    assert_eq!(
+        parsed["editor"]["command"].as_str(),
+        Some("[hermes]\nbinary = \"/fake\"\n")
+    );
+    assert_eq!(parsed["ui"]["mouse"].as_bool(), Some(true));
+    assert_eq!(
+        parsed["hermes"]["binary"].as_str(),
+        Some(fs::canonicalize(&binary).unwrap().to_str().unwrap())
+    );
+
+    // Also verify legal quoted `["hermes"]` table headers are replaced cleanly.
+    fs::write(
+        &f.config,
+        "[ui]\nmouse = true\n[\"hermes\"]\nbinary = '/old'\n[theme]\ncolors = 'none'\n",
+    )
+    .unwrap();
+    let mut term = f.terminal(&["setup"]).spawn();
+    menu(&mut term);
+    term.type_keys(&format!(
+        "2\r{}\r{}\r",
+        binary.to_str().unwrap(),
+        home.to_str().unwrap()
+    ));
+    expect(&mut term, "/providers");
+    term.type_keys("\r");
+    let exit = term.wait_exit(WAIT);
+    assert!(
+        !exit.timed_out && exit.code == Some(0),
+        "{}",
+        transcript(&term)
+    );
+    let parsed: toml::Table = toml::from_str(&fs::read_to_string(&f.config).unwrap()).unwrap();
+    assert_eq!(parsed["ui"]["mouse"].as_bool(), Some(true));
+    assert_eq!(parsed["theme"]["colors"].as_str(), Some("none"));
+    assert_eq!(
+        parsed["hermes"]["binary"].as_str(),
+        Some(fs::canonicalize(&binary).unwrap().to_str().unwrap())
+    );
+    no_cast_frames(&f);
+}
+
+#[test]
+fn stale_configured_binary_home_or_deleted_default_remote_triggers_missing_target_recovery() {
+    let f = Fixture::new();
+
+    // Moved / nonexistent configured binary.
+    fs::write(
+        &f.config,
+        "[hermes]\nbinary = '/nonexistent/moved-hermes'\n",
+    )
+    .unwrap();
+    let res = support::captured(f.command(&["-p", "ping"]), WAIT);
+    assert_eq!(res.status.code(), Some(4), "{}", text(&res));
+    assert!(text(&res).contains("talaria setup"), "{}", text(&res));
+
+    // Deleted configured home.
+    fs::write(&f.config, "[hermes]\nhome = '/nonexistent/deleted-home'\n").unwrap();
+    let res = support::captured(f.command(&["-p", "ping"]), WAIT);
+    assert_eq!(res.status.code(), Some(4), "{}", text(&res));
+    assert!(text(&res).contains("talaria setup"), "{}", text(&res));
+
+    // Deleted default_remote alias not in remotes.toml.
+    fs::write(&f.config, "[hermes]\ndefault_remote = 'gone'\n").unwrap();
+    let res = support::captured(f.command(&[]), WAIT);
+    assert_eq!(res.status.code(), Some(1), "{}", text(&res));
+    assert!(text(&res).contains("talaria setup"), "{}", text(&res));
+}
+
+#[test]
+fn empty_hc_terminal_id_still_suppresses_interactive_wizard() {
+    let f = Fixture::new();
+    let mut term = f.terminal(&[]).env("HC_TERMINAL_ID", "").spawn();
+    let exit = term.wait_exit(WAIT);
+    assert!(
+        !exit.timed_out && exit.code.is_some_and(|code| code != 0),
+        "{}",
+        transcript(&term)
+    );
+    let out = transcript(&term);
+    assert_eq!(out.matches("talaria setup").count(), 1, "{out}");
+    assert!(!out.to_lowercase().contains("select an option"), "{out}");
+    assert!(!f.config.exists());
+}
+
+#[test]
+fn missing_target_automation_json_output_and_usage_validation() {
+    let f = Fixture::new();
+
+    // `-p --output-format json` exits 4 with a valid print-result-v1 JSON record on stdout.
+    let print_res = support::captured(f.command(&["-p", "ping", "--output-format", "json"]), WAIT);
+    assert_eq!(print_res.status.code(), Some(4), "{}", text(&print_res));
+    let print_json: serde_json::Value =
+        serde_json::from_slice(&print_res.stdout).expect("valid print JSON on stdout");
+    assert_eq!(print_json["type"], "result");
+    assert_eq!(print_json["version"], 1);
+    assert_eq!(print_json["status"], "not_started");
+    assert_eq!(print_json["exit_code"], 4);
+    assert!(
+        print_json["error"]["next_step"]
+            .as_str()
+            .is_some_and(|s| s.contains("talaria setup")),
+        "{print_json}"
+    );
+
+    // `--bg --output-format json` exits 4 with a valid bg-result-v1 JSON record on stdout.
+    let bg_res = support::captured(
+        f.command(&["--bg", "ping", "--output-format", "json"]),
+        WAIT,
+    );
+    assert_eq!(bg_res.status.code(), Some(4), "{}", text(&bg_res));
+    let bg_json: serde_json::Value =
+        serde_json::from_slice(&bg_res.stdout).expect("valid bg JSON on stdout");
+    assert_eq!(bg_json["format"], "talaria.bg.v1");
+    assert_eq!(bg_json["status"], "not_started");
+    assert!(
+        bg_json["error"]["next_step"]
+            .as_str()
+            .is_some_and(|s| s.contains("talaria setup")),
+        "{bg_json}"
+    );
+
+    // Usage errors must exit 2 (with empty stdout) even when no Hermes target exists.
+    for args in [&["--worktree"][..], &["-p", "--bg", "ping"][..]] {
+        let res = support::captured(f.command(args), WAIT);
+        assert_eq!(res.status.code(), Some(2), "{args:?}: {}", text(&res));
+        assert!(
+            res.stdout.is_empty(),
+            "{args:?} stdout should be empty: {:?}",
+            String::from_utf8_lossy(&res.stdout)
+        );
+    }
+}
+
+#[test]
+fn local_setup_offers_hermes_model_when_zero_providers_authenticated() {
+    let f = Fixture::new();
+    let (home, _gateway) = f.mock_home("custom-home");
+    let binary = f.hermes("custom-hermes");
+
+    let mut term = f.terminal(&["setup"]).spawn();
+    menu(&mut term);
+    term.type_keys(&format!(
+        "2\r{}\r{}\r",
+        binary.to_str().unwrap(),
+        home.to_str().unwrap()
+    ));
+    expect(&mut term, "hermes model");
+    term.type_keys("y\r");
+    let exit = term.wait_exit(WAIT);
+    assert!(
+        !exit.timed_out && exit.code == Some(0),
+        "{}",
+        transcript(&term)
+    );
+    let calls = fs::read_to_string(f.home().join("hermes.calls")).unwrap();
+    assert!(
+        calls.contains("model"),
+        "expected `hermes model` to be invoked when user answered y: {calls}"
+    );
+    no_cast_frames(&f);
+}
+
+#[test]
+fn relative_binary_path_is_resolved_to_absolute_and_accepted_by_config_loader() {
+    let f = Fixture::new();
+    let (home, _gateway) = f.mock_home("rel-home");
+    let binary = f.hermes("rel-hermes");
+    let script = format!(
+        "unset HERMES_HOME; cd {:?}; exec \"$TEST_TALARIA\" setup",
+        f.home()
+    );
+    let mut term = f.terminal(&[]).script(&script).spawn();
+    menu(&mut term);
+    term.type_keys(&format!(
+        "2\r./bin/rel-hermes\r{}\r",
+        home.to_str().unwrap()
+    ));
+    expect(&mut term, "/providers");
+    term.type_keys("\r");
+    let exit = term.wait_exit(WAIT);
+    assert!(
+        !exit.timed_out && exit.code == Some(0),
+        "{}",
+        transcript(&term)
+    );
+    let raw = fs::read_to_string(&f.config).unwrap();
+    let loaded = talaria_app::config::parse(&raw);
+    assert!(
+        loaded.notices.is_empty(),
+        "saved config produced notices: {:?}",
+        loaded.notices
+    );
+    assert_eq!(
+        loaded.config.hermes.binary,
+        Some(fs::canonicalize(&binary).unwrap())
+    );
+    no_cast_frames(&f);
+}
+
+#[test]
+fn expired_remote_access_token_reports_local_token_state_and_public_status_separately() {
+    let f = Fixture::new();
+    let gateway = Gated::start();
+    let dir = f.config.parent().unwrap();
+    fs::write(&f.config, "[hermes]\ndefault_remote = 'work'\n").unwrap();
+    fs::write(
+        dir.join("remotes.toml"),
+        format!("[remotes.work]\nurl = {:?}\n", gateway.base),
+    )
+    .unwrap();
+    let token_dir = dir.join("remote-tokens");
+    fs::create_dir_all(&token_dir).unwrap();
+    fs::set_permissions(&token_dir, fs::Permissions::from_mode(0o700)).unwrap();
+    let token_file = token_dir.join("work.json");
+    fs::write(
+        &token_file,
+        r#"{"version":1,"access_token":"expired-access","refresh_token":"valid-refresh","expires_at":1,"provider":"basic","user_id":"fixture-user","saved_at":1}"#,
+    )
+    .unwrap();
+    fs::set_permissions(&token_file, fs::Permissions::from_mode(0o600)).unwrap();
+
+    for args in [&["setup", "--check"][..], &["doctor"][..]] {
+        let res = support::captured(f.command(args), WAIT);
+        let out = text(&res);
+        assert!(res.status.success(), "{args:?}: {out}");
+        let lower = out.to_lowercase();
+        assert!(
+            lower.contains("refresh") && lower.contains("revocation is not checked"),
+            "{args:?}: {out}"
+        );
+        assert!(lower.contains("public status endpoint"), "{args:?}: {out}");
+        assert!(
+            !out.contains("fixture-user"),
+            "{args:?} leaked user_id: {out}"
+        );
+    }
+}
+
+#[test]
+fn setup_honors_hermes_home_env_over_entered_home_during_verification() {
+    let f = Fixture::new();
+    let (env_home, env_gateway) = f.mock_home("env-hermes");
+    let entered_home = f.home().join("entered-hermes");
+    fs::create_dir_all(&entered_home).unwrap();
+    let binary = f.hermes("custom-hermes");
+
+    let script = format!(
+        "export HERMES_HOME={:?}; exec \"$TEST_TALARIA\" setup",
+        env_home
+    );
+    let mut term = f.terminal(&[]).script(&script).spawn();
+    menu(&mut term);
+    term.type_keys(&format!(
+        "2\r{}\r{}\r",
+        binary.to_str().unwrap(),
+        entered_home.to_str().unwrap()
+    ));
+    expect(&mut term, "/providers");
+    term.type_keys("\r");
+    let exit = term.wait_exit(WAIT);
+    assert!(
+        !exit.timed_out && exit.code == Some(0),
+        "{}",
+        transcript(&term)
+    );
+    let out = transcript(&term);
+    assert!(
+        out.contains("HERMES_HOME is set in this shell and takes precedence"),
+        "{out}"
+    );
+    assert!(
+        env_gateway
+            .control_requests()
+            .iter()
+            .any(|r| r.verb == "identify"),
+        "setup did not probe HERMES_HOME gateway"
+    );
+    assert!(
+        env_gateway.wait_request("model.options", 0, WAIT).is_some(),
+        "setup did not check providers against HERMES_HOME gateway"
+    );
+    no_cast_frames(&f);
 }

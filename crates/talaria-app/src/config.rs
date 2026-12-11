@@ -599,7 +599,9 @@ fn read_hermes(section: &Table, home: Option<&Path>, notices: &mut Vec<String>) 
                     "Ignoring hermes.default_remote in {FILE}: use 1 to 32 lowercase letters, digits or hyphens starting with a letter or digit."
                 )),
             },
-            _ => notices.push(unknown_setting("hermes", key)),
+            _ => notices.push(format!(
+                "Ignoring an unknown setting in [hermes] in {FILE}."
+            )),
         }
     }
     settings
@@ -1620,7 +1622,7 @@ mod tests {
     fn hermes_table_rejects_invalid_values_without_leaking_paths() {
         let home = std::path::Path::new("/secret-operator-home");
         let loaded = super::parse_with_home(
-            "[hermes]\nbinary = \"./secret-dir/hermes\"\nhome = \"~alice/secret\"\ndefault_remote = \"BAD_REMOTE\"\nextra = true\n",
+            "[hermes]\nbinary = \"./secret-dir/hermes\"\nhome = \"~alice/secret\"\ndefault_remote = \"BAD_REMOTE\"\n\"/home/alice/private-key\" = true\n",
             Some(home),
         );
         assert!(loaded.config.hermes.binary.is_none());
@@ -1631,6 +1633,7 @@ mod tests {
             assert!(!notice.contains("secret-operator-home"), "{notice}");
             assert!(!notice.contains("secret-dir"), "{notice}");
             assert!(!notice.contains("alice"), "{notice}");
+            assert!(!notice.contains("private-key"), "{notice}");
             assert!(!notice.contains("BAD_REMOTE"), "{notice}");
         }
     }

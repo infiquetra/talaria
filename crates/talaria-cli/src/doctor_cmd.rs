@@ -208,7 +208,8 @@ async fn run_remote_doctor(remote_name: &str, args: &DoctorArgs) -> i32 {
             "url": report.url,
             "ok": report.ok,
             "status": report.status,
-            "user": report.user,
+            "token_state": report.token_state,
+            "gateway_status": report.gateway_status,
             "provider": report.provider,
             "expires": report.expires,
             "next_step": report.next_step,
@@ -220,8 +221,9 @@ async fn run_remote_doctor(remote_name: &str, args: &DoctorArgs) -> i32 {
             None => println!("Remote gateway: {}", report.name),
         }
         println!("Status: {}", report.status);
-        if let Some(user) = &report.user {
-            println!("User: {user}");
+        println!("Credentials: {}", report.token_state);
+        if let Some(gateway_status) = &report.gateway_status {
+            println!("Gateway: {gateway_status}");
         }
         if let Some(provider) = &report.provider {
             println!("Provider: {provider}");
