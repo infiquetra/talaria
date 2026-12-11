@@ -1449,3 +1449,214 @@ fn narrow_fleet_peek_keeps_permanent_approval_warning_visible_at_40x10_and_40x11
         }
     }
 }
+
+#[test]
+fn narrow_fleet_peek_distinguishes_every_selection_and_matches_enter_answer() {
+    use std::collections::BTreeMap;
+    use talaria_tui::prompts::{KeyOutcome, PromptIntent};
+    use talaria_tui::theme::surfaces::ViewStyles;
+
+    let mut sample = row(
+        "default",
+        "s-narrow",
+        "Investigate narrow fleet approval layout with long title",
+        RowState::NeedsYou,
+        Some("anthropic/claude-sonnet"),
+    );
+    sample.cost_usd = None;
+    let profiles = listed(&["default"]);
+    let mut state = hold(vec![sample.clone()], profiles, None, None);
+    let _ = update(
+        &mut state,
+        FleetViewInput::Peek {
+            key: sample.key.clone(),
+            status: PeekStatus::Open {
+                has_open_prompt: true,
+                running: true,
+            },
+        },
+        8,
+    );
+    let _ = update(&mut state, FleetViewInput::Action(FleetAction::Answer), 8);
+    assert_eq!(state.focus(), &Focus::Answer);
+
+    let running_snapshot: CanonicalSnapshot = serde_json::from_value(json!({
+        "session_id": "s-narrow",
+        "stored_session_id": "stored-narrow",
+        "messages": [{"role": "assistant", "text": "waiting for approval"}],
+        "message_count": 1,
+        "running": true,
+        "authority_epoch": 1,
+        "replay_epoch": "epoch-1",
+        "last_sequence": 1,
+        "subscription_id": "sub-1",
+        "revision": 1,
+        "execution_generation": 1,
+        "pending": [],
+        "prompts": [],
+        "info": {"desktop_protocol": "1"}
+    }))
+    .expect("running snapshot");
+    let session = SessionState::from_snapshot(running_snapshot);
+    let cell = PromptCell {
+        id: CellId::new(1),
+        key: PromptKey {
+            session_id: SessionId::new("s-narrow"),
+            prompt_id: "prompt-narrow-select".to_owned(),
+            execution_generation: 1,
+        },
+        kind: PromptKind::Approval,
+        command: Some("chmod 777 ./notes.txt".to_owned()),
+        description: Some(
+            "Change permissions to world-writable across every file inside the project workspace"
+                .to_owned(),
+        ),
+        question: None,
+        choices: vec![
+            "once".to_owned(),
+            "session".to_owned(),
+            "always".to_owned(),
+            "deny".to_owned(),
+        ],
+        multi_select: false,
+        edit: None,
+        timeout_s: Some(300.0),
+        state: PromptState::Open,
+        sealed: false,
+    };
+
+    let views = ViewStyles::default();
+    let labels = BTreeMap::new();
+    let down = Key {
+        code: KeyCode::Down,
+        mods: Mods::default(),
+        kind: KeyKind::Press,
+    };
+    let enter = Key {
+        code: KeyCode::Enter,
+        mods: Mods::default(),
+        kind: KeyKind::Press,
+    };
+
+    // Cover 40x10 (2-row card), 40x11 with an active sub-agent (2-row card),
+    // and 40x10 with an active sub-agent (1-row card + footer fallback).
+    for (label, width, height, subagents) in [
+        ("40x10", 40u16, 10u16, None),
+        ("40x11+subagent", 40u16, 11u16, Some(1u32)),
+        ("40x10+subagent", 40u16, 10u16, Some(1u32)),
+    ] {
+        let mut rendered_screens: Vec<(&str, Vec<String>, Buffer)> = Vec::new();
+        for (downs, expected_wire, scope_needle) in [
+            (0usize, "once", "Allow once"),
+            (1usize, "session", "session"),
+            (2usize, "always", "Always allow"),
+            (3usize, "deny", "Deny"),
+        ] {
+            let start = Instant::now();
+            let ready = start + Duration::from_millis(300);
+            let mut stack = PromptStack::new();
+            stack.set_gateway("default", None);
+            stack.sync_restored(Some("s-narrow"), &[&cell], &[], true, start);
+            for _ in 0..downs {
+                let _ = stack.handle_key_without_correction(down, ready);
+            }
+
+            let area = Rect::new(0, 0, width, height);
+            let mut buf = Buffer::empty(area);
+            FleetView::draw_with_sources_and_theme(
+                &state,
+                Some(PeekPanel {
+                    session: &session,
+                    stack: Some(&stack),
+                    now: NOW,
+                    subagents,
+                    background: None,
+                }),
+                None,
+                area,
+                &mut buf,
+                &FleetTheme::default(),
+                &labels,
+                &views,
+            );
+            let rows: Vec<String> = (0..height)
+                .map(|y| {
+                    (0..width)
+                        .map(|x| buf[(x, y)].symbol().to_owned())
+                        .collect::<String>()
+                        .trim_end()
+                        .to_owned()
+                })
+                .collect();
+            let joined = rows.join("\n");
+
+            // Permanent warning must always remain visible in DIALOG_WARNING style.
+            let always_selected = expected_wire == "always";
+            let expected_fg = views
+                .inline_warning_choice(always_selected)
+                .fg
+                .expect("warning fg");
+            for needle in ["Always allow", "(saved to Hermes config)"] {
+                let row_y = rows
+                    .iter()
+                    .position(|line| line.contains(needle))
+                    .unwrap_or_else(|| {
+                        panic!("{label} ({expected_wire}): missing {needle:?} in {rows:?}")
+                    });
+                let col_x = rows[row_y]
+                    .find(needle)
+                    .map(|byte| rows[row_y][..byte].chars().count() as u16)
+                    .expect("needle col");
+                assert_eq!(
+                    buf[(col_x, row_y as u16)].fg,
+                    expected_fg,
+                    "{label} ({expected_wire}): {needle:?} lost warning foreground in {rows:?}"
+                );
+                if always_selected {
+                    assert!(
+                        buf[(col_x, row_y as u16)]
+                            .modifier
+                            .contains(Modifier::UNDERLINED),
+                        "{label} ({expected_wire}): permanent selection must be underlined in {rows:?}"
+                    );
+                }
+            }
+
+            // Selected choice must be visibly identified on screen.
+            assert!(
+                joined.contains(scope_needle),
+                "{label} ({expected_wire}): selected choice {scope_needle:?} not visible in {rows:?}"
+            );
+
+            // Pressing Enter must submit the exact choice shown on screen.
+            match stack.handle_key_without_correction(enter, ready) {
+                KeyOutcome::Consumed {
+                    intent: Some(PromptIntent::Approve { choice, .. }),
+                    ..
+                } => assert_eq!(
+                    choice, expected_wire,
+                    "{label}: Enter submitted {choice:?} instead of displayed {expected_wire:?}"
+                ),
+                _ => panic!("{label} ({expected_wire}): expected Approve outcome"),
+            }
+
+            rendered_screens.push((expected_wire, rows, buf));
+        }
+
+        // Every selectable choice must produce a visibly distinct composed screen.
+        for i in 0..rendered_screens.len() {
+            for j in (i + 1)..rendered_screens.len() {
+                assert_ne!(
+                    rendered_screens[i].1, rendered_screens[j].1,
+                    "{label}: selections {:?} and {:?} rendered identical text rows: {:?}",
+                    rendered_screens[i].0, rendered_screens[j].0, rendered_screens[i].1
+                );
+                assert_ne!(
+                    rendered_screens[i].2, rendered_screens[j].2,
+                    "{label}: selections {:?} and {:?} rendered identical terminal buffers",
+                    rendered_screens[i].0, rendered_screens[j].0
+                );
+            }
+        }
+    }
+}

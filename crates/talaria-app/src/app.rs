@@ -11883,29 +11883,32 @@ fn link_event(state: &mut AppState, event: LinkEvent) -> Vec<AppEffect> {
                     }
                     opened.state.background_mut().observe_time(state.now_ms);
                     opened.state.queue.observe_time(state.now_ms);
+                    let event_type = inbound.raw.get("type").and_then(Value::as_str);
                     // A compaction while the session is in the background moves it too.
-                    let rotated = (inbound.raw.get("type").and_then(Value::as_str)
-                        == Some("session.info"))
-                    .then(|| {
-                        inbound
-                            .raw
-                            .get("payload")
-                            .and_then(|payload| payload.get("stored_session_id"))
-                            .and_then(Value::as_str)
-                            .filter(|stored| !stored.is_empty())
-                            .map(str::to_owned)
-                    })
-                    .flatten();
-                    let open_before = open_prompt_keys(&opened.state);
+                    let rotated = (event_type == Some("session.info"))
+                        .then(|| {
+                            inbound
+                                .raw
+                                .get("payload")
+                                .and_then(|payload| payload.get("stored_session_id"))
+                                .and_then(Value::as_str)
+                                .filter(|stored| !stored.is_empty())
+                                .map(str::to_owned)
+                        })
+                        .flatten();
+                    let tracks_prompts = event_type.is_some_and(event_mutates_prompts);
+                    let open_before = tracks_prompts.then(|| open_prompt_keys(&opened.state));
                     let produced =
                         apply_inbound(&mut opened.state, &session_id, inbound.frame, inbound.raw);
-                    update_replayed_prompts(
-                        &mut state.replayed_prompts,
-                        &session_id,
-                        &open_before,
-                        &open_prompt_keys(&opened.state),
-                        replayed,
-                    );
+                    if let Some(open_before) = open_before {
+                        update_replayed_prompts(
+                            &mut state.replayed_prompts,
+                            &session_id,
+                            &open_before,
+                            &open_prompt_keys(&opened.state),
+                            replayed,
+                        );
+                    }
                     // A new turn in the background retires that session's usage-limit card.
                     if *opened.state.turn() == TurnState::Running
                         && state
@@ -11995,16 +11998,19 @@ fn link_event(state: &mut AppState, event: LinkEvent) -> Vec<AppEffect> {
                 });
                 opened.state.background_mut().observe_time(state.now_ms);
                 let cells_before = opened.state.cells().len();
-                let open_before = open_prompt_keys(&opened.state);
+                let tracks_prompts = event_mutates_prompts(&type_name);
+                let open_before = tracks_prompts.then(|| open_prompt_keys(&opened.state));
                 let produced =
                     apply_inbound(&mut opened.state, &session_id, inbound.frame, inbound.raw);
-                update_replayed_prompts(
-                    &mut state.replayed_prompts,
-                    &session_id,
-                    &open_before,
-                    &open_prompt_keys(&opened.state),
-                    replayed,
-                );
+                if let Some(open_before) = open_before {
+                    update_replayed_prompts(
+                        &mut state.replayed_prompts,
+                        &session_id,
+                        &open_before,
+                        &open_prompt_keys(&opened.state),
+                        replayed,
+                    );
+                }
                 // Only the notice this failed completion added can open the card.
                 let limit_card = (completed
                     && payload.get("status").and_then(Value::as_str) == Some("error"))
@@ -12401,9 +12407,108 @@ mod link_event_prompt_tests {
         assert!(!state.view().replayed_prompts.contains(&replay_key));
         assert!(state.view().replayed_prompts.contains(&retained_key));
     }
+
+    fn streaming_event(session_id: &str, kind: &str, text: &str, seq: u64) -> LinkEvent {
+        let raw = json!({
+            "type": kind,
+            "session_id": session_id,
+            "replay_epoch": "epoch-1",
+            "seq": seq,
+            "payload": {
+                "text": text,
+                "execution_generation": 2
+            }
+        });
+        LinkEvent::Inbound {
+            item: Inbound::Event(hermes_client::channel::InboundEvent {
+                generation: Generation(0),
+                frame: EventFrame::from_params(&raw).expect("streaming frame"),
+                raw,
+            }),
+            replayed: false,
+        }
+    }
+
+    #[test]
+    fn approval_replay_tracking_skips_transcript_scan_on_streaming_events() {
+        assert!(event_mutates_prompts("approval.request"));
+        assert!(event_mutates_prompts("clarify.request"));
+        assert!(event_mutates_prompts("approval.settled"));
+        assert!(event_mutates_prompts("clarify.settled"));
+        assert!(event_mutates_prompts("approval.cancelled"));
+        assert!(!event_mutates_prompts("message.delta"));
+        assert!(!event_mutates_prompts("thinking.delta"));
+        assert!(!event_mutates_prompts("reasoning.delta"));
+        assert!(!event_mutates_prompts("tool.progress"));
+        assert!(!event_mutates_prompts("message.complete"));
+
+        let mut state = state_with_retained_session();
+
+        // A replayed approval still scans and records replay origin.
+        let before_prompt = open_prompt_scan_count();
+        let _ = link_event(&mut state, approval_event("s2", "p-replay", 50, true));
+        assert!(
+            open_prompt_scan_count() > before_prompt,
+            "prompt-opening event must update replay tracking"
+        );
+        let replay_key = PromptKey {
+            session_id: SessionId::new("s2"),
+            prompt_id: "p-replay".into(),
+            execution_generation: 2,
+        };
+        assert!(state.view().replayed_prompts.contains(&replay_key));
+
+        // Ordinary foreground and retained streaming deltas must perform zero prompt scans.
+        let before_streaming = open_prompt_scan_count();
+        for seq in 51..70 {
+            let _ = link_event(
+                &mut state,
+                streaming_event("s2", "message.delta", "chunk", seq),
+            );
+            let _ = link_event(
+                &mut state,
+                streaming_event("s1", "thinking.delta", "thinking", seq),
+            );
+        }
+        assert_eq!(
+            open_prompt_scan_count(),
+            before_streaming,
+            "ordinary streaming deltas must never scan the transcript for open prompts"
+        );
+        assert!(state.view().replayed_prompts.contains(&replay_key));
+
+        // Settling the replayed approval still prunes it.
+        let _ = link_event(&mut state, approval_settled("s2", "p-replay", 71));
+        assert!(!state.view().replayed_prompts.contains(&replay_key));
+    }
+}
+
+/// Only session events handled by `talaria_core::session::prompts` can open or retire a
+/// `PromptCell`. Skipping replay-origin diffing on all other events keeps streaming O(1).
+fn event_mutates_prompts(event_type: &str) -> bool {
+    matches!(
+        event_type,
+        "approval.request"
+            | "clarify.request"
+            | "approval.settled"
+            | "clarify.settled"
+            | "approval.cancelled"
+    )
+}
+
+#[cfg(test)]
+thread_local! {
+    static OPEN_PROMPT_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn open_prompt_scan_count() -> usize {
+    OPEN_PROMPT_SCANS.with(std::cell::Cell::get)
 }
 
 fn open_prompt_keys(session: &SessionState) -> HashSet<PromptKey> {
+    #[cfg(test)]
+    OPEN_PROMPT_SCANS.with(|count| count.set(count.get() + 1));
     session
         .open_prompts()
         .map(|cell| cell.key.clone())

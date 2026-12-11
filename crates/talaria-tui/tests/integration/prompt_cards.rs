@@ -3100,9 +3100,30 @@ fn sole_permanent_choice_opens_unselected_and_rejects_plain_enter() {
         has_row_containing(&selected_rows, "› 1. Always allow"),
         "Down must deliberately highlight row 1: {selected_rows:?}"
     );
+    assert!(
+        has_row_containing(&selected_rows, "Esc close"),
+        "sole-always card after Down must keep 'Esc close' hint: {selected_rows:?}"
+    );
+    assert!(
+        !selected_rows.iter().any(|row| row.contains("Esc deny")),
+        "sole-always card after Down must never advertise 'Esc deny': {selected_rows:?}"
+    );
     let (_, choice, note) = rig.press(named(KeyCode::Enter)).approve();
     assert_eq!(choice, "always");
     assert_eq!(note.as_deref(), Some("double checking"));
+
+    // Pressing Escape after moving highlight on a sole-always card still closes locally.
+    let mut down_esc_rig = Rig::approval(&only_always);
+    down_esc_rig.press(named(KeyCode::Down)).nothing();
+    let down_esc_rows = down_esc_rig.rows();
+    assert!(has_row_containing(&down_esc_rows, "Esc close"));
+    assert!(!down_esc_rows.iter().any(|row| row.contains("Esc deny")));
+    let outcome = down_esc_rig.press(named(KeyCode::Esc));
+    assert_eq!(
+        outcome.notice.as_deref(),
+        Some("closed without an answer: Hermes did not offer deny")
+    );
+    assert!(outcome.intent.is_none());
 
     // Explicit digit shortcut '1' still chooses immediately on a fresh card.
     let mut digit_rig = Rig::approval(&only_always);

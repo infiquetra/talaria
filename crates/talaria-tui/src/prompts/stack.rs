@@ -288,6 +288,9 @@ pub struct PromptStack {
     corrections: bool,
     /// Corrections the application is carrying, by approval.
     pending: Vec<CorrectionView>,
+    /// True when the latest compact fleet render could not fit the selected approval row
+    /// alongside the permanent persistence warning, so the fleet footer names the selected choice.
+    fleet_selected_hidden: Cell<bool>,
 }
 
 /// The fields that decide whether the top card is still the same prompt.
@@ -358,6 +361,7 @@ impl PromptStack {
             refocus: false,
             corrections: false,
             pending: Vec::new(),
+            fleet_selected_hidden: Cell::new(false),
         }
     }
 
@@ -1144,12 +1148,20 @@ impl PromptStack {
             Content::Prompt(cell) if cell.kind == PromptKind::Approval && card.field => {
                 if card.approval_unselected {
                     "Tab choices · select before sending".into()
+                } else if self.fleet_selected_hidden.get() {
+                    let choices = shown_approval_choices(&cell.choices);
+                    let selected_label = choices
+                        .get(card.selected)
+                        .map(|wire| compact_selected_footer_label(card.selected, wire))
+                        .unwrap_or_else(|| format!("{} choose", card.selected + 1));
+                    format!("Enter: {selected_label}")
                 } else {
                     "Enter send with note · Tab choices".into()
                 }
             }
             Content::Prompt(cell) if cell.kind == PromptKind::Approval => {
-                let count = shown_approval_choices(&cell.choices).len();
+                let choices = shown_approval_choices(&cell.choices);
+                let count = choices.len();
                 if card.approval_unselected {
                     if count > 1 {
                         format!("↑↓ select · 1–{count} choose · Tab note")
@@ -1158,6 +1170,12 @@ impl PromptStack {
                     } else {
                         "Tab note".into()
                     }
+                } else if self.fleet_selected_hidden.get() {
+                    let selected_label = choices
+                        .get(card.selected)
+                        .map(|wire| compact_selected_footer_label(card.selected, wire))
+                        .unwrap_or_else(|| format!("{} choose", card.selected + 1));
+                    format!("Enter: {selected_label}")
                 } else if count > 1 {
                     format!("Enter confirm · 1–{count} choose · Tab note")
                 } else {
@@ -1611,19 +1629,28 @@ impl PromptSection<'_> {
                         add_field(rows, "tell Hermes: ", &card.correction, width);
                     });
                 }
+                let offers_deny = choices.contains(&"deny");
+                let esc_hint = if offers_deny { "Esc deny" } else { "Esc close" };
+                let ctrl_c_hint = if offers_deny {
+                    "Ctrl+C deny and stop"
+                } else {
+                    "Ctrl+C stop"
+                };
                 if !correction_row {
                     if card.approval_unselected {
                         if choices.len() == 1 {
-                            "↑/↓ select · 1 choose · Tab note · Esc close · Ctrl+C stop".into()
+                            format!("↑/↓ select · 1 choose · Tab note · {esc_hint} · {ctrl_c_hint}")
                         } else {
                             format!(
-                                "↑/↓ select · 1-{} choose · Tab note · Esc close · Ctrl+C stop",
+                                "↑/↓ select · 1-{} choose · Tab note · {esc_hint} · {ctrl_c_hint}",
                                 choices.len()
                             )
                         }
+                    } else if choices.len() == 1 {
+                        format!("1 choose · Enter confirm · {esc_hint} · Tab note · {ctrl_c_hint}")
                     } else {
                         format!(
-                            "1-{} choose · Enter confirm · Esc deny · Tab note · Ctrl+C deny and stop",
+                            "1-{} choose · Enter confirm · {esc_hint} · Tab note · {ctrl_c_hint}",
                             choices.len()
                         )
                     }
@@ -1728,10 +1755,16 @@ impl PromptSection<'_> {
         }
         let choices = shown_approval_choices(&cell.choices);
         let selected_choice = (!card.approval_unselected).then_some(card.selected);
-        let has_permanent = choices
+        let permanent_idx = choices
             .iter()
-            .any(|wire| approval::is_permanent_choice(wire));
-        let permanent_max_rows = if budget <= 1 { 1 } else { 2 };
+            .position(|wire| approval::is_permanent_choice(wire));
+        let has_permanent = permanent_idx.is_some();
+        let needs_separate_selected = selected_choice.is_some_and(|sel| Some(sel) != permanent_idx);
+        let permanent_max_rows = if needs_separate_selected {
+            budget.saturating_sub(1).clamp(1, 2)
+        } else {
+            budget.clamp(1, 2)
+        };
 
         // Build compact choice blocks (1 row for standard choices, <= 2 rows for `always`).
         let mut choice_blocks: Vec<Vec<Line<'static>>> = Vec::with_capacity(choices.len() + 1);
@@ -1799,16 +1832,24 @@ impl PromptSection<'_> {
             };
             let mut block = Vec::new();
             add_scoped_choice(&mut block, selected_choice, index, CORRECTION_ROW, width);
+            if budget <= 2 {
+                block.truncate(1);
+            }
             for line in &mut block {
                 line.style = style;
             }
             choice_blocks.push(block);
         }
 
-        // Reserve active input field row only when it cannot evict the permanent warning.
+        // Reserve active input field row only when it cannot evict the permanent warning or the
+        // currently highlighted choice.
         let mut input_rows: Vec<Line<'static>> = Vec::new();
-        let reserved_for_permanent = if has_permanent { permanent_max_rows } else { 0 };
-        if (card.field || (correction_row && card.correcting)) && budget > reserved_for_permanent {
+        let reserved_for_choices = if has_permanent {
+            permanent_max_rows + usize::from(needs_separate_selected)
+        } else {
+            usize::from(selected_choice.is_some())
+        };
+        if (card.field || (correction_row && card.correcting)) && budget > reserved_for_choices {
             let input_style = self.views.inline(t::DIALOG_INPUT, Style::default());
             if correction_row && card.correcting {
                 add_field(&mut input_rows, "tell Hermes: ", &card.correction, width);
@@ -1858,6 +1899,9 @@ impl PromptSection<'_> {
         for idx in 0..choice_blocks.len() {
             try_keep(idx, &mut remaining, &mut kept_choice_indices);
         }
+        let selected_hidden =
+            selected_choice.is_some_and(|sel| !kept_choice_indices.contains(&sel));
+        stack.fleet_selected_hidden.set(selected_hidden);
         kept_choice_indices.sort_unstable();
 
         // Allocate leftover rows above choices: title -> timeout/edit -> command -> description.
@@ -2504,12 +2548,30 @@ impl LiveSection for PromptSection<'_> {
             }
             return;
         }
+        self.stack.fleet_selected_hidden.set(false);
         for (index, line) in lines
             .iter()
             .skip(lines.len().saturating_sub(budget))
             .enumerate()
         {
             buf.set_line(area.x, area.y + index as u16, line, area.width);
+        }
+    }
+}
+
+/// Concise label identifying the highlighted approval choice in the 40-column fleet footer when
+/// a single-row card budget reserves its sole row for the permanent persistence warning.
+fn compact_selected_footer_label(index: usize, wire: &str) -> String {
+    let n = index + 1;
+    match wire {
+        "once" => format!("{n} Allow once"),
+        "session" => format!("{n} This session"),
+        "always" => format!("{n} Always allow"),
+        "deny" => format!("{n} Deny"),
+        other => {
+            let clean = sanitize(other);
+            let short: String = clean.chars().take(12).collect();
+            format!("{n} {short}")
         }
     }
 }
