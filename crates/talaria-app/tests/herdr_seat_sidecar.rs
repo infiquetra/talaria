@@ -391,16 +391,17 @@ fn snapshot_with_approval(
     })
 }
 
-fn sidecar_reports(effects: &[AppEffect]) -> Vec<(SeatState, Option<&SeatActiveCard>, u64)> {
+fn sidecar_reports(effects: &[AppEffect]) -> Vec<(SeatState, Option<&SeatActiveCard>, bool, u64)> {
     effects
         .iter()
         .filter_map(|effect| match effect {
             AppEffect::ReportSeatSidecar {
                 state,
                 card,
+                accepts_keys,
                 updated_at_ms,
                 ..
-            } => Some((*state, card.as_deref(), *updated_at_ms)),
+            } => Some((*state, card.as_deref(), *accepts_keys, *updated_at_ms)),
             _ => None,
         })
         .collect()
@@ -620,4 +621,268 @@ fn active_card_priority_matches_terminal_stack_and_refreshed_snapshot_rewrites_s
     let lone_decision = reports[0].1.expect("lone connection card").decision();
     assert_eq!(lone_decision.prompt_id, "conn-lone");
     assert_eq!(lone_decision.options, ["approve", "skip", "continue"]);
+}
+
+#[test]
+fn locally_dismissed_approval_stops_advertising_hidden_card_and_promotes_next() {
+    use talaria_app::app::UserAction;
+
+    let mut state = AppState::new("sidecar-dismiss-test");
+    state.seat_reporting = true;
+
+    let two_prompts = json!({
+        "session_id": SESSION,
+        "stored_session_id": SESSION,
+        "subscription_id": "sidecar-sub",
+        "authority_epoch": 1,
+        "running": true,
+        "revision": 1,
+        "replay_epoch": "epoch-1",
+        "last_sequence": 1,
+        "execution_generation": 1,
+        "info": {"desktop_protocol": "1"},
+        "message_count": 0,
+        "messages": [],
+        "pending": [],
+        "prompts": [
+            {
+                "prompt_id": "approve-no-deny",
+                "kind": "approval",
+                "command": "echo first",
+                "description": "First approval without deny",
+                "choices": ["once"],
+                "execution_generation": 1,
+            },
+            {
+                "prompt_id": "approve-second",
+                "kind": "approval",
+                "command": "echo second",
+                "description": "Second approval behind first",
+                "choices": ["deny", "once"],
+                "execution_generation": 1,
+            }
+        ],
+    });
+
+    let effects = update(
+        &mut state,
+        AppMessage::Opened {
+            opened: opened_session_from_snapshot(two_prompts),
+            notice: None,
+        },
+    );
+    let reports = sidecar_reports(&effects);
+    assert_eq!(reports.len(), 1);
+    assert!(reports[0].2, "visible card with empty draft accepts keys");
+    let first_decision = reports[0]
+        .1
+        .expect("first approval")
+        .decision_with_focus(reports[0].2);
+    assert_eq!(first_decision.prompt_id, "approve-no-deny");
+    assert_eq!(first_decision.keystrokes, ["1", "enter", "esc"]);
+
+    // Escape hides approve-no-deny locally -> sidecar MUST promote approve-second immediately.
+    let first_key = PromptKey {
+        session_id: SESSION.into(),
+        prompt_id: "approve-no-deny".into(),
+        execution_generation: 1,
+    };
+    let effects = update(
+        &mut state,
+        AppMessage::User(UserAction::DismissPrompt(first_key)),
+    );
+    let reports = sidecar_reports(&effects);
+    assert_eq!(reports.len(), 1);
+    assert!(reports[0].2);
+    let promoted = reports[0]
+        .1
+        .expect("second approval promoted after dismissal")
+        .decision_with_focus(reports[0].2);
+    assert_eq!(promoted.prompt_id, "approve-second");
+    assert_eq!(promoted.options, ["once", "deny"]);
+    assert_eq!(promoted.keystrokes, ["1", "2", "enter", "esc"]);
+
+    // Dismissing the lone remaining card clears decision so no hidden keys are advertised.
+    let second_key = PromptKey {
+        session_id: SESSION.into(),
+        prompt_id: "approve-second".into(),
+        execution_generation: 1,
+    };
+    let effects = update(
+        &mut state,
+        AppMessage::User(UserAction::DismissPrompt(second_key)),
+    );
+    let reports = sidecar_reports(&effects);
+    assert_eq!(reports.len(), 1);
+    assert!(
+        reports[0].1.is_none(),
+        "no card should be active once all open cards are locally dismissed"
+    );
+    assert!(!reports[0].2);
+
+    let home = tempfile::tempdir().unwrap();
+    let target = path(home.path(), "dismissed-seat");
+    let mut seat = open(home.path(), "dismissed-seat");
+    seat.publish_card_with_focus(
+        reports[0].0,
+        Some(SESSION),
+        Some(FLIGHT),
+        reports[0].1,
+        reports[0].2,
+        100,
+    )
+    .unwrap();
+    let written = read(&target);
+    assert_eq!(written["state"], "blocked");
+    assert!(
+        written["decision"].is_null(),
+        "dismissed approval must not advertise decision keystrokes: {written}"
+    );
+}
+
+#[test]
+fn nonempty_composer_draft_clears_sidecar_keystrokes_until_draft_cleared() {
+    use std::time::Instant;
+    use talaria_app::app::UserAction;
+
+    let home = tempfile::tempdir().unwrap();
+    let target = path(home.path(), "draft-focus-seat");
+    let mut seat = open(home.path(), "draft-focus-seat");
+
+    let mut state = AppState::new("sidecar-draft-focus-test");
+    state.seat_reporting = true;
+
+    let effects = update(
+        &mut state,
+        AppMessage::Opened {
+            opened: opened_session_from_snapshot(snapshot_with_approval(
+                "approve-focus",
+                "Confirm command",
+                &["deny", "once"],
+                1,
+            )),
+            notice: None,
+        },
+    );
+    let reports = sidecar_reports(&effects);
+    assert_eq!(reports.len(), 1);
+    assert!(reports[0].2, "empty draft leaves focus on the card");
+    seat.publish_card_with_focus(
+        reports[0].0,
+        Some(SESSION),
+        Some(FLIGHT),
+        reports[0].1,
+        reports[0].2,
+        200,
+    )
+    .unwrap();
+    assert_eq!(
+        read(&target)["decision"]["keystrokes"],
+        json!(["1", "2", "enter", "esc"])
+    );
+
+    // Typing a nonempty draft takes keyboard focus from PromptStack -> keystrokes become empty.
+    let effects = update(
+        &mut state,
+        AppMessage::User(UserAction::DraftEdited {
+            text: "draft holds focus".into(),
+            caret: 17,
+            typed: true,
+            recalled: false,
+            now: Instant::now(),
+        }),
+    );
+    let reports = sidecar_reports(&effects);
+    assert_eq!(reports.len(), 1);
+    assert!(!reports[0].2, "nonempty draft takes focus away from card");
+    seat.publish_card_with_focus(
+        reports[0].0,
+        Some(SESSION),
+        Some(FLIGHT),
+        reports[0].1,
+        reports[0].2,
+        210,
+    )
+    .unwrap();
+    let unfocused = read(&target);
+    assert_eq!(unfocused["state"], "blocked");
+    assert_eq!(unfocused["decision"]["prompt_id"], "approve-focus");
+    assert_eq!(unfocused["decision"]["keystrokes"], json!([]));
+
+    // Clearing the draft restores focus to the card and republishes its keystrokes.
+    let effects = update(
+        &mut state,
+        AppMessage::User(UserAction::DraftEdited {
+            text: String::new(),
+            caret: 0,
+            typed: true,
+            recalled: false,
+            now: Instant::now(),
+        }),
+    );
+    let reports = sidecar_reports(&effects);
+    assert_eq!(reports.len(), 1);
+    assert!(reports[0].2, "clearing draft returns focus to the card");
+    seat.publish_card_with_focus(
+        reports[0].0,
+        Some(SESSION),
+        Some(FLIGHT),
+        reports[0].1,
+        reports[0].2,
+        220,
+    )
+    .unwrap();
+    assert_eq!(
+        read(&target)["decision"]["keystrokes"],
+        json!(["1", "2", "enter", "esc"])
+    );
+}
+
+#[test]
+fn concurrent_publish_and_older_remove_never_loses_newer_sidecar() {
+    use std::sync::{Arc, Barrier};
+
+    let home = tempfile::tempdir().unwrap();
+    let target = path(home.path(), "raced-seat");
+
+    for round in 0..60u64 {
+        let mut older = open(home.path(), "raced-seat");
+        report(&mut older, SeatState::Idle, None, round * 10 + 1);
+
+        let mut newer = open(home.path(), "raced-seat");
+        let barrier = Arc::new(Barrier::new(2));
+        let newer_barrier = Arc::clone(&barrier);
+        let newer_ts = round * 10 + 2;
+
+        let handle = std::thread::spawn(move || {
+            newer_barrier.wait();
+            newer
+                .publish(
+                    SeatState::Working,
+                    Some(SESSION),
+                    Some(FLIGHT),
+                    None,
+                    newer_ts,
+                )
+                .expect("concurrent publish succeeds");
+            newer
+        });
+
+        barrier.wait();
+        older.remove();
+
+        let newer = handle.join().expect("publisher thread finished");
+        assert!(
+            target.is_file(),
+            "round {round}: concurrent older remove must never leave newer sidecar missing"
+        );
+        let parsed = read(&target);
+        assert_eq!(parsed["state"], "working");
+        assert_eq!(parsed["updated_at_ms"], newer_ts);
+        // No auxiliary lockfiles remain in ~/.talaria/seats/.
+        assert_eq!(fs::read_dir(target.parent().unwrap()).unwrap().count(), 1);
+
+        drop(newer);
+        assert!(!target.exists());
+    }
 }

@@ -13,6 +13,7 @@ pub use hc_envelope::{HcEnvelope, parse_envelope as parse_hc_envelope};
 pub use render::ComposerSection;
 pub use vim::{VimMode, VimState, byte_of_cluster};
 
+use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use crate::keys::{Action, Key, KeyCode, KeyContext, KeyKind, KeyMap};
@@ -81,6 +82,10 @@ pub struct Composer {
     keymap: KeyMap,
     draft: Draft,
     recall: Recall,
+    recall_literal: Vec<bool>,
+    recall_browsing: Option<usize>,
+    recall_scratch_policy: Option<(Option<String>, bool)>,
+    recall_edit_literal: BTreeMap<usize, bool>,
     burst: PasteBurst,
     /// Exact insertion positions and byte lengths for the provisional fast run.
     run: Vec<(usize, usize)>,
@@ -114,10 +119,16 @@ impl Composer {
     /// An empty draft whose history is seeded, oldest first.
     #[must_use]
     pub fn with_history(keymap: KeyMap, entries: Vec<String>) -> Self {
+        let recall = Recall::with_entries(entries);
+        let recall_literal = vec![false; recall.entries().len()];
         Self {
             keymap,
             draft: Draft::new(),
-            recall: Recall::with_entries(entries),
+            recall,
+            recall_literal,
+            recall_browsing: None,
+            recall_scratch_policy: None,
+            recall_edit_literal: BTreeMap::new(),
             burst: PasteBurst::new(),
             run: Vec::new(),
             exit_armed: None,
@@ -364,7 +375,7 @@ impl Composer {
             if self.draft.text().is_empty() {
                 self.clear_hc_envelope();
             }
-            self.recall.end();
+            self.recall_end();
             self.disarm();
             if let Some(state) = &mut self.vim {
                 state.adjust_anchor(self.draft.text());
@@ -416,18 +427,79 @@ impl Composer {
     /// Take back the history entry that submitting `text` just made, when it made one. For a
     /// submit that turned out to be a hint, not a prompt. Earlier entries are never touched.
     pub fn forget_submitted(&mut self, text: &str) {
-        self.recall.forget_last(text);
+        self.recall_forget_last(text);
     }
 
     /// Add a line that ran without being typed as it stands, such as a command picked from the
     /// slash list, to Up-arrow recall. Blank lines and a bare `/` are skipped.
     pub fn remember(&mut self, text: &str) {
-        self.recall.add(text.trim_end().to_owned());
+        self.recall_add(text.trim_end().to_owned(), false);
     }
 
     /// Forget only the newest recalled submission when it is exactly this line.
     pub fn forget_newest_history(&mut self, text: &str) {
+        self.recall_forget_last(text);
+    }
+
+    /// Whether the current non-empty draft is marked for literal plain-text submission
+    /// (skipping slash command, local command, and shell routing).
+    #[must_use]
+    pub fn is_literal_draft(&self) -> bool {
+        let text = self.draft.text();
+        !text.is_empty()
+            && (self.hc_literal_submit
+                || (self.hc_sender.is_some()
+                    && (!self.allow_hc_slash_commands || !text.starts_with('/'))))
+    }
+
+    /// Whether the most recent recalled history entry matching `text` was recorded as literal.
+    #[must_use]
+    pub fn history_entry_is_literal(&self, text: &str) -> bool {
+        self.recall
+            .entries()
+            .iter()
+            .enumerate()
+            .rev()
+            .find(|(_, entry)| entry.as_str() == text)
+            .and_then(|(index, _)| self.recall_literal.get(index).copied())
+            .unwrap_or(false)
+    }
+
+    fn recall_add(&mut self, text: String, literal: bool) {
+        if matches!(text.trim(), "" | "/") {
+            self.recall.add(text);
+            return;
+        }
+        if self.recall.entries().last() == Some(&text) {
+            self.recall.add(text);
+            if let Some(last) = self.recall_literal.last_mut() {
+                *last = literal;
+            }
+            return;
+        }
+        self.recall.add(text);
+        self.recall_literal.push(literal);
+        if self.recall_literal.len() > recall::MAX_HISTORY {
+            let extra = self.recall_literal.len() - recall::MAX_HISTORY;
+            self.recall_literal.drain(..extra);
+        }
+        debug_assert_eq!(self.recall.entries().len(), self.recall_literal.len());
+    }
+
+    fn recall_forget_last(&mut self, text: &str) {
+        let before = self.recall.entries().len();
         self.recall.forget_last(text);
+        if self.recall.entries().len() < before {
+            self.recall_literal.pop();
+        }
+        debug_assert_eq!(self.recall.entries().len(), self.recall_literal.len());
+    }
+
+    fn recall_end(&mut self) {
+        self.recall.end();
+        self.recall_browsing = None;
+        self.recall_scratch_policy = None;
+        self.recall_edit_literal.clear();
     }
 
     /// Replace the draft. The caret lands at the end. History is unchanged.
@@ -465,7 +537,7 @@ impl Composer {
 
     fn clear_inner(&mut self) {
         self.draft.replace(String::new());
-        self.recall.end();
+        self.recall_end();
         self.burst.reset();
         self.run.clear();
         self.exit_armed = None;
@@ -653,12 +725,10 @@ impl Composer {
         if text.trim().is_empty() {
             return ComposerOutcome::Unchanged;
         }
-        let literal = self.hc_literal_submit
-            || (self.hc_sender.is_some()
-                && (!self.allow_hc_slash_commands || !text.starts_with('/')));
+        let literal = self.is_literal_draft();
         self.clear_hc_envelope();
-        self.recall.add(text.clone());
-        self.recall.end();
+        self.recall_add(text.clone(), literal);
+        self.recall_end();
         self.draft.replace(String::new());
         self.disarm();
         if let Some(mut state) = self.vim.take() {
@@ -735,8 +805,9 @@ impl Composer {
     fn cancel(&mut self, ctx: ComposerContext, now: Instant) -> ComposerOutcome {
         if !self.is_empty() {
             let text = self.draft.text().to_string();
-            self.recall.add(text);
-            self.recall.end();
+            let literal = self.is_literal_draft();
+            self.recall_add(text, literal);
+            self.recall_end();
             self.draft.replace(String::new());
             self.burst.reset();
             self.disarm();
@@ -976,11 +1047,32 @@ impl Composer {
             self.draft.set_caret(0);
             return false;
         }
+        let current_sender = self.hc_sender.clone();
+        let current_literal = self.is_literal_draft();
         let Some(shown) = self.recall.older(self.draft.text()) else {
             return false;
         };
+        let target = match self.recall_browsing {
+            None => {
+                self.recall_scratch_policy = Some((current_sender, current_literal));
+                self.recall.entries().len() - 1
+            }
+            Some(index) => {
+                self.recall_edit_literal.insert(index, current_literal);
+                index - 1
+            }
+        };
+        self.recall_browsing = Some(target);
+        let target_literal = self
+            .recall_edit_literal
+            .get(&target)
+            .copied()
+            .unwrap_or_else(|| self.recall_literal.get(target).copied().unwrap_or(false));
         self.draft.replace(shown);
         self.clear_hc_envelope();
+        if target_literal && !self.draft.text().is_empty() {
+            self.hc_literal_submit = true;
+        }
         self.last_history_recall = true;
         let rows = self.current_rows();
         let first = &rows[0];
@@ -998,10 +1090,41 @@ impl Composer {
         if self.draft.move_down_in(&rows) {
             return false;
         }
+        let current_literal = self.is_literal_draft();
         match self.recall.newer(self.draft.text()) {
             Some(shown) => {
+                let Some(index) = self.recall_browsing else {
+                    self.draft.replace(shown);
+                    self.clear_hc_envelope();
+                    self.last_history_recall = true;
+                    return true;
+                };
+                self.recall_edit_literal.insert(index, current_literal);
                 self.draft.replace(shown);
                 self.clear_hc_envelope();
+                if index + 1 < self.recall.entries().len() {
+                    let target = index + 1;
+                    self.recall_browsing = Some(target);
+                    let target_literal = self
+                        .recall_edit_literal
+                        .get(&target)
+                        .copied()
+                        .unwrap_or_else(|| {
+                            self.recall_literal.get(target).copied().unwrap_or(false)
+                        });
+                    if target_literal && !self.draft.text().is_empty() {
+                        self.hc_literal_submit = true;
+                    }
+                } else {
+                    self.recall_browsing = None;
+                    let (saved_sender, saved_literal) =
+                        self.recall_scratch_policy.take().unwrap_or((None, false));
+                    if !self.draft.text().is_empty() {
+                        self.hc_sender = saved_sender;
+                        self.hc_literal_submit = saved_literal;
+                        self.sync_effective_title();
+                    }
+                }
                 self.last_history_recall = true;
                 true
             }

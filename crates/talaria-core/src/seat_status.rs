@@ -214,13 +214,25 @@ impl SeatActiveCard {
     /// Build the exact machine-readable decision anatomy for this active card.
     #[must_use]
     pub fn decision(&self) -> SeatDecision {
-        match self {
+        self.decision_with_focus(true)
+    }
+
+    /// Build the machine-readable decision anatomy for this active card, omitting
+    /// `keystrokes` when the card does not currently own keyboard focus (for example,
+    /// while a nonempty composer draft or overlay holds input).
+    #[must_use]
+    pub fn decision_with_focus(&self, accepts_keys: bool) -> SeatDecision {
+        let mut decision = match self {
             Self::Connection(card) => build_connection_decision(card),
             Self::MaskedAuth { request_id, method } => {
                 build_masked_auth_decision(Some(request_id.as_str()), Some(method.as_str()))
             }
             Self::Prompt(cell) => build_prompt_decision(cell),
+        };
+        if !accepts_keys {
+            decision.keystrokes.clear();
         }
+        decision
     }
 }
 
@@ -292,12 +304,38 @@ impl SeatSidecarRecord {
         card: Option<&SeatActiveCard>,
         updated_at_ms: u64,
     ) -> Self {
+        Self::build_for_card_with_focus(
+            terminal_id,
+            pid,
+            session_id,
+            flight_id,
+            state,
+            card,
+            true,
+            updated_at_ms,
+        )
+    }
+
+    /// Build a version 1 sidecar record from the active terminal card and whether it currently
+    /// owns keyboard focus.
+    #[must_use]
+    #[allow(clippy::too_many_arguments)]
+    pub fn build_for_card_with_focus(
+        terminal_id: &ValidatedTerminalId,
+        pid: u32,
+        session_id: Option<&str>,
+        flight_id: Option<&str>,
+        state: SeatState,
+        card: Option<&SeatActiveCard>,
+        accepts_keys: bool,
+        updated_at_ms: u64,
+    ) -> Self {
         let effective_state = match (state, card) {
             (SeatState::Blocked(_), Some(active)) => SeatState::Blocked(Some(active.block_kind())),
             (other, _) => other,
         };
         let block_kind = effective_state.block_kind();
-        let decision = build_decision(effective_state, card);
+        let decision = build_decision(effective_state, card, accepts_keys);
         Self {
             schema_version: SIDECAR_SCHEMA_VERSION,
             terminal_id: terminal_id.raw().to_owned(),
@@ -312,15 +350,23 @@ impl SeatSidecarRecord {
     }
 }
 
-fn build_decision(state: SeatState, card: Option<&SeatActiveCard>) -> Option<SeatDecision> {
+fn build_decision(
+    state: SeatState,
+    card: Option<&SeatActiveCard>,
+    accepts_keys: bool,
+) -> Option<SeatDecision> {
     let SeatState::Blocked(kind) = state else {
         return None;
     };
     if let Some(active) = card {
-        return Some(active.decision());
+        return Some(active.decision_with_focus(accepts_keys));
     }
     if kind == Some(BlockKind::Auth) {
-        return Some(build_masked_auth_decision(None, None));
+        let mut decision = build_masked_auth_decision(None, None);
+        if !accepts_keys {
+            decision.keystrokes.clear();
+        }
+        return Some(decision);
     }
     None
 }

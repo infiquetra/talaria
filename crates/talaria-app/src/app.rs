@@ -387,6 +387,10 @@ pub enum UserAction {
         recalled: bool,
         now: Instant,
     },
+    /// Synchronize whether the current composer draft is locked to literal plain-text submission.
+    DraftLiteral(bool),
+    /// Record that an approval prompt without a denial choice was locally hidden via Escape.
+    DismissPrompt(PromptKey),
     /// A key consumed before the composer edits the draft.
     AttachmentKey {
         action: crate::attachments::Action,
@@ -698,6 +702,10 @@ pub trait Screen: ComposerDeadline + StatusHost {
     fn load_literal_draft(&mut self, text: &str) {
         self.load_draft(text);
     }
+    /// Whether the screen's current non-empty composer draft is locked to literal submission.
+    fn draft_is_literal(&self) -> bool {
+        false
+    }
     /// Take a draft the composer recorded on Enter back out of Up-arrow recall.
     fn unrecord_submit(&mut self, _text: &str) {}
     /// Save a line the slash palette ran to Up-arrow recall and the history file. A notice
@@ -732,6 +740,7 @@ pub trait Screen: ComposerDeadline + StatusHost {
         _state: SeatState,
         _session_id: Option<&str>,
         _card: Option<&talaria_core::seat_status::SeatActiveCard>,
+        _accepts_keys: bool,
         _updated_at_ms: u64,
     ) {
     }
@@ -992,6 +1001,10 @@ pub struct AppState {
     /// Last published sidecar decision snapshot key, used to rewrite whenever any publishable
     /// field or card revision changes.
     last_sidecar_report: Option<SidecarReportKey>,
+    /// Open prompts locally dismissed via Escape in the terminal (e.g. approvals with no `deny`).
+    dismissed_prompts: HashSet<PromptKey>,
+    /// Whether the current non-empty composer draft is locked to literal plain-text submission.
+    draft_literal: bool,
     attention_at: Instant,
     /// The background attention hub: the fleet tracker, the shared gate and the holds.
     hub: AttentionHub,
@@ -1343,6 +1356,8 @@ impl AppState {
             model_warnings: BTreeSet::new(),
             seat_reporting: true,
             last_sidecar_report: None,
+            dismissed_prompts: HashSet::new(),
+            draft_literal: false,
             attention: talaria_core::attention::AttentionTracker::new(
                 talaria_core::attention::AttentionConfig {
                     bell: vec![
@@ -2759,6 +2774,7 @@ pub enum AppEffect {
         state: SeatState,
         session_id: Option<String>,
         card: Option<Box<talaria_core::seat_status::SeatActiveCard>>,
+        accepts_keys: bool,
         updated_at_ms: u64,
     },
     /// Emit a configured foreground alert.
@@ -4901,10 +4917,15 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
             if text.is_empty() && !state.draft.is_empty() {
                 state.attachment_epoch = state.attachment_epoch.wrapping_add(1);
             }
+            if text.is_empty() {
+                state.draft_literal = false;
+            }
             state.draft = text;
             state.caret = caret;
             let mut effects = attachment_effects(state.attachments.sync_draft(&state.draft));
-            if state.palette.draft != state.draft {
+            if state.draft_literal {
+                effects.extend(close_palette_for_literal_draft(state));
+            } else if state.palette.draft != state.draft {
                 effects.extend(palette_input(
                     state,
                     PaletteInput::DraftChanged {
@@ -5140,12 +5161,19 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
             effects.push(AppEffect::Alert(alert));
         }
     }
+    state.dismissed_prompts.retain(|key| {
+        state
+            .opened
+            .as_ref()
+            .is_some_and(|opened| opened.state.open_prompts().any(|cell| cell.key == *key))
+    });
     if state.seat_reporting {
         let active = active_seat_card(state);
         let (card, masked_token) = match active {
             Some((card, token)) => (Some(card), token),
             None => (None, None),
         };
+        let accepts_keys = card.is_some() && seat_card_accepts_keys(state);
         let seat = match card.as_ref() {
             Some(active_card) => SeatState::Blocked(Some(active_card.block_kind())),
             None => state.attention.seat_state(),
@@ -5157,7 +5185,7 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
         let decision = matches!(seat, SeatState::Blocked(_))
             .then(|| {
                 card.as_ref()
-                    .map(talaria_core::seat_status::SeatActiveCard::decision)
+                    .map(|active_card| active_card.decision_with_focus(accepts_keys))
             })
             .flatten();
         let revision = matches!(seat, SeatState::Blocked(_))
@@ -5184,6 +5212,7 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
                 state: seat,
                 session_id,
                 card: card.map(Box::new),
+                accepts_keys,
                 updated_at_ms,
             });
         }
@@ -5440,10 +5469,11 @@ fn active_seat_card(
     }
     if let Some(opened) = state.opened.as_ref()
         && let Some(cell) = opened.state.open_prompts().find(|prompt| {
-            prompt.kind != PromptKind::ServerRequest
-                || talaria_core::session::is_answerable(
-                    prompt.command.as_deref().unwrap_or_default(),
-                )
+            !state.dismissed_prompts.contains(&prompt.key)
+                && (prompt.kind != PromptKind::ServerRequest
+                    || talaria_core::session::is_answerable(
+                        prompt.command.as_deref().unwrap_or_default(),
+                    ))
         })
     {
         return Some((
@@ -5452,6 +5482,34 @@ fn active_seat_card(
         ));
     }
     None
+}
+
+/// Whether the foreground prompt stack currently owns keyboard focus rather than the composer
+/// draft or an open modal overlay.
+fn seat_card_accepts_keys(state: &AppState) -> bool {
+    state.draft.is_empty()
+        && !state.pager_open
+        && !state.rewind.is_open()
+        && state.picker.is_none()
+        && state.fleet.is_none()
+        && !state.processes_open
+        && !state.settings.is_open()
+        && state.doctor.is_none()
+        && !state.profiles.is_open()
+        && state
+            .configure
+            .as_ref()
+            .is_none_or(|configure| configure.is_closed())
+        && state
+            .capabilities
+            .as_ref()
+            .is_none_or(|capabilities| !capabilities.is_open())
+        && !state.memory_visible
+        && !state.connectors_open
+        && state.model_roles.is_none()
+        && state.kanban.is_none()
+        && state.workflow_views.active.is_none()
+        && state.workflow_views.picker.is_none()
 }
 
 /// Whether the open session's turn is running.
@@ -7862,6 +7920,7 @@ fn user_action(state: &mut AppState, action: UserAction) -> Vec<AppEffect> {
                 return background_command(state, action, &argument, text);
             }
             // The composer has taken the draft.
+            state.draft_literal = false;
             let mut effects = if state.draft.is_empty() && !state.palette.open {
                 Vec::new()
             } else {
@@ -7877,17 +7936,10 @@ fn user_action(state: &mut AppState, action: UserAction) -> Vec<AppEffect> {
             effects
         }
         UserAction::SubmitLiteral(text) => {
-            let mut effects = if state.draft.is_empty() && !state.palette.open {
-                Vec::new()
-            } else {
-                palette_input(
-                    state,
-                    PaletteInput::DraftChanged {
-                        text: String::new(),
-                        caret: 0,
-                    },
-                )
-            };
+            state.draft.clear();
+            state.caret = 0;
+            state.draft_literal = false;
+            let mut effects = close_palette_for_literal_draft(state);
             effects.extend(submit_literal(state, text));
             effects
         }
@@ -8054,6 +8106,18 @@ fn user_action(state: &mut AppState, action: UserAction) -> Vec<AppEffect> {
         UserAction::Palette(input) => palette_input(state, input),
         UserAction::Choice(key) => choice::key(state, key),
         UserAction::EffortScale(key) => choice::scale_key(state, key),
+        UserAction::DraftLiteral(literal) => {
+            state.draft_literal = literal;
+            if literal {
+                close_palette_for_literal_draft(state)
+            } else {
+                Vec::new()
+            }
+        }
+        UserAction::DismissPrompt(key) => {
+            state.dismissed_prompts.insert(key);
+            vec![AppEffect::Redraw]
+        }
         UserAction::DraftEdited {
             text,
             caret,
@@ -8064,6 +8128,9 @@ fn user_action(state: &mut AppState, action: UserAction) -> Vec<AppEffect> {
             if text.is_empty() && !state.draft.is_empty() {
                 state.attachment_epoch = state.attachment_epoch.wrapping_add(1);
             }
+            if text.is_empty() {
+                state.draft_literal = false;
+            }
             state.draft = text;
             state.caret = caret;
             let effects = if recalled {
@@ -8072,17 +8139,21 @@ fn user_action(state: &mut AppState, action: UserAction) -> Vec<AppEffect> {
                 state.attachments.on_edit(&state.draft, caret, typed, now)
             };
             let mut effects = attachment_effects(effects);
-            let input = if recalled {
-                PaletteInput::Recalled {
-                    text: state.draft.clone(),
-                }
+            if state.draft_literal {
+                effects.extend(close_palette_for_literal_draft(state));
             } else {
-                PaletteInput::DraftChanged {
-                    text: state.draft.clone(),
-                    caret,
-                }
-            };
-            effects.extend(palette_input(state, input));
+                let input = if recalled {
+                    PaletteInput::Recalled {
+                        text: state.draft.clone(),
+                    }
+                } else {
+                    PaletteInput::DraftChanged {
+                        text: state.draft.clone(),
+                        caret,
+                    }
+                };
+                effects.extend(palette_input(state, input));
+            }
             effects.extend(restore_failed_attachments(state));
             effects
         }
@@ -8293,6 +8364,7 @@ fn load_draft(state: &mut AppState, text: String) -> Vec<AppEffect> {
     state.draft.clone_from(&text);
     let caret = text.len();
     state.caret = caret;
+    state.draft_literal = false;
     let (mut effects, _) = palette(
         state,
         PaletteInput::DraftChanged {
@@ -8304,9 +8376,48 @@ fn load_draft(state: &mut AppState, text: String) -> Vec<AppEffect> {
     effects
 }
 
+/// Close and clear the slash palette while a literal draft is in the composer so command
+/// completion can never rewrite or execute it.
+fn close_palette_for_literal_draft(state: &mut AppState) -> Vec<AppEffect> {
+    if state.palette.open || !state.palette.draft.is_empty() {
+        let (effects, _) = palette(
+            state,
+            PaletteInput::DraftChanged {
+                text: String::new(),
+                caret: 0,
+            },
+        );
+        effects
+    } else {
+        Vec::new()
+    }
+}
+
+/// The composer will hold literal `text`: load it while keeping slash completion closed.
+fn load_literal_draft(state: &mut AppState, text: String) -> Vec<AppEffect> {
+    state.draft.clone_from(&text);
+    state.caret = text.len();
+    state.draft_literal = !text.is_empty();
+    let mut effects = close_palette_for_literal_draft(state);
+    effects.insert(0, AppEffect::LoadLiteralDraft(text));
+    effects
+}
+
 /// Follow what a palette key asked for: run a line (the composer is left empty), or put a
 /// completed draft into the composer.
 fn follow(state: &mut AppState, produced: Vec<PaletteEffect>) -> Vec<AppEffect> {
+    if state.draft_literal {
+        let mut replace = None;
+        for effect in produced {
+            if let PaletteEffect::ReplaceDraft { text } = effect {
+                replace = Some(text);
+            }
+        }
+        return match replace {
+            Some(text) => load_literal_draft(state, text),
+            None => close_palette_for_literal_draft(state),
+        };
+    }
     let mut replace = None;
     for effect in produced {
         match effect {
@@ -8334,6 +8445,15 @@ fn follow(state: &mut AppState, produced: Vec<PaletteEffect>) -> Vec<AppEffect> 
 }
 
 fn palette_input(state: &mut AppState, input: PaletteInput) -> Vec<AppEffect> {
+    if state.draft_literal {
+        return match input {
+            PaletteInput::Close | PaletteInput::Escape => {
+                let (effects, _) = palette(state, input);
+                effects
+            }
+            _ => close_palette_for_literal_draft(state),
+        };
+    }
     if let PaletteInput::DraftChanged { text, .. } = &input {
         state.draft.clone_from(text);
     }
@@ -8345,6 +8465,9 @@ fn palette_input(state: &mut AppState, input: PaletteInput) -> Vec<AppEffect> {
 /// Enter while the palette is open. The composer has already taken the draft, so when the
 /// palette neither runs nor completes anything the draft goes back.
 fn palette_enter(state: &mut AppState, text: String) -> Vec<AppEffect> {
+    if state.draft_literal {
+        return load_literal_draft(state, text);
+    }
     let (mut effects, produced) = palette(state, PaletteInput::Enter);
     if produced.is_empty() {
         effects.push(AppEffect::LoadDraft(text));
@@ -8371,8 +8494,10 @@ fn commands_input(state: &mut AppState, input: CommandsInput) -> Vec<AppEffect> 
                 after,
             }),
             CommandsEffect::CatalogUpdated => {
-                let (refreshed, _) = palette(state, PaletteInput::CatalogChanged);
-                effects.extend(refreshed);
+                if !state.draft_literal {
+                    let (refreshed, _) = palette(state, PaletteInput::CatalogChanged);
+                    effects.extend(refreshed);
+                }
             }
         }
     }
@@ -10415,7 +10540,7 @@ fn submit_literal(state: &mut AppState, text: String) -> Vec<AppEffect> {
     };
     if state.switching {
         effects.push(AppEffect::CommitLines(vec![SWITCHING_NOTICE.to_owned()]));
-        effects.push(AppEffect::LoadLiteralDraft(text));
+        effects.extend(load_literal_draft(state, text));
         return effects;
     }
     effects.extend(submit_prose_with_policy(state, text, true));
@@ -11454,11 +11579,12 @@ impl IdSource for QueueIds {
     }
 }
 
-fn load_returned_draft(text: String, literal: bool) -> AppEffect {
+fn load_returned_draft(state: &mut AppState, text: String, literal: bool) -> Vec<AppEffect> {
     if literal {
-        AppEffect::LoadLiteralDraft(text)
+        load_literal_draft(state, text)
     } else {
-        AppEffect::LoadDraft(text)
+        state.draft_literal = false;
+        vec![AppEffect::LoadDraft(text)]
     }
 }
 
@@ -11474,7 +11600,9 @@ fn submit_prose_with_policy(state: &mut AppState, text: String, literal: bool) -
         } else {
             LINK_STOPPED_NOTICE
         };
-        return vec![notice_lines(notice), load_returned_draft(text, literal)];
+        let mut effects = vec![notice_lines(notice)];
+        effects.extend(load_returned_draft(state, text, literal));
+        return effects;
     }
     if state.opened.is_none() {
         return match hold_prompt(state, &text) {
@@ -11495,18 +11623,26 @@ fn submit_prose_with_policy(state: &mut AppState, text: String, literal: bool) -
                     }
                     Err(notice) => {
                         state.held.pop_back();
-                        vec![notice_lines(&notice), load_returned_draft(text, literal)]
+                        let mut effects = vec![notice_lines(&notice)];
+                        effects.extend(load_returned_draft(state, text, literal));
+                        effects
                     }
                 }
             }
-            Err(notice) => vec![notice_lines(&notice), load_returned_draft(text, literal)],
+            Err(notice) => {
+                let mut effects = vec![notice_lines(&notice)];
+                effects.extend(load_returned_draft(state, text, literal));
+                effects
+            }
         };
     }
     // A workflow agent's session is not an ordinary conversation: say so once, keep the text.
     if let Some(agent) = state.workflow_agent.as_mut()
         && let Some(warning) = agent.first_send_warning(&mut state.workflow_agent_warned)
     {
-        return vec![notice_lines(&warning), load_returned_draft(text, literal)];
+        let mut effects = vec![notice_lines(&warning)];
+        effects.extend(load_returned_draft(state, text, literal));
+        return effects;
     }
     send_text_with_policy(state, text, literal)
 }
@@ -11552,7 +11688,11 @@ fn send_text_with_policy(state: &mut AppState, text: String, literal: bool) -> V
         .set_workspace(active_attachment_workspace(state));
     let expanded = match state.attachments.on_submit(&text) {
         Ok(expanded) => expanded,
-        Err(notice) => return vec![notice_lines(&notice), load_returned_draft(text, literal)],
+        Err(notice) => {
+            let mut effects = vec![notice_lines(&notice)];
+            effects.extend(load_returned_draft(state, text, literal));
+            return effects;
+        }
     };
     let media = state.attachments.chips.take_draft_payloads(&text);
     send_expanded(
@@ -11568,6 +11708,7 @@ fn send_text_with_policy(state: &mut AppState, text: String, literal: bool) -> V
 fn clear_submitted_draft(state: &mut AppState) {
     state.draft.clear();
     state.caret = 0;
+    state.draft_literal = false;
     state.attachment_epoch = state.attachment_epoch.wrapping_add(1);
 }
 
@@ -12727,13 +12868,25 @@ fn opened_session(
         effects.push(notice_lines(&text));
     }
     while let Some(text) = state.held.pop_front() {
-        if let Some(session) = state
-            .opened
-            .as_ref()
-            .map(|opened| SessionId::new(opened.session_id.clone()))
+        let held_is_literal = state
+            .held_attachments
+            .front()
+            .is_some_and(|payload| payload.expanded.display == text && payload.literal);
+        if !held_is_literal
+            && let Some(session) = state
+                .opened
+                .as_ref()
+                .map(|opened| SessionId::new(opened.session_id.clone()))
         {
             state.hivecode.bind(&session, &state.profile);
             if let Some(actions) = state.hivecode.answer_install(&session, &text) {
+                if state
+                    .held_attachments
+                    .front()
+                    .is_some_and(|payload| payload.expanded.display == text)
+                {
+                    state.held_attachments.pop_front();
+                }
                 effects.extend(apply_hivecode(state, actions, false));
                 continue;
             }
@@ -12806,7 +12959,7 @@ fn return_held_prompt(state: &mut AppState, text: String) -> Vec<AppEffect> {
     };
     state.caret = state.draft.len();
     state.attachment_epoch = state.attachment_epoch.wrapping_add(1);
-    vec![load_returned_draft(state.draft.clone(), literal)]
+    load_returned_draft(state, state.draft.clone(), literal)
 }
 
 fn restore_failed_attachments(state: &mut AppState) -> Vec<AppEffect> {
@@ -12841,7 +12994,7 @@ fn restore_failed_attachments(state: &mut AppState) -> Vec<AppEffect> {
         state.draft = payload.expanded.display;
         state.caret = state.draft.len();
         state.attachment_epoch = state.attachment_epoch.wrapping_add(1);
-        effects.push(load_returned_draft(state.draft.clone(), literal));
+        effects.extend(load_returned_draft(state, state.draft.clone(), literal));
         return effects;
     }
     Vec::new()
@@ -15438,6 +15591,7 @@ fn apply<S: Screen>(
     ) && let Some((text, caret)) = screen.flush_draft()
         && (text != state.draft || caret != state.caret)
     {
+        state.draft_literal = screen.draft_is_literal();
         redraw |= apply(
             state,
             AppMessage::User(UserAction::DraftEdited {
@@ -16530,6 +16684,7 @@ fn apply<S: Screen>(
             }
             AppEffect::LoadDraft(text) => {
                 screen.load_draft(&text);
+                state.draft_literal = screen.draft_is_literal();
                 if let Some((text, caret)) = screen.draft_snapshot() {
                     redraw |= apply(
                         state,
@@ -16541,6 +16696,7 @@ fn apply<S: Screen>(
             }
             AppEffect::LoadLiteralDraft(text) => {
                 screen.load_literal_draft(&text);
+                state.draft_literal = !text.is_empty();
                 if let Some((text, caret)) = screen.draft_snapshot() {
                     redraw |= apply(
                         state,
@@ -17478,11 +17634,13 @@ fn apply<S: Screen>(
                 state: seat,
                 session_id,
                 card,
+                accepts_keys,
                 updated_at_ms,
             } => screen.report_seat_sidecar(
                 seat,
                 session_id.as_deref(),
                 card.as_deref(),
+                accepts_keys,
                 updated_at_ms,
             ),
             AppEffect::Alert(alert) => {
@@ -19269,6 +19427,7 @@ async fn run_inner<S: Screen>(
                 state.keys_waiting = false;
                 if let Some((text, caret)) = screen.draft_snapshot()
                     && (text != state.draft || caret != state.caret) {
+                        state.draft_literal = screen.draft_is_literal();
                         let _ = apply(&mut state, AppMessage::User(UserAction::DraftEdited {
                             text, caret, typed: true, recalled: false, now,
                         }), screen, &executor);

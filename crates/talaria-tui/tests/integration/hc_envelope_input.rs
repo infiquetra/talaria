@@ -1,9 +1,12 @@
+use std::time::Instant;
+
 use hermes_client::channel::{Decoded, Generation, Inbound, decode_frame};
 use hermes_client::liveness::LinkEvent;
 use hermes_client::replay::Cursor;
 use serde_json::{Value, json};
 use talaria_app::app::{AppEffect, AppMessage, AppState, UserAction, update};
 use talaria_app::sessions::{OpenedSession, SessionInfoSummary};
+use talaria_core::commands::PaletteInput;
 use talaria_core::models::ModelsEffect;
 use talaria_core::session::{Cell, Effect, SessionId, SessionState};
 use talaria_tui::composer::ComposerOutcome;
@@ -372,4 +375,272 @@ fn returned_literal_draft_keeps_plain_text_policy_on_retry() {
             "retried literal draft in {mode} must never execute /help"
         );
     }
+}
+
+#[test]
+fn literal_slash_draft_suppresses_palette_and_completion_cannot_run_command() {
+    let mut rig = Rig::new();
+    rig.composer.set_allow_hc_slash_commands(false);
+    rig.composer.handle_paste(ENVELOPE);
+    assert!(rig.composer.is_literal_draft());
+
+    // Direct paste with allow_hc_slash_commands=false keeps palette closed and blocks completion.
+    let mut state = opened_state();
+    let _ = update(&mut state, AppMessage::User(UserAction::DraftLiteral(true)));
+    let _ = update(
+        &mut state,
+        AppMessage::User(UserAction::DraftEdited {
+            text: "/help".into(),
+            caret: 5,
+            typed: false,
+            recalled: false,
+            now: Instant::now(),
+        }),
+    );
+    assert!(
+        !state.palette.open,
+        "slash palette must remain closed for a literal slash draft"
+    );
+    let accept = update(
+        &mut state,
+        AppMessage::User(UserAction::Palette(PaletteInput::Accept)),
+    );
+    assert!(
+        !accept
+            .iter()
+            .any(|effect| matches!(effect, AppEffect::LoadDraft(_))),
+        "accepting completion on a literal draft must never emit LoadDraft: {accept:?}"
+    );
+    assert_eq!(command_text(&accept), None);
+
+    // Returned literal draft synced via DraftSynced also keeps palette closed and preserves literal policy.
+    state.switching = true;
+    let returned_effects = submit(&mut state, &mut rig);
+    let returned = returned_effects
+        .iter()
+        .find_map(|effect| match effect {
+            AppEffect::LoadLiteralDraft(text) => Some(text.clone()),
+            _ => None,
+        })
+        .expect("switching must return LoadLiteralDraft");
+    rig.composer.load_literal(returned.clone());
+    assert!(rig.composer.is_literal_draft());
+
+    let synced = update(
+        &mut state,
+        AppMessage::DraftSynced {
+            text: returned.clone(),
+            caret: returned.len(),
+        },
+    );
+    assert!(
+        !state.palette.open,
+        "DraftSynced after LoadLiteralDraft must not reopen slash palette"
+    );
+    assert!(
+        !synced
+            .iter()
+            .any(|effect| matches!(effect, AppEffect::LoadDraft(_))),
+        "DraftSynced for literal draft must not emit LoadDraft: {synced:?}"
+    );
+    let enter_palette = update(
+        &mut state,
+        AppMessage::User(UserAction::Palette(PaletteInput::Enter)),
+    );
+    assert!(
+        !enter_palette
+            .iter()
+            .any(|effect| matches!(effect, AppEffect::LoadDraft(_))),
+        "PaletteInput::Enter on literal draft must not strip literal policy: {enter_palette:?}"
+    );
+    assert_eq!(command_text(&enter_palette), None);
+
+    state.switching = false;
+    let retried = submit(&mut state, &mut rig);
+    assert_eq!(prompt_text(&retried), Some("/help"));
+    assert_eq!(command_text(&retried), None);
+}
+
+#[test]
+fn history_navigation_preserves_literal_policy_for_saved_draft_and_prior_entries() {
+    // 1. Browsing away from an unsent literal `!whoami` draft and back preserves literal mode.
+    let mut rig = Rig::new();
+    let mut state = opened_state();
+    rig.composer.remember("earlier prompt");
+    rig.composer.handle_paste(r#"<hc from="t257">!whoami</hc>"#);
+    assert!(rig.composer.is_literal_draft());
+
+    let _ = rig.press("Up");
+    assert_eq!(rig.composer.text(), "earlier prompt");
+    assert!(!rig.composer.is_literal_draft());
+
+    let _ = rig.press("Down");
+    assert_eq!(rig.composer.text(), "!whoami");
+    assert!(
+        rig.composer.is_literal_draft(),
+        "returning to unsent literal draft must preserve literal policy"
+    );
+    let displayed = screen(&mut rig, 80);
+    assert!(
+        displayed.contains("t257"),
+        "returning to unsent envelope draft must keep sender badge: {displayed:?}"
+    );
+
+    let effects = submit(&mut state, &mut rig);
+    assert_eq!(prompt_text(&effects), Some("!whoami"));
+    assert!(
+        !effects
+            .iter()
+            .any(|effect| matches!(effect, AppEffect::Side { .. })),
+        "restored unsent literal shell-prefixed draft must never route to shell.exec: {effects:?}"
+    );
+
+    // 2. Recalling the previously submitted literal `!whoami` entry from history stays literal.
+    let _ = rig.press("Up");
+    assert_eq!(rig.composer.text(), "!whoami");
+    assert!(
+        rig.composer.is_literal_draft(),
+        "recalled literal history entry must stay literal"
+    );
+    let recalled_effects = submit(&mut state, &mut rig);
+    assert_eq!(prompt_text(&recalled_effects), Some("!whoami"));
+    assert!(
+        !recalled_effects
+            .iter()
+            .any(|effect| matches!(effect, AppEffect::Side { .. })),
+        "recalled literal shell-prefixed history entry must never route to shell.exec: {recalled_effects:?}"
+    );
+
+    // 3. Literal `/help` (allow_hc_slash_commands=false) stays literal across saved-draft browse AND history recall.
+    let mut slash_rig = Rig::new();
+    slash_rig.composer.set_allow_hc_slash_commands(false);
+    slash_rig.composer.remember("prior note");
+    slash_rig.composer.handle_paste(ENVELOPE);
+    let _ = slash_rig.press("Up");
+    assert_eq!(slash_rig.composer.text(), "prior note");
+    let _ = slash_rig.press("Down");
+    assert_eq!(slash_rig.composer.text(), "/help");
+    assert!(slash_rig.composer.is_literal_draft());
+    let first_slash = submit(&mut state, &mut slash_rig);
+    assert_eq!(prompt_text(&first_slash), Some("/help"));
+    assert_eq!(command_text(&first_slash), None);
+
+    let _ = slash_rig.press("Up");
+    assert_eq!(slash_rig.composer.text(), "/help");
+    assert!(slash_rig.composer.is_literal_draft());
+    let recalled_slash = submit(&mut state, &mut slash_rig);
+    assert_eq!(prompt_text(&recalled_slash), Some("/help"));
+    assert_eq!(command_text(&recalled_slash), None);
+
+    // 4. A literal shell-prefixed draft cancelled with Ctrl+C stays literal when recalled via Up.
+    let mut cancel_rig = Rig::new();
+    cancel_rig
+        .composer
+        .handle_paste(r#"<hc from="t257">!id</hc>"#);
+    let _ = cancel_rig.press("Ctrl+c");
+    assert!(cancel_rig.composer.is_empty());
+    let _ = cancel_rig.press("Up");
+    assert_eq!(cancel_rig.composer.text(), "!id");
+    assert!(cancel_rig.composer.is_literal_draft());
+    let cancelled_recall = submit(&mut state, &mut cancel_rig);
+    assert_eq!(prompt_text(&cancelled_recall), Some("!id"));
+    assert!(
+        !cancelled_recall
+            .iter()
+            .any(|effect| matches!(effect, AppEffect::Side { .. }))
+    );
+}
+
+#[test]
+fn startup_held_literal_prompt_skips_hivecode_routing() {
+    let keyword_prompt = "Please mention hivecode in plain prose";
+
+    // Control: an ordinary (non-literal) held startup prompt with the activation keyword triggers Hivecode.
+    let mut control = AppState::new("startup-hivecode-control");
+    let held_control = update(
+        &mut control,
+        AppMessage::User(UserAction::Submit(keyword_prompt.into())),
+    );
+    assert_eq!(prompt_text(&held_control), None);
+    assert_eq!(control.held.len(), 1);
+    let control_opened = update(
+        &mut control,
+        AppMessage::Opened {
+            opened: OpenedSession {
+                state: SessionState::empty(SessionId::new(SESSION)),
+                session_id: SESSION.into(),
+                stored_session_id: SESSION.into(),
+                subscription_id: "startup-sub".into(),
+                info: SessionInfoSummary {
+                    model: None,
+                    provider: None,
+                    cwd: None,
+                    branch: None,
+                },
+                title: None,
+                cursor: Cursor {
+                    replay_epoch: EPOCH.into(),
+                    last_sequence: 0,
+                },
+                revision: 1,
+                execution_generation: 1,
+                launch_notices: Vec::new(),
+                effort: None,
+            },
+            notice: None,
+        },
+    );
+    assert_ne!(
+        prompt_text(&control_opened),
+        Some(keyword_prompt),
+        "control ordinary prompt with keyword should be intercepted by Hivecode instead of plain SendPrompt: {control_opened:?}"
+    );
+
+    // Literal held startup prompt with the same keyword MUST bypass Hivecode and send plain prompt text.
+    let mut literal = AppState::new("startup-hivecode-literal");
+    let held_literal = update(
+        &mut literal,
+        AppMessage::User(UserAction::SubmitLiteral(keyword_prompt.into())),
+    );
+    assert_eq!(prompt_text(&held_literal), None);
+    assert_eq!(literal.held.len(), 1);
+    let literal_opened = update(
+        &mut literal,
+        AppMessage::Opened {
+            opened: OpenedSession {
+                state: SessionState::empty(SessionId::new(SESSION)),
+                session_id: SESSION.into(),
+                stored_session_id: SESSION.into(),
+                subscription_id: "startup-sub".into(),
+                info: SessionInfoSummary {
+                    model: None,
+                    provider: None,
+                    cwd: None,
+                    branch: None,
+                },
+                title: None,
+                cursor: Cursor {
+                    replay_epoch: EPOCH.into(),
+                    last_sequence: 0,
+                },
+                revision: 1,
+                execution_generation: 1,
+                launch_notices: Vec::new(),
+                effort: None,
+            },
+            notice: None,
+        },
+    );
+    assert_eq!(
+        prompt_text(&literal_opened),
+        Some(keyword_prompt),
+        "held literal startup prompt must skip Hivecode routing and send plain prompt text: {literal_opened:?}"
+    );
+    assert_eq!(command_text(&literal_opened), None);
+    assert!(
+        !literal_opened
+            .iter()
+            .any(|effect| matches!(effect, AppEffect::Hivecode { .. })),
+        "held literal startup prompt must never start Hivecode workflow routing: {literal_opened:?}"
+    );
 }

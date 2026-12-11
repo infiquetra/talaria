@@ -1315,7 +1315,11 @@ fn recall_draft(
     text: String,
     now: Instant,
 ) -> UserAction {
-    composer.load(text);
+    if composer.history_entry_is_literal(&text) {
+        composer.load_literal(text);
+    } else {
+        composer.load(text);
+    }
     *reported = (composer.text().to_owned(), composer.caret());
     UserAction::DraftEdited {
         text: reported.0.clone(),
@@ -1389,6 +1393,9 @@ fn paste_actions(composer: &mut Composer, text: &str, now: Instant) -> Vec<UserA
     if composer.is_empty() && talaria_tui::composer::parse_hc_envelope(text).is_some() {
         let _ = composer.handle_paste(text);
         if !composer.text().is_empty() {
+            if composer.is_literal_draft() {
+                actions.push(UserAction::DraftLiteral(true));
+            }
             actions.push(UserAction::DraftEdited {
                 text: composer.text().to_string(),
                 caret: composer.caret(),
@@ -1466,6 +1473,7 @@ fn composer_key_actions(
     now: Instant,
 ) -> Vec<UserAction> {
     let before = (composer.text().to_string(), composer.caret());
+    let was_literal = composer.is_literal_draft();
     let outcome = composer.handle_key(key, ctx, now);
     if let ComposerOutcome::Submit(text) = outcome {
         return vec![UserAction::Submit(text)];
@@ -1493,6 +1501,10 @@ fn composer_key_actions(
         && (before != (composer.text().to_string(), composer.caret())
             || composer.last_history_recall())
     {
+        let is_literal = composer.is_literal_draft();
+        if is_literal != was_literal || (is_literal && composer.last_history_recall()) {
+            actions.push(UserAction::DraftLiteral(is_literal));
+        }
         actions.push(UserAction::DraftEdited {
             text: composer.text().to_string(),
             caret: composer.caret(),
@@ -2717,6 +2729,35 @@ impl TuiScreen {
         actions
     }
 
+    fn handle_prompt_stack_key(
+        prompts: &mut PromptStack,
+        open_prompts: &[&PromptCell],
+        key: Key,
+        foreground_session: Option<&str>,
+        now: Instant,
+    ) -> Option<Vec<UserAction>> {
+        let shown_before = open_prompts
+            .iter()
+            .find(|cell| prompts.shows_prompt(&cell.key))
+            .map(|cell| cell.key.clone());
+        let outcome = prompts.handle_key(key, now);
+        let had_intent = matches!(
+            &outcome,
+            KeyOutcome::Consumed {
+                intent: Some(_),
+                ..
+            }
+        );
+        let mut actions = Self::prompt_actions(outcome, foreground_session)?;
+        if !had_intent
+            && let Some(dismissed) = shown_before
+            && !prompts.shows_prompt(&dismissed)
+        {
+            actions.push(UserAction::DismissPrompt(dismissed));
+        }
+        Some(actions)
+    }
+
     fn prompt_actions(
         outcome: KeyOutcome,
         foreground_session: Option<&str>,
@@ -2817,15 +2858,21 @@ impl TuiScreen {
                 recalled: false,
                 now: Instant::now(),
             };
+            if self.composer.is_literal_draft() {
+                actions.insert(0, UserAction::DraftLiteral(true));
+            }
         }
     }
 
-    /// The shell-mode title follows the draft: set while it starts with `!`, cleared otherwise.
+    /// The shell-mode title follows the draft: set while it starts with `!` and is not locked
+    /// to literal plain-text submission, cleared otherwise.
     fn sync_title(&mut self) {
         if self.editing.is_some() {
             return;
         }
-        let title = shell_mode_title(self.composer.text()).map(str::to_string);
+        let title = (!self.composer.is_literal_draft())
+            .then(|| shell_mode_title(self.composer.text()).map(str::to_string))
+            .flatten();
         self.composer.set_title(title);
     }
 
@@ -2965,7 +3012,11 @@ impl TuiScreen {
         }
         let title = queue_view(view)
             .and_then(|queue| composer_title(&queue))
-            .or_else(|| shell_mode_title(self.composer.text()).map(str::to_owned));
+            .or_else(|| {
+                (!self.composer.is_literal_draft())
+                    .then(|| shell_mode_title(self.composer.text()).map(str::to_owned))
+                    .flatten()
+            });
         self.composer.set_title(title);
     }
 
@@ -4001,6 +4052,10 @@ impl TuiScreen {
                             let recalled =
                                 recall_draft(&mut self.composer, &mut self.reported, text, now);
                             actions.insert(0, recalled);
+                            actions.insert(
+                                0,
+                                UserAction::DraftLiteral(self.composer.is_literal_draft()),
+                            );
                         }
                         SearchOutcome::Cancel => self.search = None,
                         _ => {}
@@ -4017,9 +4072,17 @@ impl TuiScreen {
                 if self.keymap.resolve(&key, KeyContext::Composer) == Some(Action::ToggleTasks) {
                     return vec![UserAction::ToggleTasks];
                 }
-                if let Some(mut actions) =
-                    Self::prompt_actions(self.prompts.handle_key(key, now), view.session_id)
-                {
+                let open_prompts: Vec<&PromptCell> = view
+                    .state
+                    .map(|state| state.open_prompts().collect())
+                    .unwrap_or_default();
+                if let Some(mut actions) = Self::handle_prompt_stack_key(
+                    &mut self.prompts,
+                    &open_prompts,
+                    key,
+                    view.session_id,
+                    now,
+                ) {
                     Self::close_palette(&mut actions);
                     return actions;
                 }
@@ -4064,6 +4127,7 @@ impl TuiScreen {
                     return self.composer_key(key, view, now);
                 }
                 if view.palette.open
+                    && !self.composer.is_literal_draft()
                     && focus == talaria_tui::comfort_route::Focus::Composer
                     && key.kind != KeyKind::Release
                     && !key.mods.ctrl
@@ -4091,6 +4155,7 @@ impl TuiScreen {
                 }
                 // An open completion list takes its four keys before the composer does.
                 if view.palette.open
+                    && !self.composer.is_literal_draft()
                     && focus == talaria_tui::comfort_route::Focus::Composer
                     && key.kind != KeyKind::Release
                     && let Some(action) = self.keymap.completion(&key)
@@ -6856,6 +6921,10 @@ impl Screen for TuiScreen {
         self.sync_title();
     }
 
+    fn draft_is_literal(&self) -> bool {
+        self.composer.is_literal_draft()
+    }
+
     fn edit_draft(&mut self, range: std::ops::Range<usize>, text: &str) -> Option<(String, usize)> {
         self.composer.replace_range(range, text);
         if self.composer.is_empty()
@@ -6992,11 +7061,23 @@ impl Screen for TuiScreen {
         state: SeatState,
         session_id: Option<&str>,
         card: Option<&talaria_core::seat_status::SeatActiveCard>,
+        accepts_keys: bool,
         updated_at_ms: u64,
     ) {
         if let Some(sidecar) = &mut self.seat_sidecar {
+            let live_accepts_keys = accepts_keys
+                && self.composer.is_empty()
+                && self.search.is_none()
+                && self.overlay == Overlay::Live;
             let flight_id = self.flight.as_ref().and_then(|flight| flight.writer.id());
-            let _ = sidecar.publish_card(state, session_id, flight_id, card, updated_at_ms);
+            let _ = sidecar.publish_card_with_focus(
+                state,
+                session_id,
+                flight_id,
+                card,
+                live_accepts_keys,
+                updated_at_ms,
+            );
         }
     }
 }
@@ -8657,6 +8738,13 @@ mod tests {
                     .any(|action| matches!(action, UserAction::Paste { .. })),
                 "hc envelopes must insert directly without triggering local file/clipboard paste routing"
             );
+            assert_eq!(
+                actions
+                    .iter()
+                    .any(|action| matches!(action, UserAction::DraftLiteral(true))),
+                !allow_slash,
+                "literal flag must be emitted iff slash commands are disabled for wrapped /help"
+            );
             assert!(matches!(
                 actions.last(),
                 Some(UserAction::DraftEdited {
@@ -8730,6 +8818,73 @@ mod tests {
             submitted.as_slice(),
             [UserAction::SubmitLiteral(line)] if line == "!whoami"
         ));
+    }
+
+    #[test]
+    fn prompt_stack_escape_without_deny_emits_dismiss_prompt_action() {
+        use talaria_core::session::{CellId, PromptCell, PromptKey, PromptKind, PromptState};
+        use talaria_tui::prompts::PromptStack;
+
+        let first = PromptCell {
+            id: CellId::new(1),
+            key: PromptKey {
+                session_id: "s-1".into(),
+                prompt_id: "approve-no-deny".into(),
+                execution_generation: 1,
+            },
+            kind: PromptKind::Approval,
+            command: Some("echo first".into()),
+            description: Some("First approval".into()),
+            question: None,
+            choices: vec!["once".into()],
+            multi_select: false,
+            state: PromptState::Open,
+            edit: None,
+            timeout_s: None,
+            sealed: false,
+        };
+        let second = PromptCell {
+            id: CellId::new(2),
+            key: PromptKey {
+                session_id: "s-1".into(),
+                prompt_id: "approve-second".into(),
+                execution_generation: 1,
+            },
+            kind: PromptKind::Approval,
+            command: Some("echo second".into()),
+            description: Some("Second approval".into()),
+            question: None,
+            choices: vec!["once".into(), "deny".into()],
+            multi_select: false,
+            state: PromptState::Open,
+            edit: None,
+            timeout_s: None,
+            sealed: false,
+        };
+
+        let start = Instant::now();
+        let after_guard = start + Duration::from_millis(300);
+        let mut stack = PromptStack::new();
+        let open = [&first, &second];
+        stack.sync(Some("s-1"), &open, &[], true, start);
+        assert!(stack.shows_prompt(&first.key));
+
+        let actions = TuiScreen::handle_prompt_stack_key(
+            &mut stack,
+            &open,
+            Key::from(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)),
+            Some("s-1"),
+            after_guard,
+        )
+        .expect("Escape on open approval is consumed");
+        assert!(
+            actions.iter().any(
+                |action| matches!(action, UserAction::DismissPrompt(key) if *key == first.key)
+            ),
+            "local Escape dismissal must emit UserAction::DismissPrompt"
+        );
+        assert!(!stack.shows_prompt(&first.key));
+        assert!(stack.shows_prompt(&second.key));
     }
 
     #[test]

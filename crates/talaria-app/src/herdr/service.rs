@@ -9,8 +9,8 @@ use std::path::Path;
 
 use rustix::fd::OwnedFd;
 use rustix::fs::{
-    AtFlags, FileType, Mode, OFlags, fchmod, fstat, mkdirat, open, openat, renameat, statat,
-    unlinkat,
+    AtFlags, FileType, FlockOperation, Mode, OFlags, fchmod, flock, fstat, mkdirat, open, openat,
+    renameat, statat, unlinkat,
 };
 use rustix::io::Errno;
 use talaria_core::SeatState;
@@ -89,15 +89,30 @@ impl SeatSidecar {
         card: Option<&SeatActiveCard>,
         updated_at_ms: u64,
     ) -> io::Result<()> {
+        self.publish_card_with_focus(state, session_id, flight_id, card, true, updated_at_ms)
+    }
+
+    /// Atomically publish a version 1 seat snapshot for this terminal from an active terminal card
+    /// and whether that card currently owns keyboard focus.
+    pub fn publish_card_with_focus(
+        &mut self,
+        state: SeatState,
+        session_id: Option<&str>,
+        flight_id: Option<&str>,
+        card: Option<&SeatActiveCard>,
+        accepts_keys: bool,
+        updated_at_ms: u64,
+    ) -> io::Result<()> {
         ensure_absent_or_regular(&self.seats_dir, &self.file_name)?;
 
-        let record = SeatSidecarRecord::build_for_card(
+        let record = SeatSidecarRecord::build_for_card_with_focus(
             &self.terminal_id,
             self.pid,
             session_id,
             flight_id,
             state,
             card,
+            accepts_keys,
             updated_at_ms,
         );
         let mut bytes = serde_json::to_vec(&record)
@@ -113,6 +128,7 @@ impl SeatSidecar {
             file.write_all(&bytes)?;
             file.flush()?;
             drop(file);
+            let _lock = DirLock::acquire(&self.seats_dir)?;
             ensure_absent_or_regular(&self.seats_dir, &self.file_name)?;
             renameat(&self.seats_dir, &tmp_name, &self.seats_dir, &self.file_name)
                 .map_err(io::Error::from)?;
@@ -136,6 +152,9 @@ impl SeatSidecar {
     pub fn remove(&mut self) {
         let Some((expected_dev, expected_ino, expected_len)) = self.published_identity.take()
         else {
+            return;
+        };
+        let Ok(_lock) = DirLock::acquire(&self.seats_dir) else {
             return;
         };
         if self.still_owns_file(expected_dev, expected_ino, expected_len) {
@@ -209,6 +228,29 @@ impl SeatSidecar {
 impl Drop for SeatSidecar {
     fn drop(&mut self) {
         self.remove();
+    }
+}
+
+/// Exclusive advisory lock on the seats directory open file description, serializing
+/// check-and-rename publications against check-and-unlink cleanups across threads and processes
+/// without creating extra files inside `~/.talaria/seats/`.
+struct DirLock<'a>(&'a OwnedFd);
+
+impl<'a> DirLock<'a> {
+    fn acquire(dir: &'a OwnedFd) -> io::Result<Self> {
+        loop {
+            match flock(dir, FlockOperation::LockExclusive) {
+                Ok(()) => return Ok(Self(dir)),
+                Err(Errno::INTR) => continue,
+                Err(error) => return Err(io::Error::from(error)),
+            }
+        }
+    }
+}
+
+impl Drop for DirLock<'_> {
+    fn drop(&mut self) {
+        let _ = flock(self.0, FlockOperation::Unlock);
     }
 }
 

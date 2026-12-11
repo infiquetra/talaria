@@ -47,7 +47,7 @@ Built directly from Talaria's core `PromptCell` wire fields (never scraped from 
 | `prompt_id` | string | Wire identifier of the active prompt or server request. |
 | `summary` | string | Sanitized, length-bounded summary (up to 240 characters). For `auth` blocks this is a static label naming only the request class. |
 | `options` | array of strings | Wire choice values in display order (`once`, `session`, `always`, `deny`, then any unknown wire choices for approvals; wire order for clarification choices; empty for free-text and `auth` blocks). |
-| `keystrokes` | array of strings | `hc keys` key names that select or dismiss the card (`1` through `9` for up to nine options, plus `enter` and `esc`; `["enter", "esc"]` for free-text and `auth` blocks). |
+| `keystrokes` | array of strings | `hc keys` key names that select or dismiss the card (`1` through `9` for up to nine options, plus `enter` and `esc`; `["enter", "esc"]` for free-text and `auth` blocks). Empty (`[]`) when the card does not currently own keyboard focus (for example, while a nonempty composer draft holds input). Locally dismissed cards are omitted from `decision`. |
 | `masked` | boolean (optional) | Present and `true` on `auth` blocks; omitted on `permission` and `question` blocks. |
 | `value_redacted` | boolean (optional) | Present and `true` on `auth` blocks; omitted on `permission` and `question` blocks. |
 
