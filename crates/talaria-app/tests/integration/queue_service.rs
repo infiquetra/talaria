@@ -703,10 +703,13 @@ fn delayed_queue_resume_reply_after_session_switch_never_updates_other_session()
         profile: state.profile.clone(),
         session_id: "session-a".into(),
     };
+    let ticket_a = state
+        .queue_ticket(&owner_a)
+        .expect("session-a queue ticket");
     let _ = update(
         &mut state,
         AppMessage::QueueDone {
-            owner: owner_a.clone(),
+            ticket: ticket_a.clone(),
             events: vec![Event::QueueCallRefused {
                 action: QueueAction::Resume,
                 admission_id: None,
@@ -736,7 +739,7 @@ fn delayed_queue_resume_reply_after_session_switch_never_updates_other_session()
     let _ = update(
         &mut state,
         AppMessage::QueueDone {
-            owner: owner_a,
+            ticket: ticket_a,
             events: vec![Event::QueueResumed {
                 session_id: SessionId::new("session-a"),
             }],
@@ -830,12 +833,15 @@ fn delayed_queue_resume_reply_isolated_across_profiles_with_same_session_id() {
         profile: "profile-a".into(),
         session_id: SHARED_ID.into(),
     };
+    let ticket_a = state
+        .queue_ticket(&owner_a)
+        .expect("profile-a queue ticket");
 
     // Delayed refusal from (profile-a, SHARED_ID) must NOT touch (profile-b, SHARED_ID).
     let _ = update(
         &mut state,
         AppMessage::QueueDone {
-            owner: owner_a.clone(),
+            ticket: ticket_a.clone(),
             events: vec![Event::QueueCallRefused {
                 action: QueueAction::Resume,
                 admission_id: None,
@@ -865,7 +871,7 @@ fn delayed_queue_resume_reply_isolated_across_profiles_with_same_session_id() {
     let _ = update(
         &mut state,
         AppMessage::QueueDone {
-            owner: owner_a,
+            ticket: ticket_a,
             events: vec![Event::QueueResumed {
                 session_id: SessionId::new(SHARED_ID),
             }],
@@ -999,10 +1005,13 @@ fn delayed_queue_move_step_for_retained_session_dispatches_next_replacement() {
         profile: state.profile.clone(),
         session_id: "session-a".into(),
     };
+    let ticket_a = state
+        .queue_ticket(&owner_a)
+        .expect("session-a queue ticket");
     let next = update(
         &mut state,
         AppMessage::QueueDone {
-            owner: owner_a,
+            ticket: ticket_a,
             events: vec![Event::QueueCallResult {
                 action: QueueAction::Edit,
                 admission_id: Some(step1_admission),
@@ -1022,4 +1031,608 @@ fn delayed_queue_move_step_for_retained_session_dispatches_next_replacement() {
         )),
         "retained session's delayed queue result must dispatch the next replacement step (adm-3): {next:?}"
     );
+}
+
+#[test]
+fn delayed_resume_ack_after_reclaim_and_recovery_cannot_clear_newer_resume() {
+    use hermes_client::liveness::LinkEvent;
+    use hermes_client::{Decoded, Generation, Inbound, decode_frame};
+    use talaria_app::app::{AppMessage, AppState, UserAction, update};
+    use talaria_app::sessions::OpenedSession;
+    use talaria_core::directory::rows::RowKey;
+    use talaria_core::queue::{QueueAction, QueueIntent};
+    use talaria_core::session::Cell;
+
+    fn opened_held(id: &str) -> OpenedSession {
+        let mut value: serde_json::Value =
+            serde_json::from_str(include_str!("../data/open_approval.json")).unwrap();
+        value["session_id"] = serde_json::json!(id);
+        value["running"] = serde_json::json!(false);
+        value["prompts"] = serde_json::json!([]);
+        value["pending"] = held_admissions();
+        let mut opened = OpenedSession::from_snapshot(serde_json::from_value(value).unwrap());
+        opened.state.queue.set_held(true);
+        opened
+    }
+
+    fn reclaim_session(state: &mut AppState, id: &str) {
+        let frame = serde_json::json!({"jsonrpc":"2.0","method":"event","params":{
+            "type":"session.reclaimed","session_id":id,"seq":5,"replay_epoch":"epoch-1",
+            "payload":{"session_id":id,"stored_session_id":"stored-1","reason":"idle"}
+        }});
+        let Decoded::Inbound(Inbound::Event(event)) =
+            decode_frame(Generation(1), frame.to_string().as_bytes(), &mut |_| {
+                panic!("unexpected request")
+            })
+        else {
+            panic!("session.reclaimed must decode");
+        };
+        let _ = update(
+            state,
+            AppMessage::Link(LinkEvent::Inbound {
+                item: Inbound::Event(event),
+                replayed: false,
+            }),
+        );
+    }
+
+    let cases = [
+        (
+            "success",
+            Event::QueueResumed {
+                session_id: SessionId::new("session-a"),
+            },
+        ),
+        (
+            "refusal",
+            Event::QueueCallRefused {
+                action: QueueAction::Resume,
+                admission_id: None,
+                reason: "unknown_method".into(),
+                detail: None,
+            },
+        ),
+        (
+            "unknown",
+            Event::QueueCallUnknown {
+                action: QueueAction::Resume,
+                admission_id: None,
+                submission_id: None,
+            },
+        ),
+    ];
+
+    for (label, stale_event) in cases {
+        let mut state = AppState::new("delayed-resume-ticket");
+        let owner = RowKey {
+            profile: state.profile.clone(),
+            session_id: "session-a".into(),
+        };
+        let _ = update(
+            &mut state,
+            AppMessage::Opened {
+                opened: opened_held("session-a"),
+                notice: None,
+            },
+        );
+        // First resume attempt before reclaim.
+        let _ = update(
+            &mut state,
+            AppMessage::User(UserAction::Queue(QueueIntent::Resume)),
+        );
+        let first_ticket = state.queue_ticket(&owner).expect("first resume ticket");
+
+        // Reclaim and explicitly recover.
+        reclaim_session(&mut state, "session-a");
+        let _ = update(
+            &mut state,
+            AppMessage::User(UserAction::Submit("recover now".into())),
+        );
+        let recover_ticket = state.recovery_ticket(&owner).expect("recovery ticket");
+        let _ = update(
+            &mut state,
+            AppMessage::RecoveryDone {
+                ticket: recover_ticket,
+                result: Ok(opened_held("session-a")),
+            },
+        );
+
+        // Start a second resume attempt after recovery.
+        let _ = update(
+            &mut state,
+            AppMessage::User(UserAction::Queue(QueueIntent::Resume)),
+        );
+        let second_ticket = state.queue_ticket(&owner).expect("second resume ticket");
+        assert_ne!(first_ticket, second_ticket);
+        let notices_before = state
+            .opened
+            .as_ref()
+            .unwrap()
+            .state
+            .cells()
+            .iter()
+            .filter(|c| matches!(c, Cell::Notice(_)))
+            .count();
+
+        // Delayed reply from the first resume MUST be rejected as stale.
+        let _ = update(
+            &mut state,
+            AppMessage::QueueDone {
+                ticket: first_ticket,
+                events: vec![stale_event],
+            },
+        );
+        let fg = &state.opened.as_ref().unwrap().state;
+        assert!(
+            fg.queue
+                .in_flight
+                .as_ref()
+                .is_some_and(|call| call.action == QueueAction::Resume && !call.awaiting_reconcile),
+            "{label}: stale pre-reclaim reply touched the newer resume"
+        );
+        assert_eq!(
+            fg.cells()
+                .iter()
+                .filter(|c| matches!(c, Cell::Notice(_)))
+                .count(),
+            notices_before,
+            "{label}: stale pre-reclaim reply added a notice"
+        );
+
+        // The second resume's own ticket settles it cleanly.
+        let _ = update(
+            &mut state,
+            AppMessage::QueueDone {
+                ticket: second_ticket,
+                events: vec![Event::QueueResumed {
+                    session_id: SessionId::new("session-a"),
+                }],
+            },
+        );
+        assert!(
+            state
+                .opened
+                .as_ref()
+                .unwrap()
+                .state
+                .queue
+                .in_flight
+                .is_none(),
+            "{label}: current ticket must settle the active resume"
+        );
+    }
+}
+
+#[test]
+fn reconcile_timer_dropped_after_reclaim() {
+    use hermes_client::liveness::LinkEvent;
+    use hermes_client::{Decoded, Generation, Inbound, decode_frame};
+    use talaria_app::app::{AppEffect, AppMessage, AppState, UserAction, update};
+    use talaria_app::sessions::OpenedSession;
+    use talaria_core::directory::rows::RowKey;
+    use talaria_core::queue::{QueueAction, QueueIntent};
+
+    let mut value: serde_json::Value =
+        serde_json::from_str(include_str!("../data/open_approval.json")).unwrap();
+    value["session_id"] = serde_json::json!("session-a");
+    value["running"] = serde_json::json!(true);
+    value["prompts"] = serde_json::json!([]);
+    value["pending"] = held_admissions();
+    let mut state = AppState::new("reconcile-timer-reclaim");
+    let owner = RowKey {
+        profile: state.profile.clone(),
+        session_id: "session-a".into(),
+    };
+    let _ = update(
+        &mut state,
+        AppMessage::Opened {
+            opened: OpenedSession::from_snapshot(serde_json::from_value(value.clone()).unwrap()),
+            notice: None,
+        },
+    );
+
+    // 1. Submit gets OutcomeUnknown -> arms ReconcileLater ticket at generation 0.
+    let sent = update(
+        &mut state,
+        AppMessage::User(UserAction::Submit("in-flight prompt".into())),
+    );
+    let submission_id = sent
+        .iter()
+        .find_map(|effect| match effect {
+            AppEffect::Send(Effect::SendPrompt { submission_id, .. }) => {
+                Some(submission_id.clone())
+            }
+            _ => None,
+        })
+        .expect("submit emits SendPrompt");
+    let unknown = update(
+        &mut state,
+        AppMessage::SubmitDone {
+            submission_id,
+            outcome: ExecuteOutcome::OutcomeUnknown,
+        },
+    );
+    let (submit_timer_ticket, submit_timer_event) = unknown
+        .into_iter()
+        .find_map(|effect| match effect {
+            AppEffect::ReconcileLater { ticket, event } => Some((ticket, *event)),
+            _ => None,
+        })
+        .expect("unknown submit arms ReconcileLater");
+
+    // 2. Queue call gets QueueCallUnknown at generation 0.
+    let _ = update(
+        &mut state,
+        AppMessage::User(UserAction::Queue(QueueIntent::EnterSelection)),
+    );
+    let _ = update(
+        &mut state,
+        AppMessage::User(UserAction::Queue(QueueIntent::Remove)),
+    );
+    let queue_timer_ticket = state.queue_ticket(&owner).expect("queue ticket");
+
+    // Reclaim bumps generation and removes queue_ops.
+    let frame = serde_json::json!({"jsonrpc":"2.0","method":"event","params":{
+        "type":"session.reclaimed","session_id":"session-a","seq":5,"replay_epoch":"epoch-1",
+        "payload":{"session_id":"session-a","stored_session_id":"stored-1","reason":"idle"}
+    }});
+    let Decoded::Inbound(Inbound::Event(event)) =
+        decode_frame(Generation(1), frame.to_string().as_bytes(), &mut |_| {
+            panic!("unexpected request")
+        })
+    else {
+        panic!("session.reclaimed must decode");
+    };
+    let _ = update(
+        &mut state,
+        AppMessage::Link(LinkEvent::Inbound {
+            item: Inbound::Event(event),
+            replayed: false,
+        }),
+    );
+
+    // Even after explicit recovery, BOTH pre-reclaim reconcile timers MUST be dropped.
+    let _ = update(
+        &mut state,
+        AppMessage::User(UserAction::Submit("recover".into())),
+    );
+    let recover_ticket = state.recovery_ticket(&owner).expect("recovery ticket");
+    let _ = update(
+        &mut state,
+        AppMessage::RecoveryDone {
+            ticket: recover_ticket,
+            result: Ok(OpenedSession::from_snapshot(
+                serde_json::from_value(value).unwrap(),
+            )),
+        },
+    );
+
+    let submit_timer = update(
+        &mut state,
+        AppMessage::QueueDone {
+            ticket: submit_timer_ticket,
+            events: vec![submit_timer_event],
+        },
+    );
+    assert!(
+        submit_timer.is_empty(),
+        "pre-reclaim submit reconcile timer must be dropped: {submit_timer:?}"
+    );
+
+    let queue_timer = update(
+        &mut state,
+        AppMessage::QueueDone {
+            ticket: queue_timer_ticket,
+            events: vec![Event::QueueReconcileDue {
+                action: QueueAction::Remove,
+                admission_id: Some(aid("adm-held")),
+                submission_id: None,
+            }],
+        },
+    );
+    assert!(
+        queue_timer.is_empty(),
+        "pre-reclaim queue reconcile timer must be dropped: {queue_timer:?}"
+    );
+}
+
+#[test]
+fn cross_profile_retained_move_stops_and_reports() {
+    use talaria_app::app::{AppEffect, AppMessage, AppState, UserAction, update};
+    use talaria_app::sessions::OpenedSession;
+    use talaria_core::directory::rows::RowKey;
+    use talaria_core::queue::{Direction, QueueAction, QueueIntent};
+    use talaria_core::session::Cell;
+
+    let mut value: serde_json::Value =
+        serde_json::from_str(include_str!("../data/open_approval.json")).unwrap();
+    value["session_id"] = serde_json::json!("session-a");
+    value["running"] = serde_json::json!(true);
+    value["prompts"] = serde_json::json!([]);
+    value["pending"] = serde_json::json!([
+        {
+            "admission_id": "adm-1",
+            "input_id": "in-1",
+            "text": "first queued",
+            "ref": {"profile_id": "profile-a", "session_id": "session-a"},
+            "authority_epoch": 1,
+            "execution_generation": null,
+            "sequence": 1,
+            "status": "queued",
+            "outcome": null,
+            "steering": false,
+            "controls": ["replace"]
+        },
+        {
+            "admission_id": "adm-2",
+            "input_id": "in-2",
+            "text": "second queued",
+            "ref": {"profile_id": "profile-a", "session_id": "session-a"},
+            "authority_epoch": 1,
+            "execution_generation": null,
+            "sequence": 2,
+            "status": "queued",
+            "outcome": null,
+            "steering": false,
+            "controls": ["replace"]
+        },
+        {
+            "admission_id": "adm-3",
+            "input_id": "in-3",
+            "text": "third queued",
+            "ref": {"profile_id": "profile-a", "session_id": "session-a"},
+            "authority_epoch": 1,
+            "execution_generation": null,
+            "sequence": 3,
+            "status": "queued",
+            "outcome": null,
+            "steering": false,
+            "controls": ["replace"]
+        }
+    ]);
+    let session_a = OpenedSession::from_snapshot(serde_json::from_value(value.clone()).unwrap());
+    value["session_id"] = serde_json::json!("session-b");
+    value["pending"] = serde_json::json!([]);
+    let session_b = OpenedSession::from_snapshot(serde_json::from_value(value).unwrap());
+
+    let mut state = AppState::new("cross-profile-retained-move");
+    state.profile = "profile-a".into();
+    let _ = update(
+        &mut state,
+        AppMessage::Opened {
+            opened: session_a,
+            notice: None,
+        },
+    );
+    let _ = update(
+        &mut state,
+        AppMessage::User(UserAction::Queue(QueueIntent::EnterSelection)),
+    );
+    let _ = update(
+        &mut state,
+        AppMessage::User(UserAction::Queue(QueueIntent::Select(Direction::Up))),
+    );
+    let step1 = update(
+        &mut state,
+        AppMessage::User(UserAction::Queue(QueueIntent::Move(Direction::Up))),
+    );
+    let (step1_admission, step1_submission) = step1
+        .iter()
+        .find_map(|effect| match effect {
+            AppEffect::Queue(Effect::ReplaceQueued {
+                admission_id,
+                submission_id,
+                ..
+            }) => Some((admission_id.clone(), submission_id.clone())),
+            _ => None,
+        })
+        .expect("moving row 2 up starts a multi-step ReplaceQueued plan");
+    let owner_a = RowKey {
+        profile: "profile-a".into(),
+        session_id: "session-a".into(),
+    };
+    let ticket_a = state
+        .queue_ticket(&owner_a)
+        .expect("profile-a queue ticket");
+
+    // Switch to a DIFFERENT profile so profile-a has no live connection.
+    state.profile = "profile-b".into();
+    let _ = update(
+        &mut state,
+        AppMessage::Opened {
+            opened: session_b,
+            notice: None,
+        },
+    );
+
+    let receipt = serde_json::from_value(serde_json::json!({
+        "admission_id": "adm-1-replaced",
+        "authority_epoch": 1,
+        "execution_generation": null,
+        "outcome": null,
+        "ref": {"profile_id": "profile-a", "session_id": "session-a"},
+        "sequence": 3,
+        "status": "queued"
+    }))
+    .unwrap();
+    let next = update(
+        &mut state,
+        AppMessage::QueueDone {
+            ticket: ticket_a,
+            events: vec![Event::QueueCallResult {
+                action: QueueAction::Edit,
+                admission_id: Some(step1_admission),
+                submission_id: Some(step1_submission),
+                result: receipt,
+            }],
+        },
+    );
+    assert!(
+        next.is_empty(),
+        "step 2 must not be sent over profile-b's connection: {next:?}"
+    );
+    let retained_a = state
+        .retained_session(&owner_a)
+        .expect("profile-a retained");
+    assert!(
+        retained_a.state.queue.plan.is_none(),
+        "partial cross-profile move must stop its plan instead of stranding it"
+    );
+    assert!(
+        retained_a.state.queue.in_flight.is_none(),
+        "partial cross-profile move must clear in_flight"
+    );
+    let notices: Vec<&str> = retained_a
+        .state
+        .cells()
+        .iter()
+        .filter_map(|cell| match cell {
+            Cell::Notice(notice) => Some(notice.text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        notices.iter().any(|text| text.contains("not_sent")),
+        "retained session must record the not_sent refusal: {notices:?}"
+    );
+}
+
+#[test]
+fn same_profile_retained_move_still_dispatches_next_step() {
+    use talaria_app::app::{AppEffect, AppMessage, AppState, UserAction, update};
+    use talaria_app::sessions::OpenedSession;
+    use talaria_core::directory::rows::RowKey;
+    use talaria_core::queue::{Direction, QueueAction, QueueIntent};
+
+    let mut value: serde_json::Value =
+        serde_json::from_str(include_str!("../data/open_approval.json")).unwrap();
+    value["session_id"] = serde_json::json!("session-a");
+    value["running"] = serde_json::json!(true);
+    value["prompts"] = serde_json::json!([]);
+    value["pending"] = serde_json::json!([
+        {
+            "admission_id": "adm-1",
+            "input_id": "in-1",
+            "text": "first queued",
+            "ref": {"profile_id": "default", "session_id": "session-a"},
+            "authority_epoch": 1,
+            "execution_generation": null,
+            "sequence": 1,
+            "status": "queued",
+            "outcome": null,
+            "steering": false,
+            "controls": ["replace"]
+        },
+        {
+            "admission_id": "adm-2",
+            "input_id": "in-2",
+            "text": "second queued",
+            "ref": {"profile_id": "default", "session_id": "session-a"},
+            "authority_epoch": 1,
+            "execution_generation": null,
+            "sequence": 2,
+            "status": "queued",
+            "outcome": null,
+            "steering": false,
+            "controls": ["replace"]
+        },
+        {
+            "admission_id": "adm-3",
+            "input_id": "in-3",
+            "text": "third queued",
+            "ref": {"profile_id": "default", "session_id": "session-a"},
+            "authority_epoch": 1,
+            "execution_generation": null,
+            "sequence": 3,
+            "status": "queued",
+            "outcome": null,
+            "steering": false,
+            "controls": ["replace"]
+        }
+    ]);
+    let session_a = OpenedSession::from_snapshot(serde_json::from_value(value.clone()).unwrap());
+    value["session_id"] = serde_json::json!("session-b");
+    value["pending"] = serde_json::json!([]);
+    let session_b = OpenedSession::from_snapshot(serde_json::from_value(value).unwrap());
+
+    let mut state = AppState::new("same-profile-retained-move");
+    let _ = update(
+        &mut state,
+        AppMessage::Opened {
+            opened: session_a,
+            notice: None,
+        },
+    );
+    let _ = update(
+        &mut state,
+        AppMessage::User(UserAction::Queue(QueueIntent::EnterSelection)),
+    );
+    let _ = update(
+        &mut state,
+        AppMessage::User(UserAction::Queue(QueueIntent::Select(Direction::Up))),
+    );
+    let step1 = update(
+        &mut state,
+        AppMessage::User(UserAction::Queue(QueueIntent::Move(Direction::Up))),
+    );
+    let (step1_admission, step1_submission) = step1
+        .iter()
+        .find_map(|effect| match effect {
+            AppEffect::Queue(Effect::ReplaceQueued {
+                admission_id,
+                submission_id,
+                ..
+            }) => Some((admission_id.clone(), submission_id.clone())),
+            _ => None,
+        })
+        .expect("step 1");
+    let owner_a = RowKey {
+        profile: state.profile.clone(),
+        session_id: "session-a".into(),
+    };
+    let ticket_1 = state.queue_ticket(&owner_a).expect("step 1 ticket");
+
+    let _ = update(
+        &mut state,
+        AppMessage::Opened {
+            opened: session_b,
+            notice: None,
+        },
+    );
+
+    let receipt = serde_json::from_value(serde_json::json!({
+        "admission_id": "adm-1-replaced",
+        "authority_epoch": 1,
+        "execution_generation": null,
+        "outcome": null,
+        "ref": {"profile_id": "default", "session_id": "session-a"},
+        "sequence": 3,
+        "status": "queued"
+    }))
+    .unwrap();
+    let next = update(
+        &mut state,
+        AppMessage::QueueDone {
+            ticket: ticket_1.clone(),
+            events: vec![Event::QueueCallResult {
+                action: QueueAction::Edit,
+                admission_id: Some(step1_admission),
+                submission_id: Some(step1_submission),
+                result: receipt,
+            }],
+        },
+    );
+    assert!(
+        next.iter().any(|effect| matches!(
+            effect,
+            AppEffect::Queue(Effect::ReplaceQueued {
+                session_id,
+                admission_id,
+                ..
+            }) if session_id.as_str() == "session-a" && admission_id.0 == "adm-3"
+        )),
+        "same-profile retained session must dispatch step 2: {next:?}"
+    );
+    let ticket_2 = state.queue_ticket(&owner_a).expect("step 2 ticket");
+    assert_ne!(ticket_1, ticket_2, "step 2 must advance the op ticket");
 }

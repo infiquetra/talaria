@@ -242,15 +242,14 @@ fn another_sessions_reclaim_leaves_foreground_input_available() {
 
 #[test]
 fn queue_add_and_side_commands_cannot_send_input_to_reclaimed_session() {
-    let mut state = foreground(false);
-    let _ = reclaim(&mut state, LIVE, STORED);
-
     for input in [
         "/queue add follow up later",
         "/q add follow up later",
         "!echo hi",
         "/btw side check",
     ] {
+        let mut state = foreground(false);
+        let _ = reclaim(&mut state, LIVE, STORED);
         let effects = update(
             &mut state,
             AppMessage::User(UserAction::Submit(input.into())),
@@ -302,10 +301,10 @@ fn reclaim_fences_pending_submit_reconcile_timer_from_resending() {
             outcome: ExecuteOutcome::OutcomeUnknown,
         },
     );
-    let (reconcile_owner, reconcile_event) = unknown
+    let (reconcile_ticket, reconcile_event) = unknown
         .into_iter()
         .find_map(|effect| match effect {
-            AppEffect::ReconcileLater { owner, event } => Some((owner, *event)),
+            AppEffect::ReconcileLater { ticket, event } => Some((ticket, *event)),
             _ => None,
         })
         .expect("unknown submit arms ReconcileLater");
@@ -315,7 +314,7 @@ fn reclaim_fences_pending_submit_reconcile_timer_from_resending() {
     let timer_effects = update(
         &mut state,
         AppMessage::QueueDone {
-            owner: reconcile_owner,
+            ticket: reconcile_ticket,
             events: vec![reconcile_event],
         },
     );
@@ -561,6 +560,7 @@ fn reclaim_emits_serial_sender_fence_with_monotonic_generation() {
 
 #[test]
 fn pre_reclaim_background_recovered_and_recovery_done_cannot_reactivate_reclaimed_session() {
+    use talaria_app::app::{OpKind, OpTicket};
     use talaria_core::directory::rows::RowKey;
 
     let mut state = foreground(true);
@@ -596,9 +596,12 @@ fn pre_reclaim_background_recovered_and_recovery_done_cannot_reactivate_reclaime
     let stale_fenced = update(
         &mut state,
         AppMessage::RecoveryDone {
-            owner: owner.clone(),
-            reclaim_generation: pre_reclaim_gen,
-            explicit: false,
+            ticket: OpTicket {
+                owner: owner.clone(),
+                reclaim_generation: pre_reclaim_gen,
+                op: 1,
+                kind: OpKind::Recover { explicit: false },
+            },
             result: Ok(snapshot(LIVE, false)),
         },
     );
@@ -616,9 +619,12 @@ fn pre_reclaim_background_recovered_and_recovery_done_cannot_reactivate_reclaime
     let non_explicit = update(
         &mut state,
         AppMessage::RecoveryDone {
-            owner: owner.clone(),
-            reclaim_generation: current_gen,
-            explicit: false,
+            ticket: OpTicket {
+                owner: owner.clone(),
+                reclaim_generation: current_gen,
+                op: 2,
+                kind: OpKind::Recover { explicit: false },
+            },
             result: Ok(snapshot(LIVE, false)),
         },
     );
@@ -639,12 +645,13 @@ fn pre_reclaim_background_recovered_and_recovery_done_cannot_reactivate_reclaime
             .any(|e| matches!(e, AppEffect::Recover(gap) if gap.session_id == LIVE)),
         "explicit submit requests recovery"
     );
+    let explicit_ticket = state
+        .recovery_ticket(&owner)
+        .expect("explicit recovery must record a ticket");
     let explicit_done = update(
         &mut state,
         AppMessage::RecoveryDone {
-            owner: owner.clone(),
-            reclaim_generation: 1,
-            explicit: true,
+            ticket: explicit_ticket,
             result: Ok(snapshot(LIVE, false)),
         },
     );
@@ -661,9 +668,12 @@ fn pre_reclaim_background_recovered_and_recovery_done_cannot_reactivate_reclaime
     let very_late = update(
         &mut state,
         AppMessage::RecoveryDone {
-            owner,
-            reclaim_generation: pre_reclaim_gen,
-            explicit: false,
+            ticket: OpTicket {
+                owner,
+                reclaim_generation: pre_reclaim_gen,
+                op: 1,
+                kind: OpKind::Recover { explicit: false },
+            },
             result: Ok(snapshot(LIVE, true)),
         },
     );
@@ -845,5 +855,424 @@ fn unscoped_masked_request_survives_foreground_reclaim_and_session_switch() {
             |e| matches!(e, AppEffect::AnswerMasked { target, .. } if target.token == "tok-unscoped")
         ),
         "unscoped masked request must stay answerable after switch + reclaim: {answer_after_switch:?}"
+    );
+}
+
+#[test]
+fn refused_submit_after_cross_profile_switch_returns_draft_to_its_owner() {
+    use talaria_app::sessions::ExecuteOutcome;
+    use talaria_core::session::SessionId;
+
+    const SHARED: &str = "shared-session-id";
+    let mut state = AppState::new("cross-profile-submit-owner");
+    state.link_state = LinkView::Connected;
+    state.profile = "profile-a".into();
+    let _ = update(
+        &mut state,
+        AppMessage::Opened {
+            opened: snapshot(SHARED, false),
+            notice: None,
+        },
+    );
+
+    // Stage an image chip and submit on profile-a.
+    let (chip, label) = state
+        .attachments
+        .chips
+        .begin_image("", &SessionId::new(SHARED))
+        .expect("image chip");
+    state
+        .attachments
+        .chips
+        .image_ready(chip, "profile-a-img".into(), "image/png".into());
+    let prompt_a = format!("profile-a secret {label}");
+    let sent = update(
+        &mut state,
+        AppMessage::User(UserAction::Submit(prompt_a.clone())),
+    );
+    let submission_id = sent
+        .iter()
+        .find_map(|effect| match effect {
+            AppEffect::Send(Effect::SendPrompt { submission_id, .. }) => {
+                Some(submission_id.clone())
+            }
+            _ => None,
+        })
+        .expect("submit emits SendPrompt");
+
+    // Switch to profile-b with the EXACT same session_id.
+    state.profile = "profile-b".into();
+    let _ = update(
+        &mut state,
+        AppMessage::Opened {
+            opened: snapshot(SHARED, false),
+            notice: None,
+        },
+    );
+    assert!(state.draft.is_empty());
+
+    // Refused SubmitDone for profile-a arrives while profile-b is in front.
+    let refused = update(
+        &mut state,
+        AppMessage::SubmitDone {
+            submission_id,
+            outcome: ExecuteOutcome::Refused {
+                reason: "session_reclaimed".into(),
+            },
+        },
+    );
+    assert!(
+        !refused
+            .iter()
+            .any(|e| matches!(e, AppEffect::LoadDraft(_) | AppEffect::OfferDraft(_))),
+        "profile-b must never receive profile-a's returned draft: {refused:?}"
+    );
+    assert!(
+        state.draft.is_empty(),
+        "profile-b composer must stay empty, got {:?}",
+        state.draft
+    );
+    assert!(
+        state
+            .attachments
+            .chips
+            .expand(&label)
+            .unwrap()
+            .attachments
+            .is_empty(),
+        "profile-b must not inherit profile-a's image chip"
+    );
+
+    // Switching back to profile-a restores profile-a's draft and image chip.
+    state.profile = "profile-a".into();
+    let returned = update(
+        &mut state,
+        AppMessage::Opened {
+            opened: snapshot(SHARED, false),
+            notice: None,
+        },
+    );
+    assert!(
+        returned
+            .iter()
+            .any(|e| matches!(e, AppEffect::LoadDraft(text) if text == &prompt_a)),
+        "returning to profile-a must restore its refused draft: {returned:?}"
+    );
+    assert_eq!(state.draft, prompt_a);
+    assert_eq!(
+        state.attachments.chips.expand(&label).unwrap().attachments[0].path,
+        "profile-a-img"
+    );
+}
+
+#[test]
+fn submit_receipt_routes_to_owner() {
+    use talaria_core::directory::rows::RowKey;
+    use talaria_core::queue::{AdmissionId, QueueAction, SubmissionId};
+    use talaria_core::session::Event;
+
+    const SHARED: &str = "shared-receipt-id";
+    let mut state = AppState::new("submit-receipt-owner");
+    state.link_state = LinkView::Connected;
+    state.profile = "profile-a".into();
+    let _ = update(
+        &mut state,
+        AppMessage::Opened {
+            opened: snapshot(SHARED, true),
+            notice: None,
+        },
+    );
+
+    let sent = update(
+        &mut state,
+        AppMessage::User(UserAction::Submit("queued on profile-a".into())),
+    );
+    let submission_id = sent
+        .iter()
+        .find_map(|effect| match effect {
+            AppEffect::Send(Effect::SendPrompt { submission_id, .. }) => {
+                Some(submission_id.clone())
+            }
+            _ => None,
+        })
+        .expect("submit emits SendPrompt");
+    let ticket = state
+        .submission_ticket(&submission_id)
+        .expect("submit must record OpTicket");
+
+    // Switch to profile-b with the same session_id before the receipt arrives.
+    state.profile = "profile-b".into();
+    let _ = update(
+        &mut state,
+        AppMessage::Opened {
+            opened: snapshot(SHARED, true),
+            notice: None,
+        },
+    );
+
+    let receipt = serde_json::from_value(json!({
+        "admission_id": "adm-profile-a",
+        "authority_epoch": 1,
+        "execution_generation": 1,
+        "outcome": null,
+        "ref": {"profile_id": "profile-a", "session_id": SHARED},
+        "sequence": 1,
+        "status": "queued"
+    }))
+    .expect("admission receipt");
+    let _ = update(
+        &mut state,
+        AppMessage::QueueDone {
+            ticket,
+            events: vec![Event::QueueCallResult {
+                action: QueueAction::Submit,
+                admission_id: None,
+                submission_id: Some(SubmissionId(submission_id.clone())),
+                result: receipt,
+            }],
+        },
+    );
+
+    // Foreground (profile-b) must NOT record profile-a's receipt.
+    let fg = &state.opened.as_ref().unwrap().state;
+    assert!(
+        !fg.queue
+            .ledger
+            .contains_key(&SubmissionId(submission_id.clone())),
+        "profile-b must not receive profile-a's submit receipt"
+    );
+    assert!(
+        !fg.queue
+            .known
+            .contains(&AdmissionId("adm-profile-a".into()))
+    );
+
+    // Retained (profile-a) MUST receive its own receipt.
+    let owner_a = RowKey {
+        profile: "profile-a".into(),
+        session_id: SHARED.into(),
+    };
+    let retained_a = state
+        .retained_session(&owner_a)
+        .expect("profile-a retained");
+    assert_eq!(
+        retained_a
+            .state
+            .queue
+            .ledger
+            .get(&SubmissionId(submission_id))
+            .and_then(|entry| entry.admission_id.as_ref()),
+        Some(&AdmissionId("adm-profile-a".into())),
+        "profile-a's retained session must record its own submit receipt"
+    );
+}
+
+#[test]
+fn second_submit_while_recovering_schedules_no_second_recovery() {
+    use talaria_core::directory::rows::RowKey;
+
+    let mut state = foreground(false);
+    let owner = RowKey {
+        profile: state.profile.clone(),
+        session_id: LIVE.into(),
+    };
+    let _ = reclaim(&mut state, LIVE, STORED);
+
+    let first = update(
+        &mut state,
+        AppMessage::User(UserAction::Submit("first attempt".into())),
+    );
+    assert!(
+        first
+            .iter()
+            .any(|e| matches!(e, AppEffect::Recover(gap) if gap.session_id == LIVE)),
+        "first submit while reclaimed must schedule recovery: {first:?}"
+    );
+    let ticket = state
+        .recovery_ticket(&owner)
+        .expect("first submit records recovery ticket");
+
+    let second = update(
+        &mut state,
+        AppMessage::User(UserAction::Submit("second attempt".into())),
+    );
+    assert!(
+        !second.iter().any(|e| matches!(e, AppEffect::Recover(_))),
+        "second submit while recovery is outstanding must not schedule a second recovery: {second:?}"
+    );
+    assert!(
+        second
+            .iter()
+            .any(|e| matches!(e, AppEffect::LoadDraft(text) if text == "second attempt")),
+        "second submit must still preserve draft: {second:?}"
+    );
+    assert_eq!(state.recovery_ticket(&owner), Some(ticket));
+}
+
+#[test]
+fn consumed_recovery_ticket_cannot_mark_session_gone() {
+    use talaria_app::sessions::OpenError;
+    use talaria_core::directory::rows::RowKey;
+
+    let mut state = foreground(false);
+    let owner = RowKey {
+        profile: state.profile.clone(),
+        session_id: LIVE.into(),
+    };
+    let _ = reclaim(&mut state, LIVE, STORED);
+
+    let _ = update(
+        &mut state,
+        AppMessage::User(UserAction::Submit("resume now".into())),
+    );
+    let ticket = state
+        .recovery_ticket(&owner)
+        .expect("explicit recovery ticket");
+
+    // First completion succeeds and consumes the ticket.
+    let ok = update(
+        &mut state,
+        AppMessage::RecoveryDone {
+            ticket: ticket.clone(),
+            result: Ok(snapshot(LIVE, false)),
+        },
+    );
+    assert!(
+        ok.iter()
+            .any(|e| matches!(e, AppEffect::Resync { session_id, .. } if session_id == LIVE)),
+        "first recovery succeeds: {ok:?}"
+    );
+    assert_eq!(state.recovery_ticket(&owner), None);
+    assert!(!state.session_gone);
+
+    // Delayed duplicate/NotFound with the already-consumed ticket MUST be dropped.
+    let late_not_found = update(
+        &mut state,
+        AppMessage::RecoveryDone {
+            ticket,
+            result: Err(OpenError::NotFound),
+        },
+    );
+    assert!(
+        late_not_found.is_empty(),
+        "consumed recovery ticket must be dropped: {late_not_found:?}"
+    );
+    assert!(
+        !state.session_gone,
+        "consumed recovery ticket must never mark the recovered session gone"
+    );
+    let next = update(
+        &mut state,
+        AppMessage::User(UserAction::Submit("fresh input works".into())),
+    );
+    assert!(
+        next.iter()
+            .any(|e| matches!(e, AppEffect::Send(Effect::SendPrompt { .. }))),
+        "fresh input must still send after dropped late recovery: {next:?}"
+    );
+}
+
+#[test]
+fn superseded_automatic_recovery_is_dropped() {
+    use hermes_client::replay::{GapReason, ReplayGap};
+    use talaria_app::sessions::OpenError;
+    use talaria_core::directory::rows::RowKey;
+
+    let mut state = foreground(false);
+    let owner = RowKey {
+        profile: state.profile.clone(),
+        session_id: LIVE.into(),
+    };
+    let gap = ReplayGap {
+        session_id: LIVE.into(),
+        reason: GapReason::SeqJump,
+        latest_seq: Some(10),
+        replay_epoch: Some("epoch-1".into()),
+    };
+
+    let first = update(&mut state, AppMessage::Link(LinkEvent::Gap(gap.clone())));
+    assert!(first.iter().any(|e| matches!(e, AppEffect::Recover(_))));
+    let ticket_1 = state.recovery_ticket(&owner).expect("first gap ticket");
+
+    let second = update(&mut state, AppMessage::Link(LinkEvent::Gap(gap)));
+    assert!(second.iter().any(|e| matches!(e, AppEffect::Recover(_))));
+    let ticket_2 = state.recovery_ticket(&owner).expect("second gap ticket");
+    assert_ne!(ticket_1, ticket_2);
+
+    // Superseded first ticket (even carrying NotFound) is dropped cleanly.
+    let dropped = update(
+        &mut state,
+        AppMessage::RecoveryDone {
+            ticket: ticket_1,
+            result: Err(OpenError::NotFound),
+        },
+    );
+    assert!(
+        dropped.is_empty(),
+        "superseded automatic recovery must be dropped: {dropped:?}"
+    );
+    assert!(!state.session_gone);
+    assert_eq!(state.recovery_ticket(&owner), Some(ticket_2.clone()));
+
+    // Current ticket still completes normally.
+    let done = update(
+        &mut state,
+        AppMessage::RecoveryDone {
+            ticket: ticket_2,
+            result: Ok(snapshot(LIVE, false)),
+        },
+    );
+    assert!(
+        done.iter()
+            .any(|e| matches!(e, AppEffect::Resync { session_id, .. } if session_id == LIVE))
+    );
+    assert_eq!(state.recovery_ticket(&owner), None);
+}
+
+#[tokio::test]
+async fn skipped_recovery_releases_ticket() {
+    use talaria_app::app::apply_without_screen;
+    use talaria_core::directory::rows::RowKey;
+
+    let mut state = foreground(false);
+    let owner = RowKey {
+        profile: state.profile.clone(),
+        session_id: LIVE.into(),
+    };
+    let _ = reclaim(&mut state, LIVE, STORED);
+
+    // With no attached service, executing `AppEffect::Recover` hits the executor skip path and
+    // must post a `RecoveryDone` refusal so the ticket is released.
+    let posted = apply_without_screen(
+        &mut state,
+        AppMessage::User(UserAction::Submit("resume without service".into())),
+    );
+    assert!(
+        state.recovery_ticket(&owner).is_some(),
+        "ticket was issued before processing skip refusal"
+    );
+    let refusal = posted
+        .into_iter()
+        .find(|msg| matches!(msg, AppMessage::RecoveryDone { .. }))
+        .expect("executor skip path must post RecoveryDone refusal");
+
+    let _ = update(&mut state, refusal);
+    assert_eq!(
+        state.recovery_ticket(&owner),
+        None,
+        "skip refusal must release the recovery ticket"
+    );
+    assert!(!state.session_gone);
+
+    // A subsequent submit can now schedule a new recovery.
+    let retry = update(
+        &mut state,
+        AppMessage::User(UserAction::Submit("resume after reconnect".into())),
+    );
+    assert!(
+        retry
+            .iter()
+            .any(|e| matches!(e, AppEffect::Recover(gap) if gap.session_id == LIVE)),
+        "after skip released the ticket, a later submit must schedule recovery: {retry:?}"
     );
 }

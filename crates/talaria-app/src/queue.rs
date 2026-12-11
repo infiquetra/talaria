@@ -223,6 +223,54 @@ fn failure_event(
     }
 }
 
+/// The refusal event for an effect that could not be sent (for example because its owning
+/// session is no longer on the live connection). Returns `None` for non-queue effects.
+#[must_use]
+pub fn not_sent(effect: &Effect) -> Option<Event> {
+    refused(effect, "not_sent")
+}
+
+/// The refusal event for an effect refused before crossing the wire with `reason`.
+#[must_use]
+pub fn refused(effect: &Effect, reason: &str) -> Option<Event> {
+    let (action, admission_id) = match effect {
+        Effect::CancelQueued { admission_id, .. } => {
+            (QueueAction::Remove, Some(admission_id.clone()))
+        }
+        Effect::ReplaceQueued { admission_id, .. } => {
+            (QueueAction::Edit, Some(admission_id.clone()))
+        }
+        Effect::SteerQueued { admission_id, .. } => {
+            (QueueAction::Steer, Some(admission_id.clone()))
+        }
+        Effect::Steer { .. } => (QueueAction::SteerText, None),
+        Effect::ResolveUnknown { admission_id, .. } => {
+            (QueueAction::Discard, Some(admission_id.clone()))
+        }
+        Effect::ResumeQueue { .. } => (QueueAction::Resume, None),
+        Effect::SendPrompt { submission_id, .. } => {
+            return Some(Event::SubmitFailed {
+                submission_id: submission_id.clone(),
+                reason: reason.to_string(),
+            });
+        }
+        Effect::Interrupt { .. } => return Some(Event::InterruptFailed),
+        Effect::RespondApproval { .. }
+        | Effect::RespondConnection { .. }
+        | Effect::RespondClarify { .. }
+        | Effect::RefuseAnswer { .. }
+        | Effect::RunShell { .. }
+        | Effect::AskSide { .. }
+        | Effect::Background(_) => return None,
+    };
+    Some(Event::QueueCallRefused {
+        action,
+        admission_id,
+        reason: reason.to_string(),
+        detail: None,
+    })
+}
+
 /// What `/queue` asks the session to do.
 #[derive(Clone, Debug, PartialEq)]
 pub enum QueueCommand {

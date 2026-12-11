@@ -214,7 +214,7 @@ pub struct AttachmentsState {
     workspace: PathBuf,
     remote: bool,
     gateway_home: Option<PathBuf>,
-    gateway_hermes_home: Option<PathBuf>,
+    gateway_hermes_homes: Vec<PathBuf>,
 }
 
 impl AttachmentsState {
@@ -234,7 +234,7 @@ impl AttachmentsState {
             workspace: PathBuf::new(),
             remote: false,
             gateway_home: None,
-            gateway_hermes_home: None,
+            gateway_hermes_homes: Vec::new(),
         }
     }
 
@@ -253,11 +253,20 @@ impl AttachmentsState {
         self.gateway_home = home;
     }
 
-    /// Derive the remote gateway's Hermes home (and user home, when rooted at `.hermes`) from
-    /// an absolute `runtime.describe` profile path such as `/srv/hermes/.hermes/profiles/default`.
+    /// Record a remote gateway's advertised `runtime.describe` profile path (and its parent Hermes
+    /// home when ending in `profiles/<name>`). The protected set grows on every profile-connection
+    /// install and never shrinks.
     pub fn set_gateway_profile_id(&mut self, profile_id: &str) {
-        let (gateway_hermes_home, gateway_home) = derive_gateway_homes(profile_id);
-        self.gateway_hermes_home = gateway_hermes_home;
+        let (homes, gateway_home) = derive_gateway_homes(profile_id);
+        for home in homes {
+            if !self
+                .gateway_hermes_homes
+                .iter()
+                .any(|existing| path_eq_ci(existing, &home))
+            {
+                self.gateway_hermes_homes.push(home);
+            }
+        }
         if gateway_home.is_some() {
             self.gateway_home = gateway_home;
         }
@@ -322,7 +331,7 @@ impl AttachmentsState {
                             &self.home,
                             self.remote,
                             self.gateway_home.as_deref(),
-                            self.gateway_hermes_home.as_deref(),
+                            &self.gateway_hermes_homes,
                         )
                     });
                     if refused {
@@ -731,7 +740,7 @@ impl AttachmentsState {
             &self.home,
             self.remote,
             self.gateway_home.as_deref(),
-            self.gateway_hermes_home.as_deref(),
+            &self.gateway_hermes_homes,
         ) {
             return Err(CREDENTIAL_FILE.to_owned());
         }
@@ -742,7 +751,7 @@ impl AttachmentsState {
             &self.home,
             self.remote,
             self.gateway_home.as_deref(),
-            self.gateway_hermes_home.as_deref(),
+            &self.gateway_hermes_homes,
         ) {
             return Err(CREDENTIAL_FILE.to_owned());
         }
@@ -757,7 +766,7 @@ impl AttachmentsState {
             &self.home,
             self.remote,
             self.gateway_home.as_deref(),
-            self.gateway_hermes_home.as_deref(),
+            &self.gateway_hermes_homes,
         ) {
             return Err(CREDENTIAL_FILE.to_owned());
         }
@@ -768,7 +777,7 @@ impl AttachmentsState {
             &self.home,
             self.remote,
             self.gateway_home.as_deref(),
-            self.gateway_hermes_home.as_deref(),
+            &self.gateway_hermes_homes,
         ) {
             return Err(CREDENTIAL_FILE.to_owned());
         }
@@ -1399,38 +1408,44 @@ fn home_credential(path: &Path, home: &Path, follow_symlinks: bool) -> bool {
         })
 }
 
-/// Derive `(gateway_hermes_home, gateway_home)` from an absolute `runtime.describe` profile path
-/// of the form `<hermes_home>/profiles/<name>` when `<hermes_home>` has at least two normal
-/// components (so root or `/tmp` is never treated as a Hermes home).
-fn derive_gateway_homes(profile_id: &str) -> (Option<PathBuf>, Option<PathBuf>) {
+fn has_at_least_two_normal_components(path: &Path) -> bool {
+    path.components()
+        .filter(|component| matches!(component, std::path::Component::Normal(_)))
+        .count()
+        >= 2
+}
+
+/// Derive `(gateway_hermes_homes, gateway_home)` from an absolute `runtime.describe` profile path.
+///
+/// Always includes the normalized absolute `profile_id` when it has at least two normal components
+/// (so `/` or `/tmp` is never treated as a Hermes home), plus the parent home when the path ends
+/// in `profiles/<name>` and that parent also has at least two normal components.
+fn derive_gateway_homes(profile_id: &str) -> (Vec<PathBuf>, Option<PathBuf>) {
     let path = Path::new(profile_id.trim());
     if !path.is_absolute() {
-        return (None, None);
+        return (Vec::new(), None);
     }
     let normalized = normalize_path(path);
-    let Some(profiles_dir) = normalized.parent() else {
-        return (None, None);
-    };
-    if profiles_dir.file_name().and_then(|name| name.to_str()) != Some("profiles") {
-        return (None, None);
+    let mut homes = Vec::new();
+    if has_at_least_two_normal_components(&normalized) {
+        homes.push(normalized.clone());
     }
-    let Some(hermes_home) = profiles_dir.parent() else {
-        return (None, None);
-    };
-    let normal_count = hermes_home
-        .components()
-        .filter(|component| matches!(component, std::path::Component::Normal(_)))
-        .count();
-    if normal_count < 2 {
-        return (None, None);
+    let mut hermes_root = normalized.as_path();
+    if let Some(profiles_dir) = normalized.parent()
+        && profiles_dir.file_name().and_then(|name| name.to_str()) == Some("profiles")
+        && let Some(parent_home) = profiles_dir.parent()
+        && has_at_least_two_normal_components(parent_home)
+    {
+        homes.push(parent_home.to_path_buf());
+        hermes_root = parent_home;
     }
-    let gateway_home = hermes_home
+    let gateway_home = hermes_root
         .file_name()
         .map(|name| ascii_lower(name.as_encoded_bytes()))
         .filter(|name| name.as_slice() == b".hermes")
-        .and_then(|_| hermes_home.parent())
+        .and_then(|_| hermes_root.parent())
         .map(Path::to_path_buf);
-    (Some(hermes_home.to_path_buf()), gateway_home)
+    (homes, gateway_home)
 }
 
 /// Extract lowercase normal path segments, dropping prefixes, roots, `.`, `..`, and any leading
@@ -1488,7 +1503,7 @@ fn remote_gateway_home_credential(
     raw: &Path,
     lexical: &Path,
     gateway_home: Option<&Path>,
-    gateway_hermes_home: Option<&Path>,
+    gateway_hermes_homes: &[PathBuf],
 ) -> bool {
     let normalized_raw = normalize_path(raw);
     let normalized_lexical = normalize_path(lexical);
@@ -1503,7 +1518,7 @@ fn remote_gateway_home_credential(
             }
         }
     }
-    if let Some(gw_hermes) = gateway_hermes_home {
+    for gw_hermes in gateway_hermes_homes {
         for candidate in [&normalized_raw, &normalized_lexical] {
             if under_directory(candidate, gw_hermes, false) {
                 return true;
@@ -1561,7 +1576,7 @@ fn file_reference_is_credential(
     home: &Path,
     remote: bool,
     gateway_home: Option<&Path>,
-    gateway_hermes_home: Option<&Path>,
+    gateway_hermes_homes: &[PathBuf],
 ) -> bool {
     file_reference_values(text, remote).iter().any(|value| {
         credential_reference(
@@ -1570,7 +1585,7 @@ fn file_reference_is_credential(
             home,
             remote,
             gateway_home,
-            gateway_hermes_home,
+            gateway_hermes_homes,
         )
     })
 }
@@ -1581,13 +1596,13 @@ fn credential_reference(
     home: &Path,
     remote: bool,
     gateway_home: Option<&Path>,
-    gateway_hermes_home: Option<&Path>,
+    gateway_hermes_homes: &[PathBuf],
 ) -> bool {
     let lexical = absolute_path(path, workspace, home);
     if remote {
         return credential_path(&lexical, home, false)
             || under_directory(&normalize_path(&lexical), &home.join(".hermes"), false)
-            || remote_gateway_home_credential(path, &lexical, gateway_home, gateway_hermes_home);
+            || remote_gateway_home_credential(path, &lexical, gateway_home, gateway_hermes_homes);
     }
     credential_path(&lexical, home, true)
         || std::fs::canonicalize(&lexical).is_ok_and(|target| credential_path(&target, home, true))

@@ -1725,4 +1725,185 @@ mod remote_mentions {
                 .any(|e| matches!(e, AppEffect::Send(_)))
         );
     }
+
+    #[test]
+    fn remote_gateway_refuses_references_into_an_advertised_primary_home_with_a_custom_name() {
+        let client_home = PathBuf::from("/Users/local-client");
+        let gateway_workspace = PathBuf::from("/srv/workspace/project");
+        let mut state = opened(&client_home, &gateway_workspace, true);
+        state
+            .attachments
+            .set_gateway_profile_id("/srv/my-hermes-primary");
+
+        for denied in [
+            "/srv/my-hermes-primary/config.yaml",
+            "/srv/my-hermes-primary/auth.json",
+            "/srv/my-hermes-primary/sub/../notes.txt",
+            "../../my-hermes-primary/auth.json",
+            "../../my-hermes-primary/config.yaml",
+        ] {
+            let accepted = answer_query(&mut state, denied);
+            assert!(
+                has_refusal(&accepted),
+                "remote completion accepted custom primary home file {denied}"
+            );
+            let effects = update(
+                &mut state,
+                AppMessage::User(UserAction::Submit(format!("inspect @file:{denied}"))),
+            );
+            assert!(
+                has_refusal(&effects),
+                "remote submission accepted custom primary home file {denied}"
+            );
+            assert!(
+                !effects
+                    .iter()
+                    .any(|e| matches!(e, AppEffect::Send(_) | AppEffect::Attachment(_)))
+            );
+        }
+
+        for folder in [
+            "@folder:/srv/my-hermes-primary/",
+            "@folder:../../my-hermes-primary/",
+        ] {
+            let effects = update(
+                &mut state,
+                AppMessage::User(UserAction::Submit(format!("inspect {folder}"))),
+            );
+            assert!(
+                has_refusal(&effects),
+                "remote submission accepted custom primary home folder {folder}"
+            );
+            assert!(
+                !effects
+                    .iter()
+                    .any(|e| matches!(e, AppEffect::Send(_) | AppEffect::Attachment(_)))
+            );
+        }
+
+        // Sibling directory sharing a prefix and workspace files remain allowed.
+        for allowed in ["/srv/my-hermes-primary-other/notes.md", "src/lib.rs"] {
+            assert!(
+                !has_refusal(&answer_query(&mut state, allowed)),
+                "remote completion falsely refused {allowed}"
+            );
+            let effects = update(
+                &mut state,
+                AppMessage::User(UserAction::Submit(format!("read @file:{allowed}"))),
+            );
+            assert!(
+                !has_refusal(&effects),
+                "remote submission falsely refused {allowed}"
+            );
+            assert!(effects.iter().any(|e| matches!(
+                e,
+                AppEffect::Send(Effect::SendPrompt { text, .. })
+                    if text == &format!("read @file:{allowed}")
+            )));
+        }
+    }
+
+    #[test]
+    fn remote_named_profile_protects_profile_and_root() {
+        let client_home = PathBuf::from("/Users/local-client");
+        let gateway_workspace = PathBuf::from("/srv/workspace/project");
+        let mut state = opened(&client_home, &gateway_workspace, true);
+        state
+            .attachments
+            .set_gateway_profile_id("/srv/custom-hermes/profiles/work");
+
+        for denied in [
+            "/srv/custom-hermes/profiles/work/notes.txt",
+            "/srv/custom-hermes/profiles/work/config.yaml",
+            "/srv/custom-hermes/auth.json",
+            "../../custom-hermes/profiles/work/state.db",
+            "../../custom-hermes/config.yaml",
+        ] {
+            assert!(
+                has_refusal(&answer_query(&mut state, denied)),
+                "remote completion accepted named profile/root file {denied}"
+            );
+            let effects = update(
+                &mut state,
+                AppMessage::User(UserAction::Submit(format!("inspect @file:{denied}"))),
+            );
+            assert!(
+                has_refusal(&effects),
+                "remote submission accepted named profile/root file {denied}"
+            );
+            assert!(!effects.iter().any(|e| matches!(e, AppEffect::Send(_))));
+        }
+
+        assert!(!has_refusal(&answer_query(
+            &mut state,
+            "/srv/workspace/project/README.md"
+        )));
+    }
+
+    #[test]
+    fn profile_switch_install_refreshes_and_keeps_protected_homes() {
+        use talaria_app::app::SwitchInstall;
+        use talaria_app::switch::SwitchOutcome;
+
+        let client_home = PathBuf::from("/Users/local-client");
+        let gateway_workspace = PathBuf::from("/srv/workspace/project");
+        let mut state = opened(&client_home, &gateway_workspace, true);
+        state
+            .attachments
+            .set_gateway_profile_id("/srv/hermes-alpha");
+
+        // Switch installs profile-beta with a newly advertised profile_id.
+        let mut snap: hermes_contract::schemas::CanonicalSnapshot =
+            serde_json::from_str(include_str!("../data/open_approval.json")).unwrap();
+        snap.session_id = "beta-session".into();
+        snap.info.cwd = Some(gateway_workspace.display().to_string());
+        let _ = update(
+            &mut state,
+            AppMessage::Switched {
+                outcome: SwitchOutcome::Switched {
+                    notice: "Switched to beta.".into(),
+                },
+                install: Some(SwitchInstall {
+                    opened: OpenedSession::from_snapshot(snap),
+                    service: SessionService::new("switch-test"),
+                    link: None,
+                    profile_id: Some("/srv/hermes-beta/profiles/work".into()),
+                }),
+                reason: None,
+            },
+        );
+
+        // Both the earlier alpha primary home AND the newly switched beta profile + root stay protected.
+        for denied in [
+            "/srv/hermes-alpha/auth.json",
+            "/srv/hermes-alpha/config.yaml",
+            "/srv/hermes-beta/auth.json",
+            "/srv/hermes-beta/profiles/work/notes.txt",
+        ] {
+            assert!(
+                has_refusal(&answer_query(&mut state, denied)),
+                "completion after profile switch accepted {denied}"
+            );
+            let effects = update(
+                &mut state,
+                AppMessage::User(UserAction::Submit(format!("inspect @file:{denied}"))),
+            );
+            assert!(
+                has_refusal(&effects),
+                "submission after profile switch accepted {denied}"
+            );
+            assert!(!effects.iter().any(|e| matches!(e, AppEffect::Send(_))));
+        }
+
+        // Ordinary workspace file remains allowed.
+        let allowed = update(
+            &mut state,
+            AppMessage::User(UserAction::Submit("read @file:src/main.rs".into())),
+        );
+        assert!(!has_refusal(&allowed));
+        assert!(allowed.iter().any(|e| matches!(
+            e,
+            AppEffect::Send(Effect::SendPrompt { text, .. }) if text == "read @file:src/main.rs"
+        )));
+    }
 }

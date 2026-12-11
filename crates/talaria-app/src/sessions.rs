@@ -7,6 +7,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use hermes_client::Client;
+use hermes_client::liveness::ReclaimFence;
 use hermes_client::replay::{Cursor, ReplayGap};
 use hermes_client::rpc::{CallError, CallOptions};
 use hermes_contract::schemas::{AdmissionStatus, CanonicalSnapshot};
@@ -148,6 +149,7 @@ pub struct SessionService {
     launch_id: String,
     client: Option<Client>,
     create_defaults: Option<(String, crate::models::OfferedCreateKeys)>,
+    reclaim_fence: ReclaimFence,
 }
 
 impl SessionService {
@@ -158,6 +160,7 @@ impl SessionService {
             launch_id: launch_id.into(),
             client: None,
             create_defaults: None,
+            reclaim_fence: ReclaimFence::default(),
         }
     }
 
@@ -168,7 +171,22 @@ impl SessionService {
             launch_id: launch_id.into(),
             client: Some(client),
             create_defaults: None,
+            reclaim_fence: ReclaimFence::default(),
         }
+    }
+
+    /// Share the link's reclaim fence so sends refuse reclaimed sessions before crossing the wire
+    /// and successful `session.resume` calls lift only reclaims already seen when issued.
+    #[must_use]
+    pub fn with_reclaim_fence(mut self, fence: ReclaimFence) -> Self {
+        self.reclaim_fence = fence;
+        self
+    }
+
+    /// The reclaim fence attached to this service (or a detached fence).
+    #[must_use]
+    pub fn reclaim_fence(&self) -> ReclaimFence {
+        self.reclaim_fence.clone()
     }
 
     #[must_use]
@@ -206,8 +224,25 @@ impl SessionService {
     }
 
     async fn snapshot(&self, method: &str, params: Value) -> Result<OpenedSession, OpenError> {
+        let mark = (method == "session.resume").then(|| self.reclaim_fence.mark());
+        let requested = (method == "session.resume")
+            .then(|| {
+                params
+                    .get("session_id")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+            })
+            .flatten();
         let value = self.call(method, params, None).await.map_err(open_error)?;
-        snapshot_from(value)
+        let opened = snapshot_from(value)?;
+        if let Some(mark) = mark
+            && requested
+                .as_deref()
+                .is_none_or(|req| requested_session_matches(req, &opened.session_id))
+        {
+            self.reclaim_fence.lift(&opened.session_id, mark);
+        }
+        Ok(opened)
     }
 
     /// Create, continue, or resume. `-c` checks the session's folder against the workspace and
@@ -339,6 +374,14 @@ impl SessionService {
                 submission_id,
                 attachments,
             } => {
+                if self.reclaim_fence.is_fenced(session_id.as_str()) {
+                    return (
+                        ExecuteOutcome::Refused {
+                            reason: "session_reclaimed".to_string(),
+                        },
+                        None,
+                    );
+                }
                 let params = submit_frame(session_id.as_str(), &text, &submission_id, &attachments);
                 match self.call("prompt.submit", params, None).await {
                     Ok(reply) if reply.get("voice_stopped") == Some(&Value::Bool(true)) => {
