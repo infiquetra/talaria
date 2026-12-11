@@ -1600,7 +1600,7 @@ mod fork_tests {
         let mut manifest: Value =
             serde_json::from_reader(File::open(&manifest_path).unwrap()).unwrap();
         manifest["mode"] = json!("full");
-        manifest["event_count"] = json!(8);
+        manifest["event_count"] = json!(9);
         manifest["marks"] = json!([]);
         manifest["first_error_seq"] = Value::Null;
         fs::write(&manifest_path, manifest.to_string()).unwrap();
@@ -1620,6 +1620,14 @@ mod fork_tests {
                 ),
                 ev(
                     2,
+                    "wire.ws.outbound",
+                    json!({"role": "foreground", "conn_id": "fg-1", "method": "prompt.submit", "frame": {
+                        "jsonrpc": "2.0", "id": 8, "method": "prompt.submit",
+                        "params": {"session_id": SOURCE, "submission_id": "sub-1", "text": "turn 1 question"}
+                    }}),
+                ),
+                ev(
+                    3,
                     "wire.ws.inbound",
                     json!({"role": "foreground", "conn_id": "fg-1", "frame": {
                         "jsonrpc": "2.0", "method": "event", "params": {
@@ -1629,6 +1637,7 @@ mod fork_tests {
                                 "text": "done turn 1",
                                 "persisted_turn": {
                                     "complete": true,
+                                    "submission_id": "sub-1",
                                     "final_assistant_row_id": 305,
                                     "row_ids": [304, 305],
                                     "user_row_id": 304
@@ -1638,26 +1647,26 @@ mod fork_tests {
                     }}),
                 ),
                 ev(
-                    3,
+                    4,
                     "turn.settled",
                     json!({"turn_id": "1", "session_id": SOURCE}),
                 ),
                 ev(
-                    4,
+                    5,
                     "turn.started",
                     json!({"turn_id": "2", "session_id": SOURCE}),
                 ),
                 ev(
-                    5,
+                    6,
                     "wire.ws.outbound",
                     json!({"role": "foreground", "conn_id": "fg-1", "method": "prompt.submit", "frame": {
                         "jsonrpc": "2.0", "id": 9, "method": "prompt.submit",
-                        "params": {"session_id": SOURCE, "text": "turn 2 question"}
+                        "params": {"session_id": SOURCE, "submission_id": "sub-2", "text": "turn 2 question"}
                     }}),
                 ),
                 // Peek connection on a different session must never supply a row for SOURCE.
                 ev(
-                    6,
+                    7,
                     "wire.ws.inbound",
                     json!({"role": "peek", "conn_id": "peek-1", "method": "session.resume", "frame": {
                         "jsonrpc": "2.0", "id": 10, "result": {
@@ -1668,7 +1677,7 @@ mod fork_tests {
                 ),
                 // Incomplete persistence on turn 2 must refuse rather than fall back to row 305.
                 ev(
-                    7,
+                    8,
                     "wire.ws.inbound",
                     json!({"role": "foreground", "conn_id": "fg-1", "frame": {
                         "jsonrpc": "2.0", "method": "event", "params": {
@@ -1678,6 +1687,7 @@ mod fork_tests {
                                 "text": "partial turn 2",
                                 "persisted_turn": {
                                     "complete": false,
+                                    "submission_id": "sub-2",
                                     "final_assistant_row_id": 402,
                                     "row_ids": [401, 402],
                                     "user_row_id": 401
@@ -1687,7 +1697,7 @@ mod fork_tests {
                     }}),
                 ),
                 ev(
-                    8,
+                    9,
                     "turn.settled",
                     json!({"turn_id": "2", "session_id": SOURCE}),
                 ),
@@ -2168,6 +2178,394 @@ mod fork_tests {
         let branches = gw.requests("session.mutate");
         assert_eq!(branches.len(), 1);
         assert_eq!(branches[0].params["payload"]["through_message_id"], 512);
+    }
+
+    #[test]
+    fn fork_refuses_foreground_anchor_first_seen_on_peek() {
+        let home = TempDir::new().unwrap();
+        let store = home.path().join("store");
+        let dir = seed(&store, ID, false);
+        let manifest_path = dir.join("manifest.json");
+        let mut manifest: Value =
+            serde_json::from_reader(File::open(&manifest_path).unwrap()).unwrap();
+        manifest["mode"] = json!("full");
+        manifest["event_count"] = json!(5);
+        manifest["marks"] = json!([]);
+        manifest["first_error_seq"] = Value::Null;
+        fs::write(&manifest_path, manifest.to_string()).unwrap();
+
+        let ev = |seq: u64, name: &str, attrs: Value| {
+            let mut e = row(seq, name, None, attrs);
+            e["severity"] = json!("info");
+            e
+        };
+        let other_event = json!({
+            "jsonrpc": "2.0",
+            "method": "event",
+            "params": {
+                "type": "tool.complete",
+                "session_id": "other-session-b",
+                "replay_epoch": "ep-other",
+                "seq": 20,
+                "payload": {"name": "search_files", "is_error": false, "result": "ok"}
+            }
+        });
+        write_events(
+            &dir,
+            &[
+                ev(
+                    1,
+                    "wire.ws.outbound",
+                    json!({"role": "foreground", "conn_id": "fg-1", "method": "prompt.submit", "frame": {
+                        "jsonrpc": "2.0", "id": 1, "method": "prompt.submit",
+                        "params": {"session_id": SOURCE, "submission_id": "sub-1", "text": "turn 1"}
+                    }}),
+                ),
+                ev(
+                    2,
+                    "wire.ws.inbound",
+                    json!({"role": "foreground", "conn_id": "fg-1", "frame": {
+                        "jsonrpc": "2.0", "method": "event", "params": {
+                            "type": "message.complete", "session_id": SOURCE,
+                            "payload": {"persisted_turn": {"complete": true, "submission_id": "sub-1", "final_assistant_row_id": 101}}
+                        }
+                    }}),
+                ),
+                ev(
+                    3,
+                    "turn.settled",
+                    json!({"turn_id": "1", "session_id": SOURCE}),
+                ),
+                // Peek connection observes other-session-b's (ep-other, 20) first.
+                ev(
+                    4,
+                    "wire.ws.inbound",
+                    json!({"role": "peek", "conn_id": "peek-1", "frame": other_event}),
+                ),
+                // Foreground later observes the same (other-session-b, ep-other, 20).
+                // Fork must keep that anchor's session identity (other-session-b) and refuse
+                // instead of falling back to SOURCE at row 101.
+                ev(
+                    5,
+                    "wire.ws.inbound",
+                    json!({"role": "foreground", "conn_id": "fg-1", "frame": other_event}),
+                ),
+            ],
+        );
+
+        let gw = gateway(home.path());
+        refuses(
+            fork(home.path(), &["--at-seq", "5"]),
+            &["other-session-b", "mapping"],
+        );
+        assert!(gw.requests("session.mutate").is_empty());
+    }
+
+    #[test]
+    fn fork_keeps_submission_binding_through_turn_start_marker() {
+        let home = TempDir::new().unwrap();
+        let store = home.path().join("store");
+        let dir = seed(&store, ID, false);
+        let manifest_path = dir.join("manifest.json");
+        let mut manifest: Value =
+            serde_json::from_reader(File::open(&manifest_path).unwrap()).unwrap();
+        manifest["mode"] = json!("full");
+        manifest["event_count"] = json!(7);
+        manifest["marks"] = json!([]);
+        manifest["first_error_seq"] = Value::Null;
+        fs::write(&manifest_path, manifest.to_string()).unwrap();
+
+        let ev = |seq: u64, name: &str, attrs: Value| {
+            let mut e = row(seq, name, None, attrs);
+            e["severity"] = json!("info");
+            e
+        };
+        write_events(
+            &dir,
+            &[
+                ev(
+                    1,
+                    "wire.ws.outbound",
+                    json!({"role": "foreground", "conn_id": "fg-1", "method": "prompt.submit", "frame": {
+                        "jsonrpc": "2.0", "id": 1, "method": "prompt.submit",
+                        "params": {"session_id": SOURCE, "submission_id": "sub-1", "text": "turn 1"}
+                    }}),
+                ),
+                ev(
+                    2,
+                    "wire.ws.inbound",
+                    json!({"role": "foreground", "conn_id": "fg-1", "frame": {
+                        "jsonrpc": "2.0", "method": "event", "params": {
+                            "type": "message.complete", "session_id": SOURCE,
+                            "payload": {"persisted_turn": {"complete": true, "submission_id": "sub-1", "final_assistant_row_id": 101}}
+                        }
+                    }}),
+                ),
+                // Turn 2 real arrival order: prompt.submit -> message.start -> derived turn.started.
+                ev(
+                    3,
+                    "wire.ws.outbound",
+                    json!({"role": "foreground", "conn_id": "fg-1", "method": "prompt.submit", "frame": {
+                        "jsonrpc": "2.0", "id": 2, "method": "prompt.submit",
+                        "params": {"session_id": SOURCE, "submission_id": "sub-2", "text": "turn 2"}
+                    }}),
+                ),
+                ev(
+                    4,
+                    "wire.ws.inbound",
+                    json!({"role": "foreground", "conn_id": "fg-1", "frame": {
+                        "jsonrpc": "2.0", "method": "event", "params": {
+                            "type": "message.start", "session_id": SOURCE, "payload": {}
+                        }
+                    }}),
+                ),
+                ev(
+                    5,
+                    "turn.started",
+                    json!({"turn_id": "2", "session_id": SOURCE}),
+                ),
+                // Completion with wrong submission_id must be refused even after turn.started.
+                ev(
+                    6,
+                    "wire.ws.inbound",
+                    json!({"role": "foreground", "conn_id": "fg-1", "frame": {
+                        "jsonrpc": "2.0", "method": "event", "params": {
+                            "type": "message.complete", "session_id": SOURCE,
+                            "payload": {"persisted_turn": {"complete": true, "submission_id": "sub-1", "final_assistant_row_id": 205}}
+                        }
+                    }}),
+                ),
+                // Matching completion for sub-2 closes the binding on row 410.
+                ev(
+                    7,
+                    "wire.ws.inbound",
+                    json!({"role": "foreground", "conn_id": "fg-1", "frame": {
+                        "jsonrpc": "2.0", "method": "event", "params": {
+                            "type": "message.complete", "session_id": SOURCE,
+                            "payload": {"persisted_turn": {"complete": true, "submission_id": "sub-2", "final_assistant_row_id": 410}}
+                        }
+                    }}),
+                ),
+            ],
+        );
+
+        let gw = gateway(home.path());
+        refuses(
+            fork(home.path(), &["--at-seq", "6"]),
+            &["mapping", "anchor", "message"],
+        );
+        assert!(gw.requests("session.mutate").is_empty());
+
+        let doc: Value =
+            serde_json::from_slice(&success(fork(home.path(), &["--at-seq", "7", "--json"])))
+                .unwrap();
+        assert_eq!(doc["forked_session_id"], "child-1");
+        let branches = gw.requests("session.mutate");
+        assert_eq!(branches.len(), 1);
+        assert_eq!(branches[0].params["payload"]["through_message_id"], 410);
+    }
+
+    #[test]
+    fn fork_refuses_completion_without_recorded_submission() {
+        let home = TempDir::new().unwrap();
+        let store = home.path().join("store");
+        let dir = seed(&store, ID, false);
+        let manifest_path = dir.join("manifest.json");
+        let mut manifest: Value =
+            serde_json::from_reader(File::open(&manifest_path).unwrap()).unwrap();
+        manifest["mode"] = json!("full");
+        manifest["event_count"] = json!(3);
+        manifest["marks"] = json!([]);
+        manifest["first_error_seq"] = Value::Null;
+        fs::write(&manifest_path, manifest.to_string()).unwrap();
+
+        let ev = |seq: u64, name: &str, attrs: Value| {
+            let mut e = row(seq, name, None, attrs);
+            e["severity"] = json!("info");
+            e
+        };
+        write_events(
+            &dir,
+            &[
+                ev(
+                    1,
+                    "turn.started",
+                    json!({"turn_id": "1", "session_id": SOURCE}),
+                ),
+                ev(
+                    2,
+                    "wire.ws.inbound",
+                    json!({"role": "foreground", "conn_id": "fg-1", "frame": {
+                        "jsonrpc": "2.0", "method": "event", "params": {
+                            "type": "message.complete", "session_id": SOURCE,
+                            "payload": {"persisted_turn": {"complete": true, "submission_id": "sub-1", "final_assistant_row_id": 305}}
+                        }
+                    }}),
+                ),
+                ev(
+                    3,
+                    "turn.settled",
+                    json!({"turn_id": "1", "session_id": SOURCE}),
+                ),
+            ],
+        );
+
+        let gw = gateway(home.path());
+        refuses(
+            fork(home.path(), &["--at-turn", "1"]),
+            &["mapping", "anchor", "message"],
+        );
+        refuses(
+            fork(home.path(), &["--at-seq", "2"]),
+            &["mapping", "anchor", "message"],
+        );
+        assert!(gw.requests("session.mutate").is_empty());
+    }
+
+    #[test]
+    fn fork_ignores_replayed_older_completion_after_binding() {
+        let home = TempDir::new().unwrap();
+        let store = home.path().join("store");
+        let dir = seed(&store, ID, false);
+        let manifest_path = dir.join("manifest.json");
+        let mut manifest: Value =
+            serde_json::from_reader(File::open(&manifest_path).unwrap()).unwrap();
+        manifest["mode"] = json!("full");
+        manifest["event_count"] = json!(5);
+        manifest["marks"] = json!([]);
+        manifest["first_error_seq"] = Value::Null;
+        fs::write(&manifest_path, manifest.to_string()).unwrap();
+
+        let ev = |seq: u64, name: &str, attrs: Value| {
+            let mut e = row(seq, name, None, attrs);
+            e["severity"] = json!("info");
+            e
+        };
+        write_events(
+            &dir,
+            &[
+                ev(
+                    1,
+                    "wire.ws.outbound",
+                    json!({"role": "foreground", "conn_id": "fg-1", "method": "prompt.submit", "frame": {
+                        "jsonrpc": "2.0", "id": 1, "method": "prompt.submit",
+                        "params": {"session_id": SOURCE, "submission_id": "sub-1", "text": "turn 1"}
+                    }}),
+                ),
+                ev(
+                    2,
+                    "wire.ws.inbound",
+                    json!({"role": "foreground", "conn_id": "fg-1", "frame": {
+                        "jsonrpc": "2.0", "method": "event", "params": {
+                            "type": "message.complete", "session_id": SOURCE, "replay_epoch": "ep-1", "seq": 10,
+                            "payload": {"persisted_turn": {"complete": true, "submission_id": "sub-1", "final_assistant_row_id": 305}}
+                        }
+                    }}),
+                ),
+                ev(
+                    3,
+                    "wire.ws.outbound",
+                    json!({"role": "foreground", "conn_id": "fg-1", "method": "prompt.submit", "frame": {
+                        "jsonrpc": "2.0", "id": 2, "method": "prompt.submit",
+                        "params": {"session_id": SOURCE, "submission_id": "sub-2", "text": "turn 2"}
+                    }}),
+                ),
+                ev(
+                    4,
+                    "wire.ws.inbound",
+                    json!({"role": "foreground", "conn_id": "fg-1", "frame": {
+                        "jsonrpc": "2.0", "method": "event", "params": {
+                            "type": "message.complete", "session_id": SOURCE, "replay_epoch": "ep-1", "seq": 12,
+                            "payload": {"persisted_turn": {"complete": true, "submission_id": "sub-2", "final_assistant_row_id": 410}}
+                        }
+                    }}),
+                ),
+                // Replayed older completion arrives after turn 2 is already bound (even on a new
+                // replay_epoch so ReplayFilter admits it): must NOT overwrite or clear row 410.
+                ev(
+                    5,
+                    "wire.ws.inbound",
+                    json!({"role": "foreground", "conn_id": "fg-1", "frame": {
+                        "jsonrpc": "2.0", "method": "event", "params": {
+                            "type": "message.complete", "session_id": SOURCE, "replay_epoch": "ep-2", "seq": 1,
+                            "payload": {"persisted_turn": {"complete": true, "submission_id": "sub-1", "final_assistant_row_id": 305}}
+                        }
+                    }}),
+                ),
+            ],
+        );
+
+        let gw = gateway(home.path());
+        let doc: Value =
+            serde_json::from_slice(&success(fork(home.path(), &["--at-seq", "5", "--json"])))
+                .unwrap();
+        assert_eq!(doc["forked_session_id"], "child-1");
+        let branches = gw.requests("session.mutate");
+        assert_eq!(branches.len(), 1);
+        assert_eq!(branches[0].params["payload"]["through_message_id"], 410);
+    }
+
+    #[test]
+    fn fork_refuses_wire_anchor_naming_no_session() {
+        let home = TempDir::new().unwrap();
+        let store = home.path().join("store");
+        let dir = seed(&store, ID, false);
+        let manifest_path = dir.join("manifest.json");
+        let mut manifest: Value =
+            serde_json::from_reader(File::open(&manifest_path).unwrap()).unwrap();
+        manifest["mode"] = json!("full");
+        manifest["event_count"] = json!(4);
+        manifest["marks"] = json!([]);
+        manifest["first_error_seq"] = Value::Null;
+        fs::write(&manifest_path, manifest.to_string()).unwrap();
+
+        let ev = |seq: u64, name: &str, attrs: Value| {
+            let mut e = row(seq, name, None, attrs);
+            e["severity"] = json!("info");
+            e
+        };
+        write_events(
+            &dir,
+            &[
+                ev(
+                    1,
+                    "wire.ws.outbound",
+                    json!({"role": "foreground", "conn_id": "fg-1", "method": "prompt.submit", "frame": {
+                        "jsonrpc": "2.0", "id": 1, "method": "prompt.submit",
+                        "params": {"session_id": SOURCE, "submission_id": "sub-1", "text": "turn 1"}
+                    }}),
+                ),
+                ev(
+                    2,
+                    "wire.ws.inbound",
+                    json!({"role": "foreground", "conn_id": "fg-1", "frame": {
+                        "jsonrpc": "2.0", "method": "event", "params": {
+                            "type": "message.complete", "session_id": SOURCE,
+                            "payload": {"persisted_turn": {"complete": true, "submission_id": "sub-1", "final_assistant_row_id": 305}}
+                        }
+                    }}),
+                ),
+                ev(
+                    3,
+                    "wire.ws.inbound",
+                    json!({"role": "foreground", "conn_id": "fg-1", "frame": {
+                        "jsonrpc": "2.0", "id": 99, "result": {"ok": true}
+                    }}),
+                ),
+                ev(
+                    4,
+                    "wire.ws.outbound",
+                    json!({"role": "foreground", "conn_id": "fg-1", "method": "gateway.ping", "frame": {
+                        "jsonrpc": "2.0", "id": 100, "method": "gateway.ping", "params": {}
+                    }}),
+                ),
+            ],
+        );
+
+        let gw = gateway(home.path());
+        refuses(fork(home.path(), &["--at-seq", "3"]), &["wire", "session"]);
+        refuses(fork(home.path(), &["--at-seq", "4"]), &["wire", "session"]);
+        assert!(gw.requests("session.mutate").is_empty());
     }
 
     #[test]
@@ -3678,5 +4076,776 @@ mod eval_and_diff {
         );
         assert_eq!(think_cases.len(), 1);
         assert_eq!(think_cases[0]["observed_tool_trajectory"], json!([]));
+    }
+
+    #[test]
+    fn to_eval_reused_peek_anchor_scopes_to_named_session() {
+        let root = TempDir::new().unwrap();
+        let out = TempDir::new().unwrap();
+        let dir = root.path().join(ID);
+        fs::create_dir_all(&dir).unwrap();
+        let mut file = File::create(dir.join("events.jsonl")).unwrap();
+        let mut seq = 0u64;
+        let mut emit = |name: &str, attrs: Value| {
+            seq += 1;
+            let mut e = row(seq, name, None, attrs);
+            e["ts_ms"] = json!(1_000 + seq);
+            e["severity"] = json!("info");
+            writeln!(file, "{e}").unwrap();
+        };
+
+        // Earlier foreground prompts for session A and session B.
+        emit(
+            "wire.ws.outbound",
+            json!({"role": "foreground", "conn_id": "fg-1", "method": "prompt.submit", "frame": {
+                "jsonrpc": "2.0", "id": 1, "method": "prompt.submit",
+                "params": {"session_id": "sess-a", "text": "session A prompt must stay out"}
+            }}),
+        );
+        emit(
+            "wire.ws.outbound",
+            json!({"role": "foreground", "conn_id": "fg-1", "method": "prompt.submit", "frame": {
+                "jsonrpc": "2.0", "id": 2, "method": "prompt.submit",
+                "params": {"session_id": "sess-b", "text": "session B target prompt"}
+            }}),
+        );
+        // Reused peek connection first inspects session A, then session B, then repeats session B's
+        // event (same session_id, replay_epoch, seq).
+        emit(
+            "wire.ws.inbound",
+            json!({"role": "peek", "conn_id": "peek-1", "frame": {
+                "jsonrpc": "2.0", "method": "event", "params": {
+                    "session_id": "sess-a", "replay_epoch": "ep-a", "seq": 1, "type": "tool.complete",
+                    "payload": {"name": "a_tool", "is_error": false, "result": "session A tool output"}
+                }
+            }}),
+        );
+        let sess_b_tool = json!({
+            "jsonrpc": "2.0", "method": "event", "params": {
+                "session_id": "sess-b", "replay_epoch": "ep-b", "seq": 5, "type": "tool.complete",
+                "payload": {"name": "b_tool", "tool_id": "tb-1", "is_error": false, "result": "B_REPEATED_RESULT"}
+            }
+        });
+        emit(
+            "wire.ws.inbound",
+            json!({"role": "peek", "conn_id": "peek-1", "frame": sess_b_tool}),
+        );
+        // Seq 5: repeated session B event selected by itself.
+        emit(
+            "wire.ws.inbound",
+            json!({"role": "peek", "conn_id": "peek-1", "frame": sess_b_tool}),
+        );
+
+        fs::write(
+            dir.join("manifest.json"),
+            json!({
+                "schema_version": 1, "flight_id": ID, "command": "talaria", "mode": "full",
+                "started_at_ms": 1000, "ended_at_ms": 1000 + seq, "terminal": {"cols": 80, "rows": 24},
+                "app_name": "talaria", "app_version": "0.9.5", "exit_code": 0,
+                "pinned": false, "pin_reasons": [], "dropped_events": 0, "event_count": seq,
+                "first_error_seq": null, "marks": []
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let cases = export(
+            root.path(),
+            ID,
+            &out.path().join("reused-peek.jsonl"),
+            &["--from-seq", "5", "--to-seq", "5"],
+        );
+        assert_eq!(cases.len(), 1);
+        let serialized = cases[0].to_string();
+        assert!(
+            serialized.contains("session B target prompt"),
+            "{serialized}"
+        );
+        assert!(serialized.contains("b_tool"), "{serialized}");
+        assert!(serialized.contains("B_REPEATED_RESULT"), "{serialized}");
+        assert!(
+            !serialized.contains("session A prompt must stay out"),
+            "session A leaked: {serialized}"
+        );
+        assert!(
+            !serialized.contains("a_tool"),
+            "session A tool leaked: {serialized}"
+        );
+        assert_eq!(
+            cases[0]["observed_tool_trajectory"]
+                .as_array()
+                .map(Vec::len),
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn to_eval_foreground_turn_keeps_event_first_seen_on_peek() {
+        let root = TempDir::new().unwrap();
+        let out = TempDir::new().unwrap();
+        let dir = root.path().join(ID);
+        fs::create_dir_all(&dir).unwrap();
+        let mut file = File::create(dir.join("events.jsonl")).unwrap();
+        let mut seq = 0u64;
+        let mut emit = |name: &str, attrs: Value| {
+            seq += 1;
+            let mut e = row(seq, name, None, attrs);
+            e["ts_ms"] = json!(1_000 + seq);
+            e["severity"] = json!("info");
+            writeln!(file, "{e}").unwrap();
+        };
+
+        let shared_tool_complete = json!({
+            "jsonrpc": "2.0", "method": "event", "params": {
+                "session_id": "sess-fg", "replay_epoch": "ep-fg", "seq": 7, "type": "tool.complete",
+                "payload": {"name": "fg_tool", "tool_id": "t-fg", "is_error": false, "result": "FG_TOOL_OUTPUT"}
+            }
+        });
+        // Peek observes the event first before the foreground turn's own stream records it.
+        emit(
+            "wire.ws.inbound",
+            json!({"role": "peek", "conn_id": "peek-1", "frame": shared_tool_complete}),
+        );
+        emit(
+            "turn.started",
+            json!({"turn_id": "1", "session_id": "sess-fg"}),
+        );
+        emit(
+            "wire.ws.outbound",
+            json!({"role": "foreground", "conn_id": "fg-1", "method": "prompt.submit", "frame": {
+                "jsonrpc": "2.0", "id": 1, "method": "prompt.submit",
+                "params": {"session_id": "sess-fg", "text": "foreground question"}
+            }}),
+        );
+        emit(
+            "wire.ws.inbound",
+            json!({"role": "foreground", "conn_id": "fg-1", "frame": {
+                "jsonrpc": "2.0", "method": "event", "params": {
+                    "session_id": "sess-fg", "replay_epoch": "ep-fg", "seq": 6, "type": "tool.start",
+                    "payload": {"name": "fg_tool", "tool_id": "t-fg", "args": {"path": "README.md"}}
+                }
+            }}),
+        );
+        emit(
+            "wire.ws.inbound",
+            json!({"role": "foreground", "conn_id": "fg-1", "frame": shared_tool_complete}),
+        );
+        emit(
+            "wire.ws.inbound",
+            json!({"role": "foreground", "conn_id": "fg-1", "frame": {
+                "jsonrpc": "2.0", "method": "event", "params": {
+                    "session_id": "sess-fg", "replay_epoch": "ep-fg", "seq": 8, "type": "message.complete",
+                    "payload": {"text": "foreground answer", "status": "complete", "outcome": "completed"}
+                }
+            }}),
+        );
+        emit(
+            "turn.settled",
+            json!({"turn_id": "1", "session_id": "sess-fg"}),
+        );
+
+        fs::write(
+            dir.join("manifest.json"),
+            json!({
+                "schema_version": 1, "flight_id": ID, "command": "talaria", "mode": "full",
+                "started_at_ms": 1000, "ended_at_ms": 1000 + seq, "terminal": {"cols": 80, "rows": 24},
+                "app_name": "talaria", "app_version": "0.9.5", "exit_code": 0,
+                "pinned": false, "pin_reasons": [], "dropped_events": 0, "event_count": seq,
+                "first_error_seq": null, "marks": []
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let cases = export(
+            root.path(),
+            ID,
+            &out.path().join("fg-after-peek.jsonl"),
+            &["--turn", "1"],
+        );
+        assert_eq!(cases.len(), 1);
+        let tools = cases[0]["observed_tool_trajectory"].as_array().unwrap();
+        assert_eq!(tools.len(), 1, "{tools:?}");
+        assert_eq!(tools[0]["tool"], "fg_tool");
+        assert_eq!(tools[0]["completed"], true);
+        assert_eq!(tools[0]["result"], "FG_TOOL_OUTPUT");
+    }
+
+    #[test]
+    fn to_eval_unsessioned_peek_frame_not_attributed_to_later_session() {
+        let root = TempDir::new().unwrap();
+        let out = TempDir::new().unwrap();
+        let dir = root.path().join(ID);
+        fs::create_dir_all(&dir).unwrap();
+        let mut file = File::create(dir.join("events.jsonl")).unwrap();
+        let mut seq = 0u64;
+        let mut emit = |name: &str, attrs: Value| {
+            seq += 1;
+            let mut e = row(seq, name, None, attrs);
+            e["ts_ms"] = json!(1_000 + seq);
+            e["severity"] = json!("info");
+            writeln!(file, "{e}").unwrap();
+        };
+
+        emit(
+            "wire.ws.outbound",
+            json!({"role": "foreground", "conn_id": "fg-1", "method": "prompt.submit", "frame": {
+                "jsonrpc": "2.0", "id": 1, "method": "prompt.submit",
+                "params": {"session_id": "sess-a", "text": "session A prompt"}
+            }}),
+        );
+        emit(
+            "wire.ws.outbound",
+            json!({"role": "foreground", "conn_id": "fg-1", "method": "prompt.submit", "frame": {
+                "jsonrpc": "2.0", "id": 2, "method": "prompt.submit",
+                "params": {"session_id": "sess-b", "text": "session B prompt"}
+            }}),
+        );
+        // Reused peek connection: session A event, then an unsessioned frame on the same conn_id,
+        // then session B's anchor event.
+        emit(
+            "wire.ws.inbound",
+            json!({"role": "peek", "conn_id": "peek-1", "frame": {
+                "jsonrpc": "2.0", "method": "event", "params": {
+                    "session_id": "sess-a", "type": "tool.start",
+                    "payload": {"name": "a_only_tool"}
+                }
+            }}),
+        );
+        emit(
+            "wire.ws.inbound",
+            json!({"role": "peek", "conn_id": "peek-1", "frame": {
+                "jsonrpc": "2.0", "method": "event", "params": {
+                    "type": "tool.complete",
+                    "payload": {"name": "unsessioned_peek_tool", "is_error": false, "result": "UNSESSIONED_LEAK"}
+                }
+            }}),
+        );
+        emit(
+            "wire.ws.inbound",
+            json!({"role": "peek", "conn_id": "peek-1", "frame": {
+                "jsonrpc": "2.0", "method": "event", "params": {
+                    "session_id": "sess-b", "type": "tool.complete",
+                    "payload": {"name": "b_tool", "is_error": false, "result": "CLEAN_B_RESULT"}
+                }
+            }}),
+        );
+
+        fs::write(
+            dir.join("manifest.json"),
+            json!({
+                "schema_version": 1, "flight_id": ID, "command": "talaria", "mode": "full",
+                "started_at_ms": 1000, "ended_at_ms": 1000 + seq, "terminal": {"cols": 80, "rows": 24},
+                "app_name": "talaria", "app_version": "0.9.5", "exit_code": 0,
+                "pinned": false, "pin_reasons": [], "dropped_events": 0, "event_count": seq,
+                "first_error_seq": null, "marks": []
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let cases = export(
+            root.path(),
+            ID,
+            &out.path().join("unsessioned-peek.jsonl"),
+            &["--from-seq", "4", "--to-seq", "5"],
+        );
+        assert_eq!(cases.len(), 1);
+        let serialized = cases[0].to_string();
+        assert!(serialized.contains("session B prompt"), "{serialized}");
+        assert!(serialized.contains("b_tool"), "{serialized}");
+        assert!(serialized.contains("CLEAN_B_RESULT"), "{serialized}");
+        assert!(
+            !serialized.contains("unsessioned_peek_tool")
+                && !serialized.contains("UNSESSIONED_LEAK")
+                && !serialized.contains("session A prompt"),
+            "unsessioned peek frame leaked into session B: {serialized}"
+        );
+    }
+
+    #[test]
+    fn to_eval_late_replay_keeps_latest_cumulative_usage() {
+        let root = TempDir::new().unwrap();
+        let out = TempDir::new().unwrap();
+        let dir = root.path().join(ID);
+        fs::create_dir_all(&dir).unwrap();
+        let mut file = File::create(dir.join("events.jsonl")).unwrap();
+        let mut seq = 0u64;
+        let mut emit = |name: &str, attrs: Value| {
+            seq += 1;
+            let mut e = row(seq, name, None, attrs);
+            e["ts_ms"] = json!(1_000 + seq);
+            e["severity"] = json!("info");
+            writeln!(file, "{e}").unwrap();
+        };
+
+        emit(
+            "turn.started",
+            json!({"turn_id": "1", "session_id": "sess-1"}),
+        );
+        emit(
+            "wire.ws.outbound",
+            json!({"role": "foreground", "conn_id": "fg-1", "method": "prompt.submit", "frame": {
+                "jsonrpc": "2.0", "id": 1, "method": "prompt.submit",
+                "params": {"session_id": "sess-1", "text": "question"}
+            }}),
+        );
+        // Live event at gateway seq 12 arrives first.
+        emit(
+            "wire.ws.inbound",
+            json!({"role": "foreground", "conn_id": "fg-1", "frame": {
+                "jsonrpc": "2.0", "method": "event", "params": {
+                    "session_id": "sess-1", "replay_epoch": "ep-1", "seq": 12, "type": "message.complete",
+                    "payload": {
+                        "text": "latest answer", "status": "complete", "outcome": "completed",
+                        "usage": {"total": 60, "cost_usd": 0.60, "model": "claude-sonnet"}
+                    }
+                }
+            }}),
+        );
+        // Late session.events.since replay delivers older seq 10 and duplicate seq 12.
+        emit(
+            "wire.ws.inbound",
+            json!({"role": "foreground", "conn_id": "fg-1", "method": "session.events.since", "frame": {
+                "jsonrpc": "2.0", "id": 2, "result": {
+                    "session_id": "sess-1", "replay_epoch": "ep-1",
+                    "truncated": false, "snapshot_required": false,
+                    "events": [
+                        {
+                            "type": "message.complete", "session_id": "sess-1", "replay_epoch": "ep-1", "seq": 10,
+                            "payload": {
+                                "text": "older answer", "status": "complete", "outcome": "completed",
+                                "usage": {"total": 30, "cost_usd": 0.30, "model": "claude-sonnet"}
+                            }
+                        },
+                        {
+                            "type": "message.complete", "session_id": "sess-1", "replay_epoch": "ep-1", "seq": 12,
+                            "payload": {
+                                "text": "latest answer", "status": "complete", "outcome": "completed",
+                                "usage": {"total": 60, "cost_usd": 0.60, "model": "claude-sonnet"}
+                            }
+                        }
+                    ]
+                }
+            }}),
+        );
+        emit(
+            "turn.settled",
+            json!({"turn_id": "1", "session_id": "sess-1"}),
+        );
+
+        fs::write(
+            dir.join("manifest.json"),
+            json!({
+                "schema_version": 1, "flight_id": ID, "command": "talaria", "mode": "full",
+                "started_at_ms": 1000, "ended_at_ms": 1000 + seq, "terminal": {"cols": 80, "rows": 24},
+                "app_name": "talaria", "app_version": "0.9.5", "exit_code": 0,
+                "pinned": false, "pin_reasons": [], "dropped_events": 0, "event_count": seq,
+                "first_error_seq": null, "marks": []
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let cases = export(
+            root.path(),
+            ID,
+            &out.path().join("late-replay.jsonl"),
+            &["--turn", "1"],
+        );
+        assert_eq!(cases.len(), 1);
+        assert_eq!(cases[0]["observed_outcome"]["total_tokens"], 60);
+        assert_eq!(cases[0]["observed_outcome"]["cost_usd"], 0.6);
+        assert_eq!(cases[0]["observed_outcome"]["reply"], "latest answer");
+    }
+
+    #[test]
+    fn diff_late_replay_does_not_roll_usage_backward() {
+        let root = TempDir::new().unwrap();
+        let id_c = "00000000000000000000000000000003";
+
+        let write_flight = |id: &str, events: Vec<(&str, Value)>| {
+            let dir = root.path().join(id);
+            fs::create_dir_all(&dir).unwrap();
+            let mut file = File::create(dir.join("events.jsonl")).unwrap();
+            let mut seq = 0u64;
+            for (name, attrs) in events {
+                seq += 1;
+                let mut e = row(seq, name, None, attrs);
+                e["ts_ms"] = json!(1_000 + seq);
+                e["severity"] = json!("info");
+                writeln!(file, "{e}").unwrap();
+            }
+            fs::write(
+                dir.join("manifest.json"),
+                json!({
+                    "schema_version": 1, "flight_id": id, "command": "talaria", "mode": "full",
+                    "started_at_ms": 1000, "ended_at_ms": 1000 + seq, "terminal": {"cols": 80, "rows": 24},
+                    "app_name": "talaria", "app_version": "0.9.5", "exit_code": 0,
+                    "pinned": false, "pin_reasons": [], "dropped_events": 0, "event_count": seq,
+                    "first_error_seq": null, "marks": []
+                })
+                .to_string(),
+            )
+            .unwrap();
+        };
+
+        let ev10 = json!({
+            "type": "message.complete", "session_id": "sess-1", "replay_epoch": "ep-1", "seq": 10,
+            "payload": {"text": "t1", "status": "complete", "outcome": "completed", "usage": {"total": 30, "cost_usd": 0.30}}
+        });
+        let ev12 = json!({
+            "type": "message.complete", "session_id": "sess-1", "replay_epoch": "ep-1", "seq": 12,
+            "payload": {"text": "t2", "status": "complete", "outcome": "completed", "usage": {"total": 60, "cost_usd": 0.60}}
+        });
+
+        // Flight A: ordinary delivery (seq 10 then seq 12).
+        write_flight(
+            ID,
+            vec![
+                (
+                    "wire.ws.inbound",
+                    json!({"frame": {"jsonrpc": "2.0", "method": "event", "params": ev10}}),
+                ),
+                (
+                    "wire.ws.inbound",
+                    json!({"frame": {"jsonrpc": "2.0", "method": "event", "params": ev12}}),
+                ),
+            ],
+        );
+
+        // Flight B: live seq 12, then late recovery replay of seq 10 and seq 12.
+        write_flight(
+            OTHER,
+            vec![
+                (
+                    "wire.ws.inbound",
+                    json!({"frame": {"jsonrpc": "2.0", "method": "event", "params": ev12}}),
+                ),
+                (
+                    "wire.ws.inbound",
+                    json!({"method": "session.events.since", "frame": {
+                        "jsonrpc": "2.0", "id": 9, "result": {
+                            "session_id": "sess-1", "replay_epoch": "ep-1",
+                            "truncated": false, "snapshot_required": false,
+                            "events": [ev10, ev12]
+                        }
+                    }}),
+                ),
+            ],
+        );
+
+        let diff = json_run(root.path(), &["diff", ID, OTHER, "--json"]);
+        assert_eq!(diff["flight_a"]["total_tokens"], 60);
+        assert_eq!(diff["flight_b"]["total_tokens"], 60);
+        assert_eq!(diff["deltas"]["total_tokens"], 0);
+        assert_eq!(diff["flight_a"]["cost_usd"], 0.6);
+        assert_eq!(diff["flight_b"]["cost_usd"], 0.6);
+        assert_eq!(diff["deltas"]["cost_usd"].as_f64(), Some(0.0));
+
+        // Flight C: new replay_epoch ep-2 restarts seq at 1 and supersedes ep-1 seq 12.
+        write_flight(
+            id_c,
+            vec![
+                (
+                    "wire.ws.inbound",
+                    json!({"frame": {"jsonrpc": "2.0", "method": "event", "params": ev12}}),
+                ),
+                (
+                    "wire.ws.inbound",
+                    json!({"frame": {"jsonrpc": "2.0", "method": "event", "params": {
+                        "type": "message.complete", "session_id": "sess-1", "replay_epoch": "ep-2", "seq": 1,
+                        "payload": {"text": "t3", "status": "complete", "outcome": "completed", "usage": {"total": 90, "cost_usd": 0.90}}
+                    }}}),
+                ),
+            ],
+        );
+        let epoch_diff = json_run(root.path(), &["diff", ID, id_c, "--json"]);
+        assert_eq!(epoch_diff["flight_b"]["total_tokens"], 90);
+        assert_eq!(epoch_diff["deltas"]["total_tokens"], 30);
+        assert_eq!(epoch_diff["flight_b"]["cost_usd"], 0.9);
+        assert_eq!(epoch_diff["deltas"]["cost_usd"], 0.3);
+    }
+
+    #[test]
+    fn diff_partial_usage_reports_unavailable() {
+        let root = TempDir::new().unwrap();
+
+        let write_two_sessions = |id: &str, s2_usage: Value| {
+            let dir = root.path().join(id);
+            fs::create_dir_all(&dir).unwrap();
+            let mut file = File::create(dir.join("events.jsonl")).unwrap();
+            let mut seq = 0u64;
+            let mut emit = |name: &str, attrs: Value| {
+                seq += 1;
+                let mut e = row(seq, name, None, attrs);
+                e["ts_ms"] = json!(1_000 + seq);
+                e["severity"] = json!("info");
+                writeln!(file, "{e}").unwrap();
+            };
+            emit(
+                "wire.ws.inbound",
+                json!({"frame": {"jsonrpc": "2.0", "method": "event", "params": {
+                    "session_id": "sess-1", "type": "message.complete",
+                    "payload": {
+                        "text": "s1", "status": "complete", "outcome": "completed",
+                        "usage": {"total": 0, "cost_usd": 0.0, "model": "claude-sonnet"}
+                    }
+                }}}),
+            );
+            emit(
+                "wire.ws.inbound",
+                json!({"frame": {"jsonrpc": "2.0", "method": "event", "params": {
+                    "session_id": "sess-2", "type": "message.complete",
+                    "payload": {
+                        "text": "s2", "status": "complete", "outcome": "completed",
+                        "usage": s2_usage
+                    }
+                }}}),
+            );
+            fs::write(
+                dir.join("manifest.json"),
+                json!({
+                    "schema_version": 1, "flight_id": id, "command": "talaria", "mode": "full",
+                    "started_at_ms": 1000, "ended_at_ms": 1000 + seq, "terminal": {"cols": 80, "rows": 24},
+                    "app_name": "talaria", "app_version": "0.9.5", "exit_code": 0,
+                    "pinned": false, "pin_reasons": [], "dropped_events": 0, "event_count": seq,
+                    "first_error_seq": null, "marks": []
+                })
+                .to_string(),
+            )
+            .unwrap();
+        };
+
+        // Flight A: both sessions measured at zero.
+        write_two_sessions(
+            ID,
+            json!({"total": 0, "cost_usd": 0.0, "model": "claude-sonnet"}),
+        );
+        // Flight B: sess-1 measured at zero, sess-2 reports only its model (no tokens/cost).
+        write_two_sessions(OTHER, json!({"model": "claude-sonnet"}));
+
+        let diff = json_run(root.path(), &["diff", ID, OTHER, "--json"]);
+        assert_eq!(diff["flight_a"]["total_tokens"], 0);
+        assert_eq!(diff["flight_a"]["cost_usd"].as_f64(), Some(0.0));
+        assert!(
+            diff["flight_b"]["total_tokens"].is_null(),
+            "partial flight reported tokens instead of null: {diff}"
+        );
+        assert!(
+            diff["flight_b"]["cost_usd"].is_null(),
+            "partial flight reported cost instead of null: {diff}"
+        );
+        assert!(diff["deltas"]["total_tokens"].is_null());
+        assert!(diff["deltas"]["cost_usd"].is_null());
+
+        let md = String::from_utf8(run(root.path(), &["diff", ID, OTHER])).unwrap();
+        assert!(md.contains("| Total tokens | 0 | - | - |"), "{md}");
+        assert!(md.contains("| Cost (USD) | 0 | - | - |"), "{md}");
+    }
+
+    #[test]
+    fn diff_attributes_batch_errors_to_failing_member() {
+        let root = TempDir::new().unwrap();
+        let id_c = "00000000000000000000000000000003";
+
+        let tool_start = json!({
+            "jsonrpc": "2.0", "method": "event", "params": {
+                "session_id": "sess-1", "type": "tool.start",
+                "payload": {"name": "read_file", "args": {"path": "README.md"}}
+            }
+        });
+        let rpc_err = json!({
+            "jsonrpc": "2.0", "id": 7,
+            "error": {"code": -32000, "message": "gateway failure"}
+        });
+
+        let write_rows = |id: &str, rows: Vec<(&str, &str, Value)>| {
+            let dir = root.path().join(id);
+            fs::create_dir_all(&dir).unwrap();
+            let mut file = File::create(dir.join("events.jsonl")).unwrap();
+            let mut seq = 0u64;
+            for (name, severity, attrs) in rows {
+                seq += 1;
+                let mut e = row(seq, name, None, attrs);
+                e["ts_ms"] = json!(1_000 + seq);
+                e["severity"] = json!(severity);
+                writeln!(file, "{e}").unwrap();
+            }
+            fs::write(
+                dir.join("manifest.json"),
+                json!({
+                    "schema_version": 1, "flight_id": id, "command": "talaria", "mode": "full",
+                    "started_at_ms": 1000, "ended_at_ms": 1000 + seq, "terminal": {"cols": 80, "rows": 24},
+                    "app_name": "talaria", "app_version": "0.9.5", "exit_code": 0,
+                    "pinned": false, "pin_reasons": [], "dropped_events": 0, "event_count": seq,
+                    "first_error_seq": null, "marks": []
+                })
+                .to_string(),
+            )
+            .unwrap();
+        };
+
+        // Flight A: separate rows (tool.start info + rpc error).
+        write_rows(
+            ID,
+            vec![
+                ("wire.ws.inbound", "info", json!({"frame": tool_start})),
+                ("wire.ws.inbound", "error", json!({"frame": rpc_err})),
+            ],
+        );
+        // Flight B: single batch row marked Severity::Error by recorder because of the error reply.
+        write_rows(
+            OTHER,
+            vec![(
+                "wire.ws.inbound",
+                "error",
+                json!({"frame_type": "batch", "frame": [tool_start, rpc_err]}),
+            )],
+        );
+
+        let diff = json_run(root.path(), &["diff", ID, OTHER, "--json"]);
+        assert_eq!(diff["flight_a"]["errors"], 1);
+        assert_eq!(diff["flight_b"]["errors"], 1);
+        assert_eq!(diff["deltas"]["errors"], 0);
+        assert!(
+            diff["first_divergence"].is_null(),
+            "batch error tainted successful sibling tool.start: {diff}"
+        );
+
+        // Flight C: unattributed row-level error (no failing frame in batch) counts once as its
+        // own step without tainting the successful tool.start step.
+        write_rows(
+            id_c,
+            vec![(
+                "wire.ws.inbound",
+                "error",
+                json!({"frame_type": "batch", "frame": [tool_start]}),
+            )],
+        );
+        let unattr = json_run(root.path(), &["diff", ID, id_c, "--json"]);
+        assert_eq!(unattr["flight_b"]["errors"], 1);
+        assert!(
+            unattr["first_divergence"].is_null(),
+            "unattributed row error should emit one wire.ws.inbound error step after tool.start: {unattr}"
+        );
+    }
+
+    #[test]
+    fn scrubbed_fallback_drops_unknown_vocabulary() {
+        let root = TempDir::new().unwrap();
+        let id_c = "00000000000000000000000000000003";
+
+        let write_scrubbed_rows = |id: &str, rows: Vec<Value>| {
+            let dir = root.path().join(id);
+            fs::create_dir_all(&dir).unwrap();
+            let mut file = File::create(dir.join("events.jsonl")).unwrap();
+            let count = rows.len() as u64;
+            for r in rows {
+                writeln!(file, "{r}").unwrap();
+            }
+            fs::write(
+                dir.join("manifest.json"),
+                json!({
+                    "schema_version": 1, "flight_id": id, "command": "talaria", "mode": "full",
+                    "started_at_ms": 1000, "ended_at_ms": 1000 + count, "terminal": {"cols": 80, "rows": 24},
+                    "app_name": "talaria", "app_version": "0.9.5", "exit_code": 0,
+                    "pinned": false, "pin_reasons": [], "dropped_events": 0, "event_count": count,
+                    "first_error_seq": null, "marks": []
+                })
+                .to_string(),
+            )
+            .unwrap();
+        };
+
+        // Scrubbed rows (no notices/blob_refs) carrying free-form strings outside recorder vocabulary.
+        write_scrubbed_rows(
+            ID,
+            vec![
+                json!({
+                    "seq": 1, "ts_ms": 1001, "event_name": "app.message", "severity": "info",
+                    "attrs": {
+                        "message_kind": "tool.start",
+                        "action": "freeform-action-alpha",
+                        "reason": "startup",
+                        "overlay": "freeform-overlay-alpha",
+                        "error_kind": "freeform-error-alpha"
+                    },
+                    "effects": ["freeform-effect-alpha"], "errors": []
+                }),
+                json!({
+                    "seq": 2, "ts_ms": 1002, "event_name": "custom.freeform.alpha", "severity": "info",
+                    "attrs": {"message_kind": "freeform-kind-alpha", "reason": "heartbeat_timeout"},
+                    "effects": [], "errors": []
+                }),
+            ],
+        );
+        write_scrubbed_rows(
+            OTHER,
+            vec![
+                json!({
+                    "seq": 1, "ts_ms": 1001, "event_name": "app.message", "severity": "info",
+                    "attrs": {
+                        "message_kind": "tool.start",
+                        "action": "freeform-action-beta",
+                        "reason": "resize",
+                        "overlay": "freeform-overlay-beta",
+                        "error_kind": "freeform-error-beta"
+                    },
+                    "effects": ["freeform-effect-beta"], "errors": []
+                }),
+                json!({
+                    "seq": 2, "ts_ms": 1002, "event_name": "custom.freeform.beta", "severity": "info",
+                    "attrs": {"message_kind": "freeform-kind-beta", "reason": "normal_exit"},
+                    "effects": [], "errors": []
+                }),
+            ],
+        );
+        write_scrubbed_rows(
+            id_c,
+            vec![
+                json!({
+                    "seq": 1, "ts_ms": 1001, "event_name": "app.message", "severity": "info",
+                    "attrs": {"message_kind": "thinking.delta"},
+                    "effects": [], "errors": []
+                }),
+                json!({
+                    "seq": 2, "ts_ms": 1002, "event_name": "custom.freeform.gamma", "severity": "info",
+                    "attrs": {},
+                    "effects": [], "errors": []
+                }),
+            ],
+        );
+
+        let diff_json = json_run(root.path(), &["diff", ID, OTHER, "--json"]);
+        let diff_md = String::from_utf8(run(root.path(), &["diff", ID, OTHER])).unwrap();
+        assert!(
+            diff_json["first_divergence"].is_null(),
+            "free-form scrubbed values must be dropped before comparison: {diff_json}"
+        );
+        for leaked in [
+            "freeform-action-alpha",
+            "freeform-action-beta",
+            "freeform-overlay-alpha",
+            "freeform-error-alpha",
+            "freeform-effect-alpha",
+            "freeform-kind-alpha",
+            "custom.freeform.alpha",
+            "custom.freeform.beta",
+        ] {
+            assert!(!diff_json.to_string().contains(leaked), "leaked {leaked}");
+            assert!(!diff_md.contains(leaked), "leaked {leaked} in markdown");
+        }
+
+        // Valid allowlisted vocabulary (tool.start vs thinking.delta) is still preserved.
+        let valid_diff = json_run(root.path(), &["diff", ID, id_c, "--json"]);
+        assert_eq!(
+            valid_diff["first_divergence"]["a"]["message_kind"],
+            "tool.start"
+        );
+        assert_eq!(
+            valid_diff["first_divergence"]["b"]["message_kind"],
+            "thinking.delta"
+        );
     }
 }

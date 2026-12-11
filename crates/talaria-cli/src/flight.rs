@@ -1,6 +1,8 @@
 //! Dispatch local inspection before the session or any runtime recorder is started.
 use crate::{
-    flight_allowlist::TALARIA_SCRUB_ALLOWLIST,
+    flight_allowlist::{
+        TALARIA_SCRUB_ALLOWLIST, known_event_name, scrubbed_effect_allowed, scrubbed_value_allowed,
+    },
     flight_diff,
     flight_eval::{self, EvalOptions},
     flight_fork::{self, ForkOptions},
@@ -481,7 +483,7 @@ fn project_scrubbed_attrs(event_name: &str, raw: &Value) -> Value {
     }
     for &key in SCRUBBED_STRING_KEYS {
         if let Some(val) = obj.get(key).and_then(Value::as_str)
-            && !val.is_empty()
+            && scrubbed_value_allowed(event_name, key, val)
         {
             out.insert(key.to_owned(), Value::String(val.to_owned()));
         }
@@ -501,7 +503,7 @@ fn project_scrubbed_attrs(event_name: &str, raw: &Value) -> Value {
     Value::Object(out)
 }
 
-fn project_scrubbed_error(raw: &Value) -> Option<Value> {
+fn project_scrubbed_error(event_name: &str, raw: &Value) -> Option<Value> {
     let obj = raw.as_object()?;
     let mut out = serde_json::Map::new();
     for key in ["code", "status", "line", "column", "span_id"] {
@@ -509,7 +511,11 @@ fn project_scrubbed_error(raw: &Value) -> Option<Value> {
             out.insert(key.to_owned(), val.clone());
         }
     }
-    if let Some(kind) = obj.get("kind").and_then(Value::as_str) {
+    if let Some(kind) = obj
+        .get("kind")
+        .and_then(Value::as_str)
+        .filter(|kind| scrubbed_value_allowed(event_name, "error_kind", kind))
+    {
         out.insert("kind".to_owned(), Value::String(kind.to_owned()));
     }
     if let Some(stack) = obj.get("stack").and_then(Value::as_array) {
@@ -532,26 +538,38 @@ fn project_scrubbed_error(raw: &Value) -> Option<Value> {
 
 impl From<ScrubbedEventRow> for EventRecord {
     fn from(row: ScrubbedEventRow) -> Self {
-        let attrs = project_scrubbed_attrs(&row.event_name, &row.attrs);
-        let effects = row.effects.into_iter().filter(|v| v.is_string()).collect();
+        let event_name = if known_event_name(&row.event_name) {
+            row.event_name
+        } else {
+            "unknown".to_owned()
+        };
+        let attrs = project_scrubbed_attrs(&event_name, &row.attrs);
+        let effects = row
+            .effects
+            .into_iter()
+            .filter(|v| v.as_str().is_some_and(scrubbed_effect_allowed))
+            .collect();
         let errors = row
             .errors
             .iter()
-            .filter_map(project_scrubbed_error)
+            .filter_map(|err| project_scrubbed_error(&event_name, err))
             .collect();
+        let request_id = row.request_id.filter(|id| {
+            id.len() == 64 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        });
         Self {
             seq: row.seq,
             ts_ms: row.ts_ms,
             cause_seq: row.cause_seq,
             span_id: row.span_id,
-            event_name: row.event_name,
+            event_name,
             severity: row.severity,
             attrs,
             effects,
             notices: Vec::new(),
             errors,
             blob_refs: Vec::new(),
-            request_id: row.request_id,
+            request_id,
         }
     }
 }
@@ -608,16 +626,6 @@ pub(crate) fn open_structural_recording(
     ))
 }
 
-/// Whether a recorded wire event carried a raw frame (inline or blob-referenced) before
-/// replay deduplication.
-pub(crate) fn event_had_wire_payload(event: &EventRecord) -> bool {
-    event
-        .attrs
-        .get("frame")
-        .is_some_and(|v| v.is_object() || v.is_array())
-        || !event.blob_refs.is_empty()
-}
-
 pub(crate) fn jsonrpc_id_key(id: Option<&Value>) -> Option<String> {
     match id? {
         Value::String(text) if !text.is_empty() => Some(format!("s:{text}")),
@@ -654,11 +662,19 @@ fn push_unpacked_frames(raw: Value, out: &mut Vec<Value>) {
     }
 }
 
-fn dedup_stream_event(frame: &Value, seen: &mut HashSet<(String, String, u64)>) -> bool {
-    let Some(params) = frame.get("params") else {
-        return true;
-    };
-    let sid = params
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct StreamKey {
+    pub session_id: String,
+    pub replay_epoch: String,
+    pub seq: u64,
+}
+
+pub(crate) fn stream_key(frame: &Value) -> Option<StreamKey> {
+    if frame.get("method").and_then(Value::as_str) != Some("event") {
+        return None;
+    }
+    let params = frame.get("params")?;
+    let session_id = params
         .get("session_id")
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
@@ -667,31 +683,80 @@ fn dedup_stream_event(frame: &Value, seen: &mut HashSet<(String, String, u64)>) 
                 .pointer("/payload/session_id")
                 .and_then(Value::as_str)
                 .filter(|s| !s.is_empty())
-        });
-    let epoch = params
+        })?;
+    let replay_epoch = params
         .get("replay_epoch")
         .and_then(Value::as_str)
-        .filter(|s| !s.is_empty());
-    let seq = params.get("seq").and_then(Value::as_u64);
-    match (sid, epoch, seq) {
-        (Some(sid), Some(epoch), Some(seq)) => seen.insert((sid.to_owned(), epoch.to_owned(), seq)),
-        _ => true,
+        .filter(|s| !s.is_empty())?;
+    let seq = params.get("seq").and_then(Value::as_u64)?;
+    Some(StreamKey {
+        session_id: session_id.to_owned(),
+        replay_epoch: replay_epoch.to_owned(),
+        seq,
+    })
+}
+
+/// Per-command replay deduplicator applied only after anchor and scope admission.
+#[derive(Debug, Default)]
+pub(crate) struct ReplayFilter(HashSet<StreamKey>);
+
+impl ReplayFilter {
+    pub(crate) fn admit(&mut self, frame: &Value) -> bool {
+        match stream_key(frame) {
+            Some(key) => self.0.insert(key),
+            None => true,
+        }
     }
 }
 
-/// Resolve every recorded wire frame across `recording.events` in arrival order:
+/// Whether a single decoded wire frame carries an error status of its own.
+pub(crate) fn frame_is_error(frame: &Value) -> bool {
+    if frame.get("error").is_some_and(|v| !v.is_null()) {
+        return true;
+    }
+    if frame.get("method").and_then(Value::as_str) != Some("event") {
+        return false;
+    }
+    let Some(params) = frame.get("params") else {
+        return false;
+    };
+    let kind = params.get("type").and_then(Value::as_str);
+    let payload = params.get("payload").unwrap_or(&Value::Null);
+    match kind {
+        Some("tool.complete") => payload.get("is_error").and_then(Value::as_bool) == Some(true),
+        Some("message.complete") => {
+            payload.get("status").and_then(Value::as_str) == Some("error")
+                || payload.get("outcome").and_then(Value::as_str) == Some("failed")
+        }
+        Some("error") => true,
+        _ => false,
+    }
+}
+
+pub(crate) fn row_has_error(event: &EventRecord) -> bool {
+    matches!(event.severity, Severity::Error | Severity::Fatal)
+        || !event.errors.is_empty()
+        || event.attrs.get("error_kind").is_some()
+}
+
+/// True when a recorded row carries a row-level error that no individual frame accounts for.
+pub(crate) fn unattributed_row_error(event: &EventRecord, frames: &[Value]) -> bool {
+    row_has_error(event) && !frames.iter().any(frame_is_error)
+}
+
+/// Resolve every recorded wire frame across `recording.events` in arrival order without deleting
+/// any frame:
 /// - reads inline objects and JSON-RPC batch arrays from `attrs["frame"]`;
 /// - verifies SHA-256 digests via `flight_recorder::blobs::read` for blob-backed objects and
 ///   batch arrays;
 /// - unpacks nested gateway events inside `session.events.since` replies (when not truncated or
-///   requiring a snapshot);
-/// - deduplicates inbound gateway events across live delivery, batches, and replay windows by
-///   `(session_id, replay_epoch, seq)`.
+///   requiring a snapshot).
+///
+/// Commands apply [`ReplayFilter`] only after anchor and scope selection.
 pub(crate) fn resolve_recording_frames(
     recording: &Recording,
 ) -> Result<Vec<Vec<Value>>, FlightCmdError> {
     let blobs_dir = recording.dir.join("blobs");
-    let mut seen_stream_events: HashSet<(String, String, u64)> = HashSet::new();
     let mut since_req_sessions: HashMap<(String, String), String> = HashMap::new();
     let mut resolved = Vec::with_capacity(recording.events.len());
 
@@ -800,20 +865,12 @@ pub(crate) fn resolve_recording_frames(
                         "method": "event",
                         "params": Value::Object(obj),
                     });
-                    if dedup_stream_event(&wrapped, &mut seen_stream_events) {
-                        unpacked.push(wrapped);
-                    }
+                    unpacked.push(wrapped);
                 }
                 continue;
             }
 
-            if frame.get("method").and_then(Value::as_str) == Some("event") {
-                if dedup_stream_event(&frame, &mut seen_stream_events) {
-                    unpacked.push(frame);
-                }
-            } else {
-                unpacked.push(frame);
-            }
+            unpacked.push(frame);
         }
         resolved.push(unpacked);
     }
@@ -1204,5 +1261,218 @@ pub fn run(args: &[String]) -> ExitCode {
             eprintln!("talaria flight: {}", crate::terminal_text(&e.to_string()));
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::flight_allowlist::vocabulary_audit;
+    use flate2::read::GzDecoder;
+    use flight_recorder::{FlightMode, Geometry};
+
+    fn test_manifest(event_count: u64) -> Manifest {
+        Manifest {
+            schema_version: 1,
+            flight_id: "00000000000000000000000000000001".into(),
+            parent_flight_id: None,
+            seat: None,
+            command: "talaria".into(),
+            mode: FlightMode::Full,
+            started_at_ms: 1_000,
+            ended_at_ms: Some(2_000),
+            app_name: "talaria".into(),
+            app_version: "0.9.5".into(),
+            git_commit: None,
+            terminal: Geometry::default(),
+            exit_code: Some(0),
+            pinned: false,
+            pin_reasons: vec![],
+            dropped_events: 0,
+            event_count,
+            first_error_seq: None,
+            marks: vec![],
+        }
+    }
+
+    fn record(
+        seq: u64,
+        event_name: &str,
+        attrs: Value,
+        effects: Vec<Value>,
+        errors: Vec<Value>,
+    ) -> EventRecord {
+        EventRecord {
+            seq,
+            ts_ms: 1_000 + seq,
+            cause_seq: None,
+            span_id: None,
+            event_name: event_name.into(),
+            severity: Severity::Info,
+            attrs,
+            effects,
+            notices: vec![],
+            errors,
+            blob_refs: vec![],
+            request_id: None,
+        }
+    }
+
+    #[test]
+    fn scrubbed_vocabulary_is_subset_of_recorder_scrub() {
+        let audit = vocabulary_audit();
+        let mut events = Vec::new();
+        let mut seq = 0u64;
+        let mut push = |name: &str, attrs: Value, effects: Vec<Value>, errors: Vec<Value>| {
+            seq += 1;
+            events.push(record(seq, name, attrs, effects, errors));
+        };
+
+        for &name in &audit.event_names {
+            push(name, json!({}), vec![], vec![]);
+        }
+        for (key, values) in [
+            ("action", &audit.actions),
+            ("message_kind", &audit.message_kinds),
+            ("overlay", &audit.overlays),
+            ("error_kind", &audit.error_kinds),
+            ("role", &audit.roles),
+            ("kind", &audit.kinds),
+            ("outcome", &audit.outcomes),
+            ("level", &audit.levels),
+            ("signal", &audit.signals),
+        ] {
+            for &value in values {
+                push("app.message", json!({ key: value }), vec![], vec![]);
+            }
+        }
+        for (event_name, values) in [
+            ("screen.keyframe", &audit.screen_reasons),
+            ("wire.ws.disconnect", &audit.disconnect_reasons),
+            ("proc.stop", &audit.stop_reasons),
+        ] {
+            for &reason in values {
+                push(event_name, json!({ "reason": reason }), vec![], vec![]);
+            }
+        }
+        for &effect in &audit.effect_kinds {
+            push("app.message", json!({}), vec![json!(effect)], vec![]);
+        }
+        for &err_kind in &audit.error_kinds {
+            push(
+                "app.message",
+                json!({}),
+                vec![],
+                vec![json!({ "kind": err_kind })],
+            );
+        }
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let manifest = test_manifest(events.len() as u64);
+        let mut gz = Vec::new();
+        scrub::write_bundle(
+            dir.path(),
+            &manifest,
+            &events,
+            false,
+            true,
+            &TALARIA_SCRUB_ALLOWLIST,
+            &mut gz,
+        )
+        .expect("write scrubbed bundle");
+
+        let bundle: Value = serde_json::from_reader(GzDecoder::new(gz.as_slice())).unwrap();
+        let scrubbed_events = bundle["events"].as_array().unwrap();
+        assert_eq!(scrubbed_events.len(), events.len());
+
+        for (orig, scrubbed) in events.iter().zip(scrubbed_events.iter()) {
+            assert_eq!(
+                scrubbed["event_name"].as_str(),
+                Some(orig.event_name.as_str()),
+                "event_name {} was not accepted by flight-recorder scrub",
+                orig.event_name
+            );
+            if let Some(orig_attrs) = orig.attrs.as_object() {
+                for (k, v) in orig_attrs {
+                    assert_eq!(
+                        scrubbed["attrs"].get(k),
+                        Some(v),
+                        "attr {k}={v} on {} was not accepted by flight-recorder scrub",
+                        orig.event_name
+                    );
+                }
+            }
+            if !orig.effects.is_empty() {
+                assert_eq!(
+                    scrubbed["effects"].as_array().map(Vec::as_slice),
+                    Some(orig.effects.as_slice()),
+                    "effect {:?} was not accepted by flight-recorder scrub",
+                    orig.effects
+                );
+            }
+            if !orig.errors.is_empty() {
+                assert_eq!(
+                    scrubbed["errors"].as_array().map(Vec::as_slice),
+                    Some(orig.errors.as_slice()),
+                    "error {:?} was not accepted by flight-recorder scrub",
+                    orig.errors
+                );
+            }
+        }
+
+        // Verify unknown / mismatched vocabulary entries are rejected by ScrubbedEventRow projection.
+        let crafted: ScrubbedEventRow = serde_json::from_value(json!({
+            "seq": 1,
+            "ts_ms": 1001,
+            "event_name": "freeform.custom.event",
+            "severity": "info",
+            "attrs": {
+                "message_kind": "freeform-secret-kind",
+                "action": "freeform-action",
+                "reason": "startup",
+                "overlay": "not-an-overlay",
+                "role": "not-a-role",
+                "kind": "not-a-kind",
+                "outcome": "not-an-outcome",
+                "level": "trace",
+                "signal": "SIGFOO",
+                "error_kind": "made_up_error"
+            },
+            "effects": ["not_an_effect", "submit"],
+            "errors": [{"kind": "made_up_error", "code": 42}],
+            "request_id": "raw-unhashed-secret-id"
+        }))
+        .unwrap();
+        let projected = EventRecord::from(crafted);
+        assert_eq!(projected.event_name, "unknown");
+        assert_eq!(projected.attrs, json!({}));
+        assert_eq!(projected.effects, vec![json!("submit")]);
+        assert_eq!(projected.errors, vec![json!({"code": 42})]);
+        assert!(projected.request_id.is_none());
+
+        // Event-specific reason gating: "heartbeat_timeout" is valid on wire.ws.disconnect,
+        // never on screen.keyframe or app.message.
+        assert!(scrubbed_value_allowed(
+            "wire.ws.disconnect",
+            "reason",
+            "heartbeat_timeout"
+        ));
+        assert!(!scrubbed_value_allowed(
+            "screen.keyframe",
+            "reason",
+            "heartbeat_timeout"
+        ));
+        assert!(!scrubbed_value_allowed("app.message", "reason", "startup"));
+        assert!(scrubbed_value_allowed(
+            "screen.keyframe",
+            "reason",
+            "startup"
+        ));
+        assert!(scrubbed_value_allowed("proc.stop", "reason", "timeout"));
+        assert!(!scrubbed_value_allowed(
+            "wire.ws.disconnect",
+            "reason",
+            "timeout"
+        ));
     }
 }

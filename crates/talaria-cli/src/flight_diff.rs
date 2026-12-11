@@ -8,13 +8,16 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use flight_recorder::{
-    EventRecord, Severity,
+    EventRecord,
     query::Recording,
     redact::{redact_json_value, redact_text},
 };
 use serde_json::{Value, json};
 
-use crate::flight::{FlightCmdError, event_had_wire_payload, resolve_recording_frames};
+use crate::flight::{
+    FlightCmdError, ReplayFilter, frame_is_error, resolve_recording_frames, row_has_error,
+    unattributed_row_error,
+};
 
 /// Deterministic structural comparison between two recordings.
 #[derive(Debug, Clone)]
@@ -176,12 +179,104 @@ impl StructuralStep {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Latest<T> {
+    pub value: T,
+    pub order: Option<(usize, u64)>,
+    pub authoritative: bool,
+}
+
+impl<T: Copy> Latest<T> {
+    fn update(slot: &mut Option<Self>, value: T, order: Option<(usize, u64)>, authoritative: bool) {
+        let replace = match *slot {
+            None => true,
+            Some(cur) => match (cur.order, order) {
+                (Some(cur_ord), Some(inc_ord)) => {
+                    inc_ord > cur_ord
+                        || (inc_ord == cur_ord && (authoritative || !cur.authoritative))
+                }
+                (None, Some(_)) => true,
+                (Some(_), None) => false,
+                (None, None) => authoritative || !cur.authoritative,
+            },
+        };
+        if replace {
+            *slot = Some(Self {
+                value,
+                order,
+                authoritative,
+            });
+        }
+    }
+}
+
 #[derive(Debug, Default)]
-struct SessionUsageState {
-    total_tokens: Option<u64>,
-    cost_usd: Option<f64>,
-    authoritative_tokens_in_turn: bool,
-    authoritative_cost_in_turn: bool,
+pub(crate) struct SessionUsageState {
+    pub tokens: Option<Latest<u64>>,
+    pub cost: Option<Latest<f64>>,
+    pub epochs: Vec<String>,
+}
+
+impl SessionUsageState {
+    pub(crate) fn start_new_turn(&mut self) {
+        if let Some(tokens) = self.tokens.as_mut()
+            && tokens.order.is_none()
+        {
+            tokens.authoritative = false;
+        }
+        if let Some(cost) = self.cost.as_mut()
+            && cost.order.is_none()
+        {
+            cost.authoritative = false;
+        }
+    }
+
+    pub(crate) fn record_epoch(&mut self, frame: &Value) {
+        if let Some(epoch) = frame
+            .pointer("/params/replay_epoch")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            && !self.epochs.iter().any(|e| e == epoch)
+        {
+            self.epochs.push(epoch.to_owned());
+        }
+    }
+
+    pub(crate) fn frame_order(&mut self, frame: &Value) -> Option<(usize, u64)> {
+        let params = frame.get("params")?;
+        let seq = params.get("seq").and_then(Value::as_u64)?;
+        let epoch = params
+            .get("replay_epoch")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("");
+        let epoch_idx = match self.epochs.iter().position(|e| e == epoch) {
+            Some(pos) => pos,
+            None => {
+                self.epochs.push(epoch.to_owned());
+                self.epochs.len() - 1
+            }
+        };
+        Some((epoch_idx, seq))
+    }
+
+    pub(crate) fn observe(&mut self, frame: &Value, usage: &UsageReading) {
+        let order = self.frame_order(frame);
+        if let Some(tokens) = usage.total_tokens {
+            Latest::update(&mut self.tokens, tokens, order, usage.authoritative);
+        }
+        if let Some(cost) = usage.cost_usd {
+            Latest::update(&mut self.cost, round_cost(cost), order, usage.authoritative);
+        }
+    }
+
+    pub(crate) fn total_tokens(&self) -> Option<u64> {
+        self.tokens.map(|latest| latest.value)
+    }
+
+    pub(crate) fn cost_usd(&self) -> Option<f64> {
+        self.cost.map(|latest| latest.value)
+    }
 }
 
 fn usage_session_key(event: &EventRecord, frame: &Value) -> String {
@@ -228,6 +323,7 @@ struct FlightProfile {
 impl FlightProfile {
     fn from_recording(recording: &Recording) -> Result<Self, FlightCmdError> {
         let resolved_frames = resolve_recording_frames(recording)?;
+        let mut replay_filter = ReplayFilter::default();
         let mut current_turn = 0u64;
         let mut turn_count = 0u64;
         let mut error_count = 0u64;
@@ -236,6 +332,35 @@ impl FlightProfile {
         let mut providers = Vec::new();
         let mut tools = Vec::new();
         let mut steps = Vec::new();
+
+        fn push_step(
+            step: StructuralStep,
+            error_count: &mut u64,
+            tools: &mut Vec<String>,
+            models: &mut Vec<String>,
+            providers: &mut Vec<String>,
+            steps: &mut Vec<StructuralStep>,
+        ) {
+            if step.is_error {
+                *error_count += 1;
+            }
+            if step.kind == "tool.start"
+                && let Some(tool) = &step.tool
+            {
+                tools.push(tool.clone());
+            }
+            if let Some(model) = &step.model
+                && !models.contains(model)
+            {
+                models.push(model.clone());
+            }
+            if let Some(provider) = &step.provider
+                && !providers.contains(provider)
+            {
+                providers.push(provider.clone());
+            }
+            steps.push(step);
+        }
 
         for (idx, event) in recording.events.iter().enumerate() {
             if event.event_name == "turn.started" {
@@ -253,112 +378,105 @@ impl FlightProfile {
                     .filter(|s| !s.is_empty())
                 {
                     if let Some(state) = per_session_usage.get_mut(sid) {
-                        state.authoritative_tokens_in_turn = false;
-                        state.authoritative_cost_in_turn = false;
+                        state.start_new_turn();
                     }
                 } else {
                     for state in per_session_usage.values_mut() {
-                        state.authoritative_tokens_in_turn = false;
-                        state.authoritative_cost_in_turn = false;
+                        state.start_new_turn();
                     }
                 }
             }
 
             let frames = &resolved_frames[idx];
-            let is_wire = matches!(
-                event.event_name.as_str(),
-                "wire.ws.inbound" | "wire.ws.outbound"
-            );
-            if is_wire && frames.is_empty() && event_had_wire_payload(event) {
-                // Every frame carried by this wire row was a deduplicated replay duplicate.
+            if frames.is_empty() {
+                push_step(
+                    extract_step(event, None, current_turn, row_has_error(event)),
+                    &mut error_count,
+                    &mut tools,
+                    &mut models,
+                    &mut providers,
+                    &mut steps,
+                );
                 continue;
             }
 
-            let step_frames: Vec<Option<&Value>> = if frames.is_empty() {
-                vec![None]
-            } else {
-                frames.iter().map(Some).collect()
-            };
-
-            for frame in step_frames {
+            for frame in frames {
+                if event.event_name == "wire.ws.inbound" && !replay_filter.admit(frame) {
+                    continue;
+                }
                 if event.event_name == "wire.ws.outbound"
-                    && let Some(frame) = frame
                     && frame.get("method").and_then(Value::as_str) == Some("prompt.submit")
                 {
                     let sid = usage_session_key(event, frame);
-                    if let Some(state) = per_session_usage.get_mut(&sid) {
-                        state.authoritative_tokens_in_turn = false;
-                        state.authoritative_cost_in_turn = false;
+                    if !sid.is_empty() {
+                        per_session_usage.entry(sid).or_default().start_new_turn();
                     }
                 }
-                let step = extract_step(event, frame, current_turn);
-                if step.is_error {
-                    error_count += 1;
-                }
-                if step.kind == "tool.start"
-                    && let Some(tool) = &step.tool
+                if event.event_name == "wire.ws.inbound"
+                    && frame.get("method").and_then(Value::as_str) == Some("event")
                 {
-                    tools.push(tool.clone());
-                }
-                if let Some(model) = &step.model
-                    && !models.contains(model)
-                {
-                    models.push(model.clone());
-                }
-                if let Some(provider) = &step.provider
-                    && !providers.contains(provider)
-                {
-                    providers.push(provider.clone());
-                }
-                if let Some(frame) = frame
-                    && event.event_name == "wire.ws.inbound"
-                    && let Some(usage) = extract_usage_metrics_from_frame(frame)
-                {
+                    let event_type = frame.pointer("/params/type").and_then(Value::as_str);
                     let sid = usage_session_key(event, frame);
-                    let entry = per_session_usage.entry(sid).or_default();
-                    if let Some(tokens) = usage.total_tokens
-                        && (usage.authoritative || !entry.authoritative_tokens_in_turn)
-                    {
-                        entry.total_tokens = Some(tokens);
-                        if usage.authoritative {
-                            entry.authoritative_tokens_in_turn = true;
+                    if matches!(event_type, Some("session.usage" | "message.complete")) {
+                        let entry = per_session_usage.entry(sid).or_default();
+                        entry.record_epoch(frame);
+                        if let Some(usage) = extract_usage_metrics_from_frame(frame) {
+                            entry.observe(frame, &usage);
+                            if let Some(model) = usage.model
+                                && !models.contains(&model)
+                            {
+                                models.push(model);
+                            }
+                            if let Some(provider) = usage.provider
+                                && !providers.contains(&provider)
+                            {
+                                providers.push(provider);
+                            }
                         }
-                    }
-                    if let Some(cost) = usage.cost_usd
-                        && (usage.authoritative || !entry.authoritative_cost_in_turn)
-                    {
-                        entry.cost_usd = Some(round_cost(cost));
-                        if usage.authoritative {
-                            entry.authoritative_cost_in_turn = true;
-                        }
-                    }
-                    if let Some(model) = usage.model
-                        && !models.contains(&model)
-                    {
-                        models.push(model);
-                    }
-                    if let Some(provider) = usage.provider
-                        && !providers.contains(&provider)
-                    {
-                        providers.push(provider);
+                    } else if let Some(entry) = per_session_usage.get_mut(&sid) {
+                        entry.record_epoch(frame);
                     }
                 }
-                steps.push(step);
+                push_step(
+                    extract_step(event, Some(frame), current_turn, false),
+                    &mut error_count,
+                    &mut tools,
+                    &mut models,
+                    &mut providers,
+                    &mut steps,
+                );
+            }
+
+            if unattributed_row_error(event, frames) {
+                push_step(
+                    extract_step(event, None, current_turn, true),
+                    &mut error_count,
+                    &mut tools,
+                    &mut models,
+                    &mut providers,
+                    &mut steps,
+                );
             }
         }
 
-        // Sum each session's cumulative usage once while preserving missing measurements as None.
-        let total_tokens = per_session_usage
-            .values()
-            .filter_map(|state| state.total_tokens)
-            .fold(None, |acc: Option<u64>, val| {
-                Some(acc.unwrap_or(0).saturating_add(val))
-            });
-        let cost_usd = per_session_usage
-            .values()
-            .filter_map(|state| state.cost_usd)
-            .fold(None, |acc: Option<f64>, val| Some(acc.unwrap_or(0.0) + val))
-            .map(round_cost);
+        // A flight total is available only when every participating session recorded that metric.
+        let total_tokens = if per_session_usage.is_empty() {
+            None
+        } else {
+            per_session_usage.values().try_fold(0u64, |acc, state| {
+                state.tokens.map(|latest| acc.saturating_add(latest.value))
+            })
+        };
+        let cost_usd = if per_session_usage.is_empty() {
+            None
+        } else {
+            per_session_usage
+                .values()
+                .try_fold(0.0f64, |acc, state| {
+                    state.cost.map(|latest| acc + latest.value)
+                })
+                .map(round_cost)
+        };
 
         let end_ms = recording
             .manifest
@@ -739,14 +857,16 @@ fn empty_step(turn: u64, seq: u64, kind: String, is_error: bool) -> StructuralSt
     }
 }
 
-fn extract_step(event: &EventRecord, frame: Option<&Value>, current_turn: u64) -> StructuralStep {
-    let base_error = matches!(event.severity, Severity::Error | Severity::Fatal)
-        || !event.errors.is_empty()
-        || event.attrs.get("error_kind").is_some();
-
+fn extract_step(
+    event: &EventRecord,
+    frame: Option<&Value>,
+    current_turn: u64,
+    row_error: bool,
+) -> StructuralStep {
     if event.event_name == "wire.ws.inbound"
         && let Some(frame) = frame
     {
+        let is_err = frame_is_error(frame);
         if frame.get("method").and_then(Value::as_str) == Some("event") {
             let params = frame.get("params").unwrap_or(&Value::Null);
             let raw_kind = params
@@ -761,22 +881,15 @@ fn extract_step(event: &EventRecord, frame: Option<&Value>, current_turn: u64) -
                     redacted_content: payload
                         .get("args")
                         .map(|args| redact_json_value(args).to_string()),
-                    ..empty_step(current_turn, event.seq, kind, base_error)
+                    ..empty_step(current_turn, event.seq, kind, is_err)
                 },
-                "tool.complete" => {
-                    let is_err = base_error
-                        || payload
-                            .get("is_error")
-                            .and_then(Value::as_bool)
-                            .unwrap_or(false);
-                    StructuralStep {
-                        tool: tool_name(payload).map(|name| redact_label(&name)),
-                        redacted_content: payload
-                            .get("result")
-                            .map(|res| redact_json_value(res).to_string()),
-                        ..empty_step(current_turn, event.seq, kind, is_err)
-                    }
-                }
+                "tool.complete" => StructuralStep {
+                    tool: tool_name(payload).map(|name| redact_label(&name)),
+                    redacted_content: payload
+                        .get("result")
+                        .map(|res| redact_json_value(res).to_string()),
+                    ..empty_step(current_turn, event.seq, kind, is_err)
+                },
                 "session.usage" => StructuralStep {
                     model: redact_opt_str(
                         payload
@@ -785,13 +898,11 @@ fn extract_step(event: &EventRecord, frame: Option<&Value>, current_turn: u64) -
                             .and_then(Value::as_str),
                     ),
                     provider: redact_opt_str(payload.get("provider").and_then(Value::as_str)),
-                    ..empty_step(current_turn, event.seq, kind, base_error)
+                    ..empty_step(current_turn, event.seq, kind, is_err)
                 },
                 "message.complete" => {
                     let raw_status = payload.get("status").and_then(Value::as_str);
                     let raw_outcome = payload.get("outcome").and_then(Value::as_str);
-                    let is_err =
-                        base_error || raw_status == Some("error") || raw_outcome == Some("failed");
                     let model = redact_opt_str(
                         payload
                             .pointer("/usage/model")
@@ -817,11 +928,10 @@ fn extract_step(event: &EventRecord, frame: Option<&Value>, current_turn: u64) -
                         ..empty_step(current_turn, event.seq, kind, is_err)
                     }
                 }
-                _ => empty_step(current_turn, event.seq, kind, base_error),
+                _ => empty_step(current_turn, event.seq, kind, is_err),
             };
         }
         let method = redact_opt_str(event.attrs.get("method").and_then(Value::as_str));
-        let is_err = base_error || frame.get("error").is_some();
         return StructuralStep {
             rpc_method: method,
             ..empty_step(current_turn, event.seq, "wire.ws.inbound".into(), is_err)
@@ -830,30 +940,25 @@ fn extract_step(event: &EventRecord, frame: Option<&Value>, current_turn: u64) -
 
     if event.event_name == "wire.ws.outbound" {
         let method = redact_opt_str(
-            event
-                .attrs
-                .get("method")
+            frame
+                .and_then(|f| f.get("method"))
                 .and_then(Value::as_str)
-                .or_else(|| frame.and_then(|f| f.get("method")).and_then(Value::as_str)),
+                .or_else(|| event.attrs.get("method").and_then(Value::as_str)),
         );
         let content = frame
             .and_then(|f| f.pointer("/params/text"))
             .and_then(Value::as_str)
             .map(redact_text);
+        let is_err = frame.map_or(row_error, frame_is_error);
         return StructuralStep {
             rpc_method: method,
             redacted_content: content,
-            ..empty_step(
-                current_turn,
-                event.seq,
-                "wire.ws.outbound".into(),
-                base_error,
-            )
+            ..empty_step(current_turn, event.seq, "wire.ws.outbound".into(), is_err)
         };
     }
 
     let raw_level = event.attrs.get("level").and_then(Value::as_str);
-    let is_err = base_error || raw_level == Some("error");
+    let is_err = row_error || raw_level == Some("error");
     let message_kind = redact_opt_str(
         event
             .attrs
@@ -984,7 +1089,7 @@ pub(crate) fn round_cost(value: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use flight_recorder::{FlightMode, Geometry, Manifest};
+    use flight_recorder::{FlightMode, Geometry, Manifest, Severity};
     use std::path::PathBuf;
 
     fn rec(id: &str, tool: &str, arg_text: &str) -> Recording {

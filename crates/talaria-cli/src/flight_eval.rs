@@ -10,14 +10,17 @@ use std::collections::{BTreeSet, HashSet};
 use std::io::Write;
 
 use flight_recorder::{
-    EventRecord, FlightError, FlightMode, Severity,
+    EventRecord, FlightError, FlightMode,
     query::{Recording, Window},
     redact::{REDACTED, redact_json_value, redact_text},
 };
 use serde_json::{Map, Value, json};
 
-use crate::flight::{FlightCmdError, resolve_recording_frames};
-use crate::flight_diff::{extract_usage_metrics_from_frame, round_cost, tool_name};
+use crate::flight::{
+    FlightCmdError, ReplayFilter, frame_is_error, resolve_recording_frames, row_has_error,
+    unattributed_row_error,
+};
+use crate::flight_diff::{SessionUsageState, extract_usage_metrics_from_frame, tool_name};
 use crate::flight_fork::{find_mark_index, turn_event_indices};
 
 /// Selection parameters for `talaria flight to-eval`.
@@ -96,7 +99,7 @@ fn select_slices(
             .events
             .iter()
             .position(|event| Some(event.seq) == recording.manifest.first_error_seq)
-            .or_else(|| recording.events.iter().position(is_error_event))
+            .or_else(|| recording.events.iter().position(row_has_error))
             .ok_or_else(|| FlightCmdError::msg("no error event was found in the flight."))?;
         let anchor_seq = recording.events[error_idx].seq;
         let indices = enclosing_turn_up_to(&recording.events, frames, error_idx);
@@ -272,12 +275,6 @@ fn enclosing_turn_up_to(
         })
         .unwrap_or(0);
     (start_idx..=anchor_idx).collect()
-}
-
-fn is_error_event(event: &EventRecord) -> bool {
-    matches!(event.severity, Severity::Error | Severity::Fatal)
-        || !event.errors.is_empty()
-        || event.attrs.get("error_kind").is_some()
 }
 
 fn event_role(event: &EventRecord) -> Option<&str> {
@@ -533,10 +530,7 @@ fn matches_scope(event: &EventRecord, frame: Option<&Value>, scope: &SessionScop
                 true
             }
             None => {
-                if is_background_role(ev_role) != target_bg {
-                    return false;
-                }
-                if target_bg && ev_role.is_some() && ev_role != scope.role.as_deref() {
+                if target_bg || is_background_role(ev_role) {
                     return false;
                 }
                 if is_wire {
@@ -544,7 +538,7 @@ fn matches_scope(event: &EventRecord, frame: Option<&Value>, scope: &SessionScop
                 } else {
                     match (scope.conn_id.as_deref(), ev_conn) {
                         (Some(want), Some(have)) => want == have,
-                        _ => !target_bg,
+                        _ => true,
                     }
                 }
             }
@@ -584,6 +578,7 @@ fn build_case(
     // Conversation prefix: only prompts/replies belonging to the selected session/connection up
     // to anchor_seq (never pulling in another session or unrelated peek/fleet traffic).
     let mut conversation_prefix = Vec::new();
+    let mut prefix_replay = ReplayFilter::default();
     let mut turn_counter = 0u64;
     for (idx, event) in recording.events.iter().enumerate() {
         if event.seq > anchor_seq {
@@ -598,6 +593,12 @@ fn build_case(
         let mut counted_turn = false;
         for frame in event_frames {
             if !matches_scope(event, frame, &scope) {
+                continue;
+            }
+            if event.event_name == "wire.ws.inbound"
+                && let Some(frame) = frame
+                && !prefix_replay.admit(frame)
+            {
                 continue;
             }
             if event.event_name == "turn.started" && !counted_turn {
@@ -640,6 +641,12 @@ fn build_case(
     }
 
     // Tool trajectory and outcome inside the selected slice, strictly scoped to the session.
+    // Replay deduplication applies only after scope admission so earlier out-of-scope traffic
+    // (such as peek events) never suppresses frames belonging to this case.
+    let mut slice_replay = ReplayFilter::default();
+    let mut usage_state = SessionUsageState::default();
+    let mut latest_meta_order: Option<(usize, u64)> = None;
+    let mut latest_completion_order: Option<(usize, u64)> = None;
     let mut wire_tool_calls: Vec<ToolEntry> = Vec::new();
     let mut scrubbed_tool_calls: Vec<ToolEntry> = Vec::new();
     let mut status: Option<String> = None;
@@ -649,104 +656,114 @@ fn build_case(
     let mut scoped_event_count = 0usize;
     let mut saw_terminal = false;
     let mut saw_partial = false;
-    let mut total_tokens: Option<u64> = None;
-    let mut cost_usd: Option<f64> = None;
-    let mut authoritative_tokens = false;
-    let mut authoritative_cost = false;
     let mut model: Option<String> = None;
     let mut provider: Option<String> = None;
 
     for &idx in &slice.indices {
         let event = &recording.events[idx];
-        let event_frames: Vec<Option<&Value>> = if frames[idx].is_empty() {
-            vec![None]
-        } else {
-            frames[idx].iter().map(Some).collect()
-        };
-        let mut counted_event = false;
-
-        for frame in event_frames {
-            if !matches_scope(event, frame, &scope) {
+        let raw_frames = &frames[idx];
+        if raw_frames.is_empty() {
+            if !matches_scope(event, None, &scope) {
                 continue;
             }
-            if !counted_event {
-                scoped_event_count += 1;
-                counted_event = true;
-                if event.event_name == "turn.settled" {
-                    saw_terminal = true;
-                }
-                if is_error_event(event) {
-                    error_count += 1;
-                }
-                // Consume allowlisted structural activity on app.message so scrubbed bundles
-                // preserve tool trajectories when wire payloads were stripped.
-                if event.event_name == "app.message"
-                    && let Some(mk) = event.attrs.get("message_kind").and_then(Value::as_str)
-                {
-                    match mk {
-                        "tool.start" => {
+            scoped_event_count += 1;
+            if event.event_name == "turn.settled" {
+                saw_terminal = true;
+            }
+            if row_has_error(event) {
+                error_count += 1;
+            }
+            // Consume allowlisted structural activity on app.message so scrubbed bundles
+            // preserve tool trajectories when wire payloads were stripped.
+            if event.event_name == "app.message"
+                && let Some(mk) = event.attrs.get("message_kind").and_then(Value::as_str)
+            {
+                match mk {
+                    "tool.start" => {
+                        scrubbed_tool_calls.push(ToolEntry {
+                            step: scrubbed_tool_calls.len() + 1,
+                            tool: "tool".into(),
+                            tool_id: None,
+                            args: None,
+                            result: None,
+                            completed: false,
+                            is_error: row_has_error(event),
+                        });
+                    }
+                    "tool.complete" => {
+                        let is_err = row_has_error(event);
+                        if let Some(entry) =
+                            scrubbed_tool_calls.iter_mut().rev().find(|e| !e.completed)
+                        {
+                            entry.completed = true;
+                            entry.is_error |= is_err;
+                        } else {
                             scrubbed_tool_calls.push(ToolEntry {
                                 step: scrubbed_tool_calls.len() + 1,
                                 tool: "tool".into(),
                                 tool_id: None,
                                 args: None,
                                 result: None,
-                                completed: false,
-                                is_error: is_error_event(event),
+                                completed: true,
+                                is_error: is_err,
                             });
                         }
-                        "tool.complete" => {
-                            let is_err = is_error_event(event);
-                            if let Some(entry) =
-                                scrubbed_tool_calls.iter_mut().rev().find(|e| !e.completed)
-                            {
-                                entry.completed = true;
-                                entry.is_error |= is_err;
-                            } else {
-                                scrubbed_tool_calls.push(ToolEntry {
-                                    step: scrubbed_tool_calls.len() + 1,
-                                    tool: "tool".into(),
-                                    tool_id: None,
-                                    args: None,
-                                    result: None,
-                                    completed: true,
-                                    is_error: is_err,
-                                });
-                            }
-                        }
-                        "message.complete" => {
-                            saw_terminal = true;
-                        }
-                        _ => {}
                     }
+                    "message.complete" => {
+                        saw_terminal = true;
+                    }
+                    _ => {}
                 }
             }
+            continue;
+        }
 
-            if let Some(frame) = frame
-                && event.event_name == "wire.ws.inbound"
-            {
+        let mut counted_event = false;
+        for frame in raw_frames {
+            if !matches_scope(event, Some(frame), &scope) {
+                continue;
+            }
+            if event.event_name == "wire.ws.inbound" && !slice_replay.admit(frame) {
+                continue;
+            }
+            if !counted_event {
+                scoped_event_count += 1;
+                counted_event = true;
+            }
+
+            if event.event_name == "wire.ws.outbound" {
+                if frame.get("method").and_then(Value::as_str) == Some("prompt.submit") {
+                    usage_state.start_new_turn();
+                }
+                if frame_is_error(frame) {
+                    error_count += 1;
+                }
+                continue;
+            }
+
+            if event.event_name == "wire.ws.inbound" {
+                usage_state.record_epoch(frame);
+                if frame_is_error(frame) {
+                    error_count += 1;
+                }
                 if let Some(usage) = extract_usage_metrics_from_frame(frame) {
-                    if let Some(tokens) = usage.total_tokens
-                        && (usage.authoritative || !authoritative_tokens)
-                    {
-                        total_tokens = Some(tokens);
-                        if usage.authoritative {
-                            authoritative_tokens = true;
+                    usage_state.observe(frame, &usage);
+                    let order = usage_state.frame_order(frame);
+                    let accept_meta = match (latest_meta_order, order) {
+                        (Some(cur), Some(inc)) => inc >= cur,
+                        (Some(_), None) => false,
+                        _ => true,
+                    };
+                    if accept_meta {
+                        if let Some(m) = usage.model {
+                            model = Some(m);
                         }
-                    }
-                    if let Some(cost) = usage.cost_usd
-                        && (usage.authoritative || !authoritative_cost)
-                    {
-                        cost_usd = Some(round_cost(cost));
-                        if usage.authoritative {
-                            authoritative_cost = true;
+                        if let Some(p) = usage.provider {
+                            provider = Some(p);
                         }
-                    }
-                    if let Some(m) = usage.model {
-                        model = Some(m);
-                    }
-                    if let Some(p) = usage.provider {
-                        provider = Some(p);
+                        if let Some(ord) = order {
+                            latest_meta_order = Some(ord);
+                        }
                     }
                 }
                 if frame.get("method").and_then(Value::as_str) == Some("event")
@@ -780,9 +797,6 @@ fn build_case(
                                 .get("is_error")
                                 .and_then(Value::as_bool)
                                 .unwrap_or(false);
-                            if is_err {
-                                error_count += 1;
-                            }
                             let redacted_result = payload.get("result").map(redact_json_value);
                             let matched = wire_tool_calls.iter_mut().rev().find(|entry| {
                                 !entry.completed
@@ -806,37 +820,49 @@ fn build_case(
                         }
                         "message.complete" => {
                             saw_terminal = true;
-                            if payload.get("partial").and_then(Value::as_bool) == Some(true) {
-                                saw_partial = true;
+                            let order = usage_state.frame_order(frame);
+                            let accept_completion = match (latest_completion_order, order) {
+                                (Some(cur), Some(inc)) => inc >= cur,
+                                (Some(_), None) => false,
+                                _ => true,
+                            };
+                            if accept_completion {
+                                if let Some(ord) = order {
+                                    latest_completion_order = Some(ord);
+                                }
+                                let next_status = payload
+                                    .get("status")
+                                    .and_then(Value::as_str)
+                                    .map(str::to_owned);
+                                let next_outcome = payload
+                                    .get("outcome")
+                                    .and_then(Value::as_str)
+                                    .map(str::to_owned);
+                                saw_partial = payload.get("partial").and_then(Value::as_bool)
+                                    == Some(true)
+                                    || next_status.as_deref() == Some("partial");
+                                status = next_status;
+                                outcome = next_outcome;
+                                final_reply = payload
+                                    .get("text")
+                                    .or_else(|| payload.get("content"))
+                                    .and_then(Value::as_str)
+                                    .map(str::to_owned);
                             }
-                            status = payload
-                                .get("status")
-                                .and_then(Value::as_str)
-                                .map(str::to_owned);
-                            outcome = payload
-                                .get("outcome")
-                                .and_then(Value::as_str)
-                                .map(str::to_owned);
-                            if status.as_deref() == Some("partial") {
-                                saw_partial = true;
-                            }
-                            if status.as_deref() == Some("error")
-                                || outcome.as_deref() == Some("failed")
-                            {
-                                error_count += 1;
-                            }
-                            final_reply = payload
-                                .get("text")
-                                .or_else(|| payload.get("content"))
-                                .and_then(Value::as_str)
-                                .map(str::to_owned);
                         }
                         _ => {}
                     }
                 }
             }
         }
+
+        if counted_event && unattributed_row_error(event, raw_frames) {
+            error_count += 1;
+        }
     }
+
+    let total_tokens = usage_state.total_tokens();
+    let cost_usd = usage_state.cost_usd();
 
     let tool_calls = if !wire_tool_calls.is_empty() {
         wire_tool_calls

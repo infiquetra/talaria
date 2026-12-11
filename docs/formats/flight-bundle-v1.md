@@ -195,7 +195,9 @@ estimated cost (reading authoritative `message.complete.usage` and
 `session.usage`, including digest-referenced blob frames and content-scrubbed
 event streams). Unavailable usage measurements appear as `null` in JSON (`-` in
 Markdown) rather than zero so missing counters are distinguished from measured
-zero.
+zero. A flight total is reported only when every participating session recorded
+that metric; if any session lacks a reading, the flight total and delta remain
+`null`.
 
 By default, `diff` prints aggregate tables, deltas (`B - A`), and the first
 structural divergence without disclosing raw prompt text, tool arguments, tool

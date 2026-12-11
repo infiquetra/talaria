@@ -16,7 +16,9 @@ use talaria_app::mutation::MutationClient;
 use talaria_app::sessions::{OpenError, SessionService};
 use talaria_core::mutation::{MutationLedger, MutationOutcome};
 
-use crate::flight::{FlightCmdError, jsonrpc_id_key, resolve_recording_frames, wire_conn_key};
+use crate::flight::{
+    FlightCmdError, ReplayFilter, jsonrpc_id_key, resolve_recording_frames, wire_conn_key,
+};
 
 /// Parsed CLI options for `talaria flight fork`.
 #[derive(Debug, Clone)]
@@ -368,34 +370,41 @@ fn is_background_role(event: &EventRecord) -> bool {
     )
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct BoundRow {
+    row_id: i64,
+    #[cfg_attr(not(test), allow(dead_code))]
+    submission_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PendingSubmission {
+    submission_id: Option<String>,
+    admission_id: Option<String>,
+}
+
 #[derive(Debug, Default)]
 struct SessionForkState {
-    current_row_id: Option<i64>,
-    previous_row_id: Option<i64>,
-    awaiting_new_turn_persistence: bool,
-    expected_submission_id: Option<String>,
-    expected_admission_id: Option<String>,
+    bound: Option<BoundRow>,
+    floor: Option<i64>,
+    pending: Option<PendingSubmission>,
 }
 
 impl SessionForkState {
-    fn retire_current_row(&mut self) {
-        if let Some(prev) = self.current_row_id.take() {
-            self.previous_row_id = Some(self.previous_row_id.map_or(prev, |old| old.max(prev)));
-        }
-    }
-
-    fn start_turn(&mut self) {
-        self.retire_current_row();
-        self.awaiting_new_turn_persistence = false;
-        self.expected_submission_id = None;
-        self.expected_admission_id = None;
-    }
-
     fn record_prompt_submit(&mut self, submission_id: Option<String>) {
-        self.retire_current_row();
-        self.awaiting_new_turn_persistence = true;
-        self.expected_submission_id = submission_id;
-        self.expected_admission_id = None;
+        if let Some(prev) = self.bound.take() {
+            self.floor = Some(self.floor.map_or(prev.row_id, |old| old.max(prev.row_id)));
+        }
+        self.pending = Some(PendingSubmission {
+            submission_id,
+            admission_id: None,
+        });
+    }
+
+    fn record_admission(&mut self, admission_id: String) {
+        if let Some(pending) = self.pending.as_mut() {
+            pending.admission_id = Some(admission_id);
+        }
     }
 
     fn apply_snapshot(&mut self, result: &Value) {
@@ -403,7 +412,7 @@ impl SessionForkState {
             return;
         }
         // Never treat a resume snapshot's last stored row as the current turn's anchor when a
-        // turn is running, pending, truncated, or awaiting persistence of a new prompt.
+        // turn is running, pending, truncated, or awaiting persistence of a submitted prompt.
         let running = result.get("running").and_then(Value::as_bool) == Some(true);
         let has_pending = result
             .get("pending")
@@ -411,33 +420,39 @@ impl SessionForkState {
             .is_some_and(|items| !items.is_empty());
         let messages_omitted =
             result.get("messages_omitted").and_then(Value::as_bool) == Some(true);
-        if running || has_pending || messages_omitted || self.awaiting_new_turn_persistence {
-            self.current_row_id = None;
+        if running || has_pending || messages_omitted || self.pending.is_some() {
+            self.bound = None;
             return;
         }
         match extract_snapshot_row_id(result) {
             Some(Some(row_id)) => {
-                if self.previous_row_id.is_some_and(|prev| row_id <= prev) {
-                    self.current_row_id = None;
+                if self.floor.is_some_and(|floor| row_id <= floor) {
+                    self.bound = None;
                 } else {
-                    self.current_row_id = Some(row_id);
+                    self.bound = Some(BoundRow {
+                        row_id,
+                        submission_id: None,
+                    });
                 }
             }
             Some(None) => {
-                self.current_row_id = None;
+                self.bound = None;
             }
             None => {}
         }
     }
 
     fn apply_completion(&mut self, params: &Value) {
+        let Some(pending) = self.pending.as_ref() else {
+            return;
+        };
         let payload = params.get("payload").unwrap_or(&Value::Null);
-        let event_admission = payload
+        let event_admission = params
             .get("admission_id")
             .and_then(Value::as_str)
             .filter(|id| !id.is_empty())
             .or_else(|| {
-                params
+                payload
                     .get("admission_id")
                     .and_then(Value::as_str)
                     .filter(|id| !id.is_empty())
@@ -460,40 +475,38 @@ impl SessionForkState {
                     .filter(|id| !id.is_empty())
             });
 
-        if let Some(want_sub) = self.expected_submission_id.as_deref() {
-            let matched = match event_sub {
+        let matched = match (
+            pending.submission_id.as_deref(),
+            pending.admission_id.as_deref(),
+        ) {
+            (Some(want_sub), want_adm) => match event_sub {
                 Some(have_sub) => have_sub == want_sub,
-                None => {
-                    self.expected_admission_id.is_some()
-                        && event_admission == self.expected_admission_id.as_deref()
-                }
-            };
-            if !matched {
-                // Completion belongs to an earlier or unproven submission: refuse rather than
-                // binding an earlier turn's row to the active prompt.
-                self.current_row_id = None;
-                return;
-            }
-        } else if let (Some(want_adm), Some(have_adm)) =
-            (self.expected_admission_id.as_deref(), event_admission)
-            && want_adm != have_adm
-        {
-            self.current_row_id = None;
+                None => want_adm.is_some() && event_admission == want_adm,
+            },
+            (None, Some(want_adm)) => event_admission == Some(want_adm),
+            (None, None) => false,
+        };
+        if !matched {
             return;
         }
 
+        let matched_sub = event_sub
+            .map(str::to_owned)
+            .or_else(|| pending.submission_id.clone());
+        self.pending = None;
+
         let Some(row_id) = extract_persisted_turn_row_id(payload) else {
-            self.current_row_id = None;
+            self.bound = None;
             return;
         };
-        if self.previous_row_id.is_some_and(|prev| row_id <= prev) {
-            self.current_row_id = None;
+        if self.floor.is_some_and(|floor| row_id <= floor) {
+            self.bound = None;
             return;
         }
-        self.current_row_id = Some(row_id);
-        self.awaiting_new_turn_persistence = false;
-        self.expected_submission_id = None;
-        self.expected_admission_id = None;
+        self.bound = Some(BoundRow {
+            row_id,
+            submission_id: matched_sub,
+        });
     }
 }
 
@@ -537,6 +550,7 @@ fn resolve_fork_plan(
 
     let mut session_states: HashMap<String, SessionForkState> = HashMap::new();
     let mut prompt_submit_reqs: HashMap<(String, String), String> = HashMap::new();
+    let mut replay_filter = ReplayFilter::default();
     let mut last_foreground_session: Option<String> = None;
     let mut active_turn_session: Option<String> = None;
 
@@ -552,12 +566,12 @@ fn resolve_fork_plan(
 
         match event.event_name.as_str() {
             "turn.started" => {
+                // Local turn markers never touch fork binding state; only outbound prompt.submit
+                // opens a pending binding and only a matching completion closes it.
                 if let Some(sid) = extract_event_session_id(event, event_frames.first()) {
-                    session_states.entry(sid.clone()).or_default().start_turn();
                     last_foreground_session = Some(sid.clone());
                     active_turn_session = Some(sid);
                 } else if let Some(sid) = last_foreground_session.clone() {
-                    session_states.entry(sid.clone()).or_default().start_turn();
                     active_turn_session = Some(sid);
                 }
             }
@@ -599,6 +613,9 @@ fn resolve_fork_plan(
             }
             "wire.ws.inbound" => {
                 for frame in event_frames {
+                    if !replay_filter.admit(frame) {
+                        continue;
+                    }
                     if let Some(result) = frame.get("result") {
                         let req_sid = jsonrpc_id_key(frame.get("id"))
                             .and_then(|id| prompt_submit_reqs.remove(&(conn_key.clone(), id)));
@@ -607,13 +624,12 @@ fn resolve_fork_plan(
                             let state = session_states.entry(sid).or_default();
                             if is_session_snapshot(result) {
                                 state.apply_snapshot(result);
-                            } else if state.awaiting_new_turn_persistence
-                                && let Some(adm_id) = result
-                                    .get("admission_id")
-                                    .and_then(Value::as_str)
-                                    .filter(|id| !id.is_empty())
+                            } else if let Some(adm_id) = result
+                                .get("admission_id")
+                                .and_then(Value::as_str)
+                                .filter(|id| !id.is_empty())
                             {
-                                state.expected_admission_id = Some(adm_id.to_owned());
+                                state.record_admission(adm_id.to_owned());
                             }
                         }
                     } else if frame.get("error").is_some() {
@@ -631,12 +647,6 @@ fn resolve_fork_plan(
                                     .entry(sid)
                                     .or_default()
                                     .apply_completion(params);
-                            } else if let Some(sid) = active_turn_session
-                                .clone()
-                                .or_else(|| last_foreground_session.clone())
-                            {
-                                // An unlabelled completion cannot be safely bound to an earlier row.
-                                session_states.entry(sid).or_default().current_row_id = None;
                             }
                         } else if let Some(sid) = sid {
                             last_foreground_session = Some(sid);
@@ -657,18 +667,19 @@ fn resolve_fork_plan(
         }
     }
 
-    let anchor_sids: BTreeSet<String> = {
+    let is_wire_anchor = matches!(
+        anchor_event.event_name.as_str(),
+        "wire.ws.inbound" | "wire.ws.outbound"
+    );
+    let anchor_sids: BTreeSet<String> = if is_wire_anchor {
+        frames[anchor_idx]
+            .iter()
+            .filter_map(frame_session_id)
+            .collect()
+    } else {
         let mut set = BTreeSet::new();
-        if frames[anchor_idx].is_empty() {
-            if let Some(sid) = extract_event_session_id(anchor_event, None) {
-                set.insert(sid);
-            }
-        } else {
-            for frame in &frames[anchor_idx] {
-                if let Some(sid) = extract_event_session_id(anchor_event, Some(frame)) {
-                    set.insert(sid);
-                }
-            }
+        if let Some(sid) = extract_event_session_id(anchor_event, None) {
+            set.insert(sid);
         }
         set
     };
@@ -676,6 +687,11 @@ fn resolve_fork_plan(
         return Err(FlightCmdError::msg(format!(
             "cannot fork at sequence {anchor_seq}: anchor references multiple sessions ({}).",
             anchor_sids.into_iter().collect::<Vec<_>>().join(", ")
+        )));
+    }
+    if is_wire_anchor && anchor_sids.is_empty() {
+        return Err(FlightCmdError::msg(format!(
+            "cannot fork at sequence {anchor_seq}: wire anchor frame does not identify a session."
         )));
     }
 
@@ -693,7 +709,7 @@ fn resolve_fork_plan(
 
     let Some(through_message_id) = session_states
         .get(&source_session_id)
-        .and_then(|state| state.current_row_id)
+        .and_then(|state| state.bound.as_ref().map(|bound| bound.row_id))
     else {
         return Err(FlightCmdError::msg(format!(
             "cannot prove a stored message anchor mapping for session '{source_session_id}' at sequence {anchor_seq}: no verified durable message id belongs to that session and turn."
@@ -1069,13 +1085,22 @@ mod tests {
             ),
             ev(
                 2,
+                "wire.ws.outbound",
+                json!({"role": "foreground", "conn_id": "fg-1", "method": "prompt.submit", "frame": {
+                    "jsonrpc": "2.0", "id": 1, "method": "prompt.submit",
+                    "params": {"session_id": "s1", "submission_id": "sub-1", "text": "turn 1"}
+                }}),
+            ),
+            ev(
+                3,
                 "wire.ws.inbound",
-                json!({"role": "foreground", "frame": {"jsonrpc": "2.0", "method": "event", "params": {
+                json!({"role": "foreground", "conn_id": "fg-1", "frame": {"jsonrpc": "2.0", "method": "event", "params": {
                     "type": "message.complete",
                     "session_id": "s1",
                     "payload": {
                         "persisted_turn": {
                             "complete": true,
+                            "submission_id": "sub-1",
                             "final_assistant_row_id": 305,
                             "row_ids": [304, 305],
                             "user_row_id": 304
@@ -1084,18 +1109,26 @@ mod tests {
                 }}}),
             ),
             ev(
-                3,
+                4,
                 "turn.settled",
                 json!({"turn_id": "1", "session_id": "s1"}),
             ),
             ev(
-                4,
+                5,
                 "turn.started",
                 json!({"turn_id": "2", "session_id": "s1"}),
             ),
+            ev(
+                6,
+                "wire.ws.outbound",
+                json!({"role": "foreground", "conn_id": "fg-1", "method": "prompt.submit", "frame": {
+                    "jsonrpc": "2.0", "id": 2, "method": "prompt.submit",
+                    "params": {"session_id": "s1", "submission_id": "sub-2", "text": "turn 2"}
+                }}),
+            ),
             // Unrelated peek connection on another session must never supply a row for s1.
             ev(
-                5,
+                7,
                 "wire.ws.inbound",
                 json!({"role": "peek", "frame": {"jsonrpc": "2.0", "id": 9, "result": {
                     "session_id": "s2",
@@ -1104,14 +1137,15 @@ mod tests {
             ),
             // Turn 2 completes with incomplete persistence: must refuse rather than reuse row 305.
             ev(
-                6,
+                8,
                 "wire.ws.inbound",
-                json!({"role": "foreground", "frame": {"jsonrpc": "2.0", "method": "event", "params": {
+                json!({"role": "foreground", "conn_id": "fg-1", "frame": {"jsonrpc": "2.0", "method": "event", "params": {
                     "type": "message.complete",
                     "session_id": "s1",
                     "payload": {
                         "persisted_turn": {
                             "complete": false,
+                            "submission_id": "sub-2",
                             "final_assistant_row_id": 402,
                             "row_ids": [401, 402],
                             "user_row_id": 401
@@ -1120,7 +1154,7 @@ mod tests {
                 }}}),
             ),
             ev(
-                7,
+                9,
                 "turn.settled",
                 json!({"turn_id": "2", "session_id": "s1"}),
             ),
@@ -1143,7 +1177,7 @@ mod tests {
             turn1,
             ForkPlan {
                 source_session_id: "s1".into(),
-                fork_seq: 3,
+                fork_seq: 4,
                 through_message_id: 305,
             }
         );
@@ -1161,5 +1195,143 @@ mod tests {
         )
         .expect_err("incomplete turn 2 must refuse instead of reusing turn 1 or peek row");
         assert!(turn2_err.to_string().contains("mapping"));
+    }
+
+    #[test]
+    fn turn_marker_never_clears_pending_submission() {
+        // Real client order: outbound prompt.submit, inbound message.start, then derived
+        // local turn.started marker. A mismatched completion arriving afterward must be rejected,
+        // and the pending submission must stay open until its matching completion arrives.
+        let events = vec![
+            ev(
+                1,
+                "wire.ws.outbound",
+                json!({"role": "foreground", "conn_id": "fg-1", "method": "prompt.submit", "frame": {
+                    "jsonrpc": "2.0", "id": 1, "method": "prompt.submit",
+                    "params": {"session_id": "s1", "submission_id": "sub-1", "text": "turn 1"}
+                }}),
+            ),
+            ev(
+                2,
+                "wire.ws.inbound",
+                json!({"role": "foreground", "conn_id": "fg-1", "frame": {"jsonrpc": "2.0", "method": "event", "params": {
+                    "type": "message.complete", "session_id": "s1",
+                    "payload": {"persisted_turn": {"complete": true, "submission_id": "sub-1", "final_assistant_row_id": 101}}
+                }}}),
+            ),
+            ev(
+                3,
+                "wire.ws.outbound",
+                json!({"role": "foreground", "conn_id": "fg-1", "method": "prompt.submit", "frame": {
+                    "jsonrpc": "2.0", "id": 2, "method": "prompt.submit",
+                    "params": {"session_id": "s1", "submission_id": "sub-2", "text": "turn 2"}
+                }}),
+            ),
+            ev(
+                4,
+                "wire.ws.inbound",
+                json!({"role": "foreground", "conn_id": "fg-1", "frame": {
+                    "jsonrpc": "2.0", "id": 2, "result": {"session_id": "s1", "admission_id": "adm-2"}
+                }}),
+            ),
+            ev(
+                5,
+                "wire.ws.inbound",
+                json!({"role": "foreground", "conn_id": "fg-1", "frame": {"jsonrpc": "2.0", "method": "event", "params": {
+                    "type": "message.start", "session_id": "s1", "admission_id": "adm-2", "payload": {}
+                }}}),
+            ),
+            ev(
+                6,
+                "turn.started",
+                json!({"turn_id": "2", "session_id": "s1"}),
+            ),
+            // Wrong submission_id arrives after turn.started: must NOT bind row 205 or clear pending.
+            ev(
+                7,
+                "wire.ws.inbound",
+                json!({"role": "foreground", "conn_id": "fg-1", "frame": {"jsonrpc": "2.0", "method": "event", "params": {
+                    "type": "message.complete", "session_id": "s1",
+                    "payload": {"persisted_turn": {"complete": true, "submission_id": "sub-1", "final_assistant_row_id": 205}}
+                }}}),
+            ),
+            // Matching completion arrives (using envelope admission_id when submission_id is absent).
+            ev(
+                8,
+                "wire.ws.inbound",
+                json!({"role": "foreground", "conn_id": "fg-1", "frame": {"jsonrpc": "2.0", "method": "event", "params": {
+                    "type": "message.complete", "session_id": "s1", "admission_id": "adm-2",
+                    "payload": {"persisted_turn": {"complete": true, "final_assistant_row_id": 310}}
+                }}}),
+            ),
+            // Late replayed older completion after binding must be ignored.
+            ev(
+                9,
+                "wire.ws.inbound",
+                json!({"role": "foreground", "conn_id": "fg-1", "frame": {"jsonrpc": "2.0", "method": "event", "params": {
+                    "type": "message.complete", "session_id": "s1",
+                    "payload": {"persisted_turn": {"complete": true, "submission_id": "sub-1", "final_assistant_row_id": 101}}
+                }}}),
+            ),
+        ];
+        let rec = sample_recording(FlightMode::Full, events);
+
+        let err = resolve_fork_plan(
+            &rec,
+            &ForkOptions {
+                at_turn: None,
+                at_seq: Some(7),
+                at_mark: None,
+                model: None,
+                open: false,
+                profile: None,
+            },
+        )
+        .expect_err("wrong submission_id after turn.started must be refused");
+        assert!(err.to_string().contains("mapping"));
+
+        let at_8 = resolve_fork_plan(
+            &rec,
+            &ForkOptions {
+                at_turn: None,
+                at_seq: Some(8),
+                at_mark: None,
+                model: None,
+                open: false,
+                profile: None,
+            },
+        )
+        .expect("matching admission_id completion after turn.started must bind");
+        assert_eq!(at_8.through_message_id, 310);
+
+        let at_9 = resolve_fork_plan(
+            &rec,
+            &ForkOptions {
+                at_turn: None,
+                at_seq: Some(9),
+                at_mark: None,
+                model: None,
+                open: false,
+                profile: None,
+            },
+        )
+        .expect("replayed older completion must not disturb bound row");
+        assert_eq!(at_9.through_message_id, 310);
+
+        // Direct state-machine check on BoundRow.submission_id.
+        let mut state = SessionForkState::default();
+        state.record_prompt_submit(Some("sub-direct".into()));
+        state.apply_completion(&json!({
+            "type": "message.complete",
+            "payload": {"persisted_turn": {"complete": true, "submission_id": "sub-direct", "final_assistant_row_id": 500}}
+        }));
+        assert_eq!(
+            state.bound,
+            Some(BoundRow {
+                row_id: 500,
+                submission_id: Some("sub-direct".into()),
+            })
+        );
+        assert!(state.pending.is_none());
     }
 }
