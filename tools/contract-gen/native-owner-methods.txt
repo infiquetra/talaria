@@ -38,6 +38,7 @@ groups.disband
 groups.discard
 groups.list
 groups.log
+groups.members.update
 groups.peer.invite
 groups.peer.register
 groups.peer.revoke
@@ -64,6 +65,7 @@ prompt.cancel
 prompt.receipt
 prompt.replace_queued
 prompt.resolve_unknown
+prompt.resume_queue
 prompt.steer_queued
 prompt.submit
 reload.env

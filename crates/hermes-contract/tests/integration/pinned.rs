@@ -221,4 +221,8 @@ fn current_matches_pin_and_floor() {
         (parts[0], parts[1], parts[2]),
         hermes_contract::pinned::OLDEST_SUPPORTED
     );
+    assert_eq!(hermes_contract::pinned::TAG, "v1.0.0");
+    assert_eq!(current.pinned_tag, "v1.0.0");
+    assert_eq!(current.floor, "v0.23.0");
+    assert_eq!(hermes_contract::pinned::OLDEST_SUPPORTED, (0, 23, 0));
 }

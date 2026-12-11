@@ -2,6 +2,36 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-10 — Omit new default request wire keys and register new server requests in the contract decoder
+
+**Evidence.** Regenerating `crates/hermes-contract` against Hermes v1.0.0 (`2e0157dd`) added
+three non-`Option` default fields to existing request parameter structs
+(`ClientCapabilitiesParams.device`, `McpServersTestParams.refresh`, and
+`CanonicalSubmitParams.hermes_launched`) and four `device.*` entries in `x-server-requests`.
+Recorded inbound frame replays passed unchanged, while outbound wire tests in
+[`connect.rs`](../../crates/hermes-client/tests/integration/connect.rs) and
+[`mcp_service.rs`](../../crates/talaria-app/tests/integration/mcp_service.rs) caught the new
+keys, and [`prompts_server_requests.rs`](../../crates/talaria-app/tests/integration/prompts_server_requests.rs)
+caught `device.*` requests falling through to `ServerRequest::Unknown`.
+
+**Mechanism.** Hermes parameter models set `extra="forbid"` (`tui_gateway/contracts/base.py`),
+and `cargo-typify` 0.8.0 emits `#[serde(default)]` or `#[serde(default = "...")]` without
+`skip_serializing_if` on boolean and untagged-null union fields, so floor gateways (`v0.23.0`)
+reject those calls when the fields are serialized unconditionally. Registering every such site
+in `DEFAULT_KEY_OMISSIONS` inside
+[`contract_gen.py`](../../tools/contract-gen/contract_gen.py) (with
+`crate::overrides::is_device_null` for `Device::Null`) keeps unset defaults off the wire and
+fails generation if an upstream schema reshapes the field. Separately,
+`decode_server_request` in [`events.rs`](../../crates/hermes-contract/src/events.rs) uses a
+hand-written `server_requests!` macro that silently falls back to `ServerRequest::Unknown`, so
+adding new `ServerRequest` enum arms in callers without also adding the wire names in
+`events.rs` loses the concrete method name on the refusal path.
+
+**Generalizable rule.** On every Hermes contract bump above the compatibility floor, add new
+non-`Option` default request fields to `DEFAULT_KEY_OMISSIONS` with an outbound wire-omission
+test, and keep `server_requests!` in `crates/hermes-contract/src/events.rs` exhaustive with
+`x-server-requests`.
+
 ## 2026-12-08 — Save helper model assignments one at a time
 
 **Evidence.** The model roles page stayed on `Applying...` after two assignments requested

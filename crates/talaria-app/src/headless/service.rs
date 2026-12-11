@@ -788,6 +788,10 @@ fn request_kind(request: &hermes_contract::server_requests::ServerRequest) -> &s
     match request {
         ServerRequest::Approval(_) => names::approval::NAME,
         ServerRequest::Clarify(_) => names::clarify::NAME,
+        ServerRequest::DeviceAuthorize(_) => names::device_authorize::NAME,
+        ServerRequest::DeviceCancel(_) => names::device_cancel::NAME,
+        ServerRequest::DeviceExec(_) => names::device_exec::NAME,
+        ServerRequest::DeviceRelease(_) => names::device_release::NAME,
         ServerRequest::DisplayInstallSudo(_) => names::display_install_sudo::NAME,
         ServerRequest::PreviewAct(_) => names::preview_act::NAME,
         ServerRequest::PreviewRead(_) => names::preview_read::NAME,

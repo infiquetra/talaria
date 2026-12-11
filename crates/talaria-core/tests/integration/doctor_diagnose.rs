@@ -105,7 +105,7 @@ fn version_verdicts() {
         (Some("0.21.9"), None, Older),
         (Some("0.22.10"), None, Older),
         (Some("0.23.3"), None, Fine),
-        (Some("1.0.0"), None, Fine),
+        (Some("2.0.0"), None, Fine),
         (Some("unknown"), None, Unknown),
         (None, None, Unknown),
         (Some("0.22"), None, Unknown),
@@ -139,7 +139,7 @@ fn version_verdicts() {
 fn a_newer_gateway_is_an_ok_row_and_does_not_degrade_the_result() {
     for (version, sha) in [
         ("0.23.3", None),
-        ("1.0.0", Some("ffffffff")),
+        ("2.0.0", Some("ffffffff")),
         ("0.23.0", None),
     ] {
         let mut newer = ready();
@@ -195,7 +195,7 @@ fn connect_notice_only_speaks_for_an_older_gateway() {
         newest_tested: "v0.23.0",
     };
 
-    for newer in [bare_tag, "0.23.3", "1.0.0"] {
+    for newer in [bare_tag, "0.23.3", "2.0.0"] {
         let mut shown = false;
         assert_eq!(
             connect_notice(Some(newer), &row, &mut shown),

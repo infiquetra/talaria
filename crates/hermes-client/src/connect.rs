@@ -581,6 +581,7 @@ pub async fn handshake_with(
         client_capabilities::Params {
             client: None,
             desktop_local: false,
+            device: hermes_contract::schemas::Device::Null,
             server_requests: true,
         },
         options.call_timeout,

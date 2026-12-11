@@ -224,7 +224,14 @@ impl McpService {
             }
             McpEffect::Test { name } => {
                 let result = self
-                    .call::<legacy::mcp_servers_test::Marker>(name_params(&name), options)
+                    .call::<legacy::mcp_servers_test::Marker>(
+                        schemas::McpServersTestParams {
+                            name: name.clone(),
+                            profile: None,
+                            refresh: false,
+                        },
+                        options,
+                    )
                     .await;
                 McpInput::Tested { name, result }
             }
