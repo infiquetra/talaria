@@ -683,6 +683,37 @@ fn send_now_skips_changed_generation() {
 }
 
 #[test]
+fn held_queue_snapshot_exposes_resume_without_changing_the_users_admissions() {
+    let view = |held: Option<bool>| {
+        let mut snapshot = crate::snapshot_json::base(SESSION);
+        snapshot["pending"] = json!([
+            admission("adm-a", "alpha", "queued", 1),
+            admission("adm-b", "bravo", "queued", 2)
+        ]);
+        if let Some(value) = held {
+            snapshot["queue_held"] = json!(value);
+        }
+        SessionState::from_snapshot(crate::snapshot_json::snapshot(snapshot))
+            .queue
+            .view(false)
+    };
+    let held = view(Some(true));
+    let released = view(Some(false));
+    assert_eq!(released, view(None), "legacy snapshots have no held queue");
+    let admissions: Vec<_> = held
+        .rows
+        .iter()
+        .map(|row| row.admission_id.clone())
+        .collect();
+    assert_eq!(admissions, [aid("adm-a"), aid("adm-b")]);
+    assert_eq!(held.rows, released.rows);
+    assert_ne!(
+        held, released,
+        "the queue bar must distinguish a held queue"
+    );
+}
+
+#[test]
 fn send_now_refused_while_paused() {
     let mut state = running();
     let mut lost = queued("adm-lost", "lost prompt", 1);

@@ -466,3 +466,169 @@ fn queue_and_steer_commands() {
         ))
     );
 }
+
+fn held_admissions() -> Value {
+    serde_json::json!([{
+        "admission_id":"adm-held","input_id":"original-input","text":"a queued question",
+        "ref":{"profile_id":"fixture","session_id":sid().as_str()},
+        "authority_epoch":1,"execution_generation":null,"sequence":1,"status":"queued",
+        "outcome":null,"steering":false,"controls":["replace"]
+    }])
+}
+
+fn held_session() -> SessionState {
+    let mut snapshot = mock_gateway::recorded_resume_snapshot();
+    snapshot["session_id"] = serde_json::json!(sid().as_str());
+    snapshot["running"] = Value::Bool(false);
+    snapshot["authority_epoch"] = 1.into();
+    snapshot["execution_generation"] = 1.into();
+    snapshot["revision"] = 1.into();
+    snapshot["queue_held"] = Value::Bool(true);
+    snapshot["pending"] = held_admissions();
+    let mut state = SessionState::from_snapshot(serde_json::from_value(snapshot).unwrap());
+    update_queue(&mut state, QueueIntent::EnterSelection, &mut Ids(0));
+    state
+}
+
+fn shows_queue_hold(state: &SessionState) -> bool {
+    talaria_tui::queue::render_preview(&state.queue.view(false), 120, true)
+        .iter()
+        .any(|line| {
+            let text = line.to_string().to_lowercase();
+            text.contains("paused") || text.contains("held")
+        })
+}
+
+fn resume_from_queue_bar(state: &mut SessionState) -> Effect {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use talaria_tui::keys::{Action, KeyContext, KeyMap};
+    use talaria_tui::queue::handle_selection_key;
+
+    let action = Action::ALL
+        .into_iter()
+        .find(|action| {
+            action.context() == KeyContext::QueueSelection
+                && action.config_name().contains("resume")
+        })
+        .expect("the queue bar offers a resume action");
+    assert!(
+        KeyMap::defaults().label(action).is_some(),
+        "resume needs a default key"
+    );
+    let (keys, warnings) = KeyMap::from_entries(&std::collections::BTreeMap::from([(
+        action.config_name().to_owned(),
+        vec!["r".to_owned()],
+    )]));
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let key = KeyEvent::new(KeyCode::Char('r'), KeyModifiers::NONE);
+    let intent = handle_selection_key(key, &state.queue.view(false), &keys)
+        .expect("pressing resume emits a queue intent");
+    let mut ids = Ids(0);
+    let mut effects = update_queue(state, intent, &mut ids);
+    assert_eq!(
+        ids.0, 0,
+        "releasing admitted input needs no new submission ID"
+    );
+    assert_eq!(effects.len(), 1);
+    effects.pop().unwrap()
+}
+
+#[tokio::test]
+async fn resume_held_queue_sends_only_the_session_handle_and_never_resubmits() {
+    let mut state = held_session();
+    assert!(shows_queue_hold(&state), "the queued input starts held");
+    let effect = resume_from_queue_bar(&mut state);
+    let (mock, client, _inbound) = MockGateway::start().await;
+    mock.push_matched_result("prompt.resume_queue", serde_json::json!({"session_id":sid().as_str()}), serde_json::json!({
+        "instance_id":"fixture-instance","authority_epoch":1,"execution_generation":1,
+        "execution_state":"idle","revision":2,"ref":{"session_id":sid().as_str(),"profile_id":"fixture"}
+    }));
+    let events = QueueService::new(client, sid()).run(effect).await;
+    assert_eq!(
+        mock.seen().len(),
+        1,
+        "no submit, steer, interrupt or follow-up call"
+    );
+    let resume = mock.requests("prompt.resume_queue");
+    assert_eq!(resume.len(), 1);
+    check_request(&contract(), &resume[0]);
+    assert_eq!(
+        resume[0].params,
+        serde_json::json!({"session_id":sid().as_str()})
+    );
+    for event in events {
+        assert!(
+            !matches!(
+                event,
+                Event::QueueCallRefused { .. } | Event::QueueCallUnknown { .. }
+            ),
+            "the canonical session handle must decode as success: {event:?}"
+        );
+        assert!(talaria_core::session::update(&mut state, event).is_empty());
+    }
+    // Hermes publishes the queue with its hold flag cleared before it schedules
+    // the next admission. The same admitted row can still be visible at this point.
+    let cursor = state.cursor();
+    let raw = serde_json::json!({
+        "type":"session.info","session_id":sid().as_str(),
+        "replay_epoch":cursor.replay_epoch,"seq":cursor.last_seq + 1,
+        "payload":{"queue_held":false,"pending":held_admissions(),"running":false,
+                   "authority_epoch":1,"execution_generation":1,"revision":2}
+    });
+    let event = Event::Session {
+        session_id: sid(),
+        frame: hermes_contract::events::EventFrame::from_params(&raw).unwrap(),
+        raw,
+    };
+    assert!(talaria_core::session::update(&mut state, event).is_empty());
+    assert!(
+        !shows_queue_hold(&state),
+        "resume left the queue bar marked as held"
+    );
+    assert_eq!(
+        state.queue.rows[0].input_id,
+        SubmissionId("original-input".into())
+    );
+}
+
+#[tokio::test]
+async fn unsupported_resume_keeps_the_queue_and_explains_the_older_gateway() {
+    use talaria_core::session::Cell;
+
+    let mut state = held_session();
+    let held = state.queue.rows.clone();
+    let effect = resume_from_queue_bar(&mut state);
+    let (mock, client, _inbound) = MockGateway::start().await;
+    mock.script_error("prompt.resume_queue", None, -32601, "unknown_method");
+    let before = state.cells().len();
+    for event in QueueService::new(client, sid()).run(effect).await {
+        assert!(talaria_core::session::update(&mut state, event).is_empty());
+    }
+    assert_eq!(mock.requests("prompt.resume_queue").len(), 1);
+    assert_eq!(
+        mock.seen().len(),
+        1,
+        "an older gateway must not trigger a resubmission"
+    );
+    assert_eq!(state.queue.rows, held);
+    assert!(
+        shows_queue_hold(&state),
+        "a refused resume must leave the hold visible"
+    );
+    let notices: Vec<_> = state.cells()[before..]
+        .iter()
+        .filter_map(|cell| match cell {
+            Cell::Notice(n) => Some(n.text.to_lowercase()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert!(
+        notices[0].contains("queue")
+            && ["support", "upgrade", "older", "version", "unavailable"]
+                .iter()
+                .any(|reason| notices[0].contains(reason)),
+        "{notices:?}"
+    );
+    assert!(!notices[0].contains("unknown_method"), "{notices:?}");
+}

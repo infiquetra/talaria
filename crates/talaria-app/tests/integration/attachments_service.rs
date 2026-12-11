@@ -1222,3 +1222,240 @@ async fn file_attach_refuses_hermes_reinterpreted_paths() {
         canonical.to_str().expect("canonical path")
     );
 }
+
+mod remote_mentions {
+    use super::*;
+    use std::time::Instant;
+    use talaria_app::app::{AppEffect, AppMessage, AppState, UserAction, update};
+    use talaria_app::attachments::Action;
+    use talaria_app::sessions::OpenedSession;
+
+    fn opened(home: &Path, workspace: &Path, remote: bool) -> AppState {
+        let mut snapshot: hermes_contract::schemas::CanonicalSnapshot =
+            serde_json::from_str(include_str!("../data/running_turn.json")).unwrap();
+        snapshot.info.cwd = Some(workspace.to_string_lossy().into_owned());
+        snapshot.running = false;
+        let mut state = AppState::new("reference-check");
+        if remote {
+            state.attached_to_remote_gateway();
+        }
+        state.attachments.set_home(home.to_owned());
+        update(
+            &mut state,
+            AppMessage::Opened {
+                opened: OpenedSession::from_snapshot(snapshot),
+                notice: None,
+            },
+        );
+        state
+    }
+
+    fn start_query(state: &mut AppState, query: &str) -> AttachmentEffect {
+        let now = Instant::now();
+        update(
+            state,
+            AppMessage::User(UserAction::DraftEdited {
+                text: query.to_owned(),
+                caret: query.len(),
+                typed: true,
+                recalled: false,
+                now,
+            }),
+        );
+        update(
+            state,
+            AppMessage::AttachmentTick(now + Duration::from_millis(100)),
+        )
+        .into_iter()
+        .find_map(|effect| match effect {
+            AppEffect::Attachment(complete @ AttachmentEffect::Complete { .. }) => Some(complete),
+            _ => None,
+        })
+        .expect("typing @ must request gateway completion")
+    }
+
+    fn accept(state: &mut AppState, query: &str) -> Vec<AppEffect> {
+        update(
+            state,
+            AppMessage::User(UserAction::AttachmentKey {
+                action: Action::CompletionAccept,
+                text: query.to_string(),
+                caret: query.len(),
+                now: Instant::now(),
+            }),
+        )
+    }
+
+    fn has_refusal(effects: &[AppEffect]) -> bool {
+        effects.iter().any(|effect| {
+            matches!(effect, AppEffect::CommitLines(lines)
+            if lines.iter().any(|line| line.contains("credential")))
+        })
+    }
+
+    #[tokio::test]
+    async fn remote_gateway_completes_and_inserts_a_path_only_present_on_its_profile() {
+        let home = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let mut state = opened(home.path(), project.path(), true);
+        let (gateway, client, _inbound) = MockGateway::start().await;
+        client.set_param_injector(Some(hermes_client::remote::profile_injector(
+            "research".into(),
+        )));
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let attachment = service(client, &log, home.path().to_owned());
+        let path = "remote-only/notes.md";
+        let reference = format!("@file:{path}");
+        assert!(!project.path().join(path).exists());
+        gateway.push_result(json!({"items":[{"text":reference,"display":path,"meta":""}]}));
+        attachment.execute(start_query(&mut state, "@remote"));
+        settle_until(|| !log.lock().unwrap().is_empty()).await;
+        let reply = log.lock().unwrap().pop().unwrap();
+        update(&mut state, AppMessage::Attachment(reply));
+        let accepted = accept(&mut state, "@remote");
+        assert!(accepted.iter().any(|e| matches!(e,
+            AppEffect::Attachment(AttachmentEffect::EditDraft { text, .. }) if text.trim_end() == reference)));
+        let sent = update(
+            &mut state,
+            AppMessage::User(UserAction::Submit(reference.clone())),
+        );
+        assert!(sent.iter().any(
+            |e| matches!(e, AppEffect::Send(Effect::SendPrompt { text, attachments, .. })
+            if text == &reference && attachments.is_empty())
+        ));
+        let requests = gateway.seen();
+        assert_eq!(requests.len(), 1, "completion must not upload a local file");
+        assert_eq!(requests[0].method.as_deref(), Some(complete_path::NAME));
+        assert_eq!(
+            requests[0].params,
+            json!({"session_id":session().as_str(),"word":"@remote","profile":"research"})
+        );
+    }
+
+    fn answer_query(state: &mut AppState, name: &str) -> Vec<AppEffect> {
+        let query = format!("@{name}");
+        let AttachmentEffect::Complete { session, request } = start_query(state, &query) else {
+            unreachable!()
+        };
+        update(
+            state,
+            AppMessage::Attachment(AttachmentEvent::Completions {
+                session,
+                generation: request.generation,
+                items: vec![CompletionItem {
+                    text: format!("@file:{name}"),
+                    display: name.into(),
+                    meta: String::new(),
+                    kind: None,
+                }],
+            }),
+        );
+        accept(state, &query)
+    }
+
+    #[test]
+    fn remote_gateway_keeps_lexical_credential_checks_on_accept_and_submit() {
+        let home = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let mut state = opened(home.path(), project.path(), true);
+        for name in [
+            ".env",
+            ".envrc",
+            ".ENV.test",
+            "id_rsa",
+            "id_ed25519",
+            "id_ecdsa",
+            "id_dsa",
+            "keys/signing.pem",
+            "tls.KEY",
+            "cert.p12",
+            "identity.pfx",
+            "~/.hermes/.env",
+            "~/.ssh/config",
+            "~/.aws/config",
+            "~/.gnupg/private",
+            "~/.kube/config",
+            "~/.docker/config.json",
+            "~/.azure/identity",
+            "~/.config/gh/hosts.yml",
+            "~/.config/gcloud/account",
+            "~/.talaria/remotes.toml",
+            "~/Library/Keychains/login",
+            "~/.password-store/account",
+            "~/.config/op/account",
+            "~/.config/1password/config",
+            "~/.local/share/keyrings/login",
+            "~/.config/age/keys.txt",
+            "~/.config/sops/keys",
+            "~/.config/git/credentials",
+            "~/.bashrc",
+            "~/.zshrc",
+            "~/.profile",
+            "~/.bash_profile",
+            "~/.zprofile",
+            "~/.netrc",
+            "~/.pgpass",
+            "~/.npmrc",
+            "~/.pypirc",
+            "~/.git-credentials",
+        ] {
+            let accepted = answer_query(&mut state, name);
+            assert!(has_refusal(&accepted), "completion accepted {name}");
+            assert!(
+                !accepted.iter().any(|e| matches!(
+                    e,
+                    AppEffect::Attachment(AttachmentEffect::EditDraft { .. })
+                ))
+            );
+            let effects = update(
+                &mut state,
+                AppMessage::User(UserAction::Submit(format!("read @file:{name}"))),
+            );
+            assert!(has_refusal(&effects), "submission accepted {name}");
+            assert!(
+                !effects
+                    .iter()
+                    .any(|e| matches!(e, AppEffect::Send(_) | AppEffect::Attachment(_)))
+            );
+        }
+    }
+
+    #[test]
+    fn only_local_mentions_follow_client_symlinks_on_accept_and_submit() {
+        let home = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let target = project.path().join(".env");
+        std::fs::write(&target, b"synthetic test fixture").unwrap();
+        symlink(target, project.path().join("notes.md")).unwrap();
+        // The local credential store itself can also be a symlink. Its local
+        // destination must not redefine which remote directories are private.
+        let ordinary_dir = project.path().join("shared");
+        std::fs::create_dir(&ordinary_dir).unwrap();
+        symlink(&ordinary_dir, home.path().join(".ssh")).unwrap();
+
+        for remote in [false, true] {
+            let mut state = opened(home.path(), project.path(), remote);
+            for name in ["notes.md", "shared/readme.md"] {
+                let accepted = answer_query(&mut state, name);
+                assert_eq!(
+                    has_refusal(&accepted),
+                    !remote,
+                    "completion {name}, remote={remote}"
+                );
+                let reference = format!("@file:{name}");
+                assert_eq!(accepted.iter().any(|e| matches!(e, AppEffect::Attachment(AttachmentEffect::EditDraft { text, .. })
+                    if text.trim_end() == reference)), remote);
+                let effects = update(
+                    &mut state,
+                    AppMessage::User(UserAction::Submit(reference.clone())),
+                );
+                assert_eq!(
+                    has_refusal(&effects),
+                    !remote,
+                    "submission {name}, remote={remote}"
+                );
+                assert_eq!(effects.iter().any(|e| matches!(e, AppEffect::Send(Effect::SendPrompt { text, .. }) if text == &reference)), remote);
+            }
+        }
+    }
+}
