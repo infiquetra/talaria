@@ -102,9 +102,7 @@ pub fn run_print(cli: &Cli, started: Instant) -> u8 {
             });
         }
         drop(tx);
-        let home = std::env::var_os("HERMES_HOME").map(std::path::PathBuf::from)
-            .or_else(|| std::env::var_os("HOME").map(|home| std::path::PathBuf::from(home).join(".hermes")))
-            .unwrap_or_default();
+        let home = hermes_client::default_home();
         if cli.input_format.as_deref() == Some("stream-json") {
             let source = StreamSource::Lines(spawn_input_reader(io::stdin(), INPUT_QUEUE));
             return run_stream(&launch, &options, source, &home, started, stops, HeadlessTimings::default(), io::stdout()).await;

@@ -72,6 +72,10 @@ cargo build --release
 
 The binary is `target/release/talaria`.
 
+## Guided setup
+
+After installing `talaria`, run `talaria setup` in an interactive terminal to install local Hermes (after showing and confirming the upstream install command), adopt an existing local Hermes binary and home directory read-only, or pair a remote gateway. Run `talaria setup --check` to verify the resolved target without changing any files.
+
 ## Package registries
 
 Do not install Talaria from crates.io, npm or the Python Package Index: nothing is published there under the name `talaria`, so those packages are someone else's software.

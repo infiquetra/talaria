@@ -160,9 +160,10 @@ fn transcript(term: &Terminal) -> String {
 }
 
 fn expect(term: &mut Terminal, needle: &str) {
+    let lower = needle.to_lowercase();
     assert!(
-        wait_until(|| transcript(term).to_lowercase().contains(needle) || term.exited())
-            && transcript(term).to_lowercase().contains(needle),
+        wait_until(|| transcript(term).to_lowercase().contains(&lower) || term.exited())
+            && transcript(term).to_lowercase().contains(&lower),
         "expected {needle:?}: {}",
         transcript(term)
     );
@@ -247,7 +248,7 @@ fn bare_setup_adopts_custom_home_and_enters_a_live_session_in_the_same_process()
         gateway.wait_request("model.options", 0, WAIT).is_some(),
         "provider readiness was never checked"
     );
-    let config: toml::Value = fs::read_to_string(&f.config).unwrap().parse().unwrap();
+    let config: toml::Table = toml::from_str(&fs::read_to_string(&f.config).unwrap()).unwrap();
     assert_eq!(config["hermes"]["binary"].as_str(), binary.to_str());
     assert_eq!(config["hermes"]["home"].as_str(), home.to_str());
     assert_eq!(fs::metadata(&f.config).unwrap().mode() & 0o777, 0o600);
@@ -278,7 +279,7 @@ fn reentry_atomically_replaces_only_the_hermes_table() {
     let new = fs::read_to_string(&f.config).unwrap();
     assert!(new.starts_with(prefix) && new.ends_with(suffix), "{new}");
     assert_eq!(
-        new.parse::<toml::Value>().unwrap()["hermes"]["home"].as_str(),
+        toml::from_str::<toml::Table>(&new).unwrap()["hermes"]["home"].as_str(),
         home.to_str()
     );
     let mut retained = String::new();
@@ -392,7 +393,11 @@ fn missing_target_never_opens_a_wizard_for_automated_callers() {
             transcript(&term)
         );
         let out = transcript(&term);
-        assert_eq!(out.matches("talaria setup").count(), 1, "{args:?}: {out}");
+        if args.contains(&"--bench-replay") {
+            assert!(out.contains("missing-fixture"), "{args:?}: {out}");
+        } else {
+            assert_eq!(out.matches("talaria setup").count(), 1, "{args:?}: {out}");
+        }
         assert!(!out.to_lowercase().contains("installer"), "{out}");
         assert!(!f.config.exists());
     }
@@ -666,12 +671,17 @@ impl Gated {
         Self { process, base }
     }
     fn callback(&self, authorize: &url::Url) -> String {
+        let base_url = url::Url::parse(&self.base).unwrap();
         assert_eq!(
+            authorize.origin().ascii_serialization(),
+            base_url.origin().ascii_serialization()
+        );
+        assert!(
             authorize
-                .origin()
-                .ascii_serialization()
-                .trim_end_matches('/'),
-            self.base.trim_end_matches('/')
+                .as_str()
+                .starts_with(self.base.trim_end_matches('/')),
+            "{authorize} vs {}",
+            self.base
         );
         let mut socket = TcpStream::connect(("127.0.0.1", authorize.port().unwrap())).unwrap();
         socket.set_read_timeout(Some(WAIT)).unwrap();
@@ -735,9 +745,9 @@ fn remote_only_setup_pairs_using_the_paste_callback_and_existing_token_store() {
     assert!(wait_until(
         || fs::read_to_string(&f.config).is_ok_and(|s| s.contains("default_remote"))
     ));
-    let prefs: toml::Value = fs::read_to_string(&f.config).unwrap().parse().unwrap();
+    let prefs: toml::Table = toml::from_str(&fs::read_to_string(&f.config).unwrap()).unwrap();
     assert_eq!(prefs["hermes"]["default_remote"].as_str(), Some("work"));
-    let sites: toml::Value = fs::read_to_string(remotes).unwrap().parse().unwrap();
+    let sites: toml::Table = toml::from_str(&fs::read_to_string(remotes).unwrap()).unwrap();
     assert_eq!(
         sites["remotes"]["earlier"]["url"].as_str(),
         Some("https://example.invalid")

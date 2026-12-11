@@ -124,6 +124,182 @@ fn base_url(text: &str) -> Result<url::Url, String> {
     url.set_path(&path);
     Ok(url)
 }
+
+/// Parse and validate a remote gateway URL.
+pub fn validate_remote_url(text: &str) -> Result<url::Url, String> {
+    base_url(text)
+}
+
+/// Add or replace one remote entry in `remotes.toml` while preserving all other entries.
+pub fn upsert_remote(home: &Path, config: RemoteConfig) -> Result<(), String> {
+    let mut remotes = Remotes::load(home)?;
+    if let Some(slot) = remotes.entries.iter_mut().find(|c| c.name == config.name) {
+        *slot = config;
+    } else {
+        remotes.entries.push(config);
+        remotes
+            .entries
+            .sort_by(|a, b| a.name.as_str().cmp(b.name.as_str()));
+    }
+    remotes.save(home)
+}
+
+/// Sign in to a configured remote gateway using PKCE and persist tokens in the owner-only store.
+pub async fn login_remote(
+    home: &Path,
+    cfg: &RemoteConfig,
+    no_browser: bool,
+    paste: bool,
+) -> Result<hermes_client::remote::TokenSet, String> {
+    let opts = hermes_client::remote::SignInOptions {
+        no_browser,
+        paste,
+        cancel: tokio_util::sync::CancellationToken::new(),
+    };
+    let tokens = hermes_client::remote::sign_in(cfg, opts)
+        .await
+        .map_err(|e| e.to_string().replace("<name>", cfg.name.as_str()))?;
+    TokenStore::new(home, cfg.name.clone())
+        .save(&tokens)
+        .map_err(|e| e.to_string())?;
+    Ok(tokens)
+}
+
+/// Read-only status report for one configured remote gateway.
+#[derive(Debug, Clone)]
+pub struct RemoteCheckReport {
+    pub name: String,
+    pub url: Option<String>,
+    pub ok: bool,
+    pub status: String,
+    pub next_step: Option<String>,
+    pub user: Option<String>,
+    pub provider: Option<String>,
+    pub expires: Option<String>,
+}
+
+/// Inspect a remote gateway's configuration, saved token state and status endpoint without writing
+/// any file or reading environment credentials.
+pub async fn check_remote_readonly(home: &Path, name: &str) -> RemoteCheckReport {
+    let parsed_name = match RemoteName::parse(name) {
+        Ok(parsed) => parsed,
+        Err(err) => {
+            return RemoteCheckReport {
+                name: visible(name),
+                url: None,
+                ok: false,
+                status: err.to_string(),
+                next_step: Some("Choose a valid remote name with talaria remote list.".into()),
+                user: None,
+                provider: None,
+                expires: None,
+            };
+        }
+    };
+    let remotes = match Remotes::load(home) {
+        Ok(remotes) => remotes,
+        Err(err) => {
+            return RemoteCheckReport {
+                name: parsed_name.as_str().to_owned(),
+                url: None,
+                ok: false,
+                status: err,
+                next_step: Some("Check ~/.talaria/remotes.toml.".into()),
+                user: None,
+                provider: None,
+                expires: None,
+            };
+        }
+    };
+    let cfg = match remotes.get(parsed_name.as_str()) {
+        Ok(cfg) => cfg,
+        Err(_) => {
+            return RemoteCheckReport {
+                name: parsed_name.as_str().to_owned(),
+                url: None,
+                ok: false,
+                status: format!("remote \"{}\" is not configured", parsed_name.as_str()),
+                next_step: Some(format!(
+                    "Run talaria remote add {} <url> or talaria setup.",
+                    parsed_name.as_str()
+                )),
+                user: None,
+                provider: None,
+                expires: None,
+            };
+        }
+    };
+    let url = cfg.base_url.as_str().trim_end_matches('/').to_owned();
+    let store = TokenStore::new(home, cfg.name.clone());
+    let tokens = match store.load() {
+        Ok(Some(tokens)) => tokens,
+        Ok(None) => {
+            return RemoteCheckReport {
+                name: cfg.name.as_str().to_owned(),
+                url: Some(url),
+                ok: false,
+                status: format!("not signed in to remote \"{}\"", cfg.name.as_str()),
+                next_step: Some(format!("Run talaria remote login {}", cfg.name.as_str())),
+                user: None,
+                provider: None,
+                expires: None,
+            };
+        }
+        Err(err) => {
+            return RemoteCheckReport {
+                name: cfg.name.as_str().to_owned(),
+                url: Some(url),
+                ok: false,
+                status: err.to_string(),
+                next_step: Some(format!("Run talaria remote login {}", cfg.name.as_str())),
+                user: None,
+                provider: None,
+                expires: None,
+            };
+        }
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64);
+    if tokens.expires_at <= now {
+        return RemoteCheckReport {
+            name: cfg.name.as_str().to_owned(),
+            url: Some(url),
+            ok: false,
+            status: format!("sign-in for remote \"{}\" has expired", cfg.name.as_str()),
+            next_step: Some(format!("Run talaria remote login {}", cfg.name.as_str())),
+            user: Some(visible(&tokens.user_id)),
+            provider: Some(visible(&tokens.provider)),
+            expires: Some("expired".into()),
+        };
+    }
+    match hermes_client::remote::probe_status(&cfg.base_url).await {
+        Ok(_) => RemoteCheckReport {
+            name: cfg.name.as_str().to_owned(),
+            url: Some(url),
+            ok: true,
+            status: "signed in and reachable".into(),
+            next_step: None,
+            user: Some(visible(&tokens.user_id)),
+            provider: Some(visible(&tokens.provider)),
+            expires: Some(expiry(tokens.expires_at)),
+        },
+        Err(err) => RemoteCheckReport {
+            name: cfg.name.as_str().to_owned(),
+            url: Some(url),
+            ok: false,
+            status: err.to_string(),
+            next_step: Some(format!(
+                "Check remote \"{}\" or run talaria remote status {}.",
+                cfg.name.as_str(),
+                cfg.name.as_str()
+            )),
+            user: Some(visible(&tokens.user_id)),
+            provider: Some(visible(&tokens.provider)),
+            expires: Some(expiry(tokens.expires_at)),
+        },
+    }
+}
 #[derive(Parser)]
 #[command(name = "talaria remote")]
 struct Arguments {
