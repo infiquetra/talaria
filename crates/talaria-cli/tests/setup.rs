@@ -249,8 +249,14 @@ fn bare_setup_adopts_custom_home_and_enters_a_live_session_in_the_same_process()
         "provider readiness was never checked"
     );
     let config: toml::Table = toml::from_str(&fs::read_to_string(&f.config).unwrap()).unwrap();
-    assert_eq!(config["hermes"]["binary"].as_str(), binary.to_str());
-    assert_eq!(config["hermes"]["home"].as_str(), home.to_str());
+    assert_eq!(
+        config["hermes"]["binary"].as_str(),
+        fs::canonicalize(&binary).unwrap().to_str()
+    );
+    assert_eq!(
+        config["hermes"]["home"].as_str(),
+        fs::canonicalize(&home).unwrap().to_str()
+    );
     assert_eq!(fs::metadata(&f.config).unwrap().mode() & 0o777, 0o600);
     assert_eq!(before, snapshot(&home));
 }
@@ -270,9 +276,8 @@ fn reentry_atomically_replaces_only_the_hermes_table() {
     custom(&mut term, &binary, &home);
     term.type_keys("\r");
     assert!(
-        wait_until(
-            || fs::read_to_string(&f.config).is_ok_and(|s| s.contains(binary.to_str().unwrap()))
-        ),
+        wait_until(|| fs::read_to_string(&f.config)
+            .is_ok_and(|s| s.contains(fs::canonicalize(&binary).unwrap().to_str().unwrap()))),
         "{}",
         transcript(&term)
     );
@@ -280,7 +285,7 @@ fn reentry_atomically_replaces_only_the_hermes_table() {
     assert!(new.starts_with(prefix) && new.ends_with(suffix), "{new}");
     assert_eq!(
         toml::from_str::<toml::Table>(&new).unwrap()["hermes"]["home"].as_str(),
-        home.to_str()
+        fs::canonicalize(&home).unwrap().to_str()
     );
     let mut retained = String::new();
     old_file.read_to_string(&mut retained).unwrap();
