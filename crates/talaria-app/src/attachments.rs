@@ -732,7 +732,7 @@ impl AttachmentsState {
         }
     }
 
-    /// Check either the visible draft or the text saved after expanding its chips.
+    /// Check the visible draft or user text after expanding paste labels.
     pub(crate) fn check_references(&self, text: &str) -> Result<(), String> {
         if file_reference_is_credential(
             text,
@@ -757,15 +757,28 @@ impl AttachmentsState {
 
     /// Expand the draft. The error is the notice and the draft stays.
     pub fn on_submit(&mut self, draft: &str) -> Result<Expanded, String> {
-        self.check_references(draft)?;
+        self.prepare_submission(draft).map(|(expanded, _)| expanded)
+    }
+
+    /// Validate both forms of user input before inserting file references. Only a
+    /// successful uploaded file.attach result creates a file chip, and its reference
+    /// can point inside the protected Hermes home. Keep the paste expansion for
+    /// a held prompt's later check, before the composer can lose its labels.
+    pub(crate) fn prepare_submission(
+        &mut self,
+        draft: &str,
+    ) -> Result<(Expanded, Option<String>), String> {
+        let pasted = match self.expand_pastes(draft)? {
+            Cow::Borrowed(_) => None,
+            Cow::Owned(text) => Some(text),
+        };
         let expanded = self.chips.expand(draft).map_err(expand_notice)?;
-        self.check_references(&expanded.text)?;
         self.mention.close();
         self.pending_drops = 0;
         self.clipboard_busy = false;
         self.clipboard_started = None;
         self.last_expanded = Some(expanded.clone());
-        Ok(expanded)
+        Ok((expanded, pasted))
     }
 
     /// Apply a submit outcome to the labels.

@@ -914,6 +914,69 @@ async fn never_calls_legacy_attach_methods() {
 
 const CREDENTIAL_NOTICE: &str = "Talaria does not attach credential files.";
 
+#[tokio::test]
+async fn only_uploaded_file_chips_can_submit_hermes_storage_references() {
+    // Give the mock gateway a private home without changing other tests' environment.
+    if std::env::var_os("TALARIA_TEST_UPLOAD_HOME").is_none() {
+        let home = tempfile::tempdir().unwrap();
+        plant(&home.path().join("config.toml"));
+        let result = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "attachments_service::only_uploaded_file_chips_can_submit_hermes_storage_references"])
+            .env("HERMES_HOME", home.path())
+            .env("TALARIA_TEST_UPLOAD_HOME", "1")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&result.stdout);
+        assert!(
+            result.status.success() && stdout.contains("1 passed"),
+            "{stdout}"
+        );
+        return;
+    }
+    let home = hermes_client::default_home();
+    let config = home.join("config.toml");
+    let stored = home.join("profiles/fixture/attachments/notes.txt");
+    let reference = format!("@file:{}", stored.display());
+    let (gateway, client, _inbound) = MockGateway::start().await;
+    tokio::time::pause();
+    let project = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let service = service(client, &log, project.path().to_owned());
+    let session = session();
+    let refused = dropped(&service, &log, &session, project.path(), config.clone()).await;
+    assert_credential(&refused, "Hermes configuration");
+    assert!(gateway.requests(file_attach::NAME).is_empty());
+
+    let mut state = AttachmentsState::new(CollapseRule::HERMES_DEFAULT, 1024 * 1024);
+    let notes = outside.path().join("notes.txt");
+    std::fs::write(&notes, "example notes").unwrap();
+    let drop = dropped(&service, &log, &session, project.path(), notes).await;
+    let mut effects = state.on_event(drop, &session, "", 0);
+    assert_eq!(effects.len(), 1);
+    gateway.push_result(file_result("notes.txt", true, &reference));
+    log.lock().unwrap().clear();
+    service.execute(effects.remove(0));
+    settle_until(|| !log.lock().unwrap().is_empty()).await;
+    assert_eq!(gateway.requests(file_attach::NAME).len(), 1);
+    let event = log.lock().unwrap().remove(0);
+    let edit = state.on_event(event, &session, "", 0);
+    let [AttachmentEffect::EditDraft { text: label, .. }] = edit.as_slice() else {
+        panic!("the uploaded file must insert a chip");
+    };
+    assert_eq!(label, "[File #1: notes.txt]");
+    for raw in [&reference, &format!("@file:{}", config.display())] {
+        let paste = state.chips.collapse_paste(raw);
+        for untrusted in [raw, &paste] {
+            for draft in [untrusted.clone(), format!("{label} {untrusted}")] {
+                assert_eq!(state.on_submit(&draft).unwrap_err(), CREDENTIAL_NOTICE);
+            }
+        }
+    }
+    let expanded = state.on_submit(&format!("{label} summarize")).unwrap();
+    assert_eq!(expanded.text, format!("{reference} summarize"));
+}
+
 fn plant(path: &Path) {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).expect("parent");
@@ -1867,6 +1930,51 @@ mod remote_mentions {
                 !blocked
             );
         }
+    }
+
+    #[test]
+    fn held_prompt_preserves_an_uploaded_reference_when_gateway_home_becomes_known() {
+        let mut state = AppState::new("held-upload");
+        state.attached_to_remote_gateway();
+        let mut snapshot: hermes_contract::schemas::CanonicalSnapshot =
+            serde_json::from_str(include_str!("../data/running_turn.json")).unwrap();
+        snapshot.running = false;
+        let session = SessionId::new(snapshot.session_id.clone());
+        let reference = "@file:/srv/custom-primary/profiles/fixture/attachments/notes.txt";
+        let edit = state.attachments.on_event(
+            AttachmentEvent::FileAttached {
+                session: session.clone(),
+                name: "notes.txt".into(),
+                ref_text: reference.into(),
+                uploaded: true,
+                remainder: String::new(),
+            },
+            &session,
+            "",
+            0,
+        );
+        let [AttachmentEffect::EditDraft { text: label, .. }] = edit.as_slice() else {
+            panic!("missing file label");
+        };
+        let paste = state.attachments.chips.collapse_paste("summarize");
+        let draft = format!("{paste} {label}");
+        let held = update(&mut state, AppMessage::User(UserAction::Submit(draft)));
+        assert!(!has_refusal(&held));
+        assert!(!held.iter().any(|e| matches!(e, AppEffect::Send(_))));
+        state
+            .attachments
+            .set_gateway_profile_id("/srv/custom-primary/profiles/fixture");
+        let effects = update(
+            &mut state,
+            AppMessage::Opened {
+                opened: OpenedSession::from_snapshot(snapshot),
+                notice: None,
+            },
+        );
+        assert!(!has_refusal(&effects));
+        assert!(effects.iter().any(|e| matches!(e,
+            AppEffect::Send(Effect::SendPrompt { text, .. }) if text == &format!("summarize {reference}")
+        )));
     }
 
     #[test]
