@@ -10,6 +10,34 @@ with the usual caveat that a `0.x` line may break anything between releases.
 
 ## [Unreleased]
 
+## [0.9.7] - 2026-12-12
+
+See the [release notes](https://github.com/infiquetra/talaria/blob/v0.9.7/docs/release-notes/v0.9.7.md).
+
+### Added
+
+- Run `talaria setup` to install Hermes, use an existing local installation or pair a remote gateway. Talaria saves the target under `[hermes]`. Use `talaria setup --check` to check the active target without changing files (#826).
+- Tool receipts show why Hermes approved a command when it supplies a reason. Use `/permissions log` to review decisions and mode changes in the current session (#840).
+- Hivecode estimates tokens and cost per assignment and for the whole plan. Rerun one assignment and its dependents after Talaria verifies the inputs and outputs of the work you want to reuse (#915).
+- Editors can use `talaria acp serve` to connect to Hermes over standard input and output using the Agent Client Protocol (#913).
+- Use `talaria flight fork` to try a different continuation, `talaria flight diff` to see where recordings diverge and `talaria flight to-eval` to export evaluation cases (#914).
+- Supporting terminals can mark inline turns with Operating System Command 133 (`OSC 133`) and show progress in the tab with `OSC 9;4`. Talaria skips paste burst detection when the terminal confirms both keyboard disambiguation (`CSI u`) and bracketed paste (#912).
+- Herdr seats publish a private status file with pending choices. Talaria recognizes complete `hc send` envelopes pasted into an empty composer, shows the sender and respects slash command confirmations (#911).
+- A daily Homebrew installation check on macOS and Linux flags a tap that still serves the previous release after 24 hours (#897).
+
+### Changed
+
+- Talaria uses the Hermes v1.0.0 contract and connection handshake. It preserves drafts when Hermes reclaims a session, lets you resume a held queue and handles remote file mentions. Dropping a regular file now works when Hermes stores the upload in a protected directory (#839, #916, #933).
+- The Adaptive Startup Cockpit replaces the static opening screen. It shows the gateway, model, working folder and relevant commands, and shrinks to fit smaller terminals (#827).
+- Approval cards spell out how long a grant lasts. Permanent grants use warning colors and never start selected (#841).
+- Recording, inspection and cleanup now use the configured `flight.dir` and retention limits (#903).
+- The guides correct installation, keybinding and gateway details. A new report explains what recorded sessions can tell us about interactive failures (#859, #878).
+- Updated the Rust serialization library `serde` to 1.0.230 (#932).
+
+### Removed
+
+- `talaria herdr panes` no longer polls Herdr. Use `hc ls --json` to list terminals and the private seat file to inspect pending choices (#911).
+
 ## [0.9.5] - 2026-11-29
 
 See the [release notes](https://github.com/infiquetra/talaria/blob/v0.9.5/docs/release-notes/v0.9.5.md).
@@ -941,7 +969,8 @@ Install from a release tag. The name `talaria` on PyPI belongs to an unrelated
 content management system whose last upload was 2010-06-19, so
 `uv tool install talaria` gets you that project rather than this one.
 
-[Unreleased]: https://github.com/infiquetra/talaria/compare/v0.9.5...HEAD
+[Unreleased]: https://github.com/infiquetra/talaria/compare/v0.9.7...HEAD
+[0.9.7]: https://github.com/infiquetra/talaria/releases/tag/v0.9.7
 [0.9.5]: https://github.com/infiquetra/talaria/releases/tag/v0.9.5
 [0.9.4]: https://github.com/infiquetra/talaria/releases/tag/v0.9.4
 [0.9.3]: https://github.com/infiquetra/talaria/releases/tag/v0.9.3

@@ -1219,7 +1219,7 @@ checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 
 [[package]]
 name = "hermes-client"
-version = "0.9.5"
+version = "0.9.7"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -1264,7 +1264,7 @@ dependencies = [
 
 [[package]]
 name = "hermes-contract"
-version = "0.9.5"
+version = "0.9.7"
 dependencies = [
  "proptest",
  "regress",
@@ -2054,7 +2054,7 @@ dependencies = [
 
 [[package]]
 name = "patterns-check"
-version = "0.9.5"
+version = "0.9.7"
 dependencies = [
  "ratatui",
  "serde",
@@ -2587,7 +2587,7 @@ dependencies = [
 
 [[package]]
 name = "record-fixture"
-version = "0.9.5"
+version = "0.9.7"
 dependencies = [
  "clap",
  "futures-util",
@@ -3124,7 +3124,7 @@ checksum = "d0d5d4b1981b8bbbb7aed204cae5726d683d5d6ac7e74ec54122ea28f315e7c8"
 
 [[package]]
 name = "smoke"
-version = "0.9.5"
+version = "0.9.7"
 dependencies = [
  "clap",
  "proptest",
@@ -3279,7 +3279,7 @@ dependencies = [
 
 [[package]]
 name = "talaria-app"
-version = "0.9.5"
+version = "0.9.7"
 dependencies = [
  "alacritty_terminal",
  "base64 0.22.1",
@@ -3314,7 +3314,7 @@ dependencies = [
 
 [[package]]
 name = "talaria-bench"
-version = "0.9.5"
+version = "0.9.7"
 dependencies = [
  "hermes-client",
  "portable-pty",
@@ -3327,7 +3327,7 @@ dependencies = [
 
 [[package]]
 name = "talaria-cli"
-version = "0.9.5"
+version = "0.9.7"
 dependencies = [
  "clap",
  "crossterm",
@@ -3362,7 +3362,7 @@ dependencies = [
 
 [[package]]
 name = "talaria-core"
-version = "0.9.5"
+version = "0.9.7"
 dependencies = [
  "criterion",
  "hermes-contract",
@@ -3380,7 +3380,7 @@ dependencies = [
 
 [[package]]
 name = "talaria-tui"
-version = "0.9.5"
+version = "0.9.7"
 dependencies = [
  "alacritty_terminal",
  "crossterm",
@@ -3412,7 +3412,7 @@ dependencies = [
 
 [[package]]
 name = "talaria-workflow"
-version = "0.9.5"
+version = "0.9.7"
 dependencies = [
  "futures",
  "futures-util",
