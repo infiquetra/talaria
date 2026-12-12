@@ -625,6 +625,41 @@ impl Run<'_> {
 
 // ---- screen helpers the steps share ----
 
+/// A tmux redraw can leave scrollback at an earlier working frame. Check the
+/// latest visible reply, never the marker in a prompt, draft or previous turn.
+fn tmux_answer(visible: &str, marker: &str) -> bool {
+    for line in visible.lines().rev().map(str::trim_start) {
+        if line.starts_with("You  ") || line.starts_with("> ") {
+            return false;
+        }
+        if let Some(reply) = line
+            .strip_prefix("Hermes  ")
+            .or_else(|| line.strip_prefix("agent: "))
+        {
+            return count_token(reply, marker) > 0;
+        }
+    }
+    false
+}
+
+#[cfg(test)]
+#[test]
+fn tmux_checks_the_reply_in_the_latest_visible_turn() {
+    let marker = "cedar-1234";
+    let prompt = " You     [Pasted text #2 +120 lines] plus-two What is the marker?";
+    let current = format!("{prompt}\n Hermes  {marker}\n│ › Type a message │");
+    assert!(tmux_answer(&current, marker));
+    assert!(!tmux_answer(
+        &format!("{current}\n{prompt}\nWorking"),
+        marker
+    ));
+    assert!(!tmux_answer(&format!("{prompt}\n│ › {marker} │"), marker));
+    assert!(!tmux_answer(
+        &format!("{prompt}\n Hermes  {marker}5"),
+        marker
+    ));
+}
+
 /// Whether any normalised line holds the text.
 fn any_line(text: &str, needle: &str) -> bool {
     normalised(text).iter().any(|line| line.contains(needle))
@@ -1479,14 +1514,14 @@ impl Run2a<'_> {
         self.paster.paste(&self.session, text).map_err(tmux_failed)
     }
 
-    /// Waits for the token in the third pane's recent text and a settled screen.
+    /// Waits for the token in the third pane's visible answer and a settled screen.
     fn tmux_reply(&mut self, token: &Token, reason: &str) -> Result<Step, Abort> {
         let pane = self.third();
         let joined = token.join();
         if !self
             .base
-            .wait_until(&pane, PASTE_REPLY, Reads::Both, false, |seen| {
-                count_token(&seen.recent, &joined) > 0
+            .wait_until(&pane, PASTE_REPLY, Reads::Visible, false, |seen| {
+                tmux_answer(&seen.visible, &joined)
                     && seen.quiet >= Duration::from_secs(QUIET_REPLY)
             })?
         {
