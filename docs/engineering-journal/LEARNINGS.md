@@ -2,6 +2,151 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-12 — Reading approval focus must preserve the last rendered frame
+
+**Evidence.** The [seat file resize test](../../crates/talaria-app/tests/herdr_seat_sidecar.rs)
+checks that a skipped approval draw withdraws shortcuts and that a visible redraw restores
+both the published shortcuts and local confirmation.
+
+**Mechanism.** [`PromptStack::section`](../../crates/talaria-tui/src/prompts/stack.rs)
+blocks confirmation until the renderer shows the required choices. Calling it to check for
+a card after drawing would block confirmation again. The [terminal input path](../../crates/talaria-cli/src/run.rs)
+uses `has_cards()` for that check. Seat reporting reads the same resize guard as local input.
+
+**Generalizable rule.** Query focus without starting a new frame when keyboard actions depend
+on what the user can see.
+
+## 2026-12-11 — Wire local paste transforms in both Composer::handle_paste and run::paste_actions
+
+**Evidence.** Adding `<hc from="...">...</hc>` bracketed-paste parsing only inside
+[`Composer::handle_paste`](../../crates/talaria-tui/src/composer/mod.rs) makes TUI composer
+integration tests pass, while the live terminal loop in
+[`run.rs`](../../crates/talaria-cli/src/run.rs) routes `Event::Paste` through `paste_actions` ->
+`UserAction::Paste` -> `AttachmentEffect::EditDraft` -> `Composer::replace_range`, bypassing
+`Composer::handle_paste` completely. In addition, `TuiScreen::sync_title` calls
+`composer.set_title(None)` whenever the draft is not in `!` shell mode, which would erase a
+pasted sender badge stored directly in `Composer::title`.
+
+**Mechanism.** Both `Composer::handle_paste` and `run::paste_actions` now call the pure
+[`hc_envelope::parse_envelope`](../../crates/talaria-tui/src/composer/hc_envelope.rs) helper when
+the draft is empty, applying the sanitized sender badge and per-draft literal-submit policy on
+`Composer` while keeping `explicit_title` separate from `hc_sender` so `set_title(None)` preserves
+the active sender badge until the draft is submitted, cleared, or emptied. Non-paste paths never
+call `parse_envelope`.
+
+**Generalizable rule.** Any behavior scoped to local terminal bracketed paste must be wired at
+both `Composer::handle_paste` and `run::paste_actions`, and composer border decorations owned by
+paste metadata must live separately from caller-controlled `set_title` state.
+
+## 2026-12-11 — Resolve existing parents of missing local file mentions
+
+**Evidence.** The [attachment regression test](../../crates/talaria-app/tests/integration/attachments_service.rs#L1444)
+reproduced [the macOS failure](https://github.com/infiquetra/talaria/actions/runs/48916872520/job/150445937103)
+on Linux by linking `var` to `private/var`. Talaria accepted a missing `shared/readme.md`
+even though `~/.ssh` pointed to `shared`.
+
+**Mechanism.** The credential directory resolved through the parent link. The missing file
+prevented the full path from resolving, so the two paths had different prefixes. Local mentions
+now resolve the longest existing prefix and append the missing components. Remote mentions
+use only the path text.
+
+**Generalizable rule.** When a local path may be missing, resolve its existing ancestors before
+comparing it with a protected directory.
+
+## 2026-12-11 — Check session ownership and remote paths again before sending
+
+**Evidence.** The replay and side request tests in
+[`app.rs`](../../crates/talaria-app/src/app.rs) deliver a reclaim before the application
+sees it or before a scheduled task runs. The [Send Now tests](../../crates/talaria-app/tests/integration/session_reclaimed.rs#L896)
+follow refused drafts across a profile change. The [remote attachment tests](../../crates/talaria-app/tests/integration/attachments_service.rs#L1807)
+cover a home directly under the root and a pasted reference held through startup.
+
+**Mechanism.** The link can learn that Hermes unloaded a session while an older replay gap is
+still waiting in the application inbox. Automatic recovery and side requests check the shared
+fence again when they run. Only a successful explicit resume can lift it. Send Now keeps the
+original draft with its submission, profile and session so a refusal can return it even after
+the queue changes. At startup the gateway can supply a home and workspace after the user types.
+Talaria checks both the held draft and its expanded text against those paths before dispatch.
+
+**Generalizable rule.** Keep the original input with its owner until settlement and recheck any
+conditions that can change while work waits.
+
+## 2026-12-11 — Keep `runtime.describe` after `client.hello` and disable local symlink resolution on remote `@file` checks
+
+**Evidence.** Wiring Hermes v1.0.0 `client.hello` in
+[`connect.rs`](../../crates/hermes-client/src/connect.rs) (`handshake_hello.rs`) and remote `@`
+mention filtering in [`attachments.rs`](../../crates/talaria-app/src/attachments.rs)
+(`attachments_service.rs::remote_mentions`).
+
+**Mechanism.** Neither `GatewayReadyPayload` nor `SessionResumedResult` in Hermes v1.0.0 carries
+authenticated `instance_id` or `profile_id`, so skipping `runtime.describe` after `client.hello`
+would bypass `HandshakeError::IdentityChanged`. Keeping the two-call sequence (`client.hello` then
+`runtime.describe`, or `client.hello` -> `-32601` -> `client.capabilities` -> `runtime.describe`)
+negotiates v1.0.0 capabilities while keeping identity verification unconditional and last. On the
+attachment side, `credential_path` and `under_directory` previously called `std::fs::canonicalize`
+on both the candidate path and local credential stores (such as `~/.ssh`), so a local symlinked
+store could misclassify a remote workspace path while remote lexical filtering was active; skipping
+canonicalization in all four helper paths when `remote == true` keeps every lexical credential rule
+intact without touching local symlinks.
+
+**Generalizable rule.** Never drop `runtime.describe` unless the replacement frame carries
+authenticated instance and profile identity, and when disabling local filesystem canonicalization
+for remote paths, disable it on both the target path and the denylist directory roots.
+
+## 2026-12-11 — Keep permission replies with the session and connection that requested them
+
+**Evidence.** The reconnect test in [app.rs](../../crates/talaria-app/src/app.rs#L27153)
+reproduced a command labelled “Approvals off (profile)” on a new connection before any fresh
+reply. The [return test](../../crates/talaria-app/src/app.rs#L27240) caught a second bypass read.
+The [refusal test](../../crates/talaria-core/tests/integration/permissions_command.rs#L296)
+found that a rejected profile change left the profile waiting for a reply.
+
+**Mechanism.** A session switch can see the new socket before the connection event arrives.
+The first observation retires the old requests and cached readings. On the same socket, a
+returning session keeps its pending bypass read and original request number. A refused profile
+write replaces the profile read it displaced while the existing bypass read continues.
+
+**Generalizable rule.** Invalidate readings when their connection changes. When only the visible
+session changes, carry each outstanding request with its owner.
+
+## 2026-12-11 — Keep client-derived tool provenance typed on `ToolCell`, unrecorded by flight, and scoped to `terminal`
+
+**Evidence.** Cross-vendor review of `#840` (PR #924) caught seven bugs in the initial JSON-key-smuggling approach: `/permissions log` went through `CommitLines` (recording entries into flight `events.jsonl`), `tool.complete` read only string `result` payloads (dropping structured objects), omitted/plain-text/non-object results lost confirmed approvals-off receipts, non-terminal tools could supply an `approval` field, retained sessions kept stale profile modes, replay-gap rebuilds dropped `SafetyLog`, and substring clause matching could rewrite unfamiliar Hermes notes. Regressions in [`safety_log.rs`](../../crates/talaria-core/tests/integration/safety_log.rs), [`tool_view.rs`](../../crates/talaria-core/tests/integration/tool_view.rs), [`app.rs`](../../crates/talaria-app/src/app.rs), and [`rebuild.rs`](../../crates/talaria-app/src/rebuild.rs) lock in all seven invariants, alongside the theme pin updates (`catalogue.txt`, `docs/theme-tokens.md`, `legacy.rs`, `surfaces.rs`, and the four theme pin suites).
+
+**Mechanism.** Smuggling internal metadata into `ToolCell.result` both breaks when Hermes omits `result` or returns non-object output and leaks internal keys into raw transcript pager output; placing `confirmed_approvals_off: Option<ApprovalsOffSource>` directly on `ToolCell` keeps wire payloads untouched and unforgeable. Similarly, `AppEffect::CommitLines` feeds `capture_notice` in full flight mode, so in-memory audit displays require a dedicated `AppEffect::CommitUnrecordedLines` path. Finally, Hermes only emits command approval verdicts from the `terminal` tool with exact scope phrases, and profile approval changes apply to every retained session sharing that profile while session bypasses remain session-scoped.
+
+**Generalizable rule.** Store client-derived state on typed struct fields rather than mutating wire payload strings, route in-memory audit views through an unrecorded display effect, match exact wire phrases without loose substring fallbacks, and update all theme pin suites together when adding a public theme token.
+
+## 2026-12-10 — Omit new default request wire keys and register new server requests in the contract decoder
+
+**Evidence.** Regenerating `crates/hermes-contract` against Hermes v1.0.0 (`2e0157dd`) added
+three non-`Option` default fields to existing request parameter structs
+(`ClientCapabilitiesParams.device`, `McpServersTestParams.refresh`, and
+`CanonicalSubmitParams.hermes_launched`) and four `device.*` entries in `x-server-requests`.
+Recorded inbound frame replays passed unchanged, while outbound wire tests in
+[`connect.rs`](../../crates/hermes-client/tests/integration/connect.rs) and
+[`mcp_service.rs`](../../crates/talaria-app/tests/integration/mcp_service.rs) caught the new
+keys, and [`prompts_server_requests.rs`](../../crates/talaria-app/tests/integration/prompts_server_requests.rs)
+caught `device.*` requests falling through to `ServerRequest::Unknown`.
+
+**Mechanism.** Hermes parameter models set `extra="forbid"` (`tui_gateway/contracts/base.py`),
+and `cargo-typify` 0.8.0 emits `#[serde(default)]` or `#[serde(default = "...")]` without
+`skip_serializing_if` on boolean and untagged-null union fields, so floor gateways (`v0.23.0`)
+reject those calls when the fields are serialized unconditionally. Registering every such site
+in `DEFAULT_KEY_OMISSIONS` inside
+[`contract_gen.py`](../../tools/contract-gen/contract_gen.py) (with
+`crate::overrides::is_device_null` for `Device::Null`) keeps unset defaults off the wire and
+fails generation if an upstream schema reshapes the field. Separately,
+`decode_server_request` in [`events.rs`](../../crates/hermes-contract/src/events.rs) uses a
+hand-written `server_requests!` macro that silently falls back to `ServerRequest::Unknown`, so
+adding new `ServerRequest` enum arms in callers without also adding the wire names in
+`events.rs` loses the concrete method name on the refusal path.
+
+**Generalizable rule.** On every Hermes contract bump above the compatibility floor, add new
+non-`Option` default request fields to `DEFAULT_KEY_OMISSIONS` with an outbound wire-omission
+test, and keep `server_requests!` in `crates/hermes-contract/src/events.rs` exhaustive with
+`x-server-requests`.
+
 ## 2026-12-08 — Save helper model assignments one at a time
 
 **Evidence.** The model roles page stayed on `Applying...` after two assignments requested

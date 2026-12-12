@@ -388,7 +388,7 @@ fn approval_card_answers_rm_rf_pytest_cache() {
     // Second turn: Ctrl+C with the card open denies, then interrupts; the folder stays.
     type_line(&mut session, RM_ASK);
     assert!(
-        session.wait_for_text("1. once", ANSWER_LIMIT),
+        session.wait_for_text("1. Allow once", ANSWER_LIMIT),
         "no approval card:\n{}",
         session.screen_text()
     );
@@ -408,7 +408,7 @@ fn approval_card_answers_rm_rf_pytest_cache() {
     // Third turn: approve with Enter (the highlight starts on `once`); the folder goes.
     type_line(&mut session, RM_ASK);
     assert!(
-        session.wait_for_text("1. once", ANSWER_LIMIT),
+        session.wait_for_text("1. Allow once", ANSWER_LIMIT),
         "no second approval card:\n{}",
         session.screen_text()
     );

@@ -22,8 +22,19 @@ conversation is idle, Ctrl+C interrupts that agent and leaves setup open.
 Esc backs out of the current field or overlay. Ctrl+Z suspends to the shell
 when job control is available. Use `fg` to return to the same screen.
 
-An empty chat offers routes to recent sessions, workflow runs and models. Once you
-send a message, speaker labels line up beside the conversation. Split windows
+An empty conversation shows the Adaptive Startup Cockpit in the live region (inline mode)
+or empty transcript body (optional workspace), without ever writing banner lines into native
+scrollback. It reserves its exact row budget on Frame 1 while connecting (`Connecting to
+Hermes…`) and fills in live session posture in place—gateway target and profile, Hermes
+version, active model and reasoning effort, and shortened working folder and branch—beside
+state-aware quick actions (`/providers` when zero model providers are authenticated,
+`/fleet` when background sessions are waiting or working, or `/resume`, `/workflows`,
+`/model`, and `/doctor`). Typing a draft on an empty conversation keeps the cockpit steady
+with zero layout jump; opening a completion list, card, history search, overlay, or
+submitting Turn 1 dismisses it cleanly. It renders through active theme tokens and border
+presets across `full` (6–7 rows at 22×64 or larger), `compact` (2–3 rows at 16–21 rows or
+20–63 columns), and `off` (hidden below 16×20 or via `[ui] startup_header = "off"`). Once
+you send a message, speaker labels line up beside the conversation. Split windows
 put the speaker above the text. Very narrow windows use a compact marker. The composer names the current
 conversation in the top edge of the input box, or shows **Hivecode workflow** when a prompt will start workflow authoring.
 The bottom edge shows the configured send, newline
@@ -41,6 +52,20 @@ for multiple selections. Esc leaves the custom answer field or skips the questio
 from the list. A chat draft keeps its focus when a question arrives. Send or clear the
 draft to answer. With mouse navigation enabled, click or scroll over the choices to move
 the highlight. Enter confirms the answer.
+
+When Hermes pauses a flagged command for approval, the approval card names the scope of
+each offered option: `Allow once`, `Allow '<description>' for this session`,
+`Always allow '<description>' in profile <name> (saved to Hermes config)`,
+`Deny`, and `Deny and tell Hermes what to do instead` (omitting empty quotes when no
+description is supplied, and preserving any unknown wire choice verbatim). The permanent
+`Always allow` option is always drawn in the warning style (`dialog.warning`) whether
+unselected or selected, and is never the default selection. Long descriptions are sanitized
+and truncated with an ellipsis inside the option label so the scope and persistence warning
+stay visible on narrow terminals. Key hints wrap only on ` · ` boundaries. When Hermes
+includes a timeout, live-arrived cards show the timeout and update remaining seconds strictly
+on event-driven redraws (with zero idle timer frames), while cards restored from a snapshot,
+replay, or background peek display the static notice `Hermes denies this if it is not
+answered in time.` instead of a potentially stale second count.
 
 Use `/layout mouse` to toggle pointer navigation for this session. To enable it at
 startup, set `mouse = true` under `[ui]` in Talaria's configuration. The wheel
@@ -137,6 +162,29 @@ The optional work panel shows the status row's attention count, the focused sess
 turn and explicit verdict, its task checklist, and its agents. The waiting requests come from
 the fleet queue used by Alt+A; running and queued agents come from the focused session's tree.
 The panel counts omitted items as `+N more`. Ctrl+T expands or collapses the checklist.
+
+## Tool receipts and permissions log
+
+When Hermes reports why a flagged command ran on `tool.complete`, Talaria draws a provenance
+line directly beneath the committed tool receipt using the `tool.provenance` theme element
+(see [theme tokens](theme-tokens.md)) and wraps it cleanly at narrow widths. Known Hermes
+provenance notes — saved `command_allowlist` rules, saved `'always'` approvals, earlier
+session approvals, smart approval, and interactive user approvals — are shown in concise form
+and keep an interrupted suffix when the run was interrupted. Any unrecognised Hermes approval
+note is shown sanitized and length-bounded rather than dropped. When a shell command completes
+without a wire `approval` field while Talaria has confirmed that approvals are off for the
+session or profile, the receipt notes that confirmed approvals-off mode. When the wire field
+is absent and approvals are tracked on or unknown, Talaria draws no provenance line and never
+invents a reason.
+
+Run `/permissions log` to inspect the current session's in-memory permissions log. It lists,
+in chronological order, approval cards settled locally, settled on another attached client, or
+withdrawn, commands with Hermes-reported approval provenance, shell commands run under a
+confirmed approvals-off mode, and confirmed approval mode changes. `/permissions log` reads
+local session state only: it makes no gateway calls, changes no settings, is bounded in
+memory, and is never persisted to disk or carried across a session switch. Its header states
+that only Hermes-reported provenance and client-visible approval modes are shown, and that a
+gateway launched with process-wide `--yolo` is not visible to Talaria.
 
 ## Subagent activity
 
@@ -492,7 +540,7 @@ retain their existing Accounts landing and do not start sign-in automatically.
 Describe a change with `/configure <request>`, review the proposed rows, and confirm before applying.
 The dry-run command presents the same review without making changes. Selecting a memory provider
 opens `/memory-settings` so its owner can validate and activate it.
-# Fleet voice replies
+## Fleet voice replies
 
 With client voice enabled, the configured push-to-talk key records for the selected
 fleet row. The transcript stays with that row as a draft; press Enter to send it.

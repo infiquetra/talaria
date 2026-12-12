@@ -1,22 +1,10 @@
-//! Terminal agent discovery configuration.
+//! Seat sidecar configuration (legacy pre-`hc` polling settings are retired).
 
-use std::path::PathBuf;
-
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// Retained marker configuration for callers that still carry an optional Herdr slot.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct HerdrConfig {
-    pub enabled: bool,
-    pub binary: PathBuf,
-    pub poll_interval_ms: u64,
-    pub workspace_filter: Option<String>,
-}
-
-impl Default for HerdrConfig {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            binary: PathBuf::from("herdr"),
-            poll_interval_ms: 2_000,
-            workspace_filter: None,
-        }
-    }
+    /// Whether seat state reporting (OSC 7501 and the private sidecar) is enabled.
+    pub report_state: bool,
+    /// Whether `<hc from="...">...</hc>` bracketed pastes unwrap slash commands.
+    pub allow_hc_slash_commands: bool,
 }

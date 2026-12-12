@@ -46,6 +46,9 @@ SCHEMA_REMOVALS = (
     ("CanonicalBotCancelResult", "status", "title", "distinct inline Status enums must not collapse"),
     ("ImageRenderResult", "mode", "title", "distinct inline Mode enums must not collapse"),
     ("NousUsageBar", "kind", "title", "distinct inline Kind enums must not collapse"),
+    ("SharedMetricsDesktopConnectionSwitch", "kind", "title", "distinct inline Kind enums must not collapse"),
+    ("SharedMetricsDesktopConnectionSwitch", "outcome", "title", "distinct inline Outcome enums must not collapse"),
+    ("UserDeviceDescriptor", "mode", "title", "distinct inline Mode enums must not collapse"),
 )
 KNOWN_DISCRIMINATORS = {
     "ConnectorPolicyLayer.body": "mode",
@@ -59,7 +62,13 @@ KNOWN_DISCRIMINATORS = {
     "ConnectorsListParams.owner": "type",
     "ConnectorPolicySetParams.change": "type",
 }
-RECEIVED_CONSTRAINED_TYPES = {"SessionOwner"}
+RECEIVED_CONSTRAINED_TYPES = {
+    "DeviceAuthorizeRequestParams",
+    "DeviceCancelRequestParams",
+    "DeviceExecRequestParams",
+    "DeviceReleaseRequestParams",
+    "SessionOwner",
+}
 # Hermes v0.22.4 tui_gateway/ws_legacy_fallback.py:32-59, full interactive grant.
 PROCESS_GLOBAL = {"process.stop", "delegation.pause", "reload.mcp", "reload.env", "agents.list"}
 SESSION_NAMESPACES = ("session.", "prompt.", "message.")
@@ -495,16 +504,16 @@ CONFIG_CHOICE_SOURCES = [
     {"key": "sessions.fts_optimize_notice", "kind": "comment", "values": ["advise", "require", "off"]},
     {"key": "skills.auto_load", "kind": "comment", "values": []},
     {"key": "streaming.transport", "kind": "comment", "values": ["auto", "draft", "edit", "off"]},
-    {"key": "stt.elevenlabs.model_id", "kind": "constant", "file": "tools/transcription_common.py", "name": "STT_MODEL_CATALOG", "select": "elevenlabs"},
-    {"key": "stt.groq.model", "kind": "constant", "file": "tools/transcription_common.py", "name": "STT_MODEL_CATALOG", "select": "groq"},
-    {"key": "stt.local.model", "kind": "constant", "file": "tools/transcription_common.py", "name": "STT_MODEL_CATALOG", "select": "local"},
-    {"key": "stt.mistral.model", "kind": "constant", "file": "tools/transcription_common.py", "name": "STT_MODEL_CATALOG", "select": "mistral"},
-    {"key": "stt.openai.model", "kind": "constant", "file": "tools/transcription_common.py", "name": "STT_MODEL_CATALOG", "select": "openai"},
-    {"key": "stt.xai.model", "kind": "constant", "file": "tools/transcription_common.py", "name": "STT_MODEL_CATALOG", "select": "xai"},
+    {"key": "stt.elevenlabs.model_id", "kind": "constant", "file": "speech/transcription/settings.py", "name": "STT_MODEL_CATALOG", "select": "elevenlabs"},
+    {"key": "stt.groq.model", "kind": "constant", "file": "speech/transcription/settings.py", "name": "STT_MODEL_CATALOG", "select": "groq"},
+    {"key": "stt.local.model", "kind": "constant", "file": "speech/transcription/settings.py", "name": "STT_MODEL_CATALOG", "select": "local"},
+    {"key": "stt.mistral.model", "kind": "constant", "file": "speech/transcription/settings.py", "name": "STT_MODEL_CATALOG", "select": "mistral"},
+    {"key": "stt.openai.model", "kind": "constant", "file": "speech/transcription/settings.py", "name": "STT_MODEL_CATALOG", "select": "openai"},
+    {"key": "stt.xai.model", "kind": "constant", "file": "speech/transcription/settings.py", "name": "STT_MODEL_CATALOG", "select": "xai"},
     {"key": "terminal.degraded_mode", "kind": "comment", "values": ["warn", "fail"]},
     {"key": "terminal.home_mode", "kind": "comment", "values": ["auto", "real", "profile"]},
     {"key": "terminal.modal_mode", "kind": "constant", "file": "tools/tool_backend_helpers.py", "name": "_VALID_MODAL_MODES"},
-    {"key": "terminal.vercel_runtime", "kind": "constant", "file": "tools/terminal_tool_backends.py", "name": "_SUPPORTED_VERCEL_RUNTIMES"},
+    {"key": "terminal.vercel_runtime", "kind": "constant", "file": "terminal_backends/backends.py", "name": "_SUPPORTED_VERCEL_RUNTIMES"},
     {"key": "tools.tool_search.enabled", "kind": "comment", "values": ["auto", "on", "off"]},
     {"key": "tools.tool_search.listing", "kind": "comment", "values": ["auto", "on", "off"]},
     {"key": "toolsets", "kind": "comment", "values": ["hermes-cli"]},
@@ -515,22 +524,22 @@ CONFIG_CHOICE_SOURCES = [
     {"key": "tts.minimax.model", "kind": "desktop"},
     {"key": "tts.neutts.device", "kind": "comment", "values": ["cpu", "cuda", "mps"]},
     {"key": "tts.neutts.model", "kind": "desktop"},
-    {"key": "tts.openai.model", "kind": "constant", "file": "tools/tts_tool_openai.py", "name": "MANAGED_OPENAI_TTS_MODELS"},
+    {"key": "tts.openai.model", "kind": "constant", "file": "speech/synthesis/openai_compatible.py", "name": "MANAGED_OPENAI_TTS_MODELS"},
     {"key": "tts.openai.voice", "kind": "comment", "values": ["alloy", "ash", "ballad", "cedar", "coral", "echo", "fable", "marin", "nova", "onyx", "sage", "shimmer", "verse"]},
     {"key": "tts.piper.voice", "kind": "desktop"},
-    {"key": "tts.provider", "kind": "constant", "file": "tools/tts_command_provider.py", "name": "BUILTIN_TTS_PROVIDERS"},
+    {"key": "tts.provider", "kind": "constant", "file": "speech/command_provider.py", "name": "BUILTIN_TTS_PROVIDERS"},
     {"key": "updates.non_interactive_local_changes", "kind": "comment", "values": ["stash", "discard"]},
     {"key": "updates.parked_branch_strategy", "kind": "comment", "values": ["switch", "update_in_place"]},
     {"key": "updates.pre_update_backup", "kind": "comment", "values": ["quick", "full", "off"]},
     {"key": "vault.key_storage", "kind": "comment", "values": ["file", "keychain"]},
-    {"key": "voice.gpt_live.voice", "kind": "constant", "file": "tools/voice_live.py", "name": "GPT_LIVE_VOICES"},
+    {"key": "voice.gpt_live.voice", "kind": "constant", "file": "speech/voice/live.py", "name": "GPT_LIVE_VOICES"},
     {"key": "voice.submit_mode", "kind": "comment", "file": "hermes_cli/config_defaults_voice.py", "anchor": "\"submit_mode\":", "values": ["direct", "draft"]},
     {"key": "voice.voice_chat_mode", "kind": "comment", "file": "hermes_cli/config_defaults_voice.py", "anchor": "\"voice_chat_mode\":", "values": ["chained", "gpt-live"]},
     {"key": "wake_word.capture", "kind": "comment", "values": ["auto", "local", "client"]},
     {"key": "wake_word.provider", "kind": "comment", "values": ["auto", "openwakeword", "sherpa", "porcupine"]},
     {"key": "wake_word.surface", "kind": "comment", "values": ["auto", "cli", "tui", "gui"]},
     {"key": "web.search_backend", "kind": "constant", "file": "agent/web_search_registry.py", "name": "_LEGACY_PREFERENCE"},
-    {"key": "x_search.reasoning_effort", "kind": "constant", "file": "tools/x_search_tool.py", "name": "X_SEARCH_REASONING_EFFORTS"},
+    {"key": "x_search.reasoning_effort", "kind": "constant", "file": "plugins/web/xai/x_search.py", "name": "X_SEARCH_REASONING_EFFORTS"},
 ]
 
 
@@ -835,25 +844,57 @@ ARCHIVED_TRUNCATED_EDITS = (
 )
 
 
+# Wire keys that must stay absent when holding their default value so gateways
+# from the v0.23 compatibility floor (whose params models reject unknown keys)
+# accept the call, and model.options omits inactive flags. Each entry is:
+#   (struct, field, default_attr, rust_type, skip_fn)
+DEFAULT_KEY_OMISSIONS = (
+    ("ModelOptionsParams", "include_unconfigured", "default", "bool", "::std::ops::Not::not"),
+    ("ModelOptionsParams", "refresh", "default", "bool", "::std::ops::Not::not"),
+    (
+        "ClientCapabilitiesParams",
+        "device",
+        'default = "defaults::client_capabilities_params_device"',
+        "Device",
+        "crate::overrides::is_device_null",
+    ),
+    ("McpServersTestParams", "refresh", "default", "bool", "::std::ops::Not::not"),
+    ("CanonicalSubmitParams", "hermes_launched", "default", "bool", "::std::ops::Not::not"),
+)
+
+
 def postprocess_schemas_rs(schemas):
-    """Apply the received transcript field and the catalogue's omission rule."""
-    # model.options omits inactive flags so the profile stale check sends only
-    # explicit_only. Keep this local to its params; other defaults stay put.
-    if "pub struct ModelOptionsParams" in schemas:
-        for field in ("include_unconfigured", "refresh"):
-            pattern = (r'(pub struct ModelOptionsParams\s*\{[^}]*?)#\[serde\(default\)\]'
-                       r'(\s*pub ' + field + r': bool,)')
-            schemas, count = re.subn(
-                pattern,
-                r'\1#[serde(default, skip_serializing_if = "::std::ops::Not::not")]\2',
-                schemas,
-                count=1,
-            )
-            if count != 1:
-                raise ContractError("expected one ModelOptionsParams.{} boolean default; update the override".format(field))
+    """Apply the received transcript field and default-wire-key omission rules."""
     split = schemas.find("pub mod builder {")
+    top = schemas[:split] if split >= 0 else schemas
+    for struct, field, default_attr, rust_type, skip_fn in DEFAULT_KEY_OMISSIONS:
+        if "pub struct " + struct not in top:
+            continue
+        pattern = (
+            r"(pub struct " + re.escape(struct) + r"\s*\{[^}]*?)#\[serde\("
+            + re.escape(default_attr)
+            + r"\)\](\s*pub "
+            + re.escape(field)
+            + r": "
+            + re.escape(rust_type)
+            + r",)"
+        )
+        top, count = re.subn(
+            pattern,
+            lambda match, attr=default_attr, fn=skip_fn: '{}#[serde({}, skip_serializing_if = "{}")]{}'.format(
+                match.group(1), attr, fn, match.group(2)
+            ),
+            top,
+            count=1,
+        )
+        if count != 1:
+            raise ContractError(
+                "expected one {}.{} {} default; update the override".format(struct, field, rust_type)
+            )
+    schemas = top + schemas[split:] if split >= 0 else top
     if "pub struct TranscriptMessage" not in schemas or split < 0:
         return schemas
+    split = schemas.find("pub mod builder {")
     parts = [schemas[:split], schemas[split:]]
     declared = re.search(r"pub struct TranscriptMessage\s*\{[^}]*\}", parts[0])
     if declared and "archived_truncated" in declared.group(0):

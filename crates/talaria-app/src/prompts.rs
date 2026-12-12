@@ -66,6 +66,19 @@ pub enum MaskedKind {
     VaultUnlockPrompt,
 }
 
+impl MaskedKind {
+    /// Wire server-request method name for this masked kind.
+    #[must_use]
+    pub const fn method(self) -> &'static str {
+        match self {
+            Self::Sudo => "sudo",
+            Self::Secret => "secret",
+            Self::VaultCode => "vault.code",
+            Self::VaultUnlockPrompt => "vault.unlock_prompt",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ServerRequestPolicy {
     Masked(MaskedKind),
@@ -693,6 +706,10 @@ fn request_method(request: &ContractRequest) -> &'static str {
     match request {
         ContractRequest::Approval(_) => "approval",
         ContractRequest::Clarify(_) => "clarify",
+        ContractRequest::DeviceAuthorize(_) => "device.authorize",
+        ContractRequest::DeviceCancel(_) => "device.cancel",
+        ContractRequest::DeviceExec(_) => "device.exec",
+        ContractRequest::DeviceRelease(_) => "device.release",
         ContractRequest::DisplayInstallSudo(_) => "display.install.sudo",
         ContractRequest::PreviewAct(_) => "preview.act",
         ContractRequest::PreviewRead(_) => "preview.read",

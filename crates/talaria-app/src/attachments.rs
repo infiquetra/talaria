@@ -212,6 +212,9 @@ pub struct AttachmentsState {
     clipboard_hint_shown: bool,
     home: PathBuf,
     workspace: PathBuf,
+    remote: bool,
+    gateway_home: Option<PathBuf>,
+    gateway_hermes_homes: Vec<PathBuf>,
 }
 
 impl AttachmentsState {
@@ -229,12 +232,44 @@ impl AttachmentsState {
             clipboard_hint_shown: false,
             home: PathBuf::from("~"),
             workspace: PathBuf::new(),
+            remote: false,
+            gateway_home: None,
+            gateway_hermes_homes: Vec::new(),
         }
     }
 
     /// Supply the operating-system home from application startup.
     pub fn set_home(&mut self, home: PathBuf) {
         self.home = home;
+    }
+
+    /// Record whether `@file` references name paths on a remote gateway.
+    pub fn set_remote_gateway(&mut self, remote: bool) {
+        self.remote = remote;
+    }
+
+    /// Record the remote gateway's home directory when known.
+    pub fn set_gateway_home(&mut self, home: Option<PathBuf>) {
+        self.gateway_home = home;
+    }
+
+    /// Record a remote gateway's advertised `runtime.describe` profile path (and its parent Hermes
+    /// home when ending in `profiles/<name>`). The protected set grows on every profile-connection
+    /// install and never shrinks.
+    pub fn set_gateway_profile_id(&mut self, profile_id: &str) {
+        let (homes, gateway_home) = derive_gateway_homes(profile_id);
+        for home in homes {
+            if !self
+                .gateway_hermes_homes
+                .iter()
+                .any(|existing| path_eq_ci(existing, &home))
+            {
+                self.gateway_hermes_homes.push(home);
+            }
+        }
+        if gateway_home.is_some() {
+            self.gateway_home = gateway_home;
+        }
     }
 
     /// Supply the folder `@file` references are resolved against.
@@ -290,7 +325,14 @@ impl AttachmentsState {
                 Action::CompletionAccept | Action::Submit if self.mention.has_items() => {
                     let selected = self.mention.selected().map(|item| item.text.clone());
                     let refused = selected.is_some_and(|text| {
-                        file_reference_is_credential(&text, &self.workspace, &self.home)
+                        file_reference_is_credential(
+                            &text,
+                            &self.workspace,
+                            &self.home,
+                            self.remote,
+                            self.gateway_home.as_deref(),
+                            &self.gateway_hermes_homes,
+                        )
                     });
                     if refused {
                         self.mention.close();
@@ -690,27 +732,34 @@ impl AttachmentsState {
         }
     }
 
+    /// Check either the visible draft or the text saved after expanding its chips.
+    pub(crate) fn check_references(&self, text: &str) -> Result<(), String> {
+        if file_reference_is_credential(
+            text,
+            &self.workspace,
+            &self.home,
+            self.remote,
+            self.gateway_home.as_deref(),
+            &self.gateway_hermes_homes,
+        ) {
+            return Err(CREDENTIAL_FILE.to_owned());
+        }
+        Ok(())
+    }
+
     /// Expand the text for a submission route that does not carry attachment metadata.
     pub fn expand_pastes<'a>(&self, draft: &'a str) -> Result<Cow<'a, str>, String> {
-        if file_reference_is_credential(draft, &self.workspace, &self.home) {
-            return Err(CREDENTIAL_FILE.to_owned());
-        }
+        self.check_references(draft)?;
         let expanded = self.chips.expand_pastes(draft).map_err(expand_notice)?;
-        if file_reference_is_credential(&expanded, &self.workspace, &self.home) {
-            return Err(CREDENTIAL_FILE.to_owned());
-        }
+        self.check_references(&expanded)?;
         Ok(expanded)
     }
 
     /// Expand the draft. The error is the notice and the draft stays.
     pub fn on_submit(&mut self, draft: &str) -> Result<Expanded, String> {
-        if file_reference_is_credential(draft, &self.workspace, &self.home) {
-            return Err(CREDENTIAL_FILE.to_owned());
-        }
+        self.check_references(draft)?;
         let expanded = self.chips.expand(draft).map_err(expand_notice)?;
-        if file_reference_is_credential(&expanded.text, &self.workspace, &self.home) {
-            return Err(CREDENTIAL_FILE.to_owned());
-        }
+        self.check_references(&expanded.text)?;
         self.mention.close();
         self.pending_drops = 0;
         self.clipboard_busy = false;
@@ -1197,7 +1246,7 @@ fn inspect_file(
     home: &Path,
 ) -> Result<(std::fs::File, PathBuf), String> {
     let target = std::fs::canonicalize(path).map_err(|_| unreadable(path))?;
-    if credential_path(path, home) || credential_path(&target, home) {
+    if credential_path(path, home, true) || credential_path(&target, home, true) {
         return Err(CREDENTIAL_FILE.to_owned());
     }
     if !metadata.is_file() {
@@ -1228,7 +1277,7 @@ fn inspect_file(
 
 fn verify_target(path: &Path, expected: &Path, home: &Path) -> Result<(), String> {
     let target = std::fs::canonicalize(path).map_err(|_| unreadable(path))?;
-    if credential_path(&target, home) {
+    if credential_path(&target, home, true) {
         return Err(CREDENTIAL_FILE.to_owned());
     }
     if target != expected {
@@ -1249,28 +1298,63 @@ fn absolute_path(path: &Path, folder: &Path, home: &Path) -> PathBuf {
     expanded.components().collect()
 }
 
-fn credential_path(path: &Path, home: &Path) -> bool {
+const HOME_CREDENTIAL_STORES: &[&str] = &[
+    ".ssh",
+    ".aws",
+    ".gnupg",
+    ".kube",
+    ".docker",
+    ".azure",
+    ".config/gh",
+    ".config/gcloud",
+    ".talaria",
+    "Library/Keychains",
+    ".password-store",
+    ".config/op",
+    ".config/1password",
+    ".local/share/keyrings",
+    ".config/age",
+    ".config/sops",
+    ".config/git/credentials",
+];
+
+const HOME_CREDENTIAL_FILES: &[&str] = &[
+    ".bashrc",
+    ".zshrc",
+    ".profile",
+    ".bash_profile",
+    ".zprofile",
+    ".netrc",
+    ".pgpass",
+    ".npmrc",
+    ".pypirc",
+    ".git-credentials",
+];
+
+fn credential_path(path: &Path, home: &Path, follow_symlinks: bool) -> bool {
     let path = normalize_path(path);
     if env_or_private_key_name(&path) {
         return true;
     }
     let home = normalize_path(home);
-    let canonical_home = std::fs::canonicalize(&home).unwrap_or_else(|_| home.clone());
-    let hermes = std::env::var_os("HERMES_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| home.join(".hermes"));
-    let hermes = if hermes.is_absolute() {
+    let hermes = hermes_client::default_home();
+    let hermes = if !follow_symlinks || hermes.is_absolute() {
         hermes
     } else {
         std::env::current_dir()
             .map(|cwd| cwd.join(&hermes))
             .unwrap_or(hermes)
     };
-    let homes = [home, canonical_home];
-    if homes.iter().any(|home| home_credential(&path, home)) {
+    if home_credential(&path, &home, follow_symlinks) {
         return true;
     }
-    under_directory(&path, &hermes)
+    if follow_symlinks {
+        let canonical_home = std::fs::canonicalize(&home).unwrap_or_else(|_| home.clone());
+        if canonical_home != home && home_credential(&path, &canonical_home, true) {
+            return true;
+        }
+    }
+    under_directory(&path, &hermes, follow_symlinks)
 }
 
 /// Env files and private-key material are credential names in any directory.
@@ -1290,54 +1374,144 @@ fn env_or_private_key_name(path: &Path) -> bool {
         .any(|extension| name.ends_with(extension))
 }
 
-/// Home stores include nested paths and the canonical target of a symlinked store.
-fn home_credential(path: &Path, home: &Path) -> bool {
-    const STORES: &[&str] = &[
-        ".ssh",
-        ".aws",
-        ".gnupg",
-        ".kube",
-        ".docker",
-        ".azure",
-        ".config/gh",
-        ".config/gcloud",
-        ".talaria",
-        "Library/Keychains",
-        ".password-store",
-        ".config/op",
-        ".config/1password",
-        ".local/share/keyrings",
-        ".config/age",
-        ".config/sops",
-        ".config/git/credentials",
-    ];
-    const FILES: &[&str] = &[
-        ".bashrc",
-        ".zshrc",
-        ".profile",
-        ".bash_profile",
-        ".zprofile",
-        ".netrc",
-        ".pgpass",
-        ".npmrc",
-        ".pypirc",
-        ".git-credentials",
-    ];
-    STORES
+/// Home stores include nested paths, and on local gateways the canonical target of a symlinked store.
+fn home_credential(path: &Path, home: &Path, follow_symlinks: bool) -> bool {
+    HOME_CREDENTIAL_STORES
         .iter()
-        .any(|directory| under_directory(path, &home.join(directory)))
-        || FILES.iter().any(|file| {
+        .any(|directory| under_directory(path, &home.join(directory), follow_symlinks))
+        || HOME_CREDENTIAL_FILES.iter().any(|file| {
             let denied = home.join(file);
             path_eq_ci(path, &normalize_path(&denied))
-                || std::fs::canonicalize(&denied).is_ok_and(|denied| path_eq_ci(path, &denied))
+                || (follow_symlinks
+                    && std::fs::canonicalize(&denied).is_ok_and(|denied| path_eq_ci(path, &denied)))
         })
 }
 
-fn under_directory(path: &Path, directory: &Path) -> bool {
+/// Derive `(gateway_hermes_homes, gateway_home)` from an absolute `runtime.describe` profile path.
+///
+/// Protect the advertised directory and the home above `profiles/<name>`, excluding the
+/// filesystem root itself.
+fn derive_gateway_homes(profile_id: &str) -> (Vec<PathBuf>, Option<PathBuf>) {
+    let path = Path::new(profile_id.trim());
+    if !path.is_absolute() {
+        return (Vec::new(), None);
+    }
+    let normalized = normalize_path(path);
+    if normalized.file_name().is_none() {
+        return (Vec::new(), None);
+    }
+    let mut homes = vec![normalized.clone()];
+    let mut hermes_root = normalized.as_path();
+    if let Some(profiles_dir) = normalized.parent()
+        && profiles_dir.file_name().and_then(|name| name.to_str()) == Some("profiles")
+        && let Some(parent_home) = profiles_dir.parent()
+        && parent_home.file_name().is_some()
+    {
+        homes.push(parent_home.to_path_buf());
+        hermes_root = parent_home;
+    }
+    let gateway_home = hermes_root
+        .file_name()
+        .map(|name| ascii_lower(name.as_encoded_bytes()))
+        .filter(|name| name.as_slice() == b".hermes")
+        .and_then(|_| hermes_root.parent())
+        .map(Path::to_path_buf);
+    (homes, gateway_home)
+}
+
+/// Extract lowercase normal path segments, dropping prefixes, roots, `.`, `..`, and any leading
+/// `~` or `~user` tilde segment.
+fn normal_segments(path: &Path) -> Vec<Vec<u8>> {
+    let mut segments: Vec<Vec<u8>> = path
+        .components()
+        .filter_map(|component| match component {
+            std::path::Component::Normal(_) => Some(component_key(component)),
+            _ => None,
+        })
+        .collect();
+    if segments
+        .first()
+        .is_some_and(|first| first.starts_with(b"~"))
+    {
+        segments.remove(0);
+    }
+    segments
+}
+
+/// Conservative lexical check for remote gateway paths when the gateway user's home location may
+/// be anywhere (such as `/srv/hermes` or `/var/lib/svc`) or unknown: reject any path containing a
+/// known credential store segment sequence (including `.hermes`) or naming a known home credential
+/// file.
+fn matches_remote_credential_segments(segments: &[Vec<u8>]) -> bool {
+    if segments.is_empty() {
+        return false;
+    }
+    let store_match = HOME_CREDENTIAL_STORES
+        .iter()
+        .chain(std::iter::once(&".hermes"))
+        .any(|store| {
+            let parts: Vec<Vec<u8>> = store
+                .split('/')
+                .map(|part| ascii_lower(part.as_bytes()))
+                .collect();
+            segments
+                .windows(parts.len())
+                .any(|window| window == parts.as_slice())
+        });
+    if store_match {
+        return true;
+    }
+    segments.last().is_some_and(|file| {
+        HOME_CREDENTIAL_FILES
+            .iter()
+            .any(|denied| file.as_slice() == ascii_lower(denied.as_bytes()).as_slice())
+    })
+}
+
+/// Apply home-directory credential rules to remote gateway paths regardless of whether the
+/// gateway user's home directory matches the client's `$HOME` or uses a non-standard prefix.
+fn remote_gateway_home_credential(
+    raw: &Path,
+    lexical: &Path,
+    gateway_home: Option<&Path>,
+    gateway_hermes_homes: &[PathBuf],
+) -> bool {
+    let normalized_raw = normalize_path(raw);
+    let normalized_lexical = normalize_path(lexical);
+
+    if let Some(gw_home) = gateway_home {
+        let gw_home = normalize_path(gw_home);
+        for candidate in [&normalized_raw, &normalized_lexical] {
+            if home_credential(candidate, &gw_home, false)
+                || under_directory(candidate, &gw_home.join(".hermes"), false)
+            {
+                return true;
+            }
+        }
+    }
+    for gw_hermes in gateway_hermes_homes {
+        for candidate in [&normalized_raw, &normalized_lexical] {
+            if under_directory(candidate, gw_hermes, false) {
+                return true;
+            }
+        }
+    }
+
+    for candidate in [raw, &normalized_raw, lexical, &normalized_lexical] {
+        let segments = normal_segments(candidate);
+        if matches_remote_credential_segments(&segments) {
+            return true;
+        }
+    }
+    false
+}
+
+fn under_directory(path: &Path, directory: &Path, follow_symlinks: bool) -> bool {
     let directory = normalize_path(directory);
     path_has_prefix_ci(path, &directory)
-        || std::fs::canonicalize(&directory)
-            .is_ok_and(|directory| path_has_prefix_ci(path, &directory))
+        || (follow_symlinks
+            && std::fs::canonicalize(&directory)
+                .is_ok_and(|directory| path_has_prefix_ci(path, &directory)))
 }
 
 fn ascii_lower(bytes: &[u8]) -> Vec<u8> {
@@ -1367,19 +1541,60 @@ fn path_eq_ci(path: &Path, other: &Path) -> bool {
     path == other
 }
 
-fn file_reference_is_credential(text: &str, workspace: &Path, home: &Path) -> bool {
-    file_reference_values(text)
-        .iter()
-        .any(|value| credential_reference(Path::new(value), workspace, home))
+fn file_reference_is_credential(
+    text: &str,
+    workspace: &Path,
+    home: &Path,
+    remote: bool,
+    gateway_home: Option<&Path>,
+    gateway_hermes_homes: &[PathBuf],
+) -> bool {
+    file_reference_values(text, remote).iter().any(|value| {
+        credential_reference(
+            Path::new(value),
+            workspace,
+            home,
+            remote,
+            gateway_home,
+            gateway_hermes_homes,
+        )
+    })
 }
 
-fn credential_reference(path: &Path, workspace: &Path, home: &Path) -> bool {
+fn credential_reference(
+    path: &Path,
+    workspace: &Path,
+    home: &Path,
+    remote: bool,
+    gateway_home: Option<&Path>,
+    gateway_hermes_homes: &[PathBuf],
+) -> bool {
     let lexical = absolute_path(path, workspace, home);
-    credential_path(&lexical, home)
-        || std::fs::canonicalize(&lexical).is_ok_and(|target| credential_path(&target, home))
+    if remote {
+        return credential_path(&lexical, home, false)
+            || under_directory(&normalize_path(&lexical), &home.join(".hermes"), false)
+            || remote_gateway_home_credential(path, &lexical, gateway_home, gateway_hermes_homes);
+    }
+    credential_path(&lexical, home, true)
+        || resolve_local_reference(&lexical)
+            .is_some_and(|target| credential_path(&target, home, true))
 }
 
-fn file_reference_values(text: &str) -> Vec<String> {
+/// A mention can name a missing file beneath a symlinked directory. Resolve the
+/// existing prefix before comparing it with the canonical credential stores.
+fn resolve_local_reference(path: &Path) -> Option<PathBuf> {
+    for ancestor in path.ancestors() {
+        match std::fs::canonicalize(ancestor) {
+            Ok(target) if ancestor == path => return Some(target),
+            Ok(target) => return Some(target.join(path.strip_prefix(ancestor).ok()?)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => return None,
+        }
+    }
+    None
+}
+
+fn file_reference_values(text: &str, include_folders: bool) -> Vec<String> {
     let mut values = Vec::new();
     let mut consumed = 0;
     for (at, ch) in text.char_indices() {
@@ -1394,7 +1609,11 @@ fn file_reference_values(text: &str) -> Vec<String> {
             continue;
         }
         let tail = &text[at + 1..];
-        let Some(value) = tail.strip_prefix("file:") else {
+        let (prefix_len, value) = if let Some(value) = tail.strip_prefix("file:") {
+            ("file:".len(), value)
+        } else if include_folders && let Some(value) = tail.strip_prefix("folder:") {
+            ("folder:".len(), value)
+        } else {
             continue;
         };
         if value.is_empty() || value.starts_with(char::is_whitespace) {
@@ -1402,7 +1621,7 @@ fn file_reference_values(text: &str) -> Vec<String> {
         }
         let (raw, len) = take_reference_value(value);
         values.push(reference_path(raw).to_owned());
-        consumed = at + "file:".len() + 1 + len;
+        consumed = at + prefix_len + 1 + len;
     }
     values
 }
@@ -1465,7 +1684,7 @@ fn gateway_attach_path(target: &Path, home: &Path) -> Result<String, String> {
     let reinterpreted = hermes_reinterpreted_path(serialized, home);
     if hermes_pathname_unstable(serialized)
         || reinterpreted != serialized
-        || credential_path(Path::new(&reinterpreted), home)
+        || credential_path(Path::new(&reinterpreted), home, true)
     {
         return Err(CREDENTIAL_FILE.to_owned());
     }

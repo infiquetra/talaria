@@ -17,7 +17,7 @@ use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
 use crate::diff_view::{DiffRenderOptions, diff_lines};
-use crate::history::{CellLines, sanitize, word_wrapped};
+use crate::history::{CellLines, sanitize, sanitize_line, word_wrapped};
 use crate::live::LiveSection;
 
 /// Compact scrollback, or the full form the transcript can show.
@@ -52,6 +52,8 @@ pub struct ToolTheme {
     pub output: Style,
     /// Failure text.
     pub error: Style,
+    /// Approval provenance note on a tool receipt.
+    pub provenance: Style,
     /// An added diff row.
     pub diff_added: Style,
     /// A removed diff row.
@@ -730,13 +732,20 @@ fn push_preview(out: &mut Vec<Line<'static>>, preview: &Preview<'_>, ctx: &Ctx<'
         }
     }
     let hidden = preview.total_lines.saturating_sub(shown_lines);
+    let has_lead = !out.is_empty();
     let count = rows.len();
     for (index, mut row) in rows.into_iter().enumerate() {
         if hidden == 0 && preview.cut_by_hermes && index + 1 == count {
             row.push_str(CUT_NOTE);
             row = cut_to(&row, avail);
         }
-        out.push(body_row(index == 0, prefixed, row, preview.style, ctx));
+        out.push(body_row(
+            !has_lead && index == 0,
+            prefixed,
+            row,
+            preview.style,
+            ctx,
+        ));
     }
     if hidden > 0 {
         let mut text = format!("{BODY_REST}\u{2026} +{hidden} lines{}", ctx.hint_suffix());
@@ -766,11 +775,32 @@ fn body_row(
 }
 
 fn push_no_output(out: &mut Vec<Line<'static>>, cut: bool, ctx: &Ctx<'_>) {
-    let mut text = format!("{BODY_FIRST}(no output)");
+    let lead = if out.is_empty() {
+        BODY_FIRST
+    } else {
+        BODY_REST
+    };
+    let mut text = format!("{lead}(no output)");
     if cut {
         text.push_str(CUT_NOTE);
     }
     out.push(fixed(&text, ctx.theme.meta, ctx.width));
+}
+
+fn push_provenance(out: &mut Vec<Line<'static>>, provenance: &str, ctx: &Ctx<'_>) {
+    let prefixed = ctx.width > BODY_COLUMNS;
+    let avail = if prefixed {
+        ctx.width - BODY_COLUMNS
+    } else {
+        ctx.width
+    };
+    let columns = u16::try_from(avail).unwrap_or(u16::MAX);
+    let mut first = out.is_empty();
+    for row in word_wrapped(provenance, columns) {
+        let line = body_row(first, prefixed, row, ctx.theme.provenance, ctx);
+        out.push(sanitize_line(line));
+        first = false;
+    }
 }
 
 fn push_diff(
@@ -813,6 +843,9 @@ fn compact_body(
     ctx: &Ctx<'_>,
 ) -> Vec<Line<'static>> {
     let mut out = Vec::new();
+    if let Some(provenance) = &view.provenance {
+        push_provenance(&mut out, provenance, ctx);
+    }
     if !view.questions.is_empty() {
         push_questions(&mut out, &view.questions, ctx);
         return out;
@@ -1013,6 +1046,20 @@ fn full_lines(
 ) -> Vec<Line<'static>> {
     let theme = ctx.theme;
     let mut out = full_header(view, ctx, options.elapsed);
+    if let Some(provenance) = &view.provenance {
+        out.push(fixed("  Approval", theme.meta, ctx.width));
+        let indent = if ctx.width > 4 { 4 } else { 0 };
+        let prefix = spaces(indent);
+        let avail = u16::try_from(ctx.width.saturating_sub(indent).max(1)).unwrap_or(u16::MAX);
+        for row in word_wrapped(provenance, avail) {
+            let mut spans = Vec::with_capacity(2);
+            if indent > 0 {
+                spans.push(Span::raw(prefix.clone()));
+            }
+            spans.push(Span::styled(row, theme.provenance));
+            out.push(sanitize_line(Line::from(spans)));
+        }
+    }
     if let Some(args) = &cell.args
         && !args.as_object().is_some_and(Map::is_empty)
     {
@@ -1253,6 +1300,7 @@ impl LiveSection for DraftingLine<'_> {
             result: None,
             diff: None,
             duration_s: None,
+            approval_origin: None,
         };
         let title = clean(&tool_view(&cell).title);
         let text = cut_to(

@@ -27,6 +27,7 @@ fn cell(name: &str, status: ToolStatus) -> ToolCell {
         result: None,
         diff: None,
         duration_s: None,
+        approval_origin: None,
     }
 }
 
@@ -50,6 +51,58 @@ fn row(line: &Line<'_>) -> String {
 
 fn rows(lines: &[Line<'_>]) -> Vec<String> {
     lines.iter().map(row).collect()
+}
+
+#[test]
+fn compact_receipt_wraps_all_provenance_in_its_theme_color_at_sixty_columns() {
+    use talaria_tui::theme::{
+        ColorDepth, DepthSource, Motion, MotionSource, Polarity, PolaritySource, TerminalColors,
+        ThemeInputs, resolve_with_theme_file,
+    };
+    let file = talaria_app::theme_file::parse(
+        "schema = 1\nextends = 'dark'\n[elements.\"tool.provenance\"]\nfg = '#59efc9'\n",
+    )
+    .expect("tool.provenance is a public theme element");
+    let inputs = ThemeInputs {
+        skin: None,
+        skipped: &[],
+        follow_hermes_skin: false,
+        polarity: (Polarity::Dark, PolaritySource::Config),
+        depth: (ColorDepth::TrueColor, DepthSource::Config),
+        motion: (Motion::Full, MotionSource::Default),
+        terminal: TerminalColors::default(),
+    };
+    let mut opts = options(60);
+    opts.theme = resolve_with_theme_file(&inputs, Some(&file)).theme.tool;
+    let render = ToolCellLines::new(Box::new(PlainCellLines), opts).in_conversation();
+    let note = "Future gateway policy reviewed this example command under the extended verification policy for this session";
+    let mut tool = cell("terminal", ToolStatus::Succeeded);
+    tool.result = Some(json!({"output": "ordinary output", "approval": note}).to_string());
+    let lines = render.lines(&Cell::Tool(tool), 60);
+    let mut colored = Vec::new();
+    for line in &lines {
+        assert!(line.width() <= 60, "{line}");
+        let text: String = line
+            .spans
+            .iter()
+            .filter(|span| line.style.patch(span.style).fg == Some(Color::Rgb(89, 239, 201)))
+            .map(|span| span.content.as_ref())
+            .collect();
+        if !text.trim().is_empty() {
+            colored.push(text);
+        }
+    }
+    assert!(colored.len() >= 2, "{lines:?}");
+    let text = colored
+        .join(" ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(text.contains(note), "{text}");
+    assert!(
+        !text.contains("ordinary output") && !text.contains("Shell"),
+        "{text}"
+    );
 }
 
 /// The inner document is longer than 65,536 characters. The outer result keeps 32,768.
@@ -837,4 +890,38 @@ fn counts_are_marked_partial_when_hermes_omitted_diff_lines() {
     whole.diff = Some(INLINE.to_string());
     let lines = tool_lines(&whole, &options(100));
     assert_eq!(row(&lines[0]), "⏺ Write big.txt  ✓ +1 -1");
+}
+
+#[test]
+fn full_detail_and_no_color_render_provenance_cleanly() {
+    let note = "Command was flagged (fixture) and auto-approved by smart approval.";
+    let mut tool = cell("terminal", ToolStatus::Succeeded);
+    tool.result = Some(json!({"output": "ok", "approval": note}).to_string());
+
+    let mut full = options(60);
+    full.detail = Detail::Full;
+    let lines = tool_lines(&tool, &full);
+    let text = rows(&lines).join("\n");
+    assert!(text.contains("Approval"), "{text}");
+    assert!(text.contains("Auto-approved by smart approval"), "{text}");
+    assert!(
+        lines.iter().all(|line| line.width() <= 60),
+        "wrapped within 60 columns: {lines:?}"
+    );
+
+    let mut plain = options(60);
+    plain.color = false;
+    let plain_lines = tool_lines(&tool, &plain);
+    let plain_text = rows(&plain_lines).join("\n");
+    assert!(
+        plain_text.contains("Auto-approved by smart approval"),
+        "{plain_text}"
+    );
+    assert!(
+        plain_lines
+            .iter()
+            .flat_map(|line| line.spans.iter())
+            .all(|span| span.style.fg.is_none() && span.style.bg.is_none()),
+        "NO_COLOR strips all color fields"
+    );
 }

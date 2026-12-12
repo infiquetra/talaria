@@ -5,6 +5,10 @@ from its semantic role and area background. The table lists the default attribut
 The model and provider browsers use the `picker.*` family. The four picker names
 marked reserved are available for future use. The session browser uses `list.*`.
 The inline conversation uses `transcript.user.label` for the prompt marker.
+The Adaptive Startup Cockpit styles its posture and contextual actions through `status.accent`,
+`status.text`, `status.model`, `status.connection`, `status.warning`, `status.attention`,
+`status.error`, and `workspace.empty` (muted labels, descriptions, and framing) in both inline
+and workspace modes.
 See [themes](themes.md)
 for the format, layering, constraints and current drawing coverage.
 
@@ -88,7 +92,7 @@ for the format, layering, constraints and current drawing coverage.
 | `dialog.button.focused` | focus | bold | Focused action button | defined |
 | `dialog.button.disabled` | disabled | none | Unavailable action | defined |
 | `dialog.error` | error | bold | Validation failure | defined |
-| `dialog.warning` | warning | none | Approval risk or caution | defined |
+| `dialog.warning` | warning | none | Approval risk, permanent allowlist choice, or caution | defined |
 | `dialog.key` | accent | none | Keyboard hint | defined |
 | `dialog.backdrop` | background | none | Cleared rectangle behind modal | defined |
 | `dialog.approval.command` | text | none | Literal command requiring approval | defined |
@@ -212,6 +216,7 @@ for the format, layering, constraints and current drawing coverage.
 | `tool.metadata` | muted | none | Duration path and count | defined |
 | `tool.output` | text | none | Tool result text | defined |
 | `tool.error` | error | none | Tool error text | defined |
+| `tool.provenance` | warning | none | Tool approval provenance note | defined |
 | `alert.info` | accent | none | Informational notice | defined |
 | `alert.success` | success | none | Success notice | defined |
 | `alert.warning` | warning | bold | Warning notice | defined |
