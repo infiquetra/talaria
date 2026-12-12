@@ -157,7 +157,7 @@ pub enum WorkflowCommand {
     /// List, show, install or check the workflows that ship with Talaria.
     Builtins(builtins::BuiltinArgs),
     /// Start a workflow run from a script, a named workflow or an approved Hivecode plan.
-    Run(RunArgs),
+    Run(Box<RunArgs>),
     /// Continue a run that stopped, using its saved journal.
     Resume(ResumeArgs),
     /// List recent runs with their status, progress and spend.
@@ -225,6 +225,12 @@ pub struct RunArgs {
     /// SHA-256 of the reviewed .plan.json file, required when launching a Hivecode plan.
     #[arg(long, conflicts_with_all = ["foreground_child", "args", "args_file"])]
     pub plan_revision: Option<String>,
+    /// Run this Hivecode assignment and all assignments that depend on it.
+    #[arg(long, value_name = "ID", value_parser = required_text, requires = "prior_run", conflicts_with = "foreground_child")]
+    pub from_node: Option<String>,
+    /// Reuse verified completed assignments from this Hivecode run.
+    #[arg(long, value_name = "RUN-ID", value_parser = required_text, requires = "from_node", conflicts_with = "foreground_child")]
+    pub prior_run: Option<String>,
     #[arg(value_name="SCRIPT",value_parser=required_path,required_unless_present="foreground_child",conflicts_with="foreground_child")]
     pub script: Option<PathBuf>,
     #[arg(long, conflicts_with = "foreground_child")]
@@ -1461,7 +1467,7 @@ pub async fn run(args: WorkflowArgs) -> u8 {
             let exit = runner::run_resume(req, &mut |event| renderer.emit(event)).await;
             if renderer.failed { 1 } else { exit_code(exit) }
         }
-        WorkflowCommand::Run(args) => run_command(args).await,
+        WorkflowCommand::Run(args) => run_command(*args).await,
         WorkflowCommand::Builtins(args) => builtins::execute(args),
         WorkflowCommand::Compile(args) => compile_command::execute(args).await,
         WorkflowCommand::Check(args) => crate::workflow_check::execute(args).await,
@@ -1757,6 +1763,11 @@ async fn run_command(args: RunArgs) -> u8 {
                 }
                 Err(e) => return fail(e, 2),
             }
+        } else if args.from_node.is_some() {
+            return fail(
+                "--from-node requires a reviewed .plan.json file and --plan-revision",
+                2,
+            );
         } else if args.plan_revision.is_some() {
             return fail("--plan-revision requires a .plan.json file", 2);
         } else {
@@ -1784,10 +1795,16 @@ async fn run_command(args: RunArgs) -> u8 {
         settle_bound: Duration::from_secs(30),
         receipt_poll: Duration::from_millis(250),
     };
+    let from = args
+        .from_node
+        .as_deref()
+        .zip(args.prior_run.as_deref())
+        .map(|(id, prior_run)| execute::FromNode { id, prior_run });
     if args.detach {
-        let prepared = match execute::prepare_new_with_args(
+        let prepared = match execute::prepare_new_from(
             &req,
             args_present.then(|| req.args.clone()),
+            from,
             &mut |e| renderer.emit(e),
         )
         .await
@@ -1818,7 +1835,7 @@ async fn run_command(args: RunArgs) -> u8 {
         }
     } else {
         let input = args_present.then(|| req.args.clone());
-        let exit = execute::run_new_with_args(req, input, &mut |e| renderer.emit(e)).await;
+        let exit = execute::run_new_from(req, input, from, &mut |e| renderer.emit(e)).await;
         if renderer.failed { 1 } else { exit_code(exit) }
     }
 }

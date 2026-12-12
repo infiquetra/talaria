@@ -1,4 +1,8 @@
-use talaria_workflow::hivecode_plan::{HivecodePlan, PlanNode};
+use std::sync::Arc;
+use talaria_workflow::{
+    hivecode_plan::{HivecodePlan, PlanNode},
+    staffing::{Price, PriceBook, PriceValue},
+};
 
 use super::PlanGraph;
 use crate::app::{InputCode, InputKey};
@@ -87,11 +91,83 @@ pub struct Editor {
     confirmation: Option<Confirmation>,
     graph: Option<PlanGraph>,
     from_graph: bool,
+    prices: Option<(String, Arc<PriceBook>)>,
+    // Page zero holds the rollup. The remaining pages follow the plan's node order.
+    estimates: Vec<String>,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Estimate {
+    tokens: Option<(usize, usize)>,
+    dollars: Option<(f64, f64)>,
+}
+
+impl Estimate {
+    fn node(node: &PlanNode, price: Option<&Price>) -> Self {
+        let input = (node.prompt.len() + node.expected_result.len()).div_ceil(4);
+        // Planning allowances, not provider limits or observed usage.
+        let low_output = match node.effort.as_str() {
+            "none" => 128,
+            "minimal" => 256,
+            "low" => 512,
+            "medium" => 1024,
+            "high" => 2048,
+            "xhigh" => 4096,
+            "max" => 8192,
+            "ultra" => 16384,
+            _ => return Self::default(),
+        };
+        let high_output = low_output * 2;
+        let rate = |value: &PriceValue| match value {
+            PriceValue::Usd(usd) => Some(*usd),
+            PriceValue::Free => Some(0.0),
+            PriceValue::Unknown => None,
+        };
+        let dollars = price.and_then(|price| {
+            let prompt_cost = input as f64 / 1_000_000.0 * rate(&price.input)?;
+            let output_rate = rate(&price.output)?;
+            let cost = |tokens: usize| prompt_cost + tokens as f64 / 1_000_000.0 * output_rate;
+            Some((cost(low_output), cost(high_output)))
+        });
+        Self {
+            tokens: Some((input + low_output, input + high_output)),
+            dollars,
+        }
+    }
+
+    fn add(&mut self, node: Self) {
+        self.tokens = self
+            .tokens
+            .zip(node.tokens)
+            .map(|((lo, hi), (node_lo, node_hi))| (lo + node_lo, hi + node_hi));
+        self.dollars = self
+            .dollars
+            .zip(node.dollars)
+            .map(|((lo, hi), (node_lo, node_hi))| (lo + node_lo, hi + node_hi));
+    }
+
+    fn text(self) -> String {
+        let Some((low, high)) = self.tokens else {
+            return "estimate unavailable · check reasoning effort".into();
+        };
+        let amount = |value: f64| {
+            if value > 0.0 && value < 0.0001 {
+                "<$0.0001".into()
+            } else {
+                format!("${value:.4}")
+            }
+        };
+        let money = match self.dollars {
+            Some((lo, hi)) if hi.is_finite() => format!("{}–{}", amount(lo), amount(hi)),
+            _ => "unpriced / local".into(),
+        };
+        format!("estimate {money} · {low}–{high} tokens")
+    }
 }
 
 impl Editor {
     pub(super) fn new(plan: HivecodePlan) -> Self {
-        Self {
+        let mut editor = Self {
             plan,
             dirty: false,
             status: None,
@@ -101,7 +177,62 @@ impl Editor {
             confirmation: None,
             graph: None,
             from_graph: false,
+            prices: None,
+            estimates: Vec::new(),
+        };
+        editor.update_estimates();
+        editor
+    }
+
+    pub(super) fn set_prices(&mut self, profile: &str, prices: Option<Arc<PriceBook>>) {
+        self.prices = prices.map(|book| (profile.to_owned(), book));
+        self.update_estimates();
+    }
+
+    fn update_estimates(&mut self) {
+        self.estimates.clear();
+        let mut total = Estimate {
+            tokens: Some((0, 0)),
+            dollars: Some((0.0, 0.0)),
+        };
+        self.estimates.push(String::new());
+        for node in &self.plan.nodes {
+            let price = self
+                .prices
+                .as_ref()
+                .and_then(|(profile, book)| book.price(profile, &node.provider, &node.model));
+            let estimate = Estimate::node(node, price);
+            total.add(estimate);
+            self.estimates.push(estimate.text());
         }
+        self.estimates[0] = total.text();
+    }
+
+    pub fn cost_estimate(&self, page: usize) -> &str {
+        &self.estimates[page]
+    }
+
+    pub(super) fn cost_lines(&self) -> Vec<String> {
+        let mut lines = Vec::with_capacity(self.plan.nodes.len() + 1);
+        for (index, node) in self.plan.nodes.iter().enumerate() {
+            let after = if node.depends_on.is_empty() {
+                String::new()
+            } else {
+                format!(" · after {}", node.depends_on.join(", "))
+            };
+            lines.push(format!(
+                "{} ({}) · {} on {} · {} effort · tools: {}{after} · {}",
+                node.title,
+                node.id,
+                node.model,
+                node.provider,
+                node.effort,
+                node.toolsets.join(", "),
+                self.cost_estimate(index + 1)
+            ));
+        }
+        lines.push(format!("Total {}", self.cost_estimate(0)));
+        lines
     }
 
     pub fn plan(&self) -> &HivecodePlan {
@@ -235,6 +366,7 @@ impl Editor {
                 index + Field::PLAN.len()
             });
         self.plan = plan;
+        self.update_estimates();
         if self.graph.is_some() {
             self.graph = Some(PlanGraph::new(&self.plan, self.page));
         }
@@ -428,6 +560,7 @@ impl Editor {
     }
 
     fn changed(&mut self) {
+        self.update_estimates();
         self.graph = None;
         self.dirty = true;
         self.status = None;

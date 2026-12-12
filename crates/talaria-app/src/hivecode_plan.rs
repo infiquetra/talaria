@@ -8,20 +8,28 @@ pub use editor::{Confirmation, Editor, Field};
 pub use graph::{GraphRow, PlanGraph};
 
 use editor::Decision;
+use hermes_client::{CallOptions, Client};
+use hermes_contract::{
+    methods::legacy::model_options,
+    schemas::{ModelOptionsParams, ModelOptionsResult},
+};
 use rustix::fs::{Mode as FileMode, OFlags, open, openat};
 use serde_json::Value;
 use std::{
     collections::HashMap,
     fs::File,
     io::{self, Read, Write},
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
+    sync::Arc,
+    time::Duration,
 };
 use talaria_core::{directory::rows::RowKey, hivecode::with_plan_instruction};
-use talaria_workflow::hivecode_plan::{HivecodePlan, PlanDocument, revision};
+use talaria_workflow::hivecode_plan::{HivecodePlan, PlanDocument, PlanNode, revision};
+use talaria_workflow::staffing::PriceBook;
 
 use crate::{
     app::{InputCode, InputKey},
-    hivecode::Action,
+    hivecode::{Action, HivecodeService},
 };
 
 const MAX_BYTES: u64 = 1024 * 1024;
@@ -64,6 +72,7 @@ pub struct View<'a> {
 pub(crate) struct Planner {
     dir: Option<PathBuf>,
     drafts: HashMap<RowKey, Draft>,
+    price_book: Option<Arc<PriceBook>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -103,6 +112,11 @@ pub struct Job {
 }
 
 enum Operation {
+    Import {
+        workspace: PathBuf,
+        source: PathBuf,
+        model: Option<(String, String)>,
+    },
     Load {
         reopen: bool,
         previous: bool,
@@ -120,6 +134,7 @@ enum Operation {
 pub struct Finished {
     binding: Binding,
     result: Result<Outcome, String>,
+    prices: Option<PriceBook>,
 }
 
 enum Outcome {
@@ -129,6 +144,8 @@ enum Outcome {
         reopen: bool,
     },
     Absent,
+    ImportRefused(String),
+    MarkdownForLead(String),
     ReopenPrevious(Option<String>),
     Saved(Snapshot),
     Approved(Snapshot),
@@ -139,11 +156,26 @@ pub(crate) enum Reply {
     Redraw,
     Notice(String),
     Chat(Vec<String>),
+    MarkdownForLead(String),
     Job(Job),
     Approve { path: PathBuf, digest: String },
 }
 
+pub(crate) fn import_argument(argument: &str) -> Option<&str> {
+    let argument = argument.trim();
+    let (command, path) = argument
+        .split_once(char::is_whitespace)
+        .unwrap_or((argument, ""));
+    command
+        .eq_ignore_ascii_case("from-plan")
+        .then(|| path.trim())
+}
+
 impl Planner {
+    fn set_price_book(&mut self, prices: PriceBook) {
+        self.price_book = Some(Arc::new(prices));
+    }
+
     pub(crate) fn setup(&mut self, home: &Path) -> io::Result<()> {
         let dir = std::path::absolute(talaria_workflow::roster_envelope::drafts_dir(home)?)?;
         if dir.to_str().is_none() {
@@ -183,6 +215,67 @@ impl Planner {
         self.drafts.remove(owner);
     }
 
+    pub(crate) fn import(
+        &mut self,
+        owner: &RowKey,
+        workspace: &Path,
+        source: &str,
+        model: Option<(String, String)>,
+    ) -> Reply {
+        if source.is_empty() {
+            return Reply::Notice("Give /hivecode from-plan a Markdown or JSON file path.".into());
+        }
+        let Some(dir) = &self.dir else {
+            return Reply::Notice("The Hivecode drafts folder is unavailable.".into());
+        };
+        let draft = self.drafts.entry(owner.clone()).or_insert_with(|| {
+            Draft::new(
+                Binding {
+                    owner: owner.clone(),
+                    path: dir.join(format!(
+                        "{}.plan.json",
+                        crate::commands::fresh_submission_id()
+                    )),
+                },
+                None,
+            )
+        });
+        if draft.busy {
+            return Reply::Notice("Wait for the current Hivecode plan operation to finish.".into());
+        }
+        draft.start(Operation::Import {
+            workspace: workspace.to_owned(),
+            source: source.into(),
+            model,
+        })
+    }
+
+    pub(crate) fn markdown_handoff(
+        &mut self,
+        owner: &RowKey,
+        hivecode: &HivecodeService,
+        markdown: &str,
+        model: Option<(String, String)>,
+    ) -> Vec<Action> {
+        let display = "Prepare a reviewable plan from the imported Markdown.";
+        let request = format!(
+            "{display}\n\n{markdown}\n\nEnd of imported Markdown. Publish a draft for operator review."
+        );
+        let Some(mut actions) = hivecode.revise_plan(
+            &talaria_core::session::SessionId::new(&owner.session_id),
+            display,
+            &request,
+            model.as_ref().map(|(m, p)| (m.as_str(), p.as_str())),
+        ) else {
+            return vec![Action::Notice(
+                "Hivecode could not start drafting the imported plan.".into(),
+            )];
+        };
+        self.discard(owner);
+        self.route(owner, &mut actions);
+        actions
+    }
+
     pub(crate) fn route(&mut self, owner: &RowKey, actions: &mut [Action]) {
         let Some(dir) = &self.dir else { return };
         let Some(text) = actions.iter_mut().find_map(|action| match action {
@@ -220,17 +313,13 @@ impl Planner {
         *text = with_plan_instruction(text, &instruction);
         self.drafts.insert(
             owner.clone(),
-            Draft {
-                binding: Binding {
+            Draft::new(
+                Binding {
                     owner: owner.clone(),
                     path,
                 },
-                submission_id: None,
-                review: previous,
-                busy: false,
-                approved: None,
-                rejected: false,
-            },
+                previous,
+            ),
         );
     }
 
@@ -385,6 +474,9 @@ impl Planner {
 
     pub(crate) fn finish(&mut self, foreground: Option<&RowKey>, finished: Finished) -> Reply {
         let current = Some(&finished.binding.owner) == foreground;
+        if let Some(prices) = finished.prices {
+            self.set_price_book(prices);
+        }
         let Some(draft) = self
             .drafts
             .get_mut(&finished.binding.owner)
@@ -394,6 +486,20 @@ impl Planner {
         };
         draft.busy = false;
         match finished.result {
+            Ok(Outcome::ImportRefused(reason)) => {
+                if current {
+                    Reply::Notice(reason)
+                } else {
+                    Reply::None
+                }
+            }
+            Ok(Outcome::MarkdownForLead(text)) => {
+                if current {
+                    Reply::MarkdownForLead(text)
+                } else {
+                    Reply::None
+                }
+            }
             Ok(Outcome::Absent) => Reply::None,
             Ok(Outcome::ReopenPrevious(error)) => {
                 if let Some(review) = draft.review.as_mut().filter(|_| current) {
@@ -407,7 +513,19 @@ impl Planner {
                 source,
                 reopen,
             }) => {
+                // Imports own a fresh snapshot. Replace the old review only after the
+                // new file passed the bounded read and was copied into the drafts folder.
+                if draft.binding.path != source.path {
+                    draft.binding.path.clone_from(&source.path);
+                    draft.review = None;
+                    draft.submission_id = None;
+                    draft.approved = None;
+                    draft.rejected = false;
+                }
                 if let Some(review) = draft.review.as_mut() {
+                    review
+                        .editor
+                        .set_prices(&finished.binding.owner.profile, self.price_book.clone());
                     if review.source.path == source.path
                         && review.source.revision == source.revision
                     {
@@ -429,7 +547,16 @@ impl Planner {
                     review.open = current;
                     return if current { Reply::Redraw } else { Reply::None };
                 }
-                draft.review = Some(Review::new(plan, source, current, reopen));
+                let mut review = Review::new(plan, source, current, reopen);
+                review
+                    .editor
+                    .set_prices(&finished.binding.owner.profile, self.price_book.clone());
+                if review.editor.plan().validate().is_err() {
+                    review.editor.dirty = true;
+                    review.editor.status =
+                        Some("Set the assignment model and provider, then save the draft.".into());
+                }
+                draft.review = Some(review);
                 if current { Reply::Redraw } else { Reply::None }
             }
             Ok(Outcome::Saved(saved)) => {
@@ -559,30 +686,27 @@ impl Review {
             "Type yes to approve this revision or describe changes to revise it. Use /hivecode plan to inspect the full prompts and expected results."
         };
         let mut lines = vec![title];
-        if !self.editor.dirty {
-            for node in &plan.nodes {
-                let after = if node.depends_on.is_empty() {
-                    String::new()
-                } else {
-                    format!(" · after {}", node.depends_on.join(", "))
-                };
-                lines.push(format!(
-                    "{} ({}) · {} on {} · {} effort · tools: {}{after}",
-                    node.title,
-                    node.id,
-                    node.model,
-                    node.provider,
-                    node.effort,
-                    node.toolsets.join(", ")
-                ));
-            }
+        if self.editor.dirty {
+            lines.push("Estimates include unsaved planner edits.".into());
         }
+        lines.extend(self.editor.cost_lines());
         lines.extend([saved, hint.to_owned()]);
         Reply::Chat(lines)
     }
 }
 
 impl Draft {
+    fn new(binding: Binding, review: Option<Review>) -> Self {
+        Self {
+            binding,
+            submission_id: None,
+            review,
+            busy: false,
+            approved: None,
+            rejected: false,
+        }
+    }
+
     fn start(&mut self, operation: Operation) -> Reply {
         self.busy = true;
         Reply::Job(Job {
@@ -604,15 +728,72 @@ pub(crate) fn approval_text(path: &Path, digest: &str) -> String {
     )
 }
 
+async fn load_prices(client: Option<&Client>, owner: &RowKey) -> PriceBook {
+    let catalog = if let Some(client) = client {
+        let params = ModelOptionsParams {
+            profile: Some(owner.profile.clone()),
+            session_id: Some(owner.session_id.clone()),
+            ..Default::default()
+        };
+        let options = CallOptions {
+            timeout: Some(Duration::from_secs(2)),
+        };
+        client
+            .call_with::<model_options::Marker>(params, options)
+            .await
+            .ok()
+    } else {
+        None
+    };
+    catalog_prices(&owner.profile, catalog)
+}
+
+fn catalog_prices(profile: &str, catalog: Option<ModelOptionsResult>) -> PriceBook {
+    let mut prices = serde_json::Map::new();
+    for provider in catalog.into_iter().flat_map(|result| result.providers) {
+        let Some(rates) = provider.pricing else {
+            continue;
+        };
+        let mut models = serde_json::Map::new();
+        for (model, rate) in rates {
+            let (input, output) = if rate.free {
+                ("free", "free")
+            } else {
+                (rate.input.as_str(), rate.output.as_str())
+            };
+            models.insert(
+                model,
+                serde_json::json!({ "input": input, "output": output }),
+            );
+        }
+        prices.insert(provider.slug, Value::Object(models));
+    }
+    PriceBook::from_snapshot(&serde_json::json!({"profile": profile, "prices": prices}))
+}
+
 impl Job {
+    #[cfg(test)]
     pub(crate) async fn run(self) -> Finished {
+        self.run_with_client(None).await
+    }
+
+    pub(crate) async fn run_with_client(self, client: Option<Client>) -> Finished {
         let binding = self.binding.clone();
         let result = tokio::task::spawn_blocking(move || self.execute())
             .await
             .unwrap_or_else(|_| {
                 Err("Hivecode could not finish reading or writing the plan.".into())
             });
-        Finished { binding, result }
+        let prices = if matches!(result, Ok(Outcome::Loaded { .. })) {
+            Some(load_prices(client.as_ref(), &binding.owner).await)
+        } else {
+            None
+        };
+        Finished {
+            binding,
+            result,
+            prices,
+        }
     }
 
     fn execute(self) -> Result<Outcome, String> {
@@ -623,6 +804,14 @@ impl Job {
         let read = |path: &Path| read_bytes(&dir, path);
         let session = self.binding.owner.session_id.as_str();
         match self.operation {
+            Operation::Import {
+                workspace,
+                source,
+                model,
+            } => Ok(
+                import_plan(&workspace, &source, &dir, parent, session, model)
+                    .unwrap_or_else(Outcome::ImportRefused),
+            ),
             Operation::Load { reopen, previous } => {
                 let bytes = match read(path) {
                     Ok(bytes) => bytes,
@@ -661,11 +850,7 @@ impl Job {
             Operation::Save { source, plan } => {
                 verify_source(&dir, &source)?;
                 plan.validate()?;
-                let mut document =
-                    serde_json::to_value(&plan).map_err(|error| error.to_string())?;
-                document["session_id"] = Value::String(session.to_owned());
-                let bytes =
-                    serde_json::to_vec_pretty(&document).map_err(|error| error.to_string())?;
+                let bytes = encode(&plan, session)?;
                 snapshot(&dir, &source.path, &bytes).map(Outcome::Saved)
             }
             Operation::Approve { source, saved } => {
@@ -698,6 +883,122 @@ fn verify_source(dir: &File, source: &Snapshot) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
+/// Walk the untrusted suffix using held directory descriptors. A rename or a symlink
+/// at any level cannot redirect the next open outside the selected root.
+fn import_plan(
+    workspace: &Path,
+    source: &Path,
+    drafts: &File,
+    drafts_path: &Path,
+    session: &str,
+    model: Option<(String, String)>,
+) -> Result<Outcome, String> {
+    let absolute = workspace.join(source);
+    let (root, relative) = if let Ok(relative) = absolute.strip_prefix(drafts_path) {
+        (drafts.try_clone(), relative)
+    } else if workspace.is_absolute()
+        && let Ok(relative) = absolute.strip_prefix(workspace)
+    {
+        (open_dir(workspace), relative)
+    } else {
+        return Err("Choose a plan inside the workspace or the Hivecode drafts folder.".into());
+    };
+    let mut directory = root.map_err(|error| format!("Cannot open the plan folder: {error}"))?;
+    let mut components = relative.components();
+    let Some(Component::Normal(name)) = components.next_back() else {
+        return Err("Choose a regular Markdown or JSON plan file.".into());
+    };
+    for component in components {
+        let Component::Normal(name) = component else {
+            return Err("The plan path must stay inside its workspace or drafts folder.".into());
+        };
+        directory = File::from(
+            openat(&directory, name, DIRECTORY_FLAGS, FileMode::empty())
+                .map_err(|error| format!("Cannot open a folder in the plan path: {error}"))?,
+        );
+    }
+    let name = Path::new(name);
+    let bytes = read_bytes(&directory, name)
+        .map_err(|error| format!("Cannot read the Hivecode plan: {error}"))?;
+    let text = String::from_utf8(bytes).map_err(|_| "The imported plan must be UTF-8.")?;
+    let extension = name
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or_default();
+    let markdown =
+        extension.eq_ignore_ascii_case("md") || extension.eq_ignore_ascii_case("markdown");
+    let plan = if markdown {
+        if text.trim().is_empty() {
+            return Err("The Markdown plan is empty.".into());
+        }
+        let (model, provider) = model.unwrap_or_default();
+        HivecodePlan {
+            name: "imported-plan".into(),
+            description: "Plan imported from Markdown".into(),
+            nodes: vec![PlanNode {
+                id: "assignment-1".into(),
+                title: "Imported assignment".into(),
+                prompt: text.clone(),
+                expected_result: "Complete the work described in the plan.".into(),
+                model,
+                provider,
+                effort: "medium".into(),
+                depends_on: Vec::new(),
+                toolsets: vec!["todo".into()],
+            }],
+        }
+    } else if extension.eq_ignore_ascii_case("json") {
+        let document: PlanDocument = serde_json::from_str(&text)
+            .map_err(|_| "The file must contain a UTF-8 Hivecode JSON plan.")?;
+        if document
+            .session_id
+            .as_deref()
+            .is_some_and(|owner| owner != session)
+        {
+            return Err("The imported Hivecode draft belongs to another session.".into());
+        }
+        // Keep the notice on one line even when invalid input includes line breaks.
+        document
+            .plan
+            .validate()
+            .map_err(|_| "The imported Hivecode plan has invalid assignments or dependencies.")?;
+        document.plan
+    } else {
+        return Err("Choose a Markdown (.md or .markdown) or JSON (.json) plan file.".into());
+    };
+    let bytes = encode(&plan, session)?;
+    if bytes.len() as u64 > MAX_BYTES {
+        if markdown {
+            return Ok(Outcome::MarkdownForLead(text));
+        }
+        return Err(
+            "The session-bound JSON draft exceeds 1 MiB. Shorten the plan before importing it."
+                .into(),
+        );
+    }
+    let target = drafts_path.join(format!(
+        "{}.plan.json",
+        crate::commands::fresh_submission_id()
+    ));
+    let source = snapshot(drafts, &target, &bytes)?;
+    Ok(Outcome::Loaded {
+        plan,
+        source,
+        reopen: markdown,
+    })
+}
+
+fn encode(plan: &HivecodePlan, session: &str) -> Result<Vec<u8>, String> {
+    let mut document = serde_json::to_value(plan).map_err(|error| error.to_string())?;
+    document["session_id"] = Value::String(session.to_owned());
+    let pretty = serde_json::to_vec_pretty(&document).map_err(|error| error.to_string())?;
+    if pretty.len() as u64 > MAX_BYTES {
+        serde_json::to_vec(&document).map_err(|error| error.to_string())
+    } else {
+        Ok(pretty)
+    }
+}
+
 fn decode(bytes: &[u8], session: &str) -> Result<HivecodePlan, String> {
     let document: PlanDocument = serde_json::from_slice(bytes)
         .map_err(|error| format!("Invalid Hivecode draft: {error}"))?;
@@ -708,13 +1009,13 @@ fn decode(bytes: &[u8], session: &str) -> Result<HivecodePlan, String> {
     Ok(document.plan)
 }
 
+const DIRECTORY_FLAGS: OFlags = OFlags::RDONLY
+    .union(OFlags::DIRECTORY)
+    .union(OFlags::NOFOLLOW)
+    .union(OFlags::CLOEXEC);
+
 fn open_dir(path: &Path) -> io::Result<File> {
-    Ok(open(
-        path,
-        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-        FileMode::empty(),
-    )
-    .map(File::from)?)
+    Ok(open(path, DIRECTORY_FLAGS, FileMode::empty()).map(File::from)?)
 }
 
 fn read_bytes(dir: &File, path: &Path) -> io::Result<Vec<u8>> {

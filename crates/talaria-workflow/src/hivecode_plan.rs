@@ -1,6 +1,6 @@
 //! A reviewed Hivecode assignment graph and its translation to ordinary runner calls.
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
     path::Path,
 };
 
@@ -157,7 +157,30 @@ impl HivecodePlan {
         json!({"hivecode_plan": self})
     }
 
+    /// Select everything outside the chosen assignment and its transitive dependents.
+    pub(crate) fn reuse_ids(&self, from_node: &str) -> Result<BTreeSet<String>, String> {
+        let order = self.execution_order()?;
+        if !self.nodes.iter().any(|node| node.id == from_node) {
+            return Err(format!("unknown Hivecode assignment: {from_node}"));
+        }
+        let mut reuse = BTreeSet::new();
+        for index in order {
+            let node = &self.nodes[index];
+            if node.id != from_node && node.depends_on.iter().all(|id| reuse.contains(id)) {
+                reuse.insert(node.id.clone());
+            }
+        }
+        Ok(reuse)
+    }
+
     pub fn script(&self) -> Result<String, String> {
+        self.script_with_reused(&BTreeMap::new())
+    }
+
+    pub(crate) fn script_with_reused(
+        &self,
+        reused: &BTreeMap<String, Value>,
+    ) -> Result<String, String> {
         let order = self.execution_order()?;
         let phases: Vec<_> = self
             .nodes
@@ -173,6 +196,15 @@ impl HivecodePlan {
         script.push_str(include_str!("hivecode_plan.js"));
         for i in order {
             let node = &self.nodes[i];
+            if let Some(result) = reused.get(&node.id) {
+                // Parse serialized JSON as data, including objects with a "__proto__" key.
+                let literal =
+                    serde_json::to_string(&result.to_string()).map_err(|e| e.to_string())?;
+                script.push_str(&format!(
+                    "\ntasks.set(nodes[{i}].id, Promise.resolve([nodes[{i}].id, JSON.parse({literal})]));"
+                ));
+                continue;
+            }
             let mut options = json!({"label":node.title,"phase":node.title,"model":node.model,"provider":node.provider,"effort":node.effort,"toolsets":node.toolsets});
             if node.toolsets.iter().any(|s| s == "terminal" || s == "file") {
                 options["isolation"] = json!("worktree");

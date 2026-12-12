@@ -324,17 +324,60 @@ fn seed(started_at_ms: i64, source: &str) -> u64 {
     first.copy_from_slice(&bytes[..8]);
     u64::from_be_bytes(first)
 }
+/// A new approved run can start from this assignment in an earlier Hivecode run.
+#[derive(Clone, Copy)]
+pub struct FromNode<'a> {
+    pub id: &'a str,
+    pub prior_run: &'a str,
+}
+
+impl FromNode<'_> {
+    fn verified_outputs(
+        self,
+        req: &RunRequest,
+        plan: &crate::hivecode_plan::HivecodePlan,
+    ) -> Result<BTreeMap<String, Value>, String> {
+        let ids = plan.reuse_ids(self.id)?;
+        crate::journal::reusable_node_outputs(
+            &req.runs_dir,
+            self.prior_run,
+            &req.profile,
+            plan,
+            &ids,
+        )
+    }
+}
+
 fn request_script(
     req: &RunRequest,
+    from: Option<FromNode<'_>>,
+    args: &mut Option<Value>,
     output: &mut Output<'_>,
 ) -> Result<(String, ParsedScript), i32> {
     let Some(plan) = &req.approved_plan else {
+        if from.is_some() {
+            output.diagnostic("--from-node requires an approved Hivecode plan");
+            return Err(2);
+        }
         return read_script(&req.script, output);
     };
-    let source = plan.script().map_err(|e| {
+    let reused = from
+        .map(|selection| selection.verified_outputs(req, plan))
+        .transpose()
+        .map_err(|e| {
+            output.diagnostic(e);
+            2
+        })?
+        .unwrap_or_default();
+    let source = plan.script_with_reused(&reused).map_err(|e| {
         output.diagnostic(e);
         2
     })?;
+    let mut inputs = plan.arguments();
+    if !reused.is_empty() {
+        inputs["hivecode_reused"] = json!(reused);
+    }
+    *args = Some(inputs);
     let parsed = engine::parse_script(&source).map_err(|e| {
         output.diagnostic(e.to_string());
         2
@@ -368,11 +411,19 @@ fn stored_script(
 
 async fn prepare(
     req: &RunRequest,
-    args: Option<Value>,
-    services: RunnerServices,
+    mut args: Option<Value>,
+    from: Option<FromNode<'_>>,
+    services: Option<RunnerServices>,
     output: &mut Output<'_>,
 ) -> Result<PreparedRun, i32> {
-    let (source, parsed) = request_script(req, output)?;
+    let (source, parsed) = request_script(req, from, &mut args, output)?;
+    let services = match services {
+        Some(services) => services,
+        None => services::production(req.record.as_deref(), &req.profile).map_err(|error| {
+            output.diagnostic(error);
+            1
+        })?,
+    };
     let table = staffing(req.staffing.as_deref(), output)?;
     let preflight = preflight(
         table,
@@ -434,7 +485,7 @@ async fn prepare(
     }
     let manifest = NewManifest {
         workflow_name: parsed.meta.name.clone(),
-        args: req.approved_plan.as_ref().map(|p| p.arguments()).or(args),
+        args,
         started_at_ms,
         seed: seed(started_at_ms, &source),
         profile: req.profile.clone(),
@@ -485,19 +536,20 @@ pub async fn prepare_new_with_args(
     args: Option<Value>,
     out: &mut dyn FnMut(&RunnerEvent),
 ) -> Result<PreparedRun, RunExit> {
+    prepare_new_from(req, args, None, out).await
+}
+pub async fn prepare_new_from(
+    req: &RunRequest,
+    args: Option<Value>,
+    from: Option<FromNode<'_>>,
+    out: &mut dyn FnMut(&RunnerEvent),
+) -> Result<PreparedRun, RunExit> {
     let mut output = Output {
         out,
         problems: Vec::new(),
         run_id: None,
     };
-    if let Err(code) = request_script(req, &mut output) {
-        return Err(output.exit(code));
-    }
-    let services = services::production(req.record.as_deref(), &req.profile).map_err(|e| {
-        output.diagnostic(e);
-        output.exit(1)
-    })?;
-    prepare(req, args, services, &mut output)
+    prepare(req, args, from, None, &mut output)
         .await
         .map_err(|code| output.exit(code))
 }
@@ -512,9 +564,15 @@ pub async fn prepare_new_with_services(
         problems: Vec::new(),
         run_id: None,
     };
-    prepare(req, Some(req.args.clone()), services, &mut output)
-        .await
-        .map_err(|code| output.exit(code))
+    prepare(
+        req,
+        Some(req.args.clone()),
+        None,
+        Some(services),
+        &mut output,
+    )
+    .await
+    .map_err(|code| output.exit(code))
 }
 pub async fn run_new(req: RunRequest, out: &mut dyn FnMut(&RunnerEvent)) -> RunExit {
     let args = Some(req.args.clone());
@@ -525,22 +583,20 @@ pub async fn run_new_with_args(
     args: Option<Value>,
     out: &mut dyn FnMut(&RunnerEvent),
 ) -> RunExit {
-    let mut output = Output {
+    run_new_from(req, args, None, out).await
+}
+pub async fn run_new_from(
+    req: RunRequest,
+    args: Option<Value>,
+    from: Option<FromNode<'_>>,
+    out: &mut dyn FnMut(&RunnerEvent),
+) -> RunExit {
+    let output = Output {
         out,
         problems: Vec::new(),
         run_id: None,
     };
-    if let Err(code) = request_script(&req, &mut output) {
-        return output.exit(code);
-    }
-    let services = match services::production(req.record.as_deref(), &req.profile) {
-        Ok(services) => services,
-        Err(e) => {
-            output.diagnostic(e);
-            return output.exit(1);
-        }
-    };
-    run_new_with(req, args, services, output).await
+    run_new_with(req, args, from, None, output).await
 }
 pub async fn run_new_with_services(
     req: RunRequest,
@@ -551,7 +607,8 @@ pub async fn run_new_with_services(
     run_new_with(
         req,
         args,
-        services,
+        None,
+        Some(services),
         Output {
             out,
             problems: Vec::new(),
@@ -563,10 +620,11 @@ pub async fn run_new_with_services(
 async fn run_new_with(
     req: RunRequest,
     args: Option<Value>,
-    services: RunnerServices,
+    from: Option<FromNode<'_>>,
+    services: Option<RunnerServices>,
     mut output: Output<'_>,
 ) -> RunExit {
-    match prepare(&req, args, services, &mut output).await {
+    match prepare(&req, args, from, services, &mut output).await {
         Ok(prepared) => {
             execute(
                 prepared,

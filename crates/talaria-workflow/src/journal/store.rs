@@ -17,6 +17,7 @@ type AppendObserver = Arc<dyn Fn(&Record) -> futures::future::BoxFuture<'static,
 pub struct RunJournal {
     dir: RunDir,
     writer: testing::Writer,
+    hivecode: Option<Mutex<hivecode::EvidenceWriter>>,
     index: Arc<Mutex<Index>>,
     changed: watch::Sender<u64>,
     notices: broadcast::Sender<JournalNotice>,
@@ -33,7 +34,7 @@ impl RunJournal {
     ) -> Result<(Self, ReplaySummary, Vec<JournalWarning>), JournalError> {
         let source = source.to_owned();
         let input = dir.clone();
-        let (lock, file, index, hash, mut warnings) = tokio::task::spawn_blocking(move || {
+        let opened = tokio::task::spawn_blocking(move || {
             let lock = private_file(&input.path().join("run.lock"), false)?;
             match lock.try_lock() {
                 Ok(()) => {}
@@ -46,7 +47,9 @@ impl RunJournal {
             }
             let path = input.path().join("journal.jsonl");
             let bytes = reader::read_bytes(&path, 0)?;
-            let (records, offset, warnings) = reader::parse(&bytes, true)?;
+            let mut proofs = hivecode::StoredEvidence::default();
+            let (records, offset, warnings) =
+                reader::parse_with(&bytes, true, |r, v| proofs.read(r, v))?;
             let mut index = Index::default();
             for record in records {
                 index.apply(record, input.path())?;
@@ -66,10 +69,12 @@ impl RunJournal {
                 file.sync_data()?;
             }
             file.seek(SeekFrom::End(0))?;
-            Ok((Arc::new(lock), file, index, hash, warnings))
+            let hivecode = hivecode::EvidenceWriter::new(input.manifest(), &hash, &proofs);
+            Ok((Arc::new(lock), file, index, hash, hivecode, warnings))
         })
         .await
         .map_err(io_error)??;
+        let (lock, file, index, hash, hivecode, mut warnings) = opened;
         let next_seq = index.records.len() as u64 + 1;
         let resumed = next_seq > 1;
         let resume_count = index.execution + u32::from(resumed);
@@ -133,6 +138,7 @@ impl RunJournal {
         let journal = Self {
             dir,
             writer,
+            hivecode: hivecode.map(Mutex::new),
             index,
             changed,
             notices,
@@ -362,6 +368,20 @@ impl RunJournal {
         self.append_inner(record).await
     }
     async fn append_inner(&self, mut record: Record) -> Result<u64, JournalError> {
+        let proof = if let Some(hivecode) = &self.hivecode
+            && matches!(
+                record,
+                Record::RunStarted { .. } | Record::CallFinished { .. }
+            ) {
+            let index = self.index.lock().map_err(io_error)?;
+            hivecode
+                .lock()
+                .map_err(io_error)?
+                .for_record(&record, &index)
+        } else {
+            None
+        };
+        let completed = proof.as_ref().map(|proof| proof.node.clone());
         let dir = self.dir.path().to_owned();
         record = tokio::task::spawn_blocking(move || {
             blobs::externalize(&dir, &mut record)?;
@@ -379,7 +399,12 @@ impl RunJournal {
             .map_err(io_error)?
             .clone()
             .map(|observer| (observer, record.clone()));
-        let seq = self.writer.append(record).await?;
+        let seq = self.writer.append_with_proof(record, proof).await?;
+        if let Some(node) = completed
+            && let Some(evidence) = &self.hivecode
+        {
+            evidence.lock().map_err(io_error)?.committed(&node);
+        }
         self.check()?;
         #[cfg(feature = "fake-gateway")]
         if let Some((observer, record)) = observed {
@@ -653,6 +678,7 @@ pub mod testing {
     }
     struct Append {
         record: Record,
+        proof: Option<hivecode::LineEvidence>,
         reply: oneshot::Sender<Result<u64, String>>,
         pending: PendingGuard,
     }
@@ -720,7 +746,17 @@ pub mod testing {
                             at_ms: now_ms(),
                             record: append.record,
                         };
-                        let encoded = serde_json::to_vec(&line);
+                        #[derive(serde::Serialize)]
+                        struct WithProof<'a> {
+                            #[serde(flatten)]
+                            line: &'a RecordLine,
+                            #[serde(flatten)]
+                            proof: &'a hivecode::LineEvidence,
+                        }
+                        let encoded = match append.proof.as_ref() {
+                            Some(proof) => serde_json::to_vec(&WithProof { line: &line, proof }),
+                            None => serde_json::to_vec(&line),
+                        };
                         match encoded {
                             Ok(encoded) if encoded.len() < blobs::RECORD_LIMIT => {
                                 bytes.extend(encoded);
@@ -805,10 +841,18 @@ pub mod testing {
             }
         }
         pub async fn append(&self, record: Record) -> Result<u64, JournalError> {
+            self.append_with_proof(record, None).await
+        }
+        pub(super) async fn append_with_proof(
+            &self,
+            record: Record,
+            proof: Option<hivecode::LineEvidence>,
+        ) -> Result<u64, JournalError> {
             let (reply, rx) = oneshot::channel();
             self.tx
                 .send(Message::Append(Box::new(Append {
                     record,
+                    proof,
                     reply,
                     pending: self.pending.begin(),
                 })))

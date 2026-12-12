@@ -18,13 +18,16 @@ pub(crate) fn read_bytes(path: &Path, offset: u64) -> Result<Vec<u8>, JournalErr
     } else {
         path.to_path_buf()
     };
-    let before = fs::symlink_metadata(&path)?;
+    read_file_bytes(&path, offset)
+}
+pub(super) fn read_file_bytes(path: &Path, offset: u64) -> Result<Vec<u8>, JournalError> {
+    let before = fs::symlink_metadata(path)?;
     if !before.is_file() || before.len() > MAX_JOURNAL_BYTES || offset > MAX_JOURNAL_BYTES {
         return Err(invalid_file(
             "journal must be a regular file no larger than 64 MiB",
         ));
     }
-    let mut file = crate::untrusted_file::open_read_only(&path)?;
+    let mut file = crate::untrusted_file::open_read_only(path)?;
     let opened = file.metadata()?;
     if !opened.is_file() || opened.len() > MAX_JOURNAL_BYTES {
         return Err(invalid_file(
@@ -59,6 +62,14 @@ pub(crate) fn parse(
     bytes: &[u8],
     from_start: bool,
 ) -> Result<(Vec<RecordLine>, u64, Vec<JournalWarning>), JournalError> {
+    parse_with(bytes, from_start, |_, _| Ok(()))
+}
+
+pub(super) fn parse_with(
+    bytes: &[u8],
+    from_start: bool,
+    mut visit: impl FnMut(&RecordLine, &serde_json::Value) -> Result<(), JournalError>,
+) -> Result<(Vec<RecordLine>, u64, Vec<JournalWarning>), JournalError> {
     let used = bytes.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
     let mut out = Vec::new();
     for chunk in bytes[..used].split_inclusive(|b| *b == b'\n') {
@@ -88,6 +99,7 @@ pub(crate) fn parse(
                 return Err(corrupt(line, format!("missing field {field}")));
             }
         }
+        visit(&record, &value)?;
         out.push(record);
     }
     let warnings = if used < bytes.len() {

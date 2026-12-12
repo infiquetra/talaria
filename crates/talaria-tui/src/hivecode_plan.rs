@@ -32,6 +32,38 @@ fn active_graph(editor: &Editor) -> Option<&PlanGraph> {
         .filter(|_| editor.confirmation().is_none() && editor.edit().is_none())
 }
 
+/// Keep at least seven rows for editing and for the graph's branch map.
+fn review_area(area: Rect, editor: &Editor) -> Rect {
+    let estimates = if editor.confirmation().is_some() || editor.edit().is_some() {
+        0
+    } else if editor.page() == 0 {
+        1
+    } else {
+        2
+    };
+    Rect::new(
+        area.x,
+        area.y,
+        area.width,
+        area.height - estimates.min(area.height.saturating_sub(7)),
+    )
+}
+
+fn draw_estimates(
+    area: Rect,
+    node: Option<&str>,
+    total: &str,
+    theme: &WorkflowTheme,
+    buf: &mut Buffer,
+) {
+    let mut row = 0;
+    if let Some(node) = node {
+        put(area, row, &format!("Node {node}"), theme.normal, buf);
+        row += 1;
+    }
+    put(area, row, &format!("Total {total}"), theme.muted, buf);
+}
+
 /// Return the visible preorder index of the draft card under the pointer.
 pub fn graph_hit(surface: &Surface<'_>, area: Rect, position: Position) -> Option<usize> {
     let Surface::Edit(view) = surface else {
@@ -41,7 +73,9 @@ pub fn graph_hit(surface: &Surface<'_>, area: Rect, position: Position) -> Optio
         return None;
     }
     let graph = active_graph(view.editor)?;
-    graph::Layout::new(body(area)).map(graph).hit(position)
+    graph::Layout::new(review_area(body(area), view.editor))
+        .map(graph)
+        .hit(position)
 }
 
 pub fn draw(
@@ -114,11 +148,28 @@ pub fn draw(
                 None
             }
             Surface::Edit(view) => {
+                let content = review_area(body, view.editor);
+                if content.height < body.height {
+                    let footer = Rect::new(
+                        body.x,
+                        content.bottom(),
+                        body.width,
+                        body.height - content.height,
+                    );
+                    let page = view.editor.page();
+                    draw_estimates(
+                        footer,
+                        (page > 0).then(|| view.editor.cost_estimate(page)),
+                        view.editor.cost_estimate(0),
+                        &theme,
+                        buf,
+                    );
+                }
                 if let Some(graph) = active_graph(view.editor) {
-                    graph::draw(view, graph, body, buf, &theme, styles);
+                    graph::draw(view, graph, content, buf, &theme, styles);
                     None
                 } else {
-                    draw_editor(view, body, buf, &theme)
+                    draw_editor(view, content, buf, &theme)
                 }
             }
         }
@@ -339,6 +390,31 @@ fn draw_text(text: &str, caret: usize, area: Rect, buf: &mut Buffer, style: Styl
 mod tests {
     use super::*;
     use talaria_workflow::hivecode_plan::HivecodePlan;
+
+    #[test]
+    fn estimate_footer_prioritizes_selected_node_when_only_one_row_fits() {
+        let theme = ViewStyles::default().workflow_theme();
+        for height in [1, 2] {
+            let area = Rect::new(0, 0, 40, height);
+            let mut buffer = Buffer::empty(area);
+            draw_estimates(
+                area,
+                Some("estimate unpriced / local"),
+                "estimate $1–$2",
+                &theme,
+                &mut buffer,
+            );
+            let row = |y| {
+                (0..area.width)
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect::<String>()
+            };
+            assert!(row(0).starts_with("Node estimate unpriced / local"));
+            if height == 2 {
+                assert!(row(1).starts_with("Total estimate $1–$2"));
+            }
+        }
+    }
 
     #[test]
     fn chooser_shows_both_modes_at_the_minimum_size() {
