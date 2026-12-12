@@ -718,6 +718,7 @@ fn install_panic_hook(link: &RestoreLink, flight: Option<&Arc<FlightWriter>>) {
 /// Raw mode and the panic hook, restored on drop.
 pub struct TerminalGuard {
     link: RestoreLink,
+    stdout_nonblocking: bool,
 }
 
 impl TerminalGuard {
@@ -730,10 +731,16 @@ impl TerminalGuard {
         if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
             return Err(TerminalError::NotATerminal);
         }
+        let stdout_nonblocking = rustix::fs::fcntl_getfl(io::stdout())
+            .map_err(|error| TerminalError::Io(error.into()))?
+            .contains(rustix::fs::OFlags::NONBLOCK);
         crossterm::terminal::enable_raw_mode().map_err(TerminalError::Io)?;
         let link = RestoreLink::detached();
         install_panic_hook(&link, flight);
-        Ok(Self { link })
+        Ok(Self {
+            link,
+            stdout_nonblocking,
+        })
     }
 
     pub fn link(&self) -> RestoreLink {
@@ -1090,8 +1097,8 @@ fn effective_zone_at(prior_zone: u8, marks: &[(usize, Mark)], written: usize) ->
 struct ZoneWriteGuard<'a, W: io::Write> {
     link: &'a RestoreLink,
     out: &'a mut W,
-    prior_zone: u8,
-    unwind_zone: u8,
+    zone: u8,
+    written: usize,
     active: bool,
 }
 
@@ -1100,8 +1107,8 @@ impl<'a, W: io::Write> ZoneWriteGuard<'a, W> {
         Self {
             link,
             out,
-            prior_zone,
-            unwind_zone: prior_zone,
+            zone: prior_zone,
+            written: 0,
             active: true,
         }
     }
@@ -1110,25 +1117,33 @@ impl<'a, W: io::Write> ZoneWriteGuard<'a, W> {
         Self {
             link,
             out,
-            prior_zone: ZONE_NONE,
-            unwind_zone: ZONE_NONE,
+            zone: ZONE_NONE,
+            written: 0,
             active: false,
         }
     }
 
-    fn finish(mut self, effective_zone: u8) {
-        if !self.active {
-            return;
-        }
-        self.active = false;
-        let close_now = self.link.end_zone_write(effective_zone);
-        if close_now != ZONE_NONE {
-            let close = close_open_zone_bytes(close_now);
-            if !close.is_empty() {
-                let _ = self.out.write_all(close);
-                let _ = self.out.flush();
+    /// A flush can fail or unwind after the sink has accepted complete markers.
+    /// Publish each accepted boundary to the guard before another fallible call.
+    fn write_batch(&mut self, batch: &Batch) -> io::Result<()> {
+        let prior = self.zone;
+        while self.written < batch.bytes.len() {
+            match self.out.write(&batch.bytes[self.written..]) {
+                Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+                Ok(count) => {
+                    self.written += count;
+                    if self.active {
+                        self.zone = effective_zone_at(prior, &batch.marks, self.written);
+                    }
+                }
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) => return Err(error),
             }
         }
+        if self.written > 0 {
+            self.out.flush()?;
+        }
+        Ok(())
     }
 }
 
@@ -1137,7 +1152,7 @@ impl<W: io::Write> Drop for ZoneWriteGuard<'_, W> {
         if !self.active {
             return;
         }
-        let close_now = self.link.end_zone_write(self.unwind_zone);
+        let close_now = self.link.end_zone_write(self.zone);
         if close_now != ZONE_NONE {
             let close = close_open_zone_bytes(close_now);
             if !close.is_empty() {
@@ -1162,6 +1177,15 @@ impl Batch {
 
     fn mark(&mut self, mark: Mark) {
         self.marks.push((self.bytes.len(), mark));
+    }
+
+    fn end_output(&mut self, pending_prompt: bool, exit_code: u8) {
+        if pending_prompt {
+            self.put(OSC133_OUTPUT_START);
+            self.mark(Mark::ZoneOutputOpen);
+        }
+        self.put(format!("\x1b]133;D;{exit_code}\x07").as_bytes());
+        self.mark(Mark::ZoneClosed);
     }
 
     fn move_to(&mut self, column: u16, row: u16) {
@@ -1651,43 +1675,19 @@ impl<W: io::Write> InlineTerminal<W> {
             self.sync_queued_zone_from_live();
             return Ok(());
         }
-        let before_write = {
-            #[cfg(test)]
-            {
-                self.before_finish_write.take()
-            }
-            #[cfg(not(test))]
-            {
-                None::<()>
-            }
-        };
-        let marker = match prior_zone {
-            ZONE_OUTPUT_OPEN => format!("\x1b]133;D;{exit_code}\x07"),
-            ZONE_PROMPT_PENDING => format!("\x1b]133;C\x07\x1b]133;D;{exit_code}\x07"),
-            _ => unreachable!("prior_zone is masked to known non-none zone"),
-        };
-        let guard = ZoneWriteGuard::new(&self.link, &mut self.out, prior_zone);
+        let mut guard = ZoneWriteGuard::new(&self.link, &mut self.out, prior_zone);
+        let mut batch = Batch::default();
+        batch.end_output(prior_zone == ZONE_PROMPT_PENDING, exit_code);
         #[cfg(test)]
-        if let Some(hook) = before_write {
+        if let Some(hook) = self.before_finish_write.take() {
             hook();
         }
-        #[cfg(not(test))]
-        let _ = before_write;
-        let result = guard
-            .out
-            .write_all(marker.as_bytes())
-            .and_then(|()| guard.out.flush());
-        let effective_zone = if result.is_ok() {
-            ZONE_NONE
-        } else {
-            prior_zone
-        };
-        guard.finish(effective_zone);
-        result?;
-        self.output_zone_open = false;
-        self.prompt_pending = false;
+        let result = guard.write_batch(&batch);
+        self.output_zone_open = guard.zone == ZONE_OUTPUT_OPEN;
+        self.prompt_pending = guard.zone == ZONE_PROMPT_PENDING;
+        drop(guard);
         self.sync_queued_zone_from_live();
-        Ok(())
+        result
     }
 
     fn sync_queued_zone_from_live(&mut self) {
@@ -1720,16 +1720,9 @@ impl<W: io::Write> InlineTerminal<W> {
     }
 
     fn push_empty_output_end(&mut self, batch: &mut Batch, exit_code: u8) {
-        if self.output_zone_open {
-            batch.put(format!("\x1b]133;D;{exit_code}\x07").as_bytes());
-            batch.mark(Mark::ZoneClosed);
+        if self.output_zone_open || self.prompt_pending {
+            batch.end_output(!self.output_zone_open, exit_code);
             self.output_zone_open = false;
-            self.prompt_pending = false;
-        } else if self.prompt_pending {
-            batch.put(OSC133_OUTPUT_START);
-            batch.mark(Mark::ZoneOutputOpen);
-            batch.put(format!("\x1b]133;D;{exit_code}\x07").as_bytes());
-            batch.mark(Mark::ZoneClosed);
             self.prompt_pending = false;
         }
     }
@@ -1738,18 +1731,7 @@ impl<W: io::Write> InlineTerminal<W> {
         match zone {
             ScrollbackZone::Plain => {}
             ScrollbackZone::Prompt => {
-                if self.output_zone_open {
-                    batch.put(b"\x1b]133;D;0\x07");
-                    batch.mark(Mark::ZoneClosed);
-                    self.output_zone_open = false;
-                    self.prompt_pending = false;
-                } else if self.prompt_pending {
-                    batch.put(OSC133_OUTPUT_START);
-                    batch.mark(Mark::ZoneOutputOpen);
-                    batch.put(b"\x1b]133;D;0\x07");
-                    batch.mark(Mark::ZoneClosed);
-                    self.prompt_pending = false;
-                }
+                self.push_empty_output_end(batch, 0);
                 batch.put(OSC133_PROMPT_START);
             }
             ScrollbackZone::Output | ScrollbackZone::OutputEnd { .. } => {
@@ -1773,8 +1755,7 @@ impl<W: io::Write> InlineTerminal<W> {
             }
             ScrollbackZone::OutputEnd { exit_code } => {
                 if self.output_zone_open {
-                    batch.put(format!("\x1b]133;D;{exit_code}\x07").as_bytes());
-                    batch.mark(Mark::ZoneClosed);
+                    batch.end_output(false, exit_code);
                     self.output_zone_open = false;
                 }
                 self.prompt_pending = false;
@@ -2635,35 +2616,27 @@ impl<W: io::Write> InlineTerminal<W> {
             }
             ZoneWriteGuard::untracked(&self.link, &mut self.out)
         };
-        let total = batch.bytes.len();
-        let mut written = 0;
-        let mut result = Ok(());
-        if !self.link.is_restore_claimed() {
-            while written < total {
-                match guard.out.write(&batch.bytes[written..]) {
-                    Ok(0) => {
-                        result = Err(io::Error::from(io::ErrorKind::WriteZero));
-                        break;
-                    }
-                    Ok(count) => {
-                        written += count;
-                        if guard.active {
-                            guard.unwind_zone =
-                                effective_zone_at(guard.prior_zone, &batch.marks, written);
-                        }
-                    }
-                    Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-                    Err(error) => {
-                        result = Err(error);
-                        break;
-                    }
-                }
-            }
-            if result.is_ok() && total > 0 {
-                result = guard.out.flush();
+        let mut result = if self.link.is_restore_claimed() {
+            Ok(())
+        } else {
+            guard.write_batch(&batch)
+        };
+        // Reacquisition sends the reset and then the held output. Retry only the
+        // unaccepted suffix (or the flush), never the probe or the entire queue.
+        if self.released
+            && result
+                .as_ref()
+                .is_err_and(|error| error.kind() == io::ErrorKind::WouldBlock)
+            && !self.link.is_restore_claimed()
+        {
+            let stdout = io::stdout();
+            let mut fds = [PollFd::new(&stdout, PollFlags::OUT)];
+            let timeout = timespec(Duration::from_millis(250));
+            if !stdout.is_terminal() || matches!(poll(&mut fds, Some(&timeout)), Ok(1)) {
+                result = guard.write_batch(&batch);
             }
         }
-
+        let written = guard.written;
         let mut recovered = false;
         {
             let mut state = self.link.lock();
@@ -2684,12 +2657,7 @@ impl<W: io::Write> InlineTerminal<W> {
             state.placed = self.placed;
             state.anchored = self.anchored;
         }
-        let effective_zone = if guard.active {
-            effective_zone_at(guard.prior_zone, &batch.marks, written)
-        } else {
-            ZONE_NONE
-        };
-        guard.finish(effective_zone);
+        drop(guard);
         if recovered {
             self.dirty = false;
         }
@@ -3180,6 +3148,15 @@ impl TerminalGuard {
 
     /// Re-enter raw mode, before any probe.
     pub fn enter_raw(&self) -> io::Result<()> {
+        // A child can stop terminal output and change the shared file description.
+        // Resume transmission before restoring blocking writes or sending the reset.
+        let stdout = io::stdout();
+        rustix::termios::tcflow(&stdout, rustix::termios::Action::OOn)?;
+        let mut flags = rustix::fs::fcntl_getfl(&stdout)?;
+        if flags.contains(rustix::fs::OFlags::NONBLOCK) != self.stdout_nonblocking {
+            flags.set(rustix::fs::OFlags::NONBLOCK, self.stdout_nonblocking);
+            rustix::fs::fcntl_setfl(&stdout, flags)?;
+        }
         crossterm::terminal::enable_raw_mode()
     }
 }
@@ -3239,9 +3216,9 @@ impl<W: io::Write> InlineTerminal<W> {
         self.link.lock().flags_pushed = false;
         // Refresh this screen's saved cursor before forcing an alternate-screen exit.
         // Some terminals restore it even when the child has already left alternate mode.
-        self.out
-            .write_all(b"\x1b7\x1b[?1049l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l")?;
-        self.out.flush()?;
+        let mut reset = Batch::default();
+        reset.put(b"\x1b7\x1b[?1049l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l");
+        self.send(reset)?;
         let reply = probe().unwrap_or_default();
         self.caps = reply.caps;
         self.status = reply.status;
@@ -3704,6 +3681,106 @@ mod reacquire_tests {
             i += 1;
         }
         out
+    }
+
+    fn finish_with_failure(reply: bool, short_write: bool, unwind: bool) {
+        struct Sink {
+            link: RestoreLink,
+            bytes: Vec<u8>,
+            armed: bool,
+            short_write: bool,
+            unwind: bool,
+        }
+
+        impl Sink {
+            fn fail(&mut self) -> io::Error {
+                self.armed = false;
+                // Claim restore at the failure site, as the panic hook does before unwind.
+                assert!(self.link.restore_on_panic(&mut self.bytes));
+                assert!(!self.unwind, "injected output panic");
+                io::Error::other("injected output error")
+            }
+        }
+
+        impl Write for Sink {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                if self.armed && self.short_write {
+                    if bytes.starts_with(OSC133_OUTPUT_START) {
+                        self.bytes.extend_from_slice(OSC133_OUTPUT_START);
+                        return Ok(OSC133_OUTPUT_START.len());
+                    }
+                    return Err(self.fail());
+                }
+                self.bytes.extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                if self.armed {
+                    return Err(self.fail());
+                }
+                Ok(())
+            }
+        }
+
+        let link = RestoreLink::detached();
+        let sink = Sink {
+            link: link.clone(),
+            bytes: Vec::new(),
+            armed: false,
+            short_write,
+            unwind,
+        };
+        let mut term = InlineTerminal::new(sink, (80, 24), 3, ProbeReply::default(), link).unwrap();
+        term.set_features(TerminalFeatures::resolve(Some("xterm"), false, true));
+        term.commit_zoned(vec![ZonedLines {
+            zone: ScrollbackZone::Prompt,
+            lines: vec![Line::from("prompt")],
+        }])
+        .unwrap();
+        if reply {
+            term.commit_zoned(vec![ZonedLines {
+                zone: ScrollbackZone::Output,
+                lines: vec![Line::from("reply")],
+            }])
+            .unwrap();
+        }
+        term.out.armed = true;
+        let result =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| term.finish_output_zone(0)));
+        if unwind {
+            assert!(result.is_err());
+        } else {
+            assert!(result.unwrap().is_err());
+        }
+        term.restore().unwrap();
+        let end = if short_write { "D;1" } else { "D;0" };
+        assert_eq!(
+            extract_osc133_markers(&term.out.bytes),
+            ["A", "B", "C", end],
+            "reply={reply} short_write={short_write} unwind={unwind}"
+        );
+    }
+
+    #[test]
+    fn finish_output_zone_flush_error_keeps_the_accepted_end_marker() {
+        for reply in [true, false] {
+            finish_with_failure(reply, false, false);
+        }
+    }
+
+    #[test]
+    fn finish_output_zone_flush_panic_keeps_the_accepted_end_marker() {
+        for reply in [true, false] {
+            finish_with_failure(reply, false, true);
+        }
+    }
+
+    #[test]
+    fn finish_output_zone_short_write_after_start_only_needs_an_interrupted_end() {
+        for unwind in [false, true] {
+            finish_with_failure(false, true, unwind);
+        }
     }
 
     #[test]

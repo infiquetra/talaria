@@ -507,6 +507,7 @@ pub struct TuiScreen {
     report_session: Option<(String, String)>,
     expected: Arc<AtomicBool>,
     released: Arc<AtomicBool>,
+    editor_failure: Option<Outcome>,
     continued: Arc<AtomicBool>,
     compact_started: bool,
     terminal: InlineTerminal<Stdout>,
@@ -5708,37 +5709,22 @@ impl Screen for TuiScreen {
         // closes as Esc would before the card takes this input.
         let yield_scale = view.effort_scale.is_some() && self.prompts.section().is_some();
         let mut actions = match input {
-            ScreenInput::ProfileEdited(result) => {
-                if self.take_terminal().is_err() {
-                    return vec![UserAction::Quit];
+            ScreenInput::ProfileEdited(_) | ScreenInput::Edited(_) => {
+                let restored = self.take_terminal();
+                match finish_editor_return(input, restored, &mut self.composer) {
+                    Ok(actions) => actions,
+                    Err(failure) => {
+                        // Quit detaches and restores modes. Report the failure outside the
+                        // released screen, where a queued notice may never be visible.
+                        self.editor_failure = Some(failure);
+                        return vec![UserAction::Quit];
+                    }
                 }
-                self.draw(view);
-                vec![UserAction::Profiles(ProfilesInput::EditorReturned(result))]
             }
             ScreenInput::Terminal(event) => self.terminal_input(event, view, now),
             ScreenInput::Status(result) => {
                 self.external.apply(&result);
                 Vec::new()
-            }
-            ScreenInput::Edited(result) => {
-                if self.take_terminal().is_err() {
-                    return vec![UserAction::Quit];
-                }
-                match result {
-                    editor::EditResult::Loaded(text) => {
-                        self.composer.load(text);
-                        Vec::new()
-                    }
-                    editor::EditResult::Cleared => {
-                        self.composer.load(String::new());
-                        vec![UserAction::Notice(editor::cleared_notice())]
-                    }
-                    editor::EditResult::Unchanged { hint: true } => {
-                        vec![UserAction::Notice(editor::unchanged_hint_notice())]
-                    }
-                    editor::EditResult::Failed(notice) => vec![UserAction::Notice(notice)],
-                    _ => Vec::new(),
-                }
             }
             ScreenInput::Resumed(result) => {
                 self.expected.store(false, Ordering::SeqCst);
@@ -7324,7 +7310,7 @@ impl TuiScreen {
             }
             return Ok(());
         }
-        let _ = self.guard.enter_raw();
+        self.guard.enter_raw()?;
         if let Ok((cols, rows)) = terminal_size() {
             let _ = self.terminal.resize(cols, rows);
         }
@@ -7395,6 +7381,74 @@ impl TuiScreen {
         });
         Vec::new()
     }
+}
+
+fn save_recovery_edit(text: &str, directory: &std::path::Path) -> io::Result<PathBuf> {
+    use std::io::Write;
+
+    let mut file = tempfile::Builder::new()
+        .prefix("talaria-editor-recovery-")
+        .tempfile_in(directory)?;
+    file.write_all(text.as_bytes())?;
+    file.as_file().sync_all()?;
+    Ok(file.keep()?.1)
+}
+
+fn finish_editor_return(
+    input: ScreenInput,
+    restored: io::Result<()>,
+    composer: &mut Composer,
+) -> Result<Vec<UserAction>, Outcome> {
+    if let Err(error) = restored {
+        let mut stderr = format!(
+            "Could not restore the terminal after editing ({:?}).\n",
+            error.kind()
+        );
+        // The editor's temporary file has already been removed. Never print its contents
+        // or send a profile change without the normal review.
+        if let ScreenInput::Edited(editor::EditResult::Loaded(text))
+        | ScreenInput::ProfileEdited(RawEdit::Changed(text)) = &input
+        {
+            let saved = save_recovery_edit(text, &std::env::temp_dir()).or_else(|error| {
+                let home = std::env::var_os("HOME").ok_or(error)?;
+                save_recovery_edit(text, &PathBuf::from(home))
+            });
+            match saved {
+                Ok(path) => stderr.push_str(&format!(
+                    "Recover the edit from {}\n",
+                    path.to_string_lossy().escape_debug()
+                )),
+                Err(error) => stderr.push_str(&format!(
+                    "Could not save a recovery file ({:?}). The edit was not sent.\n",
+                    error.kind()
+                )),
+            }
+        }
+        return Err(Outcome {
+            code: 1,
+            stderr,
+            stdout: String::new(),
+        });
+    }
+    Ok(match input {
+        ScreenInput::ProfileEdited(result) => {
+            vec![UserAction::Profiles(ProfilesInput::EditorReturned(result))]
+        }
+        ScreenInput::Edited(editor::EditResult::Loaded(text)) => {
+            composer.load(text);
+            Vec::new()
+        }
+        ScreenInput::Edited(editor::EditResult::Cleared) => {
+            composer.load(String::new());
+            vec![UserAction::Notice(editor::cleared_notice())]
+        }
+        ScreenInput::Edited(editor::EditResult::Unchanged { hint: true }) => {
+            vec![UserAction::Notice(editor::unchanged_hint_notice())]
+        }
+        ScreenInput::Edited(editor::EditResult::Failed(notice)) => vec![UserAction::Notice(notice)],
+        ScreenInput::Edited(editor::EditResult::Unchanged { hint: false }) => Vec::new(),
+        _ => unreachable!("only editor returns reacquire the terminal here"),
+    })
 }
 
 /// Reacquire a released inline terminal and always sync the resulting capability state to the
@@ -7514,7 +7568,9 @@ fn pick_session(
 }
 
 fn print_outcome(outcome: &Outcome) {
-    print!("{}", outcome.stdout);
+    if !outcome.stdout.is_empty() {
+        print!("{}", outcome.stdout);
+    }
     eprint!("{}", outcome.stderr);
 }
 
@@ -7825,6 +7881,7 @@ fn session(
         report_session: None,
         expected: Arc::new(AtomicBool::new(false)),
         released: Arc::new(AtomicBool::new(false)),
+        editor_failure: None,
         continued: Arc::new(AtomicBool::new(false)),
         compact_started: false,
         terminal,
@@ -7926,6 +7983,7 @@ fn session(
     ));
     screen.restore();
     drop(screen.input.take());
+    let outcome = screen.editor_failure.take().unwrap_or(outcome);
     drop(screen);
     Ok(outcome)
 }
@@ -10032,6 +10090,111 @@ mod tests {
             err_pos < d1 && d1 < a2 && a2 < c2 && c2 < ok_pos && ok_pos < d2,
             "expected err < D;1 < A2 < C2 < ok < D;0"
         );
+    }
+
+    #[test]
+    fn editor_return_retries_a_blocked_reset_before_loading_draft_or_profile() {
+        use super::{ProfilesInput, RawEdit, ScreenInput, editor::EditResult};
+        use std::io;
+        use talaria_tui::terminal::{InlineTerminal, RestoreLink, StartupProbe};
+
+        struct BlockOnce<'a>(&'a std::cell::Cell<bool>);
+        impl io::Write for BlockOnce<'_> {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                if self.0.take() {
+                    return Err(io::ErrorKind::WouldBlock.into());
+                }
+                Ok(bytes.len())
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let block = std::cell::Cell::new(false);
+        let mut composer = Composer::new(KeyMap::defaults());
+        let mut term = InlineTerminal::new(
+            BlockOnce(&block),
+            (80, 24),
+            2,
+            Default::default(),
+            RestoreLink::detached(),
+        )
+        .unwrap();
+        for input in [
+            ScreenInput::Edited(EditResult::Loaded("saved draft".into())),
+            ScreenInput::ProfileEdited(RawEdit::Changed("  saved profile\n".into())),
+        ] {
+            term.release().unwrap();
+            block.set(true);
+            let mut probes = 0;
+            let restored =
+                super::reacquire_terminal_and_sync_composer(&mut term, &mut composer, &mut || {
+                    probes += 1;
+                    Ok(StartupProbe::default())
+                });
+            let profile = matches!(input, ScreenInput::ProfileEdited(_));
+            let actions = super::finish_editor_return(input, restored, &mut composer).unwrap();
+            assert!(!term.is_released());
+            assert_eq!(probes, 1);
+            assert_eq!(composer.text(), "saved draft");
+            if profile {
+                assert!(matches!(
+                    actions.as_slice(),
+                    [UserAction::Profiles(ProfilesInput::EditorReturned(RawEdit::Changed(text)))]
+                        if text == "  saved profile\n"
+                ));
+            } else {
+                assert!(actions.is_empty(), "a loaded draft must stay unsent");
+            }
+        }
+    }
+
+    #[test]
+    fn editor_return_fatal_reset_reports_private_recovery_file_and_fails() {
+        use super::{RawEdit, ScreenInput, editor::EditResult};
+        use std::os::unix::fs::PermissionsExt;
+
+        let mut composer = Composer::new(KeyMap::defaults());
+        for (input, expected) in [
+            (
+                ScreenInput::Edited(EditResult::Loaded("saved draft".into())),
+                "saved draft",
+            ),
+            (
+                ScreenInput::ProfileEdited(RawEdit::Changed("  private profile\n".into())),
+                "  private profile\n",
+            ),
+            (
+                ScreenInput::ProfileEdited(RawEdit::Changed(String::new())),
+                "",
+            ),
+        ] {
+            let failure = super::finish_editor_return(
+                input,
+                Err(std::io::ErrorKind::BrokenPipe.into()),
+                &mut composer,
+            )
+            .err()
+            .expect("restoration failure must reach the exit outcome");
+            assert_ne!(failure.code, 0);
+            assert!(failure.stdout.is_empty());
+            assert!(failure.stderr.contains("Could not restore the terminal"));
+            assert!(expected.is_empty() || !failure.stderr.contains(expected.trim()));
+            let path = failure
+                .stderr
+                .lines()
+                .last()
+                .unwrap()
+                .strip_prefix("Recover the edit from ")
+                .unwrap();
+            let mode = std::fs::metadata(path).unwrap().permissions().mode();
+            let saved = std::fs::read_to_string(path).unwrap();
+            std::fs::remove_file(path).unwrap();
+            assert_eq!(mode & 0o077, 0);
+            assert_eq!(saved, expected);
+        }
     }
 
     #[test]

@@ -26,6 +26,54 @@ const RM_ASK: &str =
     "Run this exact shell command and then tell me its exit code: rm -rf .pytest_cache";
 const TURN_LIMIT: Duration = Duration::from_secs(120);
 
+#[test]
+fn editor_return_resumes_paused_output_and_keeps_the_saved_draft_unsent() {
+    let home = tempfile::tempdir().unwrap();
+    let config = home.path().join(".talaria");
+    std::fs::create_dir_all(&config).unwrap();
+    let script = home.path().join("editor.py");
+    std::fs::write(
+        &script,
+        r#"import os, sys, termios
+from pathlib import Path
+file = Path(sys.argv[1])
+assert file.read_text().strip() == "beforeedit"
+file.write_text("savedafteredit")
+os.set_blocking(1, False)
+termios.tcflow(1, termios.TCOOFF)
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        config.join("config.toml"),
+        format!(
+            "[fleet]\nenabled = false\n[editor]\ncommand = 'python3 \"{}\"'\n",
+            script.display()
+        ),
+    )
+    .unwrap();
+    let gateway = crate::mock_gateway::StandaloneGateway::start(home.path());
+    let mut terminal = Launch::new(home.path())
+        .args(&["--no-ensure"])
+        .size(26, 100)
+        .answer_queries()
+        .spawn();
+    let wait = Duration::from_secs(5);
+    gateway.wait_request("session.create", 0, wait).unwrap();
+    terminal.type_keys("beforeedit");
+    assert!(terminal.wait_for_text("beforeedit", wait));
+    terminal.type_keys("\x07");
+    assert!(
+        terminal.wait_for_text("savedafteredit", wait),
+        "editor return lost the draft (exited={})",
+        terminal.exited()
+    );
+    assert!(!terminal.exited());
+    assert!(gateway.requests("prompt.submit").is_empty());
+    terminal.type_keys("!");
+    assert!(terminal.wait_for_text("savedafteredit!", wait));
+}
+
 fn hermes_home() -> PathBuf {
     std::env::var_os("HERMES_HOME")
         .map(PathBuf::from)
