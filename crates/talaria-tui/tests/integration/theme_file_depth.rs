@@ -115,7 +115,7 @@ fn nonempty_no_color_and_config_none_strip_entire_catalogue_but_keep_attributes(
         );
         assert!(!result.theme.color);
         let concrete = theme::surfaces::bound_styles(&result.theme);
-        assert_eq!(concrete.len(), 42);
+        assert_eq!(concrete.len(), 43);
         for (field, style) in concrete {
             assert_eq!(
                 (style.fg, style.bg, style.underline_color),

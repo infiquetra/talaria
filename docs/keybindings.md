@@ -153,6 +153,7 @@ Typing `/` in the composer opens the slash command palette under the composer. A
 | Queue move up | Shift+K, Shift+Up | Move the selected prompt earlier. | `queue_move_up` |
 | Queue move down | Shift+J, Shift+Down | Move the selected prompt later. | `queue_move_down` |
 | Queue leave | Esc | Leave queue selection. | `queue_leave` |
+| Queue resume | R | Resume a held queue. | `queue_resume` |
 
 ## Session picker keys
 
@@ -312,6 +313,12 @@ Typing `/` in the composer opens the slash command palette under the composer. A
 | Mcp open link | O | Use mcp open link. | `mcp_open_link` |
 | Mcp copy | C | Use mcp copy. | `mcp_copy` |
 | Mcp paste redirect | P | Use mcp paste redirect. | `mcp_paste_redirect` |
+
+## Per-screen bindings
+
+For capabilities, cron, connectors, settings, model roles, route picker, memory,
+configure and model picker, see the [key settings](configuration.md#keys) for
+the action names and their default bindings.
 
 ## Keys that do not reach Talaria
 

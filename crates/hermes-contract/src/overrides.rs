@@ -51,11 +51,20 @@ pub fn skin_payload_lenient(value: &mut serde_json::Value) {
     }
 }
 
+/// Omit `client.capabilities.device` when unset so gateways from the v0.23
+/// compatibility floor (which reject unknown parameter keys) accept it.
+pub fn is_device_null(device: &crate::schemas::Device) -> bool {
+    matches!(device, crate::schemas::Device::Null)
+}
+
 /// Supply the submission identifier required by Hermes
 /// `gateway/session_controls.py:751-758` at commit
 /// `4d04303818b61bf3aa09278af48356315515965b`.
 /// `unattended` stays false: `gateway/session_finite.py:42-52` at that revision
 /// makes it an explicit opt-in to automatic command approval.
+/// `hermes_launched` stays false and is omitted on the wire: in Hermes v1.0.0
+/// `approval/context.py:253` it marks a Hermes-initiated turn and alters approval
+/// evaluation, and older gateways reject unknown parameter keys.
 pub fn prompt_submit_params(
     session_id: impl Into<String>,
     text: impl Into<String>,
@@ -71,6 +80,7 @@ pub fn prompt_submit_params(
         attachments: None,
         finite: false,
         unattended: false,
+        hermes_launched: false,
         surface: None,
         voice_context: None,
         interrupted: false,
@@ -87,10 +97,16 @@ pub fn prompt_submit_params(
 /// Check the identifier rule in Hermes `gateway/session_controls.py:751-758`
 /// and reject automatic command approval from `gateway/session_finite.py:42-52`,
 /// both at commit `4d04303818b61bf3aa09278af48356315515965b`.
+/// Also reject `hermes_launched` (`approval/context.py:253` at v1.0.0).
 pub fn check_prompt_submit(params: &Params) -> Result<(), OverrideError> {
     if params.unattended {
         return Err(OverrideError {
             reason: "prompt.submit unattended must not be true".into(),
+        });
+    }
+    if params.hermes_launched {
+        return Err(OverrideError {
+            reason: "prompt.submit hermes_launched must not be true".into(),
         });
     }
     if ![params.submission_id.as_deref(), params.input_id.as_deref()]
@@ -188,5 +204,62 @@ pub fn last_fire_error_parts(value: &serde_json::Value) -> Option<(Option<String
             Some((at, detail.to_owned()))
         }
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{check_prompt_submit, prompt_submit_params};
+    use crate::methods::legacy::{client_capabilities, mcp_servers_test};
+    use crate::schemas::Device;
+    use serde_json::json;
+
+    #[test]
+    fn prompt_submit_params_omits_hermes_launched_and_check_rejects_true() {
+        let params = prompt_submit_params("session", "hello", "sub-1");
+        assert!(!params.hermes_launched);
+        assert!(check_prompt_submit(&params).is_ok());
+
+        let wire = serde_json::to_value(&params).expect("prompt.submit params serialise");
+        assert!(
+            wire.get("hermes_launched").is_none(),
+            "prompt_submit_params must omit hermes_launched on the wire: {wire}"
+        );
+
+        let mut launched = params;
+        launched.hermes_launched = true;
+        assert!(check_prompt_submit(&launched).is_err());
+    }
+
+    #[test]
+    fn default_floor_wire_keys_are_omitted_when_unset() {
+        let caps = client_capabilities::Params {
+            client: None,
+            desktop_local: false,
+            device: Device::Null,
+            server_requests: true,
+        };
+        let caps_wire = serde_json::to_value(&caps).expect("client.capabilities serialises");
+        assert!(caps_wire.get("device").is_none(), "{caps_wire}");
+
+        let test_mcp = mcp_servers_test::Params {
+            name: "deepwiki".into(),
+            profile: None,
+            refresh: false,
+        };
+        let mcp_wire = serde_json::to_value(&test_mcp).expect("mcp.servers.test serialises");
+        assert_eq!(mcp_wire, json!({"name": "deepwiki"}));
+
+        let test_mcp_refresh = mcp_servers_test::Params {
+            name: "deepwiki".into(),
+            profile: None,
+            refresh: true,
+        };
+        let mcp_refresh_wire =
+            serde_json::to_value(&test_mcp_refresh).expect("mcp.servers.test serialises");
+        assert_eq!(
+            mcp_refresh_wire,
+            json!({"name": "deepwiki", "refresh": true})
+        );
     }
 }

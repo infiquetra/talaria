@@ -1,6 +1,9 @@
+use std::io::IsTerminal;
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::Parser;
+use talaria_cli::setup_cmd::{SetupOutcome, TargetResolution};
 
 mod bench_replay;
 
@@ -30,23 +33,62 @@ fn main() -> ExitCode {
     if args.first().is_some_and(|arg| arg == "flight") {
         return talaria_cli::flight::run(&args);
     }
+    if talaria_cli::args::is_setup_command(&args) {
+        return ExitCode::from(talaria_cli::setup_cmd::run(&args));
+    }
     talaria_cli::args::enable_flight_capture(capture);
     let exit = dispatch(args, started);
     talaria_cli::args::finish_flight(exit);
     exit
 }
 
+fn load_user_hermes() -> talaria_app::config::HermesConfig {
+    std::env::var_os("HOME")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .map(|home| talaria_app::config::load_user_config(&home).config.hermes)
+        .unwrap_or_default()
+}
+
+fn apply_hermes(hermes: &talaria_app::config::HermesConfig) {
+    hermes_client::discovery::configure_hermes(hermes_client::discovery::ConfiguredHermes {
+        binary: hermes.binary.clone(),
+        home: hermes.home.clone(),
+    });
+}
+
 fn dispatch(args: Vec<String>, started: std::time::Instant) -> ExitCode {
+    let hermes = load_user_hermes();
     if args.first().is_some_and(|arg| arg == "remote") {
         return ExitCode::from(talaria_cli::remote::run(&args));
     }
     if args.first().is_some_and(|arg| arg == "acp") {
         return ExitCode::from(talaria_cli::acp_cmd::run(&args));
     }
+    if args.iter().any(|arg| arg == "--bench-replay") {
+        match bench_replay::parse_args(&args) {
+            Ok(Some(parsed)) => return bench_replay::run(parsed),
+            Ok(None) => {}
+            Err(error) => {
+                eprintln!("talaria: {error}");
+                return ExitCode::from(2);
+            }
+        }
+    }
     if talaria_cli::args::is_workflow_command(&args) {
+        if !talaria_cli::setup_cmd::has_explicit_local_override(&args)
+            && let Some(remote_name) = hermes.default_remote.as_deref()
+        {
+            eprintln!(
+                "talaria: [hermes] default_remote is set to \"{remote_name}\", and workflow commands require a local Hermes gateway.\nNext step: pass --profile <name> or set HERMES_HOME to use a local gateway, or change default_remote with talaria setup."
+            );
+            return ExitCode::from(2);
+        }
+        apply_hermes(&hermes);
         return ExitCode::from(talaria_cli::workflow::entry(&args));
     }
     if talaria_cli::args::is_doctor_command(&args) {
+        apply_hermes(&hermes);
         return ExitCode::from(talaria_cli::doctor_cmd::run(&args));
     }
     if args.first().is_some_and(|arg| arg == "capabilities") {
@@ -57,6 +99,7 @@ fn dispatch(args: Vec<String>, started: std::time::Instant) -> ExitCode {
                 return ExitCode::from(2);
             }
         };
+        apply_hermes(&hermes);
         talaria_cli::args::start_flight("capabilities");
         return match tokio::runtime::Builder::new_multi_thread()
             .enable_all()
@@ -70,42 +113,128 @@ fn dispatch(args: Vec<String>, started: std::time::Instant) -> ExitCode {
         };
     }
     if talaria_cli::configure_cmd::is_command(&args) {
+        apply_hermes(&hermes);
         return talaria_cli::configure_cmd::run(&args);
     }
     if talaria_cli::args::is_attach_command(&args) {
+        apply_hermes(&hermes);
         return talaria_cli::attach_cmd::run(&args);
     }
     if talaria_cli::args::is_profiles_command(&args) {
+        apply_hermes(&hermes);
         return talaria_cli::profiles_cmd::run(&args);
-    }
-    if args.iter().any(|arg| arg == "--bench-replay") {
-        match bench_replay::parse_args(&args) {
-            Ok(Some(parsed)) => return bench_replay::run(parsed),
-            Ok(None) => {}
-            Err(error) => {
-                eprintln!("talaria: {error}");
-                return ExitCode::from(2);
-            }
-        }
     }
     if args.first().is_some_and(|arg| arg == "herdr") {
         return ExitCode::from(talaria_cli::herdr_cmd::run(&args));
     }
     if talaria_cli::args::is_fleet_command(&args) {
+        apply_hermes(&hermes);
         return ExitCode::from(talaria_cli::fleet_cmd::run(&args));
     }
+    let explicit_local = talaria_cli::setup_cmd::has_explicit_local_override(&args);
     match talaria_cli::args::Cli::try_parse_from(std::iter::once("talaria".to_string()).chain(args))
     {
-        Ok(cli) => {
+        Ok(mut cli) => {
             if cli.remote.is_some() {
                 return talaria_cli::remote::attach(cli);
-            }
-            if cli.bg || cli.worktree || cli.name.is_some() {
-                return ExitCode::from(talaria_cli::bg::run_bg(&cli, started));
             }
             if let Err(error) = talaria_cli::args::validate_print_options(&cli) {
                 eprint!("talaria: {}\nNext step: {}\n", error.what, error.next_step);
                 return ExitCode::from(2);
+            }
+            if cli.print
+                && cli.input_format.as_deref() == Some("stream-json")
+                && std::io::stdin().is_terminal()
+            {
+                eprint!(
+                    "talaria: --input-format stream-json reads standard input, which is a terminal.\nNext step: pipe JSON lines into talaria, or use --input-format text.\n"
+                );
+                return ExitCode::from(2);
+            }
+            let validated_launch = match cli.clone().into_launch() {
+                Ok(launch) => launch,
+                Err(error) => {
+                    let failure = talaria_app::failure::LaunchFailure::from(error);
+                    eprint!("{}", failure.render());
+                    return ExitCode::from(failure.exit_code);
+                }
+            };
+            let interactive_mode = !cli.print && !cli.bg && !cli.worktree && cli.name.is_none();
+            let interactive_tty = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+            let target = if interactive_mode
+                && interactive_tty
+                && cli.no_ensure
+                && (explicit_local || hermes.default_remote.is_none())
+                && talaria_cli::setup_cmd::has_gateway_entry(&hermes)
+            {
+                // Interactive `--no-ensure` draws Frame 1 before contacting the gateway via
+                // `discover_with(..., EnsurePolicy::Never)` in the live session loop.
+                TargetResolution::Local
+            } else {
+                talaria_cli::setup_cmd::resolve_startup_target(&hermes, explicit_local)
+            };
+            match target {
+                TargetResolution::Remote(remote_name) => {
+                    if cli.print || cli.bg || cli.worktree || cli.name.is_some() {
+                        eprintln!(
+                            "talaria: [hermes] default_remote is set to \"{remote_name}\", and print or background commands require a local Hermes gateway.\nNext step: pass --profile <name> or set HERMES_HOME to use a local gateway, or change default_remote with talaria setup."
+                        );
+                        return ExitCode::from(2);
+                    }
+                    cli.remote = Some(remote_name);
+                    return talaria_cli::remote::attach(cli);
+                }
+                TargetResolution::Local => {
+                    apply_hermes(&hermes);
+                }
+                TargetResolution::Missing { reason } => {
+                    if interactive_mode {
+                        if !validated_launch.folder.is_dir() {
+                            let failure = talaria_app::failure::folder_unreadable();
+                            eprint!("{}", failure.render());
+                            return ExitCode::from(failure.exit_code);
+                        }
+                        if let Some(record) = validated_launch.record.as_deref()
+                            && let Err(failure) = talaria_app::app::check_record_path(record)
+                        {
+                            eprint!("{}", failure.render());
+                            return ExitCode::from(failure.exit_code);
+                        }
+                    }
+                    let managed_seat = std::env::var_os("HC_TERMINAL_ID").is_some();
+                    let bare_launch = interactive_mode
+                        && !cli.no_ensure
+                        && !cli.continue_session
+                        && cli.resume.is_none()
+                        && cli.prompt.is_none();
+                    if interactive_mode
+                        && !interactive_tty
+                        && talaria_cli::setup_cmd::has_explicit_existing_hermes_home_clean()
+                    {
+                        apply_hermes(&hermes);
+                    } else if bare_launch && interactive_tty && !managed_seat {
+                        match talaria_cli::setup_cmd::run_auto_entry(&cli.profile) {
+                            SetupOutcome::LocalReady { binary, home } => {
+                                hermes_client::discovery::configure_hermes(
+                                    hermes_client::discovery::ConfiguredHermes { binary, home },
+                                );
+                            }
+                            SetupOutcome::RemoteReady { name } => {
+                                cli.remote = Some(name);
+                                return talaria_cli::remote::attach(cli);
+                            }
+                            SetupOutcome::Done => return ExitCode::SUCCESS,
+                            SetupOutcome::Aborted(code) => return ExitCode::from(code),
+                        }
+                    } else {
+                        return ExitCode::from(talaria_cli::setup_cmd::emit_missing_target_error(
+                            &cli, started, &reason,
+                        ));
+                    }
+                }
+            }
+            if cli.bg || cli.worktree || cli.name.is_some() {
+                return ExitCode::from(talaria_cli::bg::run_bg(&cli, started));
             }
             if cli.print {
                 return ExitCode::from(talaria_cli::print::run_print(&cli, started));

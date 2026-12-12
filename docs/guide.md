@@ -31,9 +31,17 @@ Do not install a package named `talaria` from crates.io, npm or the Python Packa
 
 ## Before you start
 
-Talaria connects to a Hermes gateway. A profile selects the Hermes configuration and credentials for a session. Unless `--no-ensure` is given, Talaria may ask Hermes to ensure the gateway is running; it does not install Hermes. Gateway-backed examples below require a running gateway and may use a paid model.
+Talaria connects to a Hermes gateway. A profile selects the Hermes configuration and credentials for a session. Unless `--no-ensure` is given, Talaria may ask Hermes to ensure the gateway is running; it never installs Hermes silently. Gateway-backed examples below require a running gateway and may use a paid model.
+
+Run `talaria setup` to configure how Talaria reaches Hermes: install local Hermes after explicit confirmation of the upstream command, adopt an existing local Hermes binary and home directory read-only, or pair a remote gateway. Run `talaria setup --check` to verify the resolved target without changing files. Bare interactive `talaria` enters setup automatically when no local Hermes or `[hermes] default_remote` resolves; automated flags (`-p`, `--bg`, `--worktree`, `--no-ensure`), redirected streams, and Herdr seats exit non-zero instead and point to `talaria setup`.
 
 ## Your first session
+
+Verify your target or run guided setup first if you have not configured Hermes yet:
+
+```bash
+talaria setup --check
+```
 
 Start a session and type a question:
 

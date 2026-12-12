@@ -135,6 +135,9 @@ pub fn effect_line(effect: &Effect) -> String {
             session_id.as_str(),
             admission_id.0
         ),
+        Effect::ResumeQueue { session_id } => {
+            format!(" ResumeQueue session={}", session_id.as_str())
+        }
         Effect::Background(effect) => format!(" Background {effect:?}"),
         Effect::RespondConnection { op_id, .. } => format!(" connection.respond op={op_id}"),
     }

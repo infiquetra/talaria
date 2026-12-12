@@ -19,6 +19,8 @@ use talaria_core::doctor::{
 pub struct DoctorArgs {
     #[arg(long, value_name = "NAME", value_parser = crate::args::required_text)]
     pub profile: Option<String>,
+    #[arg(long, value_name = "NAME", value_parser = crate::args::required_text)]
+    pub remote: Option<String>,
     #[arg(long)]
     pub json: bool,
     #[arg(long)]
@@ -64,8 +66,30 @@ pub fn run(args: &[String]) -> u8 {
 
 /// Print the diagnostics and optionally drive the confirmed restart state machine.
 pub async fn run_doctor(args: DoctorArgs) -> i32 {
+    if args.yes && !args.restart {
+        eprintln!("talaria doctor: invalid arguments. Run talaria doctor --help.");
+        return 2;
+    }
+    let has_env_home = std::env::var_os("HERMES_HOME")
+        .and_then(|v| v.into_string().ok())
+        .is_some_and(|s| !s.trim().is_empty());
+    let configured_remote = if args.remote.is_none() && args.profile.is_none() && !has_env_home {
+        std::env::var_os("HOME")
+            .map(std::path::PathBuf::from)
+            .and_then(|home| {
+                talaria_app::config::load_user_config(&home)
+                    .config
+                    .hermes
+                    .default_remote
+            })
+    } else {
+        None
+    };
+    if let Some(remote_name) = args.remote.as_deref().or(configured_remote.as_deref()) {
+        return run_remote_doctor(remote_name, &args).await;
+    }
     let profile = args.profile.as_deref().unwrap_or("default").trim();
-    if profile.is_empty() || (args.yes && !args.restart) {
+    if profile.is_empty() {
         eprintln!("talaria doctor: invalid arguments. Run talaria doctor --help.");
         return 2;
     }
@@ -162,4 +186,54 @@ async fn confirmed_restart(
             detail: "the restart could not be confirmed".into(),
         },
     }
+}
+
+async fn run_remote_doctor(remote_name: &str, args: &DoctorArgs) -> i32 {
+    if args.restart {
+        eprintln!("talaria doctor: --restart is not supported for a remote gateway.");
+        return 2;
+    }
+    let home = match crate::remote::talaria_home() {
+        Ok(home) => home,
+        Err(err) => {
+            eprintln!("talaria doctor: {err}");
+            return 1;
+        }
+    };
+    let report = crate::remote::check_remote_readonly(&home, remote_name).await;
+    if args.json {
+        let payload = serde_json::json!({
+            "mode": "remote",
+            "remote": report.name,
+            "url": report.url,
+            "ok": report.ok,
+            "status": report.status,
+            "token_state": report.token_state,
+            "gateway_status": report.gateway_status,
+            "provider": report.provider,
+            "expires": report.expires,
+            "next_step": report.next_step,
+        });
+        println!("{payload}");
+    } else {
+        match &report.url {
+            Some(url) => println!("Remote gateway: {} ({url})", report.name),
+            None => println!("Remote gateway: {}", report.name),
+        }
+        println!("Status: {}", report.status);
+        println!("Credentials: {}", report.token_state);
+        if let Some(gateway_status) = &report.gateway_status {
+            println!("Gateway: {gateway_status}");
+        }
+        if let Some(provider) = &report.provider {
+            println!("Provider: {provider}");
+        }
+        if let Some(expires) = &report.expires {
+            println!("Expires: {expires}");
+        }
+        if let Some(next) = &report.next_step {
+            println!("Next step: {next}");
+        }
+    }
+    if report.ok { 0 } else { 1 }
 }

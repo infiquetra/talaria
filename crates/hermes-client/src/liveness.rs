@@ -479,12 +479,72 @@ pub struct LinkStats {
     pub gaps: BTreeMap<GapReason, u64>,
 }
 
+#[derive(Debug, Default)]
+struct FenceState {
+    seen: u64,
+    fenced: BTreeMap<String, u64>,
+}
+
+/// Shared reclaim fence written by the link task before publishing `session.reclaimed`.
+///
+/// Senders check [`Self::is_fenced`] immediately before handing session input to the client.
+/// Only a successful `session.resume` that captured [`Self::mark`] before sending lifts the
+/// fence, and only for reclaims already observed at or before that mark. A poisoned lock reads
+/// as fenced.
+#[derive(Clone, Debug, Default)]
+pub struct ReclaimFence(Arc<Mutex<FenceState>>);
+
+impl ReclaimFence {
+    /// Record that `session_id` was reclaimed.
+    pub fn note_reclaimed(&self, session_id: &str) {
+        let sid = session_id.trim();
+        if sid.is_empty() {
+            return;
+        }
+        if let Ok(mut state) = self.0.lock() {
+            state.seen = state.seen.saturating_add(1);
+            let seen = state.seen;
+            state.fenced.insert(sid.to_owned(), seen);
+        }
+    }
+
+    /// Snapshot the reclaim counter before issuing `session.resume`.
+    #[must_use]
+    pub fn mark(&self) -> u64 {
+        self.0.lock().map_or(0, |state| state.seen)
+    }
+
+    /// Lift the fence for `session_id` only if its recorded reclaim is at or before `mark`.
+    pub fn lift(&self, session_id: &str, mark: u64) {
+        let sid = session_id.trim();
+        if sid.is_empty() {
+            return;
+        }
+        if let Ok(mut state) = self.0.lock()
+            && state.fenced.get(sid).is_some_and(|&at| at <= mark)
+        {
+            state.fenced.remove(sid);
+        }
+    }
+
+    /// Whether `session_id` is currently fenced. A poisoned lock reads as fenced.
+    #[must_use]
+    pub fn is_fenced(&self, session_id: &str) -> bool {
+        let Ok(state) = self.0.lock() else {
+            return true;
+        };
+        let sid = session_id.trim();
+        !sid.is_empty() && state.fenced.contains_key(sid)
+    }
+}
+
 /// Handle to the link task. Dropping it does not close the link.
 pub struct Link {
     client: Client,
     commands: mpsc::UnboundedSender<LinkCommand>,
     stop: watch::Sender<bool>,
     stats: Arc<Mutex<LinkStats>>,
+    reclaim_fence: ReclaimFence,
 }
 
 impl std::fmt::Debug for Link {
@@ -509,6 +569,7 @@ impl Link {
         let (events, rx) = mpsc::channel(cfg.event_buffer.max(1));
         let (stop, cancel) = watch::channel(false);
         let stats = Arc::new(Mutex::new(LinkStats::default()));
+        let reclaim_fence = ReclaimFence::default();
         let now = Instant::now();
         let mut tracker = ReplayTracker::new(cfg.hold_limit);
         tracker.on_new_connection(&first.process_epoch);
@@ -522,6 +583,7 @@ impl Link {
             cancel,
             _keep_stop: stop.clone(),
             stats: stats.clone(),
+            reclaim_fence: reclaim_fence.clone(),
             tracker,
             cfg,
             generation: Generation(1),
@@ -541,6 +603,7 @@ impl Link {
                 commands,
                 stop,
                 stats,
+                reclaim_fence,
             },
             rx,
         ))
@@ -570,6 +633,12 @@ impl Link {
         let _ = self
             .commands
             .send(LinkCommand::Resync(session_id.to_owned(), cursor));
+    }
+
+    /// The shared reclaim fence updated by this link before publishing `session.reclaimed`.
+    #[must_use]
+    pub fn reclaim_fence(&self) -> ReclaimFence {
+        self.reclaim_fence.clone()
     }
 
     /// A snapshot of the counters.
@@ -630,6 +699,7 @@ struct LinkTask {
     // Dropping the public handle deliberately leaves the link running.
     _keep_stop: watch::Sender<bool>,
     stats: Arc<Mutex<LinkStats>>,
+    reclaim_fence: ReclaimFence,
     tracker: ReplayTracker<Inbound>,
     cfg: LinkConfig,
     generation: Generation,
@@ -663,6 +733,30 @@ fn release_out(output: Out<Inbound>) {
 }
 
 impl LinkTask {
+    fn note_reclaimed_event(&mut self, item: &Inbound) {
+        let Inbound::Event(event) = item else {
+            return;
+        };
+        let Notification::SessionReclaimed(payload) = &event.frame.notification else {
+            return;
+        };
+        let envelope_sid = event
+            .frame
+            .session_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|sid| !sid.is_empty());
+        let payload_sid = payload.session_id.trim();
+        if let Some(sid) = envelope_sid {
+            self.tracker.untrack(sid);
+            self.reclaim_fence.note_reclaimed(sid);
+        }
+        if !payload_sid.is_empty() && Some(payload_sid) != envelope_sid {
+            self.tracker.untrack(payload_sid);
+            self.reclaim_fence.note_reclaimed(payload_sid);
+        }
+    }
+
     async fn emit(&mut self, event: LinkEvent) {
         if *self.cancel.borrow() || self.events.is_closed() {
             release_link_event(event);
@@ -692,6 +786,7 @@ impl LinkTask {
             }
             let event = match output {
                 Out::Deliver { item, replayed } => {
+                    self.note_reclaimed_event(&item);
                     if replayed {
                         self.stats
                             .lock()
@@ -899,6 +994,17 @@ impl LinkTask {
                         };
                         if generation != self.generation {
                             release_inbound(item);
+                            continue;
+                        }
+                        if let Inbound::Event(event) = &item
+                            && matches!(event.frame.notification, Notification::SessionReclaimed(_))
+                        {
+                            self.note_reclaimed_event(&item);
+                            self.emit(LinkEvent::Inbound {
+                                item,
+                                replayed: false,
+                            })
+                            .await;
                             continue;
                         }
                         let stamp = match &item {
