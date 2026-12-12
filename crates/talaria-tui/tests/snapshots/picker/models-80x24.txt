@@ -5,17 +5,17 @@
 │Example provider                                                              │
 │> ★ ● reasoner-large                                                   current│
 │  reasoner-small                                                              │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-│                                                                              │
 │Details · ★ ● reasoner-large ─────────────────────────────────────────────────│
 │Effort: high requested, sent as high                                          │
 │Context: 200K tokens                                                          │
 │Account: configured in Hermes (not checked)                                   │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
 │                                                                              │
 │                                                                              │
 │                                                                              │

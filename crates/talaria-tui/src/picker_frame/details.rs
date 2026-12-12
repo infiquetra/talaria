@@ -56,6 +56,15 @@ pub fn details_line_count(view: &PickerView<'_>, width: u16) -> usize {
     wrapped(view, width - 2, None).len()
 }
 
+/// A stacked summary also paints a heading and any wrapped warning above the details.
+pub(super) fn summary_line_count(view: &PickerView<'_>, width: u16) -> usize {
+    let banner = view
+        .banner
+        .filter(|text| !text.is_empty())
+        .map_or(0, |text| word_wrapped(text, width - 2).len());
+    1 + banner + details_line_count(view, width)
+}
+
 pub(super) fn draw_wrapped(text: &str, area: Rect, buffer: &mut Buffer, style: Style) {
     if area.is_empty() {
         return;

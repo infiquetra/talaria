@@ -260,35 +260,36 @@ pub fn format_timeout_notice(
     }
 }
 
-/// Pack ` · `-separated hint segments onto lines of at most `width` display columns, breaking
-/// strictly on separator boundaries whenever each segment fits on a single line.
+/// Wrap only between actions. Clip an action that cannot fit on a line of its own.
 #[must_use]
 pub fn wrap_hint_segments(hint: &str, width: u16) -> Vec<String> {
     const SEP: &str = " · ";
     const SEP_COLS: usize = 3;
 
-    if !hint.contains(SEP) {
-        return vec![hint.to_owned()];
+    if width == 0 {
+        return Vec::new();
     }
-    let limit = usize::from(width.max(1));
+    let limit = usize::from(width);
     let mut lines = Vec::new();
     let mut current = String::new();
     let mut current_cols = 0usize;
 
     for segment in hint.split(SEP) {
         let seg_cols = display_cols(segment);
-        if current.is_empty() {
-            current.push_str(segment);
-            current_cols = seg_cols;
-        } else if current_cols + SEP_COLS + seg_cols <= limit {
-            current.push_str(SEP);
-            current.push_str(segment);
-            current_cols += SEP_COLS + seg_cols;
-        } else {
+        if !current.is_empty() && current_cols + SEP_COLS + seg_cols > limit {
             lines.push(std::mem::take(&mut current));
-            current.push_str(segment);
-            current_cols = seg_cols;
+            current_cols = 0;
         }
+        if seg_cols > limit {
+            lines.push(truncate_columns(segment, limit));
+            continue;
+        }
+        if !current.is_empty() {
+            current.push_str(SEP);
+            current_cols += SEP_COLS;
+        }
+        current.push_str(segment);
+        current_cols += seg_cols;
     }
     if !current.is_empty() {
         lines.push(current);
@@ -376,4 +377,26 @@ pub(crate) fn display_cols(text: &str) -> usize {
     text.graphemes(true)
         .map(|g| usize::from(grapheme_width(g)))
         .sum()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::wrap_hint_segments;
+
+    #[test]
+    fn hint_segments_fit_exactly_or_move_as_a_whole() {
+        let hint = "Enter send · Esc skip";
+        assert_eq!(wrap_hint_segments(hint, 21), [hint]);
+        assert_eq!(wrap_hint_segments(hint, 20), ["Enter send", "Esc skip"]);
+    }
+
+    #[test]
+    fn ellipsis_preserves_whole_graphemes_and_adjacent_hints() {
+        assert_eq!(
+            wrap_hint_segments("Go · e\u{301}界界界 · Esc", 4),
+            ["Go", "e\u{301}界…", "Esc"]
+        );
+        assert_eq!(wrap_hint_segments("界", 1), ["…"]);
+        assert!(wrap_hint_segments("界", 0).is_empty());
+    }
 }

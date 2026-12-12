@@ -4,7 +4,7 @@ use ratatui::{buffer::Buffer, layout::Rect};
 use support::{ByteSink, Vt, probe};
 use talaria_core::models::{BrowseCounts, BrowseView, ListScope, PickerRow, PickerView, RowKey};
 use talaria_tui::picker_frame::{
-    PickerLayout, PickerMode, draw_picker_frame, hit_test, list_height,
+    PickerLayout, PickerMode, draw_picker_frame, hit_test, model_layout,
 };
 use talaria_tui::terminal::{InlineTerminal, RestoreLink};
 
@@ -187,6 +187,80 @@ fn hit_test_agrees_with_the_painted_list_when_the_selected_row_scrolls() {
 }
 
 #[test]
+fn stacked_summary_counts_wrapped_details_and_banner_within_limits() {
+    let rows: Vec<_> = (0..30).map(|i| model(&format!("model-{i:02}"))).collect();
+    for (details, banner, height) in [
+        (vec![], None, 2),
+        (vec!["Context: 200K".into(), "Effort: high".into()], None, 3),
+        (
+            vec!["word ".repeat(15)],
+            Some("Refreshing the catalogue. Please wait while the providers respond."),
+            5,
+        ),
+        (vec!["Detail".into(); 10], None, 7),
+    ] {
+        let mut picker = view(&rows, &details);
+        picker.banner = banner;
+        let buffer = rendered(&picker, 60, 24);
+        let text = lines(&buffer);
+        let heading = text
+            .iter()
+            .position(|row| row.contains("Details ·"))
+            .unwrap();
+        assert_eq!(21 - heading, height, "{details:?}, {banner:?}");
+        let capacity = 16 - height;
+        assert_eq!(model_layout(&picker, buffer.area).list_height(), capacity);
+        assert!(text[heading - 1].contains(&format!("Rows 1–{capacity} of 30")));
+        assert_eq!(
+            hit_test(&picker, buffer.area, 1, heading as u16 - 2),
+            Some(capacity - 1)
+        );
+        assert_eq!(hit_test(&picker, buffer.area, 1, heading as u16 - 1), None);
+        assert_eq!(hit_test(&picker, buffer.area, 1, heading as u16), None);
+    }
+}
+
+#[test]
+fn short_model_list_touches_its_details_without_an_empty_indicator() {
+    let rows = fixture_rows();
+    let details = fixture_details();
+    let picker = view(&rows, &details);
+    for width in [60, 80] {
+        let buffer = rendered(&picker, width, 24);
+        let text = lines(&buffer);
+        assert_eq!(model_layout(&picker, buffer.area).list_height(), rows.len());
+        assert!(text[6].contains("reasoner-small"));
+        assert!(text[7].contains("Details ·"), "{width} columns");
+        assert!(text[8].contains("Effort: high"));
+        assert_eq!(hit_test(&picker, buffer.area, 1, 7), None);
+    }
+}
+
+#[test]
+fn provider_and_theme_preview_keep_their_picker_geometry() {
+    use talaria_core::providers::{self, ProvidersState};
+    let theme = crate::view_colours_support::resolve(None);
+    let mut providers = providers::view(&ProvidersState::new(), std::time::Instant::now());
+    providers.browse = None;
+    providers.rows = vec!["Example provider".into()];
+    providers.selected = Some(0);
+    let mut preview = view(&[], &[]);
+    preview.title = "Choose a model";
+    preview.browse = None;
+    for width in [80, 120] {
+        let area = Rect::new(0, 0, width, 24);
+        let mut buffer = Buffer::empty(area);
+        theme.draw_providers(&providers, 0, area, &mut buffer);
+        let text = lines(&buffer);
+        assert!(text[4].contains("Example provider"));
+        assert!(text[if width == 80 { 14 } else { 4 }].contains("Details"));
+        let sample = Rect::new(width - 40, 14, 40, 10);
+        theme.draw_picker_frame(&preview, sample, &mut buffer);
+        assert!(lines(&buffer)[14].ends_with("Choose a model"));
+    }
+}
+
+#[test]
 fn snapshots_at_both_sizes() {
     let rows = fixture_rows();
     let details = fixture_details();
@@ -281,7 +355,7 @@ fn viewport_height_matches_the_rows_drawn() {
         let mut view = view(&rows, &[]);
         view.selected = Some(0);
         let buffer = rendered(&view, width, height);
-        let layout = PickerLayout::new(buffer.area);
+        let layout = model_layout(&view, buffer.area);
         let painted = (layout.list.y..layout.list.bottom())
             .map(|y| {
                 (layout.list.x..layout.list.right())
@@ -290,10 +364,11 @@ fn viewport_height_matches_the_rows_drawn() {
             })
             .filter(|line| line.contains("model-"))
             .count();
-        assert_eq!(painted, list_height(buffer.area), "{width}x{height}");
-        assert_eq!(painted, usize::from(layout.list.height.saturating_sub(1)));
+        assert_eq!(painted, layout.list_height(), "{width}x{height}");
+        if (width, height) == (80, 24) {
+            assert_eq!(painted, 14);
+        }
     }
-    assert_eq!(list_height(Rect::new(0, 0, 80, 24)), 9);
 }
 
 #[test]
@@ -322,7 +397,7 @@ fn large_catalogue_at_both_sizes() {
         for selected in [1, 311, 619] {
             view.selected = Some(selected);
             let buffer = rendered(&view, width, height);
-            let layout = PickerLayout::new(buffer.area);
+            let layout = model_layout(&view, buffer.area);
             let y = (layout.list.y..layout.list.bottom() - 1)
                 .find(|&y| {
                     let text: String = (layout.list.x..layout.list.right())

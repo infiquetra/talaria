@@ -384,6 +384,55 @@ fn approval_choices_follow_fixed_order_filtered_by_offer() {
 // ---------------------------------------------------------------------------------------------
 
 #[test]
+fn card_hints_keep_whole_actions_at_split_pane_widths() {
+    let question = clarify("Anything else?", &[], false);
+    for (rig, first, last, split_width) in [
+        (
+            Rig::approval(&standard_approval()),
+            "1-4 choose · Enter confirm · Esc deny · Tab note",
+            "Ctrl+C deny and stop",
+            60,
+        ),
+        (
+            Rig::with(&[&question], &[]),
+            "Enter send · Esc skip",
+            "Ctrl+C skip and stop",
+            40,
+        ),
+        (
+            Rig::masked(masked_view("secret", &[("env_var", "EXAMPLE_KEY")])),
+            "Enter send · Esc decline",
+            "Ctrl+C decline and stop",
+            40,
+        ),
+    ] {
+        let full = format!("{first} · {last}");
+        let split = draw(&rig.stack, split_width, 24);
+        assert_eq!(&split[split.len() - 2..], [first, last]);
+        for width in [60, 80, 120].into_iter().filter(|w| *w > split_width) {
+            let rows = draw(&rig.stack, width, 24);
+            assert_eq!(rows.last(), Some(&full), "{width} columns");
+        }
+    }
+}
+
+#[test]
+fn question_and_secret_clip_only_the_oversized_action() {
+    let question = clarify("Anything else?", &[], false);
+    for (rig, skip, stop) in [
+        (Rig::with(&[&question], &[]), "Esc skip", "Ctrl+C skip and…"),
+        (
+            Rig::masked(masked_view("secret", &[])),
+            "Esc decline",
+            "Ctrl+C decline…",
+        ),
+    ] {
+        let rows = draw(&rig.stack, 16, 24);
+        assert_eq!(&rows[rows.len() - 3..], ["Enter send", skip, stop]);
+    }
+}
+
+#[test]
 fn approval_card_snapshot_80_and_160_cols() {
     let now = Instant::now();
 

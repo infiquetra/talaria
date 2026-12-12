@@ -256,6 +256,41 @@ fn assert_cyan_tag(buffer: &Buffer, y: u16) {
 }
 
 #[test]
+fn offscreen_command_does_not_move_visible_descriptions() {
+    let mut rows = vec![quit_row(); 8];
+    rows.push(hermes("/abcdefghijklmnopqrstuvwxyz1", "Long name", false));
+    for width in [60, 80, 120] {
+        for selected in [0, 8] {
+            let state = state_with(rows.clone(), selected, rows.len());
+            let (_, buffer) = draw(&state, width, 24, 24);
+            let line = row_text(&buffer, 0);
+            let column = if selected == 0 {
+                5
+            } else {
+                28.min(width * 2 / 5)
+            };
+            assert_eq!(
+                line.find("Leave Talaria"),
+                Some(usize::from(column) + 4),
+                "{width}: {line}"
+            );
+        }
+    }
+}
+
+#[test]
+fn visible_command_name_is_capped_at_two_fifths_and_28_columns() {
+    let long = hermes(&"x".repeat(50), "Description", false);
+    let state = state_with(vec![long], 0, 1);
+    for (width, cap) in [(60, 24), (80, 28), (120, 28)] {
+        let (_, buffer) = draw(&state, width, 24, 24);
+        assert!(
+            row_text(&buffer, 0).starts_with(&format!("  {}…  Description", "x".repeat(cap - 1)))
+        );
+    }
+}
+
+#[test]
 fn browse_snapshot_100_columns() {
     let top = browse(1);
     let buffer = expect_picture("browse_100.txt", &top, 100, 30, 30);

@@ -24,6 +24,22 @@ pub struct PickerLayout {
 }
 
 impl PickerLayout {
+    /// Size the stacked summary and return unused rows to the model list.
+    pub(super) fn fit_summary(&mut self, lines: usize, rows: usize) {
+        let body = self.list.height + self.details.height;
+        self.details.height = lines.clamp(2, 7) as u16;
+        let available = body - self.details.height;
+        let rows = u16::try_from(rows).unwrap_or(u16::MAX);
+        // The list always reserves an indicator row. A short list leaves it for the heading.
+        self.list.height = available.min(rows.saturating_add(1));
+        self.details.y = self.list.y + available.min(rows);
+    }
+
+    /// Number of list rows available after reserving the scroll indicator.
+    pub fn list_height(&self) -> usize {
+        usize::from(self.list.height.saturating_sub(1))
+    }
+
     pub fn new(area: Rect) -> Self {
         let mode = if area.width < 40 || area.height < 10 {
             PickerMode::SizeMessage
@@ -91,7 +107,7 @@ impl PickerLayout {
     }
 }
 
-/// Number of list rows available after reserving the scroll indicator.
+/// List capacity without a model selection or its summary.
 pub fn list_height(area: Rect) -> usize {
-    usize::from(PickerLayout::new(area).list.height.saturating_sub(1))
+    PickerLayout::new(area).list_height()
 }
