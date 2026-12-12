@@ -23,6 +23,7 @@ use sha2::Digest;
 use std::io::Read;
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
 
@@ -279,6 +280,31 @@ pub enum GatewayState {
     DrainingForRestart,
 }
 
+/// Process-wide Hermes target overrides loaded from user configuration.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ConfiguredHermes {
+    pub binary: Option<PathBuf>,
+    pub home: Option<PathBuf>,
+}
+
+static CONFIGURED_HERMES: OnceLock<ConfiguredHermes> = OnceLock::new();
+
+/// Record the configured `[hermes]` target once for this process.
+///
+/// Later calls are ignored so the target remains stable across all connections and probes.
+pub fn configure_hermes(settings: ConfiguredHermes) {
+    let _ = CONFIGURED_HERMES.set(settings);
+}
+
+/// The configured Hermes executable path or name, or `"hermes"` when unset.
+#[must_use]
+pub fn default_program() -> PathBuf {
+    CONFIGURED_HERMES
+        .get()
+        .and_then(|cfg| cfg.binary.clone())
+        .unwrap_or_else(|| PathBuf::from("hermes"))
+}
+
 #[derive(Debug, Clone)]
 pub struct DiscoverOptions {
     pub control_timeout: Duration,
@@ -290,7 +316,7 @@ impl Default for DiscoverOptions {
         Self {
             control_timeout: Duration::from_secs(5),
             ensure: EnsurePolicy::Run {
-                program: PathBuf::from("hermes"),
+                program: default_program(),
                 timeout: Duration::from_secs(90),
             },
         }
@@ -670,14 +696,31 @@ fn reported_state_word(state: ReportedState) -> &'static str {
 
 /// The Hermes home Talaria would use for this process.
 ///
-/// The pure rules live in the private `default_home_from` helper.
+/// Precedence: `HERMES_HOME` environment variable, then configured `[hermes] home`, then
+/// `HERMES_DATA_DIR_SUFFIX` under `HOME` (default `~/.hermes`).
+///
+/// The pure rules live in the private `default_home_with_configured` helper.
 pub fn default_home() -> PathBuf {
     let user_home = std::env::var_os("HOME").map(PathBuf::from);
-    default_home_from(|key| std::env::var(key).ok(), user_home.as_deref())
+    let configured = CONFIGURED_HERMES.get().and_then(|cfg| cfg.home.as_deref());
+    default_home_with_configured(
+        |key| std::env::var(key).ok(),
+        configured,
+        user_home.as_deref(),
+    )
 }
 
+#[cfg(test)]
 pub(crate) fn default_home_from(
     env: impl Fn(&str) -> Option<String>,
+    user_home: Option<&Path>,
+) -> PathBuf {
+    default_home_with_configured(env, None, user_home)
+}
+
+pub(crate) fn default_home_with_configured(
+    env: impl Fn(&str) -> Option<String>,
+    configured_home: Option<&Path>,
     user_home: Option<&Path>,
 ) -> PathBuf {
     let raw = env("HERMES_HOME").unwrap_or_default();
@@ -685,6 +728,9 @@ pub(crate) fn default_home_from(
     if !trimmed.is_empty() {
         let expanded = expand_vars(trimmed, &env);
         return expand_tilde(&expanded, user_home);
+    }
+    if let Some(configured) = configured_home {
+        return configured.to_path_buf();
     }
     let suffix = env("HERMES_DATA_DIR_SUFFIX").unwrap_or_default();
     let folder = format!(".hermes{suffix}");
@@ -1503,6 +1549,34 @@ mod tests {
             let got = default_home_from(|key| lookup(env, key), *home);
             assert_eq!(got, Path::new(expect), "{name}");
         }
+    }
+
+    #[test]
+    fn configured_home_sits_between_env_and_default() {
+        let user = Path::new("/example-user");
+        let configured = Path::new("/example-configured");
+        let env_home = &[("HERMES_HOME", "/example-env")][..];
+        let env_suffix = &[("HERMES_DATA_DIR_SUFFIX", "-alt")][..];
+
+        assert_eq!(
+            default_home_with_configured(|key| lookup(env_home, key), Some(configured), Some(user)),
+            Path::new("/example-env"),
+            "HERMES_HOME must override configured home"
+        );
+        assert_eq!(
+            default_home_with_configured(
+                |key| lookup(env_suffix, key),
+                Some(configured),
+                Some(user)
+            ),
+            configured,
+            "configured home must override default ~/.hermes and suffix"
+        );
+        assert_eq!(
+            default_home_with_configured(|_| None, None, Some(user)),
+            Path::new("/example-user/.hermes"),
+            "unset configured home falls back to ~/.hermes"
+        );
     }
 
     #[test]

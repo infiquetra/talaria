@@ -105,7 +105,7 @@ fn report(
     match outcome {
         ComposerOutcome::Unchanged => return Ok(Next::Continue),
         ComposerOutcome::Changed => {}
-        ComposerOutcome::Submit(text) => {
+        ComposerOutcome::Submit(text) | ComposerOutcome::SubmitLiteral(text) => {
             let lines = text.matches('\n').count() + 1;
             let chars = text.chars().count();
             commit(

@@ -90,6 +90,8 @@ mod fleet_pane_screens;
 mod fleet_pr_column;
 #[path = "integration/fleet_view_screens.rs"]
 mod fleet_view_screens;
+#[path = "integration/hc_envelope_input.rs"]
+mod hc_envelope_input;
 #[path = "integration/history_search.rs"]
 mod history_search;
 #[path = "integration/history_text.rs"]
@@ -148,6 +150,10 @@ mod model_picker_render;
 mod model_roles_render;
 #[path = "integration/no_blink.rs"]
 mod no_blink;
+#[path = "integration/osc133_scrollback.rs"]
+mod osc133_scrollback;
+#[path = "integration/osc9_progress.rs"]
+mod osc9_progress;
 #[path = "integration/overlay.rs"]
 mod overlay;
 #[path = "integration/overlay_cursor.rs"]
@@ -218,6 +224,8 @@ mod settings_render;
 mod shared_text_seam;
 #[path = "integration/side_render.rs"]
 mod side_render;
+#[path = "integration/startup_cockpit.rs"]
+mod startup_cockpit;
 #[path = "integration/status_approvals.rs"]
 mod status_approvals;
 #[path = "integration/status_command.rs"]

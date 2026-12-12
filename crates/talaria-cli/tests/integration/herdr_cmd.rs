@@ -1,4 +1,4 @@
-//! Terminal-agent diagnostics and fleet output.
+//! Retired `talaria herdr` command and fleet output checks.
 
 use crate::mock_gateway;
 
@@ -31,6 +31,7 @@ fn mock_binary() -> PathBuf {
         })
         .clone()
 }
+
 fn run(root: &Path, args: &[&str]) -> Output {
     let mut child = Command::new(env!("CARGO_BIN_EXE_talaria"))
         .args(args)
@@ -56,6 +57,7 @@ fn run(root: &Path, args: &[&str]) -> Output {
     }
     child.wait_with_output().expect("output")
 }
+
 fn prepare(root: &Path) {
     std::fs::create_dir(root.join(".talaria")).expect("configuration directory");
     let binary = serde_json::to_string(&mock_binary().to_string_lossy()).expect("binary path");
@@ -64,8 +66,25 @@ fn prepare(root: &Path) {
         format!("[herdr]\nenabled = true\nbinary = {binary}\npoll_interval_ms = 100\n"),
     )
     .expect("config");
-    std::fs::write(root.join("state.json"),json!({"agents":[{"pane_id":"wfixture:p1","workspace_id":"wfixture","tab_id":"wfixture:t1","agent":"codex","name":"fixture","agent_status":"working","terminal_title_stripped":"Task"}],"visible":{"wfixture:p1":"hello"}}).to_string()).expect("mock state");
+    std::fs::write(
+        root.join("state.json"),
+        json!({
+            "agents": [{
+                "pane_id": "wfixture:p1",
+                "workspace_id": "wfixture",
+                "tab_id": "wfixture:t1",
+                "agent": "codex",
+                "name": "fixture",
+                "agent_status": "working",
+                "terminal_title_stripped": "Task"
+            }],
+            "visible": {"wfixture:p1": "hello"}
+        })
+        .to_string(),
+    )
+    .expect("mock state");
 }
+
 fn calls(root: &Path) -> Vec<Vec<String>> {
     std::fs::read_to_string(root.join("log.jsonl"))
         .unwrap_or_default()
@@ -84,23 +103,28 @@ fn calls(root: &Path) -> Vec<Vec<String>> {
 }
 
 #[test]
-fn panes_diagnostics_and_probe_are_read_only() {
+fn retired_panes_exits_2_points_to_hc_and_starts_no_subprocess() {
     let tmp = tempfile::tempdir().expect("temporary directory");
     prepare(tmp.path());
     for args in [&["herdr", "panes"][..], &["herdr", "panes", "--probe"][..]] {
         let output = run(tmp.path(), args);
-        assert_eq!(output.status.code(), Some(0));
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        for part in ["wfixture:p1", "codex", "working"] {
-            assert!(stdout.contains(part));
-        }
+        assert_eq!(output.status.code(), Some(2), "args={args:?}");
+        assert!(
+            output.stdout.is_empty(),
+            "retired stub must write nothing to stdout: {:?}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("hc ls --json"),
+            "stderr must point to hc ls --json: {stderr:?}"
+        );
     }
-    let calls = calls(tmp.path());
-    assert!(calls.iter().any(|a| a == &["agent", "list"]));
-    assert!(!calls.iter().any(|a| {
-        a.get(1)
-            .is_some_and(|part| matches!(part.as_str(), "focus" | "prompt" | "send-keys"))
-    }));
+    assert!(
+        calls(tmp.path()).is_empty(),
+        "retired herdr panes must start no subprocess: {:?}",
+        calls(tmp.path())
+    );
 }
 
 #[test]

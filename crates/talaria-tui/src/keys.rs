@@ -776,6 +776,8 @@ pub enum Action {
     QueueMoveDown,
     /// Leave selection. Does not interrupt.
     QueueLeave,
+    /// Release a held queue without resubmitting any prompt.
+    QueueResume,
     /// Send the draft now.
     ComposerSendNow,
     /// Steer the draft. Unbound until a person sets a key.
@@ -1031,7 +1033,7 @@ impl CompletionAction {
 
 impl Action {
     /// Every action, in the order used for conflicts and notices.
-    pub const ALL: [Self; 218] = [
+    pub const ALL: [Self; 219] = [
         Self::ProgressUp,
         Self::ProgressDown,
         Self::ProgressLeft,
@@ -1126,6 +1128,7 @@ impl Action {
         Self::QueueMoveUp,
         Self::QueueMoveDown,
         Self::QueueLeave,
+        Self::QueueResume,
         Self::ComposerSendNow,
         Self::ComposerSteer,
         Self::SessionPickerOpen,
@@ -1351,6 +1354,7 @@ impl Action {
             Self::QueueMoveUp => "queue_move_up",
             Self::QueueMoveDown => "queue_move_down",
             Self::QueueLeave => "queue_leave",
+            Self::QueueResume => "queue_resume",
             Self::ComposerSendNow => "composer_send_now",
             Self::ComposerSteer => "composer_steer",
             Self::SessionPickerOpen => "session_picker_open",
@@ -1585,7 +1589,8 @@ impl Action {
             | Self::QueueSendNow
             | Self::QueueMoveUp
             | Self::QueueMoveDown
-            | Self::QueueLeave => KeyContext::QueueSelection,
+            | Self::QueueLeave
+            | Self::QueueResume => KeyContext::QueueSelection,
             Self::PickerUp
             | Self::PickerDown
             | Self::PickerPageUp
@@ -1815,6 +1820,7 @@ impl Action {
             Self::QueueMoveUp => &["K", "shift+up"],
             Self::QueueMoveDown => &["J", "shift+down"],
             Self::QueueLeave => &["esc"],
+            Self::QueueResume => &["r"],
             Self::ComposerSendNow => &["ctrl+enter"],
             Self::ComposerSteer => &[],
             Self::SessionPickerOpen => &[],
@@ -3020,7 +3026,7 @@ mod tests {
 
     #[test]
     fn defaults_are_safe_and_unambiguous() {
-        assert_eq!(Action::ALL.len(), 218);
+        assert_eq!(Action::ALL.len(), 219);
         for (index, action) in Action::ALL.iter().enumerate() {
             assert_eq!(action.index(), index, "{}", action.config_name());
         }
@@ -3078,7 +3084,8 @@ mod tests {
                 | Action::QueueSendNow
                 | Action::QueueMoveUp
                 | Action::QueueMoveDown
-                | Action::QueueLeave => KeyContext::QueueSelection,
+                | Action::QueueLeave
+                | Action::QueueResume => KeyContext::QueueSelection,
                 Action::PickerFormatMarkdown
                 | Action::PickerFormatJson
                 | Action::PickerFormatHtml
@@ -3261,7 +3268,8 @@ mod tests {
                 | Action::QueueSendNow
                 | Action::QueueMoveUp
                 | Action::QueueMoveDown
-                | Action::QueueLeave => KeyContext::QueueSelection,
+                | Action::QueueLeave
+                | Action::QueueResume => KeyContext::QueueSelection,
                 Action::PickerFormatMarkdown
                 | Action::PickerFormatJson
                 | Action::PickerFormatHtml
@@ -3453,6 +3461,7 @@ mod tests {
             (Action::QueueMoveUp, vec!["Shift+K", "Shift+Up"]),
             (Action::QueueMoveDown, vec!["Shift+J", "Shift+Down"]),
             (Action::QueueLeave, vec!["Esc"]),
+            (Action::QueueResume, vec!["R"]),
             (Action::ComposerSendNow, vec!["Ctrl+Enter"]),
             (Action::ComposerSteer, vec![]),
             (Action::SessionPickerOpen, vec![]),
@@ -3647,7 +3656,7 @@ mod tests {
             Some(ModelAction::ModelPicker)
         );
         assert_eq!(map.resolve_model(KeyContext::ModelPicker, &open), None);
-        assert_eq!(Action::ALL.len(), 218);
+        assert_eq!(Action::ALL.len(), 219);
     }
 
     #[test]

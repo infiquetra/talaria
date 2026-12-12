@@ -332,6 +332,9 @@ impl FleetView {
     ) {
         let area = area.intersection(buf.area);
         if area.is_empty() {
+            if let Some(stack) = peek.as_ref().and_then(|panel| panel.stack) {
+                stack.set_approval_confirm_blocked(true);
+            }
             return;
         }
         for y in area.y..area.bottom() {
@@ -339,7 +342,11 @@ impl FleetView {
                 buf[(x, y)].reset();
             }
         }
+        let panel = panel_of(state, peek.as_ref(), external.as_ref());
         if area.width < MIN_WIDTH || area.height < MIN_HEIGHT {
+            if let Some(stack) = peek.as_ref().and_then(|panel| panel.stack) {
+                stack.set_approval_confirm_blocked(true);
+            }
             draw_too_small(area, buf, theme);
             if let Some(v) = views {
                 v.finish(area, buf, t::LIST_BACKGROUND, true);
@@ -350,7 +357,11 @@ impl FleetView {
         let notice_row = area.bottom() - 2;
         let footer_row = area.bottom() - 1;
 
-        let panel = panel_of(state, peek.as_ref(), external.as_ref());
+        if !matches!(panel, Some(Panel::Session(_)))
+            && let Some(stack) = peek.as_ref().and_then(|panel| panel.stack)
+        {
+            stack.set_approval_confirm_blocked(true);
+        }
         let has_card = panel_has_card(state, panel.as_ref());
 
         if state.seen_snapshot() {
@@ -365,6 +376,9 @@ impl FleetView {
                 views,
             );
         } else {
+            if let Some(stack) = peek.as_ref().and_then(|panel| panel.stack) {
+                stack.set_approval_confirm_blocked(true);
+            }
             draw_text(buf, area.x, area.y, LOOKING, width, theme.notice);
         }
         draw_notice(state, area, buf, theme, notice_row);
@@ -435,7 +449,7 @@ fn panel_has_card(state: &FleetViewState, panel: Option<&Panel<'_>>) -> bool {
                     }
                 ))
             );
-            from_status || panel.stack.is_some_and(|stack| stack.section().is_some())
+            from_status || panel.stack.is_some_and(PromptStack::has_cards)
         }
         Some(Panel::External(panel)) => !panel.mapping.needs.is_empty(),
         _ => false,
@@ -475,9 +489,13 @@ fn draw_body(
         y += 1;
     }
     let unlisted = not_listed_lines(state.profiles());
-    let reserved = u16::try_from(unlisted.len()).unwrap_or(0);
+    let total_body = usize::from(notice_row.saturating_sub(y));
+    let panel_floor = panel.map_or(0, |panel| peek::approval_panel_floor(state, panel));
+    // Reserve the rows an active approval card needs before spending rows on parked or unlisted
+    // profile notices so fleet notices can never hide the choices or permanent warning.
+    let reserved = unlisted.len().min(total_body.saturating_sub(panel_floor));
     let mut top = y;
-    let mut avail = usize::from(notice_row.saturating_sub(top).saturating_sub(reserved));
+    let mut avail = total_body.saturating_sub(reserved);
 
     let visible = state.visible();
     let columns = Columns::new(&visible, labels, area.width);
@@ -485,7 +503,7 @@ fn draw_body(
     let mut list_rows = match panel {
         None => avail,
         Some(_) if area.height >= SPLIT_HEIGHT => {
-            avail - (avail / 2).max(MIN_PANEL_ROWS).min(avail)
+            avail - (avail / 2).max(MIN_PANEL_ROWS).max(panel_floor).min(avail)
         }
         Some(_) => 0,
     };

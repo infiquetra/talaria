@@ -224,7 +224,7 @@ const BUILTIN: &[LocalCommand] = &[
         tag: "talaria",
         aliases: &[],
         summary: "Show or change the approval tiers",
-        args_hint: "[manual | smart | off | session off | session default]",
+        args_hint: "[log | manual | smart | off | session off | session default]",
         takes_argument: true,
         action: LocalAction::Permissions,
     },

@@ -1,7 +1,7 @@
 # Installing Talaria
 
-Talaria is one program, `talaria`. It needs a running Hermes gateway, version
-0.22.3 or newer. Run `talaria doctor` after installing to check the connection.
+Talaria is one program, `talaria`. Hermes v0.23.0 is the oldest gateway tested with this client.
+Run `talaria doctor` after installing to check the connection. It notes an older gateway, and Talaria still attempts to connect.
 
 ## Homebrew (macOS and Linux)
 
@@ -71,6 +71,10 @@ cargo build --release
 ```
 
 The binary is `target/release/talaria`.
+
+## Guided setup
+
+After installing `talaria`, run `talaria setup` in an interactive terminal to install local Hermes (after showing and confirming the upstream install command), adopt an existing local Hermes binary and home directory read-only, or pair a remote gateway. Run `talaria setup --check` to verify the resolved target without changing any files.
 
 ## Package registries
 

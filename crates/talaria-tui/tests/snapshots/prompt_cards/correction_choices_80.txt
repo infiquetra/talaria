@@ -1,10 +1,10 @@
 Approval needed
 $ rm -rf .pytest_cache
 recursive delete
-› 1. once
-  2. session
-  3. always
-  4. deny
-  5. deny and tell Hermes what to do instead
-↑/↓ select · 1-5 choose · Enter confirm · Esc deny · Tab note · Ctrl+C deny and
-stop
+› 1. Allow once
+  2. Allow 'recursive delete' for this session
+  3. Always allow 'recursive delete' in this profile (saved to Hermes config)
+  4. Deny
+  5. Deny and tell Hermes what to do instead
+↑/↓ select · 1-5 choose · Enter confirm · Esc deny · Tab note
+Ctrl+C deny and stop

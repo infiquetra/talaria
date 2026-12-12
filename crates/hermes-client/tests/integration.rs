@@ -46,6 +46,8 @@ mod fixtures_replay;
 mod format_doc;
 #[path = "integration/gateway_concurrency_results.rs"]
 mod gateway_concurrency_results;
+#[path = "integration/handshake_hello.rs"]
+mod handshake_hello;
 #[path = "integration/kanban_rest.rs"]
 mod kanban_rest;
 #[path = "integration/kanban_updates.rs"]

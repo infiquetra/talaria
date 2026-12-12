@@ -23,19 +23,17 @@ pub fn start_flight(command: &'static str) {
         return;
     }
     let home = std::env::var_os("HOME").map(PathBuf::from);
-    let settings = home
-        .as_deref()
-        .map(talaria_app::config::load_user_config)
-        .map(|loaded| loaded.config.flight)
-        .unwrap_or_default();
+    let settings = crate::flight::load_flight_settings(home.as_deref());
     if settings.mode == flight_recorder::FlightMode::Off {
         return;
     }
-    let Some(root) = std::env::var_os("TALARIA_FLIGHT_DIR")
-        .map(PathBuf::from)
-        .or(settings.dir)
-        .or_else(|| home.map(|p| p.join(".talaria/flights")))
-    else {
+    let env_dir = std::env::var_os("TALARIA_FLIGHT_DIR").map(PathBuf::from);
+    let Some(root) = crate::flight::resolve_flight_dir(
+        None,
+        env_dir.as_deref(),
+        settings.dir.as_deref(),
+        home.as_deref(),
+    ) else {
         return;
     };
     let writer = Arc::new(flight_recorder::FlightWriter::open(
@@ -54,11 +52,7 @@ pub fn start_flight(command: &'static str) {
                 .unwrap_or_default(),
             parent_flight_id: std::env::var("TALARIA_PARENT_FLIGHT_ID").ok(),
             seat: std::env::var("HC_TERMINAL_ID").ok(),
-            ring: flight_recorder::RingPolicy {
-                max_bytes: settings.max_bytes,
-                max_age_days: settings.max_age_days,
-                max_pinned_bytes: settings.max_pinned_bytes,
-            },
+            ring: crate::flight::ring_policy(&settings),
             ..Default::default()
         },
     ));
@@ -118,7 +112,7 @@ fn reject_bench(value: &str) -> Result<String, String> {
     version,
     about = "Talk to a Hermes session from the terminal.",
     color = ColorChoice::Never,
-    after_long_help = "Commands:\n  flight  Inspect, export or purge local flight recordings\n\nPrint mode runs one finite prompt without a screen. -p takes a prompt, not a profile name.\nPass < /dev/null when standard input is an open pipe you do not mean to send.\nWithout --timeout, talaria -p waits as long as the turn runs; set --timeout in automated jobs.\nPrint exits: 0 completed, 1 failed or unknown, 2 usage, 3 input required, 4 not started,\n124 timed out, 129 hangup, 130 interrupted, 143 terminated.\nJSON format: docs/formats/print-result-v1.md\nStreaming JSON format: docs/formats/stream-v1.md (stream-json input and output).\n\n--bg starts a new session in the background and returns once Hermes has accepted the prompt.\nGive the prompt as an argument or on standard input, as for -p.\n--worktree (-w) first creates a git worktree for the session: a second checkout on a new\nbranch talaria/<name>, under .worktrees/ in the main checkout, cut from a freshly fetched\norigin. Folders listed in .worktreeinclude are shared with the main checkout by a link, so\nedits inside them reach the main checkout. Uncommitted changes in the main checkout are not\ncarried into the tree. --name sets the worktree's name and needs --worktree.\nBackground exits: 0 launched, 1 unknown (the prompt may have started), 2 usage, 4 not started,\n130 interrupted before the prompt was sent.\nJSON format: docs/formats/bg-result-v1.md\n\nResume a session by its identifier. `talaria -c` reopens the most recent session for this folder."
+    after_long_help = "Commands:\n  setup   Configure local Hermes, adopt an existing home or pair a remote gateway\n  flight  Inspect, export or purge local flight recordings\n\nPrint mode runs one finite prompt without a screen. -p takes a prompt, not a profile name.\nPass < /dev/null when standard input is an open pipe you do not mean to send.\nWithout --timeout, talaria -p waits as long as the turn runs; set --timeout in automated jobs.\nPrint exits: 0 completed, 1 failed or unknown, 2 usage, 3 input required, 4 not started,\n124 timed out, 129 hangup, 130 interrupted, 143 terminated.\nJSON format: docs/formats/print-result-v1.md\nStreaming JSON format: docs/formats/stream-v1.md (stream-json input and output).\n\n--bg starts a new session in the background and returns once Hermes has accepted the prompt.\nGive the prompt as an argument or on standard input, as for -p.\n--worktree (-w) first creates a git worktree for the session: a second checkout on a new\nbranch talaria/<name>, under .worktrees/ in the main checkout, cut from a freshly fetched\norigin. Folders listed in .worktreeinclude are shared with the main checkout by a link, so\nedits inside them reach the main checkout. Uncommitted changes in the main checkout are not\ncarried into the tree. --name sets the worktree's name and needs --worktree.\nBackground exits: 0 launched, 1 unknown (the prompt may have started), 2 usage, 4 not started,\n130 interrupted before the prompt was sent.\nJSON format: docs/formats/bg-result-v1.md\n\nResume a session by its identifier. `talaria -c` reopens the most recent session for this folder."
 )]
 pub struct Cli {
     /// Skip the local flight recording for this invocation.
@@ -257,6 +251,11 @@ pub fn is_attach_command(args: &[String]) -> bool {
 /// True when the first argument is the diagnostics command.
 pub fn is_doctor_command(args: &[String]) -> bool {
     args.first().is_some_and(|arg| arg == "doctor")
+}
+
+/// True when the first argument is the guided setup command.
+pub fn is_setup_command(args: &[String]) -> bool {
+    args.first().is_some_and(|arg| arg == "setup")
 }
 
 /// True when the first argument is the profiles command.
