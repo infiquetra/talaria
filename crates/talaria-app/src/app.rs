@@ -1984,6 +1984,8 @@ struct ModelEvidence {
     auth: EvidenceSerial,
     sessions: BTreeMap<String, SessionEvidence>,
     picker_load: Option<(String, ModelOptionsToken)>,
+    /// The session.info effort that can settle one outstanding picker read.
+    picker_effort: Option<EvidenceSerial>,
 }
 
 impl ModelEvidence {
@@ -2144,7 +2146,7 @@ pub enum AppMessage {
     Profiles(ProfilesInput),
     Providers {
         generation: u64,
-        serial: Option<EvidenceSerial>,
+        token: Option<ModelOptionsToken>,
         input: ProvidersInput,
     },
     ProviderReady {
@@ -2902,7 +2904,6 @@ enum EvidenceWrite<'a> {
     Auth {
         count: Option<usize>,
     },
-    KeySavedAuth,
     Route {
         session_id: &'a str,
         model: Option<String>,
@@ -2936,16 +2937,6 @@ fn apply_evidence(state: &mut AppState, serial: EvidenceSerial, write: EvidenceW
             }
             state.model_evidence.auth = serial;
             state.authenticated_providers = count;
-            true
-        }
-        EvidenceWrite::KeySavedAuth => {
-            if serial <= state.model_evidence.auth {
-                return false;
-            }
-            state.model_evidence.auth = serial;
-            if state.authenticated_providers == Some(0) {
-                state.authenticated_providers = Some(1);
-            }
             true
         }
         EvidenceWrite::Route {
@@ -3080,11 +3071,14 @@ fn providers_input_with_serial(
                 },
             );
         }
-    } else if let ProvidersInput::KeySaved(Ok(Some(row))) = &input
-        && row.authenticated == Some(true)
-    {
+    } else if let ProvidersInput::KeySaved(Ok(row)) = &input {
+        // A successful save supersedes earlier reads even when the gateway returns no row.
+        let count = match row.as_ref().and_then(|provider| provider.authenticated) {
+            Some(true) => state.authenticated_providers.map(|count| count.max(1)),
+            _ => None,
+        };
         let serial = state.model_evidence.issue();
-        apply_evidence(state, serial, EvidenceWrite::KeySavedAuth);
+        apply_evidence(state, serial, EvidenceWrite::Auth { count });
     }
     if matches!(&input, ProvidersInput::Open { .. }) {
         state.providers_model_return = None;
@@ -3435,6 +3429,26 @@ fn settle_discarded_picker(
     Some(dispatch_models_effects(state, produced))
 }
 
+/// A newer observation supersedes the read's value, but the picker still needs
+/// the effort reply to finish recovering an uncertain model change.
+fn settle_superseded_effort(state: &mut AppState, session_id: String) -> Option<Vec<AppEffect>> {
+    let pushed = state.model_evidence.picker_effort?;
+    if !is_open_session(state, &session_id)
+        || state.models.view().is_none()
+        || state.model_evidence.sessions.get(&session_id)?.effort != pushed
+    {
+        return None;
+    }
+    // Only settle once. A later reply must preserve a choice made in the meantime.
+    state.model_evidence.picker_effort = None;
+    let level = talaria_core::models::Effort::parse(state.effort.as_deref()?)?;
+    let produced = state.models.update(ModelsInput::EffortRead {
+        session_id,
+        value: Some(level.as_wire().into()),
+    });
+    Some(dispatch_models_effects(state, produced))
+}
+
 fn model_options_message(
     state: &mut AppState,
     token: ModelOptionsToken,
@@ -3515,6 +3529,9 @@ fn model_options_message(
                 }
                 if let Some(recorded_provider) = &session_ev.route.provider {
                     result.provider = recorded_provider.clone();
+                    for provider in &mut result.providers {
+                        provider.is_current = Some(provider.slug == *recorded_provider);
+                    }
                 }
             }
             let produced = state
@@ -3557,7 +3574,7 @@ fn model_options_message(
                     force_foreground: false,
                 },
             ) {
-                return None;
+                return settle_superseded_effort(state, session_id);
             }
             let produced = state
                 .models
@@ -3576,7 +3593,7 @@ fn model_options_message(
                     session_id: &session_id,
                 },
             ) {
-                return None;
+                return settle_superseded_effort(state, session_id);
             }
             let produced = state.models.update(ModelsInput::EffortReadFailed {
                 session_id,
@@ -3670,6 +3687,9 @@ pub(crate) fn models_input(state: &mut AppState, input: ModelsInput) -> Vec<AppE
                     );
                 }
                 if let Some(effort) = effort {
+                    if is_open_session(state, session_id) && state.models.view().is_some() {
+                        state.model_evidence.picker_effort = Some(serial);
+                    }
                     apply_evidence(
                         state,
                         serial,
@@ -4461,13 +4481,23 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
         AppMessage::DoctorRestart(input) => doctor_restart_input(state, input),
         AppMessage::Providers {
             generation,
-            serial,
+            token,
             input,
         } => {
             if generation != state.provider_generation {
                 return Vec::new();
             }
-            providers_input_with_serial(state, input, serial)
+            if let Some(token) = token
+                && token.connection_generation != state.connection_generation
+            {
+                // Finish the old load so the overlay can dispatch its queued refresh.
+                providers_input(
+                    state,
+                    ProvidersInput::OptionsLoaded(Err(talaria_core::providers::Failure::Unknown)),
+                )
+            } else {
+                providers_input_with_serial(state, input, token.map(|token| token.serial))
+            }
         }
         AppMessage::ProviderReady { generation, result } => {
             if generation != state.provider_generation {
@@ -12969,14 +12999,6 @@ fn opened_session(
             execution_generation: Some(opened.execution_generation),
         },
     ));
-    if state.authenticated_providers.is_none() {
-        let token = next_model_options_token(state);
-        effects.push(AppEffect::ModelOptionsLoad {
-            token,
-            session_id: opened.session_id.clone(),
-            refresh: false,
-        });
-    }
     for text in &opened.launch_notices {
         if !text.starts_with("~/.talaria/models.json could not be read (")
             || state.model_warnings.insert(text.clone())
@@ -13003,6 +13025,13 @@ fn opened_session(
         if !range.is_empty() {
             effects.push(AppEffect::CommitCells(range.clone()));
         }
+    }
+    if state.authenticated_providers.is_none() {
+        effects.push(AppEffect::ModelOptionsLoad {
+            token: next_model_options_token(state),
+            session_id: opened.session_id.clone(),
+            refresh: false,
+        });
     }
     opened.state.publish_commit_cursor(range.end);
     state.committed_cells = range.end;
@@ -16445,7 +16474,7 @@ fn apply<S: Screen>(
                     if !matches!(opened, Ok(Some(_))) {
                         let _ = sender.send(AppMessage::Providers {
                             generation,
-                            serial: None,
+                            token: None,
                             input: ProvidersInput::OpenFailed,
                         });
                     }
@@ -16512,8 +16541,8 @@ fn apply<S: Screen>(
                 let service = state.provider_service.clone();
                 let sender = executor.sender.clone();
                 let generation = state.provider_generation;
-                let serial = matches!(effect, ProvidersEffect::LoadOptions)
-                    .then(|| state.model_evidence.issue());
+                let token = matches!(effect, ProvidersEffect::LoadOptions)
+                    .then(|| next_model_options_token(state));
                 executor.defer(move || {
                     tokio::spawn(async move {
                         let inputs = match service {
@@ -16530,7 +16559,7 @@ fn apply<S: Screen>(
                         for input in inputs {
                             let _ = sender.send(AppMessage::Providers {
                                 generation,
-                                serial,
+                                token,
                                 input,
                             });
                         }
@@ -19752,7 +19781,7 @@ async fn run_inner<S: Screen>(
                 let _ = apply(&mut state, AppMessage::AttachmentTick(now), screen, &executor);
                 if provider_deadline.is_some_and(|due| due <= now) {
                     let generation = state.provider_generation;
-                    let _ = apply(&mut state, AppMessage::Providers { generation, serial: None, input: ProvidersInput::Tick }, screen, &executor);
+                    let _ = apply(&mut state, AppMessage::Providers { generation, token: None, input: ProvidersInput::Tick }, screen, &executor);
                 }
                 if talaria_core::mcp::next_deadline(&state.mcp).is_some_and(|due| due <= now) {
                     let binding = state.mcp_binding;
@@ -27167,14 +27196,14 @@ mod workflow_agent_session_tests {
                 .iter()
                 .any(|e| matches!(e, AppEffect::Providers(ProvidersEffect::LoadOptions)))
         );
-        let prov_serial = via_providers.model_evidence.issue();
-        assert!(prov_serial > startup_token.serial);
+        let prov_token = next_model_options_token(&mut via_providers);
+        assert!(prov_token.serial > startup_token.serial);
         let prov_generation = via_providers.provider_generation;
         let _ = update(
             &mut via_providers,
             AppMessage::Providers {
                 generation: prov_generation,
-                serial: Some(prov_serial),
+                token: Some(prov_token),
                 input: ProvidersInput::OptionsLoaded(Ok(model_options_catalogue(
                     "current-model",
                     "openai",
@@ -27250,7 +27279,7 @@ mod workflow_agent_session_tests {
                     .iter()
                     .any(|e| matches!(e, AppEffect::Providers(ProvidersEffect::LoadOptions)))
             );
-            let prov_serial = state.model_evidence.issue();
+            let prov_token = next_model_options_token(&mut state);
             let prov_gen = state.provider_generation;
             let _ = providers_input(
                 &mut state,
@@ -27269,14 +27298,14 @@ mod workflow_agent_session_tests {
                 },
             );
             let picker_token = model_options_load_token(&picker_effects, "s-1");
-            assert!(picker_token.serial > prov_serial);
+            assert!(picker_token.serial > prov_token.serial);
 
             let send_provider = |state: &mut AppState| {
                 let _ = update(
                     state,
                     AppMessage::Providers {
                         generation: prov_gen,
-                        serial: Some(prov_serial),
+                        token: Some(prov_token),
                         input: ProvidersInput::OptionsLoaded(Ok(empty_catalogue("old", "old"))),
                     },
                 );
@@ -27327,9 +27356,9 @@ mod workflow_agent_session_tests {
                 .iter()
                 .any(|e| matches!(e, AppEffect::Providers(ProvidersEffect::LoadOptions)))
         );
-        let prov_serial = state.model_evidence.issue();
+        let prov_token = next_model_options_token(&mut state);
         let prov_gen = state.provider_generation;
-        assert!(prov_serial > startup_token.serial);
+        assert!(prov_token.serial > startup_token.serial);
         let _ = providers_input(
             &mut state,
             talaria_core::providers::ProvidersInput::Key(
@@ -27343,7 +27372,7 @@ mod workflow_agent_session_tests {
             &mut state,
             AppMessage::Providers {
                 generation: prov_gen,
-                serial: Some(prov_serial),
+                token: Some(prov_token),
                 input: ProvidersInput::OptionsLoaded(Ok(authed_catalogue(
                     "provider-model",
                     "openai",
@@ -27361,6 +27390,124 @@ mod workflow_agent_session_tests {
                     session_id: "s-1".into(),
                     result: empty_catalogue("startup-model", "old"),
                 },
+            },
+        );
+        assert_eq!(state.view().authenticated_providers, Some(1));
+    }
+
+    #[test]
+    fn reconnect_settles_the_old_provider_load_without_using_its_count() {
+        let mut state = AppState::new("provider-reconnect");
+        let connected = |generation| LinkEvent::State(LinkState::Connected { generation });
+        link_event(&mut state, connected(1));
+        let startup = opened_session(&mut state, session("s", "stored", None), None);
+        update(
+            &mut state,
+            AppMessage::ModelOptions {
+                token: model_options_load_token(&startup, "s"),
+                input: ModelsInput::OptionsLoaded {
+                    session_id: "s".into(),
+                    result: authed_catalogue("current", "demo"),
+                },
+            },
+        );
+        let open = update(
+            &mut state,
+            AppMessage::User(UserAction::Submit("/providers".into())),
+        );
+        let loads_options = |effects: &[AppEffect]| {
+            effects
+                .iter()
+                .any(|effect| matches!(effect, AppEffect::Providers(ProvidersEffect::LoadOptions)))
+        };
+        assert!(loads_options(&open));
+        let generation = state.provider_generation;
+        let empty_reply = |token: ModelOptionsToken| AppMessage::Providers {
+            generation,
+            token: Some(token),
+            input: ProvidersInput::OptionsLoaded(Ok(empty_catalogue("", ""))),
+        };
+        let pending = next_model_options_token(&mut state);
+        link_event(
+            &mut state,
+            LinkEvent::State(LinkState::Reconnecting {
+                attempt: 1,
+                retry_in: Duration::ZERO,
+                reason: "test".into(),
+            }),
+        );
+        link_event(&mut state, connected(2));
+        assert_eq!(state.provider_generation, generation);
+        let retry = update(&mut state, empty_reply(pending));
+        assert_eq!(state.view().authenticated_providers, Some(1));
+        assert!(
+            loads_options(&retry),
+            "the deferred refresh must be released"
+        );
+        let fresh = next_model_options_token(&mut state);
+        update(&mut state, empty_reply(fresh));
+        assert_eq!(state.view().authenticated_providers, Some(0));
+    }
+
+    #[test]
+    fn key_saved_without_a_row_invalidates_older_counts_until_a_fresh_read() {
+        let mut state = AppState::new("key-saved-without-row");
+        state.link_state = LinkView::Connected;
+        let startup = opened_session(&mut state, session("s", "stored", None), None);
+        let startup_token = model_options_load_token(&startup, "s");
+        update(
+            &mut state,
+            AppMessage::User(UserAction::Submit("/providers".into())),
+        );
+        let older = next_model_options_token(&mut state);
+        let generation = state.provider_generation;
+        update(
+            &mut state,
+            AppMessage::Providers {
+                generation,
+                token: None,
+                input: ProvidersInput::KeySaved(Ok(None)),
+            },
+        );
+        providers_input(&mut state, ProvidersInput::Close);
+        update(
+            &mut state,
+            AppMessage::Providers {
+                generation,
+                token: Some(older),
+                input: ProvidersInput::OptionsLoaded(Ok(empty_catalogue("", ""))),
+            },
+        );
+        update(
+            &mut state,
+            AppMessage::ModelOptions {
+                token: startup_token,
+                input: ModelsInput::OptionsLoaded {
+                    session_id: "s".into(),
+                    result: empty_catalogue("", ""),
+                },
+            },
+        );
+        assert_eq!(state.view().authenticated_providers, None);
+        let refresh = next_model_options_token(&mut state);
+        update(
+            &mut state,
+            AppMessage::Providers {
+                generation,
+                token: Some(refresh),
+                input: ProvidersInput::OptionsLoaded(Err(
+                    talaria_core::providers::Failure::Unknown,
+                )),
+            },
+        );
+        assert_eq!(state.view().authenticated_providers, None);
+        let fresh = next_model_options_token(&mut state);
+        update(
+            &mut state,
+            AppMessage::Providers {
+                generation,
+                token: Some(fresh),
+                input: ProvidersInput::OptionsLoaded(Ok(authed_catalogue("current", "openrouter"))),
             },
         );
         assert_eq!(state.view().authenticated_providers, Some(1));
@@ -27393,7 +27540,7 @@ mod workflow_agent_session_tests {
             &mut state,
             AppMessage::Providers {
                 generation: prov_generation,
-                serial: None,
+                token: None,
                 input: ProvidersInput::KeySaved(Ok(Some(
                     serde_json::from_value(json!({
                         "name": "OpenAI",
@@ -27428,7 +27575,7 @@ mod workflow_agent_session_tests {
         state.connection_generation = 1;
         let startup = opened_session(&mut state, session("s-a", "stored-a", None), None);
         let old_model_token = model_options_load_token(&startup, "s-a");
-        let old_prov_serial = state.model_evidence.issue();
+        let old_prov_token = next_model_options_token(&mut state);
         let old_prov_gen = state.provider_generation;
 
         // Profile switch resets auth through forget_profile_views and advances generations.
@@ -27472,7 +27619,7 @@ mod workflow_agent_session_tests {
             &mut state,
             AppMessage::Providers {
                 generation: old_prov_gen,
-                serial: Some(old_prov_serial),
+                token: Some(old_prov_token),
                 input: ProvidersInput::OptionsLoaded(Ok(authed_catalogue("old-model", "openai"))),
             },
         );
@@ -27481,7 +27628,10 @@ mod workflow_agent_session_tests {
             &mut state,
             AppMessage::Providers {
                 generation: new_prov_gen,
-                serial: Some(old_prov_serial),
+                token: Some(ModelOptionsToken {
+                    connection_generation: new_conn_gen,
+                    ..old_prov_token
+                }),
                 input: ProvidersInput::OptionsLoaded(Ok(authed_catalogue("old-model", "openai"))),
             },
         );
@@ -27744,8 +27894,8 @@ mod workflow_agent_session_tests {
             "previous-model",
             "openai",
             json!([
-                {"name": "OpenAI", "slug": "openai", "models": ["previous-model"], "authenticated": true},
-                {"name": "Anthropic", "slug": "anthropic", "models": ["pushed-model"], "authenticated": true}
+                {"name": "OpenAI", "slug": "openai", "models": ["previous-model"], "authenticated": true, "is_current": true},
+                {"name": "Anthropic", "slug": "anthropic", "models": ["pushed-model"], "authenticated": true, "is_current": false}
             ]),
         );
         let _ = update(
@@ -27778,10 +27928,8 @@ mod workflow_agent_session_tests {
                 profile: "default".into(),
             },
         );
-        let current = state
-            .models
-            .view()
-            .expect("picker open")
+        let picker = state.models.view().expect("picker open");
+        let current = picker
             .browse
             .expect("browse view")
             .current
@@ -27790,6 +27938,10 @@ mod workflow_agent_session_tests {
             current.contains("pushed-model") && current.contains("Anthropic"),
             "delayed startup catalogue reverted picker route: {current}"
         );
+        let rows: Vec<_> = picker.rows.iter().map(|row| row.text.trim()).collect();
+        assert!(rows.contains(&"OpenAI"), "{rows:?}");
+        assert!(rows.contains(&"Anthropic · current"), "{rows:?}");
+        assert!(rows.contains(&"● pushed-model"), "{rows:?}");
     }
 
     #[test]
@@ -28061,6 +28213,121 @@ mod workflow_agent_session_tests {
     }
 
     #[test]
+    fn pushed_effort_settles_picker_reads_and_allows_switching_after_recovery() {
+        use talaria_core::models::PickerKey;
+
+        for recovering in [true, false] {
+            let mut state = AppState::new("picker-effort");
+            state.link_state = LinkView::Connected;
+            let startup = opened_session(&mut state, session("s", "stored", None), None);
+            let catalogue = |token, model: &str| AppMessage::ModelOptions {
+                token,
+                input: ModelsInput::OptionsLoaded {
+                    session_id: "s".into(),
+                    result: model_options_catalogue(
+                        model,
+                        "demo",
+                        json!([{
+                            "name":"Demo", "slug":"demo", "authenticated":true, "models":[model,"alternative"]
+                        }]),
+                    ),
+                },
+            };
+            update(
+                &mut state,
+                catalogue(model_options_load_token(&startup, "s"), "old"),
+            );
+            let request = recovering.then(|| {
+                first_mutation_request(&model_command(
+                    &mut state,
+                    LocalAction::Model,
+                    "new --provider demo",
+                ))
+            });
+            let picker = model_command(&mut state, LocalAction::Model, "");
+            let mut reads = vec![(
+                model_options_load_token(&picker, "s"),
+                next_model_options_token(&mut state),
+            )];
+            if let Some(request) = request {
+                let recovery = models_input(
+                    &mut state,
+                    ModelsInput::MutationReturned {
+                        request,
+                        outcome: talaria_core::mutation::MutationOutcome::Unreadable,
+                    },
+                );
+                assert!(
+                    recovery
+                        .iter()
+                        .any(|e| matches!(e, AppEffect::Models(ModelsEffect::ReadEffort { .. })))
+                );
+                reads.push((
+                    model_options_load_token(&recovery, "s"),
+                    next_model_options_token(&mut state),
+                ));
+            }
+            models_input(
+                &mut state,
+                ModelsInput::SessionEvent {
+                    session_id: "s".into(),
+                    type_name: "session.info".into(),
+                    payload: json!({"model":"new", "provider":"demo", "reasoning_effort":"high"}),
+                },
+            );
+            let mut choice = None;
+            for (options, effort) in reads {
+                update(&mut state, catalogue(options, "old"));
+                let input = if recovering {
+                    ModelsInput::EffortRead {
+                        session_id: "s".into(),
+                        value: Some("low".into()),
+                    }
+                } else {
+                    ModelsInput::EffortReadFailed {
+                        session_id: "s".into(),
+                        unknown_method: false,
+                        reason: "late error".into(),
+                    }
+                };
+                update(
+                    &mut state,
+                    AppMessage::ModelOptions {
+                        token: effort,
+                        input,
+                    },
+                );
+                if recovering && choice.is_none() {
+                    // A second late reply must not reset a choice made after recovery.
+                    models_input(&mut state, ModelsInput::Picker(PickerKey::End));
+                    assert_eq!(state.models.view().unwrap().effort, "effort: high");
+                    models_input(&mut state, ModelsInput::Picker(PickerKey::Right));
+                    choice = Some(state.models.view().unwrap().effort.to_owned());
+                    assert_ne!(choice.as_deref(), Some("effort: high"));
+                }
+            }
+            models_input(&mut state, ModelsInput::Picker(PickerKey::End));
+            let view = state.models.view().unwrap();
+            assert_eq!(view.banner, None);
+            assert_eq!(view.browse.unwrap().current, Some("Demo / new · high"));
+            assert_eq!(view.effort, choice.as_deref().unwrap_or("effort: high"));
+            assert!(
+                view.rows[view.selected.unwrap()]
+                    .text
+                    .contains("alternative")
+            );
+            let enter = models_input(&mut state, ModelsInput::Picker(PickerKey::Enter));
+            assert_eq!(
+                enter
+                    .iter()
+                    .filter(|e| matches!(e, AppEffect::Models(ModelsEffect::Mutate(_))))
+                    .count(),
+                1
+            );
+        }
+    }
+
+    #[test]
     fn older_effort_read_cannot_override_pushed_effort() {
         let mut state = AppState::new("older-effort-vs-pushed");
         state.link_state = LinkView::Connected;
@@ -28173,13 +28440,13 @@ mod workflow_agent_session_tests {
             assert!(effects.is_empty(), "{effects:?}");
         }
 
-        // Untagged AppMessage::Providers OptionsLoaded (serial: None) writes nothing to auth.
+        // An untagged provider reply writes nothing to auth.
         let prov_generation = state.provider_generation;
         let _ = update(
             &mut state,
             AppMessage::Providers {
                 generation: prov_generation,
-                serial: None,
+                token: None,
                 input: ProvidersInput::OptionsLoaded(Ok(authed_catalogue(
                     "rogue-model",
                     "rogue-provider",
