@@ -1004,7 +1004,7 @@ pub struct AppState {
     pub seat_reporting: bool,
     /// Last published sidecar decision snapshot key, used to rewrite whenever any publishable
     /// field or card revision changes.
-    last_sidecar_report: Option<SidecarReportKey>,
+    last_sidecar_report: SidecarReportKey,
     /// Last top card and keyboard focus report from the terminal prompt stack.
     seat_focus: Option<talaria_core::seat_status::SeatFocus>,
     /// Whether the current composer editing session is locked to literal plain-text submission.
@@ -1359,7 +1359,14 @@ impl AppState {
             model_notice_counter: 0,
             model_warnings: BTreeSet::new(),
             seat_reporting: true,
-            last_sidecar_report: None,
+            // The first frame publishes this baseline. Only changes produce later reports.
+            last_sidecar_report: SidecarReportKey {
+                state: SeatState::Idle,
+                session_id: None,
+                decision: None,
+                revision: None,
+                masked_token: None,
+            },
             seat_focus: None,
             draft_literal: false,
             attention: talaria_core::attention::AttentionTracker::new(
@@ -5203,8 +5210,8 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
             revision,
             masked_token,
         };
-        if state.last_sidecar_report.as_ref() != Some(&key) {
-            state.last_sidecar_report = Some(key);
+        if state.last_sidecar_report != key {
+            state.last_sidecar_report = key;
             let updated_at_ms = if state.wall_s > 0.0 {
                 (state.wall_s * 1000.0) as u64
             } else {
@@ -19267,6 +19274,15 @@ async fn run_inner<S: Screen>(
     sync_picker(&state, screen);
     draw_current_view(&state, screen);
     screen.report_pane(&state.attention.pane(), None);
+    if state.seat_reporting {
+        screen.report_seat_sidecar(
+            state.last_sidecar_report.state,
+            None,
+            None,
+            false,
+            wall_ms(),
+        );
+    }
     if !setup.notices.is_empty() {
         screen.commit_lines(
             setup
