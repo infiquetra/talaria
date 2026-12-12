@@ -1156,5 +1156,8 @@ of that invocation because later gateway replies can repeat the draft.
 
 Set `flight.dir` to an absolute path, `~`, or a path beginning with `~/`.
 Talaria expands `~` using `HOME`. For other relative paths, it reports a
-configuration notice and uses the default `~/.talaria/flights/`.
-`TALARIA_FLIGHT_DIR` takes precedence over the configured path.
+configuration notice and uses the default `~/.talaria/flights/`. Both the
+recorder and `talaria flight` resolve the store directory in order:
+`--flight-dir` (on `talaria flight`), `TALARIA_FLIGHT_DIR`, `[flight] dir`,
+then `~/.talaria/flights`. `talaria flight status` reports the configured
+`max_bytes`, `max_age_days`, and `max_pinned_bytes` limits from `[flight]`.

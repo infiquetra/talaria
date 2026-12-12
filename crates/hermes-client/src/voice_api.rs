@@ -29,7 +29,10 @@ pub async fn voice_mode(c: &Client, session_id: &str) -> Result<Option<String>, 
         json!({"key": "voice", "session_id": session_id}),
     )
     .await?;
-    Ok(result.value)
+    Ok(match result.value {
+        hermes_contract::schemas::Value::String(text) => Some(text),
+        hermes_contract::schemas::Value::Boolean(_) | hermes_contract::schemas::Value::Null => None,
+    })
 }
 
 /// `slash.exec` of `voice on` or `voice off` for one session.

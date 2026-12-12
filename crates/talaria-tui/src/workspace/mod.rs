@@ -121,6 +121,12 @@ impl Workspace {
         self.transcript.clear();
     }
 
+    /// Index of the earliest transcript entry drawn on the most recent workspace frame, if any.
+    #[must_use]
+    pub fn first_visible_entry(&self) -> Option<usize> {
+        self.transcript.first_visible_entry()
+    }
+
     pub fn draw(
         &mut self,
         view: &WorkspaceView<'_>,

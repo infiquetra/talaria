@@ -34,10 +34,16 @@ const DENY_SET: &[(&str, &[&str])] = &[
     ("connection.respond", &["env"]),
     ("config.set", &["value"]),
     ("vault.add", &["secret"]),
+    ("vault.update", &["secret"]),
     ("mcp.servers.add", &["config"]),
     ("plugins.manage", &["values"]),
     ("diagnostics.share_nous", &["extra_files"]),
     ("vault.unlock", &["password"]),
+    (
+        "client.hello",
+        &["session_epochs", "session_profiles", "watermarks"],
+    ),
+    ("groups.members.update", &["target"]),
     ("session.create", &["api_key", "client_env"]),
     ("session.resume", &["api_key"]),
     ("file.attach", &["path", "data_url", "name"]),
@@ -1378,5 +1384,67 @@ fn free_form_params_are_classified() {
     assert!(
         unclassified.is_empty(),
         "free-form parameters in neither the deny-set nor the open positions: {unclassified:?}"
+    );
+}
+
+#[test]
+fn vault_update_withholds_planted_secret() {
+    let planted_password = sentinel();
+    let planted_otp = sentinel();
+    let frame = json!({
+        "jsonrpc": "2.0",
+        "id": 91,
+        "method": "vault.update",
+        "params": {
+            "id": "entry-42",
+            "label": "demo-login",
+            "origin": "https://example.invalid",
+            "secret": {
+                "password": planted_password,
+                "otp_secret": planted_otp,
+            },
+        },
+    });
+    let r = redact(&mut redactor(), Dir::Out, &frame);
+    assert!(r.parse_error.is_none(), "vault.update parse error");
+    let text = recorded(&r);
+    assert!(
+        !text.contains(&planted_password) && !text.contains(&planted_otp),
+        "vault.update secret leaked into redacted frame"
+    );
+    assert!(
+        is_marker(at(&r.frame, &["params", "secret"])),
+        "vault.update params.secret must be replaced by REDACTED"
+    );
+    assert!(
+        withheld_once(&r, "params.secret", "deny-set:vault.update"),
+        "expected deny-set:vault.update at params.secret, got {:?}",
+        r.redactions
+    );
+    assert_eq!(at(&r.frame, &["params", "id"]), Some(&json!("entry-42")));
+
+    // Verify end-to-end through the real Recorder as well.
+    let buffer = SharedBuffer::default();
+    let recorder = Recorder::from_writer(
+        buffer.clone(),
+        RecorderOptions {
+            endpoint: "ws://127.0.0.1:9119/api/ws".to_string(),
+            ..RecorderOptions::default()
+        },
+    )
+    .expect("recorder starts");
+    recorder.record_outbound(1, &frame.to_string());
+    let summary = recorder.finish().expect("recorder finishes");
+    assert_eq!(summary.dropped, 0);
+    assert_eq!(summary.frames, 1);
+    assert!(summary.redactions >= 1);
+    let bytes = buffer.bytes();
+    assert!(
+        !contains_bytes(&bytes, planted_password.as_bytes()),
+        "vault.update password reached recorded bytes"
+    );
+    assert!(
+        !contains_bytes(&bytes, planted_otp.as_bytes()),
+        "vault.update otp_secret reached recorded bytes"
     );
 }

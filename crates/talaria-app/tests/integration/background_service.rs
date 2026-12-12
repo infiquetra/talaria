@@ -244,7 +244,17 @@ fn a_newer_gateway_gets_no_connect_notice_and_an_older_one_gets_one_once() {
         .collect();
     let above = format!("{}.{}.{}", parts[0], parts[1], parts[2] + 1);
     let floor = hermes_contract::compat::CURRENT.floor;
-    let below = format!("{}.{}.{}", parts[0], parts[1] - 1, 9);
+    let floor_parts: Vec<u64> = floor
+        .strip_prefix('v')
+        .unwrap_or(floor)
+        .split('.')
+        .map(|part| part.parse::<u64>().expect("numeric floor component"))
+        .collect();
+    let below = if floor_parts[1] > 0 {
+        format!("{}.{}.{}", floor_parts[0], floor_parts[1] - 1, 9)
+    } else {
+        format!("{}.{}.{}", floor_parts[0].saturating_sub(1), 99, 9)
+    };
     let expected = format!(
         "This gateway runs Hermes {below}, older than {floor}, the oldest this Talaria was tested against, so some features may not work. See docs/compatibility.md."
     );
