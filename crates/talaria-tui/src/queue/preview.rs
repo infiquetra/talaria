@@ -28,6 +28,9 @@ const HINT_FULL: &str =
     "enter edit · d remove · s steer · n send now (stops the turn) · K/J move · esc back";
 const HINT_MID: &str = "enter edit · d remove · s steer · n now · K/J move · esc";
 const HINT_NARROW: &str = "⏎ e · d · s · n · K/J · esc";
+const HINT_HELD_FULL: &str = "r resume · enter edit · d remove · s steer · n send now (stops the turn) · K/J move · esc back";
+const HINT_HELD_MID: &str = "r resume · enter edit · d remove · s steer · n now · K/J move · esc";
+const HINT_HELD_NARROW: &str = "r · ⏎ e · d · s · n · K/J · esc";
 
 /// The right-aligned count. No label when `count` is 0.
 ///
@@ -230,10 +233,17 @@ fn push_selection(
     } else {
         String::new()
     };
+    let held = view.paused
+        && !view
+            .rows
+            .first()
+            .is_some_and(|row| row.status == RowStatus::Unknown);
     let hint = if columns >= usize::from(FULL_HINT) {
-        HINT_FULL
+        if held { HINT_HELD_FULL } else { HINT_FULL }
     } else if columns >= usize::from(WIDE) {
-        HINT_MID
+        if held { HINT_HELD_MID } else { HINT_MID }
+    } else if held {
+        HINT_HELD_NARROW
     } else {
         HINT_NARROW
     };

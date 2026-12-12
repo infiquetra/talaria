@@ -91,6 +91,7 @@ pub fn tool(id: u64, name: &str, status: ToolStatus) -> ToolCell {
         result: None,
         diff: None,
         duration_s: None,
+        approval_origin: None,
     }
 }
 

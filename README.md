@@ -6,7 +6,7 @@ It owns the terminal experience; Hermes owns agent execution and durable session
 The last Python release is v0.6.5, preserved at [python-final](https://github.com/infiquetra/talaria/tree/python-final).
 
 <!-- hermes-compat:start -->
-hermes: tested against v0.23.5 (a428f534)
+hermes: tested against v1.0.0 (2e0157dd)
 [docs/compatibility.md](docs/compatibility.md)
 <!-- hermes-compat:end -->
 

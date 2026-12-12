@@ -1,4 +1,4 @@
-// Hermes v0.23.5 commit a428f5344f777ccafe389c79d5b09384abef1437 contract sha256 958d300a402aa050a1b44769ce2e9828a18ce1b1c4414692a24c16de31164608
+// Hermes v1.0.0 commit 2e0157dd930767521e3f9ed1a7f61a7b59a0576d contract sha256 9e4f892b0dc2661890db30c8fffe491a62ac0581141a22fcd3ec444342196c05
 #![allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
 pub enum Notification {
@@ -49,7 +49,7 @@ pub enum Notification {
     PreviewOpen(crate::schemas::PreviewOpenPayload),
     PreviewRestartComplete(crate::schemas::SideAgentCompletePayload),
     PreviewRestartProgress(crate::schemas::PreviewRestartProgressPayload),
-    ProjectsChanged(crate::schemas::ChangeSignalPayload),
+    ProjectsChanged(crate::schemas::ProjectsChangedPayload),
     Reaction(crate::schemas::ReactionPayload),
     ReasoningAvailable(crate::schemas::StreamDeltaPayload),
     ReasoningDelta(crate::schemas::StreamDeltaPayload),
@@ -62,7 +62,7 @@ pub enum Notification {
     SessionResumeProgress(crate::schemas::SessionResumeProgressPayload),
     SessionTitle(crate::schemas::SessionTitlePayload),
     SessionUsage(crate::schemas::SessionUsagePayload),
-    SessionsChanged(crate::schemas::ChangeSignalPayload),
+    SessionsChanged(crate::schemas::SessionsChangedPayload),
     SetupReady(crate::schemas::SetupReadyPayload),
     SkillsChanged(crate::schemas::ChangeSignalPayload),
     SkinChanged(crate::schemas::SkinPayload),

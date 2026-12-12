@@ -123,6 +123,12 @@ impl Workspace {
         self.transcript.clear();
     }
 
+    /// Index of the earliest transcript entry drawn on the most recent workspace frame, if any.
+    #[must_use]
+    pub fn first_visible_entry(&self) -> Option<usize> {
+        self.transcript.first_visible_entry()
+    }
+
     pub fn draw(
         &mut self,
         view: &WorkspaceView<'_>,
@@ -271,12 +277,19 @@ impl Workspace {
                 .draw_with_theme(view.entries, view.details, body, buffer, other, views)
         };
         let available = body.height.saturating_sub(occupied);
-        if available > 0
-            && header != StartupDensity::Off
-            && view.entries.iter().all(
+        let show_opening = if cockpit.is_some() {
+            // Caller determines empty conversation state; keep startup notices (`Lines`)
+            // visible above the cockpit while hiding it if any conversation turn cell exists.
+            view.entries.iter().all(|entry| match entry {
+                TranscriptEntry::Cell(cell) => cell.is_advisory_notice(),
+                TranscriptEntry::Lines(_) => true,
+            })
+        } else {
+            view.entries.iter().all(
                 |entry| matches!(entry, TranscriptEntry::Cell(cell) if cell.is_advisory_notice()),
             )
-        {
+        };
+        if available > 0 && header != StartupDensity::Off && show_opening {
             // Center below startup notices and outside any floating work panel.
             let visible_width = areas
                 .panel

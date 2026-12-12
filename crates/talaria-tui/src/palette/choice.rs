@@ -376,6 +376,7 @@ fn sample_cells(compact: bool) -> [Cell; 5] {
             result: None,
             diff: None,
             duration_s: Some(0.2),
+            approval_origin: None,
         }),
         Cell::Assistant(AssistantCell {
             id: CellId::new(4),

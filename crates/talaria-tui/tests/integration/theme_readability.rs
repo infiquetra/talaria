@@ -96,6 +96,7 @@ fn homebrew_uses_the_reference_purples_in_inline_and_workspace_cells() {
         result: None,
         diff: None,
         duration_s: None,
+        approval_origin: None,
     });
     let tool_renderer = |detail| {
         ToolCellLines::new(

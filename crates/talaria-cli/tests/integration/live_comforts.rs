@@ -120,9 +120,12 @@ fn approvals_mode(runtime: &tokio::runtime::Runtime, client: &Client) -> Result<
             .call::<config_get::Marker>(params)
             .await
             .map_err(|error| format!("config.get approvals.mode failed: {error}"))?;
-        result
-            .value
-            .ok_or_else(|| "config.get approvals.mode failed: no value".to_owned())
+        match result.value {
+            hermes_contract::schemas::Value::String(value) => Ok(value),
+            hermes_contract::schemas::Value::Boolean(_) | hermes_contract::schemas::Value::Null => {
+                Err("config.get approvals.mode failed: no value".to_owned())
+            }
+        }
     })
 }
 

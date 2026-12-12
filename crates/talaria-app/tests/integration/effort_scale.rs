@@ -139,12 +139,16 @@ fn bare_effort_opens_the_scale_on_the_current_level_and_reads_it_quietly() {
         "the scale reads the session's level"
     );
     // The read answers: no "Effort for this session" line, and the untouched marker follows.
+    let token = state.issue_model_options_token();
     let effects = update(
         &mut state,
-        AppMessage::Models(ModelsInput::EffortRead {
-            session_id: "s".into(),
-            value: Some("max".into()),
-        }),
+        AppMessage::ModelOptions {
+            token,
+            input: ModelsInput::EffortRead {
+                session_id: "s".into(),
+                value: Some("max".into()),
+            },
+        },
     );
     assert!(
         !models(&effects)
@@ -166,21 +170,27 @@ fn the_quiet_read_keeps_the_route_note_while_the_level_is_unchanged() {
             payload: json!({"reasoning_effort": effort, "reasoning_effort_wire": "high"}),
         })
     };
-    let read = |effort: &str| {
-        AppMessage::Models(ModelsInput::EffortRead {
-            session_id: "s".into(),
-            value: Some(effort.into()),
-        })
+    let read = |state: &mut AppState, effort: &str| {
+        let token = state.issue_model_options_token();
+        AppMessage::ModelOptions {
+            token,
+            input: ModelsInput::EffortRead {
+                session_id: "s".into(),
+                value: Some(effort.into()),
+            },
+        }
     };
     let note = |state: &AppState| state.view().effort_scale.and_then(|scale| scale.note());
     let sends_high = Some("Hermes sends high on this route.".to_owned());
     update(&mut state, info("max"));
     submit(&mut state, "/effort");
     assert_eq!(note(&state), sends_high);
-    update(&mut state, read("max"));
+    let msg = read(&mut state, "max");
+    update(&mut state, msg);
     assert_eq!(note(&state), sends_high, "the same level keeps the note");
     assert_eq!(state.view().effort_wire, Some("high"));
-    update(&mut state, read("low"));
+    let msg = read(&mut state, "low");
+    update(&mut state, msg);
     assert_eq!(note(&state), None, "a new level drops the old route's note");
     assert_eq!(state.view().effort_wire, None);
 }

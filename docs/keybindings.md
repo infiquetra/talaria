@@ -153,6 +153,7 @@ Typing `/` in the composer opens the slash command palette under the composer. A
 | Queue move up | Shift+K, Shift+Up | Move the selected prompt earlier. | `queue_move_up` |
 | Queue move down | Shift+J, Shift+Down | Move the selected prompt later. | `queue_move_down` |
 | Queue leave | Esc | Leave queue selection. | `queue_leave` |
+| Queue resume | R | Resume a held queue. | `queue_resume` |
 
 ## Session picker keys
 
@@ -316,6 +317,12 @@ Typing `/` in the composer opens the slash command palette under the composer. A
 ## Approval card controls
 
 When a command approval card has focus (with an empty composer draft and after its 250 ms accidental-keypress guard), `Up` and `Down` move the highlight across the offered scoped options, `Enter` confirms the highlighted choice, digits `1`–`9` pick the numbered option directly (with the last displayed row opening the correction editor when `deny` is offered on the main conversation stack), `Tab` toggles the optional follow-up note or opens the correction editor when highlighted, `Esc` backs out of the note or correction editor, sends `deny` when Hermes offered it, or dismisses the card locally without sending an answer when `deny` is not offered, and `Ctrl+C` interrupts the turn immediately without waiting for the guard. Wire decision values sent to Hermes (`once`, `session`, `always`, `deny`) are unchanged, and the permanent `always` choice is never the default selection (a card whose sole offered choice is `always` starts unselected until you select it explicitly).
+
+## Per-screen bindings
+
+For capabilities, cron, connectors, settings, model roles, route picker, memory,
+configure and model picker, see the [key settings](configuration.md#keys) for
+the action names and their default bindings.
 
 ## Keys that do not reach Talaria
 

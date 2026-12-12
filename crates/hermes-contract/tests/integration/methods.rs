@@ -84,6 +84,29 @@ fn names_and_transport_modules() {
 }
 
 #[test]
+fn v1_canonical_method_markers_exist() {
+    use hermes_contract::methods::canonical::{
+        client_hello, inbox_list, inbox_read, prompt_resume_queue, session_worktrees,
+    };
+    use hermes_contract::native::NativeMethod;
+
+    fn assert_native<M: NativeMethod>(expected: &str) {
+        assert_eq!(M::NAME, expected);
+    }
+
+    assert_native::<client_hello::Marker>("client.hello");
+    assert_native::<inbox_list::Marker>("inbox.list");
+    assert_native::<inbox_read::Marker>("inbox.read");
+    assert_native::<prompt_resume_queue::Marker>("prompt.resume_queue");
+    assert_native::<session_worktrees::Marker>("session.worktrees");
+    assert_eq!(client_hello::NAME, "client.hello");
+    assert_eq!(inbox_list::NAME, "inbox.list");
+    assert_eq!(inbox_read::NAME, "inbox.read");
+    assert_eq!(prompt_resume_queue::NAME, "prompt.resume_queue");
+    assert_eq!(session_worktrees::NAME, "session.worktrees");
+}
+
+#[test]
 fn shared_names_have_distinct_parameter_types() {
     let expected: BTreeSet<String> = [
         "approval.respond",
