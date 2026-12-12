@@ -56,8 +56,8 @@ a queued prompt. If a terminal or multiplexer takes a shortcut, rebind
 `/queue` to select the queue and `/steer <text>` to steer.
 
 When fast input looks like an unmarked paste, Talaria can treat Enter as a line
-break. The bottom edge shows `Enter added a line (fast input)` once. Pause
-briefly and press Enter again to submit.
+break. The bottom edge shows `Enter added a line (fast input)` until you press
+another key or paste again. Pause briefly and press Enter again to submit.
 
 Long pastes use a compact label in the composer and inline conversation. Open the
 transcript with Ctrl+O to read the full paste or search for words inside it.

@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use talaria_tui::composer::paste_burst::{CharStep, EnterStep, PasteBurst};
 use talaria_tui::composer::{ComposerContext, ComposerOutcome};
+use talaria_tui::keys::KeyKind;
 
 use composer_support::{Rig, keys, rows};
 
@@ -32,11 +33,25 @@ fn suppressed_enter_reports_one_line_break_before_or_after_flush() {
             }
             let outcome = rig.composer.handle_key(keys("enter")[0], idle(), rig.now);
             assert!(!matches!(outcome, ComposerOutcome::Submit(_)));
+            if !flushed {
+                rig.burst("d");
+                assert!(!edge(&mut rig).contains("fast input"));
+            }
             rig.advance(8);
             rig.tick();
-            assert_eq!(rig.composer.text(), "abc\n");
+            let expected = if flushed { "abc\n" } else { "abc\nd" };
+            assert_eq!(rig.composer.text(), expected);
             let hint = edge(&mut rig);
             assert!(hint.contains("Enter added a line (fast input)"), "{hint}");
+            assert_eq!(edge(&mut rig), hint);
+            let mut release = keys("enter")[0];
+            release.kind = KeyKind::Release;
+            rig.composer.handle_key(release, idle(), rig.now);
+            assert_eq!(edge(&mut rig), hint);
+            rig.advance(80);
+            rig.tick();
+            assert_eq!(edge(&mut rig), hint);
+            rig.press("x");
             assert!(!edge(&mut rig).contains("fast input"));
         }
     }

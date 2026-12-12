@@ -21,6 +21,8 @@ const WIDE: u16 = 60;
 const FULL_HINT: u16 = 100;
 /// The label always sits at least this far from the text it follows.
 const GAP: usize = 2;
+/// Leave room for a wide character and the ellipsis before adding a shortcut.
+const MIN_PROMPT_WIDTH: usize = 3;
 
 const STEERING_PREFIX: &str = "↳ steering into the running turn: ";
 const LOST_ROW: &str = "⚠ lost in a gateway restart · d to discard";
@@ -102,7 +104,7 @@ pub fn render_preview_with_keys(
         && !label.is_empty()
         && let Some(select) = &keys.select
     {
-        let room = columns.saturating_sub(text_width(&label));
+        let room = columns.saturating_sub(text_width(&label) + GAP + MIN_PROMPT_WIDTH);
         let full = format!(" · {select} select");
         if text_width(&full) <= room {
             hint = full;

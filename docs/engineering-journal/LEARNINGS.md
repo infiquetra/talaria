@@ -5,7 +5,9 @@
 ## 2026-12-12 — A paste can still suppress Enter after the text appears
 
 **Evidence.** The [composer tests](../../crates/talaria-tui/tests/integration/composer_paste.rs)
-exercise Enter before and after the buffer flushes. The [terminal loop tests](../../crates/talaria-cli/src/run.rs)
+exercise Enter before and after the buffer flushes. They also check that the
+notice survives redraws, a key release and a timer tick. The
+[terminal loop tests](../../crates/talaria-cli/src/run.rs)
 check that neither steer nor send now fires during collection or at 119 milliseconds,
 and that both work at 120 milliseconds.
 
@@ -14,7 +16,9 @@ flushes text after 8 milliseconds of quiet. Its Enter window stays open for 120
 milliseconds after the last burst event. Flushing on a shortcut used to close
 that window before checking it. The composer now checks for buffered text first,
 then uses the detector's Enter decision. It reports a suppressed submit once the
-line break is visible.
+line break is visible. Clearing the notice on the first draw let the next
+redraw erase it immediately. The next key press after the burst or a new
+paste now clears it.
 
 **Generalizable rule.** Check whether a paste still owns the input before a
 shortcut flushes or sends the draft.

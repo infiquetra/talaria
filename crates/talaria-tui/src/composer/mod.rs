@@ -99,7 +99,7 @@ pub struct Composer {
     recall_scratch_policy: Option<(Option<String>, SubmitPolicy)>,
     recall_edit_policy: BTreeMap<usize, SubmitPolicy>,
     burst: PasteBurst,
-    /// A submit became a line break. Keep it pending until the buffered text is visible.
+    /// Show the line break notice after the burst until the next key press.
     suppressed_enter: bool,
     /// Exact insertion positions and byte lengths for the provisional fast run.
     run: Vec<(usize, usize)>,
@@ -236,6 +236,9 @@ impl Composer {
         self.last_history_recall = false;
         if key.kind == KeyKind::Release {
             return ComposerOutcome::Unchanged;
+        }
+        if !self.is_collecting_burst() {
+            self.suppressed_enter = false;
         }
         let action = self.keymap.resolve(&key, KeyContext::Composer);
         if action == Some(Action::ToggleVim) {
@@ -717,8 +720,7 @@ impl Composer {
 
         let limit =
             usize::from(if boxed { max_rows - 2 } else { max_rows }).clamp(1, MAX_COMPOSER_ROWS);
-        let suppressed_enter =
-            !self.is_collecting_burst() && std::mem::take(&mut self.suppressed_enter);
+        let suppressed_enter = !self.is_collecting_burst() && self.suppressed_enter;
         let has_hint =
             self.exit_armed.is_some() || suppressed_enter || self.history_position().is_some();
         let (shown, hint_row) = if boxed {

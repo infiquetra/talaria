@@ -111,7 +111,7 @@ fn indicator_at_60_100_160_columns() {
 #[test]
 fn indicator_idle_on_preview_line() {
     let rows = alpha_bravo();
-    for width in [20_u16, 40, 60, 100, 160] {
+    for width in [40_u16, 60, 100, 160] {
         let hinted = render_preview(&view(rows.clone(), None, false, false), width, true);
         let text = lines_text(&hinted);
         assert!(text.contains(if width < 60 { "q(3)" } else { "queued (3)" }));
@@ -119,6 +119,18 @@ fn indicator_idle_on_preview_line() {
         assert!(hinted.iter().all(|line| line.width() <= usize::from(width)));
         let quiet = render_preview(&view(rows.clone(), None, false, false), width, false);
         assert!(!lines_text(&quiet).contains("select"));
+    }
+}
+
+#[test]
+fn narrow_select_hint_keeps_the_first_prompt_visible() {
+    let queued = view(alpha_bravo(), None, false, false);
+    for width in 19..=22 {
+        let lines = render_preview(&queued, width, true);
+        let first = lines[0].to_string();
+        assert!(first.starts_with("Reply"), "width {width}: {first}");
+        assert!(first.ends_with("q(3) Alt+Up"), "width {width}: {first}");
+        assert!(lines[0].width() <= usize::from(width));
     }
 }
 
