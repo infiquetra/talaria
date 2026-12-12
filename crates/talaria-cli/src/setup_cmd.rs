@@ -231,6 +231,7 @@ pub fn emit_missing_target_error(cli: &Cli, started: Instant, reason: &str) -> u
                 return 2;
             }
         };
+        crate::args::start_flight("bg");
         let preflight = if launch.folder.is_dir() {
             launch
                 .record
