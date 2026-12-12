@@ -9,7 +9,7 @@ pub struct CompatRow {
 }
 
 pub const CURRENT: CompatRow = CompatRow {
-    talaria: "0.9.6",
+    talaria: "0.9.7",
     floor: "v0.23.0",
     pinned_tag: "v1.0.0",
     pinned_commit: "2e0157dd930767521e3f9ed1a7f61a7b59a0576d",
