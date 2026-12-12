@@ -6,7 +6,9 @@ A seat is one Talaria session running in a Herdr terminal. Herdr is a terminal m
 
 Talaria writes a status record into the terminal. It does not call `hc` to report. A status record is one Operating System Command 7501 (OSC 7501). Talaria writes one only when the terminal answered its startup question. No answer means no record is ever written, including inside tmux and in a plain terminal. There is no environment variable and no setting that forces reporting on.
 
-`[herdr] report_state` is a boolean and defaults to true. It switches this record. Set it to false and Talaria sends none. The five states go to a terminal that answered the startup question. See [herdr settings](configuration.md#herdr).
+`[herdr] report_state` is a boolean and defaults to true. It switches both the `OSC 7501` status record and the private seat sidecar file. Set it to false and Talaria writes neither. The five states go to a terminal that answered the startup question. See [herdr settings](configuration.md#herdr) and the [version 1 seat sidecar format](formats/herdr-seat-v1.md).
+
+When `HC_TERMINAL_ID` is set and valid, and `[herdr] report_state` is true, Talaria also writes an atomic, owner-only (`0600`) JSON snapshot at `~/.talaria/seats/<sanitized-id>.json` (inside a `0700` directory, refusing symlinks) whenever the seat state, foreground session, or active prompt card changes, and removes it on clean exit. For `permission` and `question` blocks the sidecar exposes structured decision anatomy (`prompt_id`, sanitized `summary`, wire `options` in display order, and `hc keys` shortcuts) so Herdr Console can render `Needs-You` cards without scraping scrollback. For `auth` blocks (`sudo`, `secret`, `vault.code`, `vault.unlock_prompt`) Talaria never writes the requested value and records `masked: true` and `value_redacted: true` instead. Talaria opens no inbound control socket or listener.
 
 Talaria writes a record only when the state or the kind changes. An unchanged state writes nothing. On exit, and whenever the terminal is restored, Talaria writes a clear once, and only if it ever wrote a status record. `hc get --json` shows the state on `status.state` and the program on `status.app`. A blocked seat also has `status.kind`. Before any record, `status` is null.
 
@@ -26,9 +28,13 @@ Talaria does not report a different state to avoid another tool's stall alert.
 
 ## Driving a seat
 
-`hc send TERMINAL "prompt"` pastes the prompt and then presses Enter. The paste does not submit. The Enter does, because a bracketed paste resets the burst detector. Once Talaria reports its state, a plain `hc send` from another agent wraps the text as `<hc from="…">prompt</hc>`. A slash command sent that way is not a command. `HC_TERMINAL_ID` and `HC_SCOPE` are the variables herdr core sets on the caller. Remove both from that one call: `env -u HC_TERMINAL_ID -u HC_SCOPE hc send TERMINAL "/quit"`.
+`hc send TERMINAL "prompt"` pastes the prompt and then presses Enter. The paste does not submit. The Enter does, because a bracketed paste resets the burst detector. Once Talaria reports its state, a plain `hc send` from another agent wraps the text as `<hc from="…">prompt</hc>`.
 
-A fast burst of typed characters is a different path. The third character within 8 milliseconds of the one before starts a burst. The same 8 milliseconds of quiet flushes the burst. An Enter less than 120 milliseconds after the last burst event inserts a newline instead of submitting. A tool that types characters must wait until that window has passed before it sends Enter.
+On local terminal bracketed paste into an empty composer, Talaria natively recognizes a complete `<hc from="<sender>"><body></hc>` envelope, strips the transport wrapper, shows a compact sanitized and length-bounded sender badge on the composer border, and inserts `<body>` into the draft. When `[herdr] allow_hc_slash_commands` is true (the default), pressing Enter routes a leading slash command (`/help`, `/model`, `/quit`, `/hivecode`, and others) through the same local and Hermes command router and confirmations as a typed command; `env -u HC_TERMINAL_ID -u HC_SCOPE` is no longer needed for slash commands. Set `[herdr] allow_hc_slash_commands = false` to submit unwrapped envelope bodies as plain prompt text instead. Envelope recognition applies only to local terminal bracketed paste and never to typed keys, gateway events, transcript text, tool output, replayed frames, ACP input, or remote session output.
+
+A draft that started as plain prompt text from a wrapped paste stays literal through edits, including deleting every character, pasting another envelope, or using Vim undo. To run a wrapped slash command after emptying a literal draft, press Ctrl+C first. Submitting or clearing the draft also ends the editing session. History navigation restores the selected entry's submission policy.
+
+The [terminal paste setting](configuration.md#terminal) controls how Talaria handles rapidly typed characters. By default, Talaria skips burst detection when both keyboard disambiguation and bracketed paste are active. When detection is active, three characters at most 8 milliseconds apart start a burst. After 8 milliseconds of quiet, Talaria inserts the buffered text. A tool that types characters must wait at least 120 milliseconds after the last burst event before sending Enter, or Enter inserts a newline.
 
 `hc send` is the paste path, not the burst path.
 
@@ -46,7 +52,9 @@ While a card is showing and the composer is empty, keys go to the card. The comp
 
 For the first 250 milliseconds after the card focuses, a key is taken and does not answer, except Ctrl+C. In the main session, while a turn is running, Ctrl+C on an approval card denies the approval when deny is one of the options, and then interrupts the turn. Talaria sends the denial first and the interrupt second. When deny is not offered, Ctrl+C interrupts the turn and sends no denial. In the fleet view, Ctrl+C does not reach the card. It goes back to the list, or it closes the view.
 
-After that pause, with the note field closed, the key `1` chooses the first option and sends it, `2` the second, and so on through `9` while that option exists. Enter confirms the highlighted option. The first option starts highlighted. Up and Down move the highlight. Esc sends `deny` when deny is one of the options. When deny is not offered, Esc closes the card without an answer. When the note field is open, Esc closes the note field and sends no answer. Tab opens the note field. Enter then confirms the highlighted option and includes the note when the note is not blank.
+After that pause, with the note field closed, the key `1` chooses the first option and sends it, `2` the second, and so on through `9` while that option exists. Enter confirms the highlighted option. A permanent approval never starts highlighted. If it is the only option, select it explicitly. Up and Down move the highlight. Esc sends `deny` when deny is one of the options. When deny is not offered, Esc closes the card without an answer. When the note field is open, Esc closes the note field and sends no answer. Tab opens the note field. Enter then confirms the highlighted option and includes the note when the note is not blank.
+
+If the card asks you to resize the window, make room for the approval choices before confirming. The seat file withholds shortcuts until the card has room to display the required rows.
 
 From outside, press those keys with `hc keys`. That command presses named keys. Its help lists `enter`, `esc`, `up`, `tab`, `ctrl+c`, and a single character such as `a`. An approval digit is that same kind of name.
 
@@ -65,4 +73,4 @@ This page describes the behavior. It is not the record of a live run.
 
 ## Limits in this release
 
-This release sends no `progress`, no `title`, no `msg`, and no `id` in a status record. Prompt text and approval text never go into a status record.
+This release sends no `progress`, no `title`, no `msg`, and no `id` in an `OSC 7501` status record. Prompt text and approval text never go into `OSC 7501`; structured decision metadata for blocked seats lives only in the owner-private [seat sidecar file](formats/herdr-seat-v1.md).

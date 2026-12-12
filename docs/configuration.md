@@ -359,10 +359,7 @@ fleet_needs_you = "all"
 fleet_finished = "watched"
 [herdr]
 report_state = true
-enabled = false
-binary = "herdr"
-poll_interval_ms = 2000
-# workspace_filter = "workspace-id"
+allow_hc_slash_commands = true
 [composer]
 vim = false
 paste_collapse_lines = 5
@@ -441,12 +438,17 @@ searches saved prompts; Ctrl+Z suspends to the shell until `fg`. History is kept
 keeps a prompt in memory only, and `[history] save = false` stops reading and writing it. A command picked from the slash palette is saved as the line that ran. A blank line or a bare `/` is never saved, a bare `/` already in the file is skipped, and a repeat of the previous prompt is not written to the file again. Notification kinds are `needs_you`, `done` and `failed`; the bell and desktop
 lists choose channels separately, and `done` waits for `done_after_seconds` (0 to 86400).
 `[herdr] report_state` (default true) sends `idle`, `working`, `blocked`, `done` and
-`error` as a status record to a terminal that answered the startup probe.
-`report_state = false` sends none. A terminal that did not answer the probe gets no
-record.
+`error` as an `OSC 7501` status record to a terminal that answered the startup probe and writes
+the owner-private [seat sidecar file](formats/herdr-seat-v1.md) at `~/.talaria/seats/<id>.json`
+when `HC_TERMINAL_ID` is set. `report_state = false` writes neither. `[herdr] allow_hc_slash_commands`
+(default true) unwraps leading slash commands from local terminal bracketed pastes wrapped in
+`<hc from="...">...</hc>`; setting it to false submits unwrapped bodies as plain prompt text.
+See [running Talaria as a Herdr seat](herdr-seat.md).
 
-`talaria herdr panes [--probe]` lists agents without focusing them; `--probe` refreshes each
-pane with `agent get`.
+The legacy `talaria herdr panes` command and pre-`hc` polling keys (`enabled`, `binary`,
+`poll_interval_ms`, `workspace_filter`) are retired. Running `talaria herdr panes` exits 2
+without starting a subprocess and points to `hc ls --json`; setting any of the four retired
+keys in `config.toml` emits a non-fatal notice and is ignored.
 
 `status.command` runs without a shell every `status.interval_seconds` (1 to 3600) and sees the default-deny environment described below plus `environment.allowlist`. `theme.mode` is `auto`, `light` or `dark`
 and supplies the default background. `theme.follow_hermes_skin = false` keeps Talaria's colours. `theme.colors` accepts `auto`, `truecolor`, `256`, `16` or `none`.
@@ -1004,13 +1006,17 @@ The default block above is authoritative. Invalid values use the documented defa
 ### `herdr`
 
 `[herdr] report_state` (default true) sends `idle`, `working`, `blocked`, `done` and
-`error` as a status record to a terminal that answered the startup probe.
-`report_state = false` sends none. A terminal that did not answer the probe gets no
-record.
+`error` as a status record to a terminal that answered the startup probe and writes the
+owner-private [seat sidecar file](formats/herdr-seat-v1.md) when `HC_TERMINAL_ID` is set.
+`report_state = false` writes neither. `[herdr] allow_hc_slash_commands` (default true)
+unwraps leading slash commands from local bracketed-paste `<hc from="...">...</hc>` envelopes;
+false submits unwrapped bodies as plain prompt text. The retired polling keys (`enabled`,
+`binary`, `poll_interval_ms`, `workspace_filter`) produce non-fatal notices and are ignored.
 
 | Key | Type | Default | Range | Example |
 |---|---|---|---|---|
 | `report_state` | boolean | true | true or false | true |
+| `allow_hc_slash_commands` | boolean | true | true or false | true |
 
 ### `composer`
 

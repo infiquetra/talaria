@@ -14,6 +14,7 @@ use ratatui::{
     text::{Line, Span},
 };
 use talaria_app::prompts::{CorrectionPhase, CorrectionView};
+use talaria_core::seat_status::{CardKeyInputs, SeatFocus, card_owns_keys};
 use talaria_core::session::{
     ConnectionCard, ConnectionChoice, PromptCell, PromptKey, PromptKind, PromptState,
     UsageLimitCard, is_answerable, recovered_limit_seconds,
@@ -21,8 +22,7 @@ use talaria_core::session::{
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::{
-    KeyOutcome, MaskedTarget, MaskedValue, MaskedView, PromptIntent, approval, display_choices,
-    multi_select_answer,
+    KeyOutcome, MaskedTarget, MaskedValue, MaskedView, PromptIntent, approval, multi_select_answer,
 };
 use crate::history::{sanitize, wrap_lines};
 use crate::keys::{Key, KeyCode, KeyKind};
@@ -159,6 +159,13 @@ impl Card {
     fn answering(&self) -> bool {
         self.sent
             || matches!(&self.content, Content::Prompt(cell) if !matches!(cell.state, PromptState::Open))
+    }
+
+    fn editing_choice_text(&self) -> bool {
+        self.correcting
+            || (self.field
+                && matches!(&self.content, Content::Prompt(cell)
+                if cell.kind == PromptKind::Approval || !cell.choices.is_empty()))
     }
 
     fn insert(&mut self, text: &str) {
@@ -1374,6 +1381,40 @@ impl PromptStack {
             .first()
             .is_some_and(|card| matches!(&card.id, Identity::Prompt(shown) if shown == key))
     }
+
+    /// Text editors keep local input. A clipped approval also needs a resize before confirmation.
+    #[must_use]
+    pub fn seat_focus(&self, inputs: CardKeyInputs) -> SeatFocus {
+        SeatFocus {
+            top: self.top_seat_card(),
+            owns_keys: card_owns_keys(inputs)
+                && !self.approval_confirm_is_blocked()
+                && self.cards.first().is_some_and(|card| {
+                    !card.answering()
+                        && !card.editing_choice_text()
+                        && self.correction_phase().is_none()
+                        && !self.stopping.contains(&card.session().map(str::to_owned))
+                }),
+        }
+    }
+
+    /// Identity of the card currently on top of the stack for seat sidecar reporting,
+    /// when it is a connection, masked authentication, or session prompt card.
+    #[must_use]
+    pub fn top_seat_card(&self) -> Option<talaria_core::seat_status::SeatCardId> {
+        match &self.cards.first()?.id {
+            Identity::Connection(op_id) => Some(talaria_core::seat_status::SeatCardId::Connection(
+                op_id.clone(),
+            )),
+            Identity::Masked(request_id) => Some(talaria_core::seat_status::SeatCardId::Masked(
+                request_id.clone(),
+            )),
+            Identity::Prompt(key) => {
+                Some(talaria_core::seat_status::SeatCardId::Prompt(key.clone()))
+            }
+            Identity::UsageLimit => None,
+        }
+    }
 }
 
 fn connection_choices(card: &ConnectionCard) -> &'static [ConnectionChoice] {
@@ -1502,8 +1543,7 @@ fn select_clarify(
 }
 
 fn shown_approval_choices(choices: &[String]) -> Vec<&str> {
-    let end = choices.len().min(MAX_RENDERED_CHOICES);
-    display_choices(&choices[..end])
+    talaria_core::seat_status::approval_display_choices(choices)
 }
 
 pub struct PromptSection<'a> {

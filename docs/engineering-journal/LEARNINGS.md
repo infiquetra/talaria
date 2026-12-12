@@ -2,6 +2,42 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-12 — Reading approval focus must preserve the last rendered frame
+
+**Evidence.** The [seat file resize test](../../crates/talaria-app/tests/herdr_seat_sidecar.rs)
+checks that a skipped approval draw withdraws shortcuts and that a visible redraw restores
+both the published shortcuts and local confirmation.
+
+**Mechanism.** [`PromptStack::section`](../../crates/talaria-tui/src/prompts/stack.rs)
+blocks confirmation until the renderer shows the required choices. Calling it to check for
+a card after drawing would block confirmation again. The [terminal input path](../../crates/talaria-cli/src/run.rs)
+uses `has_cards()` for that check. Seat reporting reads the same resize guard as local input.
+
+**Generalizable rule.** Query focus without starting a new frame when keyboard actions depend
+on what the user can see.
+
+## 2026-12-11 — Wire local paste transforms in both Composer::handle_paste and run::paste_actions
+
+**Evidence.** Adding `<hc from="...">...</hc>` bracketed-paste parsing only inside
+[`Composer::handle_paste`](../../crates/talaria-tui/src/composer/mod.rs) makes TUI composer
+integration tests pass, while the live terminal loop in
+[`run.rs`](../../crates/talaria-cli/src/run.rs) routes `Event::Paste` through `paste_actions` ->
+`UserAction::Paste` -> `AttachmentEffect::EditDraft` -> `Composer::replace_range`, bypassing
+`Composer::handle_paste` completely. In addition, `TuiScreen::sync_title` calls
+`composer.set_title(None)` whenever the draft is not in `!` shell mode, which would erase a
+pasted sender badge stored directly in `Composer::title`.
+
+**Mechanism.** Both `Composer::handle_paste` and `run::paste_actions` now call the pure
+[`hc_envelope::parse_envelope`](../../crates/talaria-tui/src/composer/hc_envelope.rs) helper when
+the draft is empty, applying the sanitized sender badge and per-draft literal-submit policy on
+`Composer` while keeping `explicit_title` separate from `hc_sender` so `set_title(None)` preserves
+the active sender badge until the draft is submitted, cleared, or emptied. Non-paste paths never
+call `parse_envelope`.
+
+**Generalizable rule.** Any behavior scoped to local terminal bracketed paste must be wired at
+both `Composer::handle_paste` and `run::paste_actions`, and composer border decorations owned by
+paste metadata must live separately from caller-controlled `set_title` state.
+
 ## 2026-12-11 — Resolve existing parents of missing local file mentions
 
 **Evidence.** The [attachment regression test](../../crates/talaria-app/tests/integration/attachments_service.rs#L1444)

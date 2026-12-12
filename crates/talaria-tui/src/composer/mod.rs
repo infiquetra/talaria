@@ -1,6 +1,7 @@
 //! Multi-line draft editor. It writes no escape sequence and calls no gateway.
 
 mod buffer;
+mod hc_envelope;
 pub mod paste_burst;
 pub mod recall;
 mod render;
@@ -8,10 +9,12 @@ mod vim;
 pub mod wrap;
 
 pub use buffer::clean_text;
+pub use hc_envelope::{HcEnvelope, parse_envelope as parse_hc_envelope};
 pub use paste_burst::PasteBurstMode;
 pub use render::ComposerSection;
 pub use vim::{VimMode, VimState, byte_of_cluster};
 
+use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use crate::keys::{Action, Key, KeyCode, KeyContext, KeyKind, KeyMap};
@@ -32,10 +35,22 @@ pub enum ComposerOutcome {
     Changed,
     /// Send this text. Trailing whitespace has already been removed.
     Submit(String),
+    /// Send this pasted text as a plain prompt without slash or shell routing.
+    SubmitLiteral(String),
     /// Stop the running turn. The draft is kept.
     Interrupt,
     /// The person confirmed they want to leave.
     ExitRequested,
+}
+
+/// How the current editing session routes submitted draft text.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum SubmitPolicy {
+    /// Normal slash command, local command, shell prefix, and workflow routing.
+    #[default]
+    Routed,
+    /// Plain literal prompt text, bypassing command, shell, and workflow routing.
+    Literal,
 }
 
 /// Facts from outside the draft that change what a key does.
@@ -78,11 +93,19 @@ pub struct Composer {
     keymap: KeyMap,
     draft: Draft,
     recall: Recall,
+    recall_policy: Vec<SubmitPolicy>,
+    recall_browsing: Option<usize>,
+    recall_scratch_policy: Option<(Option<String>, SubmitPolicy)>,
+    recall_edit_policy: BTreeMap<usize, SubmitPolicy>,
     burst: PasteBurst,
     /// Exact insertion positions and byte lengths for the provisional fast run.
     run: Vec<(usize, usize)>,
     exit_armed: Option<Instant>,
     title: Option<String>,
+    explicit_title: Option<String>,
+    allow_hc_slash_commands: bool,
+    hc_sender: Option<String>,
+    policy: SubmitPolicy,
     /// Border and prompt-marker styles; the default is the phase 1 look.
     style: crate::theme::ComposerStyle,
     keyboard_enhancement: bool,
@@ -109,14 +132,24 @@ impl Composer {
     /// An empty draft whose history is seeded, oldest first.
     #[must_use]
     pub fn with_history(keymap: KeyMap, entries: Vec<String>) -> Self {
+        let recall = Recall::with_entries(entries);
+        let recall_policy = vec![SubmitPolicy::Routed; recall.entries().len()];
         Self {
             keymap,
             draft: Draft::new(),
-            recall: Recall::with_entries(entries),
+            recall,
+            recall_policy,
+            recall_browsing: None,
+            recall_scratch_policy: None,
+            recall_edit_policy: BTreeMap::new(),
             burst: PasteBurst::new(),
             run: Vec::new(),
             exit_armed: None,
             title: None,
+            explicit_title: None,
+            allow_hc_slash_commands: true,
+            hc_sender: None,
+            policy: SubmitPolicy::Routed,
             style: crate::theme::ComposerStyle::default(),
             keyboard_enhancement: true,
             bracketed_paste: false,
@@ -205,11 +238,26 @@ impl Composer {
             self.set_vim_enabled(!self.vim_enabled());
             return ComposerOutcome::Changed;
         }
+        // In normal mode Ctrl+C normally cancels a pending Vim command. An empty
+        // literal draft with no pending command still has an editing session to end.
+        if action == Some(Action::Cancel)
+            && self.is_empty()
+            && self.is_literal_draft()
+            && self.vim.as_ref().is_some_and(|state| {
+                state.mode() == VimMode::Normal && state.pending_label().is_none()
+            })
+        {
+            return self.cancel(ctx, now);
+        }
         if self.vim_mode().is_some_and(|mode| mode != VimMode::Insert)
             && let Some(mut state) = self.vim.take()
         {
             let outcome = state.handle_key(self, key, action, ctx);
-            if matches!(outcome, ComposerOutcome::Submit(_)) {
+            if matches!(outcome, ComposerOutcome::SubmitLiteral(_)) {
+                let mut fresh = VimState::new();
+                fresh.submitted(self);
+                state = fresh;
+            } else if matches!(outcome, ComposerOutcome::Submit(_)) {
                 state.submitted(self);
             }
             self.vim = Some(state);
@@ -254,17 +302,28 @@ impl Composer {
 
     /// Insert a bracketed paste. Never submits.
     pub fn handle_paste(&mut self, text: &str) -> ComposerOutcome {
+        let mut inserted = self.flush_burst();
+        // Apply the session policy while Vim history is still available to set_session.
+        let pasted = if self.draft.text().is_empty()
+            && let Some(envelope) = hc_envelope::parse_envelope(text)
+        {
+            self.apply_hc_envelope(&envelope.sender, &envelope.body);
+            inserted = true;
+            Some(envelope.body)
+        } else {
+            None
+        };
+        let body = pasted.as_deref().unwrap_or(text);
         if self.vim_mode().is_some_and(|mode| mode != VimMode::Insert)
             && let Some(mut state) = self.vim.take()
         {
-            let outcome = state.paste(self, text);
+            let outcome = state.paste(self, body);
             self.vim = Some(state);
             return outcome;
         }
-        let mut inserted = self.flush_burst();
         self.burst.reset();
         self.run.clear();
-        inserted |= self.insert_paste_text(text);
+        inserted |= self.insert_paste_text(body);
         if inserted {
             self.disarm();
             ComposerOutcome::Changed
@@ -328,7 +387,7 @@ impl Composer {
         self.burst.reset();
         self.run.clear();
         if self.draft.replace_range(range, &clean_text(text)) {
-            self.recall.end();
+            self.recall_end();
             self.disarm();
             if let Some(state) = &mut self.vim {
                 state.adjust_anchor(self.draft.text());
@@ -380,38 +439,117 @@ impl Composer {
     /// Take back the history entry that submitting `text` just made, when it made one. For a
     /// submit that turned out to be a hint, not a prompt. Earlier entries are never touched.
     pub fn forget_submitted(&mut self, text: &str) {
-        self.recall.forget_last(text);
+        self.recall_forget_last(text);
     }
 
     /// Add a line that ran without being typed as it stands, such as a command picked from the
     /// slash list, to Up-arrow recall. Blank lines and a bare `/` are skipped.
     pub fn remember(&mut self, text: &str) {
-        self.recall.add(text.trim_end().to_owned());
+        self.recall_add(text.trim_end().to_owned(), SubmitPolicy::Routed);
     }
 
     /// Forget only the newest recalled submission when it is exactly this line.
     pub fn forget_newest_history(&mut self, text: &str) {
-        self.recall.forget_last(text);
+        self.recall_forget_last(text);
     }
 
-    /// Replace the draft. The caret lands at the end. History is unchanged.
-    pub fn load(&mut self, text: String) {
+    /// Effective submit policy of the active editing session.
+    #[must_use]
+    pub fn submit_policy(&self) -> SubmitPolicy {
+        if self.policy == SubmitPolicy::Literal
+            || (self.hc_sender.is_some()
+                && (!self.allow_hc_slash_commands || !self.draft.text().starts_with('/')))
+        {
+            SubmitPolicy::Literal
+        } else {
+            SubmitPolicy::Routed
+        }
+    }
+
+    /// Whether the active editing session is locked to literal plain-text submission
+    /// (skipping slash command, local command, shell, and workflow routing).
+    #[must_use]
+    pub fn is_literal_draft(&self) -> bool {
+        self.submit_policy() == SubmitPolicy::Literal
+    }
+
+    fn recall_add(&mut self, text: String, policy: SubmitPolicy) {
+        if matches!(text.trim(), "" | "/") {
+            self.recall.add(text);
+            return;
+        }
+        if self.recall.entries().last() == Some(&text) {
+            self.recall.add(text);
+            if let Some(last) = self.recall_policy.last_mut() {
+                *last = policy;
+            }
+            return;
+        }
+        self.recall.add(text);
+        self.recall_policy.push(policy);
+        if self.recall_policy.len() > recall::MAX_HISTORY {
+            let extra = self.recall_policy.len() - recall::MAX_HISTORY;
+            self.recall_policy.drain(..extra);
+        }
+        debug_assert_eq!(self.recall.entries().len(), self.recall_policy.len());
+    }
+
+    fn recall_forget_last(&mut self, text: &str) {
+        let before = self.recall.entries().len();
+        self.recall.forget_last(text);
+        if self.recall.entries().len() < before {
+            self.recall_policy.pop();
+        }
+        debug_assert_eq!(self.recall.entries().len(), self.recall_policy.len());
+    }
+
+    fn recall_end(&mut self) {
+        self.recall.end();
+        self.recall_browsing = None;
+        self.recall_scratch_policy = None;
+        self.recall_edit_policy.clear();
+    }
+
+    /// Replace the draft under an explicit submit policy. The caret lands at the end.
+    /// History is unchanged.
+    pub fn load_with(&mut self, text: String, policy: SubmitPolicy) {
+        let was_literal = self.policy == SubmitPolicy::Literal || self.hc_sender.is_some();
         let before = self.vim.as_ref().map(|_| vim::Snapshot::of(self));
-        self.clear_inner();
         let clean = clean_text(&text);
         self.draft.replace(clean);
+        self.recall_end();
+        self.burst.reset();
+        self.run.clear();
+        self.exit_armed = None;
+        self.set_session(policy, None);
+        if was_literal && policy == SubmitPolicy::Routed {
+            return;
+        }
         let after = self.vim.as_ref().map(|_| vim::Snapshot::of(self));
         if let (Some(state), Some(before), Some(after)) = (&mut self.vim, before, after) {
             state.loaded(before, after);
         }
     }
 
+    /// Replace the draft. The caret lands at the end. History is unchanged.
+    pub fn load(&mut self, text: String) {
+        self.load_with(text, SubmitPolicy::Routed);
+    }
+
+    /// Replace the draft with `text`, preserving literal plain-text submission policy so a
+    /// returned non-command draft cannot execute slash or shell routing on retry.
+    pub fn load_literal(&mut self, text: String) {
+        self.load_with(text, SubmitPolicy::Literal);
+    }
+
     /// Remove the draft, end a history browse, and disarm exit.
     pub fn clear(&mut self) {
+        let was_literal = self.policy == SubmitPolicy::Literal || self.hc_sender.is_some();
         let before = self.vim.as_ref().map(|_| vim::Snapshot::of(self));
         let changed = !self.draft.text().is_empty();
         self.clear_inner();
-        if let (Some(state), Some(before)) = (&mut self.vim, before)
+        if !was_literal
+            && let (Some(state), Some(before)) = (&mut self.vim, before)
             && changed
         {
             state.record_clear(before);
@@ -420,15 +558,69 @@ impl Composer {
 
     fn clear_inner(&mut self) {
         self.draft.replace(String::new());
-        self.recall.end();
+        self.recall_end();
         self.burst.reset();
         self.run.clear();
         self.exit_armed = None;
+        self.set_session(SubmitPolicy::Routed, None);
     }
 
     /// Title drawn on the top border. `None` clears it.
     pub fn set_title(&mut self, title: Option<String>) {
-        self.title = title;
+        self.explicit_title = title;
+        self.sync_effective_title();
+    }
+
+    /// Control whether `<hc from="...">...</hc>` bracketed pastes unwrap slash commands.
+    /// Defaults to `true`. When `false`, unwrapped bodies submit as literal prompt text.
+    pub fn set_allow_hc_slash_commands(&mut self, allow: bool) {
+        self.allow_hc_slash_commands = allow;
+    }
+
+    /// Record a parsed local bracketed-paste `<hc from>` sender badge and submission policy.
+    ///
+    /// Only bodies starting with `/` are eligible for command routing (when enabled); all other
+    /// bodies, including `!` shell prefixes, stay plain literal prompt text.
+    pub fn apply_hc_envelope(&mut self, sender: &str, body: &str) {
+        // A paste edits the current draft, even when the last edit removed all its text.
+        let policy =
+            if self.is_literal_draft() || !self.allow_hc_slash_commands || !body.starts_with('/') {
+                SubmitPolicy::Literal
+            } else {
+                SubmitPolicy::Routed
+            };
+        self.set_session(policy, Some(format!("from {sender}")));
+    }
+
+    fn set_session(&mut self, policy: SubmitPolicy, sender: Option<String>) {
+        let leaving_literal = (self.policy == SubmitPolicy::Literal
+            || (self.hc_sender.is_some() && sender.is_none()))
+            && policy == SubmitPolicy::Routed;
+        self.policy = policy;
+        self.hc_sender = sender;
+        self.sync_effective_title();
+        if leaving_literal {
+            self.draft.set_kill(String::new(), false);
+            self.reset_vim_history();
+        }
+    }
+
+    fn reset_vim_history(&mut self) {
+        if let Some(state) = self.vim.take() {
+            let was_insert = state.mode() == VimMode::Insert;
+            let mut fresh = VimState::new();
+            if was_insert {
+                fresh.submitted(self);
+            }
+            self.vim = Some(fresh);
+        }
+    }
+
+    fn sync_effective_title(&mut self) {
+        self.title = self
+            .explicit_title
+            .clone()
+            .or_else(|| self.hc_sender.clone());
     }
 
     /// Border and prompt-marker styles from the current theme.
@@ -628,15 +820,21 @@ impl Composer {
         if text.trim().is_empty() {
             return ComposerOutcome::Unchanged;
         }
-        self.recall.add(text.clone());
-        self.recall.end();
+        let policy = self.submit_policy();
+        self.recall_add(text.clone(), policy);
+        self.recall_end();
         self.draft.replace(String::new());
         self.disarm();
+        self.set_session(SubmitPolicy::Routed, None);
         if let Some(mut state) = self.vim.take() {
             state.submitted(self);
             self.vim = Some(state);
         }
-        ComposerOutcome::Submit(text)
+        if policy == SubmitPolicy::Literal {
+            ComposerOutcome::SubmitLiteral(text)
+        } else {
+            ComposerOutcome::Submit(text)
+        }
     }
 
     /// Insert the burst buffer, if one is collecting. True when text went in.
@@ -699,11 +897,20 @@ impl Composer {
     fn cancel(&mut self, ctx: ComposerContext, now: Instant) -> ComposerOutcome {
         if !self.is_empty() {
             let text = self.draft.text().to_string();
-            self.recall.add(text);
-            self.recall.end();
+            let policy = self.submit_policy();
+            self.recall_add(text, policy);
+            self.recall_end();
             self.draft.replace(String::new());
             self.burst.reset();
             self.disarm();
+            self.set_session(SubmitPolicy::Routed, None);
+            return ComposerOutcome::Changed;
+        }
+        if self.policy == SubmitPolicy::Literal || self.hc_sender.is_some() {
+            self.recall_end();
+            self.burst.reset();
+            self.disarm();
+            self.set_session(SubmitPolicy::Routed, None);
             return ComposerOutcome::Changed;
         }
         if ctx.turn_running {
@@ -940,10 +1147,34 @@ impl Composer {
             self.draft.set_caret(0);
             return false;
         }
+        let current_sender = self.hc_sender.clone();
+        let current_policy = self.submit_policy();
         let Some(shown) = self.recall.older(self.draft.text()) else {
             return false;
         };
+        let target = match self.recall_browsing {
+            None => {
+                self.recall_scratch_policy = Some((current_sender, current_policy));
+                self.recall.entries().len() - 1
+            }
+            Some(index) => {
+                self.recall_edit_policy.insert(index, current_policy);
+                index - 1
+            }
+        };
+        self.recall_browsing = Some(target);
+        let target_policy = self
+            .recall_edit_policy
+            .get(&target)
+            .copied()
+            .unwrap_or_else(|| {
+                self.recall_policy
+                    .get(target)
+                    .copied()
+                    .unwrap_or(SubmitPolicy::Routed)
+            });
         self.draft.replace(shown);
+        self.set_session(target_policy, None);
         self.last_history_recall = true;
         let rows = self.current_rows();
         let first = &rows[0];
@@ -961,9 +1192,39 @@ impl Composer {
         if self.draft.move_down_in(&rows) {
             return false;
         }
+        let current_policy = self.submit_policy();
         match self.recall.newer(self.draft.text()) {
             Some(shown) => {
+                let Some(index) = self.recall_browsing else {
+                    self.draft.replace(shown);
+                    self.set_session(SubmitPolicy::Routed, None);
+                    self.last_history_recall = true;
+                    return true;
+                };
+                self.recall_edit_policy.insert(index, current_policy);
                 self.draft.replace(shown);
+                if index + 1 < self.recall.entries().len() {
+                    let target = index + 1;
+                    self.recall_browsing = Some(target);
+                    let target_policy = self
+                        .recall_edit_policy
+                        .get(&target)
+                        .copied()
+                        .unwrap_or_else(|| {
+                            self.recall_policy
+                                .get(target)
+                                .copied()
+                                .unwrap_or(SubmitPolicy::Routed)
+                        });
+                    self.set_session(target_policy, None);
+                } else {
+                    self.recall_browsing = None;
+                    let (saved_sender, saved_policy) = self
+                        .recall_scratch_policy
+                        .take()
+                        .unwrap_or((None, SubmitPolicy::Routed));
+                    self.set_session(saved_policy, saved_sender);
+                }
                 self.last_history_recall = true;
                 true
             }
