@@ -61,7 +61,11 @@ impl ModelService {
                 match self.client.call::<config_get::Marker>(params).await {
                     Ok(result) => ModelsInput::EffortRead {
                         session_id,
-                        value: result.value,
+                        value: match result.value {
+                            hermes_contract::schemas::Value::String(text) => Some(text),
+                            hermes_contract::schemas::Value::Boolean(_)
+                            | hermes_contract::schemas::Value::Null => None,
+                        },
                     },
                     Err(error) => ModelsInput::EffortReadFailed {
                         session_id,

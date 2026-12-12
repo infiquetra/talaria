@@ -1,37 +1,234 @@
 //! Structural names that Talaria can retain in a scrubbed diagnostic archive.
 
 use flight_recorder::ScrubAllowlist;
+use std::collections::BTreeSet;
 use std::sync::LazyLock;
+
+const CORE_EVENT_NAMES: &[&str] = &[
+    "input.key",
+    "input.masked",
+    "input.paste",
+    "input.mouse",
+    "input.resize",
+    "invocation.started",
+    "screen.keyframe",
+    "user.mark",
+    "wire.ws.inbound",
+    "wire.ws.outbound",
+    "wire.ws.disconnect",
+    "wire.http.request",
+    "wire.http.response",
+    "wire.acp.inbound",
+    "wire.acp.outbound",
+    "proc.spawn",
+    "proc.stop",
+    "proc.exit",
+    "runtime.panic",
+    "flight.dropped",
+    "start",
+    "finish",
+    "non_zero_exit",
+    "panic",
+    "unexpected_disconnect",
+    "parse_error",
+    "dropped",
+    "subprocess_crash",
+    "mark",
+    "masked_char",
+];
+
+const TALARIA_EVENT_NAMES: &[&str] = &[
+    "app.message",
+    "app.delta_summary",
+    "app.notice",
+    "turn.started",
+    "turn.settled",
+];
+
+const CORE_SCREEN_REASONS: &[&str] = &["startup", "resize", "notice", "error", "mark"];
+const TALARIA_SCREEN_REASONS: &[&str] = &["submit", "overlay_open", "overlay_close", "turn_settle"];
+
+const CORE_ERROR_KINDS: &[&str] = &[
+    "http",
+    "http_status",
+    "websocket",
+    "transport",
+    "decode",
+    "parse_error",
+    "rpc",
+    "io",
+    "timeout",
+    "panic",
+    "disconnect",
+    "unexpected_disconnect",
+    "subprocess_crash",
+    "non_zero_exit",
+    "error",
+    "fatal",
+    "unavailable",
+    "connection_closed",
+    "protocol_error",
+];
+
+const CORE_ROLES: &[&str] = &["foreground"];
+const TALARIA_ROLES: &[&str] = &[
+    "side",
+    "fleet",
+    "peek",
+    "rest",
+    "acp",
+    "status_command",
+    "git",
+    "editor",
+    "voice",
+];
+
+const CORE_KINDS: &[&str] = &["press", "repeat", "release", "masked_char"];
+const TALARIA_KINDS: &[&str] = &["message.delta", "thinking.delta"];
+
+const CORE_OUTCOMES: &[&str] = &["matched", "chord", "unbound", "swallowed"];
+const CORE_LEVELS: &[&str] = &["info", "warn", "error"];
+const CORE_SIGNALS: &[&str] = &["SIGTERM", "SIGKILL"];
+const CORE_DISCONNECT_REASONS: &[&str] = &["heartbeat_timeout"];
+const CORE_STOP_REASONS: &[&str] = &[
+    "normal_exit",
+    "timeout",
+    "shutdown",
+    "byte_cap",
+    "drop",
+    "start_race",
+];
+
+struct ScrubVocabulary {
+    event_names: BTreeSet<&'static str>,
+    actions: BTreeSet<&'static str>,
+    message_kinds: BTreeSet<&'static str>,
+    overlays: BTreeSet<&'static str>,
+    error_kinds: BTreeSet<&'static str>,
+    roles: BTreeSet<&'static str>,
+    kinds: BTreeSet<&'static str>,
+    outcomes: BTreeSet<&'static str>,
+    levels: BTreeSet<&'static str>,
+    signals: BTreeSet<&'static str>,
+    screen_reasons: BTreeSet<&'static str>,
+    disconnect_reasons: BTreeSet<&'static str>,
+    stop_reasons: BTreeSet<&'static str>,
+    effect_kinds: BTreeSet<&'static str>,
+}
+
+static VOCABULARY: LazyLock<ScrubVocabulary> = LazyLock::new(|| ScrubVocabulary {
+    event_names: CORE_EVENT_NAMES
+        .iter()
+        .chain(TALARIA_EVENT_NAMES.iter())
+        .copied()
+        .collect(),
+    actions: ACTIONS.split_whitespace().collect(),
+    message_kinds: MESSAGE_KINDS.split_whitespace().collect(),
+    overlays: OVERLAYS.iter().copied().collect(),
+    error_kinds: CORE_ERROR_KINDS.iter().copied().collect(),
+    roles: CORE_ROLES
+        .iter()
+        .chain(TALARIA_ROLES.iter())
+        .copied()
+        .collect(),
+    kinds: CORE_KINDS
+        .iter()
+        .chain(TALARIA_KINDS.iter())
+        .copied()
+        .collect(),
+    outcomes: CORE_OUTCOMES.iter().copied().collect(),
+    levels: CORE_LEVELS.iter().copied().collect(),
+    signals: CORE_SIGNALS.iter().copied().collect(),
+    screen_reasons: CORE_SCREEN_REASONS
+        .iter()
+        .chain(TALARIA_SCREEN_REASONS.iter())
+        .copied()
+        .collect(),
+    disconnect_reasons: CORE_DISCONNECT_REASONS.iter().copied().collect(),
+    stop_reasons: CORE_STOP_REASONS.iter().copied().collect(),
+    effect_kinds: EFFECT_KINDS.split_whitespace().collect(),
+});
+
+pub(crate) fn known_event_name(name: &str) -> bool {
+    VOCABULARY.event_names.contains(name)
+}
+
+pub(crate) fn scrubbed_value_allowed(event_name: &str, key: &str, value: &str) -> bool {
+    match key {
+        "action" => VOCABULARY.actions.contains(value),
+        "message_kind" => VOCABULARY.message_kinds.contains(value),
+        "overlay" => VOCABULARY.overlays.contains(value),
+        "error_kind" => VOCABULARY.error_kinds.contains(value),
+        "role" => VOCABULARY.roles.contains(value),
+        "kind" => VOCABULARY.kinds.contains(value),
+        "outcome" => VOCABULARY.outcomes.contains(value),
+        "level" => VOCABULARY.levels.contains(value),
+        "signal" => VOCABULARY.signals.contains(value),
+        "reason" => match event_name {
+            "screen.keyframe" => VOCABULARY.screen_reasons.contains(value),
+            "wire.ws.disconnect" => VOCABULARY.disconnect_reasons.contains(value),
+            "proc.stop" => VOCABULARY.stop_reasons.contains(value),
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+pub(crate) fn scrubbed_effect_allowed(value: &str) -> bool {
+    VOCABULARY.effect_kinds.contains(value)
+}
+
+#[cfg(test)]
+pub(crate) struct VocabularyAudit {
+    pub event_names: Vec<&'static str>,
+    pub actions: Vec<&'static str>,
+    pub message_kinds: Vec<&'static str>,
+    pub overlays: Vec<&'static str>,
+    pub error_kinds: Vec<&'static str>,
+    pub roles: Vec<&'static str>,
+    pub kinds: Vec<&'static str>,
+    pub outcomes: Vec<&'static str>,
+    pub levels: Vec<&'static str>,
+    pub signals: Vec<&'static str>,
+    pub screen_reasons: Vec<&'static str>,
+    pub disconnect_reasons: Vec<&'static str>,
+    pub stop_reasons: Vec<&'static str>,
+    pub effect_kinds: Vec<&'static str>,
+}
+
+#[cfg(test)]
+pub(crate) fn vocabulary_audit() -> VocabularyAudit {
+    VocabularyAudit {
+        event_names: VOCABULARY.event_names.iter().copied().collect(),
+        actions: VOCABULARY.actions.iter().copied().collect(),
+        message_kinds: VOCABULARY.message_kinds.iter().copied().collect(),
+        overlays: VOCABULARY.overlays.iter().copied().collect(),
+        error_kinds: VOCABULARY.error_kinds.iter().copied().collect(),
+        roles: VOCABULARY.roles.iter().copied().collect(),
+        kinds: VOCABULARY.kinds.iter().copied().collect(),
+        outcomes: VOCABULARY.outcomes.iter().copied().collect(),
+        levels: VOCABULARY.levels.iter().copied().collect(),
+        signals: VOCABULARY.signals.iter().copied().collect(),
+        screen_reasons: VOCABULARY.screen_reasons.iter().copied().collect(),
+        disconnect_reasons: VOCABULARY.disconnect_reasons.iter().copied().collect(),
+        stop_reasons: VOCABULARY.stop_reasons.iter().copied().collect(),
+        effect_kinds: VOCABULARY.effect_kinds.iter().copied().collect(),
+    }
+}
 
 pub static TALARIA_SCRUB_ALLOWLIST: LazyLock<ScrubAllowlist> = LazyLock::new(|| {
     ScrubAllowlist::core()
-        .with_event_names([
-            "app.message",
-            "app.delta_summary",
-            "app.notice",
-            "turn.started",
-            "turn.settled",
-        ])
-        .with_screen_reasons(["submit", "overlay_open", "overlay_close", "turn_settle"])
-        .with_roles([
-            "side",
-            "fleet",
-            "peek",
-            "rest",
-            "acp",
-            "status_command",
-            "git",
-            "editor",
-            "voice",
-        ])
-        .with_kinds(["message.delta", "thinking.delta"])
+        .with_event_names(TALARIA_EVENT_NAMES.iter().copied())
+        .with_screen_reasons(TALARIA_SCREEN_REASONS.iter().copied())
+        .with_roles(TALARIA_ROLES.iter().copied())
+        .with_kinds(TALARIA_KINDS.iter().copied())
         .with_overlays(OVERLAYS)
         .with_actions(ACTIONS.split_whitespace())
         .with_message_kinds(MESSAGE_KINDS.split_whitespace())
         .with_effect_kinds(EFFECT_KINDS.split_whitespace())
 });
 
-const OVERLAYS: &[&str] = &[
+pub(crate) const OVERLAYS: &[&str] = &[
     "none",
     "live",
     "composer",
@@ -94,7 +291,7 @@ const OVERLAYS: &[&str] = &[
     "FocusHelp",
 ];
 
-const ACTIONS: &str =
+pub(crate) const ACTIONS: &str =
     "Cancel DeleteBackward DeleteForward Interrupt Mark ModelPicker MoveDown MoveLeft MoveRight
     MoveUp Newline OpenModels Quit Submit acp_answer acp_select approvals_toggle approve
     attachment_key attention_next cancel capabilities choice clarify close configure connect
@@ -108,7 +305,7 @@ const ACTIONS: &str =
     submit toggle toggle_agents toggle_menu_bar toggle_tasks usage_limit voice_record workflow
     workflow_agent_back workflow_view";
 
-const MESSAGE_KINDS: &str =
+pub(crate) const MESSAGE_KINDS: &str =
     "Connected Disconnected Effect EffectResult Event Gateway Input Notice Resize Session Tick
     Update User UserAction acp_changed acp_result agent.print agent.terminal.output appearance_done
     approval.cancelled approval.request approval.settled attachment attachment_result

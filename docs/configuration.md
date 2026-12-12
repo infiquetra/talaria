@@ -382,6 +382,7 @@ work_panel = false
 menu_bar = false
 mouse = false
 reasoning = "collapsed"
+startup_header = "full"
 [fleet]
 enabled = true
 hot_poll_ms = 2000
@@ -418,6 +419,15 @@ max_age_days = 14
 max_pinned_bytes = 1073741824
 cast = true
 snapshots = true
+
+[hermes]
+# binary = "~/.local/bin/hermes"
+# home = "~/.hermes"
+# default_remote = "work"
+
+[terminal]
+paste_burst = "auto"
+semantic_prompts = true
 ```
 
 ## Settings
@@ -1048,6 +1058,7 @@ false submits unwrapped bodies as plain prompt text. The retired polling keys (`
 | `menu_bar` | boolean | false | true or false | false |
 | `mouse` | boolean | false | true or false | true |
 | `reasoning` | string | collapsed | collapsed, full | full |
+| `startup_header` | string | full | full, compact, off | compact |
 
 `mouse` enables wheel navigation in the transcript and workflow views. Use
 `/layout mouse` to toggle it in a running client. In a run,
@@ -1073,6 +1084,14 @@ without saving this file; scrollback already written keeps its form, while the w
 every block in the new form. Talaria never asks Hermes
 to stop sending reasoning, so the transcript view (Ctrl+O) always holds the full text. An
 invalid value produces one notice and uses `collapsed`.
+
+`startup_header` controls the density of the Adaptive Startup Cockpit shown on an empty
+conversation in both inline mode and the optional workspace. `full` renders the two-zone
+7-row cockpit when the terminal is at least 22 rows by 64 columns, stepping down to the
+compact band at 16–21 rows or 20–63 columns and hiding below 16 rows or 20 columns.
+`compact` caps the cockpit to the 2–3 row band; `off` hides it completely. An invalid value
+produces one notice and uses `full`. See [terminal views](terminal-ui.md) for what the
+cockpit shows.
 
 ### `fleet`
 
@@ -1124,6 +1143,27 @@ invalid value produces one notice and uses `collapsed`.
 | `allow_fs` | boolean | false | true or false | false |
 | `allow_terminal` | boolean | false | true or false | false |
 
+### `hermes`
+
+| Key | Type | Default | Range | Example |
+|---|---|---|---|---|
+| `binary` | string | not set | absolute path, `~/path`, or bare program name | `~/.local/bin/hermes` |
+| `home` | string | not set | absolute path, `~`, or `~/path` | `~/.hermes` |
+| `default_remote` | string | not set | remote name from `remotes.toml` (1–32 lowercase letters, digits, or hyphens starting with a letter or digit) | `work` |
+
+`[hermes]` is read only from user-level `~/.talaria/config.toml`; repository-local files are ignored. Command-line flags and `HERMES_HOME` take precedence over `[hermes]`, which takes precedence over `PATH` and `~/.hermes`. When `default_remote` is set, bare `talaria` and `talaria doctor` target that remote unless `--remote`, `--profile`, or `HERMES_HOME` overrides it; local-only commands (`-p`, `--bg`, `--worktree`, and `talaria workflow`) exit 2 naming `default_remote` unless an explicit local override is passed. Run `talaria setup` to update `[hermes]` safely, or `talaria setup --check` to verify the active target read-only. `talaria setup` coordinates concurrent Talaria writes through `config.lock` and checks for intervening edits before renaming, but an external editor that writes `~/.talaria/config.toml` without holding `config.lock` immediately before the atomic rename can still have its concurrent save overwritten.
+
+### `terminal`
+
+| Key | Type | Default | Range | Example |
+|---|---|---|---|---|
+| `paste_burst` | string | auto | auto, always, off | auto |
+| `semantic_prompts` | boolean | true | true or false | true |
+
+`paste_burst` controls when the composer applies its 8 ms character-burst and 120 ms Enter-suppression fallback for terminals without bracketed paste. `auto` bypasses those heuristics whenever the terminal confirms both Kitty keyboard disambiguation (`CSI u`) and bracketed paste (`DECRQM ?2004$p`), while retaining them on legacy terminals and multiplexers where support is unknown or absent. `always` keeps the burst fallback on; `off` turns it off.
+
+`semantic_prompts` controls `OSC 133` semantic prompt and output zone markers around committed inline scrollback turns (`A`/`B`/`C`/`D`). Markers are suppressed automatically when `TERM=dumb`, whenever `TMUX` or `STY` is set (or `TERM` names `tmux`/`screen`), while an overlay or the optional full-screen workspace owns the screen, or when `semantic_prompts = false`. Tab progress (`OSC 9;4`) follows discrete foreground turn states (`working`, `blocked`, `error`, and clear on `done`/`idle`, normal exit, and panic restore) and is suppressed under `TERM=dumb` and terminal multiplexers.
+
 ## Environment
 
 The client reads `HOME` for its configuration and `HERMES_HOME` for the Hermes home. `NO_COLOR`, `TALARIA_THEME`, and `TALARIA_REDUCED_MOTION` affect presentation; the latter two override the corresponding settings. Multiplexer detection also reads the Herdr and tmux environment.
@@ -1147,5 +1187,8 @@ of that invocation because later gateway replies can repeat the draft.
 
 Set `flight.dir` to an absolute path, `~`, or a path beginning with `~/`.
 Talaria expands `~` using `HOME`. For other relative paths, it reports a
-configuration notice and uses the default `~/.talaria/flights/`.
-`TALARIA_FLIGHT_DIR` takes precedence over the configured path.
+configuration notice and uses the default `~/.talaria/flights/`. Both the
+recorder and `talaria flight` resolve the store directory in order:
+`--flight-dir` (on `talaria flight`), `TALARIA_FLIGHT_DIR`, `[flight] dir`,
+then `~/.talaria/flights`. `talaria flight status` reports the configured
+`max_bytes`, `max_age_days`, and `max_pinned_bytes` limits from `[flight]`.

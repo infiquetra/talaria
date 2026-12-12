@@ -485,12 +485,20 @@ pub enum TranscriptEntry<'a> {
 pub struct TranscriptBody {
     document: super::doc::Document,
     views: ViewStyles,
+    first_visible_entry: Option<usize>,
 }
 
 impl TranscriptBody {
     /// Forget cached cells when their source or rendering options change.
     pub fn clear(&mut self) {
         self.document.clear();
+        self.first_visible_entry = None;
+    }
+
+    /// Index of the earliest transcript entry drawn on the most recent frame, if any.
+    #[must_use]
+    pub fn first_visible_entry(&self) -> Option<usize> {
+        self.first_visible_entry
     }
 
     /// Draw only the rows at the end that fit, using the pager's cell renderer.
@@ -526,6 +534,7 @@ impl TranscriptBody {
             self.document.clear();
             self.views = views.clone();
         }
+        self.first_visible_entry = None;
         if area.is_empty() {
             return 0;
         }
@@ -548,7 +557,7 @@ impl TranscriptBody {
             }
             remaining -= count;
         }
-        draw_rows(
+        let drawn = draw_rows(
             &mut self.document,
             entries.iter().copied(),
             area,
@@ -557,7 +566,11 @@ impl TranscriptBody {
             BodyPosition { details, anchor },
             views,
             |_, line, lines| (lines[line].clone(), None),
-        )
+        );
+        if !entries.is_empty() && drawn > 0 {
+            self.first_visible_entry = Some(anchor.0);
+        }
+        drawn
     }
 }
 

@@ -115,6 +115,48 @@ pub struct Config {
     pub configure: Option<(String, String)>,
     /// Local speech preferences; microphone and playback remain on the gateway.
     pub voice: VoiceConfig,
+    /// Target Hermes binary, home directory, or default remote from `[hermes]`.
+    pub hermes: HermesConfig,
+    /// Terminal protocol and input settings from `[terminal]`.
+    pub terminal: TerminalConfig,
+}
+
+/// When the composer applies paste-burst timing heuristics (`[terminal] paste_burst`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PasteBurstSetting {
+    #[default]
+    Auto,
+    Always,
+    Off,
+}
+
+/// Terminal integration settings from `[terminal]`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TerminalConfig {
+    /// When to apply the paste-burst heuristic (`"auto"`, `"always"`, or `"off"`).
+    pub paste_burst: PasteBurstSetting,
+    /// Whether to emit `OSC 133` semantic prompt/output zone markers in inline scrollback.
+    pub semantic_prompts: bool,
+}
+
+impl Default for TerminalConfig {
+    fn default() -> Self {
+        Self {
+            paste_burst: PasteBurstSetting::Auto,
+            semantic_prompts: true,
+        }
+    }
+}
+
+/// Hermes target settings from `[hermes]`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HermesConfig {
+    /// Configured `hermes` program path or name; takes precedence over `PATH`.
+    pub binary: Option<PathBuf>,
+    /// Configured Hermes home directory; `HERMES_HOME` takes precedence over it.
+    pub home: Option<PathBuf>,
+    /// Configured default remote gateway name from `remotes.toml`.
+    pub default_remote: Option<String>,
 }
 
 /// Local recorder settings. Byte limits count stored bundle data.
@@ -253,6 +295,15 @@ pub struct ThemeConfig {
     pub colors: ColorsSetting,
 }
 
+/// Density of the startup cockpit on an empty conversation (`[ui] startup_header`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum StartupHeader {
+    #[default]
+    Full,
+    Compact,
+    Off,
+}
+
 /// Interface settings from `[ui]`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UiConfig {
@@ -267,6 +318,8 @@ pub struct UiConfig {
     pub reasoning: talaria_core::layout::ReasoningDisplay,
     /// Reduced motion. The default is false.
     pub reduced_motion: bool,
+    /// Density of the startup cockpit on an empty conversation. The default is full.
+    pub startup_header: StartupHeader,
 }
 
 /// A configuration plus the notices produced while reading it.
@@ -339,6 +392,7 @@ impl Default for Config {
                 mouse: false,
                 reasoning: talaria_core::layout::ReasoningDisplay::Collapsed,
                 reduced_motion: false,
+                startup_header: StartupHeader::Full,
             },
             composer: ComposerConfig::default(),
             fleet: crate::fleet::FleetConfig::default(),
@@ -347,6 +401,8 @@ impl Default for Config {
             subagents: crate::subagents::SubagentsConfig::default(),
             configure: None,
             voice: VoiceConfig::default(),
+            hermes: HermesConfig::default(),
+            terminal: TerminalConfig::default(),
         }
     }
 }
@@ -412,6 +468,8 @@ fn parse_with_home(text: &str, home: Option<&Path>) -> LoadedConfig {
         "subagents",
         "configure",
         "voice",
+        "hermes",
+        "terminal",
     ] {
         let Some(value) = table.get(name) else {
             continue;
@@ -436,6 +494,8 @@ fn parse_with_home(text: &str, home: Option<&Path>) -> LoadedConfig {
             "subagents" => config.subagents = read_subagents(section, &mut notices),
             "configure" => config.configure = read_configure(section, &mut notices),
             "voice" => config.voice = read_voice(section, &mut notices),
+            "hermes" => config.hermes = read_hermes(section, home, &mut notices),
+            "terminal" => config.terminal = read_terminal(section, &mut notices),
             _ => read_comforts(name, section, &mut config, &mut notices),
         }
     }
@@ -459,6 +519,8 @@ fn parse_with_home(text: &str, home: Option<&Path>) -> LoadedConfig {
                 | "subagents"
                 | "configure"
                 | "voice"
+                | "hermes"
+                | "terminal"
         ) {
             continue;
         }
@@ -506,6 +568,77 @@ fn read_flight(section: &Table, home: Option<&Path>, notices: &mut Vec<String>) 
             ("cast", _, _, Some(b)) => settings.cast = b,
             ("snapshots", _, _, Some(b)) => settings.snapshots = b,
             _ => notices.push(format!("Ignoring flight.{key} in {FILE}.")),
+        }
+    }
+    settings
+}
+
+fn expand_user_path(raw: &str, home: Option<&Path>) -> Option<PathBuf> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
+        return None;
+    }
+    let path = Path::new(trimmed);
+    if path.is_absolute() {
+        Some(path.to_owned())
+    } else if trimmed == "~" {
+        home.filter(|home| home.is_absolute()).map(Path::to_owned)
+    } else if let Some(suffix) = trimmed.strip_prefix("~/") {
+        home.filter(|home| home.is_absolute())
+            .map(|home| home.join(suffix))
+    } else {
+        None
+    }
+}
+
+fn expand_program_path(raw: &str, home: Option<&Path>) -> Option<PathBuf> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
+        return None;
+    }
+    if let Some(path) = expand_user_path(trimmed, home) {
+        return (trimmed != "~").then_some(path);
+    }
+    let bare = !trimmed.contains('/')
+        && !trimmed.contains('\\')
+        && !trimmed.starts_with('~')
+        && trimmed != "."
+        && trimmed != "..";
+    bare.then(|| PathBuf::from(trimmed))
+}
+
+fn read_hermes(section: &Table, home: Option<&Path>, notices: &mut Vec<String>) -> HermesConfig {
+    let mut settings = HermesConfig::default();
+    for (key, value) in section {
+        match key.as_str() {
+            "binary" => match value
+                .as_str()
+                .and_then(|raw| expand_program_path(raw, home))
+            {
+                Some(path) => settings.binary = Some(path),
+                None => notices.push(format!(
+                    "Ignoring hermes.binary in {FILE}: use an absolute path, ~/path or a program name."
+                )),
+            },
+            "home" => match value.as_str().and_then(|raw| expand_user_path(raw, home)) {
+                Some(path) => settings.home = Some(path),
+                None => notices.push(format!(
+                    "Ignoring hermes.home in {FILE}: use an absolute path, ~ or ~/path."
+                )),
+            },
+            "default_remote" => match value
+                .as_str()
+                .map(str::trim)
+                .filter(|name| hermes_client::remote::RemoteName::parse(name).is_ok())
+            {
+                Some(name) => settings.default_remote = Some(name.to_owned()),
+                None => notices.push(format!(
+                    "Ignoring hermes.default_remote in {FILE}: use 1 to 32 lowercase letters, digits or hyphens starting with a letter or digit."
+                )),
+            },
+            _ => notices.push(format!(
+                "Ignoring an unknown setting in [hermes] in {FILE}."
+            )),
         }
     }
     settings
@@ -809,10 +942,44 @@ fn read_ui(section: &Table, notices: &mut Vec<String>) -> UiConfig {
                     notices.push("[ui] reduced_motion must be true or false; using false.".into());
                 }
             },
+            "startup_header" => match value.as_str() {
+                Some("full") => ui.startup_header = StartupHeader::Full,
+                Some("compact") => ui.startup_header = StartupHeader::Compact,
+                Some("off") => ui.startup_header = StartupHeader::Off,
+                _ => notices.push(
+                    "[ui] startup_header must be \"full\", \"compact\" or \"off\"; using \"full\"."
+                        .into(),
+                ),
+            },
             _ => notices.push(unknown_setting("ui", name)),
         }
     }
     ui
+}
+
+fn read_terminal(section: &Table, notices: &mut Vec<String>) -> TerminalConfig {
+    let mut terminal = Config::default().terminal;
+    for (name, value) in section {
+        match name.as_str() {
+            "paste_burst" => match value.as_str() {
+                Some("auto") => terminal.paste_burst = PasteBurstSetting::Auto,
+                Some("always") => terminal.paste_burst = PasteBurstSetting::Always,
+                Some("off") => terminal.paste_burst = PasteBurstSetting::Off,
+                _ => notices.push(
+                    "[terminal] paste_burst must be \"auto\", \"always\" or \"off\"; using \"auto\"."
+                        .into(),
+                ),
+            },
+            "semantic_prompts" => match value.as_bool() {
+                Some(enabled) => terminal.semantic_prompts = enabled,
+                None => notices.push(
+                    "[terminal] semantic_prompts must be true or false; using true.".into(),
+                ),
+            },
+            _ => notices.push(unknown_setting("terminal", name)),
+        }
+    }
+    terminal
 }
 
 fn read_composer(section: &Table, notices: &mut Vec<String>) -> ComposerConfig {
@@ -1466,6 +1633,158 @@ mod tests {
                 "Ignoring theme.unknown_key in ~/.talaria/config.toml: it is not a known setting."
                     .to_string()
             ]
+        );
+    }
+
+    #[test]
+    fn hermes_table_parses_valid_targets_and_expands_tilde() {
+        let home = std::path::Path::new("/example-user");
+        let loaded = super::parse_with_home(
+            "[hermes]\nbinary = \"~/.local/bin/hermes\"\nhome = \"~/custom-hermes\"\ndefault_remote = \"work-1\"\n",
+            Some(home),
+        );
+        assert!(loaded.notices.is_empty(), "{:?}", loaded.notices);
+        assert_eq!(
+            loaded.config.hermes.binary,
+            Some(std::path::PathBuf::from("/example-user/.local/bin/hermes"))
+        );
+        assert_eq!(
+            loaded.config.hermes.home,
+            Some(std::path::PathBuf::from("/example-user/custom-hermes"))
+        );
+        assert_eq!(
+            loaded.config.hermes.default_remote.as_deref(),
+            Some("work-1")
+        );
+
+        let bare = super::parse_with_home(
+            "[hermes]\nbinary = \"hermes\"\nhome = \"/opt/hermes\"\n",
+            Some(home),
+        );
+        assert!(bare.notices.is_empty(), "{:?}", bare.notices);
+        assert_eq!(
+            bare.config.hermes.binary,
+            Some(std::path::PathBuf::from("hermes"))
+        );
+        assert_eq!(
+            bare.config.hermes.home,
+            Some(std::path::PathBuf::from("/opt/hermes"))
+        );
+    }
+
+    #[test]
+    fn hermes_table_rejects_invalid_values_without_leaking_paths() {
+        let home = std::path::Path::new("/secret-operator-home");
+        let loaded = super::parse_with_home(
+            "[hermes]\nbinary = \"./secret-dir/hermes\"\nhome = \"~alice/secret\"\ndefault_remote = \"BAD_REMOTE\"\n\"/home/alice/private-key\" = true\n",
+            Some(home),
+        );
+        assert!(loaded.config.hermes.binary.is_none());
+        assert!(loaded.config.hermes.home.is_none());
+        assert!(loaded.config.hermes.default_remote.is_none());
+        assert_eq!(loaded.notices.len(), 4, "{:?}", loaded.notices);
+        for notice in &loaded.notices {
+            assert!(!notice.contains("secret-operator-home"), "{notice}");
+            assert!(!notice.contains("secret-dir"), "{notice}");
+            assert!(!notice.contains("alice"), "{notice}");
+            assert!(!notice.contains("private-key"), "{notice}");
+            assert!(!notice.contains("BAD_REMOTE"), "{notice}");
+        }
+    }
+
+    #[test]
+    fn startup_header_parses_all_values_and_defaults_to_full() {
+        let default = super::parse("");
+        assert_eq!(default.config.ui.startup_header, super::StartupHeader::Full);
+        assert!(default.notices.is_empty());
+
+        for (raw, expected) in [
+            ("full", super::StartupHeader::Full),
+            ("compact", super::StartupHeader::Compact),
+            ("off", super::StartupHeader::Off),
+        ] {
+            let loaded = super::parse(&format!("[ui]\nstartup_header = \"{raw}\"\n"));
+            assert!(loaded.notices.is_empty(), "{raw}: {:?}", loaded.notices);
+            assert_eq!(loaded.config.ui.startup_header, expected);
+        }
+    }
+
+    #[test]
+    fn startup_header_invalid_value_falls_back_to_full_with_plain_notice() {
+        for input in [
+            "[ui]\nstartup_header = \"minimal\"\n",
+            "[ui]\nstartup_header = 42\n",
+            "[ui]\nstartup_header = true\n",
+        ] {
+            let loaded = super::parse(input);
+            assert_eq!(loaded.config.ui.startup_header, super::StartupHeader::Full);
+            assert_eq!(
+                loaded.notices,
+                vec![
+                    "[ui] startup_header must be \"full\", \"compact\" or \"off\"; using \"full\"."
+                        .to_string()
+                ]
+            );
+            assert!(!loaded.notices[0].contains("minimal"));
+        }
+    }
+
+    #[test]
+    fn terminal_settings_parse_all_values_and_defaults() {
+        let default = super::parse("");
+        assert_eq!(default.config.terminal, super::TerminalConfig::default());
+        assert_eq!(
+            default.config.terminal.paste_burst,
+            super::PasteBurstSetting::Auto
+        );
+        assert!(default.config.terminal.semantic_prompts);
+        assert!(default.notices.is_empty());
+
+        for (raw, expected) in [
+            ("auto", super::PasteBurstSetting::Auto),
+            ("always", super::PasteBurstSetting::Always),
+            ("off", super::PasteBurstSetting::Off),
+        ] {
+            let loaded = super::parse(&format!(
+                "[terminal]\npaste_burst = \"{raw}\"\nsemantic_prompts = false\n"
+            ));
+            assert!(loaded.notices.is_empty(), "{raw}: {:?}", loaded.notices);
+            assert_eq!(loaded.config.terminal.paste_burst, expected);
+            assert!(!loaded.config.terminal.semantic_prompts);
+        }
+    }
+
+    #[test]
+    fn terminal_invalid_values_and_unknown_keys_fall_back_with_plain_notices() {
+        let loaded = super::parse(
+            "[terminal]\npaste_burst = \"fast\"\nsemantic_prompts = \"yes\"\nextra = true\n",
+        );
+        assert_eq!(loaded.config.terminal, super::TerminalConfig::default());
+        assert_eq!(loaded.notices.len(), 3, "{:?}", loaded.notices);
+        assert!(
+            loaded
+                .notices
+                .iter()
+                .any(|notice| notice.contains("[terminal] paste_burst"))
+        );
+        assert!(
+            loaded
+                .notices
+                .iter()
+                .any(|notice| notice.contains("[terminal] semantic_prompts"))
+        );
+        assert!(
+            loaded
+                .notices
+                .iter()
+                .any(|notice| notice.contains("terminal.extra"))
+        );
+
+        let non_table = super::parse("terminal = false\n");
+        assert_eq!(non_table.config.terminal, super::TerminalConfig::default());
+        assert_eq!(
+            non_table.notices,
+            vec!["terminal in ~/.talaria/config.toml must be a table; using the defaults for it."]
         );
     }
 }

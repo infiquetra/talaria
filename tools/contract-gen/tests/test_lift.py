@@ -27,6 +27,9 @@ REJECTED_ROWS = (
     ("CanonicalBotCancelResult", "status", "title"),
     ("ImageRenderResult", "mode", "title"),
     ("NousUsageBar", "kind", "title"),
+    ("SharedMetricsDesktopConnectionSwitch", "kind", "title"),
+    ("SharedMetricsDesktopConnectionSwitch", "outcome", "title"),
+    ("UserDeviceDescriptor", "mode", "title"),
 )
 
 # The 13 const discriminator properties at the known union sites. preprocess_schemas
@@ -139,7 +142,16 @@ class LiftTests(unittest.TestCase):
             set(contract_gen.known_received_constrained_types()),
             support.received_constrained_types(contract),
         )
-        self.assertEqual(support.received_constrained_types(contract), {"SessionOwner"})
+        self.assertEqual(
+            support.received_constrained_types(contract),
+            {
+                "DeviceAuthorizeRequestParams",
+                "DeviceCancelRequestParams",
+                "DeviceExecRequestParams",
+                "DeviceReleaseRequestParams",
+                "SessionOwner",
+            },
+        )
 
         constrained = json.loads(json.dumps(contract))
         replay = constrained["components"]["schemas"]["GatewayReadyPayload"][
@@ -174,7 +186,7 @@ class LiftTests(unittest.TestCase):
             self.assertEqual(rewritten.get("type"), original.get("type"), schema)
 
         # Everything else keeps its const, including WaitBarrierTarget.type (an enum
-        # already) and the 15 non discriminator const properties.
+        # already) and the 17 non discriminator const properties.
         rewritten_sites = set(DISCRIMINATOR_CONSTS)
         untouched = 0
         for schema, definition in schemas.items():
@@ -188,7 +200,7 @@ class LiftTests(unittest.TestCase):
                 ):
                     untouched += 1
                     self.assertEqual(_property(lifted, schema, prop), node, schema + "." + prop)
-        self.assertEqual(untouched, 15)
+        self.assertEqual(untouched, 17)
         self.assertEqual(
             _property(lifted, "WaitBarrierTarget", "type"),
             schemas["WaitBarrierTarget"]["properties"]["type"],
@@ -219,6 +231,43 @@ class LiftTests(unittest.TestCase):
         with self.assertRaises(contract_gen.ContractError) as caught:
             contract_gen.validate_contract(with_enums(["x", "y"], ["x", "z"]))
         self.assertIn("Collision Probe", str(caught.exception))
+
+    def test_default_key_omissions_cover_v1_floor_keys_and_fail_on_drift(self) -> None:
+        sample = """pub struct ClientCapabilitiesParams {
+    #[serde(default = "defaults::client_capabilities_params_device")]
+    pub device: Device,
+}
+pub struct McpServersTestParams {
+    #[serde(default)]
+    pub refresh: bool,
+}
+pub struct CanonicalSubmitParams {
+    #[serde(default)]
+    pub hermes_launched: bool,
+}
+"""
+        rewritten = contract_gen.postprocess_schemas_rs(sample)
+        self.assertIn(
+            '#[serde(default = "defaults::client_capabilities_params_device", '
+            'skip_serializing_if = "crate::overrides::is_device_null")]',
+            rewritten,
+        )
+        self.assertEqual(
+            rewritten.count('#[serde(default, skip_serializing_if = "::std::ops::Not::not")]'),
+            2,
+        )
+        with self.assertRaises(contract_gen.ContractError):
+            contract_gen.postprocess_schemas_rs(
+                "pub struct ClientCapabilitiesParams { pub device: Option<Device>, }"
+            )
+        with self.assertRaises(contract_gen.ContractError):
+            contract_gen.postprocess_schemas_rs(
+                "pub struct McpServersTestParams { pub refresh: Option<bool>, }"
+            )
+        with self.assertRaises(contract_gen.ContractError):
+            contract_gen.postprocess_schemas_rs(
+                "pub struct CanonicalSubmitParams { pub hermes_launched: Option<bool>, }"
+            )
 
 
 if __name__ == "__main__":

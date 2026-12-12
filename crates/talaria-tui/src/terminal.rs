@@ -13,7 +13,7 @@
 use std::fmt;
 use std::io::{self, IsTerminal, Write};
 use std::os::fd::{AsFd, BorrowedFd};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Once, PoisonError, TryLockError, Weak};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -33,7 +33,8 @@ use rustix::io::Errno;
 use talaria_core::session::Cell;
 use talaria_core::{BlockKind, SeatState};
 
-use crate::history::{CellLines, sanitize_line, wrap_lines};
+use crate::history::{CellLines, render_zoned_cells, sanitize_line, wrap_lines};
+pub use crate::history::{ScrollbackZone, ZonedLines};
 use crate::live::{FrameStats, LiveView, max_live_height};
 
 const SYNC_BEGIN: &[u8] = b"\x1b[?2026h";
@@ -55,6 +56,15 @@ const RESET_STYLE: &[u8] = b"\x1b[0m";
 const CLEAR_BELOW: &[u8] = b"\x1b[J";
 const CLEAR_LINE: &[u8] = b"\x1b[K";
 const CLEAR_SCREEN: &[u8] = b"\x1b[2J";
+/// FinalTerm / Ghostty / Kitty / WezTerm semantic prompt/output zone markers (`OSC 133`).
+const OSC133_PROMPT_START: &[u8] = b"\x1b]133;A\x07";
+const OSC133_PROMPT_END: &[u8] = b"\x1b]133;B\x07";
+const OSC133_OUTPUT_START: &[u8] = b"\x1b]133;C\x07";
+/// ConEmu / Ghostty / Kitty / Windows Terminal tab progress states (`OSC 9;4`).
+const OSC9_PROGRESS_CLEAR: &[u8] = b"\x1b]9;4;0\x07";
+const OSC9_PROGRESS_WORKING: &[u8] = b"\x1b]9;4;3\x07";
+const OSC9_PROGRESS_PAUSED: &[u8] = b"\x1b]9;4;4\x07";
+const OSC9_PROGRESS_ERROR: &[u8] = b"\x1b]9;4;2;100\x07";
 
 /// After a probe deadline passes with no end marker, input is drained until it has been quiet
 /// this long, for at most [`DRAIN_LIMIT`].
@@ -95,12 +105,23 @@ pub struct ProbeReply {
     pub status: Option<StatusSupport>,
 }
 
-/// The seven queries, written once at start-up: cursor position, keyboard flags, the
-/// synchronized output mode report, the background and foreground colours (OSC 11 and 10), status, and
-/// device attributes, which every terminal answers and so marks the end of the reply. A terminal
-/// that does not know a colour query skips it, so the colours cost no extra wait.
+/// Full start-up probe results, including optional terminal capabilities such as confirmed
+/// bracketed-paste support (`DECRQM ?2004$p`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StartupProbe {
+    pub reply: ProbeReply,
+    /// True only when the terminal affirmatively answered `DECRQM ?2004$p` with status 1 (set),
+    /// 2 (reset/supported), or 3 (permanently set).
+    pub bracketed_paste: bool,
+}
+
+/// The eight queries, written once at start-up: cursor position, keyboard flags, the
+/// synchronized output and bracketed paste mode reports, the background and foreground colours
+/// (OSC 11 and 10), status, and device attributes, which every terminal answers and so marks
+/// the end of the reply. A terminal that does not know a query skips it, so extra queries cost
+/// no extra wait.
 pub const PROBE_QUERY: &[u8] =
-    b"\x1b[6n\x1b[?u\x1b[?2026$p\x1b]11;?\x1b\\\x1b]10;?\x1b\\\x1b]7501;?\x07\x1b[c";
+    b"\x1b[6n\x1b[?u\x1b[?2026$p\x1b[?2004$p\x1b]11;?\x1b\\\x1b]10;?\x1b\\\x1b]7501;?\x07\x1b[c";
 
 /// Encode a supported state, falling back to idle only for an unlisted done or error state.
 pub fn status_record(state: SeatState, support: StatusSupport) -> Option<Vec<u8>> {
@@ -125,6 +146,66 @@ pub fn status_record(state: SeatState, support: StatusSupport) -> Option<Vec<u8>
 /// Clear the status owned by this terminal application.
 pub fn clear_status_record() -> &'static [u8] {
     b"\x1b]7501;state=clear\x07"
+}
+
+/// Host terminal marker capabilities resolved once at startup (zero environment reads inside
+/// `terminal.rs`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TerminalFeatures {
+    /// Emit `OSC 133` semantic prompt/output zone markers around committed inline turns.
+    pub semantic_prompts: bool,
+    /// Emit `OSC 9;4` tab/dock progress indicators on discrete `SeatState` transitions.
+    pub tab_progress: bool,
+}
+
+impl TerminalFeatures {
+    /// Resolve marker support from startup environment values and `[terminal]` configuration.
+    ///
+    /// Suppresses both `OSC 133` and `OSC 9;4` when `TERM=dumb` or inside a terminal
+    /// multiplexer (`in_multiplexer` or `TERM` naming `tmux`/`screen`).
+    #[must_use]
+    pub fn resolve(term: Option<&str>, in_multiplexer: bool, semantic_prompts: bool) -> Self {
+        let dumb = term.is_some_and(|t| t.trim().eq_ignore_ascii_case("dumb"));
+        let mux_term = term.is_some_and(is_multiplexer_term);
+        if dumb || in_multiplexer || mux_term {
+            Self {
+                semantic_prompts: false,
+                tab_progress: false,
+            }
+        } else {
+            Self {
+                semantic_prompts,
+                tab_progress: true,
+            }
+        }
+    }
+}
+
+fn is_multiplexer_term(term: &str) -> bool {
+    let t = term.trim().to_ascii_lowercase();
+    t == "tmux"
+        || t.starts_with("tmux-")
+        || t.starts_with("tmux.")
+        || t == "screen"
+        || t.starts_with("screen-")
+        || t.starts_with("screen.")
+}
+
+/// Encode the `OSC 9;4` tab/dock progress sequence for `state`.
+#[must_use]
+pub fn progress_record(state: SeatState) -> &'static [u8] {
+    match state {
+        SeatState::Working => OSC9_PROGRESS_WORKING,
+        SeatState::Blocked(_) => OSC9_PROGRESS_PAUSED,
+        SeatState::Error => OSC9_PROGRESS_ERROR,
+        SeatState::Idle | SeatState::Done => OSC9_PROGRESS_CLEAR,
+    }
+}
+
+/// Clear the `OSC 9;4` tab/dock progress indicator.
+#[must_use]
+pub fn clear_progress_record() -> &'static [u8] {
+    OSC9_PROGRESS_CLEAR
 }
 
 /// One control sequence (`ESC [` …) read from a probe reply.
@@ -252,24 +333,25 @@ fn clamp_u16(value: u32) -> u16 {
     u16::try_from(value).unwrap_or(u16::MAX)
 }
 
-/// Parse a probe reply. The flag is true when the end marker was seen; without it every answer
-/// counts as unsupported and the cursor as unknown.
-pub fn parse_probe_reply(bytes: &[u8]) -> (ProbeReply, bool) {
-    let mut found = ProbeReply::default();
+/// Parse a probe reply, including optional capabilities such as confirmed bracketed-paste
+/// support (`DECRQM ?2004$p`). The flag is true when the end marker was seen; without it every
+/// answer counts as unsupported and the cursor as unknown.
+pub fn parse_probe_reply_full(bytes: &[u8]) -> (StartupProbe, bool) {
+    let mut found = StartupProbe::default();
     let mut at = 0;
     while at + 1 < bytes.len() {
         if bytes[at] == 0x1b && bytes[at + 1] == b']' {
             match osc_reply(&bytes[at..]) {
                 Osc::Complete(len) => {
                     if let Some(status) = parse_status_support(&bytes[at..at + len]) {
-                        found.status = Some(status);
+                        found.reply.status = Some(status);
                     }
                     if let Some((index, color)) =
                         crate::theme::detect::parse_osc_color(&bytes[at..at + len])
                     {
                         match index {
-                            10 => found.colors.foreground = Some(color),
-                            11 => found.colors.background = Some(color),
+                            10 => found.reply.colors.foreground = Some(color),
+                            11 => found.reply.colors.background = Some(color),
                             _ => {}
                         }
                     }
@@ -297,17 +379,28 @@ pub fn parse_probe_reply(bytes: &[u8]) -> (ProbeReply, bool) {
             (false, false, b'R') if sequence.params.len() == 2 => {
                 let row = clamp_u16(sequence.params[0].saturating_sub(1));
                 let column = clamp_u16(sequence.params[1].saturating_sub(1));
-                found.cursor = Some((column, row));
+                found.reply.cursor = Some((column, row));
             }
-            (true, false, b'u') => found.caps.keyboard_enhancement = true,
+            (true, false, b'u') => found.reply.caps.keyboard_enhancement = true,
             (true, true, b'y') if sequence.params.first() == Some(&2026) => {
-                found.caps.synchronized_output = matches!(sequence.params.get(1), Some(1..=3));
+                found.reply.caps.synchronized_output =
+                    matches!(sequence.params.get(1), Some(1..=3));
+            }
+            (true, true, b'y') if sequence.params.first() == Some(&2004) => {
+                found.bracketed_paste = matches!(sequence.params.get(1), Some(1..=3));
             }
             (_, false, b'c') => return (found, true),
             _ => {}
         }
     }
-    (ProbeReply::default(), false)
+    (StartupProbe::default(), false)
+}
+
+/// Parse a probe reply. The flag is true when the end marker was seen; without it every answer
+/// counts as unsupported and the cursor as unknown.
+pub fn parse_probe_reply(bytes: &[u8]) -> (ProbeReply, bool) {
+    let (full, complete) = parse_probe_reply_full(bytes);
+    (full.reply, complete)
 }
 
 fn timespec(duration: Duration) -> Timespec {
@@ -394,7 +487,7 @@ fn split_probe_input(bytes: &[u8]) -> (Vec<u8>, Vec<u8>) {
                         (true, false, b'u') | (_, false, b'c')
                     ) || matches!(
                         (sequence.private, sequence.dollar, sequence.final_byte),
-                        (true, true, b'y') if sequence.params.first() == Some(&2026)
+                        (true, true, b'y') if matches!(sequence.params.first(), Some(2026 | 2004))
                     ) =>
                 {
                     Some(2 + sequence.len)
@@ -426,12 +519,12 @@ fn split_probe_input(bytes: &[u8]) -> (Vec<u8>, Vec<u8>) {
     (replies, input)
 }
 
-/// Read replies and return any ordinary input consumed before the end marker.
+/// Read full probe replies and return any ordinary input consumed before the end marker.
 /// Bytes after the marker remain in the descriptor for the normal key reader.
-pub fn read_probe_reply_with_input(
+pub fn read_probe_reply_full_with_input(
     fd: impl AsFd,
     deadline: Duration,
-) -> io::Result<(ProbeReply, Vec<u8>)> {
+) -> io::Result<(StartupProbe, Vec<u8>)> {
     let fd = fd.as_fd();
     let end = Instant::now() + deadline;
     let mut bytes = Vec::new();
@@ -478,11 +571,20 @@ pub fn read_probe_reply_with_input(
     }
     let (replies, input) = split_probe_input(&bytes);
     let reply = if complete {
-        parse_probe_reply(&replies).0
+        parse_probe_reply_full(&replies).0
     } else {
-        ProbeReply::default()
+        StartupProbe::default()
     };
     Ok((reply, input))
+}
+
+/// Read replies and return any ordinary input consumed before the end marker.
+/// Bytes after the marker remain in the descriptor for the normal key reader.
+pub fn read_probe_reply_with_input(
+    fd: impl AsFd,
+    deadline: Duration,
+) -> io::Result<(ProbeReply, Vec<u8>)> {
+    read_probe_reply_full_with_input(fd, deadline).map(|(full, input)| (full.reply, input))
 }
 
 /// Read the probe answers, discarding ordinary input. Use `read_probe_reply_with_input` when
@@ -493,12 +595,12 @@ pub fn read_probe_reply(fd: impl AsFd, deadline: Duration) -> io::Result<ProbeRe
 
 static PROBE_INPUT: Mutex<Vec<u8>> = Mutex::new(Vec::new());
 
-/// Write the probe query and read the reply.
+/// Write the probe query and read the full reply including bracketed-paste confirmation.
 ///
 /// Call order, always: [`TerminalGuard::acquire`] (raw mode must already be on, or the replies
 /// echo), then this, then [`terminal_size`], [`InlineTerminal::new`] and [`spawn_input`]. Nothing
 /// queries the terminal after this.
-pub fn probe_startup(deadline: Duration) -> Result<ProbeReply, TerminalError> {
+pub fn probe_startup_full(deadline: Duration) -> Result<StartupProbe, TerminalError> {
     let stdin = io::stdin();
     let mut stdout = io::stdout();
     if !stdin.is_terminal() || !stdout.is_terminal() {
@@ -509,12 +611,21 @@ pub fn probe_startup(deadline: Duration) -> Result<ProbeReply, TerminalError> {
         .and_then(|()| stdout.flush())
         .map_err(TerminalError::Io)?;
     let (reply, input) =
-        read_probe_reply_with_input(&stdin, deadline).map_err(TerminalError::Io)?;
+        read_probe_reply_full_with_input(&stdin, deadline).map_err(TerminalError::Io)?;
     PROBE_INPUT
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .extend(input);
     Ok(reply)
+}
+
+/// Write the probe query and read the reply.
+///
+/// Call order, always: [`TerminalGuard::acquire`] (raw mode must already be on, or the replies
+/// echo), then this, then [`terminal_size`], [`InlineTerminal::new`] and [`spawn_input`]. Nothing
+/// queries the terminal after this.
+pub fn probe_startup(deadline: Duration) -> Result<ProbeReply, TerminalError> {
+    probe_startup_full(deadline).map(|full| full.reply)
 }
 
 /// The terminal size as (columns, rows).
@@ -607,6 +718,7 @@ fn install_panic_hook(link: &RestoreLink, flight: Option<&Arc<FlightWriter>>) {
 /// Raw mode and the panic hook, restored on drop.
 pub struct TerminalGuard {
     link: RestoreLink,
+    stdout_nonblocking: bool,
 }
 
 impl TerminalGuard {
@@ -619,10 +731,16 @@ impl TerminalGuard {
         if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
             return Err(TerminalError::NotATerminal);
         }
+        let stdout_nonblocking = rustix::fs::fcntl_getfl(io::stdout())
+            .map_err(|error| TerminalError::Io(error.into()))?
+            .contains(rustix::fs::OFlags::NONBLOCK);
         crossterm::terminal::enable_raw_mode().map_err(TerminalError::Io)?;
         let link = RestoreLink::detached();
         install_panic_hook(&link, flight);
-        Ok(Self { link })
+        Ok(Self {
+            link,
+            stdout_nonblocking,
+        })
     }
 
     pub fn link(&self) -> RestoreLink {
@@ -654,11 +772,36 @@ struct RestoreState {
     restored: bool,
 }
 
+const ZONE_NONE: u8 = 0;
+const ZONE_PROMPT_PENDING: u8 = 1;
+const ZONE_OUTPUT_OPEN: u8 = 2;
+const ZONE_MASK: u8 = 0x03;
+/// A normal terminal writer holds exclusive ownership of an in-flight `OSC 133` zone transition.
+const ZONE_IN_FLIGHT: u8 = 0x04;
+/// Terminal restore (`restore_into` or `restore_on_panic`, including `WouldBlock`) has been claimed.
+const ZONE_RESTORE_CLAIMED: u8 = 0x08;
+
+fn close_open_zone_bytes(open_zone: u8) -> &'static [u8] {
+    match open_zone {
+        ZONE_OUTPUT_OPEN => b"\x1b]133;D;1\x07",
+        ZONE_PROMPT_PENDING => b"\x1b]133;C\x07\x1b]133;D;1\x07",
+        _ => b"",
+    }
+}
+
 /// The restore sequence for this state.
-fn restore_sequence(state: &RestoreState, clear_status: bool) -> Vec<u8> {
+fn restore_sequence(
+    state: &RestoreState,
+    clear_status: bool,
+    clear_progress: bool,
+    open_zone: u8,
+) -> Vec<u8> {
     let mut bytes = Vec::new();
     if clear_status {
         bytes.extend_from_slice(clear_status_record());
+    }
+    if clear_progress {
+        bytes.extend_from_slice(clear_progress_record());
     }
     if state.in_sync {
         bytes.extend_from_slice(SYNC_END);
@@ -666,6 +809,7 @@ fn restore_sequence(state: &RestoreState, clear_status: bool) -> Vec<u8> {
     if state.overlay_open {
         bytes.extend_from_slice(ALTERNATE_OFF);
     }
+    bytes.extend_from_slice(close_open_zone_bytes(open_zone));
     if state.mouse {
         bytes.extend_from_slice(MOUSE_OFF);
     }
@@ -705,13 +849,19 @@ fn restore_sequence(state: &RestoreState, clear_status: bool) -> Vec<u8> {
 }
 
 /// What the panic hook writes when the state is locked by the panicking code.
-fn minimal_restore(clear_status: bool) -> Vec<u8> {
+fn minimal_restore(clear_status: bool, clear_progress: bool, open_zone: u8) -> Vec<u8> {
     [
         if clear_status {
             clear_status_record()
         } else {
             b""
         },
+        if clear_progress {
+            clear_progress_record()
+        } else {
+            b""
+        },
+        close_open_zone_bytes(open_zone),
         RESET_REGION,
         MOUSE_OFF,
         PASTE_OFF,
@@ -726,6 +876,13 @@ struct SharedRestoreState {
     state: Mutex<RestoreState>,
     /// Kept outside the mutex so a panic can clear status while that mutex is held.
     status_written: AtomicBool,
+    /// Kept outside the mutex so a panic can clear `OSC 9;4` progress while that mutex is held.
+    progress_written: AtomicBool,
+    /// Single unified atomic ownership word for `OSC 133` turn zones and restore claims:
+    /// low 2 bits = visible open zone (`ZONE_NONE` / `ZONE_PROMPT_PENDING` / `ZONE_OUTPUT_OPEN`),
+    /// bit 2 = `ZONE_IN_FLIGHT` (normal writer owns the active zone transition),
+    /// bit 3 = `ZONE_RESTORE_CLAIMED` (published on every restore path, including `WouldBlock`).
+    zone_state: AtomicU8,
 }
 
 /// The shared state the restore routine runs from.
@@ -748,9 +905,83 @@ impl RestoreLink {
             .unwrap_or_else(PoisonError::into_inner)
     }
 
+    fn is_restore_claimed(&self) -> bool {
+        (self.shared.zone_state.load(Ordering::SeqCst) & ZONE_RESTORE_CLAIMED) != 0
+    }
+
+    /// Atomically claim terminal restoration for `OSC 133` zones and publish `ZONE_RESTORE_CLAIMED`
+    /// to every in-flight writer (status, progress, and zone batches).
+    ///
+    /// Returns the visible zone that this restore path must close (`ZONE_NONE` if no zone is open,
+    /// if restore was already claimed by an earlier `WouldBlock` panic fallback, or if a normal
+    /// zone-mutating write currently holds `ZONE_IN_FLIGHT` and will emit the single close marker
+    /// when its write finishes).
+    fn claim_restore_zone(&self) -> u8 {
+        let mut owned_zone = ZONE_NONE;
+        let _ = self
+            .shared
+            .zone_state
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |cur| {
+                if (cur & ZONE_RESTORE_CLAIMED) != 0 {
+                    owned_zone = ZONE_NONE;
+                    return Some(cur);
+                }
+                if (cur & ZONE_IN_FLIGHT) != 0 {
+                    owned_zone = ZONE_NONE;
+                    Some(ZONE_IN_FLIGHT | ZONE_RESTORE_CLAIMED)
+                } else {
+                    owned_zone = cur & ZONE_MASK;
+                    Some(ZONE_RESTORE_CLAIMED)
+                }
+            });
+        owned_zone
+    }
+
+    /// Acquire exclusive in-flight ownership of the `OSC 133` zone state for a zone-mutating write.
+    /// Returns `None` if restore has already been claimed (meaning restore owns closing any open
+    /// zone and this writer must not emit new zone bytes).
+    fn begin_zone_write(&self) -> Option<u8> {
+        let mut prior_zone = ZONE_NONE;
+        self.shared
+            .zone_state
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |cur| {
+                if (cur & ZONE_RESTORE_CLAIMED) != 0 {
+                    return None;
+                }
+                debug_assert_eq!(cur & ZONE_IN_FLIGHT, 0);
+                prior_zone = cur & ZONE_MASK;
+                Some(prior_zone | ZONE_IN_FLIGHT)
+            })
+            .ok()
+            .map(|_| prior_zone)
+    }
+
+    /// Release exclusive in-flight zone ownership and publish `effective_zone`.
+    ///
+    /// If restore was claimed while this write held `ZONE_IN_FLIGHT`, restore emitted zero
+    /// `OSC 133` bytes and delegated closing `effective_zone` to this writer; the returned zone
+    /// must be closed immediately by this writer (`ZONE_NONE` when nothing needs closing).
+    fn end_zone_write(&self, effective_zone: u8) -> u8 {
+        let effective_zone = effective_zone & ZONE_MASK;
+        let mut close_now = ZONE_NONE;
+        let _ = self
+            .shared
+            .zone_state
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |cur| {
+                if (cur & ZONE_RESTORE_CLAIMED) != 0 {
+                    close_now = effective_zone;
+                    Some(ZONE_RESTORE_CLAIMED)
+                } else {
+                    close_now = ZONE_NONE;
+                    Some(effective_zone)
+                }
+            });
+        close_now
+    }
+
     /// Mark the restore as done and return the state to write it from, unless it was already
     /// done or there is nothing to restore.
-    fn claim(state: &mut RestoreState) -> Option<RestoreState> {
+    fn claim(&self, state: &mut RestoreState) -> Option<RestoreState> {
         if state.restored || !state.active {
             return None;
         }
@@ -760,37 +991,56 @@ impl RestoreLink {
 
     /// Write the restore sequence once. `Ok(false)` means nothing was written.
     pub fn restore_into(&self, w: &mut dyn io::Write) -> io::Result<bool> {
-        let claimed = Self::claim(&mut self.lock());
-        let Some(state) = claimed else {
+        let claimed = {
+            let mut state = self.lock();
+            self.claim(&mut state).map(|snapshot| {
+                let open_zone = self.claim_restore_zone();
+                let clear_status = self.shared.status_written.swap(false, Ordering::SeqCst);
+                let clear_progress = self.shared.progress_written.swap(false, Ordering::SeqCst);
+                (snapshot, clear_status, clear_progress, open_zone)
+            })
+        };
+        let Some((state, clear_status, clear_progress, open_zone)) = claimed else {
             return Ok(false);
         };
-        let clear_status = self.shared.status_written.load(Ordering::SeqCst);
-        w.write_all(&restore_sequence(&state, clear_status))?;
-        if clear_status {
-            self.shared.status_written.store(false, Ordering::SeqCst);
-        }
+        w.write_all(&restore_sequence(
+            &state,
+            clear_status,
+            clear_progress,
+            open_zone,
+        ))?;
         w.flush()?;
         Ok(true)
     }
 
     /// The panic hook's restore. True when it wrote something.
-    fn restore_on_panic(&self, w: &mut dyn io::Write) -> bool {
-        let clear_status = self.shared.status_written.load(Ordering::SeqCst);
-        let bytes = match self.shared.state.try_lock() {
-            Ok(mut state) => {
-                Self::claim(&mut state).map(|state| restore_sequence(&state, clear_status))
+    pub fn restore_on_panic(&self, w: &mut dyn io::Write) -> bool {
+        let plan = match self.shared.state.try_lock() {
+            Ok(mut state) => self.claim(&mut state).map(|snapshot| {
+                let open_zone = self.claim_restore_zone();
+                let clear_status = self.shared.status_written.swap(false, Ordering::SeqCst);
+                let clear_progress = self.shared.progress_written.swap(false, Ordering::SeqCst);
+                restore_sequence(&snapshot, clear_status, clear_progress, open_zone)
+            }),
+            Err(TryLockError::Poisoned(state)) => {
+                self.claim(&mut state.into_inner()).map(|snapshot| {
+                    let open_zone = self.claim_restore_zone();
+                    let clear_status = self.shared.status_written.swap(false, Ordering::SeqCst);
+                    let clear_progress = self.shared.progress_written.swap(false, Ordering::SeqCst);
+                    restore_sequence(&snapshot, clear_status, clear_progress, open_zone)
+                })
             }
-            Err(TryLockError::Poisoned(state)) => Self::claim(&mut state.into_inner())
-                .map(|state| restore_sequence(&state, clear_status)),
-            Err(TryLockError::WouldBlock) => Some(minimal_restore(clear_status)),
+            Err(TryLockError::WouldBlock) => {
+                let open_zone = self.claim_restore_zone();
+                let clear_status = self.shared.status_written.swap(false, Ordering::SeqCst);
+                let clear_progress = self.shared.progress_written.swap(false, Ordering::SeqCst);
+                Some(minimal_restore(clear_status, clear_progress, open_zone))
+            }
         };
-        let Some(bytes) = bytes else {
+        let Some(bytes) = plan else {
             return false;
         };
         if w.write_all(&bytes).is_ok() {
-            if clear_status {
-                self.shared.status_written.store(false, Ordering::SeqCst);
-            }
             let _ = w.flush();
         }
         true
@@ -811,6 +1061,106 @@ enum Mark {
     OverlayOn,
     OverlayOff,
     Recovered,
+    ZoneClosed,
+    ZonePromptPending,
+    ZoneOutputOpen,
+}
+
+impl Mark {
+    fn is_zone(self) -> bool {
+        matches!(
+            self,
+            Self::ZoneClosed | Self::ZonePromptPending | Self::ZoneOutputOpen
+        )
+    }
+}
+
+fn effective_zone_at(prior_zone: u8, marks: &[(usize, Mark)], written: usize) -> u8 {
+    let mut zone = prior_zone & ZONE_MASK;
+    for &(at, mark) in marks {
+        if at > written {
+            break;
+        }
+        match mark {
+            Mark::ZoneClosed => zone = ZONE_NONE,
+            Mark::ZonePromptPending => zone = ZONE_PROMPT_PENDING,
+            Mark::ZoneOutputOpen => zone = ZONE_OUTPUT_OPEN,
+            Mark::SyncOn | Mark::SyncOff | Mark::OverlayOn | Mark::OverlayOff | Mark::Recovered => {
+            }
+        }
+    }
+    zone
+}
+
+/// Holds exclusive `ZONE_IN_FLIGHT` ownership across a zone-mutating write and guarantees
+/// single-writer closing on both normal completion and same-thread unwind.
+struct ZoneWriteGuard<'a, W: io::Write> {
+    link: &'a RestoreLink,
+    out: &'a mut W,
+    zone: u8,
+    written: usize,
+    active: bool,
+}
+
+impl<'a, W: io::Write> ZoneWriteGuard<'a, W> {
+    fn new(link: &'a RestoreLink, out: &'a mut W, prior_zone: u8) -> Self {
+        Self {
+            link,
+            out,
+            zone: prior_zone,
+            written: 0,
+            active: true,
+        }
+    }
+
+    fn untracked(link: &'a RestoreLink, out: &'a mut W) -> Self {
+        Self {
+            link,
+            out,
+            zone: ZONE_NONE,
+            written: 0,
+            active: false,
+        }
+    }
+
+    /// A flush can fail or unwind after the sink has accepted complete markers.
+    /// Publish each accepted boundary to the guard before another fallible call.
+    fn write_batch(&mut self, batch: &Batch) -> io::Result<()> {
+        let prior = self.zone;
+        while self.written < batch.bytes.len() {
+            match self.out.write(&batch.bytes[self.written..]) {
+                Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+                Ok(count) => {
+                    self.written += count;
+                    if self.active {
+                        self.zone = effective_zone_at(prior, &batch.marks, self.written);
+                    }
+                }
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) => return Err(error),
+            }
+        }
+        if self.written > 0 {
+            self.out.flush()?;
+        }
+        Ok(())
+    }
+}
+
+impl<W: io::Write> Drop for ZoneWriteGuard<'_, W> {
+    fn drop(&mut self) {
+        if !self.active {
+            return;
+        }
+        let close_now = self.link.end_zone_write(self.zone);
+        if close_now != ZONE_NONE {
+            let close = close_open_zone_bytes(close_now);
+            if !close.is_empty() {
+                let _ = self.out.write_all(close);
+                let _ = self.out.flush();
+            }
+        }
+    }
 }
 
 /// The bytes of one operation, written in one go.
@@ -827,6 +1177,15 @@ impl Batch {
 
     fn mark(&mut self, mark: Mark) {
         self.marks.push((self.bytes.len(), mark));
+    }
+
+    fn end_output(&mut self, pending_prompt: bool, exit_code: u8) {
+        if pending_prompt {
+            self.put(OSC133_OUTPUT_START);
+            self.mark(Mark::ZoneOutputOpen);
+        }
+        self.put(format!("\x1b]133;D;{exit_code}\x07").as_bytes());
+        self.mark(Mark::ZoneClosed);
     }
 
     fn move_to(&mut self, column: u16, row: u16) {
@@ -877,11 +1236,28 @@ pub struct InlineTerminal<W: io::Write> {
     out: W,
     link: RestoreLink,
     caps: TerminalCaps,
+    features: TerminalFeatures,
     status: Option<StatusSupport>,
+    /// Whether `OSC 7501` status reporting is enabled (`[herdr] report_state`).
+    status_reporting: bool,
     /// The latest requested state, including requests received while released.
     last_seat: Option<SeatState>,
     /// Bytes of the last written status record, for deduplication.
     last_status: Option<Vec<u8>>,
+    /// Bytes of the last written `OSC 9;4` progress record, for deduplication.
+    last_progress: Option<&'static [u8]>,
+    /// Whether the startup probe confirmed bracketed paste support (`DECRQM ?2004$p`).
+    bracketed_paste_supported: bool,
+    /// Whether an `OSC 133;C` output zone is open on the main scrollback right now.
+    output_zone_open: bool,
+    /// Whether an `OSC 133;A`/`B` prompt was written and has not yet emitted `C` or `D`.
+    prompt_pending: bool,
+    /// O(1) incremental effective `output_zone_open` after any queued scrollback chunks drain.
+    queued_output_zone_open: bool,
+    /// O(1) incremental effective `prompt_pending` after any queued scrollback chunks drain.
+    queued_prompt_pending: bool,
+    /// Turn-tracking bit for direct [`Self::commit`] calls.
+    in_turn: bool,
     cols: u16,
     rows: u16,
     /// The viewport's first row, 0-based. Exact while `anchored`; after a resize it is the row
@@ -912,7 +1288,7 @@ pub struct InlineTerminal<W: io::Write> {
     /// Persistent alternate-screen owner, independent of a temporary picker or pager.
     workspace: Option<Overlay>,
     /// Lines held while an overlay is open or the screen is too small, sanitized, not wrapped.
-    queued: Vec<Line<'static>>,
+    queued: Vec<ZonedLines>,
     /// A write failed; the next write starts by undoing whatever it left open.
     dirty: bool,
     /// `restore` ran; nothing more is written.
@@ -925,6 +1301,9 @@ pub struct InlineTerminal<W: io::Write> {
     anchored: bool,
     /// A resize arrived while an overlay or workspace covered the main screen.
     covered_resize: bool,
+    /// Test-only scheduling barrier fired right after `begin_zone_write` in `finish_output_zone`.
+    #[cfg(test)]
+    before_finish_write: Option<Box<dyn FnOnce() + Send>>,
 }
 
 impl<W: io::Write> InlineTerminal<W> {
@@ -949,9 +1328,18 @@ impl<W: io::Write> InlineTerminal<W> {
             out: w,
             link,
             caps: probe.caps,
+            features: TerminalFeatures::default(),
             status: probe.status,
+            status_reporting: true,
             last_seat: None,
             last_status: None,
+            last_progress: None,
+            bracketed_paste_supported: false,
+            output_zone_open: false,
+            prompt_pending: false,
+            queued_output_zone_open: false,
+            queued_prompt_pending: false,
+            in_turn: false,
             cols,
             rows,
             top: 0,
@@ -981,6 +1369,8 @@ impl<W: io::Write> InlineTerminal<W> {
             held_alert: None,
             anchored: true,
             covered_resize: false,
+            #[cfg(test)]
+            before_finish_write: None,
         };
         let pushed = term.caps.keyboard_enhancement;
         term.link.lock().active = true;
@@ -1017,10 +1407,47 @@ impl<W: io::Write> InlineTerminal<W> {
         Ok(term)
     }
 
+    /// Configure host terminal marker features resolved once at startup.
+    pub fn set_features(&mut self, features: TerminalFeatures) {
+        self.features = features;
+    }
+
+    /// Host terminal marker features configured on this terminal.
+    #[must_use]
+    pub fn features(&self) -> TerminalFeatures {
+        self.features
+    }
+
+    /// Enable or disable `OSC 7501` status records independently of `OSC 9;4` tab progress.
+    pub fn set_status_reporting(&mut self, enabled: bool) {
+        self.status_reporting = enabled;
+    }
+
+    /// The terminal capabilities confirmed by the latest startup or reacquire probe.
+    #[must_use]
+    pub fn caps(&self) -> TerminalCaps {
+        self.caps
+    }
+
+    /// Record whether the startup or reacquire probe confirmed bracketed paste (`DECRQM ?2004$p`).
+    pub fn set_bracketed_paste_supported(&mut self, supported: bool) {
+        self.bracketed_paste_supported = supported;
+    }
+
+    /// Whether bracketed paste (`PASTE_ON`) is both confirmed by the terminal and currently active.
+    #[must_use]
+    pub fn bracketed_paste_active(&self) -> bool {
+        self.bracketed_paste_supported && !self.closed && !self.released
+    }
+
     /// Render the cells and commit their lines.
     pub fn commit(&mut self, cells: &[Cell], render: &dyn CellLines) -> io::Result<()> {
         if cells.is_empty() {
             return Ok(());
+        }
+        if self.features.semantic_prompts {
+            let chunks = render_zoned_cells(cells, render, self.cols, &mut self.in_turn, None);
+            return self.commit_zoned(chunks);
         }
         let lines = cells
             .iter()
@@ -1060,12 +1487,29 @@ impl<W: io::Write> InlineTerminal<W> {
         self.close_overlay()?;
         // Even a terminal too short for an inline viewport must retain orderly-quit output.
         if !self.placed && !self.queued.is_empty() {
-            let lines = std::mem::take(&mut self.queued);
+            let chunks = std::mem::take(&mut self.queued);
             let mut batch = self.begin();
-            for row in wrap_lines(lines, self.cols.max(1)) {
-                batch.styled_row(&row)?;
-                batch.put(b"\r\n");
+            let enabled = self.features.semantic_prompts;
+            for chunk in chunks {
+                let rows = wrap_lines(chunk.lines, self.cols.max(1));
+                if rows.is_empty() {
+                    if enabled && let ScrollbackZone::OutputEnd { exit_code } = chunk.zone {
+                        self.push_empty_output_end(&mut batch, exit_code);
+                    }
+                    continue;
+                }
+                for (index, row) in rows.iter().enumerate() {
+                    if index == 0 && enabled {
+                        self.push_zone_prefix(&mut batch, chunk.zone);
+                    }
+                    batch.styled_row(row)?;
+                    if index + 1 == rows.len() && enabled {
+                        self.push_zone_suffix(&mut batch, chunk.zone);
+                    }
+                    batch.put(b"\r\n");
+                }
             }
+            self.sync_queued_zone_from_live();
             self.send(batch)?;
         }
         Ok(())
@@ -1113,23 +1557,210 @@ impl<W: io::Write> InlineTerminal<W> {
         if self.closed || lines.is_empty() {
             return Ok(());
         }
-        let mut lines: Vec<Line<'static>> = lines.into_iter().map(sanitize_line).collect();
-        if let Some(background) = self.history_background {
-            for line in &mut lines {
-                crate::theme::native_history_line(line, background);
-            }
-        }
-        if self.released || self.overlay.is_some() || self.workspace.is_some() || !self.placed {
-            self.queued.extend(lines);
+        self.commit_zoned(vec![ZonedLines {
+            zone: ScrollbackZone::Plain,
+            lines,
+        }])
+    }
+
+    /// Write zone-tagged chunks into the scrollback above the viewport, once.
+    ///
+    /// When `features.semantic_prompts` is enabled and the terminal is inline, wraps prompt chunks
+    /// in `OSC 133;A`/`B`, opens `OSC 133;C` once per turn, and closes with `OSC 133;D;<exit>` on
+    /// [`ScrollbackZone::OutputEnd`]. While an overlay or workspace owns the screen, no `OSC 133`
+    /// bytes are written; chunks queue in order until the inline screen returns.
+    pub fn commit_zoned(&mut self, chunks: Vec<ZonedLines>) -> io::Result<()> {
+        if self.closed || chunks.is_empty() {
             return Ok(());
         }
-        let rows = wrap_lines(lines, self.cols);
+        let mut prepared = Vec::with_capacity(chunks.len());
+        for chunk in chunks {
+            let mut lines: Vec<Line<'static>> =
+                chunk.lines.into_iter().map(sanitize_line).collect();
+            if let Some(background) = self.history_background {
+                for line in &mut lines {
+                    crate::theme::native_history_line(line, background);
+                }
+            }
+            if lines.is_empty() && !matches!(chunk.zone, ScrollbackZone::OutputEnd { .. }) {
+                continue;
+            }
+            prepared.push(ZonedLines {
+                zone: chunk.zone,
+                lines,
+            });
+        }
+        if prepared.is_empty() {
+            return Ok(());
+        }
+        if self.released || self.overlay.is_some() || self.workspace.is_some() || !self.placed {
+            for chunk in &prepared {
+                self.advance_queued_zone(chunk.zone, !chunk.lines.is_empty());
+            }
+            self.queued.extend(prepared);
+            return Ok(());
+        }
+        let wrapped: Vec<ZonedLines> = prepared
+            .into_iter()
+            .map(|chunk| ZonedLines {
+                zone: chunk.zone,
+                lines: if chunk.lines.is_empty() {
+                    Vec::new()
+                } else {
+                    wrap_lines(chunk.lines, self.cols)
+                },
+            })
+            .collect();
+        let has_rows = wrapped.iter().any(|chunk| !chunk.lines.is_empty());
+        if !has_rows {
+            for chunk in wrapped {
+                if let ScrollbackZone::OutputEnd { exit_code } = chunk.zone {
+                    self.finish_output_zone(exit_code)?;
+                }
+            }
+            return Ok(());
+        }
         let mut batch = self.begin();
         self.sync_on(&mut batch);
-        self.insert_rows(&mut batch, &rows)?;
+        self.insert_zoned_chunks(&mut batch, &wrapped)?;
         self.park(&mut batch);
         self.sync_off(&mut batch);
         self.send(batch).map(drop)
+    }
+
+    /// Close any open `OSC 133;C` output zone (or emit a zero-row `C`/`D` pair for a pending
+    /// prompt) without adding rows or redrawing the live region. Queues in O(1) while covered by
+    /// an overlay or workspace.
+    pub fn finish_output_zone(&mut self, exit_code: u8) -> io::Result<()> {
+        self.in_turn = false;
+        if self.closed || !self.features.semantic_prompts {
+            return Ok(());
+        }
+        if self.released || self.overlay.is_some() || self.workspace.is_some() || !self.placed {
+            if self.queued_output_zone_open {
+                if let Some(last) = self.queued.last_mut()
+                    && last.zone == ScrollbackZone::Output
+                {
+                    last.zone = ScrollbackZone::OutputEnd { exit_code };
+                } else {
+                    self.queued.push(ZonedLines {
+                        zone: ScrollbackZone::OutputEnd { exit_code },
+                        lines: Vec::new(),
+                    });
+                }
+                self.queued_output_zone_open = false;
+                self.queued_prompt_pending = false;
+            } else if self.queued_prompt_pending {
+                self.queued.push(ZonedLines {
+                    zone: ScrollbackZone::OutputEnd { exit_code },
+                    lines: Vec::new(),
+                });
+                self.queued_prompt_pending = false;
+            }
+            return Ok(());
+        }
+        if !self.output_zone_open && !self.prompt_pending {
+            return Ok(());
+        }
+        let Some(prior_zone) = self.link.begin_zone_write() else {
+            self.output_zone_open = false;
+            self.prompt_pending = false;
+            self.sync_queued_zone_from_live();
+            return Ok(());
+        };
+        if prior_zone == ZONE_NONE {
+            let _ = self.link.end_zone_write(ZONE_NONE);
+            self.output_zone_open = false;
+            self.prompt_pending = false;
+            self.sync_queued_zone_from_live();
+            return Ok(());
+        }
+        let mut guard = ZoneWriteGuard::new(&self.link, &mut self.out, prior_zone);
+        let mut batch = Batch::default();
+        batch.end_output(prior_zone == ZONE_PROMPT_PENDING, exit_code);
+        #[cfg(test)]
+        if let Some(hook) = self.before_finish_write.take() {
+            hook();
+        }
+        let result = guard.write_batch(&batch);
+        self.output_zone_open = guard.zone == ZONE_OUTPUT_OPEN;
+        self.prompt_pending = guard.zone == ZONE_PROMPT_PENDING;
+        drop(guard);
+        self.sync_queued_zone_from_live();
+        result
+    }
+
+    fn sync_queued_zone_from_live(&mut self) {
+        if self.queued.is_empty() {
+            self.queued_output_zone_open = self.output_zone_open;
+            self.queued_prompt_pending = self.prompt_pending;
+        }
+    }
+
+    fn advance_queued_zone(&mut self, zone: ScrollbackZone, has_lines: bool) {
+        match zone {
+            ScrollbackZone::Plain => {}
+            ScrollbackZone::Prompt => {
+                if has_lines {
+                    self.queued_output_zone_open = false;
+                    self.queued_prompt_pending = true;
+                }
+            }
+            ScrollbackZone::Output => {
+                if has_lines {
+                    self.queued_output_zone_open = true;
+                    self.queued_prompt_pending = false;
+                }
+            }
+            ScrollbackZone::OutputEnd { .. } => {
+                self.queued_output_zone_open = false;
+                self.queued_prompt_pending = false;
+            }
+        }
+    }
+
+    fn push_empty_output_end(&mut self, batch: &mut Batch, exit_code: u8) {
+        if self.output_zone_open || self.prompt_pending {
+            batch.end_output(!self.output_zone_open, exit_code);
+            self.output_zone_open = false;
+            self.prompt_pending = false;
+        }
+    }
+
+    fn push_zone_prefix(&mut self, batch: &mut Batch, zone: ScrollbackZone) {
+        match zone {
+            ScrollbackZone::Plain => {}
+            ScrollbackZone::Prompt => {
+                self.push_empty_output_end(batch, 0);
+                batch.put(OSC133_PROMPT_START);
+            }
+            ScrollbackZone::Output | ScrollbackZone::OutputEnd { .. } => {
+                if !self.output_zone_open {
+                    batch.put(OSC133_OUTPUT_START);
+                    batch.mark(Mark::ZoneOutputOpen);
+                    self.output_zone_open = true;
+                }
+                self.prompt_pending = false;
+            }
+        }
+    }
+
+    fn push_zone_suffix(&mut self, batch: &mut Batch, zone: ScrollbackZone) {
+        match zone {
+            ScrollbackZone::Plain | ScrollbackZone::Output => {}
+            ScrollbackZone::Prompt => {
+                batch.put(OSC133_PROMPT_END);
+                batch.mark(Mark::ZonePromptPending);
+                self.prompt_pending = true;
+            }
+            ScrollbackZone::OutputEnd { exit_code } => {
+                if self.output_zone_open {
+                    batch.end_output(false, exit_code);
+                    self.output_zone_open = false;
+                }
+                self.prompt_pending = false;
+            }
+        }
     }
 
     /// Redraw the live region, writing only the cells that changed. Nothing changed, nothing
@@ -1520,20 +2151,11 @@ impl<W: io::Write> InlineTerminal<W> {
             self.leave_workspace()?;
         }
         self.closed = true;
-        let claimed = RestoreLink::claim(&mut self.link.lock());
-        let Some(state) = claimed else {
-            return Ok(());
-        };
-        let clear_status = self.link.shared.status_written.load(Ordering::SeqCst);
-        self.out
-            .write_all(&restore_sequence(&state, clear_status))?;
-        if clear_status {
-            self.link
-                .shared
-                .status_written
-                .store(false, Ordering::SeqCst);
-        }
-        self.out.flush()
+        self.output_zone_open = false;
+        self.prompt_pending = false;
+        self.queued_output_zone_open = false;
+        self.queued_prompt_pending = false;
+        self.link.restore_into(&mut self.out).map(drop)
     }
 
     /// Height 0 while the screen is too small.
@@ -1900,34 +2522,74 @@ impl<W: io::Write> InlineTerminal<W> {
 
     /// Write the lines that waited, once, in order.
     fn write_queue(&mut self, batch: &mut Batch) -> io::Result<()> {
-        let lines = std::mem::take(&mut self.queued);
-        if lines.is_empty() {
+        let chunks = std::mem::take(&mut self.queued);
+        if chunks.is_empty() {
             return Ok(());
         }
-        let rows = wrap_lines(lines, self.cols);
-        self.insert_rows(batch, &rows)
+        let wrapped: Vec<ZonedLines> = chunks
+            .into_iter()
+            .map(|chunk| ZonedLines {
+                zone: chunk.zone,
+                lines: if chunk.lines.is_empty() {
+                    Vec::new()
+                } else {
+                    wrap_lines(chunk.lines, self.cols)
+                },
+            })
+            .collect();
+        self.insert_zoned_chunks(batch, &wrapped)?;
+        self.sync_queued_zone_from_live();
+        Ok(())
     }
 
     /// The insertion itself, relative to the cursor: from the viewport's top row, clear the
-    /// live region, write each row (a newline at the last row scrolls the oldest row into
-    /// scrollback), then write the live rows again below them.
-    fn insert_rows(&mut self, batch: &mut Batch, rows: &[Line<'static>]) -> io::Result<()> {
-        if rows.is_empty() {
+    /// live region, write each chunk's rows with any enabled `OSC 133` zone markers (a newline
+    /// at the last row scrolls the oldest row into scrollback), then write the live rows again
+    /// below them.
+    fn insert_zoned_chunks(&mut self, batch: &mut Batch, chunks: &[ZonedLines]) -> io::Result<()> {
+        let total_rows: usize = chunks.iter().map(|chunk| chunk.lines.len()).sum();
+        let enabled = self.features.semantic_prompts;
+        if total_rows == 0 {
+            if enabled {
+                for chunk in chunks {
+                    if let ScrollbackZone::OutputEnd { exit_code } = chunk.zone {
+                        self.push_empty_output_end(batch, exit_code);
+                    }
+                }
+            }
+            self.sync_queued_zone_from_live();
             return Ok(());
         }
-        let count = u16::try_from(rows.len()).unwrap_or(u16::MAX);
+        let count = u16::try_from(total_rows).unwrap_or(u16::MAX);
         self.spilled = 0;
         self.clear_from_top_relative(batch);
-        for (index, row) in rows.iter().enumerate() {
-            if index > 0 {
-                self.newline(batch);
+        let mut wrote_any = false;
+        for chunk in chunks {
+            if chunk.lines.is_empty() {
+                if enabled && let ScrollbackZone::OutputEnd { exit_code } = chunk.zone {
+                    self.push_empty_output_end(batch, exit_code);
+                }
+                continue;
             }
-            batch.put(RESET_STYLE);
-            batch.put(CLEAR_LINE);
-            batch.styled_row(row)?;
+            for (index, row) in chunk.lines.iter().enumerate() {
+                if wrote_any {
+                    self.newline(batch);
+                }
+                batch.put(RESET_STYLE);
+                batch.put(CLEAR_LINE);
+                if index == 0 && enabled {
+                    self.push_zone_prefix(batch, chunk.zone);
+                }
+                batch.styled_row(row)?;
+                if index + 1 == chunk.lines.len() && enabled {
+                    self.push_zone_suffix(batch, chunk.zone);
+                }
+                wrote_any = true;
+            }
         }
         batch.put(RESET_STYLE);
         self.top = self.top.saturating_add(count).min(self.rows - self.height);
+        self.sync_queued_zone_from_live();
         self.repaint_live_rows(batch)
     }
 
@@ -1942,27 +2604,39 @@ impl<W: io::Write> InlineTerminal<W> {
     /// Write the batch. The state it planned is kept whatever happens; on an error the batch is
     /// dropped, not retried, and the next write starts by recovering.
     fn send(&mut self, batch: Batch) -> io::Result<usize> {
-        let total = batch.bytes.len();
-        let mut written = 0;
-        let mut result = Ok(());
-        while written < total {
-            match self.out.write(&batch.bytes[written..]) {
-                Ok(0) => {
-                    result = Err(io::Error::from(io::ErrorKind::WriteZero));
-                    break;
-                }
-                Ok(count) => written += count,
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-                Err(error) => {
-                    result = Err(error);
-                    break;
-                }
+        let has_zone_marks = batch.marks.iter().any(|(_, mark)| mark.is_zone());
+        let mut guard = if has_zone_marks {
+            let Some(prior_zone) = self.link.begin_zone_write() else {
+                return Ok(0);
+            };
+            ZoneWriteGuard::new(&self.link, &mut self.out, prior_zone)
+        } else {
+            if self.link.is_restore_claimed() {
+                return Ok(0);
+            }
+            ZoneWriteGuard::untracked(&self.link, &mut self.out)
+        };
+        let mut result = if self.link.is_restore_claimed() {
+            Ok(())
+        } else {
+            guard.write_batch(&batch)
+        };
+        // Reacquisition sends the reset and then the held output. Retry only the
+        // unaccepted suffix (or the flush), never the probe or the entire queue.
+        if self.released
+            && result
+                .as_ref()
+                .is_err_and(|error| error.kind() == io::ErrorKind::WouldBlock)
+            && !self.link.is_restore_claimed()
+        {
+            let stdout = io::stdout();
+            let mut fds = [PollFd::new(&stdout, PollFlags::OUT)];
+            let timeout = timespec(Duration::from_millis(250));
+            if !stdout.is_terminal() || matches!(poll(&mut fds, Some(&timeout)), Ok(1)) {
+                result = guard.write_batch(&batch);
             }
         }
-        if result.is_ok() && total > 0 {
-            result = self.out.flush();
-        }
-
+        let written = guard.written;
         let mut recovered = false;
         {
             let mut state = self.link.lock();
@@ -1976,12 +2650,14 @@ impl<W: io::Write> InlineTerminal<W> {
                     Mark::OverlayOn => state.overlay_open = true,
                     Mark::OverlayOff => state.overlay_open = false,
                     Mark::Recovered => recovered = true,
+                    Mark::ZoneClosed | Mark::ZonePromptPending | Mark::ZoneOutputOpen => {}
                 }
             }
             state.top = self.top;
             state.placed = self.placed;
             state.anchored = self.anchored;
         }
+        drop(guard);
         if recovered {
             self.dirty = false;
         }
@@ -2472,6 +3148,15 @@ impl TerminalGuard {
 
     /// Re-enter raw mode, before any probe.
     pub fn enter_raw(&self) -> io::Result<()> {
+        // A child can stop terminal output and change the shared file description.
+        // Resume transmission before restoring blocking writes or sending the reset.
+        let stdout = io::stdout();
+        rustix::termios::tcflow(&stdout, rustix::termios::Action::OOn)?;
+        let mut flags = rustix::fs::fcntl_getfl(&stdout)?;
+        if flags.contains(rustix::fs::OFlags::NONBLOCK) != self.stdout_nonblocking {
+            flags.set(rustix::fs::OFlags::NONBLOCK, self.stdout_nonblocking);
+            rustix::fs::fcntl_setfl(&stdout, flags)?;
+        }
         crossterm::terminal::enable_raw_mode()
     }
 }
@@ -2510,6 +3195,7 @@ impl<W: io::Write> InlineTerminal<W> {
         batch.put(RESET_STYLE);
         batch.put(SHOW_CURSOR);
         self.send(batch)?;
+        self.link.lock().flags_pushed = false;
         self.released = true;
         Ok(())
     }
@@ -2522,13 +3208,21 @@ impl<W: io::Write> InlineTerminal<W> {
         if !self.released || self.closed {
             return Ok(());
         }
+        // Invalidate previously probed capabilities before any fallible write so an early
+        // reacquisition error never leaves stale startup capabilities on the terminal or composer.
+        self.caps = TerminalCaps::default();
+        self.status = None;
+        self.bracketed_paste_supported = false;
+        self.link.lock().flags_pushed = false;
         // Refresh this screen's saved cursor before forcing an alternate-screen exit.
         // Some terminals restore it even when the child has already left alternate mode.
-        self.out
-            .write_all(b"\x1b7\x1b[?1049l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l")?;
-        self.out.flush()?;
+        let mut reset = Batch::default();
+        reset.put(b"\x1b7\x1b[?1049l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l");
+        self.send(reset)?;
         let reply = probe().unwrap_or_default();
+        self.caps = reply.caps;
         self.status = reply.status;
+        self.link.lock().flags_pushed = self.caps.keyboard_enhancement;
         let mut batch = Batch::default();
         batch.put(PASTE_ON);
         batch.put(HIDE_CURSOR);
@@ -2562,13 +3256,19 @@ impl<W: io::Write> InlineTerminal<W> {
             self.write_queue(&mut batch)?;
             self.park(&mut batch);
         }
-        self.send(batch)?;
+        if let Err(error) = self.send(batch) {
+            self.caps = TerminalCaps::default();
+            self.status = None;
+            self.bracketed_paste_supported = false;
+            return Err(error);
+        }
         self.released = false;
         if let Some((_, bytes)) = self.held_alert.take() {
             self.out.write_all(&bytes)?;
             self.out.flush()?;
         }
         self.write_seat_record(true)?;
+        self.write_progress_record(true)?;
         Ok(())
     }
 
@@ -2581,10 +3281,14 @@ impl<W: io::Write> InlineTerminal<W> {
         if self.released {
             return Ok(());
         }
-        self.write_seat_record(false)
+        self.write_seat_record(false)?;
+        self.write_progress_record(false)
     }
 
     fn write_seat_record(&mut self, resend: bool) -> io::Result<()> {
+        if !self.status_reporting {
+            return Ok(());
+        }
         let Some((state, support)) = self.last_seat.zip(self.status) else {
             return Ok(());
         };
@@ -2594,13 +3298,70 @@ impl<W: io::Write> InlineTerminal<W> {
         if !resend && self.last_status.as_ref() == Some(&bytes) {
             return Ok(());
         }
-        self.out.write_all(&bytes)?;
         self.link
             .shared
             .status_written
             .store(true, Ordering::SeqCst);
+        if self.link.is_restore_claimed() {
+            self.link
+                .shared
+                .status_written
+                .store(false, Ordering::SeqCst);
+            return Ok(());
+        }
+        let write_result = self.out.write_all(&bytes).and_then(|()| self.out.flush());
+        if self.link.is_restore_claimed() {
+            let _ = self.out.write_all(clear_status_record());
+            let _ = self.out.flush();
+            self.link
+                .shared
+                .status_written
+                .store(false, Ordering::SeqCst);
+            return write_result;
+        }
+        write_result?;
         self.last_status = Some(bytes);
-        self.out.flush()
+        Ok(())
+    }
+
+    fn write_progress_record(&mut self, resend: bool) -> io::Result<()> {
+        if !self.features.tab_progress {
+            return Ok(());
+        }
+        let Some(state) = self.last_seat else {
+            return Ok(());
+        };
+        let bytes = progress_record(state);
+        if self.last_progress.is_none() && bytes == OSC9_PROGRESS_CLEAR {
+            return Ok(());
+        }
+        if !resend && self.last_progress == Some(bytes) {
+            return Ok(());
+        }
+        self.link
+            .shared
+            .progress_written
+            .store(true, Ordering::SeqCst);
+        if self.link.is_restore_claimed() {
+            self.link
+                .shared
+                .progress_written
+                .store(false, Ordering::SeqCst);
+            return Ok(());
+        }
+        let write_result = self.out.write_all(bytes).and_then(|()| self.out.flush());
+        if self.link.is_restore_claimed() {
+            let _ = self.out.write_all(clear_progress_record());
+            let _ = self.out.flush();
+            self.link
+                .shared
+                .progress_written
+                .store(false, Ordering::SeqCst);
+            return write_result;
+        }
+        write_result?;
+        self.last_progress = Some(bytes);
+        Ok(())
     }
 
     /// Re-assert modes and repaint in place, without moving the viewport.
@@ -2670,9 +3431,14 @@ pub fn alert_bytes(text: &str, bell: bool, desktop: bool, in_tmux: bool) -> Vec<
 }
 
 /// Discard child input before probing again, after the caller has re-entered raw mode.
-pub fn probe_reacquire(deadline: Duration) -> io::Result<ProbeReply> {
+pub fn probe_reacquire_full(deadline: Duration) -> io::Result<StartupProbe> {
     rustix::termios::tcflush(io::stdin(), rustix::termios::QueueSelector::IFlush)?;
-    probe_startup(deadline).map_err(|_| io::Error::other("terminal probe failed"))
+    probe_startup_full(deadline).map_err(|_| io::Error::other("terminal probe failed"))
+}
+
+/// Discard child input before probing again, after the caller has re-entered raw mode.
+pub fn probe_reacquire(deadline: Duration) -> io::Result<ProbeReply> {
+    probe_reacquire_full(deadline).map(|full| full.reply)
 }
 
 #[cfg(test)]
@@ -2749,5 +3515,556 @@ mod reacquire_tests {
                 parser.screen().contents()
             );
         }
+    }
+
+    #[test]
+    fn restore_on_panic_clears_progress_even_when_state_mutex_is_held() {
+        let link = RestoreLink::detached();
+        let mut sink = Vec::new();
+        let mut term =
+            InlineTerminal::new(&mut sink, (80, 24), 2, ProbeReply::default(), link.clone())
+                .expect("terminal");
+        term.set_features(TerminalFeatures::resolve(
+            Some("xterm-256color"),
+            false,
+            true,
+        ));
+        term.report_seat(SeatState::Working).expect("working");
+        drop(term);
+
+        // Hold the restore-state mutex so `restore_on_panic` must take the `WouldBlock`
+        // minimal-restore path and still clear OSC 9;4 via the atomic `progress_written` flag.
+        let _held = link.shared.state.lock().expect("lock state");
+        let mut panic_out = Vec::new();
+        assert!(link.restore_on_panic(&mut panic_out));
+        assert!(
+            panic_out
+                .windows(clear_progress_record().len())
+                .any(|w| w == clear_progress_record()),
+            "minimal panic restore must clear OSC 9;4 progress: {panic_out:?}"
+        );
+    }
+
+    #[test]
+    fn restore_on_panic_would_block_publishes_restore_claimed_to_in_flight_progress_writer() {
+        use std::sync::mpsc;
+        use std::thread;
+
+        struct PauseBeforeWrite {
+            stream: Arc<Mutex<Vec<u8>>>,
+            armed: Arc<Mutex<bool>>,
+            entered_tx: Mutex<Option<mpsc::SyncSender<()>>>,
+            resume_rx: Mutex<Option<mpsc::Receiver<()>>>,
+        }
+
+        impl io::Write for PauseBeforeWrite {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                if *self.armed.lock().unwrap() && buf == OSC9_PROGRESS_WORKING {
+                    *self.armed.lock().unwrap() = false;
+                    if let Some(tx) = self.entered_tx.lock().unwrap().take() {
+                        let _ = tx.send(());
+                    }
+                    if let Some(rx) = self.resume_rx.lock().unwrap().take() {
+                        let _ = rx.recv();
+                    }
+                }
+                self.stream.lock().unwrap().extend_from_slice(buf);
+                Ok(buf.len())
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        // Case 1: Panic takes `WouldBlock` (mutex held) while writer is paused BEFORE writing
+        // `working`. Writer emits `working`, observes `restore_claimed`, and emits trailing clear.
+        let stream = Arc::new(Mutex::new(Vec::new()));
+        let armed = Arc::new(Mutex::new(false));
+        let (entered_tx, entered_rx) = mpsc::sync_channel(0);
+        let (resume_tx, resume_rx) = mpsc::sync_channel(0);
+        let link = RestoreLink::detached();
+        let writer = PauseBeforeWrite {
+            stream: Arc::clone(&stream),
+            armed: Arc::clone(&armed),
+            entered_tx: Mutex::new(Some(entered_tx)),
+            resume_rx: Mutex::new(Some(resume_rx)),
+        };
+        let mut term =
+            InlineTerminal::new(writer, (80, 24), 2, ProbeReply::default(), link.clone())
+                .expect("terminal");
+        term.set_features(TerminalFeatures::resolve(
+            Some("xterm-ghostty"),
+            false,
+            true,
+        ));
+        stream.lock().unwrap().clear();
+        *armed.lock().unwrap() = true;
+
+        let panic_link = link.clone();
+        let panic_stream = Arc::clone(&stream);
+        let panic_thread = thread::spawn(move || {
+            entered_rx.recv().expect("writer entered write");
+            // Hold the restore-state mutex so `restore_on_panic` takes the `WouldBlock` fallback!
+            let _held = panic_link.shared.state.lock().expect("hold mutex");
+            let mut panic_bytes = Vec::new();
+            assert!(panic_link.restore_on_panic(&mut panic_bytes));
+            panic_stream.lock().unwrap().extend_from_slice(&panic_bytes);
+            drop(_held);
+            resume_tx.send(()).expect("resume writer");
+        });
+
+        term.report_seat(SeatState::Working)
+            .expect("working during contended panic");
+        panic_thread.join().expect("panic thread");
+        term.restore()
+            .expect("clean teardown after contended panic");
+
+        let combined = stream.lock().unwrap().clone();
+        let last_working = combined
+            .windows(OSC9_PROGRESS_WORKING.len())
+            .rposition(|w| w == OSC9_PROGRESS_WORKING)
+            .expect("working written");
+        let last_clear = combined
+            .windows(OSC9_PROGRESS_CLEAR.len())
+            .rposition(|w| w == OSC9_PROGRESS_CLEAR)
+            .expect("trailing clear must follow working");
+        assert!(
+            last_clear > last_working,
+            "contended panic must never leave tab progress in working state: {combined:?}"
+        );
+
+        // Case 2: Panic takes `WouldBlock` BEFORE `report_seat(Working)` enters `write_all`.
+        // Writer sees `restore_claimed` and suppresses `working` completely.
+        let link2 = RestoreLink::detached();
+        let mut sink2 = Vec::new();
+        let mut term2 = InlineTerminal::new(
+            &mut sink2,
+            (80, 24),
+            2,
+            ProbeReply::default(),
+            link2.clone(),
+        )
+        .expect("terminal");
+        term2.set_features(TerminalFeatures::resolve(
+            Some("xterm-ghostty"),
+            false,
+            true,
+        ));
+        {
+            let _held = link2.shared.state.lock().expect("hold mutex");
+            let mut panic_bytes = Vec::new();
+            assert!(link2.restore_on_panic(&mut panic_bytes));
+        }
+        term2.report_seat(SeatState::Working).expect("suppressed");
+        drop(term2);
+        assert!(
+            !sink2
+                .windows(OSC9_PROGRESS_WORKING.len())
+                .any(|w| w == OSC9_PROGRESS_WORKING),
+            "working must not be emitted after contended panic claimed restore: {sink2:?}"
+        );
+    }
+
+    fn extract_osc133_markers(bytes: &[u8]) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i + 6 <= bytes.len() {
+            if &bytes[i..i + 6] == b"\x1b]133;" {
+                let start = i + 6;
+                if let Some(rel_end) = bytes[start..].iter().position(|&b| b == 0x07) {
+                    out.push(String::from_utf8_lossy(&bytes[start..start + rel_end]).into_owned());
+                    i = start + rel_end + 1;
+                    continue;
+                }
+            }
+            i += 1;
+        }
+        out
+    }
+
+    fn finish_with_failure(reply: bool, short_write: bool, unwind: bool) {
+        struct Sink {
+            link: RestoreLink,
+            bytes: Vec<u8>,
+            armed: bool,
+            short_write: bool,
+            unwind: bool,
+        }
+
+        impl Sink {
+            fn fail(&mut self) -> io::Error {
+                self.armed = false;
+                // Claim restore at the failure site, as the panic hook does before unwind.
+                assert!(self.link.restore_on_panic(&mut self.bytes));
+                assert!(!self.unwind, "injected output panic");
+                io::Error::other("injected output error")
+            }
+        }
+
+        impl Write for Sink {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                if self.armed && self.short_write {
+                    if bytes.starts_with(OSC133_OUTPUT_START) {
+                        self.bytes.extend_from_slice(OSC133_OUTPUT_START);
+                        return Ok(OSC133_OUTPUT_START.len());
+                    }
+                    return Err(self.fail());
+                }
+                self.bytes.extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                if self.armed {
+                    return Err(self.fail());
+                }
+                Ok(())
+            }
+        }
+
+        let link = RestoreLink::detached();
+        let sink = Sink {
+            link: link.clone(),
+            bytes: Vec::new(),
+            armed: false,
+            short_write,
+            unwind,
+        };
+        let mut term = InlineTerminal::new(sink, (80, 24), 3, ProbeReply::default(), link).unwrap();
+        term.set_features(TerminalFeatures::resolve(Some("xterm"), false, true));
+        term.commit_zoned(vec![ZonedLines {
+            zone: ScrollbackZone::Prompt,
+            lines: vec![Line::from("prompt")],
+        }])
+        .unwrap();
+        if reply {
+            term.commit_zoned(vec![ZonedLines {
+                zone: ScrollbackZone::Output,
+                lines: vec![Line::from("reply")],
+            }])
+            .unwrap();
+        }
+        term.out.armed = true;
+        let result =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| term.finish_output_zone(0)));
+        if unwind {
+            assert!(result.is_err());
+        } else {
+            assert!(result.unwrap().is_err());
+        }
+        term.restore().unwrap();
+        let end = if short_write { "D;1" } else { "D;0" };
+        assert_eq!(
+            extract_osc133_markers(&term.out.bytes),
+            ["A", "B", "C", end],
+            "reply={reply} short_write={short_write} unwind={unwind}"
+        );
+    }
+
+    #[test]
+    fn finish_output_zone_flush_error_keeps_the_accepted_end_marker() {
+        for reply in [true, false] {
+            finish_with_failure(reply, false, false);
+        }
+    }
+
+    #[test]
+    fn finish_output_zone_flush_panic_keeps_the_accepted_end_marker() {
+        for reply in [true, false] {
+            finish_with_failure(reply, false, true);
+        }
+    }
+
+    #[test]
+    fn finish_output_zone_short_write_after_start_only_needs_an_interrupted_end() {
+        for unwind in [false, true] {
+            finish_with_failure(false, true, unwind);
+        }
+    }
+
+    #[test]
+    fn panic_during_finish_output_zone_barrier_emits_exactly_one_end_marker() {
+        use std::sync::mpsc;
+        use std::thread;
+
+        #[derive(Clone, Default)]
+        struct SharedBuf(Arc<Mutex<Vec<u8>>>);
+
+        impl io::Write for SharedBuf {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(buf);
+                Ok(buf.len())
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        // Cover both open output zone (`A B C` -> `D;0`) and pending prompt (`A B` -> `C D;0`),
+        // under both uncontended panic restore and mutex-held `WouldBlock` panic fallback.
+        for (with_output, hold_mutex) in
+            [(true, false), (true, true), (false, false), (false, true)]
+        {
+            let link = RestoreLink::detached();
+            let stream = SharedBuf::default();
+            let mut term = InlineTerminal::new(
+                stream.clone(),
+                (80, 24),
+                3,
+                ProbeReply::default(),
+                link.clone(),
+            )
+            .expect("terminal");
+            term.set_features(TerminalFeatures::resolve(
+                Some("xterm-256color"),
+                false,
+                true,
+            ));
+            term.commit_zoned(vec![ZonedLines {
+                zone: ScrollbackZone::Prompt,
+                lines: vec![Line::from("prompt")],
+            }])
+            .expect("prompt");
+            if with_output {
+                term.commit_zoned(vec![ZonedLines {
+                    zone: ScrollbackZone::Output,
+                    lines: vec![Line::from("reply")],
+                }])
+                .expect("output");
+            }
+
+            let (arrived_tx, arrived_rx) = mpsc::sync_channel(0);
+            let (resume_tx, resume_rx) = mpsc::sync_channel(0);
+            term.before_finish_write = Some(Box::new(move || {
+                arrived_tx.send(()).expect("signal barrier");
+                resume_rx.recv().expect("resume after panic");
+            }));
+
+            let panic_link = link.clone();
+            let panic_stream = stream.clone();
+            let panic_thread = thread::spawn(move || {
+                arrived_rx
+                    .recv()
+                    .expect("entered finish_output_zone barrier");
+                let held = hold_mutex.then(|| panic_link.shared.state.lock().expect("hold lock"));
+                let mut panic_bytes = Vec::new();
+                assert!(panic_link.restore_on_panic(&mut panic_bytes));
+                panic_stream
+                    .0
+                    .lock()
+                    .unwrap()
+                    .extend_from_slice(&panic_bytes);
+                drop(held);
+                resume_tx.send(()).expect("release barrier");
+                panic_bytes
+            });
+
+            term.finish_output_zone(0).expect("finish output zone");
+            let panic_bytes = panic_thread.join().expect("panic thread");
+            term.restore().expect("clean teardown after panic");
+
+            assert!(
+                extract_osc133_markers(&panic_bytes).is_empty(),
+                "panic restore must defer OSC 133 close while finish_output_zone holds in-flight ownership (with_output={with_output}, hold_mutex={hold_mutex}): {panic_bytes:?}"
+            );
+            let combined = stream.0.lock().unwrap().clone();
+            assert_eq!(
+                extract_osc133_markers(&combined),
+                vec!["A", "B", "C", "D;0"],
+                "must emit exact balanced turn markers with 1 start and 1 end (with_output={with_output}, hold_mutex={hold_mutex}): {combined:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn panic_during_first_reply_batch_after_prompt_under_would_block_emits_single_zone() {
+        use std::sync::mpsc;
+        use std::thread;
+
+        struct PauseOnOutput {
+            stream: Arc<Mutex<Vec<u8>>>,
+            armed: Arc<Mutex<bool>>,
+            pause_after_write: bool,
+            entered_tx: Mutex<Option<mpsc::SyncSender<()>>>,
+            resume_rx: Mutex<Option<mpsc::Receiver<()>>>,
+        }
+
+        impl io::Write for PauseOnOutput {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                let trigger = *self.armed.lock().unwrap()
+                    && buf
+                        .windows(OSC133_OUTPUT_START.len())
+                        .any(|w| w == OSC133_OUTPUT_START);
+                if trigger && !self.pause_after_write {
+                    *self.armed.lock().unwrap() = false;
+                    if let Some(tx) = self.entered_tx.lock().unwrap().take() {
+                        let _ = tx.send(());
+                    }
+                    if let Some(rx) = self.resume_rx.lock().unwrap().take() {
+                        let _ = rx.recv();
+                    }
+                }
+                self.stream.lock().unwrap().extend_from_slice(buf);
+                if trigger && self.pause_after_write {
+                    *self.armed.lock().unwrap() = false;
+                    if let Some(tx) = self.entered_tx.lock().unwrap().take() {
+                        let _ = tx.send(());
+                    }
+                    if let Some(rx) = self.resume_rx.lock().unwrap().take() {
+                        let _ = rx.recv();
+                    }
+                }
+                Ok(buf.len())
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        for (pause_after_write, hold_mutex) in
+            [(false, false), (true, false), (false, true), (true, true)]
+        {
+            let stream = Arc::new(Mutex::new(Vec::new()));
+            let armed = Arc::new(Mutex::new(false));
+            let (entered_tx, entered_rx) = mpsc::sync_channel(0);
+            let (resume_tx, resume_rx) = mpsc::sync_channel(0);
+            let link = RestoreLink::detached();
+            let writer = PauseOnOutput {
+                stream: Arc::clone(&stream),
+                armed: Arc::clone(&armed),
+                pause_after_write,
+                entered_tx: Mutex::new(Some(entered_tx)),
+                resume_rx: Mutex::new(Some(resume_rx)),
+            };
+            let mut term =
+                InlineTerminal::new(writer, (80, 24), 3, ProbeReply::default(), link.clone())
+                    .expect("terminal");
+            term.set_features(TerminalFeatures::resolve(
+                Some("xterm-ghostty"),
+                false,
+                true,
+            ));
+            // Emit the real preceding prompt (`A B`) first so `zone_state == ZONE_PROMPT_PENDING`.
+            term.commit_zoned(vec![ZonedLines {
+                zone: ScrollbackZone::Prompt,
+                lines: vec![Line::from("prompt")],
+            }])
+            .expect("prompt");
+            *armed.lock().unwrap() = true;
+
+            let panic_link = link.clone();
+            let panic_stream = Arc::clone(&stream);
+            let panic_thread = thread::spawn(move || {
+                entered_rx.recv().expect("writer paused on first output");
+                let held = hold_mutex.then(|| panic_link.shared.state.lock().expect("hold lock"));
+                let mut panic_bytes = Vec::new();
+                assert!(panic_link.restore_on_panic(&mut panic_bytes));
+                panic_stream.lock().unwrap().extend_from_slice(&panic_bytes);
+                drop(held);
+                resume_tx.send(()).expect("resume output batch");
+            });
+
+            term.commit_zoned(vec![ZonedLines {
+                zone: ScrollbackZone::Output,
+                lines: vec![Line::from("first reply")],
+            }])
+            .expect("first reply batch");
+            panic_thread.join().expect("panic thread");
+            term.restore().expect("clean teardown");
+
+            let combined = stream.lock().unwrap().clone();
+            assert_eq!(
+                extract_osc133_markers(&combined),
+                vec!["A", "B", "C", "D;1"],
+                "panic during first reply after A B must emit single balanced zone (pause_after_write={pause_after_write}, hold_mutex={hold_mutex}): {combined:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn reacquire_early_write_error_invalidates_startup_capabilities_and_flags() {
+        struct FailNextWrite {
+            bytes: Arc<Mutex<Vec<u8>>>,
+            fail: Arc<AtomicBool>,
+        }
+
+        impl io::Write for FailNextWrite {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                if self.fail.swap(false, Ordering::SeqCst) {
+                    return Err(io::Error::new(
+                        io::ErrorKind::BrokenPipe,
+                        "simulated early reacquire reset error",
+                    ));
+                }
+                self.bytes.lock().unwrap().extend_from_slice(buf);
+                Ok(buf.len())
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let bytes = Arc::new(Mutex::new(Vec::new()));
+        let fail = Arc::new(AtomicBool::new(false));
+        let link = RestoreLink::detached();
+        let writer = FailNextWrite {
+            bytes: Arc::clone(&bytes),
+            fail: Arc::clone(&fail),
+        };
+        let mut term = InlineTerminal::new(
+            writer,
+            (80, 24),
+            2,
+            ProbeReply {
+                caps: TerminalCaps {
+                    synchronized_output: true,
+                    keyboard_enhancement: true,
+                },
+                cursor: Some((0, 23)),
+                ..ProbeReply::default()
+            },
+            link.clone(),
+        )
+        .expect("terminal");
+        term.set_bracketed_paste_supported(true);
+        assert!(term.caps().keyboard_enhancement);
+        assert!(term.bracketed_paste_active());
+        assert!(link.lock().flags_pushed);
+
+        term.release().expect("release");
+        assert!(term.is_released());
+        assert!(!link.lock().flags_pushed);
+        bytes.lock().unwrap().clear();
+
+        // Fail the initial reset write inside `reacquire`, before the probe closure can run.
+        fail.store(true, Ordering::SeqCst);
+        let mut probe_calls = 0usize;
+        let err = term
+            .reacquire(&mut || {
+                probe_calls += 1;
+                Ok(ProbeReply::default())
+            })
+            .expect_err("initial reset write error must propagate");
+        assert_eq!(err.kind(), io::ErrorKind::BrokenPipe);
+        assert_eq!(probe_calls, 0, "probe must not run after reset write error");
+        assert!(
+            !term.caps().keyboard_enhancement,
+            "stale startup keyboard_enhancement must be invalidated before initial reset write"
+        );
+        assert!(!term.caps().synchronized_output);
+        assert!(!term.bracketed_paste_active());
+        assert!(term.is_released());
+        assert!(!link.lock().flags_pushed);
+
+        term.restore().expect("restore after failed reacquire");
+        let restored = bytes.lock().unwrap().clone();
+        assert!(
+            !restored.windows(FLAGS_POP.len()).any(|w| w == FLAGS_POP),
+            "restore after failed reacquire must not emit duplicate FLAGS_POP: {restored:?}"
+        );
     }
 }

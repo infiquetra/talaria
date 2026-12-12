@@ -150,6 +150,10 @@ mod model_picker_render;
 mod model_roles_render;
 #[path = "integration/no_blink.rs"]
 mod no_blink;
+#[path = "integration/osc133_scrollback.rs"]
+mod osc133_scrollback;
+#[path = "integration/osc9_progress.rs"]
+mod osc9_progress;
 #[path = "integration/overlay.rs"]
 mod overlay;
 #[path = "integration/overlay_cursor.rs"]
@@ -220,6 +224,8 @@ mod settings_render;
 mod shared_text_seam;
 #[path = "integration/side_render.rs"]
 mod side_render;
+#[path = "integration/startup_cockpit.rs"]
+mod startup_cockpit;
 #[path = "integration/status_approvals.rs"]
 mod status_approvals;
 #[path = "integration/status_command.rs"]

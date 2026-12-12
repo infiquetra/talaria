@@ -35,8 +35,8 @@ const MASKED_KINDS: [(&str, MaskedKind); 4] = [
     ("vault.unlock_prompt", MaskedKind::VaultUnlockPrompt),
 ];
 
-/// The twelve kinds that are refused at once, written out by hand.
-const REFUSED_KINDS: [&str; 12] = [
+/// The sixteen kinds that are refused at once, written out by hand.
+const REFUSED_KINDS: [&str; 16] = [
     "vault.save_login",
     "terminal.read",
     "setup_beat",
@@ -49,6 +49,10 @@ const REFUSED_KINDS: [&str; 12] = [
     "display.install.sudo",
     "clarify",
     "approval",
+    "device.authorize",
+    "device.cancel",
+    "device.exec",
+    "device.release",
 ];
 
 const ELSEWHERE: &str = "answered elsewhere or timed out";
@@ -299,7 +303,7 @@ fn open_target(service: &PromptService, id: &str) -> talaria_app::prompts::LiveM
 // ---------------------------------------------------------------------------------------------
 
 #[tokio::test]
-async fn sixteen_kinds_match_pinned_contract() {
+async fn twenty_kinds_match_pinned_contract() {
     let mut expected: Vec<String> = MASKED_KINDS
         .iter()
         .map(|(kind, _)| (*kind).to_owned())
@@ -308,13 +312,13 @@ async fn sixteen_kinds_match_pinned_contract() {
     expected.sort();
     let mut unique = expected.clone();
     unique.dedup();
-    assert_eq!(unique.len(), 16, "the hand-written lists overlap");
+    assert_eq!(unique.len(), 20, "the hand-written lists overlap");
 
     let mut from_contract = contract_server_request_kinds();
     from_contract.sort();
     assert_eq!(
         from_contract, expected,
-        "the vendored contract lists a kind that is not in the masked four and refused twelve, or \
+        "the vendored contract lists a kind that is not in the masked four and refused sixteen, or \
          the other way round"
     );
 
@@ -413,9 +417,9 @@ async fn each_kind_is_answered_or_shown_within_100ms() {
         rig.mock
             .no_new_frames_within(Duration::from_millis(100))
             .await,
-        "the client wrote something more than the twelve refusals"
+        "the client wrote something more than the sixteen refusals"
     );
-    assert_eq!(rig.mock.answers().len(), 12, "one answer per refused kind");
+    assert_eq!(rig.mock.answers().len(), 16, "one answer per refused kind");
     for id in &masked {
         assert!(
             rig.mock.answers_for(id).is_empty(),
@@ -1237,4 +1241,53 @@ async fn stale_masked_target_writes_nothing() {
         .expect("the original card stays answerable");
     let answer = rig.mock.wait_for_answer(&id, 0).await;
     assert_eq!(answer.params["value"], json!("typed-for-the-card"));
+}
+
+#[tokio::test]
+async fn device_exec_answers_method_not_found_and_starts_no_process() {
+    let mut rig = Rig::new().await;
+    let marker = std::env::temp_dir().join(format!(
+        "talaria-device-exec-must-not-run-{}.marker",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&marker);
+
+    let command = format!("touch '{}'", marker.display());
+    let (id, notices) = rig
+        .offer(
+            "device.exec",
+            json!({
+                "device_id": "dev-1",
+                "exec_id": "exec-1",
+                "grant": "grant-1",
+                "command": command,
+            }),
+        )
+        .await;
+
+    let answer = rig.mock.wait_for_answer(&id, 0).await;
+    assert!(
+        answer.is_error,
+        "device.exec must be answered with an error"
+    );
+    assert_eq!(answer.params["code"], json!(-32601));
+    assert_eq!(
+        answer.params["message"],
+        json!(refusal_message("device.exec"))
+    );
+    assert_eq!(texts(&notices), [refusal_notice("device.exec").as_str()]);
+    assert!(
+        rig.service.masked_requests().is_empty(),
+        "device.exec must not open a prompt card"
+    );
+    assert!(
+        rig.mock
+            .no_new_frames_within(Duration::from_millis(100))
+            .await,
+        "device.exec must write only the single -32601 refusal"
+    );
+    assert!(
+        !marker.exists(),
+        "device.exec must never start a local process"
+    );
 }

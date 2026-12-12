@@ -34,7 +34,7 @@ On local terminal bracketed paste into an empty composer, Talaria natively recog
 
 A draft that started as plain prompt text from a wrapped paste stays literal through edits, including deleting every character, pasting another envelope, or using Vim undo. To run a wrapped slash command after emptying a literal draft, press Ctrl+C first. Submitting or clearing the draft also ends the editing session. History navigation restores the selected entry's submission policy.
 
-A fast burst of typed characters is a different path. The third character within 8 milliseconds of the one before starts a burst. The same 8 milliseconds of quiet flushes the burst. An Enter less than 120 milliseconds after the last burst event inserts a newline instead of submitting. A tool that types characters must wait until that window has passed before it sends Enter.
+The [terminal paste setting](configuration.md#terminal) controls how Talaria handles rapidly typed characters. By default, Talaria skips burst detection when both keyboard disambiguation and bracketed paste are active. When detection is active, three characters at most 8 milliseconds apart start a burst. After 8 milliseconds of quiet, Talaria inserts the buffered text. A tool that types characters must wait at least 120 milliseconds after the last burst event before sending Enter, or Enter inserts a newline.
 
 `hc send` is the paste path, not the burst path.
 
@@ -52,7 +52,9 @@ While a card is showing and the composer is empty, keys go to the card. The comp
 
 For the first 250 milliseconds after the card focuses, a key is taken and does not answer, except Ctrl+C. In the main session, while a turn is running, Ctrl+C on an approval card denies the approval when deny is one of the options, and then interrupts the turn. Talaria sends the denial first and the interrupt second. When deny is not offered, Ctrl+C interrupts the turn and sends no denial. In the fleet view, Ctrl+C does not reach the card. It goes back to the list, or it closes the view.
 
-After that pause, with the note field closed, the key `1` chooses the first option and sends it, `2` the second, and so on through `9` while that option exists. Enter confirms the highlighted option. The first option starts highlighted. Up and Down move the highlight. Esc sends `deny` when deny is one of the options. When deny is not offered, Esc closes the card without an answer. When the note field is open, Esc closes the note field and sends no answer. Tab opens the note field. Enter then confirms the highlighted option and includes the note when the note is not blank.
+After that pause, with the note field closed, the key `1` chooses the first option and sends it, `2` the second, and so on through `9` while that option exists. Enter confirms the highlighted option. A permanent approval never starts highlighted. If it is the only option, select it explicitly. Up and Down move the highlight. Esc sends `deny` when deny is one of the options. When deny is not offered, Esc closes the card without an answer. When the note field is open, Esc closes the note field and sends no answer. Tab opens the note field. Enter then confirms the highlighted option and includes the note when the note is not blank.
+
+If the card asks you to resize the window, make room for the approval choices before confirming. The seat file withholds shortcuts until the card has room to display the required rows.
 
 From outside, press those keys with `hc keys`. That command presses named keys. Its help lists `enter`, `esc`, `up`, `tab`, `ctrl+c`, and a single character such as `a`. An approval digit is that same kind of name.
 

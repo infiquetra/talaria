@@ -73,7 +73,9 @@ use talaria_tui::background::{BackgroundSection, BackgroundTheme, ProcessesView}
 use talaria_tui::checklist::{
     ChecklistSection, ChecklistStyle, PANEL_MAX_ROWS, SHORT_TERMINAL_ROWS, committed_block_lines,
 };
-use talaria_tui::composer::{Composer, ComposerContext, ComposerOutcome, VimMode, clean_text};
+use talaria_tui::composer::{
+    Composer, ComposerContext, ComposerOutcome, PasteBurstMode, VimMode, clean_text,
+};
 use talaria_tui::context_view::{
     CompactingSection, compact_block, context_block, error_block, notice_block, prebuild_block,
     usage_block,
@@ -120,8 +122,9 @@ use talaria_tui::subagents::{
     AgentsPanel, PanelHeader, PanelMode, SubagentDock, SubagentStyle, TailView, batch_block_lines,
 };
 use talaria_tui::terminal::{
-    InlineTerminal, InputThread, TerminalError, TerminalGuard, flight_cast_output,
-    flight_cast_scrollback, probe_startup, spawn_input, terminal_size,
+    InlineTerminal, InputThread, ScrollbackZone, TerminalError, TerminalFeatures, TerminalGuard,
+    ZonedLines, flight_cast_output, flight_cast_scrollback, probe_startup_full, spawn_input,
+    terminal_size,
 };
 use talaria_tui::theme::cells::{
     ReasoningClock, ThemedCells, reasoning_collapses, reasoning_summary_lines, themed_cell_id,
@@ -285,7 +288,11 @@ impl ScreenFlight {
         self.writer.enqueue(event)
     }
 
-    fn keyframe(&self, terminal: &InlineTerminal<Stdout>, reason: &'static str) -> Option<u64> {
+    fn keyframe<W: io::Write>(
+        &self,
+        terminal: &InlineTerminal<W>,
+        reason: &'static str,
+    ) -> Option<u64> {
         if !self.snapshots {
             return None;
         }
@@ -480,9 +487,10 @@ fn memory_footer_key(label: &str) -> Option<talaria_core::memory::MemoryKey> {
 
 /// The terminal side of the loop: the inline terminal, the composer, the prompt cards and the
 /// status line.
-pub struct TuiScreen {
+pub struct TuiScreen<W: io::Write = Stdout> {
     flight: Option<ScreenFlight>,
     workspace_history: Vec<WorkspaceCommit>,
+    workspace_private_visible: bool,
     menu: talaria_tui::workspace::menu::MenuState,
     workspace_source_epoch: u64,
     workspace_committed_cells: usize,
@@ -493,20 +501,22 @@ pub struct TuiScreen {
     cron_gate: talaria_tui::cron::CronFrameGate,
     cron_history_focused: bool,
     cron_dirty: bool,
-    guard: TerminalGuard,
+    guard: Option<TerminalGuard>,
     input: Option<InputThread>,
     history: PromptHistory,
     search: Option<HistorySearch>,
     config: config::Config,
+    remote_name: Option<String>,
     folder: std::path::PathBuf,
     pane: PaneReport,
     report_session: Option<(String, String)>,
     seat_sidecar: Option<talaria_app::herdr::SeatSidecar>,
     expected: Arc<AtomicBool>,
     released: Arc<AtomicBool>,
+    editor_failure: Option<Outcome>,
     continued: Arc<AtomicBool>,
     compact_started: bool,
-    terminal: InlineTerminal<Stdout>,
+    terminal: InlineTerminal<W>,
     composer: Composer,
     prompts: PromptStack,
     question_rows: Option<talaria_tui::prompts::QuestionRows>,
@@ -543,6 +553,11 @@ pub struct TuiScreen {
     captured: HashMap<CellId, Arc<Theme>>,
     /// How much of the streaming reply is already in scrollback.
     replies: ReplyCommits,
+    /// Tracks the active `OSC 133` semantic turn zone across prompt admission, running turns,
+    /// overlays, and completion outcomes.
+    turn_zone: TurnZoneTracker,
+    /// Whether `TMUX` was set at startup (read once so alerts and markers avoid per-call env reads).
+    in_tmux: bool,
     /// What finished rows are committed with.
     in_force: InForce,
     /// The checklist's styles: the same choice of colour the Markdown renderer makes.
@@ -1572,6 +1587,9 @@ enum WorkspaceCommit {
     /// timed. The time is kept here because a later session reuses the cell's id.
     Cell(Box<Cell>, Option<Duration>),
     Lines(Vec<Line<'static>>),
+    /// Local display-only lines (such as `/permissions log`) visible in the workspace
+    /// transcript, never recorded to flight cast or screen snapshots.
+    UnrecordedLines(Vec<Line<'static>>),
 }
 
 /// The workspace's one row for each reasoning block that `display` collapses, by entry
@@ -1597,7 +1615,7 @@ fn workspace_reasoning_rows(
         .iter()
         .map(|entry| match entry {
             WorkspaceCommit::Cell(cell, took) => row(cell, *took),
-            WorkspaceCommit::Lines(_) => None,
+            WorkspaceCommit::Lines(_) | WorkspaceCommit::UnrecordedLines(_) => None,
         })
         .chain(live.iter().map(|cell| {
             let took = match cell {
@@ -1621,7 +1639,9 @@ fn workspace_entries<'a>(
         .iter()
         .map(|entry| match entry {
             WorkspaceCommit::Cell(cell, _) => TranscriptEntry::Cell(cell),
-            WorkspaceCommit::Lines(lines) => TranscriptEntry::Lines(lines),
+            WorkspaceCommit::Lines(lines) | WorkspaceCommit::UnrecordedLines(lines) => {
+                TranscriptEntry::Lines(lines)
+            }
         })
         .chain(live.iter().map(TranscriptEntry::Cell))
         .zip(rows)
@@ -1681,7 +1701,7 @@ fn sync_peek_cards(
 ) {
     let open: Vec<&PromptCell> = frame.state.open_prompts().collect();
     stack.set_gateway(frame.key.profile.as_str(), frame.gateway_host.as_deref());
-    stack.sync(
+    stack.sync_restored(
         Some(frame.key.session_id.as_str()),
         &open,
         &masked_views(&frame.masked),
@@ -1901,7 +1921,228 @@ fn approvals_segment(segment: &ApprovalSegmentText) -> ApprovalsSegment {
     }
 }
 
-impl TuiScreen {
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum TurnZonePhase {
+    /// No active turn or pending prompt. Standalone notices classify as `ScrollbackZone::Plain`.
+    #[default]
+    Idle,
+    /// A user prompt was committed and its turn has not yet entered `Running` or finished.
+    /// `TurnState::Idle` or the previous turn's `TurnState::Finished` must not close it yet.
+    PromptSubmitted,
+    /// A submitted prompt failed before the turn started (`Event::SubmitFailed` error notice).
+    SubmitFailed,
+    /// The turn entered `Running` (or resumed history committed output rows) and closes with the
+    /// turn's exit code once committed and finished.
+    Active,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct TurnZoneTracker {
+    phase: TurnZonePhase,
+    /// Deferred exit code recorded when `report_seat` signals turn end before the turn's final
+    /// cells commit. Applied to the ending turn's final rows (or on draw / next turn start when
+    /// the turn produced no trailing rows) so every turn closes once with its true exit code.
+    pending_exit: Option<u8>,
+}
+
+impl TurnZoneTracker {
+    fn in_turn(&self) -> bool {
+        self.phase != TurnZonePhase::Idle || self.pending_exit.is_some()
+    }
+
+    fn pending_exit(&self) -> Option<u8> {
+        self.pending_exit
+    }
+
+    fn take_pending_exit(&mut self) -> Option<u8> {
+        let code = self.pending_exit.take()?;
+        self.phase = TurnZonePhase::Idle;
+        Some(code)
+    }
+
+    fn on_committed_cells(&mut self, cells: &[Cell], chunks: &[ZonedLines]) {
+        let last_zone = chunks
+            .iter()
+            .rev()
+            .map(|chunk| chunk.zone)
+            .find(|zone| *zone != ScrollbackZone::Plain);
+        match last_zone {
+            Some(ScrollbackZone::Prompt) => {
+                self.phase = TurnZonePhase::PromptSubmitted;
+                self.pending_exit = None;
+            }
+            Some(ScrollbackZone::Output) => {
+                let error_notice_only = !cells.is_empty()
+                    && cells.iter().all(|cell| {
+                        matches!(
+                            cell,
+                            Cell::Notice(notice) if notice.kind == talaria_core::session::NoticeKind::Error
+                        )
+                    });
+                if self.phase == TurnZonePhase::PromptSubmitted && error_notice_only {
+                    self.phase = TurnZonePhase::SubmitFailed;
+                } else {
+                    self.phase = TurnZonePhase::Active;
+                }
+            }
+            Some(ScrollbackZone::OutputEnd { .. }) => {
+                self.phase = TurnZonePhase::Idle;
+                self.pending_exit = None;
+            }
+            Some(ScrollbackZone::Plain) | None => {}
+        }
+    }
+
+    fn on_closed_block_output(&mut self) {
+        self.phase = TurnZonePhase::Active;
+    }
+
+    fn on_seat_state(&mut self, seat: SeatState) -> Option<u8> {
+        match seat {
+            SeatState::Working => {
+                let previous = self.pending_exit.take();
+                self.phase = TurnZonePhase::Active;
+                previous
+            }
+            SeatState::Blocked(_) => {
+                if matches!(
+                    self.phase,
+                    TurnZonePhase::Idle | TurnZonePhase::PromptSubmitted
+                ) {
+                    self.phase = TurnZonePhase::Active;
+                }
+                None
+            }
+            SeatState::Done => {
+                if self.phase != TurnZonePhase::Idle {
+                    self.pending_exit = Some(0);
+                }
+                None
+            }
+            SeatState::Error => {
+                if matches!(
+                    self.phase,
+                    TurnZonePhase::Active
+                        | TurnZonePhase::PromptSubmitted
+                        | TurnZonePhase::SubmitFailed
+                ) {
+                    self.pending_exit = Some(1);
+                }
+                None
+            }
+            SeatState::Idle => {
+                if self.phase == TurnZonePhase::Active {
+                    self.pending_exit = Some(1);
+                }
+                None
+            }
+        }
+    }
+
+    fn on_draw_state(&mut self, state: &SessionState, partial_reply: bool) -> Option<u8> {
+        if matches!(state.turn(), talaria_core::session::TurnState::Running) {
+            let previous = if !partial_reply {
+                self.pending_exit.take()
+            } else {
+                None
+            };
+            self.phase = TurnZonePhase::Active;
+            return previous;
+        }
+        if state.commit_cursor() < state.cells().len() || partial_reply {
+            return None;
+        }
+        if let Some(code) = self.pending_exit.take() {
+            self.phase = TurnZonePhase::Idle;
+            return Some(code);
+        }
+        match self.phase {
+            TurnZonePhase::Idle | TurnZonePhase::PromptSubmitted => None,
+            TurnZonePhase::SubmitFailed => {
+                self.phase = TurnZonePhase::Idle;
+                Some(1)
+            }
+            TurnZonePhase::Active => match state.turn() {
+                talaria_core::session::TurnState::Finished(
+                    talaria_core::session::TurnOutcome::Completed,
+                )
+                | talaria_core::session::TurnState::Idle => {
+                    self.phase = TurnZonePhase::Idle;
+                    Some(0)
+                }
+                talaria_core::session::TurnState::Finished(
+                    talaria_core::session::TurnOutcome::Failed
+                    | talaria_core::session::TurnOutcome::Interrupted,
+                ) => {
+                    self.phase = TurnZonePhase::Idle;
+                    Some(1)
+                }
+                talaria_core::session::TurnState::Running => None,
+            },
+        }
+    }
+
+    fn on_state_replaced(&mut self) {
+        self.phase = TurnZonePhase::Idle;
+        self.pending_exit = None;
+    }
+}
+
+/// Plan semantic scrollback chunks for newly final `cells`, consuming any deferred turn outcome on
+/// the ending turn's final rows so ordinary replies emit one `C ... D;<code>` zone and a queued
+/// successor prompt never closes a failed preceding turn with an implicit zero.
+fn plan_committed_zoned_chunks(
+    cells: &[Cell],
+    render: &dyn CellLines,
+    width: u16,
+    replies: &mut ReplyCommits,
+    turn_zone: &mut TurnZoneTracker,
+) -> (Option<u8>, Vec<ZonedLines>) {
+    let mut pre_finish = None;
+    let mut chunks = Vec::new();
+    let mut remaining = cells;
+
+    if let Some(exit_code) = turn_zone.pending_exit()
+        && let Some(user_pos) = remaining
+            .iter()
+            .position(|cell| matches!(cell, Cell::User(_)))
+    {
+        if user_pos == 0 {
+            pre_finish = turn_zone.take_pending_exit();
+        } else {
+            let head = &remaining[..user_pos];
+            let mut in_turn = turn_zone.in_turn();
+            let head_chunks =
+                replies.final_lines_zoned(head, render, width, &mut in_turn, Some(exit_code));
+            turn_zone.on_committed_cells(head, &head_chunks);
+            chunks.extend(head_chunks);
+            if let Some(code) = turn_zone.take_pending_exit() {
+                chunks.push(ZonedLines {
+                    zone: ScrollbackZone::OutputEnd { exit_code: code },
+                    lines: Vec::new(),
+                });
+            }
+            remaining = &remaining[user_pos..];
+        }
+    }
+
+    if !remaining.is_empty() {
+        let final_exit = turn_zone.pending_exit();
+        let mut in_turn = turn_zone.in_turn();
+        let tail_chunks =
+            replies.final_lines_zoned(remaining, render, width, &mut in_turn, final_exit);
+        turn_zone.on_committed_cells(remaining, &tail_chunks);
+        chunks.extend(tail_chunks);
+    }
+
+    (pre_finish, chunks)
+}
+
+fn env_multiplexer_present(tmux: Option<&std::ffi::OsStr>, sty: Option<&std::ffi::OsStr>) -> bool {
+    tmux.is_some() || sty.is_some()
+}
+
+impl<W: io::Write> TuiScreen<W> {
     fn commit_workspace_lines(&mut self, lines: Vec<Line<'static>>) {
         if !lines.is_empty() {
             self.workspace_history
@@ -1911,18 +2152,44 @@ impl TuiScreen {
     }
 
     fn commit_terminal_lines(&mut self, lines: Vec<Line<'static>>) {
+        if lines.is_empty() {
+            return;
+        }
+        self.commit_terminal_zoned(vec![ZonedLines {
+            zone: ScrollbackZone::Plain,
+            lines,
+        }]);
+    }
+
+    fn commit_terminal_zoned(&mut self, chunks: Vec<ZonedLines>) {
+        if chunks.is_empty() {
+            return;
+        }
         let cast = self.flight.as_ref().and_then(|flight| {
+            let flat: Vec<Line<'static>> = chunks
+                .iter()
+                .flat_map(|chunk| chunk.lines.iter().cloned())
+                .collect();
             (flight.cast
-                && !lines.is_empty()
+                && !flat.is_empty()
                 && !flight.private_submission
                 && !hermes_client::record::flight_content_hidden())
-            .then(|| flight_cast_scrollback(&lines, self.rows))
+            .then(|| flight_cast_scrollback(&flat, self.rows))
         });
-        if self.terminal.commit_lines(lines).is_ok()
+        if self.terminal.commit_zoned(chunks).is_ok()
             && let (Some(flight), Some(cast)) = (&mut self.flight, cast)
         {
             flight.record(FlightEvent::new("screen.output"), Some(cast));
             flight.last_cast = None;
+        }
+    }
+
+    fn finish_turn_zone_if_done(&mut self, state: &SessionState) {
+        if let Some(exit_code) = self
+            .turn_zone
+            .on_draw_state(state, self.replies.is_partial())
+        {
+            let _ = self.terminal.finish_output_zone(exit_code);
         }
     }
 
@@ -2003,14 +2270,14 @@ impl TuiScreen {
             && view.rewind.is_none()
             && self.search.is_none()
             && !self.selector_takes_keys(view)
-            && self.prompts.section().is_none()
+            && !self.prompts.has_cards()
             && self.composer.is_empty()
     }
 
     fn plan_takes_keys(&self, view: &View<'_>) -> bool {
         view.hivecode_plan.is_some()
             && matches!(self.overlay, Overlay::Live | Overlay::HivecodePlan)
-            && self.prompts.section().is_none()
+            && !self.prompts.has_cards()
             && view.masked.is_empty()
             && !view.state.is_some_and(|state| {
                 state.open_prompts().any(|prompt| {
@@ -2028,7 +2295,7 @@ impl TuiScreen {
     fn selector_takes_keys(&self, view: &View<'_>) -> bool {
         (view.choice.is_some() || view.effort_scale.is_some())
             && self.search.is_none()
-            && self.prompts.section().is_none()
+            && !self.prompts.has_cards()
     }
 
     /// An open mention list takes completion keys, including Esc, at the active word.
@@ -2068,7 +2335,7 @@ impl TuiScreen {
             || view.rewind.is_some()
             || self.selector_takes_keys(view);
         talaria_core::seat_status::CardKeyInputs {
-            card_shown: self.prompts.section().is_some(),
+            card_shown: self.prompts.has_cards(),
             draft_present: !self.composer.is_empty(),
             released: self.terminal.is_released(),
             view_open,
@@ -2091,6 +2358,45 @@ impl TuiScreen {
                 .is_none_or(|mode| mode == VimMode::Normal)
     }
 
+    fn startup_cockpit(&self, view: &View<'_>) -> talaria_tui::live::StartupCockpit {
+        let link = match view.link {
+            LinkView::Connecting => talaria_tui::live::CockpitLink::Connecting,
+            LinkView::Connected => talaria_tui::live::CockpitLink::Connected,
+            LinkView::Reconnecting => talaria_tui::live::CockpitLink::Reconnecting,
+            LinkView::Failed | LinkView::Closed => talaria_tui::live::CockpitLink::Disconnected,
+        };
+        let target = if view.menu_remote_gateway {
+            talaria_tui::live::CockpitTarget::Remote {
+                name: self.remote_name.clone(),
+                host: view.gateway_host.map(str::to_owned),
+            }
+        } else {
+            talaria_tui::live::CockpitTarget::Local
+        };
+        let working_dir = view
+            .folder
+            .and_then(|folder| folder.cwd.clone())
+            .or_else(|| Some(view.launch_folder.to_string_lossy().into_owned()));
+        let branch = view.folder.and_then(|folder| folder.branch.clone());
+        let (fleet_waiting, fleet_working) =
+            cockpit_fleet_counts(view.fleet_snapshot.map(|snapshot| &snapshot.counts));
+        talaria_tui::live::StartupCockpit {
+            talaria_version: Some(env!("CARGO_PKG_VERSION").to_owned()),
+            link,
+            target,
+            profile: (!view.profile.trim().is_empty()).then(|| view.profile.to_owned()),
+            hermes_version: view.gateway_version.map(str::to_owned),
+            model: view.model.map(str::to_owned),
+            effort: view.effort.map(str::to_owned),
+            working_dir,
+            home_dir: self.inputs.home_dir.clone(),
+            branch,
+            authenticated_providers: view.authenticated_providers,
+            fleet_waiting,
+            fleet_working,
+        }
+    }
+
     /// No menu, panel, selector, search, card, confirmation, queue selection, list or overlay
     /// takes the next key before the composer does.
     fn composer_gets_keys(&self, view: &View<'_>) -> bool {
@@ -2098,7 +2404,7 @@ impl TuiScreen {
             && view.layout.panel != talaria_core::layout::PanelVisibility::OverlayOpen
             && !self.selector_takes_keys(view)
             && self.search.is_none()
-            && (self.prompts.section().is_none() || !self.composer.is_empty())
+            && (!self.prompts.has_cards() || !self.composer.is_empty())
             && !self.confirmation_takes_keys(view)
             && !queue_takes_keys(view)
             && !view.palette.open
@@ -2760,6 +3066,8 @@ impl TuiScreen {
             .unwrap_or_default();
         self.prompts.set_usage_limit(view.usage_limit.cloned());
         self.prompts.set_corrections(&view.corrections);
+        self.prompts.set_replayed_prompts(view.replayed_prompts);
+        self.prompts.follow_source(view.source_epoch);
         self.prompts.sync(
             view.session_id,
             &open,
@@ -2777,6 +3085,8 @@ impl TuiScreen {
         let session = open.first().map(|prompt| prompt.key.session_id.as_str());
         self.configure_prompts
             .set_gateway(view.profile, view.gateway_host);
+        self.configure_prompts
+            .set_replayed_prompts(view.replayed_prompts);
         self.configure_prompts.sync(session, &open, &[], true, now);
     }
 
@@ -3137,7 +3447,7 @@ impl TuiScreen {
                 "work_panel"
             }
             _ if self.search.is_some() => "history_search",
-            _ if self.composer.is_empty() && self.prompts.section().is_some() => "prompt",
+            _ if self.composer.is_empty() && self.prompts.has_cards() => "prompt",
             _ if self.confirmation_takes_keys(view) => "confirmation",
             _ if self.selector_takes_keys(view) => "selector",
             _ if view.palette.open => "palette",
@@ -3662,7 +3972,7 @@ impl TuiScreen {
                         )))];
                     }
                     if configure.phase == ConfigurePhase::Question
-                        && self.configure_prompts.section().is_some()
+                        && self.configure_prompts.has_cards()
                     {
                         let actions = Self::configure_prompt_actions(
                             self.configure_prompts.handle_key(key, now),
@@ -4002,7 +4312,7 @@ impl TuiScreen {
                 }
                 let focus = if self.search.is_some() {
                     talaria_tui::comfort_route::Focus::Search
-                } else if self.composer.is_empty() && self.prompts.section().is_some() {
+                } else if self.composer.is_empty() && self.prompts.has_cards() {
                     talaria_tui::comfort_route::Focus::Card
                 } else {
                     talaria_tui::comfort_route::Focus::Composer
@@ -4304,7 +4614,7 @@ impl TuiScreen {
                         return Vec::new();
                     }
                     if configure.phase == ConfigurePhase::Question
-                        && self.configure_prompts.section().is_some()
+                        && self.configure_prompts.has_cards()
                     {
                         return Self::configure_prompt_actions(
                             self.configure_prompts.handle_paste(&text, now),
@@ -4651,7 +4961,7 @@ fn transcript_tool_renderer(
     .in_conversation()
 }
 
-impl TuiScreen {
+impl<W: io::Write> TuiScreen<W> {
     fn pointer_input(
         &mut self,
         mouse: crossterm::event::MouseEvent,
@@ -4968,6 +5278,7 @@ impl TuiScreen {
         }
         let _ = self.terminal.open_overlay();
         self.transcript_overlay_open = true;
+        self.workspace_private_visible = false;
         let width = self.terminal.screen_area().width;
         let details = transcript.pager.details();
         let renderer = transcript_tool_renderer(details, width, self.color, &self.theme);
@@ -4981,7 +5292,7 @@ impl TuiScreen {
     }
 }
 
-impl ComposerDeadline for TuiScreen {
+impl<W: io::Write> ComposerDeadline for TuiScreen<W> {
     fn tick(&mut self, now: Instant) {
         if let Some(dialog) = self.launch_dialog.as_mut() {
             dialog.tick(now);
@@ -5004,7 +5315,7 @@ impl ComposerDeadline for TuiScreen {
     }
 }
 
-impl StatusHost for TuiScreen {
+impl<W: io::Write> StatusHost for TuiScreen<W> {
     fn on_tick(&mut self, now: Instant) {
         let (Some(service), Some(document)) = (
             self.status.as_mut(),
@@ -5059,7 +5370,7 @@ impl StatusHost for TuiScreen {
     }
 }
 
-impl Screen for TuiScreen {
+impl<W: io::Write> Screen for TuiScreen<W> {
     fn flight_overlay(&self) -> &'static str {
         self.flight
             .as_ref()
@@ -5110,11 +5421,14 @@ impl Screen for TuiScreen {
             flight.drawn_overlay = surface;
         }
         flight.incognito |= self.composer.text().starts_with(' ');
-        // Settings may deliberately reveal a stored credential in the visible inspector.
+        // Settings may deliberately reveal a stored credential in the visible inspector, and a
+        // workspace frame that currently draws unrecorded local output (such as `/permissions log`)
+        // must never be captured into cast frames or screen snapshots.
         flight.private_frame = masked
             || view.settings.is_some()
             || flight.incognito
             || flight.private_submission
+            || self.workspace_private_visible
             || hermes_client::record::flight_content_hidden();
         for reason in std::mem::take(&mut flight.milestones) {
             flight.keyframe(&self.terminal, reason);
@@ -5145,6 +5459,8 @@ impl Screen for TuiScreen {
     }
     fn seat_reporting(&self) -> bool {
         self.config.herdr.report_state
+            || self.terminal.features().tab_progress
+            || self.terminal.features().semantic_prompts
     }
     fn menu_bar(&self) -> bool {
         self.config.ui.menu_bar
@@ -5172,10 +5488,15 @@ impl Screen for TuiScreen {
                 reasoning: self.reasoning,
                 reasoning_clock: Some((&self.reasoning_clock, Instant::now())),
             };
-            let lines = self
+            if let Some(cut_off) = self
                 .replies
-                .replaced(&render, self.terminal.viewport().width);
-            self.commit_terminal_lines(lines);
+                .replaced_zoned(&render, self.terminal.viewport().width)
+            {
+                self.commit_terminal_zoned(vec![cut_off]);
+            } else {
+                let _ = self.terminal.finish_output_zone(1);
+            }
+            self.turn_zone.on_state_replaced();
             // The new source numbers its cells from the start again.
             self.reasoning_clock.follow_source(source_epoch);
         }
@@ -5392,7 +5713,7 @@ impl Screen for TuiScreen {
             }
         };
         if let Err(error) = self.release_terminal() {
-            self.take_terminal();
+            let _ = self.take_terminal();
             return Some(RawEdit::Failed(format!(
                 "Could not release the terminal ({:?}).",
                 error.kind()
@@ -5559,25 +5880,30 @@ impl Screen for TuiScreen {
         self.sync_confirmation_focus(view, now);
         // The `/effort` scale opened while a card was up: the card has the keys, so the scale
         // closes as Esc would before the card takes this input.
-        let yield_scale = view.effort_scale.is_some() && self.prompts.section().is_some();
+        let yield_scale = view.effort_scale.is_some() && self.prompts.has_cards();
         let mut actions = match input {
-            ScreenInput::ProfileEdited(result) => {
-                self.take_terminal();
-                self.draw(view);
-                vec![UserAction::Profiles(ProfilesInput::EditorReturned(result))]
+            ScreenInput::ProfileEdited(_) | ScreenInput::Edited(..) => {
+                let restored = self.take_terminal();
+                match finish_editor_return(input, restored, &mut self.composer) {
+                    Ok(actions) => actions,
+                    Err(failure) => {
+                        // Quit detaches and restores modes. Report the failure outside the
+                        // released screen, where a queued notice may never be visible.
+                        self.editor_failure = Some(failure);
+                        return vec![UserAction::Quit];
+                    }
+                }
             }
             ScreenInput::Terminal(event) => self.terminal_input(event, view, now),
             ScreenInput::Status(result) => {
                 self.external.apply(&result);
                 Vec::new()
             }
-            ScreenInput::Edited(result, policy) => {
-                self.take_terminal();
-                apply_editor_result(&mut self.composer, result, policy)
-            }
             ScreenInput::Resumed(result) => {
-                self.take_terminal();
                 self.expected.store(false, Ordering::SeqCst);
+                if self.take_terminal().is_err() {
+                    return vec![UserAction::Quit];
+                }
                 if result == suspend::SuspendResult::NotStopped {
                     vec![UserAction::Notice(
                         "Suspend did not take effect: the stop signal is ignored in this terminal."
@@ -5588,7 +5914,9 @@ impl Screen for TuiScreen {
                 }
             }
             ScreenInput::Continued => {
-                let _ = self.guard.enter_raw();
+                if let Some(guard) = &self.guard {
+                    let _ = guard.enter_raw();
+                }
                 let _ = self.terminal.reassert_modes();
                 self.cron_dirty = true;
                 Vec::new()
@@ -5609,6 +5937,7 @@ impl Screen for TuiScreen {
     }
 
     fn draw(&mut self, view: &View<'_>) {
+        self.workspace_private_visible = false;
         self.question_rows = None;
         // Overlays return early, so the working row counts as hidden until it is pushed below.
         self.activity.begin_frame();
@@ -5622,6 +5951,11 @@ impl Screen for TuiScreen {
         let turn_elapsed = self
             .activity
             .turn(turn_running, view.now_ms, Instant::now());
+        // Record turn completion before workspace transitions or overlay early returns so
+        // queued scrollback chunks preserve each turn's real exit code.
+        if let Some(state) = view.state {
+            self.finish_turn_zone_if_done(state);
+        }
         if view.layout.workspace_enabled() || view.layout.menu_transient {
             let _ = self.terminal.enter_workspace();
         } else {
@@ -6066,6 +6400,7 @@ impl Screen for TuiScreen {
         let width = self.terminal.viewport().width;
         if let Some(state) = view.state {
             self.commit_closed_blocks(state, view, width);
+            self.finish_turn_zone_if_done(state);
         }
         let tail = view
             .state
@@ -6279,7 +6614,9 @@ impl Screen for TuiScreen {
             .agent_back_offered(view)
             .then(|| self.keymap.label(Action::WorkflowAgentBack))
             .flatten();
-        let composer_focused = self.composer_gets_keys(view) && view.link == LinkView::Connected;
+        let composer_gets_keys = self.composer_gets_keys(view);
+        let cockpit = self.startup_cockpit(view);
+        let composer_focused = composer_gets_keys && view.link == LinkView::Connected;
         let no_messages = view
             .state
             .is_some_and(|state| state.cells().iter().all(Cell::is_advisory_notice));
@@ -6463,21 +6800,45 @@ impl Screen for TuiScreen {
             choice
         });
         let workspace_enabled = view.layout.workspace_enabled() || view.layout.menu_transient;
-        let start = (!workspace_enabled
-            && composer_is_empty
-            && composer_focused
+        let startup_density = match self.config.ui.startup_header {
+            config::StartupHeader::Full => talaria_tui::live::StartupDensity::Full,
+            config::StartupHeader::Compact => talaria_tui::live::StartupDensity::Compact,
+            config::StartupHeader::Off => talaria_tui::live::StartupDensity::Off,
+        };
+        let empty_conversation = no_messages || self.connecting;
+        let transient_surface_open = view.palette.open
+            || mention.is_some()
+            || prompts.is_some()
+            || confirmation.is_some()
+            || choice.is_some()
+            || effort_scale.is_some()
+            || self.search.is_some();
+        let workspace_cockpit_width = view
+            .layout
+            .plan(width, self.rows)
+            .transcript_columns
+            .min(78);
+        let workspace_cockpit_visible = workspace_enabled
+            && empty_conversation
             && !turn_running
             && view.workflow_run.is_none()
             && view.workflow_agent.is_none()
-            && no_messages
-            && self.rows >= 16)
+            && !transient_surface_open
+            && startup_density.resolve(self.rows, workspace_cockpit_width)
+                != talaria_tui::live::StartupDensity::Off;
+        let start = (!workspace_enabled
+            && composer_gets_keys
+            && !turn_running
+            && view.workflow_run.is_none()
+            && view.workflow_agent.is_none()
+            && empty_conversation
+            && !transient_surface_open
+            && startup_density.resolve(self.rows, width) != talaria_tui::live::StartupDensity::Off)
             .then(|| {
-                let start = talaria_tui::live::ConversationStart::new(&self.palette);
-                if self.rows < 22 {
-                    start.compact()
-                } else {
-                    start
-                }
+                talaria_tui::live::ConversationStart::from_views(&self.theme.views)
+                    .with_density(startup_density)
+                    .with_terminal_rows(self.rows)
+                    .with_cockpit(cockpit.clone())
             });
         let panel_visible = workspace_enabled
             && talaria_tui::workspace::geometry(
@@ -6504,7 +6865,7 @@ impl Screen for TuiScreen {
         if let Some(confirmation) = &confirmation {
             sections.push(confirmation);
         }
-        if self.connecting {
+        if show_connecting_footer(self.connecting, start.is_some(), workspace_cockpit_visible) {
             sections.push(&connecting);
         }
         if view.compacting_line.is_some() {
@@ -6770,10 +7131,17 @@ impl Screen for TuiScreen {
             let render_workspace = &mut self.workspace_renderer;
             let style = &self.checklist_style;
             let hint = self.keymap.label(Action::ToggleTasks);
+            let workspace_header = if workspace_cockpit_visible {
+                startup_density
+            } else {
+                talaria_tui::live::StartupDensity::Off
+            };
+            let mut workspace_drawn = false;
             let _ = self
                 .terminal
                 .draw_workspace_with_mouse(question_mouse, |area, buffer| {
-                    render_workspace.draw_with_style_and_theme(
+                    workspace_drawn = true;
+                    render_workspace.draw_with_cockpit(
                         &workspace,
                         area,
                         buffer,
@@ -6782,8 +7150,19 @@ impl Screen for TuiScreen {
                         hint,
                         None,
                         &self.theme.views,
+                        workspace_cockpit_visible.then_some(&cockpit),
+                        workspace_header,
                     );
                 });
+            if workspace_drawn
+                && let Some(first_visible) = self.workspace_renderer.first_visible_entry()
+            {
+                self.workspace_private_visible = self
+                    .workspace_history
+                    .iter()
+                    .skip(first_visible)
+                    .any(|entry| matches!(entry, WorkspaceCommit::UnrecordedLines(_)));
+            }
             if self.transcript.is_none()
                 && !self.terminal.is_released()
                 && let Some(wait) = work.agent_wake_ms.get()
@@ -6835,6 +7214,20 @@ impl Screen for TuiScreen {
         let width = self.terminal.viewport().width;
         let rows = talaria_tui::history::committed_text_rows(lines, width);
         self.commit_terminal_lines(rows);
+    }
+
+    fn commit_unrecorded_lines(&mut self, lines: Vec<String>) {
+        if lines.is_empty() {
+            return;
+        }
+        self.workspace_history
+            .push(WorkspaceCommit::UnrecordedLines(
+                lines.iter().cloned().map(Line::from).collect(),
+            ));
+        let width = self.terminal.viewport().width;
+        let rows = talaria_tui::history::committed_text_rows(lines, width);
+        // Write directly to the terminal without emitting flight cast scrollback frames.
+        let _ = self.terminal.commit_lines(rows);
     }
 
     fn commit_context(&mut self, block: &ContextBlock) {
@@ -6892,10 +7285,17 @@ impl Screen for TuiScreen {
             .in_force
             .cells(&self.captured, transcript_key.as_deref())
             .reasoning(self.reasoning, &self.reasoning_clock, now);
-        let lines = self
-            .replies
-            .final_lines(cells, &render, self.terminal.viewport().width);
-        self.commit_terminal_lines(lines);
+        let (pre_finish, chunks) = plan_committed_zoned_chunks(
+            cells,
+            &render,
+            self.terminal.viewport().width,
+            &mut self.replies,
+            &mut self.turn_zone,
+        );
+        if let Some(code) = pre_finish {
+            let _ = self.terminal.finish_output_zone(code);
+        }
+        self.commit_terminal_zoned(chunks);
         for id in cells.iter().filter_map(themed_cell_id) {
             self.captured.remove(&id);
         }
@@ -6990,7 +7390,9 @@ impl Screen for TuiScreen {
             sidecar.remove();
         }
         let _ = self.terminal.restore();
-        let _ = self.guard.leave_raw();
+        if let Some(guard) = &self.guard {
+            let _ = guard.leave_raw();
+        }
     }
 
     fn toggle_label(&self) -> Option<String> {
@@ -7057,9 +7459,12 @@ impl Screen for TuiScreen {
     }
 
     fn alert(&mut self, alert: &Alert) {
-        let tmux = std::env::var_os("TMUX").is_some_and(|s| !s.is_empty());
-        let bytes =
-            talaria_tui::terminal::alert_bytes(&alert.text, alert.bell, alert.desktop, tmux);
+        let bytes = talaria_tui::terminal::alert_bytes(
+            &alert.text,
+            alert.bell,
+            alert.desktop,
+            self.in_tmux,
+        );
         let _ = self
             .terminal
             .alert(bytes, talaria_core::attention::urgency(alert.kind));
@@ -7071,6 +7476,9 @@ impl Screen for TuiScreen {
     }
 
     fn report_seat(&mut self, state: SeatState) {
+        if let Some(exit_code) = self.turn_zone.on_seat_state(state) {
+            let _ = self.terminal.finish_output_zone(exit_code);
+        }
         let _ = self.terminal.report_seat(state);
     }
 
@@ -7100,7 +7508,7 @@ impl Screen for TuiScreen {
     }
 }
 
-impl TuiScreen {
+impl<W: io::Write> TuiScreen<W> {
     /// Commit the streaming reply's closed Markdown blocks, so a reply taller than the live
     /// region scrolls up into scrollback instead of under the region. Only while the inline
     /// screen shows scrollback and every final cell before the reply is committed.
@@ -7119,15 +7527,21 @@ impl TuiScreen {
             .in_force
             .cells(&self.captured, transcript_key.as_deref())
             .reasoning(self.reasoning, &self.reasoning_clock, Instant::now());
-        let lines = self.replies.before_frame(
+        let chunks = self.replies.before_frame_zoned(
             state.cells(),
             state.final_prefix_len(),
             allowed,
             &render,
             width,
         );
-        if !lines.is_empty() {
-            self.commit_terminal_lines(lines);
+        if !chunks.is_empty() {
+            if chunks
+                .iter()
+                .any(|chunk| chunk.zone == ScrollbackZone::Output)
+            {
+                self.turn_zone.on_closed_block_output();
+            }
+            self.commit_terminal_zoned(chunks);
         }
     }
 
@@ -7136,23 +7550,44 @@ impl TuiScreen {
             input.pause()?;
         }
         self.terminal.release()?;
-        self.guard.leave_raw()?;
+        if let Some(guard) = &self.guard {
+            guard.leave_raw()?;
+        }
         self.released.store(true, Ordering::SeqCst);
         Ok(())
     }
 
-    fn take_terminal(&mut self) {
-        let _ = self.guard.enter_raw();
+    fn take_terminal(&mut self) -> io::Result<()> {
+        if !self.terminal.is_released() {
+            if let Some(guard) = &self.guard {
+                let _ = guard.enter_raw();
+            }
+            self.released.store(false, Ordering::SeqCst);
+            if let Some(input) = &self.input {
+                input.resume();
+            }
+            return Ok(());
+        }
+        if let Some(guard) = &self.guard {
+            guard.enter_raw()?;
+        }
         if let Ok((cols, rows)) = terminal_size() {
             let _ = self.terminal.resize(cols, rows);
         }
-        let _ = self
-            .terminal
-            .reacquire(&mut || talaria_tui::terminal::probe_reacquire(PROBE_DEADLINE));
+        let result = reacquire_terminal_and_sync_composer(
+            &mut self.terminal,
+            &mut self.composer,
+            &mut || talaria_tui::terminal::probe_reacquire_full(PROBE_DEADLINE),
+        );
+        if let Err(error) = result {
+            self.released.store(true, Ordering::SeqCst);
+            return Err(error);
+        }
         self.released.store(false, Ordering::SeqCst);
         if let Some(input) = &self.input {
             input.resume();
         }
+        Ok(())
     }
 
     fn start_editor(&mut self) -> Vec<UserAction> {
@@ -7167,7 +7602,9 @@ impl TuiScreen {
             }
         };
         if let Err(error) = self.release_terminal() {
-            self.take_terminal();
+            if self.take_terminal().is_err() {
+                return vec![UserAction::Quit];
+            }
             return vec![UserAction::Notice(format!(
                 "Could not release the terminal ({:?}).",
                 error.kind()
@@ -7191,8 +7628,10 @@ impl TuiScreen {
         self.continued.store(false, Ordering::SeqCst);
         self.expected.store(true, Ordering::SeqCst);
         if self.release_terminal().is_err() {
-            self.take_terminal();
             self.expected.store(false, Ordering::SeqCst);
+            if self.take_terminal().is_err() {
+                return vec![UserAction::Quit];
+            }
             return Vec::new();
         }
         let flag = Arc::clone(&self.continued);
@@ -7203,6 +7642,85 @@ impl TuiScreen {
         });
         Vec::new()
     }
+}
+
+fn save_recovery_edit(text: &str, directory: &std::path::Path) -> io::Result<PathBuf> {
+    use std::io::Write;
+
+    let mut file = tempfile::Builder::new()
+        .prefix("talaria-editor-recovery-")
+        .tempfile_in(directory)?;
+    file.write_all(text.as_bytes())?;
+    file.as_file().sync_all()?;
+    Ok(file.keep()?.1)
+}
+
+fn finish_editor_return(
+    input: ScreenInput,
+    restored: io::Result<()>,
+    composer: &mut Composer,
+) -> Result<Vec<UserAction>, Outcome> {
+    if let Err(error) = restored {
+        let mut stderr = format!(
+            "Could not restore the terminal after editing ({:?}).\n",
+            error.kind()
+        );
+        // The editor's temporary file has already been removed. Never print its contents
+        // or send a profile change without the normal review.
+        if let ScreenInput::Edited(editor::EditResult::Loaded(text), _)
+        | ScreenInput::ProfileEdited(RawEdit::Changed(text)) = &input
+        {
+            let saved = save_recovery_edit(text, &std::env::temp_dir()).or_else(|error| {
+                let home = std::env::var_os("HOME").ok_or(error)?;
+                save_recovery_edit(text, &PathBuf::from(home))
+            });
+            match saved {
+                Ok(path) => stderr.push_str(&format!(
+                    "Recover the edit from {}\n",
+                    path.to_string_lossy().escape_debug()
+                )),
+                Err(error) => stderr.push_str(&format!(
+                    "Could not save a recovery file ({:?}). The edit was not sent.\n",
+                    error.kind()
+                )),
+            }
+        }
+        return Err(Outcome {
+            code: 1,
+            stderr,
+            stdout: String::new(),
+        });
+    }
+    Ok(match input {
+        ScreenInput::ProfileEdited(result) => {
+            vec![UserAction::Profiles(ProfilesInput::EditorReturned(result))]
+        }
+        ScreenInput::Edited(result, policy) => apply_editor_result(composer, result, policy),
+        _ => unreachable!("only editor returns reacquire the terminal here"),
+    })
+}
+
+/// Reacquire a released inline terminal and always sync the resulting capability state to the
+/// composer, including resetting both flags to `false` when reacquisition fails before probing.
+fn reacquire_terminal_and_sync_composer<W: io::Write>(
+    terminal: &mut InlineTerminal<W>,
+    composer: &mut Composer,
+    probe: &mut dyn FnMut() -> io::Result<talaria_tui::terminal::StartupProbe>,
+) -> io::Result<()> {
+    let mut bracketed_paste = false;
+    let result = terminal.reacquire(&mut || {
+        let probed = probe()?;
+        bracketed_paste = probed.bracketed_paste;
+        Ok(probed.reply)
+    });
+    if result.is_ok() {
+        terminal.set_bracketed_paste_supported(bracketed_paste);
+    } else {
+        terminal.set_bracketed_paste_supported(false);
+    }
+    composer.set_keyboard_enhancement(result.is_ok() && terminal.caps().keyboard_enhancement);
+    composer.set_bracketed_paste(result.is_ok() && terminal.bracketed_paste_active());
+    result
 }
 
 fn executable_on_path(name: &str) -> bool {
@@ -7298,9 +7816,27 @@ fn pick_session(
     }
 }
 
-fn print_outcome(outcome: &Outcome) {
-    print!("{}", outcome.stdout);
-    eprint!("{}", outcome.stderr);
+fn print_session_error(stderr: &str, local_no_ensure: bool) {
+    eprint!("{stderr}");
+    if !local_no_ensure || stderr.is_empty() {
+        return;
+    }
+    // Discovery runs after the first frame. Outcome carries only rendered errors, so use
+    // the same renderings as the app to distinguish a missing gateway from session failures.
+    use hermes_client::discovery::{DiscoveryError, NodeKind, NodeProblem};
+    let missing = [
+        DiscoveryError::NoGateway,
+        DiscoveryError::UnsafeNode {
+            node: NodeKind::Socket,
+            problem: NodeProblem::WrongType,
+        },
+    ];
+    if missing
+        .into_iter()
+        .any(|err| stderr.ends_with(&LaunchFailure::from(err).render()))
+    {
+        eprintln!("{}", crate::setup_cmd::SETUP_HINT);
+    }
 }
 
 pub fn run(launch: Launch) -> ExitCode {
@@ -7375,6 +7911,7 @@ fn run_selected(
     };
     let home = hermes_client::default_home();
     let launch_id = new_launch_id();
+    let remote_name = remote.as_ref().map(|(cfg, _)| cfg.name.as_str().to_owned());
     let remote_host = remote.as_ref().and_then(|(cfg, _)| {
         let host = cfg.base_url.host_str()?;
         Some(match cfg.base_url.port() {
@@ -7399,6 +7936,7 @@ fn run_selected(
         )
         .then(|| loaded.config.fleet.clone()),
     };
+    let local_no_ensure = launch.no_ensure && remote.is_none();
     let remote_audio =
         remote.as_ref().map(
             |(cfg, store)| hermes_client::audio_api::AudioRelay::Remote {
@@ -7434,7 +7972,10 @@ fn run_selected(
                 setup.list_title = title;
             }
             Ok(None) => return ExitCode::SUCCESS,
-            Err(failure) => return fail(&failure),
+            Err(failure) => {
+                print_session_error(&failure.render(), local_no_ensure);
+                return ExitCode::from(failure.exit_code);
+            }
         }
     }
     let status = status_service(&loaded, &launch.folder, &mut setup.notices);
@@ -7444,6 +7985,7 @@ fn run_selected(
         ConnectionSetup {
             setup,
             remote_audio,
+            remote_name,
         },
         keymap,
         status,
@@ -7456,7 +7998,10 @@ fn run_selected(
             return fail(&failure::link_failure("the terminal could not be set up"));
         }
     };
-    print_outcome(&outcome);
+    if !outcome.stdout.is_empty() {
+        print!("{}", outcome.stdout);
+    }
+    print_session_error(&outcome.stderr, local_no_ensure);
     runtime.shutdown_timeout(Duration::from_secs(1));
     ExitCode::from(outcome.code)
 }
@@ -7472,6 +8017,7 @@ struct ThemeSettings {
 struct ConnectionSetup {
     setup: RunSetup,
     remote_audio: Option<hermes_client::audio_api::AudioRelay>,
+    remote_name: Option<String>,
 }
 
 /// Acquire the terminal, run the loop, restore. The guard drops before the caller prints.
@@ -7487,6 +8033,7 @@ fn session(
     let ConnectionSetup {
         setup,
         remote_audio,
+        remote_name,
     } = connection;
     let attachment_rule = CollapseRule {
         lines: config.composer.paste_collapse_lines,
@@ -7504,7 +8051,8 @@ fn session(
         .map_or_else(Vec::new, ThemeFileSession::startup);
     let writer = hermes_client::record::flight();
     let guard = TerminalGuard::acquire_with_flight(writer.as_ref())?;
-    let probe = probe_startup(PROBE_DEADLINE)?;
+    let startup_probe = probe_startup_full(PROBE_DEADLINE)?;
+    let probe = startup_probe.reply;
     // Capture terminal detection once. The profile's saved background can override it.
     let look = Look {
         terminal: probe.colors,
@@ -7527,8 +8075,21 @@ fn session(
     let inline_canvas = resolved.inline_canvas(look.terminal);
     let theme = Arc::new(resolved.theme);
     let size = terminal_size().map_err(TerminalError::Io)?;
+    let term_env = std::env::var("TERM").ok();
+    let tmux_env = std::env::var_os("TMUX");
+    let sty_env = std::env::var_os("STY");
+    let in_tmux = tmux_env.as_deref().is_some_and(|s| !s.is_empty());
+    let in_multiplexer = env_multiplexer_present(tmux_env.as_deref(), sty_env.as_deref());
+    let terminal_features = TerminalFeatures::resolve(
+        term_env.as_deref(),
+        in_multiplexer,
+        config.terminal.semantic_prompts,
+    );
     let mut terminal = InlineTerminal::new(io::stdout(), size, LIVE_HEIGHT, probe, guard.link())
         .map_err(TerminalError::Io)?;
+    terminal.set_bracketed_paste_supported(startup_probe.bracketed_paste);
+    terminal.set_features(terminal_features);
+    terminal.set_status_reporting(config.herdr.report_state);
     terminal.set_inline_theme(inline_canvas, false);
     let (sender, receiver) = mpsc::unbounded_channel();
     let color = theme.color;
@@ -7553,6 +8114,12 @@ fn session(
         config::composer_starts_with_vim(&config),
     );
     composer.set_keyboard_enhancement(probe.caps.keyboard_enhancement);
+    composer.set_bracketed_paste(terminal.bracketed_paste_active());
+    composer.set_paste_burst_mode(match config.terminal.paste_burst {
+        talaria_app::config::PasteBurstSetting::Auto => PasteBurstMode::Auto,
+        talaria_app::config::PasteBurstSetting::Always => PasteBurstMode::Always,
+        talaria_app::config::PasteBurstSetting::Off => PasteBurstMode::Off,
+    });
     composer.set_style(theme.composer);
     composer.set_allow_hc_slash_commands(config.herdr.allow_hc_slash_commands);
     let seat_sidecar = std::env::var_os("HOME")
@@ -7572,19 +8139,23 @@ fn session(
     let mut screen = TuiScreen {
         flight: writer.map(|writer| ScreenFlight::new(writer, &config.flight)),
         workspace_history: Vec::new(),
+        workspace_private_visible: false,
         menu: talaria_tui::workspace::menu::MenuState::hidden(),
         workspace_source_epoch: 0,
         workspace_committed_cells: 0,
         replies: ReplyCommits::new(),
+        turn_zone: TurnZoneTracker::default(),
+        in_tmux,
         workspace_renderer: talaria_tui::workspace::Workspace::default(),
         providers: crate::providers_wiring::ProvidersWiring::new(),
         providers_view: None,
-        guard,
+        guard: Some(guard),
         input: None,
         history,
         search: None,
         folder: launch.folder.clone(),
         config,
+        remote_name,
         pane: PaneReport {
             state: PaneState::Idle,
             message: None,
@@ -7593,6 +8164,7 @@ fn session(
         seat_sidecar,
         expected: Arc::new(AtomicBool::new(false)),
         released: Arc::new(AtomicBool::new(false)),
+        editor_failure: None,
         continued: Arc::new(AtomicBool::new(false)),
         compact_started: false,
         terminal,
@@ -7694,6 +8266,7 @@ fn session(
     ));
     screen.restore();
     drop(screen.input.take());
+    let outcome = screen.editor_failure.take().unwrap_or(outcome);
     drop(screen);
     Ok(outcome)
 }
@@ -7766,6 +8339,23 @@ fn should_record_submission(text: &str, has_session: bool) -> bool {
     }
 }
 
+fn cockpit_fleet_counts(counts: Option<&talaria_core::fleet::FleetCounts>) -> (u32, u32) {
+    counts.map_or((0, 0), |counts| {
+        (
+            u32::try_from(counts.needs_you).unwrap_or(u32::MAX),
+            u32::try_from(counts.working).unwrap_or(u32::MAX),
+        )
+    })
+}
+
+fn show_connecting_footer(
+    connecting: bool,
+    inline_cockpit_visible: bool,
+    workspace_cockpit_visible: bool,
+) -> bool {
+    connecting && !inline_cockpit_visible && !workspace_cockpit_visible
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
@@ -7802,8 +8392,9 @@ mod tests {
             interrupt_session: Some(session.into()),
             notice: None,
         };
-        let foreign = TuiScreen::prompt_actions(outcome("background"), Some("foreground"))
-            .expect("card consumed the key");
+        let foreign =
+            TuiScreen::<std::io::Stdout>::prompt_actions(outcome("background"), Some("foreground"))
+                .expect("card consumed the key");
         assert!(
             foreign
                 .iter()
@@ -7815,8 +8406,9 @@ mod tests {
                 .any(|action| matches!(action, UserAction::Notice(_)))
         );
 
-        let foreground = TuiScreen::prompt_actions(outcome("foreground"), Some("foreground"))
-            .expect("card consumed the key");
+        let foreground =
+            TuiScreen::<std::io::Stdout>::prompt_actions(outcome("foreground"), Some("foreground"))
+                .expect("card consumed the key");
         assert!(
             foreground
                 .iter()
@@ -7843,8 +8435,8 @@ mod tests {
             interrupt_session: None,
             notice: None,
         };
-        let actions =
-            TuiScreen::prompt_actions(outcome, Some("foreground")).expect("card consumed the key");
+        let actions = TuiScreen::<std::io::Stdout>::prompt_actions(outcome, Some("foreground"))
+            .expect("card consumed the key");
         assert!(matches!(
             actions.as_slice(),
             [UserAction::CorrectApproval { key: got, text }]
@@ -8096,7 +8688,7 @@ mod tests {
         for was_open in [false, true] {
             let mut reported = (String::new(), 0);
             let mut actions = Vec::new();
-            TuiScreen::close_palette(&mut actions);
+            TuiScreen::<std::io::Stdout>::close_palette(&mut actions);
             sync_reported_draft("/help", 5, &mut reported, &mut actions);
             let mut state = AppState::new("draft-sync");
             state.palette.open = was_open;
@@ -8747,8 +9339,12 @@ mod tests {
 
     #[test]
     fn paste_actions_unwraps_local_hc_envelope_and_honors_slash_setting() {
-        for allow_slash in [true, false] {
+        for (allow_slash, enhanced) in [(true, false), (false, false), (true, true), (false, true)]
+        {
             let mut composer = Composer::new(KeyMap::defaults());
+            composer.set_keyboard_enhancement(enhanced);
+            composer.set_bracketed_paste(true);
+            assert_eq!(composer.paste_burst_enabled(), !enhanced);
             composer.set_allow_hc_slash_commands(allow_slash);
             let now = Instant::now();
             let actions = paste_actions(&mut composer, r#"<hc from="t257">/help</hc>"#, now);
@@ -8897,7 +9493,7 @@ mod tests {
             card_shown: true,
             ..CardKeyInputs::default()
         };
-        let actions = TuiScreen::handle_prompt_stack_key(
+        let actions = TuiScreen::<std::io::Stdout>::handle_prompt_stack_key(
             &mut stack,
             focused,
             Key::from(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)),
@@ -8985,7 +9581,7 @@ mod tests {
         for inputs in blocked {
             for code in [KeyCode::Char('1'), KeyCode::Enter, KeyCode::Esc] {
                 assert!(
-                    TuiScreen::handle_prompt_stack_key(
+                    TuiScreen::<std::io::Stdout>::handle_prompt_stack_key(
                         &mut stack,
                         inputs,
                         Key::from(KeyEvent::new(code, KeyModifiers::NONE)),
@@ -9002,7 +9598,7 @@ mod tests {
             );
         }
 
-        let accepted = TuiScreen::handle_prompt_stack_key(
+        let accepted = TuiScreen::<std::io::Stdout>::handle_prompt_stack_key(
             &mut stack,
             base,
             Key::from(KeyEvent::new(KeyCode::Char('1'), KeyModifiers::NONE)),
@@ -9289,6 +9885,7 @@ mod tests {
             ),
             diff: None,
             duration_s: Some(0.1),
+            approval_origin: None,
         })
     }
 
@@ -9591,7 +10188,7 @@ mod tests {
             let mut composer = Composer::new(KeyMap::defaults());
             let mut reported = (String::new(), 0);
             let mut actions = Vec::new();
-            TuiScreen::close_palette(&mut actions);
+            TuiScreen::<std::io::Stdout>::close_palette(&mut actions);
             actions.insert(
                 0,
                 recall_draft(&mut composer, &mut reported, "/help".into(), Instant::now()),
@@ -9936,5 +10533,1318 @@ mod tests {
         assert!(header.contains("‹U+202E›"), "{header}");
         assert!(!header.contains("foreground"), "{header}");
         assert!(!header.contains('\u{202e}'), "{header}");
+    }
+
+    #[test]
+    fn cockpit_fleet_counts_uses_background_waiting_sessions_not_request_items() {
+        let counts = talaria_core::fleet::FleetCounts {
+            needs_you: 1,
+            needs_you_items: 4,
+            working: 2,
+            ..Default::default()
+        };
+        assert_eq!(super::cockpit_fleet_counts(Some(&counts)), (1, 2));
+        assert_eq!(super::cockpit_fleet_counts(None), (0, 0));
+    }
+
+    #[test]
+    fn connecting_footer_is_suppressed_when_inline_or_workspace_cockpit_is_visible() {
+        assert!(!super::show_connecting_footer(true, true, false));
+        assert!(!super::show_connecting_footer(true, false, true));
+        assert!(super::show_connecting_footer(true, false, false));
+        assert!(!super::show_connecting_footer(false, false, false));
+    }
+
+    #[test]
+    fn permissions_log_stays_out_of_flight_events_cast_and_workspace_redraw() {
+        use std::sync::Mutex;
+        use talaria_app::app::{AppEffect, Screen};
+        use talaria_app::comforts::prompt_history::PromptHistory;
+        use talaria_app::config::{Config, FlightSettings};
+        use talaria_app::sessions::OpenedSession;
+        use talaria_core::session::{Event, PromptKey, SessionId, update as reduce_session};
+        use talaria_tui::terminal::{InlineTerminal, ProbeReply, RestoreLink};
+
+        #[derive(Clone, Default)]
+        struct SharedBuf(std::sync::Arc<Mutex<Vec<u8>>>);
+        impl std::io::Write for SharedBuf {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let flight_dir = tempfile::tempdir().expect("flight tempdir");
+        let writer = std::sync::Arc::new(flight_recorder::FlightWriter::open(
+            flight_dir.path(),
+            flight_recorder::FlightConfig {
+                app_name: "talaria".into(),
+                app_version: "0.0.0-test".into(),
+                command: "test".into(),
+                mode: flight_recorder::FlightMode::Full,
+                cast: true,
+                ..Default::default()
+            },
+        ));
+        let flight_settings = FlightSettings {
+            cast: true,
+            snapshots: true,
+            ..Default::default()
+        };
+
+        let buf = SharedBuf::default();
+        let terminal = InlineTerminal::new(
+            buf.clone(),
+            (100, 24),
+            4,
+            ProbeReply::default(),
+            RestoreLink::detached(),
+        )
+        .expect("inline terminal");
+        let look = super::Look {
+            follow_hermes_skin: false,
+            depth: (ColorDepth::None, DepthSource::Config),
+            motion: (Motion::Full, MotionSource::Default),
+            terminal: TerminalColors::default(),
+            polarity: (Polarity::Dark, PolaritySource::Config),
+        };
+        let resolved = look.resolve(&super::AppearanceView {
+            skin: None,
+            skipped: &[],
+            polarity: look.polarity,
+            file: None,
+            file_id: None,
+            file_source: None,
+            previewing: false,
+        });
+        let theme = std::sync::Arc::new(resolved.theme);
+        let keymap = KeyMap::defaults();
+        let checklist_style = super::checklist_style(&theme);
+        let rewind_theme = theme.views.rewind_theme(theme.color);
+        let history_dir = tempfile::tempdir().expect("history tempdir");
+        let (history, _) = PromptHistory::open(history_dir.path(), false, "test");
+        let (sender, _receiver) = tokio::sync::mpsc::unbounded_channel();
+        let mut screen = TuiScreen {
+            flight: Some(super::ScreenFlight::new(writer.clone(), &flight_settings)),
+            workspace_history: Vec::new(),
+            workspace_private_visible: false,
+            menu: talaria_tui::workspace::menu::MenuState::hidden(),
+            workspace_source_epoch: 0,
+            workspace_committed_cells: 0,
+            replies: super::ReplyCommits::new(),
+            turn_zone: super::TurnZoneTracker::default(),
+            in_tmux: false,
+            workspace_renderer: talaria_tui::workspace::Workspace::default(),
+            providers: crate::providers_wiring::ProvidersWiring::new(),
+            providers_view: None,
+            guard: None,
+            input: None,
+            history,
+            search: None,
+            folder: history_dir.path().to_path_buf(),
+            config: Config::default(),
+            remote_name: None,
+            pane: super::PaneReport {
+                state: super::PaneState::Idle,
+                message: None,
+            },
+            report_session: None,
+            seat_sidecar: None,
+            expected: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            released: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            editor_failure: None,
+            continued: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            compact_started: true,
+            terminal,
+            composer: Composer::new(keymap.clone()),
+            prompts: talaria_tui::prompts::PromptStack::new(),
+            question_rows: None,
+            configure_prompts: talaria_tui::prompts::PromptStack::new(),
+            status: None,
+            external: super::ExternalDisplay::default(),
+            inputs: super::StatusInputs::default(),
+            palette: theme.status,
+            cells: tool_cells(&theme, &keymap),
+            clock: super::ToolClock::new(),
+            reasoning_clock: super::ReasoningClock::new(),
+            reasoning: talaria_core::layout::ReasoningDisplay::Full,
+            activity: super::ActivityClock::default(),
+            authoring_wake: None,
+            workflow_wake: None,
+            subagent_wake: None,
+            tool_theme: theme.tool.clone(),
+            look,
+            startup_theme_files: None,
+            theme_file_report: resolved.report,
+            composer_border: resolved.border,
+            in_force: super::InForce::new(&theme, &keymap),
+            color: theme.color,
+            theme,
+            captured: std::collections::HashMap::new(),
+            checklist_style,
+            sender,
+            connecting: false,
+            keymap,
+            reported: (String::new(), 0),
+            rows: 24,
+            picker: None,
+            profiles: super::ProfilesRenderer::default(),
+            overlay: super::Overlay::Live,
+            focus_help: None,
+            mcp_view: None,
+            mcp_wiring: crate::mcp_wiring::McpWiring::default(),
+            cron: None,
+            cron_gate: talaria_tui::cron::CronFrameGate::new(),
+            cron_history_focused: false,
+            cron_dirty: false,
+            connectors_wiring: crate::connectors_wiring::ConnectorsWiring::default(),
+            connectors_ssh: false,
+            peek_prompts: talaria_tui::prompts::PromptStack::new(),
+            acp_option: 0,
+            acp_responder: None,
+            agents: None,
+            agents_flash: None,
+            agents_pause_pending: false,
+            processes: super::ProcessesView::new(),
+            launch_dialog: None,
+            launch_draft: None,
+            launch_seen: 0,
+            confirmation: None,
+            confirmation_focused: None,
+            confirmation_wake: None,
+            rewind_open: false,
+            rewind_rows: 0,
+            rewind_theme,
+            attachments: AttachmentView::default(),
+            attachment_rule: talaria_core::attachments::CollapseRule::HERMES_DEFAULT,
+            transcript: None,
+            transcript_overlay_open: false,
+            transcript_actions: Vec::new(),
+            editing: None,
+            edit_closing: false,
+        };
+
+        let snapshot: hermes_contract::schemas::CanonicalSnapshot = serde_json::from_value(json!({
+            "session_id": "sess-cast-840",
+            "stored_session_id": "stored-cast-840",
+            "messages": [],
+            "message_count": 0,
+            "running": false,
+            "authority_epoch": 1,
+            "replay_epoch": "epoch-1",
+            "last_sequence": 0,
+            "subscription_id": "sub-cast-840",
+            "revision": 1,
+            "execution_generation": 1,
+            "pending": [],
+            "prompts": [],
+            "info": {"desktop_protocol": "1"},
+        }))
+        .expect("snapshot");
+        let mut opened = OpenedSession::from_snapshot(snapshot);
+        let marker = "harmless-cast-marker-840";
+        let key = PromptKey {
+            session_id: SessionId::new("sess-cast-840"),
+            prompt_id: "p-cast-840".into(),
+            execution_generation: 1,
+        };
+        let raw = json!({
+            "session_id": "sess-cast-840",
+            "replay_epoch": "epoch-1",
+            "seq": 1,
+            "type": "approval.request",
+            "payload": {
+                "prompt_id": "p-cast-840",
+                "execution_generation": 1,
+                "command": marker,
+                "choices": ["once"],
+            },
+        });
+        reduce_session(
+            &mut opened.state,
+            Event::Session {
+                session_id: SessionId::new("sess-cast-840"),
+                frame: hermes_contract::events::EventFrame::from_params(&raw).expect("frame"),
+                raw,
+            },
+        );
+        reduce_session(
+            &mut opened.state,
+            Event::AnswerApproval {
+                key: key.clone(),
+                choice: "once".into(),
+            },
+        );
+        reduce_session(&mut opened.state, Event::AnswerAccepted { key });
+
+        let mut state = AppState::new("perm-cast-test");
+        let _ = update(
+            &mut state,
+            AppMessage::Opened {
+                opened,
+                notice: None,
+            },
+        );
+
+        // Positive control: a normal notice line is recorded into terminal.cast.
+        let control_marker = "regular-cast-control-840";
+        screen.commit_lines(vec![format!("· {control_marker}")]);
+        {
+            let view = state.view();
+            screen.draw(&view);
+            screen.flight_after_draw(&view);
+        }
+
+        // Dispatch `/permissions log` and route its display-only effect through the screen boundary.
+        let effects = update(
+            &mut state,
+            AppMessage::ForegroundKey(UserAction::Submit("/permissions log".into())),
+        );
+        let mut saw_unrecorded = false;
+        for effect in effects {
+            match effect {
+                AppEffect::CommitUnrecordedLines(lines) => {
+                    saw_unrecorded = true;
+                    screen.commit_unrecorded_lines(lines);
+                }
+                AppEffect::CommitLines(lines) => {
+                    assert!(
+                        lines.iter().all(|line| !line.contains(marker)),
+                        "permissions log must never use CommitLines: {lines:?}"
+                    );
+                    screen.commit_lines(lines);
+                }
+                _ => {}
+            }
+        }
+        assert!(saw_unrecorded, "expected CommitUnrecordedLines effect");
+        {
+            let view = state.view();
+            screen.draw(&view);
+            screen.flight_after_draw(&view);
+        }
+        let inline_rendered = String::from_utf8_lossy(&buf.0.lock().unwrap()).into_owned();
+        assert!(
+            inline_rendered.contains(marker),
+            "human terminal must still display the permissions log inline"
+        );
+
+        // Now redraw in workspace mode (and trigger a keyframe mark) and verify the human sees
+        // the log on screen while flight recording withholds it from cast and snapshots.
+        buf.0.lock().unwrap().clear();
+        state.layout.preferences.work_panel = true;
+        {
+            let view = state.view();
+            screen.draw(&view);
+            screen.flight_after_draw(&view);
+        }
+        screen.flight_mark("after-workspace-redraw".into());
+        let workspace_rendered = String::from_utf8_lossy(&buf.0.lock().unwrap()).into_owned();
+        assert!(
+            workspace_rendered.contains(marker),
+            "human terminal must still display the permissions log in workspace mode"
+        );
+
+        // Also cover transient menu bar redraw (workspace buffer rendered when preference is off).
+        state.layout.preferences.work_panel = false;
+        state.layout.menu_transient = true;
+        {
+            let view = state.view();
+            screen.draw(&view);
+            screen.flight_after_draw(&view);
+        }
+
+        // Drop the screen's Arc clone of FlightWriter before finishing so finish() flushes cleanly.
+        screen.flight = None;
+        let writer = std::sync::Arc::try_unwrap(writer)
+            .ok()
+            .expect("single writer ref");
+        let _ = writer.finish(0).expect("finish flight");
+
+        let flight_root = std::fs::read_dir(flight_dir.path())
+            .expect("flight root")
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .find(|path| path.join("events.jsonl").is_file())
+            .expect("flight bundle dir");
+        let events_text =
+            std::fs::read_to_string(flight_root.join("events.jsonl")).expect("events.jsonl");
+        let cast_text =
+            std::fs::read_to_string(flight_root.join("terminal.cast")).expect("terminal.cast");
+        assert!(
+            cast_text.contains(control_marker),
+            "positive control notice must appear in terminal.cast: {cast_text}"
+        );
+        assert!(
+            !events_text.contains(marker),
+            "permissions log marker leaked into events.jsonl: {events_text}"
+        );
+        assert!(
+            !cast_text.contains(marker),
+            "permissions log marker leaked into terminal.cast: {cast_text}"
+        );
+        let snapshots_dir = flight_root.join("snapshots");
+        let mut decoded_snapshots = 0usize;
+        if snapshots_dir.is_dir() {
+            for entry in std::fs::read_dir(&snapshots_dir).expect("snapshots dir") {
+                let path = entry.expect("snapshot entry").path();
+                if path.is_file() {
+                    let file = std::fs::File::open(&path).expect("snapshot file");
+                    let value: serde_json::Value =
+                        serde_json::from_reader(flate2::read::GzDecoder::new(file))
+                            .expect("decode gzipped snapshot");
+                    let body = value.to_string();
+                    assert!(
+                        !body.contains(marker),
+                        "permissions log marker leaked into snapshot {}: {body}",
+                        path.display()
+                    );
+                    decoded_snapshots += 1;
+                }
+            }
+        }
+        assert!(
+            decoded_snapshots > 0,
+            "expected at least one decoded screen snapshot from workspace flight_mark"
+        );
+    }
+
+    #[test]
+    fn permissions_log_privacy_follows_visible_frame() {
+        use std::sync::Mutex;
+        use talaria_app::app::{AppEffect, Screen};
+        use talaria_app::comforts::prompt_history::PromptHistory;
+        use talaria_app::config::{Config, FlightSettings};
+        use talaria_app::sessions::OpenedSession;
+        use talaria_core::session::{
+            Event as SessionEvent, PromptKey, SessionId, update as reduce_session,
+        };
+        use talaria_tui::terminal::{InlineTerminal, ProbeReply, RestoreLink};
+
+        #[derive(Clone, Default)]
+        struct SharedBuf(std::sync::Arc<Mutex<Vec<u8>>>);
+        impl std::io::Write for SharedBuf {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let flight_dir = tempfile::tempdir().expect("flight tempdir");
+        let writer = std::sync::Arc::new(flight_recorder::FlightWriter::open(
+            flight_dir.path(),
+            flight_recorder::FlightConfig {
+                app_name: "talaria".into(),
+                app_version: "0.0.0-test".into(),
+                command: "test".into(),
+                mode: flight_recorder::FlightMode::Full,
+                cast: true,
+                ..Default::default()
+            },
+        ));
+        let flight_settings = FlightSettings {
+            cast: true,
+            snapshots: true,
+            ..Default::default()
+        };
+
+        let buf = SharedBuf::default();
+        let terminal = InlineTerminal::new(
+            buf.clone(),
+            (100, 24),
+            4,
+            ProbeReply::default(),
+            RestoreLink::detached(),
+        )
+        .expect("inline terminal");
+        let look = super::Look {
+            follow_hermes_skin: false,
+            depth: (ColorDepth::None, DepthSource::Config),
+            motion: (Motion::Full, MotionSource::Default),
+            terminal: TerminalColors::default(),
+            polarity: (Polarity::Dark, PolaritySource::Config),
+        };
+        let resolved = look.resolve(&super::AppearanceView {
+            skin: None,
+            skipped: &[],
+            polarity: look.polarity,
+            file: None,
+            file_id: None,
+            file_source: None,
+            previewing: false,
+        });
+        let theme = std::sync::Arc::new(resolved.theme);
+        let keymap = KeyMap::defaults();
+        let checklist_style = super::checklist_style(&theme);
+        let rewind_theme = theme.views.rewind_theme(theme.color);
+        let history_dir = tempfile::tempdir().expect("history tempdir");
+        let (history, _) = PromptHistory::open(history_dir.path(), false, "test");
+        let (sender, _receiver) = tokio::sync::mpsc::unbounded_channel();
+        let mut screen = TuiScreen {
+            flight: Some(super::ScreenFlight::new(writer.clone(), &flight_settings)),
+            workspace_history: Vec::new(),
+            workspace_private_visible: false,
+            menu: talaria_tui::workspace::menu::MenuState::hidden(),
+            workspace_source_epoch: 0,
+            workspace_committed_cells: 0,
+            replies: super::ReplyCommits::new(),
+            turn_zone: super::TurnZoneTracker::default(),
+            in_tmux: false,
+            workspace_renderer: talaria_tui::workspace::Workspace::default(),
+            providers: crate::providers_wiring::ProvidersWiring::new(),
+            providers_view: None,
+            guard: None,
+            input: None,
+            history,
+            search: None,
+            folder: history_dir.path().to_path_buf(),
+            config: Config::default(),
+            remote_name: None,
+            pane: super::PaneReport {
+                state: super::PaneState::Idle,
+                message: None,
+            },
+            report_session: None,
+            seat_sidecar: None,
+            expected: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            released: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            editor_failure: None,
+            continued: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            compact_started: true,
+            terminal,
+            composer: Composer::new(keymap.clone()),
+            prompts: talaria_tui::prompts::PromptStack::new(),
+            question_rows: None,
+            configure_prompts: talaria_tui::prompts::PromptStack::new(),
+            status: None,
+            external: super::ExternalDisplay::default(),
+            inputs: super::StatusInputs::default(),
+            palette: theme.status,
+            cells: tool_cells(&theme, &keymap),
+            clock: super::ToolClock::new(),
+            reasoning_clock: super::ReasoningClock::new(),
+            reasoning: talaria_core::layout::ReasoningDisplay::Full,
+            activity: super::ActivityClock::default(),
+            authoring_wake: None,
+            workflow_wake: None,
+            subagent_wake: None,
+            tool_theme: theme.tool.clone(),
+            look,
+            startup_theme_files: None,
+            theme_file_report: resolved.report,
+            composer_border: resolved.border,
+            in_force: super::InForce::new(&theme, &keymap),
+            color: theme.color,
+            theme,
+            captured: std::collections::HashMap::new(),
+            checklist_style,
+            sender,
+            connecting: false,
+            keymap,
+            reported: (String::new(), 0),
+            rows: 24,
+            picker: None,
+            profiles: super::ProfilesRenderer::default(),
+            overlay: super::Overlay::Live,
+            focus_help: None,
+            mcp_view: None,
+            mcp_wiring: crate::mcp_wiring::McpWiring::default(),
+            cron: None,
+            cron_gate: talaria_tui::cron::CronFrameGate::new(),
+            cron_history_focused: false,
+            cron_dirty: false,
+            connectors_wiring: crate::connectors_wiring::ConnectorsWiring::default(),
+            connectors_ssh: false,
+            peek_prompts: talaria_tui::prompts::PromptStack::new(),
+            acp_option: 0,
+            acp_responder: None,
+            agents: None,
+            agents_flash: None,
+            agents_pause_pending: false,
+            processes: super::ProcessesView::new(),
+            launch_dialog: None,
+            launch_draft: None,
+            launch_seen: 0,
+            confirmation: None,
+            confirmation_focused: None,
+            confirmation_wake: None,
+            rewind_open: false,
+            rewind_rows: 0,
+            rewind_theme,
+            attachments: AttachmentView::default(),
+            attachment_rule: talaria_core::attachments::CollapseRule::HERMES_DEFAULT,
+            transcript: None,
+            transcript_overlay_open: false,
+            transcript_actions: Vec::new(),
+            editing: None,
+            edit_closing: false,
+        };
+
+        let snapshot: hermes_contract::schemas::CanonicalSnapshot = serde_json::from_value(json!({
+            "session_id": "sess-vis-840",
+            "stored_session_id": "stored-vis-840",
+            "messages": [],
+            "message_count": 0,
+            "running": false,
+            "authority_epoch": 1,
+            "replay_epoch": "epoch-1",
+            "last_sequence": 0,
+            "subscription_id": "sub-vis-840",
+            "revision": 1,
+            "execution_generation": 1,
+            "pending": [],
+            "prompts": [],
+            "info": {"desktop_protocol": "1"},
+        }))
+        .expect("snapshot");
+        let mut opened = OpenedSession::from_snapshot(snapshot);
+        let private_marker = "private-log-marker-visible-frame-840";
+        let key = PromptKey {
+            session_id: SessionId::new("sess-vis-840"),
+            prompt_id: "p-vis-840".into(),
+            execution_generation: 1,
+        };
+        let raw = json!({
+            "session_id": "sess-vis-840",
+            "replay_epoch": "epoch-1",
+            "seq": 1,
+            "type": "approval.request",
+            "payload": {
+                "prompt_id": "p-vis-840",
+                "execution_generation": 1,
+                "command": private_marker,
+                "choices": ["once"],
+            },
+        });
+        reduce_session(
+            &mut opened.state,
+            SessionEvent::Session {
+                session_id: SessionId::new("sess-vis-840"),
+                frame: hermes_contract::events::EventFrame::from_params(&raw).expect("frame"),
+                raw,
+            },
+        );
+        reduce_session(
+            &mut opened.state,
+            SessionEvent::AnswerApproval {
+                key: key.clone(),
+                choice: "once".into(),
+            },
+        );
+        reduce_session(&mut opened.state, SessionEvent::AnswerAccepted { key });
+
+        let mut state = AppState::new("perm-visible-frame-test");
+        state.layout.preferences.work_panel = true;
+        let _ = update(
+            &mut state,
+            AppMessage::Opened {
+                opened,
+                notice: None,
+            },
+        );
+        // The earlier settled approval cell is already past the workspace live tail, so
+        // `private_marker` appears in the workspace transcript solely via `/permissions log`.
+        screen.workspace_committed_cells = state.opened.as_ref().unwrap().state.cells().len();
+
+        // 1. Log shown in workspace: withheld from cast and snapshots.
+        let effects = update(
+            &mut state,
+            AppMessage::ForegroundKey(UserAction::Submit("/permissions log".into())),
+        );
+        for effect in effects {
+            if let AppEffect::CommitUnrecordedLines(lines) = effect {
+                screen.commit_unrecorded_lines(lines);
+            }
+        }
+        {
+            let view = state.view();
+            screen.draw(&view);
+            screen.flight_after_draw(&view);
+        }
+        assert!(
+            screen.workspace_private_visible,
+            "workspace frame with visible log must be private"
+        );
+        assert!(screen.flight.as_ref().unwrap().private_frame);
+
+        // 2. Full-screen help overlay replaces workspace: recorded into terminal.cast.
+        let help_marker = "public-help-overlay-marker-840";
+        screen.focus_help = Some(help_marker.into());
+        screen.open_overlay(super::Overlay::FocusHelp);
+        {
+            let view = state.view();
+            screen.draw(&view);
+            screen.flight_after_draw(&view);
+        }
+        assert!(
+            !screen.workspace_private_visible,
+            "help overlay does not draw the private workspace"
+        );
+        assert!(!screen.flight.as_ref().unwrap().private_frame);
+
+        // 3. Pressing Esc closes help overlay and reveals log again: withheld again.
+        {
+            let view = state.view();
+            let _ = screen.terminal_input(
+                crossterm::event::Event::Key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)),
+                &view,
+                std::time::Instant::now(),
+            );
+            screen.draw(&view);
+            screen.flight_after_draw(&view);
+        }
+        assert!(
+            screen.overlay == super::Overlay::Live,
+            "Esc must close the help overlay"
+        );
+        assert!(
+            screen.workspace_private_visible,
+            "returning from help overlay with log visible must withhold cast again"
+        );
+        assert!(screen.flight.as_ref().unwrap().private_frame);
+        screen.flight_mark("back-on-private-workspace".into());
+
+        // 4. Push enough public workspace lines to scroll the private log off screen:
+        //    capture resumes for visible public workspace frames.
+        let public_scrolled_marker = "public-scrolled-past-log-840";
+        for i in 0..30 {
+            screen
+                .workspace_history
+                .push(super::WorkspaceCommit::Lines(vec![
+                    ratatui::text::Line::from(format!("· {public_scrolled_marker}-{i}")),
+                ]));
+        }
+        {
+            let view = state.view();
+            screen.draw(&view);
+            screen.flight_after_draw(&view);
+        }
+        assert!(
+            !screen.workspace_private_visible,
+            "once unrecorded log scrolls off screen, workspace frames become public again"
+        );
+        assert!(!screen.flight.as_ref().unwrap().private_frame);
+        screen.flight_mark("after-log-scrolled-off".into());
+
+        screen.flight = None;
+        let writer = std::sync::Arc::try_unwrap(writer)
+            .ok()
+            .expect("single writer ref");
+        let _ = writer.finish(0).expect("finish flight");
+
+        let flight_root = std::fs::read_dir(flight_dir.path())
+            .expect("flight root")
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .find(|path| path.join("events.jsonl").is_file())
+            .expect("flight bundle dir");
+        let events_text =
+            std::fs::read_to_string(flight_root.join("events.jsonl")).expect("events.jsonl");
+        let cast_text =
+            std::fs::read_to_string(flight_root.join("terminal.cast")).expect("terminal.cast");
+        assert!(
+            cast_text.contains(help_marker),
+            "help overlay marker must be captured in terminal.cast: {cast_text}"
+        );
+        assert!(
+            cast_text.contains(public_scrolled_marker),
+            "workspace frame after log scrolled off must resume cast capture: {cast_text}"
+        );
+        assert!(
+            !events_text.contains(private_marker),
+            "private log marker leaked into events.jsonl: {events_text}"
+        );
+        assert!(
+            !cast_text.contains(private_marker),
+            "private log marker leaked into terminal.cast: {cast_text}"
+        );
+        let snapshots_dir = flight_root.join("snapshots");
+        let mut saw_public_snapshot = false;
+        if snapshots_dir.is_dir() {
+            for entry in std::fs::read_dir(&snapshots_dir).expect("snapshots dir") {
+                let path = entry.expect("snapshot entry").path();
+                if path.is_file() {
+                    let file = std::fs::File::open(&path).expect("snapshot file");
+                    let value: serde_json::Value =
+                        serde_json::from_reader(flate2::read::GzDecoder::new(file))
+                            .expect("decode gzipped snapshot");
+                    let body = value.to_string();
+                    assert!(
+                        !body.contains(private_marker),
+                        "private log marker leaked into snapshot {}: {body}",
+                        path.display()
+                    );
+                    if body.contains(public_scrolled_marker) {
+                        saw_public_snapshot = true;
+                    }
+                }
+            }
+        }
+        assert!(
+            saw_public_snapshot,
+            "expected post-scroll-off workspace snapshot to capture visible public rows"
+        );
+    }
+
+    #[test]
+    fn multiplexer_env_presence_suppresses_markers_even_when_empty() {
+        use std::ffi::OsStr;
+
+        assert!(!super::env_multiplexer_present(None, None));
+        assert!(super::env_multiplexer_present(Some(OsStr::new("")), None));
+        assert!(super::env_multiplexer_present(None, Some(OsStr::new(""))));
+        assert!(super::env_multiplexer_present(
+            Some(OsStr::new("/tmp/tmux-1000/default,123,0")),
+            None
+        ));
+
+        let features = talaria_tui::terminal::TerminalFeatures::resolve(
+            Some("xterm-256color"),
+            super::env_multiplexer_present(Some(OsStr::new("")), None),
+            true,
+        );
+        assert!(!features.semantic_prompts);
+        assert!(!features.tab_progress);
+    }
+
+    #[test]
+    fn turn_zone_tracker_handles_empty_error_interrupted_and_overlaid_turns() {
+        use std::io;
+        use std::sync::{Arc, Mutex};
+
+        use talaria_core::SeatState;
+        use talaria_core::session::{
+            AssistantCell, Cell, CellId, NoticeCell, NoticeKind, SessionId, SessionState, UserCell,
+        };
+        use talaria_tui::history::PlainCellLines;
+        use talaria_tui::terminal::{InlineTerminal, ProbeReply, RestoreLink, TerminalFeatures};
+
+        #[derive(Clone, Default)]
+        struct Sink(Arc<Mutex<Vec<u8>>>);
+        impl io::Write for Sink {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let make_term = || {
+            let sink = Sink::default();
+            let mut term = InlineTerminal::new(
+                sink.clone(),
+                (80, 24),
+                2,
+                ProbeReply::default(),
+                RestoreLink::detached(),
+            )
+            .expect("terminal");
+            term.set_features(TerminalFeatures::resolve(
+                Some("xterm-ghostty"),
+                false,
+                true,
+            ));
+            sink.0.lock().unwrap().clear();
+            (term, sink)
+        };
+        let idle_state = SessionState::empty(SessionId::new("s-1"));
+        let user_cell = |id, text: &str| {
+            Cell::User(UserCell {
+                id: CellId::new(id),
+                text: text.to_owned(),
+                expanded_paste: None,
+            })
+        };
+        let notice_cell = |id, kind, text: &str| {
+            Cell::Notice(NoticeCell {
+                id: CellId::new(id),
+                kind,
+                text: text.to_owned(),
+                detail: None,
+                body: None,
+                refusal: false,
+            })
+        };
+        let assistant_cell = |id, text: &str| {
+            Cell::Assistant(AssistantCell {
+                id: CellId::new(id),
+                text: text.to_owned(),
+                sealed: true,
+                interim: false,
+                transformed: false,
+            })
+        };
+
+        // Helper mirroring `app.rs` real effect dispatch order:
+        // 1) `ReportSeat(seat)`
+        // 2) `CommitCells(cells)`
+        // 3) `Redraw` (`finish_turn_zone_if_done`)
+        let commit_cells = |cells: &[Cell],
+                            replies: &mut talaria_tui::reply_commit::ReplyCommits,
+                            tracker: &mut super::TurnZoneTracker,
+                            term: &mut InlineTerminal<Sink>| {
+            let (pre_finish, chunks) =
+                super::plan_committed_zoned_chunks(cells, &PlainCellLines, 80, replies, tracker);
+            if let Some(code) = pre_finish {
+                term.finish_output_zone(code).expect("pre finish");
+            }
+            term.commit_zoned(chunks).expect("commit zoned");
+        };
+        let report_seat = |seat: SeatState,
+                           tracker: &mut super::TurnZoneTracker,
+                           term: &mut InlineTerminal<Sink>| {
+            if let Some(code) = tracker.on_seat_state(seat) {
+                term.finish_output_zone(code).expect("seat finish");
+            }
+            term.report_seat(seat).expect("report seat");
+        };
+        let finish_on_draw = |state: &SessionState,
+                              replies: &talaria_tui::reply_commit::ReplyCommits,
+                              tracker: &mut super::TurnZoneTracker,
+                              term: &mut InlineTerminal<Sink>| {
+            if let Some(code) = tracker.on_draw_state(state, replies.is_partial()) {
+                term.finish_output_zone(code).expect("draw finish");
+            }
+        };
+        let count_seq = |haystack: &[u8], needle: &[u8]| {
+            haystack
+                .windows(needle.len())
+                .filter(|w| *w == needle)
+                .count()
+        };
+        let find_seq = |haystack: &[u8], needle: &[u8]| {
+            haystack.windows(needle.len()).position(|w| w == needle)
+        };
+
+        // 1. Ordinary reply in real `app.rs` order (ReportSeat(Done) -> CommitCells([Assistant]) -> Redraw):
+        // must emit EXACTLY ONE output zone `A <prompt> B C <reply> D;0`.
+        let (mut term, sink) = make_term();
+        let mut replies = talaria_tui::reply_commit::ReplyCommits::new();
+        let mut tracker = super::TurnZoneTracker::default();
+        commit_cells(
+            &[user_cell(1, "hello")],
+            &mut replies,
+            &mut tracker,
+            &mut term,
+        );
+        finish_on_draw(&idle_state, &replies, &mut tracker, &mut term);
+        assert!(tracker.in_turn());
+        report_seat(SeatState::Working, &mut tracker, &mut term);
+        report_seat(SeatState::Done, &mut tracker, &mut term);
+        commit_cells(
+            &[assistant_cell(2, "single zone answer")],
+            &mut replies,
+            &mut tracker,
+            &mut term,
+        );
+        finish_on_draw(&idle_state, &replies, &mut tracker, &mut term);
+        assert!(!tracker.in_turn());
+        let bytes = sink.0.lock().unwrap().clone();
+        assert_eq!(count_seq(&bytes, b"\x1b]133;A\x07"), 1, "{bytes:?}");
+        assert_eq!(count_seq(&bytes, b"\x1b]133;B\x07"), 1, "{bytes:?}");
+        assert_eq!(
+            count_seq(&bytes, b"\x1b]133;C\x07"),
+            1,
+            "ordinary reply must open exactly one output zone: {bytes:?}"
+        );
+        assert_eq!(
+            count_seq(&bytes, b"\x1b]133;D;0\x07"),
+            1,
+            "ordinary reply must close with exactly one D;0: {bytes:?}"
+        );
+        let a = find_seq(&bytes, b"\x1b]133;A\x07").unwrap();
+        let prompt = find_seq(&bytes, b"hello").unwrap();
+        let b = find_seq(&bytes, b"\x1b]133;B\x07").unwrap();
+        let c = find_seq(&bytes, b"\x1b]133;C\x07").unwrap();
+        let ans = find_seq(&bytes, b"single zone answer").unwrap();
+        let d0 = find_seq(&bytes, b"\x1b]133;D;0\x07").unwrap();
+        assert!(
+            a < prompt && prompt < b && b < c && c < ans && ans < d0,
+            "expected A < prompt < B < C < answer < D;0"
+        );
+
+        // 2. Empty reply (ReportSeat(Done) with no trailing cells -> Redraw): `A B C D;0`.
+        let (mut term, sink) = make_term();
+        let mut replies = talaria_tui::reply_commit::ReplyCommits::new();
+        let mut tracker = super::TurnZoneTracker::default();
+        commit_cells(
+            &[user_cell(1, "empty")],
+            &mut replies,
+            &mut tracker,
+            &mut term,
+        );
+        finish_on_draw(&idle_state, &replies, &mut tracker, &mut term);
+        assert!(tracker.in_turn());
+        report_seat(SeatState::Working, &mut tracker, &mut term);
+        report_seat(SeatState::Done, &mut tracker, &mut term);
+        finish_on_draw(&idle_state, &replies, &mut tracker, &mut term);
+        assert!(!tracker.in_turn());
+        let bytes = sink.0.lock().unwrap().clone();
+        assert_eq!(count_seq(&bytes, b"\x1b]133;C\x07"), 1, "{bytes:?}");
+        assert_eq!(count_seq(&bytes, b"\x1b]133;D;0\x07"), 1, "{bytes:?}");
+        assert!(
+            find_seq(&bytes, b"\x1b]133;C\x07").unwrap()
+                < find_seq(&bytes, b"\x1b]133;D;0\x07").unwrap()
+        );
+
+        // 3. Error-only failure (ReportSeat(Error) -> CommitCells([Notice(Error)]) -> Redraw):
+        // diagnostic must appear INSIDE `C <diagnostic> D;1`.
+        let (mut term, sink) = make_term();
+        let mut replies = talaria_tui::reply_commit::ReplyCommits::new();
+        let mut tracker = super::TurnZoneTracker::default();
+        commit_cells(
+            &[user_cell(1, "fail")],
+            &mut replies,
+            &mut tracker,
+            &mut term,
+        );
+        finish_on_draw(&idle_state, &replies, &mut tracker, &mut term);
+        report_seat(SeatState::Working, &mut tracker, &mut term);
+        report_seat(SeatState::Error, &mut tracker, &mut term);
+        commit_cells(
+            &[notice_cell(2, NoticeKind::Error, "boom diagnostic")],
+            &mut replies,
+            &mut tracker,
+            &mut term,
+        );
+        finish_on_draw(&idle_state, &replies, &mut tracker, &mut term);
+        assert!(!tracker.in_turn());
+        let bytes = sink.0.lock().unwrap().clone();
+        assert_eq!(count_seq(&bytes, b"\x1b]133;C\x07"), 1, "{bytes:?}");
+        assert_eq!(count_seq(&bytes, b"\x1b]133;D;1\x07"), 1, "{bytes:?}");
+        assert_eq!(count_seq(&bytes, b"\x1b]133;D;0\x07"), 0, "{bytes:?}");
+        let c = find_seq(&bytes, b"\x1b]133;C\x07").unwrap();
+        let diag = find_seq(&bytes, b"boom diagnostic").unwrap();
+        let d1 = find_seq(&bytes, b"\x1b]133;D;1\x07").unwrap();
+        assert!(
+            c < diag && diag < d1,
+            "error diagnostic must stay inside C ... D;1"
+        );
+
+        // 4. Interrupted turn (ReportSeat(Idle) -> CommitCells([Notice(Diagnostic)]) -> Redraw):
+        // diagnostic stays inside `C <Interrupted.> D;1`.
+        let (mut term, sink) = make_term();
+        let mut replies = talaria_tui::reply_commit::ReplyCommits::new();
+        let mut tracker = super::TurnZoneTracker::default();
+        commit_cells(
+            &[user_cell(1, "stop")],
+            &mut replies,
+            &mut tracker,
+            &mut term,
+        );
+        report_seat(SeatState::Working, &mut tracker, &mut term);
+        report_seat(SeatState::Idle, &mut tracker, &mut term);
+        commit_cells(
+            &[notice_cell(2, NoticeKind::Diagnostic, "Interrupted.")],
+            &mut replies,
+            &mut tracker,
+            &mut term,
+        );
+        finish_on_draw(&idle_state, &replies, &mut tracker, &mut term);
+        assert!(!tracker.in_turn());
+        let bytes = sink.0.lock().unwrap().clone();
+        assert_eq!(count_seq(&bytes, b"\x1b]133;C\x07"), 1, "{bytes:?}");
+        assert_eq!(count_seq(&bytes, b"\x1b]133;D;1\x07"), 1, "{bytes:?}");
+        let c = find_seq(&bytes, b"\x1b]133;C\x07").unwrap();
+        let intr = find_seq(&bytes, b"Interrupted.").unwrap();
+        let d1 = find_seq(&bytes, b"\x1b]133;D;1\x07").unwrap();
+        assert!(
+            c < intr && intr < d1,
+            "interrupt diagnostic must stay inside C ... D;1"
+        );
+
+        // 5. Partial reply committed + `/processes` overlay open + back-to-back Turn 1 failure,
+        // queued Turn 2 start, and Turn 2 completion (zero redraws between events):
+        // must flush exit codes 1 then 0 (never 0, 0).
+        let (mut term, sink) = make_term();
+        let mut replies = talaria_tui::reply_commit::ReplyCommits::new();
+        let mut tracker = super::TurnZoneTracker::default();
+        commit_cells(
+            &[user_cell(1, "turn 1")],
+            &mut replies,
+            &mut tracker,
+            &mut term,
+        );
+        report_seat(SeatState::Working, &mut tracker, &mut term);
+        let streaming = Cell::Assistant(AssistantCell {
+            id: CellId::new(2),
+            text: "First paragraph.\n\nSecond paragraph.\n\nThird still streaming".to_owned(),
+            sealed: false,
+            interim: false,
+            transformed: false,
+        });
+        let early = replies.before_frame_zoned(
+            std::slice::from_ref(&streaming),
+            0,
+            true,
+            &PlainCellLines,
+            80,
+        );
+        assert!(replies.is_partial(), "partial reply must be active");
+        tracker.on_closed_block_output();
+        term.commit_zoned(early).expect("early partial chunk");
+
+        // Open `/processes` overlay while partial reply is open.
+        term.open_overlay().expect("open /processes");
+        sink.0.lock().unwrap().clear();
+
+        // Back-to-back events with ZERO redraws in between:
+        // Turn 1 fails while `replies.is_partial()` is STILL true at ReportSeat(Error)!
+        report_seat(SeatState::Error, &mut tracker, &mut term);
+        let final_turn1 = Cell::Assistant(AssistantCell {
+            id: CellId::new(2),
+            text: "First paragraph.\n\nSecond paragraph.\n\nThird finished before error".to_owned(),
+            sealed: true,
+            interim: false,
+            transformed: false,
+        });
+        commit_cells(
+            &[
+                final_turn1,
+                notice_cell(3, NoticeKind::Error, "turn 1 failed"),
+            ],
+            &mut replies,
+            &mut tracker,
+            &mut term,
+        );
+        // Queued Turn 2 starts immediately and completes before `/processes` closes.
+        report_seat(SeatState::Working, &mut tracker, &mut term);
+        commit_cells(
+            &[user_cell(4, "turn 2")],
+            &mut replies,
+            &mut tracker,
+            &mut term,
+        );
+        report_seat(SeatState::Done, &mut tracker, &mut term);
+        commit_cells(
+            &[assistant_cell(5, "turn 2 succeeded")],
+            &mut replies,
+            &mut tracker,
+            &mut term,
+        );
+
+        let while_open = sink.0.lock().unwrap().clone();
+        assert_eq!(
+            count_seq(&while_open, b"\x1b]133;"),
+            0,
+            "no OSC 133 markers may be written while /processes overlay owns the screen: {while_open:?}"
+        );
+        sink.0.lock().unwrap().clear();
+        term.close_overlay().expect("close /processes");
+
+        let flushed = sink.0.lock().unwrap().clone();
+        assert_eq!(count_seq(&flushed, b"\x1b]133;D;1\x07"), 1, "{flushed:?}");
+        assert_eq!(count_seq(&flushed, b"\x1b]133;D;0\x07"), 1, "{flushed:?}");
+        let err_pos = find_seq(&flushed, b"turn 1 failed").expect("turn 1 error text");
+        let d1 = find_seq(&flushed, b"\x1b]133;D;1\x07").expect("turn 1 must emit D;1");
+        let a2 = find_seq(&flushed, b"\x1b]133;A\x07").expect("turn 2 prompt must emit A");
+        let c2 = find_seq(&flushed, b"\x1b]133;C\x07").expect("turn 2 output must emit C");
+        let ok_pos = find_seq(&flushed, b"turn 2 succeeded").expect("turn 2 reply text");
+        let d2 = find_seq(&flushed, b"\x1b]133;D;0\x07").expect("turn 2 must emit D;0");
+        assert!(
+            err_pos < d1 && d1 < a2 && a2 < c2 && c2 < ok_pos && ok_pos < d2,
+            "expected err < D;1 < A2 < C2 < ok < D;0"
+        );
+    }
+
+    #[test]
+    fn editor_return_retries_a_blocked_reset_before_loading_draft_or_profile() {
+        use super::{ProfilesInput, RawEdit, ScreenInput, editor::EditResult};
+        use std::io;
+        use talaria_tui::terminal::{InlineTerminal, RestoreLink, StartupProbe};
+
+        struct BlockOnce<'a>(&'a std::cell::Cell<bool>);
+        impl io::Write for BlockOnce<'_> {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                if self.0.take() {
+                    return Err(io::ErrorKind::WouldBlock.into());
+                }
+                Ok(bytes.len())
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let block = std::cell::Cell::new(false);
+        let mut composer = Composer::new(KeyMap::defaults());
+        let mut term = InlineTerminal::new(
+            BlockOnce(&block),
+            (80, 24),
+            2,
+            Default::default(),
+            RestoreLink::detached(),
+        )
+        .unwrap();
+        for input in [
+            ScreenInput::Edited(
+                EditResult::Loaded("saved draft".into()),
+                talaria_tui::composer::SubmitPolicy::Literal,
+            ),
+            ScreenInput::ProfileEdited(RawEdit::Changed("  saved profile\n".into())),
+        ] {
+            term.release().unwrap();
+            block.set(true);
+            let mut probes = 0;
+            let restored =
+                super::reacquire_terminal_and_sync_composer(&mut term, &mut composer, &mut || {
+                    probes += 1;
+                    Ok(StartupProbe::default())
+                });
+            let profile = matches!(input, ScreenInput::ProfileEdited(_));
+            let actions = super::finish_editor_return(input, restored, &mut composer).unwrap();
+            assert!(!term.is_released());
+            assert_eq!(probes, 1);
+            assert_eq!(composer.text(), "saved draft");
+            assert!(composer.is_literal_draft());
+            if profile {
+                assert!(matches!(
+                    actions.as_slice(),
+                    [UserAction::Profiles(ProfilesInput::EditorReturned(RawEdit::Changed(text)))]
+                        if text == "  saved profile\n"
+                ));
+            } else {
+                assert!(actions.is_empty(), "a loaded draft must stay unsent");
+            }
+        }
+    }
+
+    #[test]
+    fn editor_return_fatal_reset_reports_private_recovery_file_and_fails() {
+        use super::{RawEdit, ScreenInput, editor::EditResult};
+        use std::os::unix::fs::PermissionsExt;
+
+        let mut composer = Composer::new(KeyMap::defaults());
+        for (input, expected) in [
+            (
+                ScreenInput::Edited(
+                    EditResult::Loaded("saved draft".into()),
+                    talaria_tui::composer::SubmitPolicy::Routed,
+                ),
+                "saved draft",
+            ),
+            (
+                ScreenInput::ProfileEdited(RawEdit::Changed("  private profile\n".into())),
+                "  private profile\n",
+            ),
+            (
+                ScreenInput::ProfileEdited(RawEdit::Changed(String::new())),
+                "",
+            ),
+        ] {
+            let failure = super::finish_editor_return(
+                input,
+                Err(std::io::ErrorKind::BrokenPipe.into()),
+                &mut composer,
+            )
+            .err()
+            .expect("restoration failure must reach the exit outcome");
+            assert_ne!(failure.code, 0);
+            assert!(failure.stdout.is_empty());
+            assert!(failure.stderr.contains("Could not restore the terminal"));
+            assert!(expected.is_empty() || !failure.stderr.contains(expected.trim()));
+            let path = failure
+                .stderr
+                .lines()
+                .last()
+                .unwrap()
+                .strip_prefix("Recover the edit from ")
+                .unwrap();
+            let mode = std::fs::metadata(path).unwrap().permissions().mode();
+            let saved = std::fs::read_to_string(path).unwrap();
+            std::fs::remove_file(path).unwrap();
+            assert_eq!(mode & 0o077, 0);
+            assert_eq!(saved, expected);
+        }
+    }
+
+    #[test]
+    fn reacquire_terminal_and_sync_composer_clears_capabilities_on_early_write_error() {
+        use std::io;
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use talaria_tui::composer::PasteBurstMode;
+        use talaria_tui::terminal::{
+            InlineTerminal, RestoreLink, StartupProbe, parse_probe_reply_full,
+        };
+
+        struct FailOnceWriter {
+            fail_next: Arc<AtomicBool>,
+        }
+
+        impl io::Write for FailOnceWriter {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                if self.fail_next.swap(false, Ordering::SeqCst) {
+                    return Err(io::Error::new(
+                        io::ErrorKind::BrokenPipe,
+                        "early reset write error",
+                    ));
+                }
+                Ok(buf.len())
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let (startup, complete) = parse_probe_reply_full(b"\x1b[?1u\x1b[?2004;2$y\x1b[?62;c");
+        assert!(complete);
+        let fail_next = Arc::new(AtomicBool::new(false));
+        let mut term = InlineTerminal::new(
+            FailOnceWriter {
+                fail_next: Arc::clone(&fail_next),
+            },
+            (80, 24),
+            2,
+            startup.reply,
+            RestoreLink::detached(),
+        )
+        .expect("terminal");
+        term.set_bracketed_paste_supported(startup.bracketed_paste);
+
+        let mut composer =
+            talaria_tui::composer::Composer::new(talaria_tui::keys::KeyMap::defaults());
+        composer.set_paste_burst_mode(PasteBurstMode::Auto);
+        composer.set_keyboard_enhancement(term.caps().keyboard_enhancement);
+        composer.set_bracketed_paste(term.bracketed_paste_active());
+        assert!(!composer.paste_burst_enabled());
+
+        term.release().expect("release");
+        fail_next.store(true, Ordering::SeqCst);
+
+        let mut probe_calls = 0usize;
+        let err =
+            super::reacquire_terminal_and_sync_composer(&mut term, &mut composer, &mut || {
+                probe_calls += 1;
+                Ok(StartupProbe {
+                    reply: startup.reply,
+                    bracketed_paste: true,
+                })
+            })
+            .expect_err("early reset write failure must propagate");
+        assert_eq!(err.kind(), io::ErrorKind::BrokenPipe);
+        assert_eq!(probe_calls, 0);
+        assert!(!term.caps().keyboard_enhancement);
+        assert!(!term.bracketed_paste_active());
+        assert!(term.is_released());
+        assert!(composer.paste_burst_enabled());
+
+        // Setting bracketed paste alone must still keep paste-burst enabled, proving composer's
+        // `keyboard_enhancement` flag was actually reset to `false`.
+        composer.set_bracketed_paste(true);
+        assert!(
+            composer.paste_burst_enabled(),
+            "composer must have keyboard_enhancement=false after early reacquire failure"
+        );
     }
 }

@@ -301,6 +301,8 @@ mod rewind_state_scenarios;
 mod rewind_text;
 #[path = "integration/rewind_turns.rs"]
 mod rewind_turns;
+#[path = "integration/safety_log.rs"]
+mod safety_log;
 #[path = "integration/seat_status.rs"]
 mod seat_status;
 #[path = "integration/session_cost.rs"]

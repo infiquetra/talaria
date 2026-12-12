@@ -706,6 +706,10 @@ fn request_method(request: &ContractRequest) -> &'static str {
     match request {
         ContractRequest::Approval(_) => "approval",
         ContractRequest::Clarify(_) => "clarify",
+        ContractRequest::DeviceAuthorize(_) => "device.authorize",
+        ContractRequest::DeviceCancel(_) => "device.cancel",
+        ContractRequest::DeviceExec(_) => "device.exec",
+        ContractRequest::DeviceRelease(_) => "device.release",
         ContractRequest::DisplayInstallSudo(_) => "display.install.sudo",
         ContractRequest::PreviewAct(_) => "preview.act",
         ContractRequest::PreviewRead(_) => "preview.read",

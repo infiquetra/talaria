@@ -60,6 +60,7 @@ pub mod tokens {
     pub const STATUS_MUTED: Token = Token("status.muted");
     pub const STATUS_SEPARATOR: Token = Token("status.separator");
     pub const STATUS_ACCENT: Token = Token("status.accent");
+    pub const STATUS_MODEL: Token = Token("status.model");
     pub const STATUS_SUCCESS: Token = Token("status.success");
     pub const STATUS_WARNING: Token = Token("status.warning");
     pub const STATUS_ERROR: Token = Token("status.error");
@@ -212,6 +213,7 @@ pub mod tokens {
     pub const TOOL_METADATA: Token = Token("tool.metadata");
     pub const TOOL_OUTPUT: Token = Token("tool.output");
     pub const TOOL_ERROR: Token = Token("tool.error");
+    pub const TOOL_PROVENANCE: Token = Token("tool.provenance");
     pub const ALERT_INFO: Token = Token("alert.info");
     pub const ALERT_SUCCESS: Token = Token("alert.success");
     pub const ALERT_WARNING: Token = Token("alert.warning");
@@ -450,6 +452,19 @@ impl ViewStyles {
         let style = self.style(token, fallback);
         if self.active() {
             Style { bg: None, ..style }
+        } else {
+            style
+        }
+    }
+
+    /// Warning style for a high-risk inline option such as a permanent approval grant.
+    /// Keeps the `dialog.warning` foreground both when unselected and when selected
+    /// (adding an underline when selected), with a yellow fallback when no theme file
+    /// is active and color output is enabled.
+    pub fn inline_warning_choice(&self, selected: bool) -> Style {
+        let style = self.inline(tokens::DIALOG_WARNING, Style::new().fg(Color::Yellow));
+        if selected {
+            style.add_modifier(Modifier::UNDERLINED)
         } else {
             style
         }
@@ -699,6 +714,7 @@ pub const SURFACE_BINDINGS: &[(&str, &str)] = &[
     ("tool.meta", "tool.metadata"),
     ("tool.output", "tool.output"),
     ("tool.error", "tool.error"),
+    ("tool.provenance", "tool.provenance"),
     ("tool.diff_added", "diff.added"),
     ("tool.diff_removed", "diff.removed"),
     ("tool.diff_context", "diff.context"),
@@ -768,6 +784,7 @@ fn read(theme: &Theme, field: &str) -> Option<Style> {
         tool.meta,
         tool.output,
         tool.error,
+        tool.provenance,
         tool.diff_added,
         tool.diff_removed,
         tool.diff_context,
@@ -845,6 +862,7 @@ pub(super) fn apply(
             tool.meta,
             tool.output,
             tool.error,
+            tool.provenance,
             tool.diff_added,
             tool.diff_removed,
             tool.diff_context,

@@ -24,6 +24,7 @@ fn cell(name: &str, status: ToolStatus) -> ToolCell {
         result: None,
         diff: None,
         duration_s: None,
+        approval_origin: None,
     }
 }
 
@@ -260,6 +261,94 @@ fn failed_as_success(result: &str) -> ToolCell {
     let mut tool = cell("terminal", ToolStatus::Succeeded);
     tool.result = Some(result.to_string());
     tool
+}
+
+#[test]
+fn approval_notes_identify_the_hermes_source_and_keep_interruption() {
+    // Hermes approval/provenance.py and tools/terminal_tool{,_result}.py.
+    let cases = [
+        (
+            "Command was flagged (fixture) and auto-approved by the command_allowlist entry `demo-rule` in config.yaml",
+            "demo-rule",
+        ),
+        (
+            "Command was flagged (fixture) and auto-approved by an 'always' approval the user saved earlier",
+            "always",
+        ),
+        (
+            "Command was flagged (fixture) and auto-approved by an approval the user gave earlier in this session",
+            "session",
+        ),
+        (
+            "Command was flagged (fixture) and auto-approved by smart approval",
+            "smart",
+        ),
+        (
+            "Command required approval (fixture) and was approved by the user",
+            "user",
+        ),
+    ];
+    for (note, source) in cases {
+        for (suffix, interrupted) in [(".", false), (", then interrupted.", true)] {
+            let wire = format!("{note}{suffix}");
+            let result = json!({"output": "ok", "approval": wire}).to_string();
+            let line = tool_view(&failed_as_success(&result)).provenance.unwrap();
+            assert!(line.to_lowercase().contains(source), "{line}");
+            assert!(line.len() < wire.len(), "expected concise wording: {line}");
+            assert_eq!(
+                line.to_lowercase().contains("interrupt"),
+                interrupted,
+                "{line}"
+            );
+        }
+    }
+}
+
+#[test]
+fn unknown_approval_preserves_text_and_bounds_untrusted_content() {
+    let note = "Gateway policy: \u{1b}[31mfuture\u{1b}[0m reason";
+    let project = |note: &str| {
+        let result = json!({"output": "ok", "approval": note}).to_string();
+        tool_view(&failed_as_success(&result)).provenance.unwrap()
+    };
+    assert!(project(note).contains("Gateway policy: future reason"));
+    let long = format!("{note}\n\u{7}{}", "界".repeat(8192));
+    let line = project(&long);
+    assert!(line.contains("Gateway policy: future reason"));
+    assert!(!line.chars().any(char::is_control));
+    // Once saturated, doubling the same suffix must not grow the receipt.
+    assert_eq!(project(&(long.clone() + &"界".repeat(8192))), line);
+
+    // Unfamiliar clauses containing known fragments are preserved verbatim, never rewritten.
+    let unfamiliar = "Command was flagged (fixture) and auto-approved by a profile policy that supersedes an 'always' approval.";
+    assert_eq!(project(unfamiliar), unfamiliar);
+
+    // Ambiguous clauses between the allowlist prefix and suffix are preserved verbatim instead
+    // of being rewritten as a known allowlist verdict.
+    let ambiguous_allowlist = "Command was flagged (fixture) and auto-approved by the command_allowlist entry `old` was skipped in favor of policy `new` in config.yaml.";
+    assert_eq!(project(ambiguous_allowlist), ambiguous_allowlist);
+
+    // Explicit `"approval": null` owns provenance and never falls back to confirmed off mode.
+    let mut explicit_null = cell("terminal", ToolStatus::Succeeded);
+    explicit_null.result = Some(json!({"output": "ok", "approval": null}).to_string());
+    explicit_null.approval_origin = Some(
+        talaria_core::session::ToolApprovalOrigin::ConfirmedApprovalsOff(
+            talaria_core::session::ApprovalsOffSource::Profile,
+        ),
+    );
+    assert_eq!(tool_view(&explicit_null).provenance, None);
+
+    // Non-terminal tools (including restored snapshot cells) never interpret `approval` as
+    // Hermes command provenance.
+    let mut restored_non_terminal = cell("read_file", ToolStatus::Unknown);
+    restored_non_terminal.result = Some(
+        json!({
+            "content": "file body",
+            "approval": "Command required approval (spoof) and was approved by the user."
+        })
+        .to_string(),
+    );
+    assert_eq!(tool_view(&restored_non_terminal).provenance, None);
 }
 
 #[test]

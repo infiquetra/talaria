@@ -274,7 +274,8 @@ impl Live {
                 | Effect::ReplaceQueued { .. }
                 | Effect::SteerQueued { .. }
                 | Effect::Steer { .. }
-                | Effect::ResolveUnknown { .. } => self.queue.run(effect).await,
+                | Effect::ResolveUnknown { .. }
+                | Effect::ResumeQueue { .. } => self.queue.run(effect).await,
                 // Approval answers are not part of these scenarios.
                 _ => Vec::new(),
             };

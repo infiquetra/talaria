@@ -459,7 +459,7 @@ impl ApprovalSeat {
         let focus = self
             .stack
             .seat_focus(talaria_core::seat_status::CardKeyInputs {
-                card_shown: self.stack.section().is_some(),
+                card_shown: self.stack.has_cards(),
                 ..Default::default()
             });
         self.apply(AppMessage::User(UserAction::SeatFocus(focus)));
@@ -489,6 +489,32 @@ impl ApprovalSeat {
         };
         assert_eq!(decision["keystrokes"], expected);
     }
+}
+
+#[test]
+fn approval_shortcuts_wait_for_a_visible_card_after_resize() {
+    use ratatui::{buffer::Buffer, layout::Rect};
+    use talaria_tui::live::LiveSection;
+
+    let mut seat = ApprovalSeat::new();
+    seat.check_keys(true);
+    // A zero-height frame prepares the card but skips rendering it.
+    assert!(seat.stack.section().is_some());
+    seat.sync();
+    seat.check_keys(false);
+    assert!(seat.press(KeyCode::Char('1')).is_none());
+
+    let area = Rect::new(0, 0, 80, 20);
+    seat.stack
+        .section()
+        .unwrap()
+        .render(area, &mut Buffer::empty(area));
+    seat.sync();
+    seat.check_keys(true);
+    assert!(matches!(
+        seat.press(KeyCode::Char('1')),
+        Some(PromptIntent::Approve { choice, .. }) if choice == "once"
+    ));
 }
 
 #[test]

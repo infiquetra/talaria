@@ -5,12 +5,13 @@
 use hermes_client::Client;
 use hermes_client::rpc::CallError;
 use hermes_contract::methods::canonical::{
-    prompt_cancel, prompt_replace_queued, prompt_resolve_unknown, prompt_steer_queued,
-    session_steer,
+    prompt_cancel, prompt_replace_queued, prompt_resolve_unknown, prompt_resume_queue,
+    prompt_steer_queued, session_steer,
 };
 use hermes_contract::schemas::{
     AdmissionStatus, CanonicalCorrectionParams, CanonicalReplaceQueuedParams,
-    CanonicalSteerQueuedParams, PromptCancelParams, PromptResolveUnknownParams,
+    CanonicalSessionParams, CanonicalSteerQueuedParams, PromptCancelParams,
+    PromptResolveUnknownParams,
 };
 use serde_json::Value;
 use talaria_core::queue::{AdmissionId, QueueAction, QueueIntent, SubmissionId};
@@ -121,6 +122,20 @@ impl QueueService {
                     .await;
                 row_event(QueueAction::Discard, admission_id, None, reply)
             }
+            Effect::ResumeQueue { session_id } => {
+                let params = CanonicalSessionParams {
+                    profile: None,
+                    session_id: session_id.as_str().to_string(),
+                };
+                match self
+                    .client
+                    .call::<prompt_resume_queue::Marker>(params)
+                    .await
+                {
+                    Ok(_) => Event::QueueResumed { session_id },
+                    Err(error) => failure_event(QueueAction::Resume, None, None, error),
+                }
+            }
             // Not queue calls; the session service runs these.
             Effect::SendPrompt { .. }
             | Effect::RunShell { .. }
@@ -172,7 +187,11 @@ fn failure_event(
         CallError::Rpc(error) => Event::QueueCallRefused {
             action,
             admission_id,
-            reason: error.reason.unwrap_or_else(|| "refused".to_string()),
+            reason: if error.code == -32601 {
+                "unknown_method".to_string()
+            } else {
+                error.reason.unwrap_or_else(|| "refused".to_string())
+            },
             detail: error
                 .data
                 .as_ref()
@@ -202,6 +221,54 @@ fn failure_event(
             detail: None,
         },
     }
+}
+
+/// The refusal event for an effect that could not be sent (for example because its owning
+/// session is no longer on the live connection). Returns `None` for non-queue effects.
+#[must_use]
+pub fn not_sent(effect: &Effect) -> Option<Event> {
+    refused(effect, "not_sent")
+}
+
+/// The refusal event for an effect refused before crossing the wire with `reason`.
+#[must_use]
+pub fn refused(effect: &Effect, reason: &str) -> Option<Event> {
+    let (action, admission_id) = match effect {
+        Effect::CancelQueued { admission_id, .. } => {
+            (QueueAction::Remove, Some(admission_id.clone()))
+        }
+        Effect::ReplaceQueued { admission_id, .. } => {
+            (QueueAction::Edit, Some(admission_id.clone()))
+        }
+        Effect::SteerQueued { admission_id, .. } => {
+            (QueueAction::Steer, Some(admission_id.clone()))
+        }
+        Effect::Steer { .. } => (QueueAction::SteerText, None),
+        Effect::ResolveUnknown { admission_id, .. } => {
+            (QueueAction::Discard, Some(admission_id.clone()))
+        }
+        Effect::ResumeQueue { .. } => (QueueAction::Resume, None),
+        Effect::SendPrompt { submission_id, .. } => {
+            return Some(Event::SubmitFailed {
+                submission_id: submission_id.clone(),
+                reason: reason.to_string(),
+            });
+        }
+        Effect::Interrupt { .. } => return Some(Event::InterruptFailed),
+        Effect::RespondApproval { .. }
+        | Effect::RespondConnection { .. }
+        | Effect::RespondClarify { .. }
+        | Effect::RefuseAnswer { .. }
+        | Effect::RunShell { .. }
+        | Effect::AskSide { .. }
+        | Effect::Background(_) => return None,
+    };
+    Some(Event::QueueCallRefused {
+        action,
+        admission_id,
+        reason: reason.to_string(),
+        detail: None,
+    })
 }
 
 /// What `/queue` asks the session to do.
