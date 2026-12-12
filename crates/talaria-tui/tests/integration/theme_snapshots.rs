@@ -330,6 +330,7 @@ fn tool_cells_use_skin_roles() {
         result: None,
         diff: None,
         duration_s: None,
+        approval_origin: None,
     };
     let lines = tool_lines(
         &finished,

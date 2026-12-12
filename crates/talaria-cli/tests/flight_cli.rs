@@ -16,8 +16,24 @@ const ACTIVE: &str = "00000000000000000000000000000003";
 
 fn command(root: &Path) -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_talaria"));
-    cmd.env("TALARIA_FLIGHT_DIR", root).arg("flight");
+    cmd.env("TALARIA_FLIGHT_DIR", root)
+        .env_remove("HOME")
+        .arg("flight");
     cmd
+}
+
+fn flight_cmd_with_home(home: &Path) -> Command {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_talaria"));
+    cmd.env("HOME", home)
+        .env_remove("TALARIA_FLIGHT_DIR")
+        .arg("flight");
+    cmd
+}
+
+fn write_config(home: &Path, body: &str) {
+    let config_dir = home.join(".talaria");
+    fs::create_dir_all(&config_dir).unwrap();
+    fs::write(config_dir.join("config.toml"), body).unwrap();
 }
 
 fn success(out: Output) -> Vec<u8> {
@@ -856,4 +872,421 @@ fn status_age_filter_and_export_destinations_respect_store_boundaries() {
     );
     assert_eq!(removed["flights"], json!([]));
     assert!(dir.is_dir() && pinned.is_dir());
+}
+
+#[test]
+fn flight_commands_honor_configured_dir_and_retention_limits() {
+    let home = TempDir::new().unwrap();
+    let configured_dir = home.path().join("custom-flights");
+    write_config(
+        home.path(),
+        "[flight]\ndir = \"~/custom-flights\"\nmax_bytes = 12345678\nmax_age_days = 3\nmax_pinned_bytes = 23456789\n",
+    );
+
+    // Missing configured store still exits 0 with an empty list and does not create the folder.
+    let missing_ls: Value = serde_json::from_slice(&success(
+        flight_cmd_with_home(home.path())
+            .args(["ls", "--json"])
+            .output()
+            .unwrap(),
+    ))
+    .unwrap();
+    assert_eq!(missing_ls, json!({"flights":[],"total":0,"omitted":0}));
+    assert!(!configured_dir.exists());
+
+    let missing_status: Value = serde_json::from_slice(&success(
+        flight_cmd_with_home(home.path())
+            .args(["status", "--json"])
+            .output()
+            .unwrap(),
+    ))
+    .unwrap();
+    assert!(!configured_dir.exists());
+    assert_eq!(missing_status["root"], configured_dir.to_str().unwrap());
+    assert_eq!(missing_status["total_flights"], 0);
+    assert_eq!(missing_status["max_unpinned_bytes"], 12_345_678);
+    assert_eq!(missing_status["max_age_days"], 3);
+    assert_eq!(missing_status["max_pinned_bytes"], 23_456_789);
+
+    // Seed configured store and a decoy recording in the default ~/.talaria/flights directory.
+    let configured_unpinned = seed(&configured_dir, ID, false);
+    seed(&configured_dir, OTHER, true);
+    let decoy = seed(&home.path().join(".talaria/flights"), ACTIVE, false);
+
+    let listed: Value = serde_json::from_slice(&success(
+        flight_cmd_with_home(home.path())
+            .args(["ls", "--json"])
+            .output()
+            .unwrap(),
+    ))
+    .unwrap();
+    assert_eq!(listed["total"], 2);
+    let listed_ids: BTreeSet<&str> = listed["flights"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["flight_id"].as_str().unwrap())
+        .collect();
+    assert_eq!(listed_ids, BTreeSet::from([ID, OTHER]));
+
+    let status: Value = serde_json::from_slice(&success(
+        flight_cmd_with_home(home.path())
+            .args(["status", "--json"])
+            .output()
+            .unwrap(),
+    ))
+    .unwrap();
+    assert_eq!(status["root"], configured_dir.to_str().unwrap());
+    assert_eq!(status["total_flights"], 2);
+    assert_eq!(status["unpinned_count"], 1);
+    assert_eq!(status["pinned_count"], 1);
+    assert_eq!(status["max_unpinned_bytes"], 12_345_678);
+    assert_eq!(status["max_age_days"], 3);
+    assert_eq!(status["max_pinned_bytes"], 23_456_789);
+
+    let dry_run: Value = serde_json::from_slice(&success(
+        flight_cmd_with_home(home.path())
+            .args(["purge", "--dry-run", "--all", "--json"])
+            .output()
+            .unwrap(),
+    ))
+    .unwrap();
+    assert_eq!(dry_run["dry_run"], true);
+    assert_eq!(dry_run["flights"], json!([ID]));
+    assert!(configured_unpinned.exists());
+    assert!(decoy.exists());
+
+    // Malformed config.toml falls back safely to ~/.talaria/flights and default limits.
+    let bad_home = TempDir::new().unwrap();
+    write_config(bad_home.path(), "[flight\nnot valid toml");
+    seed(&bad_home.path().join(".talaria/flights"), ID, false);
+    let fallback_ls: Value = serde_json::from_slice(&success(
+        flight_cmd_with_home(bad_home.path())
+            .args(["ls", "--json"])
+            .output()
+            .unwrap(),
+    ))
+    .unwrap();
+    assert_eq!(fallback_ls["total"], 1);
+    assert_eq!(fallback_ls["flights"][0]["flight_id"], ID);
+    let fallback_status: Value = serde_json::from_slice(&success(
+        flight_cmd_with_home(bad_home.path())
+            .args(["status", "--json"])
+            .output()
+            .unwrap(),
+    ))
+    .unwrap();
+    assert_eq!(fallback_status["max_unpinned_bytes"], 512 << 20);
+    assert_eq!(fallback_status["max_age_days"], 14);
+    assert_eq!(fallback_status["max_pinned_bytes"], 1 << 30);
+}
+
+#[test]
+fn flight_dir_cli_precedence_and_help_follow_four_level_order() {
+    const FLAG_ID: &str = "10000000000000000000000000000001";
+    const ENV_ID: &str = "20000000000000000000000000000002";
+    const CONFIG_ID: &str = "30000000000000000000000000000003";
+    const DEFAULT_ID: &str = "40000000000000000000000000000004";
+
+    let home = TempDir::new().unwrap();
+    let flag_dir = TempDir::new().unwrap();
+    let env_dir = TempDir::new().unwrap();
+    let config_dir = TempDir::new().unwrap();
+    let default_dir = home.path().join(".talaria/flights");
+
+    seed(flag_dir.path(), FLAG_ID, false);
+    seed(env_dir.path(), ENV_ID, false);
+    seed(config_dir.path(), CONFIG_ID, false);
+    seed(&default_dir, DEFAULT_ID, false);
+
+    write_config(
+        home.path(),
+        &format!("[flight]\ndir = '{}'\n", config_dir.path().display()),
+    );
+
+    // 1. --flight-dir beats TALARIA_FLIGHT_DIR, config.toml, and ~/.talaria/flights.
+    let from_flag: Value = serde_json::from_slice(&success(
+        flight_cmd_with_home(home.path())
+            .env("TALARIA_FLIGHT_DIR", env_dir.path())
+            .args([
+                "--flight-dir",
+                flag_dir.path().to_str().unwrap(),
+                "ls",
+                "--json",
+            ])
+            .output()
+            .unwrap(),
+    ))
+    .unwrap();
+    assert_eq!(from_flag["flights"][0]["flight_id"], FLAG_ID);
+
+    // 2. TALARIA_FLIGHT_DIR beats config.toml and ~/.talaria/flights.
+    let from_env: Value = serde_json::from_slice(&success(
+        flight_cmd_with_home(home.path())
+            .env("TALARIA_FLIGHT_DIR", env_dir.path())
+            .args(["ls", "--json"])
+            .output()
+            .unwrap(),
+    ))
+    .unwrap();
+    assert_eq!(from_env["flights"][0]["flight_id"], ENV_ID);
+
+    // Empty TALARIA_FLIGHT_DIR falls through to config.toml.
+    let from_empty_env: Value = serde_json::from_slice(&success(
+        flight_cmd_with_home(home.path())
+            .env("TALARIA_FLIGHT_DIR", "")
+            .args(["ls", "--json"])
+            .output()
+            .unwrap(),
+    ))
+    .unwrap();
+    assert_eq!(from_empty_env["flights"][0]["flight_id"], CONFIG_ID);
+
+    // 3. [flight] dir in config.toml beats ~/.talaria/flights.
+    let from_config: Value = serde_json::from_slice(&success(
+        flight_cmd_with_home(home.path())
+            .args(["ls", "--json"])
+            .output()
+            .unwrap(),
+    ))
+    .unwrap();
+    assert_eq!(from_config["flights"][0]["flight_id"], CONFIG_ID);
+
+    // 4. Without flag, env, or config dir, falls back to ~/.talaria/flights.
+    write_config(home.path(), "[flight]\n");
+    let from_default: Value = serde_json::from_slice(&success(
+        flight_cmd_with_home(home.path())
+            .args(["ls", "--json"])
+            .output()
+            .unwrap(),
+    ))
+    .unwrap();
+    assert_eq!(from_default["flights"][0]["flight_id"], DEFAULT_ID);
+
+    // An empty explicit --flight-dir is rejected instead of silently falling back.
+    let empty_flag = flight_cmd_with_home(home.path())
+        .args(["--flight-dir", "", "purge", "--all", "--dry-run"])
+        .output()
+        .unwrap();
+    assert_eq!(empty_flag.status.code(), Some(2));
+
+    // When none of the four sources is set, talaria flight fails cleanly.
+    let no_source = Command::new(env!("CARGO_BIN_EXE_talaria"))
+        .env_remove("HOME")
+        .env_remove("TALARIA_FLIGHT_DIR")
+        .args(["flight", "ls"])
+        .output()
+        .unwrap();
+    assert!(!no_source.status.success());
+
+    // --help documents the four-step precedence order.
+    let help = String::from_utf8(success(
+        flight_cmd_with_home(home.path())
+            .arg("--help")
+            .output()
+            .unwrap(),
+    ))
+    .unwrap();
+    for needle in [
+        "--flight-dir",
+        "TALARIA_FLIGHT_DIR",
+        "[flight] dir",
+        "~/.talaria/flights",
+    ] {
+        assert!(help.contains(needle), "help missing {needle}:\n{help}");
+    }
+}
+
+#[test]
+fn recorder_and_flight_ls_agree_on_configured_folder() {
+    let home = TempDir::new().unwrap();
+    let configured_dir = home.path().join("recorded-flights");
+    let default_dir = home.path().join(".talaria/flights");
+    write_config(home.path(), "[flight]\ndir = \"~/recorded-flights\"\n");
+
+    let recorded = Command::new(env!("CARGO_BIN_EXE_talaria"))
+        .env("HOME", home.path())
+        .env_remove("TALARIA_FLIGHT_DIR")
+        .args(["acp", "agents"])
+        .output()
+        .unwrap();
+    assert!(
+        recorded.status.success(),
+        "{}",
+        String::from_utf8_lossy(&recorded.stderr)
+    );
+    assert!(configured_dir.is_dir());
+    assert!(!default_dir.exists());
+
+    let listed: Value = serde_json::from_slice(&success(
+        flight_cmd_with_home(home.path())
+            .args(["ls", "--json"])
+            .output()
+            .unwrap(),
+    ))
+    .unwrap();
+    assert_eq!(listed["total"], 1);
+    assert_eq!(listed["flights"][0]["command"], "acp");
+    let flight_id = listed["flights"][0]["flight_id"].as_str().unwrap();
+    assert!(
+        configured_dir
+            .join(flight_id)
+            .join("manifest.json")
+            .is_file()
+    );
+
+    // When TALARIA_FLIGHT_DIR overrides config.toml, recorder and ls still agree.
+    let env_dir = TempDir::new().unwrap();
+    let recorded_env = Command::new(env!("CARGO_BIN_EXE_talaria"))
+        .env("HOME", home.path())
+        .env("TALARIA_FLIGHT_DIR", env_dir.path())
+        .args(["acp", "agents"])
+        .output()
+        .unwrap();
+    assert!(
+        recorded_env.status.success(),
+        "{}",
+        String::from_utf8_lossy(&recorded_env.stderr)
+    );
+    let listed_env: Value = serde_json::from_slice(&success(
+        flight_cmd_with_home(home.path())
+            .env("TALARIA_FLIGHT_DIR", env_dir.path())
+            .args(["ls", "--json"])
+            .output()
+            .unwrap(),
+    ))
+    .unwrap();
+    assert_eq!(listed_env["total"], 1);
+    assert_eq!(listed_env["flights"][0]["command"], "acp");
+    let env_flight_id = listed_env["flights"][0]["flight_id"].as_str().unwrap();
+    assert!(
+        env_dir
+            .path()
+            .join(env_flight_id)
+            .join("manifest.json")
+            .is_file()
+    );
+    // The earlier configured store still has only its original recording.
+    let listed_after: Value = serde_json::from_slice(&success(
+        flight_cmd_with_home(home.path())
+            .args(["ls", "--json"])
+            .output()
+            .unwrap(),
+    ))
+    .unwrap();
+    assert_eq!(listed_after["total"], 1);
+    assert_eq!(listed_after["flights"][0]["flight_id"], flight_id);
+}
+
+#[test]
+fn resolve_flight_dir_table_covers_four_level_precedence() {
+    let flag = Path::new("/flag/flights");
+    let env = Path::new("/env/flights");
+    let config = Path::new("/config/flights");
+    let home = Path::new("/user/home");
+    let empty = Path::new("");
+
+    struct Case<'a> {
+        name: &'a str,
+        flag: Option<&'a Path>,
+        env: Option<&'a Path>,
+        config: Option<&'a Path>,
+        home: Option<&'a Path>,
+        expected: Option<PathBuf>,
+    }
+
+    let cases = [
+        Case {
+            name: "flag beats env, config, and home",
+            flag: Some(flag),
+            env: Some(env),
+            config: Some(config),
+            home: Some(home),
+            expected: Some(flag.to_path_buf()),
+        },
+        Case {
+            name: "env beats config and home",
+            flag: None,
+            env: Some(env),
+            config: Some(config),
+            home: Some(home),
+            expected: Some(env.to_path_buf()),
+        },
+        Case {
+            name: "config beats home default",
+            flag: None,
+            env: None,
+            config: Some(config),
+            home: Some(home),
+            expected: Some(config.to_path_buf()),
+        },
+        Case {
+            name: "home default is used when higher tiers are absent",
+            flag: None,
+            env: None,
+            config: None,
+            home: Some(home),
+            expected: Some(home.join(".talaria/flights")),
+        },
+        Case {
+            name: "none when every tier is absent",
+            flag: None,
+            env: None,
+            config: None,
+            home: None,
+            expected: None,
+        },
+        Case {
+            name: "empty flag falls through to env",
+            flag: Some(empty),
+            env: Some(env),
+            config: Some(config),
+            home: Some(home),
+            expected: Some(env.to_path_buf()),
+        },
+        Case {
+            name: "empty env falls through to config",
+            flag: None,
+            env: Some(empty),
+            config: Some(config),
+            home: Some(home),
+            expected: Some(config.to_path_buf()),
+        },
+        Case {
+            name: "empty config falls through to home default",
+            flag: None,
+            env: None,
+            config: Some(empty),
+            home: Some(home),
+            expected: Some(home.join(".talaria/flights")),
+        },
+        Case {
+            name: "all empty values resolve to none",
+            flag: Some(empty),
+            env: Some(empty),
+            config: Some(empty),
+            home: Some(empty),
+            expected: None,
+        },
+    ];
+
+    for case in &cases {
+        assert_eq!(
+            talaria_cli::flight::resolve_flight_dir(case.flag, case.env, case.config, case.home),
+            case.expected,
+            "case: {}",
+            case.name
+        );
+    }
+
+    let settings = talaria_app::config::FlightSettings {
+        max_bytes: 9_876_543,
+        max_age_days: 5,
+        max_pinned_bytes: 19_876_543,
+        ..talaria_app::config::FlightSettings::default()
+    };
+    let policy = talaria_cli::flight::ring_policy(&settings);
+    assert_eq!(policy.max_bytes, 9_876_543);
+    assert_eq!(policy.max_age_days, 5);
+    assert_eq!(policy.max_pinned_bytes, 19_876_543);
 }

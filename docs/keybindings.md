@@ -314,6 +314,12 @@ Typing `/` in the composer opens the slash command palette under the composer. A
 | Mcp copy | C | Use mcp copy. | `mcp_copy` |
 | Mcp paste redirect | P | Use mcp paste redirect. | `mcp_paste_redirect` |
 
+## Per-screen bindings
+
+For capabilities, cron, connectors, settings, model roles, route picker, memory,
+configure and model picker, see the [key settings](configuration.md#keys) for
+the action names and their default bindings.
+
 ## Keys that do not reach Talaria
 
 On macOS, F1 and F2 may be taken by the system. Nested Herdr can take Ctrl+B, and terminal flow control can take Ctrl+S. Three existing form and commit bindings use Ctrl+S; rebind them if the terminal intercepts it.

@@ -180,6 +180,7 @@ pub struct SessionState {
     /// Issue 232. Queue and steer. Empty until a snapshot or fanout is applied.
     pub queue: crate::queue::QueueState,
     pub(crate) background: BackgroundWork,
+    pub(crate) safety_log: super::safety_log::SafetyLog,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -236,6 +237,7 @@ impl SessionState {
             history_truncated: false,
             queue: crate::queue::QueueState::default(),
             background: BackgroundWork::default(),
+            safety_log: super::safety_log::SafetyLog::default(),
         }
     }
 
@@ -297,6 +299,50 @@ impl SessionState {
     /// Background processes and detached tasks, to change.
     pub fn background_mut(&mut self) -> &mut BackgroundWork {
         &mut self.background
+    }
+
+    /// Update the client-tracked approval readings for this session and record confirmed
+    /// mode transitions in the in-memory safety log.
+    pub fn set_approval_mode(
+        &mut self,
+        profile: crate::permissions::Reading<crate::permissions::ApprovalMode>,
+        session_off: crate::permissions::Reading<bool>,
+    ) {
+        self.safety_log.set_approval_mode(profile, session_off);
+    }
+
+    /// Update only the shared profile approval mode reading for this session, preserving its
+    /// own session-bypass reading.
+    pub fn set_profile_approval_mode(
+        &mut self,
+        profile: crate::permissions::Reading<crate::permissions::ApprovalMode>,
+    ) {
+        self.safety_log.set_profile_approval_mode(profile);
+    }
+
+    /// Update only this session's bypass reading, preserving its shared profile approval mode.
+    pub fn set_session_approval_mode(&mut self, session_off: crate::permissions::Reading<bool>) {
+        self.safety_log.set_session_approval_mode(session_off);
+    }
+
+    /// Preserve bounded client-observed approval provenance and mode history when rebuilding
+    /// the same session from a snapshot (for example after a replay gap or rewind).
+    pub fn carry_safety_log_from(&mut self, previous: &Self) {
+        if self.session_id == previous.session_id {
+            self.safety_log = previous.safety_log.clone();
+        }
+    }
+
+    /// In-memory per-session approval provenance and mode log.
+    #[must_use]
+    pub fn safety_log(&self) -> &super::safety_log::SafetyLog {
+        &self.safety_log
+    }
+
+    /// Rendered `/permissions log` text for this session, beginning with the disclosure header.
+    #[must_use]
+    pub fn permissions_log(&self) -> String {
+        self.safety_log.render()
     }
 
     /// Insert one final cell at [`Self::final_prefix_len`], so it commits at once even while a

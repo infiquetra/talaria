@@ -59,8 +59,9 @@ use talaria_core::models::{
 };
 use talaria_core::mutation::{Confirmation, MutationLedger, MutationOutcome, MutationRequest};
 use talaria_core::permissions::{
-    ApprovalSegmentText, CallFailure as PermissionsFailure, PermissionsEffect, PermissionsInput,
-    PermissionsState, hermes_command_finished, parse_permissions_command,
+    ApprovalSegmentText, CallFailure as PermissionsFailure, PendingSessionCall, PermissionsCommand,
+    PermissionsEffect, PermissionsInput, PermissionsState, hermes_command_finished,
+    parse_permissions_command,
 };
 use talaria_core::profiles::{ProfilesEffect, ProfilesInput, ProfilesState, ProfilesView, RawEdit};
 use talaria_core::providers::{ProvidersEffect, ProvidersInput, ProvidersState, ProvidersView};
@@ -684,6 +685,10 @@ pub trait Screen: ComposerDeadline + StatusHost {
     fn transcript(&mut self, _action: TranscriptAction) {}
     /// Write plain lines into the scrollback, once.
     fn commit_lines(&mut self, lines: Vec<String>);
+    /// Write plain lines into the scrollback without recording them to flight capture or cast.
+    fn commit_unrecorded_lines(&mut self, lines: Vec<String>) {
+        self.commit_lines(lines);
+    }
     /// Write a context block into the scrollback, once.
     fn commit_context(&mut self, block: &ContextBlock);
     /// Write the agent's task checklist into the scrollback, once.
@@ -1145,6 +1150,14 @@ pub struct AppState {
     open_keys: Vec<PromptKey>,
     /// The approval settings Hermes last confirmed, made when the first session opens.
     permissions: Option<PermissionsState>,
+    /// Monotonic token incremented whenever permissions ownership changes (profile switch or
+    /// replacement link), binding async replies to their originating profile and connection.
+    permissions_epoch: u64,
+    /// The highest connection generation already bound to the current permissions epoch.
+    permissions_connection_generation: u64,
+    /// Pending session-bypass calls (reads or writes) detached when switching away from a
+    /// foreground session before the call settled: `RowKey -> (permissions_epoch, PendingSessionCall)`.
+    pending_retained_session_sets: BTreeMap<RowKey, (u64, PendingSessionCall)>,
     /// The calls behind the permissions effects; a new one with every connection.
     permissions_service: Option<Arc<PermissionsService>>,
     /// The `/cd` reducer: at most one folder check or move at a time (#237).
@@ -1486,6 +1499,9 @@ impl AppState {
             counter: Arc::new(AtomicU64::new(0)),
             toggle_label: Some(DEFAULT_TOGGLE_LABEL.to_string()),
             permissions: None,
+            permissions_epoch: 0,
+            permissions_connection_generation: 1,
+            pending_retained_session_sets: BTreeMap::new(),
             permissions_service: None,
             cd: CdState::new(),
             cd_ledger,
@@ -2372,6 +2388,12 @@ pub enum AppMessage {
     },
     /// A permissions reducer input (#237).
     Permissions(PermissionsInput),
+    /// A permissions gateway reply bound to the profile and connection epoch that issued it.
+    PermissionsReply {
+        profile: String,
+        epoch: u64,
+        input: PermissionsInput,
+    },
     /// A `/cd` folder check or move finished (#237).
     Cd(CdInput),
     /// One input for the session picker (#231).
@@ -2676,6 +2698,9 @@ pub enum AppEffect {
         call: talaria_core::rewind::Call,
     },
     CommitLines(Vec<String>),
+    /// Display-only lines committed to the terminal without writing their contents to the
+    /// local flight recorder (used by `/permissions log`).
+    CommitUnrecordedLines(Vec<String>),
     /// Read the context or the usage of the open session.
     ContextRead {
         action: LocalAction,
@@ -5128,6 +5153,11 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
             effects
         }
         AppMessage::Permissions(input) => permissions(state, input),
+        AppMessage::PermissionsReply {
+            profile,
+            epoch,
+            input,
+        } => permissions_reply(state, profile, epoch, input),
         AppMessage::Cd(input) => cd_input(state, input),
         AppMessage::Automation(event) => automation_event(state, event),
         AppMessage::Picker(input) => picker_input(state, input),
@@ -7549,6 +7579,171 @@ fn share_fences(state: &mut AppState, session_id: &str) {
     }
 }
 
+/// Retire every outstanding permission request and unconfirm every cached approval reading
+/// across the foreground and all retained sessions when the active connection or profile owner
+/// changes.
+fn retire_permission_owner(state: &mut AppState) {
+    use talaria_core::permissions::Reading;
+    state.permissions_epoch = state.permissions_epoch.wrapping_add(1);
+    state.pending_retained_session_sets.clear();
+    if let Some(perms) = state.permissions.as_mut() {
+        perms.retire_connection();
+    }
+    if let Some(opened) = state.opened.as_mut() {
+        opened
+            .state
+            .set_approval_mode(Reading::Pending, Reading::Pending);
+    }
+    for retained in state.retained_sessions.values_mut() {
+        retained
+            .state
+            .set_approval_mode(Reading::Pending, Reading::Pending);
+    }
+}
+
+/// A session switch can observe the shared client's new socket before Connected arrives.
+/// Whichever arrives first retires the old readings, leaving the new requests intact.
+fn advance_permission_connection(state: &mut AppState, generation: u64) -> bool {
+    if generation <= state.permissions_connection_generation {
+        return false;
+    }
+    retire_permission_owner(state);
+    state.permissions_connection_generation = generation;
+    true
+}
+
+/// If the foreground session has an in-flight session bypass write or read, detach it under its
+/// owning session key so its reply still reaches the retained session (or travels back when the
+/// session returns to the foreground). An in-flight write also marks cached bypass `Pending`.
+fn detach_pending_session_call(state: &mut AppState, opened_profile: &str) {
+    let Some(perms) = state.permissions.as_ref() else {
+        return;
+    };
+    let Some(opened) = state.opened.as_mut() else {
+        return;
+    };
+    if opened_profile != perms.profile_name() {
+        return;
+    }
+    if let Some(call) = perms.pending_session_call(&opened.session_id) {
+        if call.write.is_some() {
+            opened
+                .state
+                .set_session_approval_mode(talaria_core::permissions::Reading::Pending);
+        }
+        state.pending_retained_session_sets.insert(
+            RowKey {
+                profile: opened_profile.to_owned(),
+                session_id: opened.session_id.clone(),
+            },
+            (state.permissions_epoch, call),
+        );
+    }
+}
+
+/// Replace the permissions reducer when moving to another profile: retire the previous owner's
+/// epoch and cached readings, and continue request generations monotonically so old replies cannot
+/// collide with generation 0.
+fn replace_permissions_for_profile(state: &mut AppState, new_profile: String) {
+    let next_generation = state
+        .permissions
+        .as_ref()
+        .map_or(0, PermissionsState::next_generation);
+    retire_permission_owner(state);
+    state.permissions = Some(PermissionsState::new_starting_at(
+        new_profile,
+        next_generation,
+    ));
+}
+
+/// Reconcile a settled write or read for a session that moved out of the foreground while the
+/// call was in flight on the current profile and connection epoch.
+fn reconcile_retained_permissions_reply(
+    state: &mut AppState,
+    profile: &str,
+    epoch: u64,
+    input: &PermissionsInput,
+) {
+    use talaria_core::permissions::Reading;
+    match input {
+        PermissionsInput::SessionOffSet {
+            session_id,
+            generation,
+            result,
+            ..
+        } => {
+            let key = RowKey {
+                profile: profile.to_owned(),
+                session_id: session_id.clone(),
+            };
+            if matches!(
+                state.pending_retained_session_sets.get(&key),
+                Some((entry_epoch, call))
+                    if *entry_epoch == epoch
+                        && call.generation == *generation
+                        && call.write.is_some()
+            ) {
+                state.pending_retained_session_sets.remove(&key);
+                if let Some(retained) = state.retained_sessions.get_mut(&key) {
+                    let reading = match result {
+                        Ok(off) => Reading::Known(*off),
+                        Err(_) => Reading::Pending,
+                    };
+                    retained.state.set_session_approval_mode(reading);
+                }
+            }
+        }
+        PermissionsInput::SessionOffRead {
+            session_id,
+            generation,
+            result,
+        } => {
+            let key = RowKey {
+                profile: profile.to_owned(),
+                session_id: session_id.clone(),
+            };
+            if matches!(
+                state.pending_retained_session_sets.get(&key),
+                Some((entry_epoch, call))
+                    if *entry_epoch == epoch
+                        && call.generation == *generation
+                        && call.write.is_none()
+            ) {
+                state.pending_retained_session_sets.remove(&key);
+                if let Some(retained) = state.retained_sessions.get_mut(&key) {
+                    let reading = match result {
+                        Ok(off) => Reading::Known(*off),
+                        Err(_) => Reading::Failed,
+                    };
+                    retained.state.set_session_approval_mode(reading);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Apply an asynchronous permissions reply only when it still belongs to the active profile and
+/// permissions connection epoch.
+pub(crate) fn permissions_reply(
+    state: &mut AppState,
+    profile: String,
+    epoch: u64,
+    input: PermissionsInput,
+) -> Vec<AppEffect> {
+    if profile != state.profile || epoch != state.permissions_epoch {
+        return Vec::new();
+    }
+    if state
+        .permissions
+        .as_ref()
+        .is_some_and(|perms| perms.profile_name() != profile)
+    {
+        return Vec::new();
+    }
+    permissions(state, input)
+}
+
 /// Feed the permissions reducer and turn its effects into executor effects. Before the first
 /// session opens there is no permissions state, and inputs change nothing.
 ///
@@ -7556,6 +7751,9 @@ fn share_fences(state: &mut AppState, session_id: &str) {
 /// the standing yolo mode again, as a finished `/yolo` does. A call that was never sent changed
 /// nothing, so it reads nothing.
 pub(crate) fn permissions(state: &mut AppState, input: PermissionsInput) -> Vec<AppEffect> {
+    let current_profile = state.profile.clone();
+    let current_epoch = state.permissions_epoch;
+    reconcile_retained_permissions_reply(state, &current_profile, current_epoch, &input);
     let label = state.toggle_label.clone();
     let bypass = match &input {
         PermissionsInput::SessionOffSet {
@@ -7591,6 +7789,26 @@ pub(crate) fn permissions(state: &mut AppState, input: PermissionsInput) -> Vec<
             effect => Some(AppEffect::Permissions(effect)),
         })
         .collect();
+    if let Some(perms) = state.permissions.as_ref() {
+        let (profile_reading, session_reading) = perms.provenance_readings();
+        let perms_session = perms.session_id();
+        if let Some(opened) = state.opened.as_mut()
+            && state.opened_profile.as_deref().unwrap_or(&state.profile) == state.profile
+        {
+            if perms_session == Some(opened.session_id.as_str()) {
+                opened
+                    .state
+                    .set_approval_mode(profile_reading, session_reading);
+            } else {
+                opened.state.set_profile_approval_mode(profile_reading);
+            }
+        }
+        for (key, retained) in &mut state.retained_sessions {
+            if key.profile == state.profile {
+                retained.state.set_profile_approval_mode(profile_reading);
+            }
+        }
+    }
     if let Some((session_id, sent)) = bypass {
         effects.extend(automation_event(
             state,
@@ -7611,6 +7829,22 @@ pub(crate) fn permissions(state: &mut AppState, input: PermissionsInput) -> Vec<
 /// `/permissions`: a parsed command goes to the reducer; anything else prints the usage line.
 fn permissions_command(state: &mut AppState, argument: &str) -> Vec<AppEffect> {
     match parse_permissions_command(argument) {
+        Ok(PermissionsCommand::Log) => {
+            let _ = permissions(
+                state,
+                PermissionsInput::Command {
+                    command: PermissionsCommand::Log,
+                    now: Instant::now(),
+                },
+            );
+            let text = match state.opened.as_ref().filter(|_| !state.session_gone) {
+                Some(opened) => opened.state.permissions_log(),
+                None => "No session is open, so there is no permissions log to show.".to_owned(),
+            };
+            vec![AppEffect::CommitUnrecordedLines(
+                text.lines().map(|line| format!("\u{b7} {line}")).collect(),
+            )]
+        }
         Ok(command) => permissions(
             state,
             PermissionsInput::Command {
@@ -9594,8 +9828,9 @@ fn switched(
                         }
                         if state.profile != target.profile {
                             forget_profile_views(state);
-                            // Approval notices name the profile they are about.
-                            state.permissions = Some(PermissionsState::new(target.profile.clone()));
+                            // Approval notices name the profile they are about, and in-flight
+                            // replies from the previous profile must not collide with the new one.
+                            replace_permissions_for_profile(state, target.profile.clone());
                         }
                         state.profile = target.profile;
                     }
@@ -9803,7 +10038,9 @@ fn install_session(
         state.attachments.set_gateway_profile_id(&profile_id);
     }
     let mut effects = Vec::new();
+    let client_gen = service.client().map_or(0, |client| client.generation().0);
     if link.is_some() {
+        retire_permission_owner(state);
         state.mcp_binding = state.mcp_binding.saturating_add(1);
         state.mcp_preparing = false;
         state.mcp_waiting.clear();
@@ -9813,9 +10050,13 @@ fn install_session(
         }
         // A new profile connection starts its own client generation at one.
         state.background_generation_base = state.connection_generation.saturating_add(1);
-        state.connection_generation = state
+        state.connection_generation = state.background_generation_base.saturating_add(client_gen);
+        state.permissions_connection_generation = state
             .background_generation_base
-            .saturating_add(service.client().map_or(0, |client| client.generation().0));
+            .saturating_add(client_gen.max(1));
+    } else {
+        let generation = state.background_generation_base.saturating_add(client_gen);
+        advance_permission_connection(state, generation);
     }
     state.background_service = service
         .client()
@@ -12293,7 +12534,9 @@ fn link_event(state: &mut AppState, event: LinkEvent) -> Vec<AppEffect> {
                 effects.extend(route(state, produced, None));
             }
             effects.extend(commands_follow(state, CommandsInput::Connected));
-            effects.extend(permissions(state, PermissionsInput::ConnectionOpened));
+            if advance_permission_connection(state, state.connection_generation) {
+                effects.extend(permissions(state, PermissionsInput::ConnectionOpened));
+            }
             effects.extend(models_input(
                 state,
                 ModelsInput::Connection { connected: true },
@@ -12828,6 +13071,7 @@ fn link_event(state: &mut AppState, event: LinkEvent) -> Vec<AppEffect> {
             if !is_open_session(state, session_id) {
                 if let Some(key) = retained_key(state, session_id) {
                     state.retained_sessions.remove(&key);
+                    state.pending_retained_session_sets.remove(&key);
                 }
                 return Vec::new();
             }
@@ -13017,9 +13261,20 @@ fn opened_session(
             },
         ));
     }
+    let returned_call = if same_session {
+        state
+            .permissions
+            .as_ref()
+            .filter(|perms| perms.profile_name() == state.profile)
+            .and_then(|perms| perms.pending_session_call(&opened.session_id))
+    } else {
+        detach_pending_session_call(state, &old_profile);
+        None
+    };
     if let Some(mut old) = state.opened.take() {
         if same_session {
             carry_over(&mut old.state, &mut opened.state);
+            opened.state.carry_safety_log_from(&old.state);
             opened.state.queue.carry_waiting_from(&old.state.queue);
             opened.carry_background_from(&old);
         } else {
@@ -13034,12 +13289,22 @@ fn opened_session(
         profile: state.profile.clone(),
         session_id: opened.session_id.clone(),
     };
+    let retained_call = state
+        .pending_retained_session_sets
+        .remove(&key)
+        .and_then(|(epoch, call)| (epoch == state.permissions_epoch).then_some(call));
+    let returned_call = returned_call.or(retained_call);
     if let Some(mut old) = state.retained_sessions.remove(&key) {
         carry_over(&mut old.state, &mut opened.state);
+        opened.state.carry_safety_log_from(&old.state);
         opened.state.queue.carry_waiting_from(&old.state.queue);
         opened.carry_background_from(&old);
     }
     state.recoveries.remove(&key);
+    if let Some(perms) = state.permissions.as_ref() {
+        let (profile_reading, _) = perms.provenance_readings();
+        opened.state.set_profile_approval_mode(profile_reading);
+    }
     state.opened_profile = Some(state.profile.clone());
     state.model = opened.info.model.clone();
     state.effort = opened.effort.clone();
@@ -13242,10 +13507,14 @@ fn opened_session(
     state
         .permissions
         .get_or_insert_with(|| PermissionsState::new(profile));
-    effects.extend(permissions(
-        state,
-        PermissionsInput::SessionOpened { session_id },
-    ));
+    let open_input = match returned_call {
+        Some(call) => PermissionsInput::SessionReturned {
+            session_id,
+            call: Some(call),
+        },
+        None => PermissionsInput::SessionOpened { session_id },
+    };
+    effects.extend(permissions(state, open_input));
     if let Some(session) = state
         .opened
         .as_ref()
@@ -16186,6 +16455,50 @@ fn capture_notice(
     writer.enqueue(flight_recorder::FlightRedactor::event(event, writer.mode()));
 }
 
+fn capture_effect_notices<S: Screen>(
+    writer: &flight_recorder::FlightWriter,
+    seq: Option<u64>,
+    state: &AppState,
+    effects: &[AppEffect],
+    screen: &mut S,
+) {
+    for effect in effects {
+        match effect {
+            AppEffect::CommitCells(range) => {
+                if let Some(opened) = &state.opened {
+                    for cell in opened.state.cells().get(range.clone()).unwrap_or_default() {
+                        if let Cell::Notice(notice) = cell {
+                            let level = match notice.kind {
+                                NoticeKind::Error => "error",
+                                NoticeKind::Warning => "warn",
+                                _ => "info",
+                            };
+                            capture_notice(writer, seq, level, &notice.text);
+                            screen.flight_milestone(if level == "error" {
+                                "error"
+                            } else {
+                                "notice"
+                            });
+                        }
+                    }
+                }
+            }
+            AppEffect::CommitLines(lines) => {
+                for line in lines.iter().filter_map(|line| line.strip_prefix("· ")) {
+                    capture_notice(writer, seq, "info", line);
+                    screen.flight_milestone("notice");
+                }
+            }
+            AppEffect::CronNotice(text) => {
+                capture_notice(writer, seq, "info", text);
+                screen.flight_milestone("notice");
+            }
+            AppEffect::CommitUnrecordedLines(_) => {}
+            _ => {}
+        }
+    }
+}
+
 /// Apply one message and run its effects. Returns whether the screen needs a draw.
 #[inline(never)]
 fn apply<S: Screen>(
@@ -16312,40 +16625,7 @@ fn apply<S: Screen>(
                 screen.flight_milestone("turn_settle");
             }
         }
-        for effect in &effects {
-            match effect {
-                AppEffect::CommitCells(range) => {
-                    if let Some(opened) = &state.opened {
-                        for cell in opened.state.cells().get(range.clone()).unwrap_or_default() {
-                            if let Cell::Notice(notice) = cell {
-                                let level = match notice.kind {
-                                    NoticeKind::Error => "error",
-                                    NoticeKind::Warning => "warn",
-                                    _ => "info",
-                                };
-                                capture_notice(writer, seq, level, &notice.text);
-                                screen.flight_milestone(if level == "error" {
-                                    "error"
-                                } else {
-                                    "notice"
-                                });
-                            }
-                        }
-                    }
-                }
-                AppEffect::CommitLines(lines) => {
-                    for line in lines.iter().filter_map(|line| line.strip_prefix("· ")) {
-                        capture_notice(writer, seq, "info", line);
-                        screen.flight_milestone("notice");
-                    }
-                }
-                AppEffect::CronNotice(text) => {
-                    capture_notice(writer, seq, "info", text);
-                    screen.flight_milestone("notice");
-                }
-                _ => {}
-            }
-        }
+        capture_effect_notices(writer, seq, state, &effects, screen);
     }
     screen.sync_workspace_transcript(state.source_epoch, state.committed_cells);
     for effect in effects {
@@ -17306,6 +17586,7 @@ fn apply<S: Screen>(
             },
             AppEffect::FlightMark(note) => screen.flight_mark(note),
             AppEffect::CommitLines(lines) => screen.commit_lines(lines),
+            AppEffect::CommitUnrecordedLines(lines) => screen.commit_unrecorded_lines(lines),
             AppEffect::CommitContext(block) => screen.commit_context(&block),
             AppEffect::ContextRead {
                 action,
@@ -18711,11 +18992,13 @@ fn install(
         describe: skin,
     });
     // Made once, when the first connection opens, so notices can name the profile (#237).
-    state
-        .permissions
-        .get_or_insert_with(|| PermissionsState::new(profile_name.clone()));
     if state.profile != profile_name {
         forget_profile_views(state);
+        replace_permissions_for_profile(state, profile_name.clone());
+    } else {
+        state
+            .permissions
+            .get_or_insert_with(|| PermissionsState::new(profile_name.clone()));
     }
     state.profile = profile_name;
     if state.appearance.set_file_profile(&state.profile) {
@@ -18727,6 +19010,10 @@ fn install(
         .cloned()
         .map(crate::background::BackgroundService::new)
         .map(Arc::new);
+    let client_gen = service.client().map_or(0, |client| client.generation().0);
+    state.permissions_connection_generation = state
+        .background_generation_base
+        .saturating_add(client_gen.max(1));
     state.service = Some(service);
     bind_link_services(state, executor);
     let counter = Arc::clone(&state.counter);
@@ -18915,16 +19202,26 @@ fn start_provider_service(state: &mut AppState, executor: &Executor) {
 /// Run one permissions call on a task; its reply comes back as a message. With no connection
 /// the call is not sent, and the reducer hears that at once.
 fn run_permissions(state: &AppState, executor: &Executor, effect: PermissionsEffect) {
+    let profile = state.profile.clone();
+    let epoch = state.permissions_epoch;
     let Some(service) = state.permissions_service.clone() else {
         if let Some(input) = not_sent(effect) {
-            let _ = executor.sender.send(AppMessage::Permissions(input));
+            let _ = executor.sender.send(AppMessage::PermissionsReply {
+                profile,
+                epoch,
+                input,
+            });
         }
         return;
     };
     let sender = executor.sender.clone();
     tokio::spawn(async move {
         if let Some(input) = service.execute(effect).await {
-            let _ = sender.send(AppMessage::Permissions(input));
+            let _ = sender.send(AppMessage::PermissionsReply {
+                profile,
+                epoch,
+                input,
+            });
         }
     });
 }
@@ -28198,5 +28495,1471 @@ mod reclaim_r3_tests {
             1
         );
         link.close().await;
+    }
+}
+
+#[cfg(test)]
+#[path = "../../hermes-client/tests/support/peer.rs"]
+mod permissions_peer;
+
+#[cfg(test)]
+mod permissions_log_app_tests {
+    use super::*;
+    use talaria_core::permissions::{ApprovalMode, PermissionsInput, Reading};
+    use talaria_core::session::{ApprovalsOffSource, Event, PromptKey, update as reduce_session};
+
+    fn dummy_opened(session_id: &str) -> OpenedSession {
+        OpenedSession {
+            state: SessionState::empty(SessionId::new(session_id)),
+            session_id: session_id.into(),
+            stored_session_id: session_id.into(),
+            subscription_id: format!("sub-{session_id}"),
+            title: None,
+            revision: 0,
+            execution_generation: 1,
+            launch_notices: Vec::new(),
+            effort: None,
+            info: SessionInfoSummary {
+                model: None,
+                provider: None,
+                cwd: Some("/work/proj".into()),
+                branch: None,
+            },
+            cursor: Cursor {
+                replay_epoch: "epoch-1".into(),
+                last_sequence: 0,
+            },
+        }
+    }
+
+    #[derive(Default)]
+    struct CaptureScreen {
+        committed: Vec<String>,
+        unrecorded: Vec<String>,
+    }
+    impl ComposerDeadline for CaptureScreen {
+        fn tick(&mut self, _: Instant) {}
+        fn next_tick(&self) -> Option<Instant> {
+            None
+        }
+    }
+    impl StatusHost for CaptureScreen {
+        fn on_tick(&mut self, _: Instant) {}
+        fn next_wake(&self, _: Instant) -> Option<Instant> {
+            None
+        }
+        fn shutdown(&mut self) -> impl Future<Output = ()> + Send {
+            std::future::ready(())
+        }
+    }
+    impl Screen for CaptureScreen {
+        type Input = ();
+        fn input(&mut self, _: (), _: &View<'_>, _: Instant) -> Vec<UserAction> {
+            Vec::new()
+        }
+        fn draw(&mut self, _: &View<'_>) {}
+        fn commit_lines(&mut self, lines: Vec<String>) {
+            self.committed.extend(lines);
+        }
+        fn commit_unrecorded_lines(&mut self, lines: Vec<String>) {
+            self.unrecorded.extend(lines);
+        }
+        fn commit_context(&mut self, _: &ContextBlock) {}
+        fn commit_cells(&mut self, _: &[Cell]) {}
+        fn load_draft(&mut self, _: &str) {}
+        fn restore(&mut self) {}
+    }
+
+    #[test]
+    fn permissions_log_makes_no_gateway_calls_and_tracks_confirmed_modes() {
+        let mut state = AppState::new("perm-log");
+        // Without an open session, `/permissions log` emits only an unrecorded display effect and no RPCs.
+        let no_session = permissions_command(&mut state, "log");
+        assert!(
+            no_session
+                .iter()
+                .all(|effect| matches!(effect, AppEffect::CommitUnrecordedLines(_))),
+            "{no_session:?}"
+        );
+
+        let _ = opened_session(&mut state, dummy_opened("sess-log"), None);
+
+        // Confirm session approvals off via the permissions reducer and verify it syncs into SessionState.
+        let _ = permissions(
+            &mut state,
+            PermissionsInput::SessionOffRead {
+                session_id: "sess-log".into(),
+                generation: 1,
+                result: Ok(true),
+            },
+        );
+        let effects = permissions_command(&mut state, "log");
+        assert!(
+            effects
+                .iter()
+                .all(|effect| matches!(effect, AppEffect::CommitUnrecordedLines(_))),
+            "must make zero gateway calls and never emit recorded CommitLines: {effects:?}"
+        );
+        let joined: String = effects
+            .into_iter()
+            .filter_map(|effect| match effect {
+                AppEffect::CommitUnrecordedLines(lines) => Some(lines.join("\n")),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let lower = joined.to_lowercase();
+        assert!(
+            lower.contains("--yolo") && lower.contains("gateway"),
+            "{joined}"
+        );
+        assert!(lower.contains("session approvals off"), "{joined}");
+        assert_eq!(
+            state
+                .permissions
+                .as_ref()
+                .map(|p| (*p.profile(), *p.session_off())),
+            Some((Reading::NotRead, Reading::Known(true)))
+        );
+
+        // Confirm profile mode too.
+        let _ = permissions(
+            &mut state,
+            PermissionsInput::ProfileModeRead {
+                generation: 0,
+                result: Ok(ApprovalMode::Manual),
+            },
+        );
+        let effects = permissions_command(&mut state, "log");
+        assert!(
+            effects
+                .iter()
+                .all(|effect| matches!(effect, AppEffect::CommitUnrecordedLines(_))),
+            "{effects:?}"
+        );
+        let joined: String = effects
+            .into_iter()
+            .filter_map(|effect| match effect {
+                AppEffect::CommitUnrecordedLines(lines) => Some(lines.join("\n")),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            joined.to_lowercase().contains("profile approvals manual"),
+            "{joined}"
+        );
+    }
+
+    #[tokio::test]
+    async fn permissions_log_never_writes_entries_to_flight_events_file() {
+        let flight_dir = tempfile::tempdir().expect("flight tempdir");
+        let writer = flight_recorder::FlightWriter::open(
+            flight_dir.path(),
+            flight_recorder::FlightConfig {
+                app_name: "talaria".into(),
+                app_version: "0.0.0-test".into(),
+                command: "test".into(),
+                mode: flight_recorder::FlightMode::Full,
+                cast: false,
+                ..Default::default()
+            },
+        );
+
+        let mut state = AppState::new("perm-log-flight");
+        let mut opened = dummy_opened("sess-flight");
+        let marker = "harmless-permissions-log-marker-840";
+        let key = PromptKey {
+            session_id: SessionId::new("sess-flight"),
+            prompt_id: "p-marker".into(),
+            execution_generation: 1,
+        };
+        let raw = json!({
+            "session_id": "sess-flight",
+            "replay_epoch": "epoch-1",
+            "seq": 1,
+            "type": "approval.request",
+            "payload": {
+                "prompt_id": "p-marker",
+                "execution_generation": 1,
+                "command": marker,
+                "choices": ["once"],
+            },
+        });
+        reduce_session(
+            &mut opened.state,
+            Event::Session {
+                session_id: SessionId::new("sess-flight"),
+                frame: hermes_contract::events::EventFrame::from_params(&raw).expect("frame"),
+                raw,
+            },
+        );
+        reduce_session(
+            &mut opened.state,
+            Event::AnswerApproval {
+                key: key.clone(),
+                choice: "once".into(),
+            },
+        );
+        reduce_session(&mut opened.state, Event::AnswerAccepted { key });
+        let _ = opened_session(&mut state, opened, None);
+
+        let mut screen = CaptureScreen::default();
+        // Positive control: a regular notice IS recorded into events.jsonl in full mode.
+        let control_marker = "regular-control-notice-marker-840";
+        let control_effects = vec![notice_lines(control_marker)];
+        capture_effect_notices(&writer, Some(1), &state, &control_effects, &mut screen);
+
+        // Opening `/permissions log` through `apply` routes display lines through
+        // `commit_unrecorded_lines`, never `commit_lines`, and records nothing to events.jsonl.
+        let log_effects = permissions_command(&mut state, "log");
+        capture_effect_notices(&writer, Some(2), &state, &log_effects, &mut screen);
+        let (sender, _receiver) = tokio::sync::mpsc::unbounded_channel();
+        let executor = Executor::new(sender);
+        let _ = apply(
+            &mut state,
+            AppMessage::ForegroundKey(UserAction::Submit("/permissions log".into())),
+            &mut screen,
+            &executor,
+        );
+        assert!(
+            screen.unrecorded.iter().any(|line| line.contains(marker)),
+            "unrecorded display lines should contain the log marker: {:?}",
+            screen.unrecorded
+        );
+        assert!(
+            screen.committed.iter().all(|line| !line.contains(marker)),
+            "ordinary recorded commit_lines must not receive the log marker: {:?}",
+            screen.committed
+        );
+
+        let _ = writer.finish(0).expect("finish flight");
+        let events_path = std::fs::read_dir(flight_dir.path())
+            .expect("flight root")
+            .filter_map(Result::ok)
+            .map(|entry| entry.path().join("events.jsonl"))
+            .find(|path| path.is_file())
+            .expect("flight events.jsonl");
+        let events_text = std::fs::read_to_string(&events_path).expect("read events.jsonl");
+        assert!(
+            events_text.contains(control_marker),
+            "positive control notice should be in events.jsonl: {events_text}"
+        );
+        assert!(
+            !events_text.contains(marker),
+            "permissions log marker must never be written to flight events.jsonl: {events_text}"
+        );
+    }
+
+    #[test]
+    fn profile_mode_changes_propagate_to_retained_sessions_sharing_profile() {
+        let mut state = AppState::new("perm-retained");
+        state.profile = "default".into();
+
+        // Open session A on profile "default" and confirm profile mode Off.
+        let _ = opened_session(&mut state, dummy_opened("sess-a"), None);
+        let _ = permissions(
+            &mut state,
+            PermissionsInput::ProfileModeRead {
+                generation: 0,
+                result: Ok(ApprovalMode::Off),
+            },
+        );
+        let _ = permissions(
+            &mut state,
+            PermissionsInput::SessionOffRead {
+                session_id: "sess-a".into(),
+                generation: 1,
+                result: Ok(false),
+            },
+        );
+        assert_eq!(
+            state
+                .opened
+                .as_ref()
+                .unwrap()
+                .state
+                .safety_log()
+                .confirmed_approvals_off(),
+            Some(ApprovalsOffSource::Profile)
+        );
+
+        // Also seed a retained session D on the SAME profile with its own session bypass on,
+        // and a retained session C on a DIFFERENT profile with profile mode Off.
+        let mut sess_d = dummy_opened("sess-d");
+        sess_d
+            .state
+            .set_approval_mode(Reading::Known(ApprovalMode::Off), Reading::Known(true));
+        state.retained_sessions.insert(
+            RowKey {
+                profile: "default".into(),
+                session_id: "sess-d".into(),
+            },
+            sess_d,
+        );
+        let mut sess_c = dummy_opened("sess-c");
+        sess_c
+            .state
+            .set_approval_mode(Reading::Known(ApprovalMode::Off), Reading::Known(false));
+        state.retained_sessions.insert(
+            RowKey {
+                profile: "other".into(),
+                session_id: "sess-c".into(),
+            },
+            sess_c,
+        );
+
+        // Switch foreground to session B on the same profile ("default"); session A moves to retained_sessions.
+        let _ = opened_session(&mut state, dummy_opened("sess-b"), None);
+        assert!(state.retained_sessions.contains_key(&RowKey {
+            profile: "default".into(),
+            session_id: "sess-a".into(),
+        }));
+
+        // Foreground runs `/permissions manual` and Hermes confirms the shared profile switched
+        // from Off to Manual.
+        let set_effects = permissions_command(&mut state, "manual");
+        let generation = set_effects
+            .iter()
+            .find_map(|effect| match effect {
+                AppEffect::Permissions(
+                    talaria_core::permissions::PermissionsEffect::SetProfileMode {
+                        generation,
+                        mode: ApprovalMode::Manual,
+                    },
+                ) => Some(*generation),
+                _ => None,
+            })
+            .expect("SetProfileMode effect");
+        let _ = permissions(
+            &mut state,
+            PermissionsInput::ProfileModeSet {
+                generation,
+                sent: ApprovalMode::Manual,
+                result: Ok(ApprovalMode::Manual),
+            },
+        );
+
+        // Session A (same profile, session_off=false) must NO LONGER report ApprovalsOffSource::Profile.
+        let retained_a = state
+            .retained_sessions
+            .get(&RowKey {
+                profile: "default".into(),
+                session_id: "sess-a".into(),
+            })
+            .expect("retained sess-a");
+        assert_eq!(
+            retained_a.state.safety_log().confirmed_approvals_off(),
+            None
+        );
+
+        // Session D (same profile, session_off=true) drops Profile but keeps its own Session bypass.
+        let retained_d = state
+            .retained_sessions
+            .get(&RowKey {
+                profile: "default".into(),
+                session_id: "sess-d".into(),
+            })
+            .expect("retained sess-d");
+        assert_eq!(
+            retained_d.state.safety_log().confirmed_approvals_off(),
+            Some(ApprovalsOffSource::Session)
+        );
+
+        // Session C (different profile "other") is untouched.
+        let retained_c = state
+            .retained_sessions
+            .get(&RowKey {
+                profile: "other".into(),
+                session_id: "sess-c".into(),
+            })
+            .expect("retained sess-c");
+        assert_eq!(
+            retained_c.state.safety_log().confirmed_approvals_off(),
+            Some(ApprovalsOffSource::Profile)
+        );
+    }
+
+    #[test]
+    fn cross_profile_generation_zero_reply_cannot_satisfy_new_profile_read() {
+        let mut state = AppState::new("perm-cross-profile");
+        state.profile = "profile-a".into();
+        let epoch_a = state.permissions_epoch;
+
+        // Open session A on profile-a: its first ReadProfileMode has generation 0.
+        let open_a_effects = opened_session(&mut state, dummy_opened("sess-a"), None);
+        let gen_a = open_a_effects
+            .iter()
+            .find_map(|effect| match effect {
+                AppEffect::Permissions(
+                    talaria_core::permissions::PermissionsEffect::ReadProfileMode { generation },
+                ) => Some(*generation),
+                _ => None,
+            })
+            .expect("profile-a ReadProfileMode");
+        assert_eq!(gen_a, 0);
+
+        // Seed a retained session on profile-b so we also verify retained isolation.
+        state.retained_sessions.insert(
+            RowKey {
+                profile: "profile-b".into(),
+                session_id: "sess-b-retained".into(),
+            },
+            dummy_opened("sess-b-retained"),
+        );
+
+        // Switch to profile-b while profile-a's generation-0 read is still in flight.
+        replace_permissions_for_profile(&mut state, "profile-b".into());
+        state.profile = "profile-b".into();
+        let epoch_b = state.permissions_epoch;
+        assert_ne!(epoch_a, epoch_b);
+
+        let open_b_effects = opened_session(&mut state, dummy_opened("sess-b"), None);
+        let gen_b = open_b_effects
+            .iter()
+            .find_map(|effect| match effect {
+                AppEffect::Permissions(
+                    talaria_core::permissions::PermissionsEffect::ReadProfileMode { generation },
+                ) => Some(*generation),
+                _ => None,
+            })
+            .expect("profile-b ReadProfileMode");
+        assert!(
+            gen_b > gen_a,
+            "profile switch must not reset generation counter back to 0: gen_b={gen_b}"
+        );
+
+        // Even if a fresh reducer were forced onto generation 0, profile/epoch binding still
+        // rejects profile-a's stale reply and preserves profile-b's pending read.
+        let mut fresh_b = PermissionsState::new("profile-b".into());
+        let fresh_effects = fresh_b.update(
+            PermissionsInput::SessionOpened {
+                session_id: "sess-b".into(),
+            },
+            None,
+        );
+        let fresh_gen = fresh_effects
+            .iter()
+            .find_map(|effect| match effect {
+                talaria_core::permissions::PermissionsEffect::ReadProfileMode { generation } => {
+                    Some(*generation)
+                }
+                _ => None,
+            })
+            .expect("fresh profile-b ReadProfileMode");
+        assert_eq!(fresh_gen, 0);
+        state.permissions = Some(fresh_b);
+
+        // Deliver profile-a's stale generation-0 reply saying Off.
+        let _ = update(
+            &mut state,
+            AppMessage::PermissionsReply {
+                profile: "profile-a".into(),
+                epoch: epoch_a,
+                input: PermissionsInput::ProfileModeRead {
+                    generation: 0,
+                    result: Ok(ApprovalMode::Off),
+                },
+            },
+        );
+
+        // Profile-b must reject it: its own reading stays unread, and neither its foreground
+        // nor its retained session may adopt Off.
+        assert_eq!(
+            *state.permissions.as_ref().unwrap().profile(),
+            Reading::NotRead
+        );
+        assert_eq!(
+            state
+                .opened
+                .as_ref()
+                .unwrap()
+                .state
+                .safety_log()
+                .confirmed_approvals_off(),
+            None
+        );
+        assert_eq!(
+            state
+                .retained_sessions
+                .get(&RowKey {
+                    profile: "profile-b".into(),
+                    session_id: "sess-b-retained".into(),
+                })
+                .unwrap()
+                .state
+                .safety_log()
+                .confirmed_approvals_off(),
+            None
+        );
+
+        // Profile-b's own generation-0 reply still lands cleanly and sets Manual.
+        let _ = update(
+            &mut state,
+            AppMessage::PermissionsReply {
+                profile: "profile-b".into(),
+                epoch: epoch_b,
+                input: PermissionsInput::ProfileModeRead {
+                    generation: 0,
+                    result: Ok(ApprovalMode::Manual),
+                },
+            },
+        );
+        assert_eq!(
+            *state.permissions.as_ref().unwrap().profile(),
+            Reading::Known(ApprovalMode::Manual)
+        );
+    }
+
+    #[test]
+    fn pending_session_write_invalidates_and_reconciles_retained_session_after_switch() {
+        use talaria_core::session::tool_view;
+
+        let mut state = AppState::new("perm-retained-write");
+        state.profile = "default".into();
+        let epoch_default = state.permissions_epoch;
+
+        // Open sess-a on profile "default" with profile=Manual and session bypass=true.
+        let _ = opened_session(&mut state, dummy_opened("sess-a"), None);
+        let _ = permissions(
+            &mut state,
+            PermissionsInput::ProfileModeRead {
+                generation: 0,
+                result: Ok(ApprovalMode::Manual),
+            },
+        );
+        let _ = permissions(
+            &mut state,
+            PermissionsInput::SessionOffRead {
+                session_id: "sess-a".into(),
+                generation: 1,
+                result: Ok(true),
+            },
+        );
+        assert_eq!(
+            state
+                .opened
+                .as_ref()
+                .unwrap()
+                .state
+                .safety_log()
+                .confirmed_approvals_off(),
+            Some(ApprovalsOffSource::Session)
+        );
+
+        // Start `/permissions session default` (`SetSessionOff { off: false }`) on sess-a.
+        let set_effects = permissions_command(&mut state, "session default");
+        let write_gen = set_effects
+            .iter()
+            .find_map(|effect| match effect {
+                AppEffect::SetSessionOff {
+                    session_id,
+                    generation,
+                    off: false,
+                } if session_id == "sess-a" => Some(*generation),
+                _ => None,
+            })
+            .expect("SetSessionOff effect");
+
+        // Switch foreground to sess-b on the same profile BEFORE the write reply settles.
+        let _ = opened_session(&mut state, dummy_opened("sess-b"), None);
+        let key_a = RowKey {
+            profile: "default".into(),
+            session_id: "sess-a".into(),
+        };
+        assert_eq!(
+            state
+                .retained_sessions
+                .get(&key_a)
+                .unwrap()
+                .state
+                .safety_log()
+                .confirmed_approvals_off(),
+            None,
+            "retained session with an in-flight bypass write must lose stale cached bypass"
+        );
+
+        // A background tool completion arriving for sess-a while the write is still in flight
+        // must NOT claim `Approvals off (this session)`.
+        let bg_tool = |seq: u64, id: &str| {
+            let raw = json!({
+                "session_id": "sess-a",
+                "replay_epoch": "epoch-1",
+                "seq": seq,
+                "type": "tool.complete",
+                "payload": {
+                    "tool_id": id,
+                    "name": "terminal",
+                    "args": {"command": id},
+                    "result": {"output": "ok", "exit_code": 0},
+                },
+            });
+            LinkEvent::Inbound {
+                item: Inbound::Event(hermes_client::InboundEvent {
+                    generation: hermes_client::Generation(1),
+                    frame: hermes_contract::events::EventFrame::from_params(&raw).expect("frame"),
+                    raw,
+                }),
+                replayed: false,
+            }
+        };
+        let _ = link_event(&mut state, bg_tool(1, "cmd-in-flight"));
+        let prov_in_flight = state
+            .retained_sessions
+            .get(&key_a)
+            .unwrap()
+            .state
+            .cells()
+            .iter()
+            .find_map(|cell| match cell {
+                Cell::Tool(tool) if tool.tool_id == "cmd-in-flight" => {
+                    Some(tool_view(tool).provenance)
+                }
+                _ => None,
+            })
+            .expect("background tool cell");
+        assert_eq!(prov_in_flight, None);
+
+        // Now the pending write settles with Ok(false): retained sess-a reconciles to Known(false).
+        let _ = update(
+            &mut state,
+            AppMessage::PermissionsReply {
+                profile: "default".into(),
+                epoch: epoch_default,
+                input: PermissionsInput::SessionOffSet {
+                    session_id: "sess-a".into(),
+                    generation: write_gen,
+                    sent: false,
+                    result: Ok(false),
+                },
+            },
+        );
+        let _ = link_event(&mut state, bg_tool(2, "cmd-after-off"));
+        let prov_after = state
+            .retained_sessions
+            .get(&key_a)
+            .unwrap()
+            .state
+            .cells()
+            .iter()
+            .find_map(|cell| match cell {
+                Cell::Tool(tool) if tool.tool_id == "cmd-after-off" => {
+                    Some(tool_view(tool).provenance)
+                }
+                _ => None,
+            })
+            .expect("background tool cell");
+        assert_eq!(prov_after, None);
+
+        // Symmetric cross-profile case: confirm sess-b has bypass=false, start turning bypass ON,
+        // switch to another profile before the write settles, then reconcile Ok(true) onto
+        // retained sess-b without polluting the new profile.
+        let perms = state.permissions.as_ref().unwrap();
+        let next_gen = perms.next_generation();
+        let _ = permissions(
+            &mut state,
+            PermissionsInput::ProfileModeRead {
+                generation: next_gen - 2,
+                result: Ok(ApprovalMode::Manual),
+            },
+        );
+        let _ = permissions(
+            &mut state,
+            PermissionsInput::SessionOffRead {
+                session_id: "sess-b".into(),
+                generation: next_gen - 1,
+                result: Ok(false),
+            },
+        );
+        let on_effects = permissions_command(&mut state, "session off");
+        let on_gen = on_effects
+            .iter()
+            .find_map(|effect| match effect {
+                AppEffect::SetSessionOff {
+                    session_id,
+                    generation,
+                    off: true,
+                } if session_id == "sess-b" => Some(*generation),
+                _ => None,
+            })
+            .expect("SetSessionOff on effect");
+        let epoch_before_switch = state.permissions_epoch;
+        replace_permissions_for_profile(&mut state, "other".into());
+        state.profile = "other".into();
+        let _ = opened_session(&mut state, dummy_opened("sess-c"), None);
+
+        let key_b = RowKey {
+            profile: "default".into(),
+            session_id: "sess-b".into(),
+        };
+        assert_eq!(
+            state
+                .retained_sessions
+                .get(&key_b)
+                .unwrap()
+                .state
+                .safety_log()
+                .confirmed_approvals_off(),
+            None
+        );
+
+        let _ = update(
+            &mut state,
+            AppMessage::PermissionsReply {
+                profile: "default".into(),
+                epoch: epoch_before_switch,
+                input: PermissionsInput::SessionOffSet {
+                    session_id: "sess-b".into(),
+                    generation: on_gen,
+                    sent: true,
+                    result: Ok(true),
+                },
+            },
+        );
+        assert_eq!(
+            state
+                .retained_sessions
+                .get(&key_b)
+                .unwrap()
+                .state
+                .safety_log()
+                .confirmed_approvals_off(),
+            None,
+            "switching profiles retires the old profile's pending write and unconfirms retained readings"
+        );
+        assert_eq!(
+            state
+                .opened
+                .as_ref()
+                .unwrap()
+                .state
+                .safety_log()
+                .confirmed_approvals_off(),
+            None,
+            "old profile reply must never leak into the new profile's foreground session"
+        );
+    }
+
+    fn inbound_terminal_complete(
+        session_id: &str,
+        generation: u64,
+        seq: u64,
+        tool_id: &str,
+    ) -> LinkEvent {
+        let raw = json!({
+            "session_id": session_id,
+            "replay_epoch": "epoch-1",
+            "seq": seq,
+            "type": "tool.complete",
+            "payload": {
+                "tool_id": tool_id,
+                "name": "terminal",
+                "args": {"command": tool_id},
+                "result": {"output": "ok", "exit_code": 0},
+            },
+        });
+        LinkEvent::Inbound {
+            item: Inbound::Event(hermes_client::InboundEvent {
+                generation: hermes_client::Generation(generation),
+                frame: hermes_contract::events::EventFrame::from_params(&raw).expect("frame"),
+                raw,
+            }),
+            replayed: false,
+        }
+    }
+
+    fn tool_provenance(
+        state: &talaria_core::session::SessionState,
+        tool_id: &str,
+    ) -> Option<String> {
+        use talaria_core::session::tool_view;
+        state
+            .cells()
+            .iter()
+            .find_map(|cell| match cell {
+                Cell::Tool(tool) if tool.tool_id == tool_id => Some(tool_view(tool).provenance),
+                _ => None,
+            })
+            .expect("tool cell")
+    }
+
+    fn read_gens_from(effects: &[AppEffect]) -> (Option<u64>, Option<u64>) {
+        let mut prof = None;
+        let mut sess = None;
+        for effect in effects {
+            match effect {
+                AppEffect::Permissions(
+                    talaria_core::permissions::PermissionsEffect::ReadProfileMode { generation },
+                ) => prof = Some(*generation),
+                AppEffect::Permissions(
+                    talaria_core::permissions::PermissionsEffect::ReadSessionOff {
+                        generation, ..
+                    },
+                ) => sess = Some(*generation),
+                _ => {}
+            }
+        }
+        (prof, sess)
+    }
+
+    #[test]
+    fn stale_socket_read_after_reconnect_cannot_label_completion() {
+        let mut state = AppState::new("perm-reconnect");
+        state.profile = "default".into();
+        let epoch_1 = state.permissions_epoch;
+        let open_effects = opened_session(&mut state, dummy_opened("sess-a"), None);
+        let (prof_gen_1, _sess_gen_1) = read_gens_from(&open_effects);
+        let prof_gen_1 = prof_gen_1.expect("initial profile read");
+        let _ = link_event(
+            &mut state,
+            LinkEvent::State(LinkState::Connected { generation: 1 }),
+        );
+
+        // Seed a retained session on the same profile that had confirmed Off on socket 1.
+        let mut retained_b = dummy_opened("sess-b");
+        retained_b
+            .state
+            .set_approval_mode(Reading::Known(ApprovalMode::Off), Reading::Known(true));
+        let key_b = RowKey {
+            profile: "default".into(),
+            session_id: "sess-b".into(),
+        };
+        state.retained_sessions.insert(key_b.clone(), retained_b);
+
+        // Reconnect advances connection_generation: retires epoch_1 and unconfirms all sessions.
+        let reconnect_effects = link_event(
+            &mut state,
+            LinkEvent::State(LinkState::Connected { generation: 2 }),
+        );
+        assert_ne!(state.permissions_epoch, epoch_1);
+        let (prof_gen_2, sess_gen_2) = read_gens_from(&reconnect_effects);
+        assert!(prof_gen_2.is_some());
+        assert!(sess_gen_2.is_some());
+        assert_eq!(
+            state
+                .retained_sessions
+                .get(&key_b)
+                .unwrap()
+                .state
+                .safety_log()
+                .confirmed_approvals_off(),
+            None
+        );
+
+        // Delayed socket-1 Off reply arrives after reconnect and must be rejected.
+        let _ = update(
+            &mut state,
+            AppMessage::PermissionsReply {
+                profile: "default".into(),
+                epoch: epoch_1,
+                input: PermissionsInput::ProfileModeRead {
+                    generation: prof_gen_1,
+                    result: Ok(ApprovalMode::Off),
+                },
+            },
+        );
+        assert_eq!(
+            *state.permissions.as_ref().unwrap().profile(),
+            Reading::NotRead
+        );
+
+        // A completion on socket 2 must get neither receipt provenance nor an approvals-off log entry.
+        let _ = link_event(
+            &mut state,
+            inbound_terminal_complete("sess-a", 2, 1, "cmd-2"),
+        );
+        let opened = state.opened.as_ref().unwrap();
+        assert_eq!(tool_provenance(&opened.state, "cmd-2"), None);
+        assert!(
+            !opened
+                .state
+                .permissions_log()
+                .contains("Approvals off (profile)"),
+            "log={}",
+            opened.state.permissions_log()
+        );
+    }
+
+    #[test]
+    fn first_connected_event_keeps_initial_reads() {
+        let mut state = AppState::new("perm-first-connect");
+        state.profile = "default".into();
+        let epoch_0 = state.permissions_epoch;
+        let open_effects = opened_session(&mut state, dummy_opened("sess-a"), None);
+        let (prof_gen, sess_gen) = read_gens_from(&open_effects);
+        let prof_gen = prof_gen.expect("profile read");
+        let sess_gen = sess_gen.expect("session read");
+
+        // The link's first Connected { 1 } belongs to the socket already installed and must not
+        // retire the initial reads.
+        let _ = link_event(
+            &mut state,
+            LinkEvent::State(LinkState::Connected { generation: 1 }),
+        );
+        assert_eq!(state.permissions_epoch, epoch_0);
+
+        let _ = update(
+            &mut state,
+            AppMessage::PermissionsReply {
+                profile: "default".into(),
+                epoch: epoch_0,
+                input: PermissionsInput::ProfileModeRead {
+                    generation: prof_gen,
+                    result: Ok(ApprovalMode::Off),
+                },
+            },
+        );
+        let _ = update(
+            &mut state,
+            AppMessage::PermissionsReply {
+                profile: "default".into(),
+                epoch: epoch_0,
+                input: PermissionsInput::SessionOffRead {
+                    session_id: "sess-a".into(),
+                    generation: sess_gen,
+                    result: Ok(false),
+                },
+            },
+        );
+        assert_eq!(
+            *state.permissions.as_ref().unwrap().profile(),
+            Reading::Known(ApprovalMode::Off)
+        );
+        assert_eq!(
+            state
+                .opened
+                .as_ref()
+                .unwrap()
+                .state
+                .safety_log()
+                .confirmed_approvals_off(),
+            Some(ApprovalsOffSource::Profile)
+        );
+    }
+
+    #[tokio::test]
+    async fn same_profile_switch_retires_old_permissions_in_either_reconnect_order() {
+        for connected_first in [true, false] {
+            let (parts, _first) = permissions_peer::Peer::pair().await;
+            let (client, _events) = hermes_client::Client::start(parts);
+            let mut state = AppState::new("perm-switch");
+            let connected = |generation| LinkEvent::State(LinkState::Connected { generation });
+            let install = |id| SwitchInstall {
+                opened: dummy_opened(id),
+                service: SessionService::with_client("perm-switch", client.clone()),
+                link: None,
+                profile_id: None,
+            };
+            link_event(&mut state, connected(1));
+            let first = install_session(&mut state, install("sess-a"), None);
+            let (profile, session) = read_gens_from(&first);
+            let old_epoch = state.permissions_epoch;
+            permissions(
+                &mut state,
+                PermissionsInput::ProfileModeRead {
+                    generation: profile.unwrap(),
+                    result: Ok(ApprovalMode::Off),
+                },
+            );
+
+            // The switch can already be queued when the shared client changes sockets.
+            let switch = install("sess-b");
+            let (parts, _second) = permissions_peer::Peer::pair().await;
+            assert_eq!(client.replace_connection(parts).await.unwrap().0, 2);
+            if connected_first {
+                link_event(&mut state, connected(2));
+            }
+            let fresh = install_session(&mut state, switch, None);
+            let switch_epoch = state.permissions_epoch;
+            if !connected_first {
+                link_event(&mut state, connected(2));
+            }
+            link_event(
+                &mut state,
+                inbound_terminal_complete("sess-b", 2, 1, "front"),
+            );
+            let front = &state.opened.as_ref().unwrap().state;
+            assert_eq!(tool_provenance(front, "front"), None);
+            assert!(!front.permissions_log().contains("Command (front)"));
+            assert_ne!(switch_epoch, old_epoch);
+            assert_eq!(state.permissions_epoch, switch_epoch);
+
+            // A fresh profile reply must survive the second event, and the old
+            // bypass reply must not label a command in the retained session.
+            let profile_name = state.profile.clone();
+            permissions_reply(
+                &mut state,
+                profile_name.clone(),
+                switch_epoch,
+                PermissionsInput::ProfileModeRead {
+                    generation: read_gens_from(&fresh).0.unwrap(),
+                    result: Ok(ApprovalMode::Manual),
+                },
+            );
+            assert_eq!(
+                state.permissions.as_ref().unwrap().profile(),
+                &Reading::Known(ApprovalMode::Manual)
+            );
+            permissions_reply(
+                &mut state,
+                profile_name.clone(),
+                old_epoch,
+                PermissionsInput::SessionOffRead {
+                    session_id: "sess-a".into(),
+                    generation: session.unwrap(),
+                    result: Ok(true),
+                },
+            );
+            link_event(
+                &mut state,
+                inbound_terminal_complete("sess-a", 2, 1, "back"),
+            );
+            let key = RowKey {
+                profile: profile_name,
+                session_id: "sess-a".into(),
+            };
+            let retained = &state.retained_sessions[&key].state;
+            assert_eq!(tool_provenance(retained, "back"), None);
+            assert!(!retained.permissions_log().contains("Command (back)"));
+            client.close().await;
+        }
+    }
+
+    #[test]
+    fn pending_bypass_read_follows_its_session_across_reopens_and_repeated_switches() {
+        for visits in [
+            &["sess-a"][..],
+            &["sess-b", "sess-a"],
+            &["sess-b", "sess-a", "sess-b"],
+        ] {
+            let mut state = AppState::new("perm-return-read");
+            let first = opened_session(&mut state, dummy_opened("sess-a"), None);
+            let generation = read_gens_from(&first).1.unwrap();
+            let epoch = state.permissions_epoch;
+            let profile = state.profile.clone();
+            for id in visits {
+                let effects = opened_session(&mut state, dummy_opened(id), None);
+                if *id == "sess-a" {
+                    assert_eq!(read_gens_from(&effects).1, None);
+                }
+            }
+            let reply = |generation, result| AppMessage::PermissionsReply {
+                profile: profile.clone(),
+                epoch,
+                input: PermissionsInput::SessionOffRead {
+                    session_id: "sess-a".into(),
+                    generation,
+                    result,
+                },
+            };
+            update(&mut state, reply(generation, Ok(true)));
+            // An unreadable duplicate cannot overwrite the original confirmation.
+            let duplicate = state.permissions.as_ref().unwrap().next_generation();
+            update(
+                &mut state,
+                reply(duplicate, Err(PermissionsFailure::Unreadable)),
+            );
+            link_event(
+                &mut state,
+                inbound_terminal_complete("sess-a", 1, 1, "returned"),
+            );
+            let owner = if is_open_session(&state, "sess-a") {
+                &state.opened.as_ref().unwrap().state
+            } else {
+                let key = RowKey {
+                    profile,
+                    session_id: "sess-a".into(),
+                };
+                &state.retained_sessions[&key].state
+            };
+            assert_eq!(
+                tool_provenance(owner, "returned").as_deref(),
+                Some("Approvals off (this session)")
+            );
+            assert!(
+                owner
+                    .permissions_log()
+                    .contains("Command (returned): Approvals off (this session)")
+            );
+        }
+    }
+
+    #[test]
+    fn revisit_keeps_outstanding_bypass_write() {
+        let mut state = AppState::new("perm-revisit");
+        state.profile = "default".into();
+        let epoch = state.permissions_epoch;
+
+        let open_a = opened_session(&mut state, dummy_opened("sess-a"), None);
+        let (p_a, s_a) = read_gens_from(&open_a);
+        let _ = permissions(
+            &mut state,
+            PermissionsInput::ProfileModeRead {
+                generation: p_a.unwrap(),
+                result: Ok(ApprovalMode::Manual),
+            },
+        );
+        let _ = permissions(
+            &mut state,
+            PermissionsInput::SessionOffRead {
+                session_id: "sess-a".into(),
+                generation: s_a.unwrap(),
+                result: Ok(false),
+            },
+        );
+
+        // Start bypass write on sess-a.
+        let write_effects = permissions_command(&mut state, "session off");
+        let write_gen = write_effects
+            .iter()
+            .find_map(|effect| match effect {
+                AppEffect::SetSessionOff {
+                    session_id,
+                    generation,
+                    off: true,
+                } if session_id == "sess-a" => Some(*generation),
+                _ => None,
+            })
+            .expect("SetSessionOff");
+
+        // Away to sess-b, back to sess-a, away to sess-b again before write settles.
+        let _ = opened_session(&mut state, dummy_opened("sess-b"), None);
+        let return_a = opened_session(&mut state, dummy_opened("sess-a"), None);
+        assert_eq!(
+            read_gens_from(&return_a).1,
+            None,
+            "returning to sess-a with an unsettled write must not send ReadSessionOff"
+        );
+        let _ = opened_session(&mut state, dummy_opened("sess-b"), None);
+
+        // Now settle the write while sess-a is retained again.
+        let _ = update(
+            &mut state,
+            AppMessage::PermissionsReply {
+                profile: "default".into(),
+                epoch,
+                input: PermissionsInput::SessionOffSet {
+                    session_id: "sess-a".into(),
+                    generation: write_gen,
+                    sent: true,
+                    result: Ok(true),
+                },
+            },
+        );
+        let key_a = RowKey {
+            profile: "default".into(),
+            session_id: "sess-a".into(),
+        };
+        assert_eq!(
+            state
+                .retained_sessions
+                .get(&key_a)
+                .unwrap()
+                .state
+                .safety_log()
+                .confirmed_approvals_off(),
+            Some(ApprovalsOffSource::Session)
+        );
+
+        // A subsequent background command on sess-a gets both the receipt line and log entry.
+        let _ = link_event(
+            &mut state,
+            inbound_terminal_complete("sess-a", 1, 1, "cmd-after-revisit"),
+        );
+        let retained_a = state.retained_sessions.get(&key_a).unwrap();
+        assert_eq!(
+            tool_provenance(&retained_a.state, "cmd-after-revisit").as_deref(),
+            Some("Approvals off (this session)")
+        );
+        let log = retained_a.state.permissions_log();
+        assert!(log.contains("cmd-after-revisit"), "log={log}");
+        assert!(log.contains("Approvals off (this session)"), "log={log}");
+    }
+
+    #[test]
+    fn write_settles_on_owner_after_return_and_unreadable_read() {
+        let mut state = AppState::new("perm-return-unreadable");
+        state.profile = "default".into();
+        let epoch = state.permissions_epoch;
+
+        let open_a = opened_session(&mut state, dummy_opened("sess-a"), None);
+        let (p_a, s_a) = read_gens_from(&open_a);
+        let _ = permissions(
+            &mut state,
+            PermissionsInput::ProfileModeRead {
+                generation: p_a.unwrap(),
+                result: Ok(ApprovalMode::Manual),
+            },
+        );
+        let _ = permissions(
+            &mut state,
+            PermissionsInput::SessionOffRead {
+                session_id: "sess-a".into(),
+                generation: s_a.unwrap(),
+                result: Ok(false),
+            },
+        );
+
+        let write_effects = permissions_command(&mut state, "session off");
+        let write_gen = write_effects
+            .iter()
+            .find_map(|effect| match effect {
+                AppEffect::SetSessionOff {
+                    session_id,
+                    generation,
+                    off: true,
+                } if session_id == "sess-a" => Some(*generation),
+                _ => None,
+            })
+            .expect("SetSessionOff");
+
+        // Switch away to sess-b, then return to sess-a.
+        let _ = opened_session(&mut state, dummy_opened("sess-b"), None);
+        let return_a = opened_session(&mut state, dummy_opened("sess-a"), None);
+        let (prof_gen, sess_read_gen) = read_gens_from(&return_a);
+        assert_eq!(sess_read_gen, None);
+
+        // Deliver an unreadable profile read (and a stray unreadable session read) before the write settles.
+        if let Some(generation) = prof_gen {
+            let _ = update(
+                &mut state,
+                AppMessage::PermissionsReply {
+                    profile: "default".into(),
+                    epoch,
+                    input: PermissionsInput::ProfileModeRead {
+                        generation,
+                        result: Err(PermissionsFailure::Unreadable),
+                    },
+                },
+            );
+        }
+        let _ = update(
+            &mut state,
+            AppMessage::PermissionsReply {
+                profile: "default".into(),
+                epoch,
+                input: PermissionsInput::SessionOffRead {
+                    session_id: "sess-a".into(),
+                    generation: write_gen + 10,
+                    result: Err(PermissionsFailure::Unreadable),
+                },
+            },
+        );
+
+        // Now deliver the settled write on foreground sess-a.
+        let _ = update(
+            &mut state,
+            AppMessage::PermissionsReply {
+                profile: "default".into(),
+                epoch,
+                input: PermissionsInput::SessionOffSet {
+                    session_id: "sess-a".into(),
+                    generation: write_gen,
+                    sent: true,
+                    result: Ok(true),
+                },
+            },
+        );
+        assert_eq!(
+            state
+                .opened
+                .as_ref()
+                .unwrap()
+                .state
+                .safety_log()
+                .confirmed_approvals_off(),
+            Some(ApprovalsOffSource::Session)
+        );
+
+        let _ = link_event(
+            &mut state,
+            inbound_terminal_complete("sess-a", 1, 1, "cmd-settled-front"),
+        );
+        let opened = state.opened.as_ref().unwrap();
+        assert_eq!(
+            tool_provenance(&opened.state, "cmd-settled-front").as_deref(),
+            Some("Approvals off (this session)")
+        );
+        assert!(opened.state.permissions_log().contains("cmd-settled-front"));
+    }
+
+    #[test]
+    fn first_read_settling_after_switch_reaches_retained() {
+        let mut state = AppState::new("perm-first-read-retained");
+        state.profile = "default".into();
+        let epoch = state.permissions_epoch;
+
+        let open_a = opened_session(&mut state, dummy_opened("sess-a"), None);
+        let (_, read_gen_a) = read_gens_from(&open_a);
+        let read_gen_a = read_gen_a.expect("initial session read for sess-a");
+
+        // Switch to sess-b before sess-a's first read settles.
+        let _ = opened_session(&mut state, dummy_opened("sess-b"), None);
+
+        // First read settles for retained sess-a with Ok(true).
+        let _ = update(
+            &mut state,
+            AppMessage::PermissionsReply {
+                profile: "default".into(),
+                epoch,
+                input: PermissionsInput::SessionOffRead {
+                    session_id: "sess-a".into(),
+                    generation: read_gen_a,
+                    result: Ok(true),
+                },
+            },
+        );
+        let key_a = RowKey {
+            profile: "default".into(),
+            session_id: "sess-a".into(),
+        };
+        assert_eq!(
+            state
+                .retained_sessions
+                .get(&key_a)
+                .unwrap()
+                .state
+                .safety_log()
+                .confirmed_approvals_off(),
+            Some(ApprovalsOffSource::Session)
+        );
+        assert_eq!(
+            state
+                .opened
+                .as_ref()
+                .unwrap()
+                .state
+                .safety_log()
+                .confirmed_approvals_off(),
+            None
+        );
+
+        let _ = link_event(
+            &mut state,
+            inbound_terminal_complete("sess-a", 1, 1, "cmd-bg-read"),
+        );
+        assert_eq!(
+            tool_provenance(
+                &state.retained_sessions.get(&key_a).unwrap().state,
+                "cmd-bg-read"
+            )
+            .as_deref(),
+            Some("Approvals off (this session)")
+        );
+    }
+
+    #[test]
+    fn profile_switch_retires_retained_readings() {
+        let mut state = AppState::new("perm-profile-retires");
+        state.profile = "profile-a".into();
+        let epoch_a = state.permissions_epoch;
+
+        let open_a = opened_session(&mut state, dummy_opened("sess-a"), None);
+        let (p_a, s_a) = read_gens_from(&open_a);
+        let _ = permissions(
+            &mut state,
+            PermissionsInput::ProfileModeRead {
+                generation: p_a.unwrap(),
+                result: Ok(ApprovalMode::Off),
+            },
+        );
+        let _ = permissions(
+            &mut state,
+            PermissionsInput::SessionOffRead {
+                session_id: "sess-a".into(),
+                generation: s_a.unwrap(),
+                result: Ok(true),
+            },
+        );
+        let open_b = opened_session(&mut state, dummy_opened("sess-b"), None);
+        let (p_b, s_b) = read_gens_from(&open_b);
+        let _ = permissions(
+            &mut state,
+            PermissionsInput::ProfileModeRead {
+                generation: p_b.unwrap(),
+                result: Ok(ApprovalMode::Off),
+            },
+        );
+        let _ = permissions(
+            &mut state,
+            PermissionsInput::SessionOffRead {
+                session_id: "sess-b".into(),
+                generation: s_b.unwrap(),
+                result: Ok(false),
+            },
+        );
+
+        let key_a = RowKey {
+            profile: "profile-a".into(),
+            session_id: "sess-a".into(),
+        };
+        assert_eq!(
+            state
+                .retained_sessions
+                .get(&key_a)
+                .unwrap()
+                .state
+                .safety_log()
+                .confirmed_approvals_off(),
+            Some(ApprovalsOffSource::ProfileAndSession)
+        );
+        assert_eq!(
+            state
+                .opened
+                .as_ref()
+                .unwrap()
+                .state
+                .safety_log()
+                .confirmed_approvals_off(),
+            Some(ApprovalsOffSource::Profile)
+        );
+
+        // Switching to profile-b retires every foreground and retained reading.
+        replace_permissions_for_profile(&mut state, "profile-b".into());
+        state.profile = "profile-b".into();
+        assert_ne!(state.permissions_epoch, epoch_a);
+        assert_eq!(
+            state
+                .retained_sessions
+                .get(&key_a)
+                .unwrap()
+                .state
+                .safety_log()
+                .confirmed_approvals_off(),
+            None
+        );
+        assert_eq!(
+            state
+                .opened
+                .as_ref()
+                .unwrap()
+                .state
+                .safety_log()
+                .confirmed_approvals_off(),
+            None
+        );
+
+        // Old-epoch replies from profile-a cannot repopulate retained readings.
+        let _ = update(
+            &mut state,
+            AppMessage::PermissionsReply {
+                profile: "profile-a".into(),
+                epoch: epoch_a,
+                input: PermissionsInput::ProfileModeRead {
+                    generation: p_b.unwrap(),
+                    result: Ok(ApprovalMode::Off),
+                },
+            },
+        );
+        assert_eq!(
+            state
+                .retained_sessions
+                .get(&key_a)
+                .unwrap()
+                .state
+                .safety_log()
+                .confirmed_approvals_off(),
+            None
+        );
     }
 }
