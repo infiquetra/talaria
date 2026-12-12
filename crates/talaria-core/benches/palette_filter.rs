@@ -89,6 +89,7 @@ fn catalogue(entries: usize) -> CommandsCatalogResult {
                 argument_mode: Some(ArgumentMode::Text),
                 desktop: None,
                 desktop_subcommands: None,
+                slash_exec: None,
             },
         );
     }
@@ -117,8 +118,10 @@ fn catalogue(entries: usize) -> CommandsCatalogResult {
         categories: category_rows,
         commands,
         pairs,
+        plugin_busy_commands: Vec::new(),
         plugin_commands: HashMap::new(),
         plugin_discovery_error: String::new(),
+        retired: HashMap::new(),
         skill_count: skills.len() as i64,
         skills,
         sub: HashMap::new(),

@@ -13,7 +13,7 @@ the field set, the process behavior, and the environment rules below do not chan
 ## Configuring a command
 
 ```toml
-# ~/.talaria/config.toml or ./.talaria/config.toml
+# ~/.talaria/config.toml
 [status]
 command = "git status --short"
 interval_seconds = 10
@@ -24,9 +24,9 @@ interval_seconds = 10
 script and point `command` at it if you need those. Leaving `command` unset disables the runner
 entirely: no child process is ever spawned, and the status region renders nothing.
 
-`interval_seconds` sets the tick cadence. See `talaria/config.py` for the current default and
-override chain (CLI flag, `TALARIA_STATUS_INTERVAL_SECONDS`, repo-local config, global config,
-built-in default).
+`status.interval_seconds` sets the time between ticks. It accepts whole seconds from 1 to 3600
+and defaults to 5. If you set `TALARIA_STATUS_INTERVAL`, Talaria passes its value to the status
+command as an environment variable. Talaria reads the tick interval from the configuration file.
 
 ## What the command receives
 

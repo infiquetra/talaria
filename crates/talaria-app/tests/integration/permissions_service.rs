@@ -310,19 +310,39 @@ async fn classify_every_call_error() {
     assert!(matches!(error, CallError::Unknown { .. }));
     assert_eq!(dropped_service.classify(&error), CallFailure::Unknown);
 
-    // A boolean value where a word belongs is unreadable.
+    // A numeric value where a string/bool/null union belongs fails to decode as unreadable.
     let (mixed, mixed_client, _inbound) = MockGateway::start().await;
     let mixed_service = PermissionsService::new(Arc::new(mixed_client.clone()));
     mixed.queue_config_raw(
         "config.get",
-        json!({"key": "yolo", "value": true, "scope": "session"}),
+        json!({"key": "yolo", "value": 42, "scope": "session"}),
     );
     let error = mixed_client
         .call::<config_get::Marker>(get_params("yolo", Some(SID)))
         .await
-        .expect_err("a boolean value does not decode");
+        .expect_err("a numeric value does not decode");
     assert!(matches!(error, CallError::BadResult { .. }));
     assert_eq!(mixed_service.classify(&error), CallFailure::Unreadable);
+
+    // A boolean get result decodes under the v1.0.0 union but still counts as unreadable.
+    mixed.queue_config_raw(
+        "config.get",
+        json!({"key": "yolo", "value": true, "scope": "session"}),
+    );
+    let input = mixed_service
+        .execute(PermissionsEffect::ReadSessionOff {
+            session_id: SID.to_owned(),
+            generation: 0,
+        })
+        .await;
+    assert_eq!(
+        input,
+        Some(PermissionsInput::SessionOffRead {
+            session_id: SID.to_owned(),
+            generation: 0,
+            result: Err(CallFailure::Unreadable),
+        })
+    );
 
     // A boolean set result decodes but still counts as unreadable.
     mixed.queue_config_raw(

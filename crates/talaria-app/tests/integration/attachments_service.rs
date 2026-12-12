@@ -1222,3 +1222,812 @@ async fn file_attach_refuses_hermes_reinterpreted_paths() {
         canonical.to_str().expect("canonical path")
     );
 }
+
+mod remote_mentions {
+    use super::*;
+    use std::time::Instant;
+    use talaria_app::app::{AppEffect, AppMessage, AppState, UserAction, update};
+    use talaria_app::attachments::Action;
+    use talaria_app::sessions::OpenedSession;
+
+    fn opened(home: &Path, workspace: &Path, remote: bool) -> AppState {
+        let mut snapshot: hermes_contract::schemas::CanonicalSnapshot =
+            serde_json::from_str(include_str!("../data/running_turn.json")).unwrap();
+        snapshot.info.cwd = Some(workspace.to_string_lossy().into_owned());
+        snapshot.running = false;
+        let mut state = AppState::new("reference-check");
+        if remote {
+            state.attached_to_remote_gateway();
+        }
+        state.attachments.set_home(home.to_owned());
+        update(
+            &mut state,
+            AppMessage::Opened {
+                opened: OpenedSession::from_snapshot(snapshot),
+                notice: None,
+            },
+        );
+        state
+    }
+
+    fn start_query(state: &mut AppState, query: &str) -> AttachmentEffect {
+        let now = Instant::now();
+        update(
+            state,
+            AppMessage::User(UserAction::DraftEdited {
+                text: query.to_owned(),
+                caret: query.len(),
+                typed: true,
+                recalled: false,
+                now,
+            }),
+        );
+        update(
+            state,
+            AppMessage::AttachmentTick(now + Duration::from_millis(100)),
+        )
+        .into_iter()
+        .find_map(|effect| match effect {
+            AppEffect::Attachment(complete @ AttachmentEffect::Complete { .. }) => Some(complete),
+            _ => None,
+        })
+        .expect("typing @ must request gateway completion")
+    }
+
+    fn accept(state: &mut AppState, query: &str) -> Vec<AppEffect> {
+        update(
+            state,
+            AppMessage::User(UserAction::AttachmentKey {
+                action: Action::CompletionAccept,
+                text: query.to_string(),
+                caret: query.len(),
+                now: Instant::now(),
+            }),
+        )
+    }
+
+    fn has_refusal(effects: &[AppEffect]) -> bool {
+        effects.iter().any(|effect| {
+            matches!(effect, AppEffect::CommitLines(lines)
+            if lines.iter().any(|line| line.contains("credential")))
+        })
+    }
+
+    #[tokio::test]
+    async fn remote_gateway_completes_and_inserts_a_path_only_present_on_its_profile() {
+        let home = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let mut state = opened(home.path(), project.path(), true);
+        let (gateway, client, _inbound) = MockGateway::start().await;
+        client.set_param_injector(Some(hermes_client::remote::profile_injector(
+            "research".into(),
+        )));
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let attachment = service(client, &log, home.path().to_owned());
+        let path = "remote-only/notes.md";
+        let reference = format!("@file:{path}");
+        assert!(!project.path().join(path).exists());
+        gateway.push_result(json!({"items":[{"text":reference,"display":path,"meta":""}]}));
+        attachment.execute(start_query(&mut state, "@remote"));
+        settle_until(|| !log.lock().unwrap().is_empty()).await;
+        let reply = log.lock().unwrap().pop().unwrap();
+        update(&mut state, AppMessage::Attachment(reply));
+        let accepted = accept(&mut state, "@remote");
+        assert!(accepted.iter().any(|e| matches!(e,
+            AppEffect::Attachment(AttachmentEffect::EditDraft { text, .. }) if text.trim_end() == reference)));
+        let sent = update(
+            &mut state,
+            AppMessage::User(UserAction::Submit(reference.clone())),
+        );
+        assert!(sent.iter().any(
+            |e| matches!(e, AppEffect::Send(Effect::SendPrompt { text, attachments, .. })
+            if text == &reference && attachments.is_empty())
+        ));
+        let requests = gateway.seen();
+        assert_eq!(requests.len(), 1, "completion must not upload a local file");
+        assert_eq!(requests[0].method.as_deref(), Some(complete_path::NAME));
+        assert_eq!(
+            requests[0].params,
+            json!({"session_id":session().as_str(),"word":"@remote","profile":"research"})
+        );
+    }
+
+    fn answer_query(state: &mut AppState, name: &str) -> Vec<AppEffect> {
+        let query = format!("@{name}");
+        let AttachmentEffect::Complete { session, request } = start_query(state, &query) else {
+            unreachable!()
+        };
+        update(
+            state,
+            AppMessage::Attachment(AttachmentEvent::Completions {
+                session,
+                generation: request.generation,
+                items: vec![CompletionItem {
+                    text: format!("@file:{name}"),
+                    display: name.into(),
+                    meta: String::new(),
+                    kind: None,
+                }],
+            }),
+        );
+        accept(state, &query)
+    }
+
+    #[test]
+    fn remote_gateway_keeps_lexical_credential_checks_on_accept_and_submit() {
+        let home = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let mut state = opened(home.path(), project.path(), true);
+        for name in [
+            ".env",
+            ".envrc",
+            ".ENV.test",
+            "id_rsa",
+            "id_ed25519",
+            "id_ecdsa",
+            "id_dsa",
+            "keys/signing.pem",
+            "tls.KEY",
+            "cert.p12",
+            "identity.pfx",
+            "~/.hermes/.env",
+            "~/.ssh/config",
+            "~/.aws/config",
+            "~/.gnupg/private",
+            "~/.kube/config",
+            "~/.docker/config.json",
+            "~/.azure/identity",
+            "~/.config/gh/hosts.yml",
+            "~/.config/gcloud/account",
+            "~/.talaria/remotes.toml",
+            "~/Library/Keychains/login",
+            "~/.password-store/account",
+            "~/.config/op/account",
+            "~/.config/1password/config",
+            "~/.local/share/keyrings/login",
+            "~/.config/age/keys.txt",
+            "~/.config/sops/keys",
+            "~/.config/git/credentials",
+            "~/.bashrc",
+            "~/.zshrc",
+            "~/.profile",
+            "~/.bash_profile",
+            "~/.zprofile",
+            "~/.netrc",
+            "~/.pgpass",
+            "~/.npmrc",
+            "~/.pypirc",
+            "~/.git-credentials",
+        ] {
+            let accepted = answer_query(&mut state, name);
+            assert!(has_refusal(&accepted), "completion accepted {name}");
+            assert!(
+                !accepted.iter().any(|e| matches!(
+                    e,
+                    AppEffect::Attachment(AttachmentEffect::EditDraft { .. })
+                ))
+            );
+            let effects = update(
+                &mut state,
+                AppMessage::User(UserAction::Submit(format!("read @file:{name}"))),
+            );
+            assert!(has_refusal(&effects), "submission accepted {name}");
+            assert!(
+                !effects
+                    .iter()
+                    .any(|e| matches!(e, AppEffect::Send(_) | AppEffect::Attachment(_)))
+            );
+        }
+    }
+
+    #[test]
+    fn only_local_mentions_follow_client_symlinks_on_accept_and_submit() {
+        let home = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let target = project.path().join(".env");
+        std::fs::write(&target, b"synthetic test fixture").unwrap();
+        symlink(target, project.path().join("notes.md")).unwrap();
+        // The local credential store itself can also be a symlink. Its local
+        // destination must not redefine which remote directories are private.
+        let ordinary_dir = project.path().join("shared");
+        std::fs::create_dir(&ordinary_dir).unwrap();
+        symlink(&ordinary_dir, home.path().join(".ssh")).unwrap();
+
+        assert_only_local_refusal(
+            home.path(),
+            project.path(),
+            &["notes.md", "shared/readme.md"],
+        );
+    }
+
+    #[test]
+    fn missing_mentions_under_a_symlinked_parent_resolve_the_local_store() {
+        let root = tempfile::tempdir().unwrap();
+        let var = root.path().join("var");
+        let private_var = root.path().join("private/var");
+        std::fs::create_dir_all(&private_var).unwrap();
+        symlink(&private_var, &var).unwrap();
+        let home = var.join("home");
+        let project = var.join("project");
+        std::fs::create_dir(&home).unwrap();
+        std::fs::create_dir_all(project.join("shared")).unwrap();
+        symlink(project.join("shared"), home.join(".ssh")).unwrap();
+
+        assert_only_local_refusal(
+            &home,
+            &project,
+            &["shared/readme.md", "shared/missing/readme.md"],
+        );
+    }
+
+    fn assert_only_local_refusal(home: &Path, project: &Path, names: &[&str]) {
+        for remote in [false, true] {
+            let mut state = opened(home, project, remote);
+            for &name in names {
+                let accepted = answer_query(&mut state, name);
+                assert_eq!(
+                    has_refusal(&accepted),
+                    !remote,
+                    "completion {name}, remote={remote}"
+                );
+                let reference = format!("@file:{name}");
+                assert_eq!(accepted.iter().any(|e| matches!(e, AppEffect::Attachment(AttachmentEffect::EditDraft { text, .. })
+                    if text.trim_end() == reference)), remote);
+                let effects = update(
+                    &mut state,
+                    AppMessage::User(UserAction::Submit(reference.clone())),
+                );
+                assert_eq!(
+                    has_refusal(&effects),
+                    !remote,
+                    "submission {name}, remote={remote}"
+                );
+                assert_eq!(effects.iter().any(|e| matches!(e, AppEffect::Send(Effect::SendPrompt { text, .. }) if text == &reference)), remote);
+            }
+        }
+    }
+
+    #[test]
+    fn remote_startup_init_sequence_preserves_remote_gateway_mode_and_skips_local_canonicalize() {
+        let home = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let target = project.path().join(".env");
+        std::fs::write(&target, b"synthetic test fixture").unwrap();
+        symlink(&target, project.path().join("notes.md")).unwrap();
+
+        // Reproduce `run_inner` startup order: mark remote gateway BEFORE initializing attachments.
+        let mut state = AppState::new("remote-startup-init");
+        state.attached_to_remote_gateway();
+        talaria_app::app::configure_run_attachments(
+            &mut state,
+            CollapseRule::HERMES_DEFAULT,
+            project.path().to_path_buf(),
+            home.path().to_path_buf(),
+        );
+        let mut snapshot: hermes_contract::schemas::CanonicalSnapshot =
+            serde_json::from_str(include_str!("../data/open_approval.json")).unwrap();
+        snapshot.session_id = session().as_str().to_string();
+        snapshot.info.cwd = Some(project.path().display().to_string());
+        update(
+            &mut state,
+            AppMessage::Opened {
+                opened: OpenedSession::from_snapshot(snapshot),
+                notice: None,
+            },
+        );
+
+        let accepted = answer_query(&mut state, "notes.md");
+        assert!(
+            !has_refusal(&accepted),
+            "remote startup must keep remote mode after configure_run_attachments: {accepted:?}"
+        );
+        let effects = update(
+            &mut state,
+            AppMessage::User(UserAction::Submit("@file:notes.md".into())),
+        );
+        assert!(
+            !has_refusal(&effects),
+            "remote submission must not canonicalize local symlink after startup: {effects:?}"
+        );
+        assert!(effects.iter().any(|e| matches!(
+            e,
+            AppEffect::Send(Effect::SendPrompt { text, .. }) if text == "@file:notes.md"
+        )));
+    }
+
+    #[test]
+    fn remote_gateway_blocks_gateway_namespace_and_relative_home_credentials() {
+        let client_home = PathBuf::from("/Users/local-client");
+        for gateway_workspace in [
+            PathBuf::from("/home/gateway-user/workspace/project"),
+            PathBuf::from("."),
+        ] {
+            let mut state = opened(&client_home, &gateway_workspace, true);
+            for denied in [
+                "../.aws/credentials",
+                "../../.aws/config",
+                ".aws/credentials",
+                "../.ssh/config",
+                ".ssh/authorized_keys",
+                "../.hermes/config.yaml",
+                ".hermes/auth.json",
+                "../.config/gh/hosts.yml",
+                "../../.netrc",
+                "/home/gateway-user/.aws/credentials",
+                "/home/other/.kube/config",
+                "/Users/bob/.config/gcloud/credentials.db",
+                "/root/.netrc",
+                "~deploy/.docker/config.json",
+            ] {
+                let accepted = answer_query(&mut state, denied);
+                assert!(
+                    has_refusal(&accepted),
+                    "remote completion accepted {denied} in workspace {}",
+                    gateway_workspace.display()
+                );
+                let effects = update(
+                    &mut state,
+                    AppMessage::User(UserAction::Submit(format!("inspect @file:{denied}"))),
+                );
+                assert!(
+                    has_refusal(&effects),
+                    "remote submission accepted {denied} in workspace {}",
+                    gateway_workspace.display()
+                );
+                assert!(
+                    !effects
+                        .iter()
+                        .any(|e| matches!(e, AppEffect::Send(_) | AppEffect::Attachment(_)))
+                );
+            }
+
+            // `@folder:` completions/references into credential stores are also refused.
+            for folder in ["@folder:.aws/", "@folder:../.ssh/", "@folder:~/.hermes/"] {
+                let effects = update(
+                    &mut state,
+                    AppMessage::User(UserAction::Submit(format!("inspect {folder}"))),
+                );
+                assert!(
+                    has_refusal(&effects),
+                    "remote submission accepted {folder} in workspace {}",
+                    gateway_workspace.display()
+                );
+            }
+
+            // Ordinary remote workspace paths still pass.
+            for allowed in ["remote-only/notes.md", "src/main.rs", "../shared/README.md"] {
+                let accepted = answer_query(&mut state, allowed);
+                assert!(
+                    !has_refusal(&accepted),
+                    "remote completion falsely refused {allowed} in workspace {}",
+                    gateway_workspace.display()
+                );
+                let effects = update(
+                    &mut state,
+                    AppMessage::User(UserAction::Submit(format!("read @file:{allowed}"))),
+                );
+                assert!(
+                    !has_refusal(&effects),
+                    "remote submission falsely refused {allowed} in workspace {}",
+                    gateway_workspace.display()
+                );
+                assert!(effects.iter().any(|e| matches!(
+                    e,
+                    AppEffect::Send(Effect::SendPrompt { text, .. })
+                        if text == &format!("read @file:{allowed}")
+                )));
+            }
+        }
+    }
+
+    #[test]
+    fn remote_gateway_blocks_custom_service_account_home_credentials() {
+        let client_home = PathBuf::from("/Users/local-client");
+        let gateway_workspace = PathBuf::from("/srv/hermes/workspace/project");
+        let mut state = opened(&client_home, &gateway_workspace, true);
+        for denied in [
+            "/srv/hermes/.aws/credentials",
+            "/var/lib/svc/.ssh/id_ed25519",
+            "/var/lib/svc/.ssh/config",
+            "/srv/hermes/.gnupg/private-keys-v1.d/key",
+            "/srv/hermes/.hermes/config.yaml",
+            "/var/lib/svc/.config/gcloud/credentials.db",
+            "/opt/svc/.kube/config",
+            "/srv/hermes/.netrc",
+            "/srv/hermes/.pgpass",
+            "/srv/hermes/.docker/config.json",
+            "/srv/hermes/.talaria/remotes.toml",
+            "/srv/hermes/Library/Keychains/login.keychain",
+            "../svc/.aws/credentials",
+        ] {
+            let accepted = answer_query(&mut state, denied);
+            assert!(
+                has_refusal(&accepted),
+                "remote completion accepted custom-home credential {denied}"
+            );
+            let effects = update(
+                &mut state,
+                AppMessage::User(UserAction::Submit(format!("inspect @file:{denied}"))),
+            );
+            assert!(
+                has_refusal(&effects),
+                "remote submission accepted custom-home credential {denied}"
+            );
+            assert!(
+                !effects
+                    .iter()
+                    .any(|e| matches!(e, AppEffect::Send(_) | AppEffect::Attachment(_)))
+            );
+        }
+
+        for folder in [
+            "@folder:/srv/hermes/.aws/",
+            "@folder:/var/lib/svc/.ssh/",
+            "@folder:/srv/hermes/.hermes/",
+        ] {
+            let effects = update(
+                &mut state,
+                AppMessage::User(UserAction::Submit(format!("inspect {folder}"))),
+            );
+            assert!(
+                has_refusal(&effects),
+                "remote submission accepted custom-home credential folder {folder}"
+            );
+        }
+
+        // Known custom gateway Hermes home (not named `.hermes`) is also blocked when reported
+        // via `runtime.describe.profile_id`.
+        state
+            .attachments
+            .set_gateway_profile_id("/srv/custom-hermes/profiles/default");
+        let custom_secret = "/srv/custom-hermes/auth.json";
+        assert!(
+            has_refusal(&answer_query(&mut state, custom_secret)),
+            "remote completion accepted known gateway Hermes home file {custom_secret}"
+        );
+        let effects = update(
+            &mut state,
+            AppMessage::User(UserAction::Submit(format!("inspect @file:{custom_secret}"))),
+        );
+        assert!(
+            has_refusal(&effects),
+            "remote submission accepted known gateway Hermes home file {custom_secret}"
+        );
+
+        // Ordinary files under `/srv` or `/var/lib` remain allowed.
+        for allowed in [
+            "/srv/hermes/workspace/notes.md",
+            "/var/lib/svc/app/src/main.rs",
+        ] {
+            assert!(
+                !has_refusal(&answer_query(&mut state, allowed)),
+                "remote completion falsely refused {allowed}"
+            );
+            let effects = update(
+                &mut state,
+                AppMessage::User(UserAction::Submit(format!("read @file:{allowed}"))),
+            );
+            assert!(
+                !has_refusal(&effects),
+                "remote submission falsely refused {allowed}"
+            );
+            assert!(effects.iter().any(|e| matches!(
+                e,
+                AppEffect::Send(Effect::SendPrompt { text, .. })
+                    if text == &format!("read @file:{allowed}")
+            )));
+        }
+    }
+
+    #[test]
+    fn folder_reference_lexical_filter_is_scoped_to_remote_gateways() {
+        let home = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+
+        let mut local = opened(home.path(), project.path(), false);
+        let local_effects = update(
+            &mut local,
+            AppMessage::User(UserAction::Submit("inspect @folder:~/.aws/".into())),
+        );
+        assert!(
+            !has_refusal(&local_effects),
+            "local gateway must keep pre-existing @folder: behavior: {local_effects:?}"
+        );
+        assert!(local_effects.iter().any(|e| matches!(
+            e,
+            AppEffect::Send(Effect::SendPrompt { text, .. }) if text == "inspect @folder:~/.aws/"
+        )));
+
+        let mut remote = opened(home.path(), project.path(), true);
+        let remote_effects = update(
+            &mut remote,
+            AppMessage::User(UserAction::Submit("inspect @folder:~/.aws/".into())),
+        );
+        assert!(
+            has_refusal(&remote_effects),
+            "remote gateway must refuse credential @folder: references: {remote_effects:?}"
+        );
+        assert!(
+            !remote_effects
+                .iter()
+                .any(|e| matches!(e, AppEffect::Send(_)))
+        );
+    }
+
+    #[test]
+    fn remote_gateway_refuses_references_into_an_advertised_primary_home_with_a_custom_name() {
+        let client_home = PathBuf::from("/Users/local-client");
+        let gateway_workspace = PathBuf::from("/srv/workspace/project");
+        let mut state = opened(&client_home, &gateway_workspace, true);
+        state
+            .attachments
+            .set_gateway_profile_id("/srv/my-hermes-primary");
+
+        for denied in [
+            "/srv/my-hermes-primary/config.yaml",
+            "/srv/my-hermes-primary/auth.json",
+            "/srv/my-hermes-primary/sub/../notes.txt",
+            "../../my-hermes-primary/auth.json",
+            "../../my-hermes-primary/config.yaml",
+        ] {
+            let accepted = answer_query(&mut state, denied);
+            assert!(
+                has_refusal(&accepted),
+                "remote completion accepted custom primary home file {denied}"
+            );
+            let effects = update(
+                &mut state,
+                AppMessage::User(UserAction::Submit(format!("inspect @file:{denied}"))),
+            );
+            assert!(
+                has_refusal(&effects),
+                "remote submission accepted custom primary home file {denied}"
+            );
+            assert!(
+                !effects
+                    .iter()
+                    .any(|e| matches!(e, AppEffect::Send(_) | AppEffect::Attachment(_)))
+            );
+        }
+
+        for folder in [
+            "@folder:/srv/my-hermes-primary/",
+            "@folder:../../my-hermes-primary/",
+        ] {
+            let effects = update(
+                &mut state,
+                AppMessage::User(UserAction::Submit(format!("inspect {folder}"))),
+            );
+            assert!(
+                has_refusal(&effects),
+                "remote submission accepted custom primary home folder {folder}"
+            );
+            assert!(
+                !effects
+                    .iter()
+                    .any(|e| matches!(e, AppEffect::Send(_) | AppEffect::Attachment(_)))
+            );
+        }
+
+        // Sibling directory sharing a prefix and workspace files remain allowed.
+        for allowed in ["/srv/my-hermes-primary-other/notes.md", "src/lib.rs"] {
+            assert!(
+                !has_refusal(&answer_query(&mut state, allowed)),
+                "remote completion falsely refused {allowed}"
+            );
+            let effects = update(
+                &mut state,
+                AppMessage::User(UserAction::Submit(format!("read @file:{allowed}"))),
+            );
+            assert!(
+                !has_refusal(&effects),
+                "remote submission falsely refused {allowed}"
+            );
+            assert!(effects.iter().any(|e| matches!(
+                e,
+                AppEffect::Send(Effect::SendPrompt { text, .. })
+                    if text == &format!("read @file:{allowed}")
+            )));
+        }
+    }
+
+    #[test]
+    fn remote_single_component_home_blocks_completion_and_submit_but_not_siblings() {
+        for (profile, path, blocked) in [
+            ("/mount", "/mount/notes.md", true),
+            ("/mount/profiles/work", "/mount/notes.md", true),
+            (
+                "/mount/profiles/work",
+                "/mount/profiles/work/notes.md",
+                true,
+            ),
+            ("/mount", "/mounts/notes.md", false),
+            ("/", "/work/notes.md", false),
+            ("/profiles/work", "/work/notes.md", false),
+        ] {
+            let mut state = opened(Path::new("/home/client"), Path::new("/work"), true);
+            state.attachments.set_gateway_profile_id(profile);
+            let completed = answer_query(&mut state, path);
+            assert_eq!(has_refusal(&completed), blocked, "{profile} {path}");
+            assert_eq!(
+                completed.iter().any(|effect| matches!(
+                    effect,
+                    AppEffect::Attachment(AttachmentEffect::EditDraft { .. })
+                )),
+                !blocked
+            );
+            let sent = update(
+                &mut state,
+                AppMessage::User(UserAction::Submit(format!("@file:{path}"))),
+            );
+            assert_eq!(has_refusal(&sent), blocked, "{profile} {path}");
+            assert_eq!(
+                sent.iter()
+                    .any(|effect| matches!(effect, AppEffect::Send(_))),
+                !blocked
+            );
+        }
+    }
+
+    #[test]
+    fn held_remote_prompt_rechecks_text_and_expansion_and_returns_attachments() {
+        use talaria_core::session::SessionId;
+
+        for pasted in [false, true] {
+            let mut state = AppState::new("held-reference");
+            state.attached_to_remote_gateway();
+            let mut snapshot: hermes_contract::schemas::CanonicalSnapshot =
+                serde_json::from_str(include_str!("../data/running_turn.json")).unwrap();
+            snapshot.info.cwd = Some("/srv/work".into());
+            let (chip, image) = state
+                .attachments
+                .chips
+                .begin_image("", &SessionId::new(snapshot.session_id.clone()))
+                .unwrap();
+            state
+                .attachments
+                .chips
+                .image_ready(chip, "held-image".into(), "image/png".into());
+            let reference = if pasted {
+                state
+                    .attachments
+                    .chips
+                    .collapse_paste("inspect @file:../custom-primary/notes.md")
+            } else {
+                "inspect @file:/srv/custom-primary/notes.md".into()
+            };
+            let draft = format!("{reference} {image}");
+            let held = update(
+                &mut state,
+                AppMessage::User(UserAction::Submit(draft.clone())),
+            );
+            assert!(!has_refusal(&held));
+            assert!(!held.iter().any(|e| matches!(e, AppEffect::Send(_))));
+            state
+                .attachments
+                .set_gateway_profile_id("/srv/custom-primary");
+            let effects = update(
+                &mut state,
+                AppMessage::Opened {
+                    opened: OpenedSession::from_snapshot(snapshot),
+                    notice: None,
+                },
+            );
+            assert!(has_refusal(&effects), "{effects:?}");
+            assert!(!effects.iter().any(|e| matches!(e, AppEffect::Send(_))));
+            assert!(
+                effects
+                    .iter()
+                    .any(|e| matches!(e, AppEffect::LoadDraft(text) if text == &draft))
+            );
+            assert_eq!(state.draft, draft);
+            let restored = state.attachments.chips.expand(&draft).unwrap();
+            assert!(restored.text.contains("custom-primary/notes.md"));
+            assert_eq!(restored.attachments[0].path, "held-image");
+        }
+    }
+
+    #[test]
+    fn remote_named_profile_protects_profile_and_root() {
+        let client_home = PathBuf::from("/Users/local-client");
+        let gateway_workspace = PathBuf::from("/srv/workspace/project");
+        let mut state = opened(&client_home, &gateway_workspace, true);
+        state
+            .attachments
+            .set_gateway_profile_id("/srv/custom-hermes/profiles/work");
+
+        for denied in [
+            "/srv/custom-hermes/profiles/work/notes.txt",
+            "/srv/custom-hermes/profiles/work/config.yaml",
+            "/srv/custom-hermes/auth.json",
+            "../../custom-hermes/profiles/work/state.db",
+            "../../custom-hermes/config.yaml",
+        ] {
+            assert!(
+                has_refusal(&answer_query(&mut state, denied)),
+                "remote completion accepted named profile/root file {denied}"
+            );
+            let effects = update(
+                &mut state,
+                AppMessage::User(UserAction::Submit(format!("inspect @file:{denied}"))),
+            );
+            assert!(
+                has_refusal(&effects),
+                "remote submission accepted named profile/root file {denied}"
+            );
+            assert!(!effects.iter().any(|e| matches!(e, AppEffect::Send(_))));
+        }
+
+        assert!(!has_refusal(&answer_query(
+            &mut state,
+            "/srv/workspace/project/README.md"
+        )));
+    }
+
+    #[test]
+    fn profile_switch_install_refreshes_and_keeps_protected_homes() {
+        use talaria_app::app::SwitchInstall;
+        use talaria_app::switch::SwitchOutcome;
+
+        let client_home = PathBuf::from("/Users/local-client");
+        let gateway_workspace = PathBuf::from("/srv/workspace/project");
+        let mut state = opened(&client_home, &gateway_workspace, true);
+        state
+            .attachments
+            .set_gateway_profile_id("/srv/hermes-alpha");
+
+        // Switch installs profile-beta with a newly advertised profile_id.
+        let mut snap: hermes_contract::schemas::CanonicalSnapshot =
+            serde_json::from_str(include_str!("../data/open_approval.json")).unwrap();
+        snap.session_id = "beta-session".into();
+        snap.info.cwd = Some(gateway_workspace.display().to_string());
+        let _ = update(
+            &mut state,
+            AppMessage::Switched {
+                outcome: SwitchOutcome::Switched {
+                    notice: "Switched to beta.".into(),
+                },
+                install: Some(SwitchInstall {
+                    opened: OpenedSession::from_snapshot(snap),
+                    service: SessionService::new("switch-test"),
+                    link: None,
+                    profile_id: Some("/srv/hermes-beta/profiles/work".into()),
+                }),
+                reason: None,
+            },
+        );
+
+        // Both the earlier alpha primary home AND the newly switched beta profile + root stay protected.
+        for denied in [
+            "/srv/hermes-alpha/auth.json",
+            "/srv/hermes-alpha/config.yaml",
+            "/srv/hermes-beta/auth.json",
+            "/srv/hermes-beta/profiles/work/notes.txt",
+        ] {
+            assert!(
+                has_refusal(&answer_query(&mut state, denied)),
+                "completion after profile switch accepted {denied}"
+            );
+            let effects = update(
+                &mut state,
+                AppMessage::User(UserAction::Submit(format!("inspect @file:{denied}"))),
+            );
+            assert!(
+                has_refusal(&effects),
+                "submission after profile switch accepted {denied}"
+            );
+            assert!(!effects.iter().any(|e| matches!(e, AppEffect::Send(_))));
+        }
+
+        // Ordinary workspace file remains allowed.
+        let allowed = update(
+            &mut state,
+            AppMessage::User(UserAction::Submit("read @file:src/main.rs".into())),
+        );
+        assert!(!has_refusal(&allowed));
+        assert!(allowed.iter().any(|e| matches!(
+            e,
+            AppEffect::Send(Effect::SendPrompt { text, .. }) if text == "read @file:src/main.rs"
+        )));
+    }
+}

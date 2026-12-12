@@ -371,6 +371,9 @@ mod saved_default_launch;
 #[path = "integration/session_flow.rs"]
 mod session_flow;
 
+#[path = "integration/session_reclaimed.rs"]
+mod session_reclaimed;
+
 #[path = "integration/session_picker_keys.rs"]
 mod session_picker_keys;
 

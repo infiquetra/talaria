@@ -2929,11 +2929,11 @@ async fn every_server_request_gets_one_answer() {
             driver.opened().await;
             settle().await;
             let sent = gateway.every_server_request().await;
-            assert_eq!(sent.len(), 16);
+            assert_eq!(sent.len(), 20);
             let mut ids: Vec<&String> = sent.iter().map(|(_, id)| id).collect();
             ids.sort();
             ids.dedup();
-            assert_eq!(ids.len(), 16, "distinct ids");
+            assert_eq!(ids.len(), 20, "distinct ids");
 
             // Kinds Talaria does not support are refused at once.
             let masked: Vec<&(String, String)> = sent
@@ -2946,7 +2946,7 @@ async fn every_server_request_gets_one_answer() {
                 })
                 .collect();
             assert_eq!(masked.len(), 4, "the four masked kinds");
-            eventually("the refusals", || gateway.answers().len() >= 12).await;
+            eventually("the refusals", || gateway.answers().len() >= 16).await;
             for (kind, id) in &sent {
                 if masked.iter().any(|(_, masked_id)| masked_id == id) {
                     continue;
@@ -2965,7 +2965,7 @@ async fn every_server_request_gets_one_answer() {
                     value: Zeroizing::new(String::new()),
                 });
             }
-            eventually("the declines", || gateway.answers().len() >= 16).await;
+            eventually("the declines", || gateway.answers().len() >= 20).await;
             settle().await;
             driver.quit();
         })
@@ -2973,7 +2973,7 @@ async fn every_server_request_gets_one_answer() {
     assert_eq!(outcome.code, 0, "{}", outcome.stderr);
     assert_eq!(
         rig.gateway.answers().len(),
-        16,
+        20,
         "exactly one answer for each"
     );
     rig.gateway.assert_no_duplicate_answers();

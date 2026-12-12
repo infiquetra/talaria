@@ -19,6 +19,7 @@ pub mod profiles_cmd;
 pub mod providers_wiring;
 pub mod remote;
 pub mod run;
+pub mod setup_cmd;
 pub mod workflow;
 pub mod workflow_check;
 pub mod workflow_lessons;

@@ -36,6 +36,7 @@ pub fn handle_selection_key(key: KeyEvent, view: &QueueView, keys: &KeyMap) -> O
             Action::QueueMoveUp => Some(QueueIntent::Move(Direction::Up)),
             Action::QueueMoveDown => Some(QueueIntent::Move(Direction::Down)),
             Action::QueueLeave => Some(QueueIntent::Leave),
+            Action::QueueResume => Some(QueueIntent::Resume),
             _ => None,
         };
     }
