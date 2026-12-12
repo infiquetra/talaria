@@ -111,13 +111,14 @@ fn indicator_at_60_100_160_columns() {
 #[test]
 fn indicator_idle_on_preview_line() {
     let rows = alpha_bravo();
-    for width in [60_u16, 100, 160] {
+    for width in [20_u16, 40, 60, 100, 160] {
         let hinted = render_preview(&view(rows.clone(), None, false, false), width, true);
         let text = lines_text(&hinted);
-        assert!(text.contains("queued (3)"));
-        assert!(text.contains(" · ↑ select"), "width {width}");
+        assert!(text.contains(if width < 60 { "q(3)" } else { "queued (3)" }));
+        assert!(text.contains("Alt+Up select"), "width {width}: {text}");
+        assert!(hinted.iter().all(|line| line.width() <= usize::from(width)));
         let quiet = render_preview(&view(rows.clone(), None, false, false), width, false);
-        assert!(!lines_text(&quiet).contains(" · ↑ select"));
+        assert!(!lines_text(&quiet).contains("select"));
     }
 }
 

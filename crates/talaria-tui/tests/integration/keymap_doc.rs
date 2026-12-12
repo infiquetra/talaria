@@ -73,6 +73,25 @@ fn menu_bar_action_and_default_are_documented() {
 }
 
 #[test]
+fn queue_select_and_steer_defaults_are_documented() {
+    let config = read_document();
+    let keys = include_str!("../../../../docs/keybindings.md");
+    for (name, chord) in [("queue_select", "Alt+Up"), ("composer_steer", "Alt+K")] {
+        assert!(
+            config.contains(&format!("{name} = [\"{}\"]", chord.to_lowercase())),
+            "{name}"
+        );
+        assert!(
+            keys.lines()
+                .any(|row| row.contains(chord) && row.contains(&format!("`{name}`"))),
+            "{name}"
+        );
+        let action = Action::from_config_name(name).unwrap();
+        assert_eq!(labels(&KeyMap::defaults(), action), [chord]);
+    }
+}
+
+#[test]
 fn doc_keys_equal_defaults() {
     let blocks = toml_blocks(&read_document());
     assert_eq!(blocks.len(), 1, "found {} toml blocks", blocks.len());
@@ -163,6 +182,7 @@ fn expected(action: Action, defaults: &KeyMap) -> Vec<String> {
         Action::PagerCopy => &["Y"],
         Action::ToggleTasks => &["Ctrl+T"],
         Action::ApprovalsToggle => &["Shift+Tab"],
+        Action::QueueSelect => &["Alt+Up"],
         Action::QueueEdit => &["Enter", "E"],
         Action::QueueRemove => &["D", "Delete", "Ctrl+X"],
         Action::QueueSteer => &["S"],
@@ -171,7 +191,7 @@ fn expected(action: Action, defaults: &KeyMap) -> Vec<String> {
         Action::QueueMoveDown => &["Shift+J", "Shift+Down"],
         Action::QueueLeave => &["Esc"],
         Action::ComposerSendNow => &["Ctrl+Enter"],
-        Action::ComposerSteer => &[],
+        Action::ComposerSteer => &["Alt+K"],
         Action::SessionPickerOpen => &[],
         Action::PickerUp => &["Up", "K"],
         Action::PickerDown => &["Down", "J"],

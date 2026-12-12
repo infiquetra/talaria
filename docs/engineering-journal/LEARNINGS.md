@@ -2,6 +2,23 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-12 — A paste can still suppress Enter after the text appears
+
+**Evidence.** The [composer tests](../../crates/talaria-tui/tests/integration/composer_paste.rs)
+exercise Enter before and after the buffer flushes. The [terminal loop tests](../../crates/talaria-cli/src/run.rs)
+check that neither steer nor send now fires during collection or at 119 milliseconds,
+and that both work at 120 milliseconds.
+
+**Mechanism.** The [paste detector](../../crates/talaria-tui/src/composer/paste_burst.rs)
+flushes text after 8 milliseconds of quiet. Its Enter window stays open for 120
+milliseconds after the last burst event. Flushing on a shortcut used to close
+that window before checking it. The composer now checks for buffered text first,
+then uses the detector's Enter decision. It reports a suppressed submit once the
+line break is visible.
+
+**Generalizable rule.** Check whether a paste still owns the input before a
+shortcut flushes or sends the draft.
+
 ## 2026-12-12 — Measure the rows that the terminal will draw
 
 **Evidence.** In the [slash palette test](../../crates/talaria-tui/tests/integration/palette_render.rs),

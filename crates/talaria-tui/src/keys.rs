@@ -762,6 +762,8 @@ pub enum Action {
     MenuClose,
     /// Switches this session's approvals off or back on (#237).
     ApprovalsToggle,
+    /// Select the newest queued prompt from the composer.
+    QueueSelect,
     /// Edit the selected queued row. Issue 232. Queue and steer.
     QueueEdit,
     /// Remove the selected queued row, or discard a lost one.
@@ -780,7 +782,7 @@ pub enum Action {
     QueueResume,
     /// Send the draft now.
     ComposerSendNow,
-    /// Steer the draft. Unbound until a person sets a key.
+    /// Steer the running turn with the draft.
     ComposerSteer,
     /// Open the session picker from the composer. Unbound until a person sets a key.
     SessionPickerOpen,
@@ -1033,7 +1035,7 @@ impl CompletionAction {
 
 impl Action {
     /// Every action, in the order used for conflicts and notices.
-    pub const ALL: [Self; 219] = [
+    pub const ALL: [Self; 220] = [
         Self::ProgressUp,
         Self::ProgressDown,
         Self::ProgressLeft,
@@ -1121,6 +1123,7 @@ impl Action {
         Self::MenuPrev,
         Self::MenuClose,
         Self::ApprovalsToggle,
+        Self::QueueSelect,
         Self::QueueEdit,
         Self::QueueRemove,
         Self::QueueSteer,
@@ -1347,6 +1350,7 @@ impl Action {
             Self::MenuPrev => "menu_prev",
             Self::MenuClose => "menu_close",
             Self::ApprovalsToggle => "approvals_toggle",
+            Self::QueueSelect => "queue_select",
             Self::QueueEdit => "queue_edit",
             Self::QueueRemove => "queue_remove",
             Self::QueueSteer => "queue_steer",
@@ -1560,6 +1564,7 @@ impl Action {
             | Self::LayoutPanel
             | Self::ToggleMenuBar
             | Self::ApprovalsToggle
+            | Self::QueueSelect
             | Self::ComposerSendNow
             | Self::ComposerSteer
             | Self::AgentsPanel
@@ -1813,6 +1818,7 @@ impl Action {
             Self::MenuPrev => &["shift+tab"],
             Self::MenuClose => &["esc"],
             Self::ApprovalsToggle => &["shift+tab"],
+            Self::QueueSelect => &["alt+up"],
             Self::QueueEdit => &["enter", "e"],
             Self::QueueRemove => &["d", "delete", "ctrl+x"],
             Self::QueueSteer => &["s"],
@@ -1822,7 +1828,7 @@ impl Action {
             Self::QueueLeave => &["esc"],
             Self::QueueResume => &["r"],
             Self::ComposerSendNow => &["ctrl+enter"],
-            Self::ComposerSteer => &[],
+            Self::ComposerSteer => &["alt+k"],
             Self::SessionPickerOpen => &[],
             Self::PickerUp => &["up", "k"],
             Self::PickerDown => &["down", "j"],
@@ -3026,7 +3032,7 @@ mod tests {
 
     #[test]
     fn defaults_are_safe_and_unambiguous() {
-        assert_eq!(Action::ALL.len(), 219);
+        assert_eq!(Action::ALL.len(), 220);
         for (index, action) in Action::ALL.iter().enumerate() {
             assert_eq!(action.index(), index, "{}", action.config_name());
         }
@@ -3402,7 +3408,7 @@ mod tests {
         assert_eq!(Action::QueueLeave.context(), KeyContext::QueueSelection);
         assert_eq!(Action::ComposerSendNow.context(), KeyContext::Composer);
         assert_eq!(Action::ComposerSteer.context(), KeyContext::Composer);
-        assert!(Action::ComposerSteer.default_chords().is_empty());
+        assert_eq!(Action::ComposerSteer.default_chords(), &["alt+k"]);
         assert_eq!(Action::from_config_name("not_an_action"), None);
 
         let map = KeyMap::defaults();
@@ -3454,6 +3460,7 @@ mod tests {
             (Action::PagerCopy, vec!["Y"]),
             (Action::ToggleTasks, vec!["Ctrl+T"]),
             (Action::ApprovalsToggle, vec!["Shift+Tab"]),
+            (Action::QueueSelect, vec!["Alt+Up"]),
             (Action::QueueEdit, vec!["Enter", "E"]),
             (Action::QueueRemove, vec!["D", "Delete", "Ctrl+X"]),
             (Action::QueueSteer, vec!["S"]),
@@ -3463,7 +3470,7 @@ mod tests {
             (Action::QueueLeave, vec!["Esc"]),
             (Action::QueueResume, vec!["R"]),
             (Action::ComposerSendNow, vec!["Ctrl+Enter"]),
-            (Action::ComposerSteer, vec![]),
+            (Action::ComposerSteer, vec!["Alt+K"]),
             (Action::SessionPickerOpen, vec![]),
             (Action::PickerUp, vec!["Up", "K"]),
             (Action::PickerDown, vec!["Down", "J"]),
@@ -3656,7 +3663,68 @@ mod tests {
             Some(ModelAction::ModelPicker)
         );
         assert_eq!(map.resolve_model(KeyContext::ModelPicker, &open), None);
-        assert_eq!(Action::ALL.len(), 219);
+        assert_eq!(Action::ALL.len(), 220);
+    }
+
+    #[test]
+    fn queue_select_and_model_role_move_up_are_independent() {
+        use crate::model_roles::RolesKey;
+        let select = Action::from_config_name("queue_select").expect("queue select");
+        assert_eq!(select.context(), KeyContext::Composer);
+        assert_eq!(select.default_chords(), &["alt+up"]);
+        let up = parse("alt+up").unwrap().to_key();
+        let other = parse("f12").unwrap().to_key();
+        let roles = |map: &KeyMap, key: &Key| map.resolve_model_roles(KeyContext::ModelRoles, key);
+        let map = KeyMap::defaults();
+        assert_eq!(map.resolve(&up, KeyContext::Composer), Some(select));
+        assert_eq!(roles(&map, &up), Some(RolesKey::MoveUp));
+
+        for chords in [&["f12"][..], &[]] {
+            let (map, notices) = KeyMap::from_entries(&entries(&[("queue_select", chords)]));
+            assert!(notices.is_empty(), "{notices:?}");
+            assert_eq!(map.resolve(&up, KeyContext::Composer), None);
+            assert_eq!(
+                map.resolve(&other, KeyContext::Composer),
+                chords.first().map(|_| select)
+            );
+            assert_eq!(roles(&map, &up), Some(RolesKey::MoveUp));
+
+            let (map, notices) = KeyMap::from_entries(&entries(&[("model_roles_move_up", chords)]));
+            assert!(notices.is_empty(), "{notices:?}");
+            assert_eq!(roles(&map, &up), None);
+            assert_eq!(
+                roles(&map, &other),
+                chords.first().map(|_| RolesKey::MoveUp)
+            );
+            assert_eq!(map.resolve(&up, KeyContext::Composer), Some(select));
+        }
+    }
+
+    #[test]
+    fn composer_steer_leaves_panel_picker_and_fleet_keys_free() {
+        let map = KeyMap::defaults();
+        let resolve = |map: &KeyMap, chord| {
+            map.resolve(&parse(chord).unwrap().to_key(), KeyContext::Composer)
+        };
+        assert_eq!(resolve(&map, "alt+k"), Some(Action::ComposerSteer));
+        assert_eq!(resolve(&map, "alt+s"), Some(Action::AgentsPanel));
+        assert_eq!(resolve(&map, "alt+a"), Some(Action::AttentionNext));
+        assert_eq!(
+            map.resolve_model(KeyContext::Composer, &parse("alt+p").unwrap().to_key()),
+            Some(ModelAction::ModelPicker)
+        );
+        for reserved in ["alt+p", "alt+l"] {
+            assert_ne!(resolve(&map, reserved), Some(Action::ComposerSteer));
+        }
+        for chords in [&["f12"][..], &[]] {
+            let (map, notices) = KeyMap::from_entries(&entries(&[("composer_steer", chords)]));
+            assert!(notices.is_empty(), "{notices:?}");
+            assert_eq!(resolve(&map, "alt+k"), None);
+            assert_eq!(
+                resolve(&map, "f12"),
+                chords.first().map(|_| Action::ComposerSteer)
+            );
+        }
     }
 
     #[test]

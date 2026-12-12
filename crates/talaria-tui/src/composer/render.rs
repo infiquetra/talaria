@@ -12,6 +12,7 @@ use super::{Prepared, VimMode};
 use crate::history::sanitize;
 use crate::keys::Action;
 use crate::live::LiveSection;
+use crate::queue::QueueKeyLabels;
 use crate::theme::BorderPreset;
 use crate::theme::surfaces::{ViewStyles, tokens as t};
 
@@ -25,6 +26,7 @@ pub struct ComposerSection<'a> {
     border_preset: BorderPreset,
     conversation: Option<&'a str>,
     focused: bool,
+    running: Option<&'a QueueKeyLabels>,
 }
 
 impl<'a> ComposerSection<'a> {
@@ -34,6 +36,7 @@ impl<'a> ComposerSection<'a> {
             border_preset: BorderPreset::Rounded,
             conversation: None,
             focused: false,
+            running: None,
         }
     }
 
@@ -50,12 +53,19 @@ impl<'a> ComposerSection<'a> {
         self
     }
 
+    /// Use the active queue shortcuts while a turn runs.
+    pub fn with_running_turn(mut self, keys: Option<&'a QueueKeyLabels>) -> Self {
+        self.running = keys;
+        self
+    }
+
     /// Draw with the selected frame preset while retaining the prepared draft.
     pub fn render_with_theme(&self, area: Rect, buf: &mut Buffer, views: &ViewStyles) {
         let section = Self {
             composer: self.composer,
             conversation: self.conversation,
             focused: self.focused,
+            running: self.running,
             border_preset: if views.active() {
                 views.border_preset()
             } else {
@@ -194,7 +204,7 @@ impl<'a> ComposerSection<'a> {
         out
     }
 
-    /// The text of the hint at the bottom: the exit hint, else the hidden rows below.
+    /// Feedback takes priority over the ordinary shortcut hints.
     fn bottom_hint(&self, prepared: &Prepared) -> Option<String> {
         if self.composer.exit_armed.is_some() {
             let label = self
@@ -204,7 +214,16 @@ impl<'a> ComposerSection<'a> {
                 .unwrap_or_else(|| "Ctrl+C".to_string());
             return Some(format!("Press {label} again to exit"));
         }
-        (prepared.below > 0).then(|| format!("\u{2193} {} more", prepared.below))
+        if prepared.suppressed_enter {
+            let key = self.composer.keymap.label(Action::Submit)?;
+            return Some(format!("{key} added a line (fast input)"));
+        }
+        if prepared.below > 0 {
+            return Some(format!("\u{2193} {} more", prepared.below));
+        }
+        self.composer
+            .history_position()
+            .map(|(position, total)| format!("history {position} of {total}"))
     }
 
     fn top_hint(prepared: &Prepared) -> Option<String> {
@@ -396,7 +415,17 @@ impl<'a> ComposerSection<'a> {
             extend_cells(&mut hint_cells, &hint, muted);
         } else if let Some(mode) = self.mode_cells(room) {
             hint_cells = mode;
-        } else if self.focused {
+        }
+        // When there is room, keep the running turn's shortcuts beside history or insert mode.
+        let show_running = self.running.is_some()
+            && !prepared.suppressed_enter
+            && prepared.below == 0
+            && self.composer.exit_armed.is_none()
+            && self
+                .composer
+                .vim_mode()
+                .is_none_or(|mode| mode == VimMode::Insert);
+        if self.focused && (hint_cells.is_empty() || show_running) {
             self.shortcut_cells(&mut hint_cells, room, label, muted);
         }
         let mut bottom = border_cells(interior, None, muted, border, horizontal);
@@ -414,26 +443,31 @@ impl<'a> ComposerSection<'a> {
 
     fn shortcut_cells(&self, cells: &mut Vec<Cell>, room: usize, key_style: Style, label: Style) {
         let keys = &self.composer.keymap;
-        let newline = keys
-            .chords(Action::Newline)
-            .iter()
-            .find(|key| self.composer.keyboard_enhancement || !key.needs_enhancement())
-            .map(|key| key.label());
-        let start = cells.len();
-        for (key, action) in [
-            (keys.label(Action::Submit), "send"),
-            (newline, "newline"),
-            (Some("/".to_owned()), "commands"),
-            (keys.label(Action::TranscriptOpen), "transcript"),
-        ] {
-            let Some(key) = key else { continue };
-            let separator = if cells.len() == start { "" } else { "   " };
-            if cells.len() - start + separator.len() + key.width() + 1 + action.len() <= room {
+        let mut add = |key: Option<&str>, action: &str| {
+            let Some(key) = key else { return };
+            let separator = if cells.is_empty() { "" } else { "   " };
+            if cells.len() + separator.len() + key.width() + 1 + action.len() <= room {
                 extend_cells(cells, separator, label);
-                extend_cells(cells, &key, key_style);
+                extend_cells(cells, key, key_style);
                 extend_cells(cells, " ", label);
                 extend_cells(cells, action, label);
             }
+        };
+        let submit = keys.label(Action::Submit);
+        if let Some(queue) = self.running {
+            add(submit.as_deref(), "queue");
+            add(queue.steer.as_deref(), "steer");
+            add(queue.send_now.as_deref(), "send now");
+        } else {
+            let newline = keys
+                .chords(Action::Newline)
+                .iter()
+                .find(|key| self.composer.keyboard_enhancement || !key.needs_enhancement())
+                .map(|key| key.label());
+            add(submit.as_deref(), "send");
+            add(newline.as_deref(), "newline");
+            add(Some("/"), "commands");
+            add(keys.label(Action::TranscriptOpen).as_deref(), "transcript");
         }
     }
 

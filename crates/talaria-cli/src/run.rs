@@ -107,7 +107,9 @@ use talaria_tui::prompts::{
     KeyOutcome, LiveMaskedTarget as ShownTarget, MaskedTarget as ShownMasked, MaskedView,
     PromptIntent, PromptStack,
 };
-use talaria_tui::queue::{composer_title, handle_selection_key, render_preview_with_theme};
+use talaria_tui::queue::{
+    QueueKeyLabels, composer_title, handle_selection_key, render_preview_with_keys,
+};
 use talaria_tui::reply_commit::{ReplyCommits, after_committed};
 use talaria_tui::review_view::draw_review_themed;
 use talaria_tui::rewind::{RewindTheme, draw_rewind, key_to_rewind, visible_rows};
@@ -3263,6 +3265,7 @@ impl<W: io::Write> TuiScreen<W> {
         raw: crossterm::event::KeyEvent,
         key: Key,
         view: &View<'_>,
+        now: Instant,
         prefix: &mut Vec<UserAction>,
     ) -> Option<Vec<UserAction>> {
         if key.kind == KeyKind::Release {
@@ -3274,7 +3277,7 @@ impl<W: io::Write> TuiScreen<W> {
             if bound == Some(Action::Submit) {
                 // An edit saves before the blank-draft rule, slash dispatch and `!`.
                 self.edit_closing = true;
-                let mut actions = flush_draft_actions(&mut self.composer, Instant::now());
+                let mut actions = flush_draft_actions(&mut self.composer, now);
                 let text = self.composer.text().to_string();
                 actions.push(UserAction::Queue(QueueIntent::SaveEdit(text)));
                 return Some(actions);
@@ -3289,6 +3292,12 @@ impl<W: io::Write> TuiScreen<W> {
         }
         if queue.selected.is_some() {
             return match handle_selection_key(raw, &queue, &self.keymap) {
+                Some(QueueIntent::BeginEdit) if !self.composer.is_empty() => Some(vec![
+                    UserAction::Queue(QueueIntent::Leave),
+                    UserAction::Notice(
+                        "Send or clear your draft before editing a queued prompt.".into(),
+                    ),
+                ]),
                 Some(intent) => Some(vec![UserAction::Queue(intent)]),
                 None => {
                     prefix.push(UserAction::Queue(QueueIntent::Leave));
@@ -3296,16 +3305,22 @@ impl<W: io::Write> TuiScreen<W> {
                 }
             };
         }
-        if self.composer.is_empty()
-            && self.composer.cursor_on_first_row()
-            && let Some(intent) = handle_selection_key(raw, &queue, &self.keymap)
-        {
-            return Some(vec![UserAction::Queue(intent)]);
-        }
-        if matches!(bound, Some(Action::ComposerSendNow | Action::ComposerSteer)) {
-            prefix.extend(flush_draft_actions(&mut self.composer, Instant::now()));
-        }
-        let intent = queue_draft_intent(&self.composer, bound)?;
+        let intent = match bound {
+            Some(Action::QueueSelect)
+                if !view.palette.open
+                    && !self.mention_list_open()
+                    && !self.composer.is_collecting_burst() =>
+            {
+                handle_selection_key(raw, &queue, &self.keymap)?
+            }
+            Some(Action::ComposerSendNow | Action::ComposerSteer) => {
+                if !self.composer.accepts_queue_shortcut(now) {
+                    return Some(Vec::new());
+                }
+                queue_draft_intent(&self.composer, bound)?
+            }
+            _ => return None,
+        };
         Some(vec![UserAction::Queue(intent)])
     }
 
@@ -4439,7 +4454,7 @@ impl<W: io::Write> TuiScreen<W> {
                         .into_iter()
                         .collect();
                 }
-                if let Some(actions) = self.queue_keys(raw, key, view, prefix) {
+                if let Some(actions) = self.queue_keys(raw, key, view, now, prefix) {
                     return actions;
                 }
                 if key.kind != KeyKind::Release
@@ -6601,10 +6616,18 @@ impl<W: io::Write> Screen for TuiScreen<W> {
             .as_ref()
             .filter(|_| self.mention_list_open())
             .map(|mention| MentionSection::new(mention).with_theme(self.theme.views.clone()));
+        let composer_gets_keys = self.composer_gets_keys(view);
+        let queue_keys = QueueKeyLabels::from_keymap(&self.keymap);
         let queue = MarkdownTailSection::new(
             queue_view(view)
                 .map(|queue| {
-                    render_preview_with_theme(&queue, width, composer_is_empty, &self.theme.views)
+                    render_preview_with_keys(
+                        &queue,
+                        width,
+                        composer_gets_keys,
+                        &self.theme.views,
+                        &queue_keys,
+                    )
                 })
                 .unwrap_or_default(),
         );
@@ -6615,7 +6638,6 @@ impl<W: io::Write> Screen for TuiScreen<W> {
             .agent_back_offered(view)
             .then(|| self.keymap.label(Action::WorkflowAgentBack))
             .flatten();
-        let composer_gets_keys = self.composer_gets_keys(view);
         let cockpit = self.startup_cockpit(view);
         let composer_focused = composer_gets_keys && view.link == LinkView::Connected;
         let no_messages = view
@@ -6638,7 +6660,8 @@ impl<W: io::Write> Screen for TuiScreen<W> {
                 .composer
                 .section(width, COMPOSER_ROWS)
                 .with_border_preset(self.composer_border)
-                .in_conversation(conversation, composer_focused),
+                .in_conversation(conversation, composer_focused)
+                .with_running_turn(turn_running.then_some(&queue_keys)),
             views: &self.theme.views,
         };
         let partial_text = view
@@ -10233,6 +10256,240 @@ mod tests {
     }
 
     #[test]
+    fn up_arrow_recalls_history_with_a_queued_prompt_then_alt_up_selects() {
+        let home = tempfile::tempdir().unwrap();
+        let mut screen = test_screen(Vec::new(), &home, KeyMap::defaults());
+        screen.composer.remember("last prompt");
+        let mut state = running_with_queue();
+        for (mods, expected) in [(KeyModifiers::NONE, None), (KeyModifiers::ALT, Some(0))] {
+            let event = crossterm::event::Event::Key(KeyEvent::new(KeyCode::Up, mods));
+            for action in screen.terminal_input(event, &state.view(), Instant::now()) {
+                let _ = update(&mut state, AppMessage::ForegroundKey(action));
+            }
+            assert_eq!(screen.composer.text(), "last prompt");
+            assert_eq!(super::queue_view(&state.view()).unwrap().selected, expected);
+            if expected.is_none() {
+                let rows = draw_queue(&mut screen, &state);
+                assert!(rows.iter().any(|line| line.contains("history 1 of 1") && line.contains("Enter queue")), "{rows:#?}");
+            }
+        }
+    }
+
+    #[test]
+    fn up_arrow_queue_edit_does_not_overwrite_an_unsent_draft() {
+        let home = tempfile::tempdir().unwrap();
+        let mut screen = test_screen(Vec::new(), &home, KeyMap::defaults());
+        screen.composer.load("unsent".into());
+        let mut state = running_with_queue();
+        let queue = &mut state.opened.as_mut().unwrap().state.queue;
+        queue.selection = Some(queue.rows[0].admission_id.clone());
+        let event = crossterm::event::Event::Key(KeyEvent::from(KeyCode::Enter));
+        let actions = screen.terminal_input(event, &state.view(), Instant::now());
+        assert!(
+            actions
+                .iter()
+                .any(|action| matches!(action, UserAction::Notice(_)))
+        );
+        assert!(
+            !actions
+                .iter()
+                .any(|action| matches!(action, UserAction::Queue(super::QueueIntent::BeginEdit)))
+        );
+        assert_eq!(screen.composer.text(), "unsent");
+    }
+
+    #[test]
+    fn up_arrow_keeps_multiline_caret_and_palette_navigation() {
+        let home = tempfile::tempdir().unwrap();
+        let mut screen = test_screen(Vec::new(), &home, KeyMap::defaults());
+        let mut state = running_with_queue();
+        screen.composer.remember("last prompt");
+        screen.composer.load("one\ntwo".into());
+        let up = crossterm::event::Event::Key(KeyEvent::from(KeyCode::Up));
+        let _ = screen.terminal_input(up.clone(), &state.view(), Instant::now());
+        assert_eq!(screen.composer.text(), "one\ntwo");
+        assert!(screen.composer.cursor_on_first_row());
+        screen.composer.load("/".into());
+        state.palette.open = true;
+        let actions = screen.terminal_input(up, &state.view(), Instant::now());
+        assert!(
+            actions
+                .iter()
+                .any(|action| matches!(action, UserAction::Palette(super::PaletteInput::Prev)))
+        );
+        assert_eq!(screen.composer.text(), "/");
+    }
+
+    #[test]
+    fn up_arrow_select_binding_enters_the_queue_from_an_empty_draft() {
+        let home = tempfile::tempdir().unwrap();
+        let state = running_with_queue();
+        for (chord, code, mods) in [
+            ("alt+up", KeyCode::Up, KeyModifiers::ALT),
+            ("f12", KeyCode::F(12), KeyModifiers::NONE),
+        ] {
+            let (map, notices) = KeyMap::from_entries(&BTreeMap::from([(
+                "queue_select".into(),
+                vec![chord.into()],
+            )]));
+            assert!(notices.is_empty(), "{notices:?}");
+            let mut screen = test_screen(Vec::new(), &home, map);
+            let event = crossterm::event::Event::Key(KeyEvent::new(code, mods));
+            let actions = screen.terminal_input(event, &state.view(), Instant::now());
+            assert!(matches!(
+                actions.as_slice(),
+                [UserAction::Queue(super::QueueIntent::EnterSelection)]
+            ));
+        }
+    }
+
+    fn running_with_queue() -> AppState {
+        use talaria_app::sessions::OpenedSession;
+        let mut snapshot: serde_json::Value = serde_json::from_str(include_str!(
+            "../../talaria-app/tests/data/running_turn.json"
+        ))
+        .unwrap();
+        snapshot["pending"] = json!([{
+            "admission_id":"adm-held","input_id":"original-input","text":"a queued question",
+            "ref":{"profile_id":"fixture","session_id":"local-session-1"},
+            "authority_epoch":1,"execution_generation":null,"sequence":1,"status":"queued",
+            "outcome":null,"steering":false,"controls":["replace"]
+        }]);
+        let opened = OpenedSession::from_snapshot(serde_json::from_value(snapshot).unwrap());
+        let mut state = AppState::new("queued");
+        let _ = update(
+            &mut state,
+            AppMessage::Opened {
+                opened,
+                notice: None,
+            },
+        );
+        assert!(state.view().turn_running());
+        assert_eq!(super::queue_view(&state.view()).unwrap().rows.len(), 1);
+        state
+    }
+
+    #[test]
+    fn composer_queue_shortcuts_cannot_send_a_paste_burst() {
+        let state = running_with_queue();
+        let home = tempfile::tempdir().unwrap();
+        for (code, mods) in [
+            (KeyCode::Enter, KeyModifiers::CONTROL),
+            (KeyCode::Char('k'), KeyModifiers::ALT),
+        ] {
+            let mut screen = test_screen(Vec::new(), &home, KeyMap::defaults());
+            let now = Instant::now();
+            for c in "abc".chars() {
+                let event = crossterm::event::Event::Key(KeyEvent::from(KeyCode::Char(c)));
+                let _ = screen.terminal_input(event, &state.view(), now);
+            }
+            assert!(screen.composer.is_collecting_burst());
+            let event = crossterm::event::Event::Key(KeyEvent::new(code, mods));
+            for elapsed in [0, 8, 119] {
+                let time = now + Duration::from_millis(elapsed);
+                screen.composer.tick(time);
+                let actions = screen.terminal_input(event.clone(), &state.view(), time);
+                assert!(
+                    !actions.iter().any(|a| matches!(
+                        a,
+                        UserAction::Queue(_) | UserAction::Submit(_) | UserAction::SubmitLiteral(_)
+                    )),
+                    "{code:?} at {elapsed}ms"
+                );
+            }
+            assert_eq!(screen.composer.text(), "abc");
+            let actions =
+                screen.terminal_input(event, &state.view(), now + Duration::from_millis(120));
+            assert!(matches!(
+                actions.as_slice(),
+                [UserAction::Queue(
+                    super::QueueIntent::SteerText(_) | super::QueueIntent::SendDraftNow(_)
+                )]
+            ));
+        }
+    }
+
+    #[test]
+    fn composer_queue_held_preview_uses_the_resume_binding() {
+        let mut state = running_with_queue();
+        let queue = &mut state.opened.as_mut().unwrap().state.queue;
+        queue.set_held(true);
+        queue.selection = Some(queue.rows[0].admission_id.clone());
+        let home = tempfile::tempdir().unwrap();
+        for bound in [true, false] {
+            let (map, notices) = KeyMap::from_entries(&BTreeMap::from([(
+                "queue_resume".into(),
+                if bound { vec!["f12".into()] } else { vec![] },
+            )]));
+            assert!(notices.is_empty(), "{notices:?}");
+            let mut screen = test_screen(Vec::new(), &home, map);
+            let text = draw_queue(&mut screen, &state).join("\n");
+            assert_eq!(text.contains("F12 resume"), bound, "{text}");
+            assert!(!text.to_lowercase().contains("r resume"), "{text}");
+        }
+    }
+
+    fn draw_queue(screen: &mut TuiScreen<Vec<u8>>, state: &AppState) -> Vec<String> {
+        use talaria_app::app::Screen;
+        screen.draw(&state.view());
+        let buffer = screen.terminal.active_buffer();
+        buffer
+            .content
+            .chunks(usize::from(buffer.area.width))
+            .map(|row| row.iter().map(|cell| cell.symbol()).collect())
+            .collect()
+    }
+
+    #[test]
+    fn composer_queue_edge_and_preview_use_active_bindings() {
+        let state = running_with_queue();
+        let home = tempfile::tempdir().unwrap();
+        let draw = |keys| draw_queue(&mut test_screen(Vec::new(), &home, keys), &state);
+        let rows = draw(KeyMap::defaults());
+        let edge = rows
+            .iter()
+            .find(|line| line.contains("Enter queue"))
+            .unwrap_or_else(|| panic!("{rows:#?}"));
+        assert!(
+            edge.contains("Alt+K steer") && edge.contains("Ctrl+Enter send now"),
+            "{edge}"
+        );
+        assert!(rows.iter().any(|line| line.contains("Alt+Up select")));
+        for bound in [true, false] {
+            let keys = [
+                ("queue_select", "f9"),
+                ("composer_steer", "f10"),
+                ("composer_send_now", "f11"),
+                ("submit", "f12"),
+            ];
+            let entries = keys
+                .into_iter()
+                .map(|(name, key)| {
+                    (
+                        name.to_owned(),
+                        if bound { vec![key.to_owned()] } else { vec![] },
+                    )
+                })
+                .collect();
+            let (map, notices) = KeyMap::from_entries(&entries);
+            assert!(notices.is_empty(), "{notices:?}");
+            let rows = draw(map);
+            let text = rows.join("\n");
+            for old in [
+                "Alt+Up select",
+                "Alt+K steer",
+                "Ctrl+Enter send now",
+                "Enter queue",
+            ] {
+                assert!(!text.contains(old), "{text}");
+            }
+            for hint in ["F9 select", "F10 steer", "F11 send now", "F12 queue"] {
+                assert_eq!(text.contains(hint), bound, "{text}");
+            }
+        }
+    }
+
+    #[test]
     fn up_arrow_walks_through_recalled_slash_commands() {
         let mut composer = Composer::with_history(
             KeyMap::defaults(),
@@ -10554,49 +10811,17 @@ mod tests {
         assert!(!super::show_connecting_footer(false, false, false));
     }
 
-    #[test]
-    fn permissions_log_stays_out_of_flight_events_cast_and_workspace_redraw() {
-        use std::sync::Mutex;
-        use talaria_app::app::{AppEffect, Screen};
+    fn test_screen<W: std::io::Write>(
+        buf: W,
+        history_dir: &tempfile::TempDir,
+        keymap: KeyMap,
+    ) -> TuiScreen<W> {
         use talaria_app::comforts::prompt_history::PromptHistory;
-        use talaria_app::config::{Config, FlightSettings};
-        use talaria_app::sessions::OpenedSession;
-        use talaria_core::session::{Event, PromptKey, SessionId, update as reduce_session};
+        use talaria_app::config::Config;
         use talaria_tui::terminal::{InlineTerminal, ProbeReply, RestoreLink};
 
-        #[derive(Clone, Default)]
-        struct SharedBuf(std::sync::Arc<Mutex<Vec<u8>>>);
-        impl std::io::Write for SharedBuf {
-            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-                self.0.lock().unwrap().extend_from_slice(buf);
-                Ok(buf.len())
-            }
-            fn flush(&mut self) -> std::io::Result<()> {
-                Ok(())
-            }
-        }
-
-        let flight_dir = tempfile::tempdir().expect("flight tempdir");
-        let writer = std::sync::Arc::new(flight_recorder::FlightWriter::open(
-            flight_dir.path(),
-            flight_recorder::FlightConfig {
-                app_name: "talaria".into(),
-                app_version: "0.0.0-test".into(),
-                command: "test".into(),
-                mode: flight_recorder::FlightMode::Full,
-                cast: true,
-                ..Default::default()
-            },
-        ));
-        let flight_settings = FlightSettings {
-            cast: true,
-            snapshots: true,
-            ..Default::default()
-        };
-
-        let buf = SharedBuf::default();
         let terminal = InlineTerminal::new(
-            buf.clone(),
+            buf,
             (100, 24),
             4,
             ProbeReply::default(),
@@ -10620,14 +10845,12 @@ mod tests {
             previewing: false,
         });
         let theme = std::sync::Arc::new(resolved.theme);
-        let keymap = KeyMap::defaults();
         let checklist_style = super::checklist_style(&theme);
         let rewind_theme = theme.views.rewind_theme(theme.color);
-        let history_dir = tempfile::tempdir().expect("history tempdir");
         let (history, _) = PromptHistory::open(history_dir.path(), false, "test");
         let (sender, _receiver) = tokio::sync::mpsc::unbounded_channel();
-        let mut screen = TuiScreen {
-            flight: Some(super::ScreenFlight::new(writer.clone(), &flight_settings)),
+        TuiScreen {
+            flight: None,
             workspace_history: Vec::new(),
             workspace_private_visible: false,
             menu: talaria_tui::workspace::menu::MenuState::hidden(),
@@ -10724,7 +10947,51 @@ mod tests {
             transcript_actions: Vec::new(),
             editing: None,
             edit_closing: false,
+        }
+    }
+
+    #[test]
+    fn permissions_log_stays_out_of_flight_events_cast_and_workspace_redraw() {
+        use std::sync::Mutex;
+        use talaria_app::app::{AppEffect, Screen};
+        use talaria_app::config::FlightSettings;
+        use talaria_app::sessions::OpenedSession;
+        use talaria_core::session::{Event, PromptKey, SessionId, update as reduce_session};
+
+        #[derive(Clone, Default)]
+        struct SharedBuf(std::sync::Arc<Mutex<Vec<u8>>>);
+        impl std::io::Write for SharedBuf {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let flight_dir = tempfile::tempdir().expect("flight tempdir");
+        let writer = std::sync::Arc::new(flight_recorder::FlightWriter::open(
+            flight_dir.path(),
+            flight_recorder::FlightConfig {
+                app_name: "talaria".into(),
+                app_version: "0.0.0-test".into(),
+                command: "test".into(),
+                mode: flight_recorder::FlightMode::Full,
+                cast: true,
+                ..Default::default()
+            },
+        ));
+        let flight_settings = FlightSettings {
+            cast: true,
+            snapshots: true,
+            ..Default::default()
         };
+
+        let buf = SharedBuf::default();
+        let history_dir = tempfile::tempdir().expect("history tempdir");
+        let mut screen = test_screen(buf.clone(), &history_dir, KeyMap::defaults());
+        screen.flight = Some(super::ScreenFlight::new(writer.clone(), &flight_settings));
 
         let snapshot: hermes_contract::schemas::CanonicalSnapshot = serde_json::from_value(json!({
             "session_id": "sess-cast-840",

@@ -1,14 +1,13 @@
 //! Issue 232. Queue and steer. Selection keys and the composer.
 //!
-//! Up on an empty draft selects the newest queued row and does not recall
-//! history. Enter on a blank draft does nothing. `e` is refused while typing.
+//! Up belongs to history until the user selects the queue.
 
 use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use talaria_core::queue::{
-    AdmissionId, Controls, EditState, IdSource, QueueIntent, QueueView, QueuedRow, RowStatus,
-    SubmissionId, update_queue,
+    AdmissionId, Controls, Direction, EditState, IdSource, QueueIntent, QueueView, QueuedRow,
+    RowStatus, SubmissionId, update_queue,
 };
 use talaria_core::session::{
     Cell, CellId, PromptCell, PromptKey, PromptKind, PromptState, SessionId, SessionState,
@@ -81,18 +80,42 @@ fn idle() -> ComposerContext {
 }
 
 #[test]
-fn up_on_empty_selects_newest() {
+fn only_queue_select_starts_selection() {
     let keys = KeyMap::defaults();
     let view = counted(None);
-    let composer = Composer::with_history(keys.clone(), vec!["older draft".to_string()]);
-    assert!(composer.text().is_empty());
-    assert!(composer.cursor_on_first_row());
-    let intent = handle_selection_key(press(KeyCode::Up), &view, &keys);
-    assert_eq!(intent, Some(QueueIntent::EnterSelection));
-    assert!(
-        composer.text().is_empty(),
-        "Up on an empty draft selects the newest queued row and does not recall history"
+    let select = KeyEvent::new(KeyCode::Up, KeyModifiers::ALT);
+    assert_eq!(handle_selection_key(press(KeyCode::Up), &view, &keys), None);
+    assert_eq!(
+        handle_selection_key(select, &view, &keys),
+        Some(QueueIntent::EnterSelection)
     );
+    let mut empty = counted(None);
+    empty.rows.clear();
+    assert_eq!(handle_selection_key(select, &empty, &keys), None);
+    let (rebound, notices) = KeyMap::from_entries(&std::collections::BTreeMap::from([(
+        "queue_select".into(),
+        vec!["f12".into()],
+    )]));
+    assert!(notices.is_empty(), "{notices:?}");
+    assert_eq!(handle_selection_key(select, &view, &rebound), None);
+    assert_eq!(
+        handle_selection_key(press(KeyCode::F(12)), &view, &rebound),
+        Some(QueueIntent::EnterSelection)
+    );
+}
+
+#[test]
+fn arrows_move_inside_selection() {
+    let keys = KeyMap::defaults();
+    for (index, code, direction) in [
+        (1, KeyCode::Up, Direction::Up),
+        (0, KeyCode::Down, Direction::Down),
+    ] {
+        assert_eq!(
+            handle_selection_key(press(code), &counted(Some(index)), &keys),
+            Some(QueueIntent::Select(direction))
+        );
+    }
 }
 
 #[test]
@@ -234,7 +257,7 @@ fn queue_actions_in_own_context() {
         ),
         Some(Action::QueueSteer)
     );
-    assert!(keys.chords(Action::ComposerSteer).is_empty());
+    assert_eq!(keys.label(Action::ComposerSteer).as_deref(), Some("Alt+K"));
 }
 
 #[test]
