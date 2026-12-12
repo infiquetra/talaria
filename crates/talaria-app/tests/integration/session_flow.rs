@@ -1380,7 +1380,50 @@ async fn resume_list_reads_both_scopes_and_survives_a_failed_stored_call() {
 // Quitting
 // ---------------------------------------------------------------------------------------------
 
-const HINT: &str = "Resume this session with:\n  talaria --resume stored-1 --profile fixture\n";
+const HINT: &str = "Resume this session with:\n  talaria --resume stored-1 --profile fixture\n  talaria -c opens the newest session in this folder.\n";
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn picker_search_reaches_the_next_stored_list() {
+    use talaria_core::directory::state::{PickerAction, PickerInput};
+
+    let rig = Rig::start();
+    let gateway = &rig.gateway;
+    let (outcome, _) = rig
+        .drive(StartMode::New, |driver| async move {
+            driver.opened().await;
+            // Only the side connection will see these capabilities.
+            gateway.set_list_capabilities(&["session-list-picker-v1", "session-list-cursor-v1"]);
+            driver.submit("/resume");
+            eventually("initial picker lists", || {
+                gateway.requests("session.list").len() == 4
+            })
+            .await;
+            driver.send(UserAction::Picker(PickerInput::Action(
+                PickerAction::Search,
+            )));
+            driver.send(UserAction::Picker(PickerInput::Text('q')));
+            eventually("stored session search", || {
+                gateway
+                    .requests("session.list")
+                    .iter()
+                    .any(|call| call.params["scope"] == "stored" && call.params["query"] == "q")
+            })
+            .await;
+            driver.send(UserAction::Picker(PickerInput::Escape));
+            driver.send(UserAction::Picker(PickerInput::Escape));
+            driver.quit();
+        })
+        .await;
+    assert_eq!(outcome.code, 0, "{}", outcome.stderr);
+    assert!(
+        gateway
+            .requests("session.list")
+            .iter()
+            .all(|call| call.params["workspace"] == json!(rig.folder)
+                && (call.params["scope"] != "live" || call.params.get("query").is_none()))
+    );
+    gateway.assert_no_violations();
+}
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn quit_detaches_without_end_reason() {
@@ -3335,7 +3378,7 @@ async fn clear_detaches_and_creates_in_the_same_folder() {
             let notice_found = locked(&driver.log).lines.iter().any(|line| {
                 line.contains(
                     "Started a new session in this folder. The previous session was not ended; resume it with",
-                ) && line.contains(&resume_flag)
+                ) && line.ends_with(&resume_flag)
             });
             assert!(
                 notice_found,
@@ -3440,7 +3483,7 @@ async fn clear_detaches_and_creates_in_the_same_folder() {
             let notice_found = locked(&driver.log).lines.iter().any(|line| {
                 line.contains(
                     "Left the previous session, but a new one could not be started: not_sent. Resume the previous session with ",
-                ) && line.contains(&resume_flag)
+                ) && line.ends_with(&resume_flag)
             });
             assert!(
                 notice_found,

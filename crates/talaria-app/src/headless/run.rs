@@ -407,7 +407,7 @@ impl HeadlessRun {
         self.result.exit_code = code;
         self.result.error = Some(ErrorText { what, next_step });
         self.result.resume_hint = resume.then(|| {
-            crate::launch::exit_hint(
+            crate::launch::resume_hint(
                 self.id(),
                 self.result.profile.as_deref().unwrap_or("default"),
             )
@@ -912,7 +912,7 @@ impl HeadlessRun {
                 next_step: "Check the session before sending it again.".into(),
             });
             if self.opened {
-                result.resume_hint = Some(crate::launch::exit_hint(
+                result.resume_hint = Some(crate::launch::resume_hint(
                     self.id(),
                     self.result.profile.as_deref().unwrap_or("default"),
                 ));
@@ -1016,7 +1016,7 @@ impl HeadlessRun {
         result.resume_hint = (self.opened
             && matches!(point, StopPoint::WhileSending | StopPoint::AfterStart))
         .then(|| {
-            crate::launch::exit_hint(
+            crate::launch::resume_hint(
                 self.id(),
                 self.result.profile.as_deref().unwrap_or("default"),
             )
@@ -1354,6 +1354,9 @@ mod tests {
         assert!(effects.contains(&HeadlessEffect::Cancel));
     }
 
+    const PRINT_HINT: &str =
+        "Resume this session with:\n  talaria --resume local-session-1 --profile fixture\n";
+
     #[test]
     fn settle_wait_and_stop_budget() {
         let mut run = HeadlessRun::new("hello".to_string());
@@ -1368,6 +1371,7 @@ mod tests {
         let effects = run.step(HeadlessInput::StopBudgetExpired);
         let done = finish_of(&effects).expect("a finish");
         assert_eq!(done.exit_code, 130);
+        assert_eq!(done.resume_hint.as_deref(), Some(PRINT_HINT));
         assert!(!effects.contains(&HeadlessEffect::Detach));
     }
 
@@ -1386,6 +1390,7 @@ mod tests {
             })
             .expect("an immediate exit");
         assert_eq!(exited.exit_code, 130);
+        assert_eq!(exited.resume_hint.as_deref(), Some(PRINT_HINT));
         assert!(!effects.contains(&HeadlessEffect::Detach));
     }
 
@@ -1428,7 +1433,9 @@ mod tests {
             reason: "gone".to_string(),
             next_step: "retry".to_string(),
         });
-        assert_eq!(finish_of(&effects).expect("a finish").exit_code, 1);
+        let done = finish_of(&effects).expect("a finish");
+        assert_eq!(done.exit_code, 1);
+        assert_eq!(done.resume_hint.as_deref(), Some(PRINT_HINT));
         // A gone session after the submit is unknown too.
         let mut run = HeadlessRun::new("hello".to_string());
         let _ = run.step(opened());

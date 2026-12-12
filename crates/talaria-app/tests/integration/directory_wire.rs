@@ -59,6 +59,166 @@ fn sorted_keys(value: &Value) -> Vec<String> {
     keys
 }
 
+async fn check_list_calls(fallback: bool, picker: bool, cursor: bool) {
+    use talaria_core::directory::state::{FolderScope, ListRequest, PickerInput};
+
+    let home = tempfile::tempdir().unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    let gateway = StandaloneGateway::start(home.path());
+    gateway.set_refuse_host_scope(fallback);
+    let mut caps = Vec::new();
+    if picker {
+        caps.push("session-list-picker-v1");
+    }
+    if cursor {
+        caps.push("session-list-cursor-v1");
+    }
+    gateway.set_list_capabilities(&caps);
+    gateway.set_list_next_cursor(Some("next"));
+    seed_lists(&gateway);
+    let mut service = DirectoryService::new();
+    let scope = service.open(home.path(), "fixture").await.unwrap();
+    assert_eq!(matches!(scope, SideScope::ProfileOnly { .. }), fallback);
+    let workspace = folder.path().canonicalize().unwrap();
+    let mut request = ListRequest {
+        scope: FolderScope::ThisFolder,
+        query: Some("界".repeat(300)),
+        page: None,
+    };
+    for generation in 7..=9 {
+        match generation {
+            8 if !cursor => continue,
+            8 => request.page = Some(("fixture".into(), "next".into())),
+            9 => {
+                request.scope = FolderScope::AllFolders;
+                request.query = Some(String::new());
+                request.page = None;
+                gateway.set_list_next_cursor(None);
+            }
+            _ => {}
+        }
+        let before = gateway.requests("session.list").len();
+        let (tx, mut rx) = tokio::sync::mpsc::channel(16);
+        service
+            .start_list_with(tx, generation, &request, folder.path())
+            .await;
+        let mut seen = Vec::new();
+        while let Some(message) =
+            tokio::time::timeout(std::time::Duration::from_secs(10), rx.recv())
+                .await
+                .unwrap()
+        {
+            let AppMessage::Picker(input) = message else {
+                panic!("expected picker reply")
+            };
+            let (received, profile, origin) = match input {
+                PickerInput::Listed {
+                    generation,
+                    profile,
+                    origin,
+                    ..
+                } => (generation, profile, origin),
+                PickerInput::Page {
+                    generation: received,
+                    profile,
+                    next_cursor,
+                    ..
+                } => {
+                    assert_eq!(next_cursor.as_deref(), (generation != 9).then_some("next"));
+                    (received, profile, RowOrigin::Stored)
+                }
+                other => panic!("unexpected list response: {other:?}"),
+            };
+            assert_eq!(received, generation);
+            seen.push((profile, origin));
+        }
+        let mut expected = Vec::new();
+        for profile in ["default", "fixture"] {
+            if (fallback || generation == 8) && profile != "fixture" {
+                continue;
+            }
+            if generation != 8 {
+                expected.push((profile.to_owned(), RowOrigin::Live));
+            }
+            expected.push((profile.to_owned(), RowOrigin::Stored));
+        }
+        seen.sort();
+        assert_eq!(seen, expected);
+        let calls = gateway.requests("session.list");
+        let calls = &calls[before..];
+        assert_eq!(calls.len(), expected.len());
+        for (profile, origin) in expected {
+            let scope = if origin == RowOrigin::Live {
+                "live"
+            } else {
+                "stored"
+            };
+            let mut params = json!({"scope": scope, "limit": 100});
+            if !fallback {
+                params["profile"] = json!(profile);
+            }
+            if picker {
+                params["picker"] = json!(true);
+                if generation != 9 {
+                    params["workspace"] = json!(workspace);
+                }
+            }
+            if cursor && origin == RowOrigin::Stored && generation != 9 {
+                params["query"] = json!("界".repeat(200));
+                if generation == 8 {
+                    params["cursor"] = json!("next");
+                }
+            }
+            assert!(
+                calls.iter().any(|call| call.params == params),
+                "expected {params}, saw {:?}",
+                calls.iter().map(|call| &call.params).collect::<Vec<_>>()
+            );
+        }
+    }
+    gateway.assert_no_violations();
+}
+
+#[tokio::test]
+async fn host_neither() {
+    check_list_calls(false, false, false).await;
+}
+
+#[tokio::test]
+async fn host_picker_only() {
+    check_list_calls(false, true, false).await;
+}
+
+#[tokio::test]
+async fn host_cursor_only() {
+    check_list_calls(false, false, true).await;
+}
+
+#[tokio::test]
+async fn host_both() {
+    check_list_calls(false, true, true).await;
+}
+
+#[tokio::test]
+async fn profile_fallback_neither() {
+    check_list_calls(true, false, false).await;
+}
+
+#[tokio::test]
+async fn profile_fallback_picker_only() {
+    check_list_calls(true, true, false).await;
+}
+
+#[tokio::test]
+async fn profile_fallback_cursor_only() {
+    check_list_calls(true, false, true).await;
+}
+
+#[tokio::test]
+async fn profile_fallback_both() {
+    check_list_calls(true, true, true).await;
+}
+
 #[tokio::test]
 async fn host_scope_lists_every_profile_in_parallel() {
     let home = tempfile::tempdir().expect("a home");

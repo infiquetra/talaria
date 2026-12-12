@@ -41,6 +41,7 @@ fn row(profile: &str, id: &str, origin: RowOrigin, started_at: Option<f64>) -> D
         title: format!("title {id}"),
         source: Some("tui".to_owned()),
         started_at,
+        details: None,
         message_count: 1,
         running: false,
         model: None,
@@ -141,6 +142,52 @@ fn merge_prefers_live_and_keys_by_profile_and_id() {
 }
 
 #[test]
+fn picker_fields_are_optional_and_read_independently() {
+    let fields = json!({
+        "preview": "First prompt", "last_reply": "Last response", "cwd": "/repo/src",
+        "git_branch": "feature", "workspace": "/repo", "last_active_at": 123.5, "pinned": false,
+    });
+    let mut entry = stored_row();
+    let parse =
+        |value: &Value| DirectoryRow::from_list_row("fixture", RowOrigin::Stored, value).unwrap();
+    let old = parse(&entry);
+    assert!(old.details.is_none());
+    entry
+        .as_object_mut()
+        .unwrap()
+        .extend(fields.as_object().unwrap().clone());
+    let rich = parse(&entry);
+    let details = rich.details.as_deref().unwrap();
+    assert_eq!(details.preview.as_deref(), Some("First prompt"));
+    assert_eq!(details.last_reply.as_deref(), Some("Last response"));
+    assert_eq!(details.cwd.as_deref(), Some("/repo/src"));
+    assert_eq!(details.git_branch.as_deref(), Some("feature"));
+    assert_eq!(details.workspace.as_deref(), Some("/repo"));
+    assert_eq!(details.last_active_at, Some(123.5));
+    assert_eq!(details.pinned, Some(false));
+    for field in fields.as_object().unwrap().keys() {
+        let mut missing = entry.clone();
+        missing.as_object_mut().unwrap().remove(field);
+        let mut wrong = entry.clone();
+        wrong[field] = json!([]);
+        assert_eq!(parse(&wrong), parse(&missing), "{field}");
+        assert_ne!(parse(&wrong), rich);
+    }
+}
+
+#[test]
+fn newest_activity_wins_with_start_time_as_fallback() {
+    let mut active = stored_row();
+    active["last_active_at"] = json!(1_792_800_000.0);
+    let mut rows = vec![
+        DirectoryRow::from_list_row("fixture", RowOrigin::Stored, &live_row()).unwrap(),
+        DirectoryRow::from_list_row("fixture", RowOrigin::Stored, &active).unwrap(),
+    ];
+    order(&mut rows);
+    assert_eq!(rows[0].key.session_id, "s-9");
+}
+
+#[test]
 fn order_groups_then_newest_then_key() {
     let mut rows = vec![
         row("fixture", "s-old", RowOrigin::Stored, Some(10.0)),
@@ -228,6 +275,7 @@ fn row_strategy() -> impl Strategy<Value = DirectoryRow> {
                 title,
                 source,
                 started_at,
+                details: None,
                 message_count: 1,
                 running,
                 model,

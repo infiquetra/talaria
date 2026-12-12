@@ -14,6 +14,18 @@ pub enum RowOrigin {
     Stored,
 }
 
+/// Extra fields returned by gateways that support rich session listings.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PickerDetails {
+    pub preview: Option<String>,
+    pub last_reply: Option<String>,
+    pub cwd: Option<String>,
+    pub git_branch: Option<String>,
+    pub workspace: Option<String>,
+    pub last_active_at: Option<f64>,
+    pub pinned: Option<bool>,
+}
+
 /// One session row of the directory.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DirectoryRow {
@@ -23,6 +35,8 @@ pub struct DirectoryRow {
     pub source: Option<String>,
     /// Seconds since 1970.
     pub started_at: Option<f64>,
+    /// Keep rows compact for callers that do not request picker details.
+    pub details: Option<Box<PickerDetails>>,
     pub message_count: u64,
     pub running: bool,
     pub model: Option<String>,
@@ -58,6 +72,18 @@ impl DirectoryRow {
             None | Some(serde_json::Value::Null) => None,
             Some(value) => Some(value.as_str()?.to_owned()),
         };
+        let text = |name: &str| row.get(name)?.as_str().map(str::to_owned);
+        let details = PickerDetails {
+            preview: text("preview"),
+            last_reply: text("last_reply"),
+            cwd: text("cwd"),
+            git_branch: text("git_branch"),
+            workspace: text("workspace"),
+            last_active_at: row
+                .get("last_active_at")
+                .and_then(serde_json::Value::as_f64),
+            pinned: row.get("pinned").and_then(serde_json::Value::as_bool),
+        };
         Some(DirectoryRow {
             key: RowKey {
                 profile: profile.to_owned(),
@@ -66,11 +92,20 @@ impl DirectoryRow {
             title,
             source,
             started_at,
+            details: (details != PickerDetails::default()).then(|| Box::new(details)),
             message_count,
             running,
             model,
             origin,
         })
+    }
+
+    /// Older gateways only provide the start time.
+    pub fn activity(&self) -> Option<f64> {
+        self.details
+            .as_ref()
+            .and_then(|details| details.last_active_at)
+            .or(self.started_at)
     }
 }
 
@@ -97,16 +132,13 @@ pub fn order(rows: &mut Vec<DirectoryRow>) {
         };
         group(left)
             .cmp(&group(right))
-            .then_with(|| {
-                // A row without a start time sorts last inside its group.
-                match (left.started_at, right.started_at) {
-                    (Some(one), Some(other)) => {
-                        other.partial_cmp(&one).unwrap_or(std::cmp::Ordering::Equal)
-                    }
-                    (Some(_), None) => std::cmp::Ordering::Less,
-                    (None, Some(_)) => std::cmp::Ordering::Greater,
-                    (None, None) => std::cmp::Ordering::Equal,
+            .then_with(|| match (left.activity(), right.activity()) {
+                (Some(one), Some(other)) => {
+                    other.partial_cmp(&one).unwrap_or(std::cmp::Ordering::Equal)
                 }
+                (Some(_), None) => std::cmp::Ordering::Less,
+                (None, Some(_)) => std::cmp::Ordering::Greater,
+                (None, None) => std::cmp::Ordering::Equal,
             })
             .then_with(|| left.key.cmp(&right.key))
     });

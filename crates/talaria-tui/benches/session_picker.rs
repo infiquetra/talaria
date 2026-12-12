@@ -33,6 +33,7 @@ fn rows() -> Vec<DirectoryRow> {
             title: format!("fixture row {n} · wide Ｍ text"),
             source: Some("tui".to_owned()),
             started_at: Some(1_792_700_000.0 - n as f64 * 60.0),
+            details: None,
             message_count: n as u64,
             running: false,
             model: Some(models[n % models.len()].to_owned()),

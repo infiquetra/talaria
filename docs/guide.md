@@ -56,6 +56,12 @@ talaria -c
 talaria --resume <id>
 ```
 
+`talaria -c` opens the newest session in this folder. Inside a Git repository, the folder is the repository root. Use `talaria --resume <id>` to return to a particular session.
+
+Type `/resume` in Talaria to open the session picker. When Hermes supports folder filtering, the picker starts in this folder. Press Right to see all folders and Left to return. The list shows each session's folder, branch and last activity when available. Select a session to see its first prompt and last reply.
+
+Press `/` to search. When the prompt mentions titles and identifiers, Hermes searches stored sessions as you type, including sessions beyond the first page. Move down past the last row to load more. Enter keeps the search and returns to the list. Esc clears the search while typing. On older gateways, search filters the rows already loaded and the picker lists all folders when folder filtering is unavailable.
+
 ## Working in a session
 
 Use the [keybinding reference](keybindings.md) for composer editing, approvals and question cards. The transcript shows tool calls and diffs. Queue prompts behind a running turn, steer it when available, stop it by tapping Esc twice (holding it alone does nothing, and Ctrl+C stops it at once), and use rewind to return to an earlier checkpoint. Use the model picker for the current session, `@` mentions for files, `!` for shell commands, and the transcript pager to search earlier output. Inspect commands before confirming an approval. `/copy` copies the newest finished assistant reply, and `/copy N` copies the Nth newest, with 1 being the newest. `/copy link` copies the newest sign-in link and the newest sign-in code.

@@ -41,6 +41,7 @@ fn row(
         title: title.to_owned(),
         source: Some(source.to_owned()),
         started_at: Some(NOW - ago),
+        details: None,
         message_count: messages,
         running,
         model: Some(model.to_owned()),
@@ -161,6 +162,105 @@ fn buffer(state: &PickerState, cols: u16, rows: u16) -> Buffer {
     let mut buf = Buffer::empty(area);
     SessionPickerView::draw(state, area, &mut buf, NOW, &PickerTheme::new());
     buf
+}
+
+#[test]
+fn search_prompt_names_titles_and_ids_only_with_cursor_support() {
+    for cursor in [false, true] {
+        let mut state = dataset();
+        update(
+            &mut state,
+            PickerInput::Capabilities {
+                generation: 1,
+                picker: true,
+                cursor,
+            },
+            20,
+        );
+        let frame = render(&state, 80, 24);
+        assert!(frame[0].contains("this folder"));
+        if !cursor {
+            assert_eq!(frame[1], " Search  Press / to filter");
+        } else {
+            assert!(
+                frame[1].contains("titles") && frame[1].contains("IDs"),
+                "{}",
+                frame[1]
+            );
+            update(&mut state, PickerInput::Action(PickerAction::Search), 20);
+            let frame = render(&state, 80, 24);
+            assert!(frame[1].contains("titles") && frame[1].contains("IDs"));
+        }
+    }
+}
+
+fn rich_picker() -> PickerState {
+    let mut state = PickerState::new();
+    let session = DirectoryRow::from_list_row(
+        "fixture",
+        RowOrigin::Stored,
+        &serde_json::json!({
+            "session_id": "row", "title": "", "started_at": NOW - 86_400.0,
+            "last_active_at": NOW - 180.0, "cwd": "/work/average", "git_branch": "fix-sum",
+            "preview": format!("Check\x1b[31m sum\u{7} {}END", "a".repeat(180)),
+            "last_reply": format!("Fixed\x1b[32m it\u{202e} {}END", "b".repeat(180)),
+        }),
+    )
+    .unwrap();
+    update(
+        &mut state,
+        PickerInput::Opened {
+            profiles: vec!["fixture".into()],
+            foreground: None,
+            scope_note: None,
+            cached: vec![session],
+            generation: 1,
+        },
+        20,
+    );
+    state
+}
+
+#[test]
+fn untitled_preview_folder_branch_and_activity_share_one_row() {
+    for width in [80, 120] {
+        let frame = render(&rich_picker(), width, ROWS);
+        let line = frame
+            .iter()
+            .find(|line| line.contains("fix-sum"))
+            .expect("branch in row");
+        assert!(
+            line.contains("Check") && line.contains("average") && line.contains("3m"),
+            "{line}"
+        );
+        assert!(!line.contains("/work/") && !line.contains('\x1b') && !line.contains('\u{7}'));
+        assert!(line.width() <= usize::from(width));
+        for label in ["Folder", "Branch", "Active"] {
+            assert!(frame[2].contains(label), "{}", frame[2]);
+        }
+    }
+}
+
+#[test]
+fn details_cut_and_sanitize_the_selected_prompt_and_reply() {
+    for width in [80, 120] {
+        let frame = render(&rich_picker(), width, ROWS);
+        let details = frame.join("\n");
+        assert!(
+            frame
+                .iter()
+                .any(|line| line.contains("Session ID") && line.contains("row"))
+        );
+        for (label, text) in [("First prompt", "Check"), ("Last reply", "Fixed")] {
+            let line = frame
+                .iter()
+                .find(|line| line.contains(label))
+                .expect("detail label");
+            assert!(line.contains(text) && line.contains('…'), "{line}");
+        }
+        assert!(!details.contains(['\x1b', '\u{7}', '\u{202e}']));
+        assert!(!details.contains("END"));
+    }
 }
 
 #[test]

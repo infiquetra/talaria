@@ -94,6 +94,7 @@ struct Ending {
 pub struct SideConnection {
     client: Client,
     scope: SideScope,
+    capabilities: Vec<String>,
     closed: AtomicBool,
     ending: Arc<Ending>,
 }
@@ -118,7 +119,7 @@ impl SideConnection {
         let host = Scope::host(Purpose::Interactive)
             .map_err(|error| SideOpenError::Ticket(error.to_string()))?;
         match connect_over(home, &endpoint, &profile, host).await {
-            Ok((client, inbound)) => {
+            Ok((client, inbound, capabilities)) => {
                 let profiles = endpoint
                     .profiles()
                     .iter()
@@ -126,6 +127,7 @@ impl SideConnection {
                     .collect();
                 Ok(SideConnection {
                     client,
+                    capabilities,
                     scope: SideScope::Host { profiles },
                     closed: AtomicBool::new(false),
                     ending: watch(inbound),
@@ -134,11 +136,13 @@ impl SideConnection {
             Err(why) => {
                 // The gateway refused the host scope: the foreground profile alone
                 // still answers, so the picker lists that profile only.
-                let (client, inbound) = connect_over(home, &endpoint, &profile, Scope::profile())
-                    .await
-                    .map_err(|error| SideOpenError::Ticket(error.to_string()))?;
+                let (client, inbound, capabilities) =
+                    connect_over(home, &endpoint, &profile, Scope::profile())
+                        .await
+                        .map_err(|error| SideOpenError::Ticket(error.to_string()))?;
                 Ok(SideConnection {
                     client,
+                    capabilities,
                     scope: SideScope::ProfileOnly {
                         profile: foreground_profile.to_owned(),
                         why,
@@ -153,6 +157,11 @@ impl SideConnection {
     /// What this connection may reach.
     pub fn scope(&self) -> &SideScope {
         &self.scope
+    }
+
+    /// Check the handshake of this connection, including a profile fallback.
+    pub fn supports(&self, capability: &str) -> bool {
+        self.capabilities.iter().any(|name| name == capability)
     }
 
     /// The client over this connection, for a caller that makes its own calls.
@@ -216,7 +225,7 @@ async fn connect_over(
     endpoint: &Endpoint,
     profile: &ProfileId,
     scope: Scope,
-) -> Result<(Client, InboundStream), String> {
+) -> Result<(Client, InboundStream, Vec<String>), String> {
     let ticket = mint_ticket(home, endpoint, profile, Purpose::Interactive, scope)
         .await
         .map_err(|error| match error {
@@ -228,13 +237,14 @@ async fn connect_over(
         .await
         .map_err(|error| error.to_string())?;
     connection.set_flight_role(FlightRole::Side);
-    handshake(&mut connection)
+    let handshake = handshake(&mut connection)
         .await
         .map_err(|error| error.to_string())?;
-    Ok(Client::start_with_policy(
+    let (client, inbound) = Client::start_with_policy(
         connection.into_parts(),
         hermes_client::ServerRequestPolicy::IgnoreAll,
-    ))
+    );
+    Ok((client, inbound, handshake.describe.capabilities))
 }
 
 /// Leave every question for the foreground viewer, and note how the connection ended.

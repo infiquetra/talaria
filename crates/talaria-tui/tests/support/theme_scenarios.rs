@@ -253,6 +253,7 @@ pub fn fixtures(resolved: &ThemeFileResolution) -> Vec<Fixture> {
                 title: "Review the parser".into(),
                 source: Some("tui".into()),
                 started_at: Some(1_792_699_900.0),
+                details: None,
                 message_count: 12,
                 running: true,
                 model: Some("example-model".into()),

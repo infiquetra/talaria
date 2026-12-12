@@ -66,6 +66,7 @@ fn directory_row(profile: &str, id: &str, title: &str, model: &str, source: &str
         title: title.to_owned(),
         source: Some(source.to_owned()),
         started_at: Some(NOW - 60.0),
+        details: None,
         message_count: 1,
         running: false,
         model: Some(model.to_owned()),
