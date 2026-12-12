@@ -215,6 +215,8 @@ pub(crate) struct SessionUsageState {
     pub tokens: Option<Latest<u64>>,
     pub cost: Option<Latest<f64>>,
     pub epochs: Vec<String>,
+    // A passive event can establish epoch order without establishing a turn.
+    participating: bool,
 }
 
 impl SessionUsageState {
@@ -322,7 +324,7 @@ struct FlightProfile {
 
 impl FlightProfile {
     fn from_recording(recording: &Recording) -> Result<Self, FlightCmdError> {
-        let resolved_frames = resolve_recording_frames(recording)?;
+        let resolved_frames = resolve_recording_frames(recording)?.rows;
         let mut replay_filter = ReplayFilter::default();
         let mut current_turn = 0u64;
         let mut turn_count = 0u64;
@@ -377,9 +379,9 @@ impl FlightProfile {
                     .and_then(Value::as_str)
                     .filter(|s| !s.is_empty())
                 {
-                    if let Some(state) = per_session_usage.get_mut(sid) {
-                        state.start_new_turn();
-                    }
+                    let state = per_session_usage.entry(sid.to_owned()).or_default();
+                    state.participating = true;
+                    state.start_new_turn();
                 } else {
                     for state in per_session_usage.values_mut() {
                         state.start_new_turn();
@@ -409,7 +411,9 @@ impl FlightProfile {
                 {
                     let sid = usage_session_key(event, frame);
                     if !sid.is_empty() {
-                        per_session_usage.entry(sid).or_default().start_new_turn();
+                        let state = per_session_usage.entry(sid).or_default();
+                        state.participating = true;
+                        state.start_new_turn();
                     }
                 }
                 if event.event_name == "wire.ws.inbound"
@@ -417,9 +421,10 @@ impl FlightProfile {
                 {
                     let event_type = frame.pointer("/params/type").and_then(Value::as_str);
                     let sid = usage_session_key(event, frame);
+                    let entry = per_session_usage.entry(sid).or_default();
+                    entry.record_epoch(frame);
                     if matches!(event_type, Some("session.usage" | "message.complete")) {
-                        let entry = per_session_usage.entry(sid).or_default();
-                        entry.record_epoch(frame);
+                        entry.participating = true;
                         if let Some(usage) = extract_usage_metrics_from_frame(frame) {
                             entry.observe(frame, &usage);
                             if let Some(model) = usage.model
@@ -433,8 +438,23 @@ impl FlightProfile {
                                 providers.push(provider);
                             }
                         }
-                    } else if let Some(entry) = per_session_usage.get_mut(&sid) {
-                        entry.record_epoch(frame);
+                    } else if matches!(
+                        event_type,
+                        Some(
+                            "message.start"
+                                | "message.delta"
+                                | "message.interim"
+                                | "reasoning.delta"
+                                | "thinking.delta"
+                                | "tool.generating"
+                                | "tool.start"
+                                | "tool.progress"
+                                | "tool.complete"
+                                | "approval.request"
+                                | "clarify.request"
+                        )
+                    ) {
+                        entry.participating = true;
                     }
                 }
                 push_step(
@@ -460,6 +480,7 @@ impl FlightProfile {
         }
 
         // A flight total is available only when every participating session recorded that metric.
+        per_session_usage.retain(|_, state| state.participating);
         let total_tokens = if per_session_usage.is_empty() {
             None
         } else {

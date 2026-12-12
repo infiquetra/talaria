@@ -47,7 +47,7 @@ pub(crate) fn build_cases(
         ));
     }
 
-    let frames = resolve_recording_frames(recording)?;
+    let frames = resolve_recording_frames(recording)?.rows;
 
     let scrub = options.scrub_content || recording.manifest.mode != FlightMode::Full;
     let slices = select_slices(recording, &frames, options)?;
@@ -568,23 +568,22 @@ fn build_case(
     let case_id = format!("{flight_id}-seq-{anchor_seq}");
     let scope = resolve_session_scope(recording, frames, slice)?;
 
-    let slice_set: HashSet<usize> = slice.indices.iter().copied().collect();
     let first_slice_seq = slice
         .indices
         .first()
         .map(|&idx| recording.events[idx].seq)
         .unwrap_or(anchor_seq);
 
-    // Conversation prefix: only prompts/replies belonging to the selected session/connection up
-    // to anchor_seq (never pulling in another session or unrelated peek/fleet traffic).
-    let mut conversation_prefix = Vec::new();
-    let mut prefix_replay = ReplayFilter::default();
+    // Record epoch order from the first scoped event, even when the selected range
+    // starts later. Defer history deduplication until the selected slice has claimed
+    // its stream keys so the expected answer cannot also become input.
+    let mut history = Vec::new();
+    let mut usage_state = SessionUsageState::default();
     let mut turn_counter = 0u64;
     for (idx, event) in recording.events.iter().enumerate() {
         if event.seq > anchor_seq {
             break;
         }
-        let in_slice = slice_set.contains(&idx);
         let event_frames: Vec<Option<&Value>> = if frames[idx].is_empty() {
             vec![None]
         } else {
@@ -597,54 +596,27 @@ fn build_case(
             }
             if event.event_name == "wire.ws.inbound"
                 && let Some(frame) = frame
-                && !prefix_replay.admit(frame)
+                && frame.get("method").and_then(Value::as_str) == Some("event")
             {
-                continue;
+                usage_state.record_epoch(frame);
             }
             if event.event_name == "turn.started" && !counted_turn {
                 turn_counter += 1;
                 counted_turn = true;
             }
             if let Some(prompt_text) = extract_user_prompt(event, frame) {
-                if scrub {
-                    conversation_prefix.push(json!({
-                        "role": "user",
-                        "turn": turn_counter,
-                        "scrubbed": true,
-                    }));
-                } else {
-                    conversation_prefix.push(json!({
-                        "role": "user",
-                        "turn": turn_counter,
-                        "text": prompt_text,
-                    }));
-                }
-            } else if !in_slice
-                && event.seq < first_slice_seq
+                history.push((turn_counter, "user", prompt_text, None));
+            } else if event.seq < first_slice_seq
                 && let Some(reply_text) = extract_assistant_reply(event, frame)
             {
-                if scrub {
-                    conversation_prefix.push(json!({
-                        "role": "assistant",
-                        "turn": turn_counter,
-                        "scrubbed": true,
-                    }));
-                } else {
-                    conversation_prefix.push(json!({
-                        "role": "assistant",
-                        "turn": turn_counter,
-                        "text": reply_text,
-                    }));
-                }
+                history.push((turn_counter, "assistant", reply_text, frame));
             }
         }
     }
-
     // Tool trajectory and outcome inside the selected slice, strictly scoped to the session.
     // Replay deduplication applies only after scope admission so earlier out-of-scope traffic
     // (such as peek events) never suppresses frames belonging to this case.
-    let mut slice_replay = ReplayFilter::default();
-    let mut usage_state = SessionUsageState::default();
+    let mut replay = ReplayFilter::default();
     let mut latest_meta_order: Option<(usize, u64)> = None;
     let mut latest_completion_order: Option<(usize, u64)> = None;
     let mut wire_tool_calls: Vec<ToolEntry> = Vec::new();
@@ -723,7 +695,7 @@ fn build_case(
             if !matches_scope(event, Some(frame), &scope) {
                 continue;
             }
-            if event.event_name == "wire.ws.inbound" && !slice_replay.admit(frame) {
+            if event.event_name == "wire.ws.inbound" && !replay.admit(frame) {
                 continue;
             }
             if !counted_event {
@@ -742,7 +714,6 @@ fn build_case(
             }
 
             if event.event_name == "wire.ws.inbound" {
-                usage_state.record_epoch(frame);
                 if frame_is_error(frame) {
                     error_count += 1;
                 }
@@ -861,6 +832,18 @@ fn build_case(
         }
     }
 
+    let conversation_prefix: Vec<_> = history
+        .into_iter()
+        .filter(|(_, _, _, frame)| frame.is_none_or(|frame| replay.admit(frame)))
+        .map(|(turn, role, text, _)| {
+            if scrub {
+                json!({"role": role, "turn": turn, "scrubbed": true})
+            } else {
+                json!({"role": role, "turn": turn, "text": text})
+            }
+        })
+        .collect();
+
     let total_tokens = usage_state.total_tokens();
     let cost_usd = usage_state.cost_usd();
 
@@ -978,7 +961,7 @@ struct ToolEntry {
     is_error: bool,
 }
 
-fn extract_user_prompt(event: &EventRecord, frame: Option<&Value>) -> Option<String> {
+fn extract_user_prompt<'a>(event: &EventRecord, frame: Option<&'a Value>) -> Option<&'a str> {
     if event.event_name != "wire.ws.outbound" {
         return None;
     }
@@ -986,13 +969,10 @@ fn extract_user_prompt(event: &EventRecord, frame: Option<&Value>) -> Option<Str
     if frame.get("method").and_then(Value::as_str) != Some("prompt.submit") {
         return None;
     }
-    frame
-        .pointer("/params/text")
-        .and_then(Value::as_str)
-        .map(str::to_owned)
+    frame.pointer("/params/text").and_then(Value::as_str)
 }
 
-fn extract_assistant_reply(event: &EventRecord, frame: Option<&Value>) -> Option<String> {
+fn extract_assistant_reply<'a>(event: &EventRecord, frame: Option<&'a Value>) -> Option<&'a str> {
     if event.event_name != "wire.ws.inbound" {
         return None;
     }
@@ -1008,7 +988,6 @@ fn extract_assistant_reply(event: &EventRecord, frame: Option<&Value>) -> Option
         .pointer("/payload/text")
         .or_else(|| params.pointer("/payload/content"))
         .and_then(Value::as_str)
-        .map(str::to_owned)
 }
 
 fn normalize_status(

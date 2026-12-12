@@ -1291,6 +1291,38 @@ fn resolve_flight_dir_table_covers_four_level_precedence() {
     assert_eq!(policy.max_pinned_bytes, 19_876_543);
 }
 
+// Write a recording made solely of client requests, replies and gateway notifications.
+fn wire_flight(root: &Path, id: &str, frames: &[Value]) {
+    let dir = root.join(id);
+    fs::create_dir_all(&dir).unwrap();
+    let manifest = json!({
+        "schema_version": 1, "flight_id": id, "command": "talaria", "mode": "full",
+        "started_at_ms": 1000, "ended_at_ms": 1000 + frames.len(), "terminal": {"cols": 80, "rows": 24},
+        "app_name": "talaria", "app_version": "0.9.5", "exit_code": 0,
+        "pinned": false, "pin_reasons": [], "dropped_events": 0, "event_count": frames.len(),
+        "first_error_seq": null, "marks": []
+    });
+    fs::write(dir.join("manifest.json"), manifest.to_string()).unwrap();
+    let mut file = File::create(dir.join("events.jsonl")).unwrap();
+    for (index, frame) in frames.iter().enumerate() {
+        let name = if frame.get("id").is_some() && frame.get("method").is_some() {
+            "wire.ws.outbound"
+        } else {
+            "wire.ws.inbound"
+        };
+        let mut event = row(
+            index as u64 + 1,
+            name,
+            None,
+            json!({
+                "role": "foreground", "conn_id": "fg-1", "frame": frame
+            }),
+        );
+        event["severity"] = json!("info");
+        writeln!(file, "{event}").unwrap();
+    }
+}
+
 #[path = "../../talaria-app/tests/support/mock_gateway.rs"]
 mod fork_gateway;
 #[path = "support/mod.rs"]
@@ -2503,6 +2535,129 @@ mod fork_tests {
         let branches = gw.requests("session.mutate");
         assert_eq!(branches.len(), 1);
         assert_eq!(branches[0].params["payload"]["through_message_id"], 410);
+    }
+
+    fn submit(id: u64) -> Value {
+        json!({"jsonrpc":"2.0", "id":id, "method":"prompt.submit", "params":{
+            "session_id":SOURCE, "submission_id":format!("sub-{id}"), "text":"question"
+        }})
+    }
+
+    fn receipt(id: u64, session: &str, admission: &str) -> Value {
+        json!({"jsonrpc":"2.0", "id":id, "result":{
+            "ref":{"session_id":session, "profile_id":"fixture"}, "admission_id":admission,
+            "status":"started", "sequence":id, "authority_epoch":1, "execution_generation":1
+        }})
+    }
+
+    fn completion(admission: &str, row_id: u64) -> Value {
+        json!({"jsonrpc":"2.0", "method":"event", "params":{
+            "session_id":SOURCE, "type":"message.complete", "admission_id":admission,
+            "payload":{"persisted_turn":{"complete":true, "final_assistant_row_id":row_id}}
+        }})
+    }
+
+    // The rejected completion must leave the second submission available for its own answer.
+    fn check_fork_admission(mut frames: Vec<Value>, rejected: Value) {
+        let home = TempDir::new().unwrap();
+        frames.push(rejected);
+        let unproven = frames.len().to_string();
+        frames.push(completion("A2", 202));
+        wire_flight(&home.path().join("store"), ID, &frames);
+        let gw = gateway(home.path());
+        refuses(
+            fork(home.path(), &["--at-seq", &unproven]),
+            &["mapping", "anchor"],
+        );
+        assert!(gw.requests("session.mutate").is_empty());
+        success(fork(home.path(), &["--json"]));
+        let branches = gw.requests("session.mutate");
+        assert_eq!(branches.len(), 1);
+        assert_eq!(branches[0].params["payload"]["through_message_id"], 202);
+    }
+
+    #[test]
+    fn fork_binding_ignores_cancel_reply_for_another_admission() {
+        check_fork_admission(
+            vec![
+                submit(2),
+                receipt(2, SOURCE, "A2"),
+                json!({"jsonrpc":"2.0", "id":3, "method":"prompt.cancel",
+                    "params":{"session_id":SOURCE,"admission_id":"A1"}}),
+                receipt(3, SOURCE, "A1"),
+            ],
+            completion("A1", 101),
+        );
+    }
+
+    #[test]
+    fn fork_binding_ignores_delayed_earlier_submit_reply() {
+        check_fork_admission(
+            vec![
+                submit(1),
+                submit(2),
+                receipt(2, SOURCE, "A2"),
+                receipt(1, SOURCE, "A1"),
+            ],
+            completion("A1", 101),
+        );
+    }
+
+    #[test]
+    fn fork_binding_ignores_receipt_for_a_different_requests_session() {
+        let mut other = submit(1);
+        other["params"]["session_id"] = json!("other-session");
+        check_fork_admission(
+            vec![
+                other,
+                submit(2),
+                receipt(2, SOURCE, "A2"),
+                receipt(1, SOURCE, "A1"),
+            ],
+            completion("A1", 101),
+        );
+    }
+
+    #[test]
+    fn fork_binding_refuses_payload_only_admission() {
+        let mut unproven = completion("A2", 101);
+        unproven["params"]
+            .as_object_mut()
+            .unwrap()
+            .remove("admission_id");
+        unproven["params"]["payload"]["admission_id"] = json!("A2");
+        check_fork_admission(vec![submit(2), receipt(2, SOURCE, "A2")], unproven);
+    }
+
+    #[test]
+    fn fork_binding_requires_replay_anchor_to_name_its_own_session() {
+        let home = TempDir::new().unwrap();
+        let mut params = completion("A2", 101)["params"].take();
+        params.as_object_mut().unwrap().remove("session_id");
+        params["seq"] = json!(3);
+        let mut replay = json!({"jsonrpc":"2.0","id":3,"result":{
+            "replay_epoch":"epoch-1","events":[params],"truncated":false,"snapshot_required":false
+        }});
+        let mut frames = vec![
+            submit(2),
+            receipt(2, SOURCE, "A2"),
+            json!({"jsonrpc":"2.0", "id":3, "method":"session.events.since",
+                "params":{"session_id":SOURCE, "last_sequence":2, "replay_epoch":"epoch-1"}}),
+            replay.clone(),
+        ];
+        let store = home.path().join("store");
+        wire_flight(&store, ID, &frames);
+        let gw = gateway(home.path());
+        refuses(fork(home.path(), &["--at-seq", "4"]), &["wire", "session"]);
+        assert!(gw.requests("session.mutate").is_empty());
+
+        replay["result"]["session_id"] = json!(SOURCE);
+        frames[3] = replay;
+        wire_flight(&store, ID, &frames);
+        success(fork(home.path(), &["--at-seq", "4"]));
+        let branches = gw.requests("session.mutate");
+        assert_eq!(branches.len(), 1);
+        assert_eq!(branches[0].params["payload"]["through_message_id"], 101);
     }
 
     #[test]
@@ -4361,6 +4516,153 @@ mod eval_and_diff {
                 && !serialized.contains("session A prompt"),
             "unsessioned peek frame leaked into session B: {serialized}"
         );
+    }
+
+    fn stamped_event(sid: &str, epoch: &str, seq: u64, kind: &str, payload: Value) -> Value {
+        json!({"jsonrpc":"2.0","method":"event","params":{
+            "session_id":sid,"replay_epoch":epoch,"seq":seq,"type":kind,"payload":payload
+        }})
+    }
+
+    fn answer(epoch: &str, seq: u64, text: &str, tokens: u64) -> Value {
+        stamped_event(
+            "A",
+            epoch,
+            seq,
+            "message.complete",
+            json!({
+                "text":text,"status":"complete","outcome":"completed",
+                "usage":{"total":tokens,"cost_usd":tokens as f64 / 100.0}
+            }),
+        )
+    }
+
+    fn replay(frame: &Value) -> Value {
+        json!({"jsonrpc":"2.0","id":7,"result":{
+            "events":[frame["params"]],"truncated":false,"snapshot_required":false
+        }})
+    }
+
+    #[test]
+    fn to_eval_selected_replay_excludes_its_answer_from_history() {
+        let root = TempDir::new().unwrap();
+        let out = TempDir::new().unwrap();
+        let prompt = |id: u64, text: &str| {
+            json!({
+                "jsonrpc":"2.0","method":"prompt.submit","id":id,
+                "params":{"session_id":"A","submission_id":format!("sub-{id}"),"text":text}
+            })
+        };
+        let selected = answer("first", 8, "expected answer", 30);
+        wire_flight(
+            root.path(),
+            ID,
+            &[
+                prompt(1, "earlier question"),
+                answer("first", 2, "earlier answer", 15),
+                prompt(2, "current question"),
+                selected.clone(),
+                replay(&selected),
+            ],
+        );
+        let cases = export(
+            root.path(),
+            ID,
+            &out.path().join("replay.jsonl"),
+            &["--from-seq", "5"],
+        );
+        assert_eq!(cases.len(), 1);
+        assert_eq!(cases[0]["observed_outcome"]["reply"], "expected answer");
+        let history: Vec<_> = cases[0]["conversation_prefix"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|message| message["text"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            history,
+            ["earlier question", "earlier answer", "current question"]
+        );
+    }
+
+    fn mid_session_frames() -> [Value; 3] {
+        [
+            stamped_event("A", "old", 7, "message.start", json!({})),
+            answer("new", 1, "latest answer", 60),
+            replay(&answer("old", 8, "earlier answer", 30)),
+        ]
+    }
+
+    #[test]
+    fn diff_mid_session_first_event_orders_epochs_without_a_submit() {
+        let root = TempDir::new().unwrap();
+        let frames = mid_session_frames();
+        wire_flight(root.path(), ID, &frames);
+        let [start, new, old] = frames;
+        wire_flight(root.path(), OTHER, &[start, old, new]);
+        let diff = json_run(root.path(), &["diff", ID, OTHER, "--json"]);
+        for flight in ["flight_a", "flight_b"] {
+            assert_eq!(diff[flight]["total_tokens"], 60);
+            assert_eq!(diff[flight]["cost_usd"], 0.60);
+        }
+        assert_eq!(diff["deltas"]["total_tokens"], 0);
+        assert_eq!(diff["deltas"]["cost_usd"], 0.0);
+    }
+
+    #[test]
+    fn to_eval_mid_session_orders_epochs_before_the_selected_range() {
+        let root = TempDir::new().unwrap();
+        let out = TempDir::new().unwrap();
+        wire_flight(root.path(), ID, &mid_session_frames());
+        let cases = export(
+            root.path(),
+            ID,
+            &out.path().join("epochs.jsonl"),
+            &["--from-seq", "2"],
+        );
+        let outcome = &cases[0]["observed_outcome"];
+        assert_eq!(outcome["reply"], "latest answer");
+        assert_eq!(outcome["total_tokens"], 60);
+        assert_eq!(outcome["cost_usd"], 0.60);
+        assert_eq!(outcome["event_count"], 2);
+    }
+
+    #[test]
+    fn diff_inbound_tool_activity_without_measurements_makes_totals_unavailable() {
+        let root = TempDir::new().unwrap();
+        let measured = answer("first", 8, "measured zero", 0);
+        wire_flight(root.path(), ID, std::slice::from_ref(&measured));
+        let start = stamped_event("B", "second", 1, "message.start", json!({}));
+        let tool = stamped_event(
+            "B",
+            "second",
+            2,
+            "tool.start",
+            json!({"tool_id":"t1", "name":"read_file"}),
+        );
+        let done = stamped_event(
+            "B",
+            "second",
+            3,
+            "tool.complete",
+            json!({"tool_id":"t1", "result":"ok"}),
+        );
+        for activity in [
+            vec![start.clone(), tool.clone(), done.clone()],
+            vec![tool, done],
+            vec![start],
+        ] {
+            let mut frames = vec![measured.clone()];
+            frames.extend(activity);
+            wire_flight(root.path(), OTHER, &frames);
+            let diff = json_run(root.path(), &["diff", ID, OTHER, "--json"]);
+            assert_eq!(diff["flight_a"]["total_tokens"], 0);
+            assert_eq!(diff["flight_a"]["cost_usd"], 0.0);
+            for field in ["total_tokens", "cost_usd"] {
+                assert!(diff["flight_b"][field].is_null(), "{diff}");
+                assert!(diff["deltas"][field].is_null(), "{diff}");
+            }
+        }
     }
 
     #[test]

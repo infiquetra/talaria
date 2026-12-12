@@ -744,6 +744,24 @@ pub(crate) fn unattributed_row_error(event: &EventRecord, frames: &[Value]) -> b
     row_has_error(event) && !frames.iter().any(frame_is_error)
 }
 
+pub(crate) struct RecordingFrames {
+    pub rows: Vec<Vec<Value>>,
+    /// Row and frame indices where only the earlier replay request identified the session.
+    inherited_sessions: HashSet<(usize, usize)>,
+}
+
+impl RecordingFrames {
+    /// A fork anchor must identify its session on the recorded wire row itself.
+    pub(crate) fn explicit_frames(&self, row: usize) -> impl Iterator<Item = &Value> {
+        self.rows[row]
+            .iter()
+            .enumerate()
+            .filter_map(move |(index, frame)| {
+                (!self.inherited_sessions.contains(&(row, index))).then_some(frame)
+            })
+    }
+}
+
 /// Resolve every recorded wire frame across `recording.events` in arrival order without deleting
 /// any frame:
 /// - reads inline objects and JSON-RPC batch arrays from `attrs["frame"]`;
@@ -755,10 +773,11 @@ pub(crate) fn unattributed_row_error(event: &EventRecord, frames: &[Value]) -> b
 /// Commands apply [`ReplayFilter`] only after anchor and scope selection.
 pub(crate) fn resolve_recording_frames(
     recording: &Recording,
-) -> Result<Vec<Vec<Value>>, FlightCmdError> {
+) -> Result<RecordingFrames, FlightCmdError> {
     let blobs_dir = recording.dir.join("blobs");
     let mut since_req_sessions: HashMap<(String, String), String> = HashMap::new();
     let mut resolved = Vec::with_capacity(recording.events.len());
+    let mut inherited_sessions = HashSet::new();
 
     for event in &recording.events {
         if !matches!(
@@ -832,11 +851,10 @@ pub(crate) fn resolve_recording_frames(
                     .or_else(|| result.get("epoch"))
                     .and_then(Value::as_str)
                     .filter(|s| !s.is_empty());
-                let fallback_sid = result
+                let result_sid = result
                     .get("session_id")
                     .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty())
-                    .or(req_sid.as_deref());
+                    .filter(|s| !s.is_empty());
                 for item in events_arr {
                     let Some(mut obj) = item.as_object().cloned() else {
                         continue;
@@ -856,8 +874,15 @@ pub(crate) fn resolve_recording_frames(
                         .get("session_id")
                         .and_then(Value::as_str)
                         .is_none_or(str::is_empty)
-                        && let Some(sid) = fallback_sid
+                        && item
+                            .pointer("/payload/session_id")
+                            .and_then(Value::as_str)
+                            .is_none_or(str::is_empty)
+                        && let Some(sid) = result_sid.or(req_sid.as_deref())
                     {
+                        if result_sid.is_none() {
+                            inherited_sessions.insert((resolved.len(), unpacked.len()));
+                        }
                         obj.insert("session_id".into(), Value::String(sid.to_owned()));
                     }
                     let wrapped = json!({
@@ -875,7 +900,10 @@ pub(crate) fn resolve_recording_frames(
         resolved.push(unpacked);
     }
 
-    Ok(resolved)
+    Ok(RecordingFrames {
+        rows: resolved,
+        inherited_sessions,
+    })
 }
 
 fn output_path(root: &Path, path: &Path) -> Result<PathBuf, FlightError> {

@@ -450,13 +450,7 @@ impl SessionForkState {
         let event_admission = params
             .get("admission_id")
             .and_then(Value::as_str)
-            .filter(|id| !id.is_empty())
-            .or_else(|| {
-                payload
-                    .get("admission_id")
-                    .and_then(Value::as_str)
-                    .filter(|id| !id.is_empty())
-            });
+            .filter(|id| !id.is_empty());
         let persisted_sub = payload
             .pointer("/persisted_turn/submission_id")
             .and_then(Value::as_str)
@@ -475,16 +469,9 @@ impl SessionForkState {
                     .filter(|id| !id.is_empty())
             });
 
-        let matched = match (
-            pending.submission_id.as_deref(),
-            pending.admission_id.as_deref(),
-        ) {
-            (Some(want_sub), want_adm) => match event_sub {
-                Some(have_sub) => have_sub == want_sub,
-                None => want_adm.is_some() && event_admission == want_adm,
-            },
-            (None, Some(want_adm)) => event_admission == Some(want_adm),
-            (None, None) => false,
+        let matched = match event_sub {
+            Some(sub) => pending.submission_id.as_deref() == Some(sub),
+            None => event_admission.is_some() && event_admission == pending.admission_id.as_deref(),
         };
         if !matched {
             return;
@@ -525,7 +512,8 @@ fn resolve_fork_plan(
         ));
     }
 
-    let frames = resolve_recording_frames(recording)?;
+    let resolved = resolve_recording_frames(recording)?;
+    let frames = &resolved.rows;
     let has_wire_payload = frames.iter().any(|items| !items.is_empty());
     if !has_wire_payload {
         return Err(FlightCmdError::msg(
@@ -583,15 +571,28 @@ fn resolve_fork_plan(
             }
             "wire.ws.outbound" => {
                 for frame in event_frames {
+                    // An outbound answer to a server request uses a separate ID space.
+                    let Some(method) = frame.get("method").and_then(Value::as_str) else {
+                        continue;
+                    };
                     let req_key = jsonrpc_id_key(frame.get("id")).map(|id| (conn_key.clone(), id));
-                    if frame.get("method").and_then(Value::as_str) == Some("prompt.submit") {
+                    if let Some(key) = &req_key {
+                        prompt_submit_reqs.remove(key);
+                    }
+                    if method == "prompt.submit" {
                         if let Some(sid) = frame_session_id(frame) {
-                            let sub_id = frame
-                                .pointer("/params/submission_id")
-                                .or_else(|| frame.pointer("/params/input_id"))
-                                .and_then(Value::as_str)
-                                .filter(|id| !id.is_empty())
+                            let sub_id = ["/params/submission_id", "/params/input_id"]
+                                .into_iter()
+                                .find_map(|path| {
+                                    frame
+                                        .pointer(path)
+                                        .and_then(Value::as_str)
+                                        .filter(|id| !id.is_empty())
+                                })
                                 .map(str::to_owned);
+                            // Only the current submit for this session can still supply its
+                            // admission, even if an earlier submit has not replied yet.
+                            prompt_submit_reqs.retain(|_, owner| owner != &sid);
                             if let Some(key) = req_key {
                                 prompt_submit_reqs.insert(key, sid.clone());
                             }
@@ -601,13 +602,8 @@ fn resolve_fork_plan(
                                 .record_prompt_submit(sub_id);
                             last_foreground_session = Some(sid);
                         }
-                    } else {
-                        if let Some(key) = req_key {
-                            prompt_submit_reqs.remove(&key);
-                        }
-                        if let Some(sid) = frame_session_id(frame) {
-                            last_foreground_session = Some(sid);
-                        }
+                    } else if let Some(sid) = frame_session_id(frame) {
+                        last_foreground_session = Some(sid);
                     }
                 }
             }
@@ -619,17 +615,27 @@ fn resolve_fork_plan(
                     if let Some(result) = frame.get("result") {
                         let req_sid = jsonrpc_id_key(frame.get("id"))
                             .and_then(|id| prompt_submit_reqs.remove(&(conn_key.clone(), id)));
-                        if let Some(sid) = result_session_id(result).or(req_sid) {
-                            last_foreground_session = Some(sid.clone());
-                            let state = session_states.entry(sid).or_default();
-                            if is_session_snapshot(result) {
-                                state.apply_snapshot(result);
-                            } else if let Some(adm_id) = result
-                                .get("admission_id")
-                                .and_then(Value::as_str)
-                                .filter(|id| !id.is_empty())
+                        let result_sid = result_session_id(result);
+                        if let Some(admission) = result
+                            .get("admission_id")
+                            .and_then(Value::as_str)
+                            .filter(|id| !id.is_empty())
+                        {
+                            // Cancel and receipt replies share the submit result shape.
+                            // Require the exact client request and reject a conflicting owner.
+                            if let Some(owner) = req_sid
+                                && result_sid.as_ref().is_none_or(|sid| sid == &owner)
+                                && let Some(state) = session_states.get_mut(&owner)
                             {
-                                state.record_admission(adm_id.to_owned());
+                                state.record_admission(admission.to_owned());
+                            }
+                        } else if let Some(sid) = result_sid {
+                            last_foreground_session = Some(sid.clone());
+                            if is_session_snapshot(result) {
+                                session_states
+                                    .entry(sid)
+                                    .or_default()
+                                    .apply_snapshot(result);
                             }
                         }
                     } else if frame.get("error").is_some() {
@@ -672,8 +678,8 @@ fn resolve_fork_plan(
         "wire.ws.inbound" | "wire.ws.outbound"
     );
     let anchor_sids: BTreeSet<String> = if is_wire_anchor {
-        frames[anchor_idx]
-            .iter()
+        resolved
+            .explicit_frames(anchor_idx)
             .filter_map(frame_session_id)
             .collect()
     } else {

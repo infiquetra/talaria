@@ -186,6 +186,12 @@ records), and missing live source sessions before mutating anything on the
 gateway. Large wire frames stored in `blobs/` (> 4,096 bytes) are read through
 checksum-verified blob storage.
 
+A wire anchor must identify its own session. A replay request alone cannot
+supply that evidence for an unnamed reply. For a submitted turn, the completion
+must match the submission identifier. When the completion omits it, the event
+envelope must name the admission returned by that session's pending
+`prompt.submit` request. A cancellation reply cannot establish that link.
+
 ### Structural diff
 
 `talaria flight diff <flight-a> <flight-b> [--include-content] [--json]`
@@ -196,8 +202,13 @@ estimated cost (reading authoritative `message.complete.usage` and
 event streams). Unavailable usage measurements appear as `null` in JSON (`-` in
 Markdown) rather than zero so missing counters are distinguished from measured
 zero. A flight total is reported only when every participating session recorded
-that metric; if any session lacks a reading, the flight total and delta remain
-`null`.
+that metric. Inbound message or tool activity counts even when the recording
+starts after submission. If any participating session lacks a reading, the
+flight total and delta remain `null`.
+
+For cumulative usage, Talaria orders replay epochs by their first appearance
+in each session, then uses the sequence number within the epoch. A late replay
+from an earlier epoch cannot replace a newer reading.
 
 By default, `diff` prints aggregate tables, deltas (`B - A`), and the first
 structural divergence without disclosing raw prompt text, tool arguments, tool
@@ -217,6 +228,11 @@ object with `case_id`, `source_flight_id`, `anchor_seq`, `conversation_prefix`,
 the selected conversation session and reading both inline and blob-backed wire
 frames. Slices without a terminal event are labeled `partial` / `incomplete`
 rather than `complete`.
+
+When a selected event also appears earlier in the recording, the selected
+copy takes precedence. A replayed answer stays out of `conversation_prefix`
+while distinct earlier replies remain available as context. Events before
+the selected range establish epoch order for the final reply and usage.
 
 Exported structured payloads preserve key-aware redaction through
 `flight_recorder::redact::redact_json_value` and pass every exported string and
