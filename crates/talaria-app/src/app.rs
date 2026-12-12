@@ -58,6 +58,7 @@ use talaria_core::models::{
     PickerKey, PickerView, SavedModels, parse_effort_command, parse_model_command,
 };
 use talaria_core::mutation::{Confirmation, MutationLedger, MutationOutcome, MutationRequest};
+use talaria_core::permissions::permission_rules::{RulesEffect, RulesKey, RulesState, RulesView};
 use talaria_core::permissions::{
     ApprovalSegmentText, CallFailure as PermissionsFailure, PendingSessionCall, PermissionsCommand,
     PermissionsEffect, PermissionsInput, PermissionsState, hermes_command_finished,
@@ -261,6 +262,8 @@ pub enum UserAction {
     Cron(Box<CronInput>),
     /// Input owned by the settings overlay.
     Settings(talaria_core::settings::SettingsInput),
+    /// A fixed key of the saved approval rules view.
+    PermissionRules(RulesKey),
     /// A key for the doctor overlay.
     Doctor(DoctorKey),
     /// An input captured by the profiles overlay.
@@ -452,6 +455,7 @@ pub struct View<'a> {
     pub connectors: Option<talaria_core::connectors::ConnectorsView>,
     pub connectors_filtering: bool,
     pub settings: Option<talaria_core::settings::SettingsView>,
+    pub permission_rules: Option<&'a RulesView>,
     pub doctor: Option<&'a DoctorView>,
     pub doctor_restart: &'a RestartState,
     /// The profiles overlay while open, kept independently of the foreground session.
@@ -1196,6 +1200,7 @@ pub struct AppState {
     open_keys: Vec<PromptKey>,
     /// The approval settings Hermes last confirmed, made when the first session opens.
     permissions: Option<PermissionsState>,
+    permission_rules: RulesState,
     /// Monotonic token incremented whenever permissions ownership changes (profile switch or
     /// replacement link), binding async replies to their originating profile and connection.
     permissions_epoch: u64,
@@ -1576,6 +1581,7 @@ impl AppState {
             counter: Arc::new(AtomicU64::new(0)),
             toggle_label: Some(DEFAULT_TOGGLE_LABEL.to_string()),
             permissions: None,
+            permission_rules: RulesState::default(),
             permissions_epoch: 0,
             permissions_connection_generation: 1,
             pending_retained_session_sets: BTreeMap::new(),
@@ -1707,6 +1713,7 @@ impl AppState {
                 .filter(|profile| self.memory_visible && *profile == &self.profile)
                 .map(|_| self.memory.view(Instant::now())),
             connectors_filtering: self.connectors_open && self.connectors.is_filtering(),
+            permission_rules: self.permission_rules.view(),
             connectors: (self.connectors_open
                 && self.connectors_profile.as_ref() == Some(&self.profile))
             .then(|| talaria_core::connectors::view(&self.connectors, Instant::now())),
@@ -4555,10 +4562,41 @@ fn connectors_input(
 /// A session or profile switch, whichever path starts it, first closes an open `/theme` or
 /// `/skin` selector and waits for any skin write in flight.
 pub fn update(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
+    let epoch = state.permissions_epoch;
+    let disconnected = matches!(
+        &message,
+        AppMessage::Link(LinkEvent::State(
+            LinkState::Reconnecting { .. } | LinkState::Closed | LinkState::Failed { .. }
+        ))
+    );
+    // Check before processing input as well as after a switch. A change of profile can
+    // arrive between the fresh read and its reply, before the new session is installed.
+    let mut closed = close_stale_rules(state, disconnected);
     let cards = choice::cards(state);
-    let effects = update_message(state, message);
+    let mut effects = update_message(state, message);
+    closed = closed.or_else(|| close_stale_rules(state, epoch != state.permissions_epoch));
+    if let Some(text) = closed {
+        effects.push(notice_lines(text));
+        effects.push(AppEffect::Redraw);
+    }
     let effects = choice::yield_to_card(state, cards.as_deref(), effects);
     choice::before_switch(state, effects)
+}
+
+fn rules_session(state: &AppState) -> Option<&str> {
+    state
+        .opened
+        .as_ref()
+        .filter(|_| !state.session_gone)
+        .map(|opened| opened.session_id.as_str())
+}
+
+fn close_stale_rules(state: &mut AppState, disconnected: bool) -> Option<&'static str> {
+    let view = state.permission_rules.view()?;
+    if disconnected || !view.belongs_to(&state.profile, rules_session(state)) {
+        return state.permission_rules.context_lost();
+    }
+    None
 }
 
 #[inline(never)]
@@ -8645,6 +8683,9 @@ pub(crate) fn permissions_reply(
 /// the standing yolo mode again, as a finished `/yolo` does. A call that was never sent changed
 /// nothing, so it reads nothing.
 pub(crate) fn permissions(state: &mut AppState, input: PermissionsInput) -> Vec<AppEffect> {
+    if let PermissionsInput::Rules(reply) = input {
+        return rules_effects(state.permission_rules.reply(reply));
+    }
     let current_profile = state.profile.clone();
     let current_epoch = state.permissions_epoch;
     reconcile_retained_permissions_reply(state, &current_profile, current_epoch, &input);
@@ -8720,9 +8761,33 @@ pub(crate) fn permissions(state: &mut AppState, input: PermissionsInput) -> Vec<
     effects
 }
 
+fn rules_effects(request: Option<RulesEffect>) -> Vec<AppEffect> {
+    let mut effects = vec![AppEffect::Redraw];
+    if let Some(request) = request {
+        effects.push(AppEffect::Permissions(PermissionsEffect::Rules(request)));
+    }
+    effects
+}
+
 /// `/permissions`: a parsed command goes to the reducer; anything else prints the usage line.
 fn permissions_command(state: &mut AppState, argument: &str) -> Vec<AppEffect> {
     match parse_permissions_command(argument) {
+        Ok(PermissionsCommand::Rules) => {
+            // Like /permissions log, this also cancels any pending /permissions off.
+            let _ = permissions(
+                state,
+                PermissionsInput::Command {
+                    command: PermissionsCommand::Rules,
+                    now: Instant::now(),
+                },
+            );
+            let session = rules_session(state).map(str::to_owned);
+            rules_effects(state.permission_rules.open(
+                &state.profile,
+                session.as_deref(),
+                state.remote_gateway,
+            ))
+        }
         Ok(PermissionsCommand::Log) => {
             let _ = permissions(
                 state,
@@ -8895,6 +8960,7 @@ fn user_action(state: &mut AppState, action: UserAction) -> Vec<AppEffect> {
         },
         UserAction::Configure(input) => configure_input(state, *input, None),
         UserAction::Settings(input) => settings_input(state, input, None),
+        UserAction::PermissionRules(key) => rules_effects(state.permission_rules.key(key)),
         UserAction::Doctor(key) => doctor_key(state, key),
         UserAction::Profiles(input) => profiles_input(state, input),
         UserAction::ProfilesLayout { width, page_size } => {
@@ -20587,7 +20653,11 @@ fn bind_link_services(state: &mut AppState, executor: &Executor) {
         });
     }
     state.command_service = Some(commands);
-    state.permissions_service = Some(Arc::new(PermissionsService::new(Arc::new(client.clone()))));
+    let mut permissions = PermissionsService::new(Arc::new(client.clone()));
+    if !state.remote_gateway {
+        permissions = permissions.with_home(state.hermes_home.clone());
+    }
+    state.permissions_service = Some(Arc::new(permissions));
     state.workspace_service = Some(Arc::new(WorkspaceService::new(MutationClient::new(
         client.clone(),
     ))));
@@ -20743,6 +20813,7 @@ fn run_permissions(state: &AppState, executor: &Executor, effect: PermissionsEff
 /// The reply to a permissions call that could not be sent.
 fn not_sent(effect: PermissionsEffect) -> Option<PermissionsInput> {
     Some(match effect {
+        PermissionsEffect::Rules(request) => PermissionsInput::Rules(request.unavailable()),
         PermissionsEffect::ReadProfileMode { generation } => PermissionsInput::ProfileModeRead {
             generation,
             result: Err(PermissionsFailure::NotSent),

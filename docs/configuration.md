@@ -743,6 +743,7 @@ ends, after a reconnect and after Hermes's `/yolo` or `/approvals`. A gateway st
 
 ```text
 /permissions                    show this session's setting, the profile's mode and the bypass
+/permissions rules              list saved rules and review removal of an allowed rule
 /permissions manual|smart|off   set the profile's mode, for every session of the profile
 /permissions session off        approvals off for this session only
 /permissions session default    this session follows the profile's mode again
@@ -753,6 +754,18 @@ ends, after a reconnect and after Hermes's `/yolo` or `/approvals`. A gateway st
 cancels. `/cd` shows the session's folder; `/cd <folder>` moves the session and keeps the
 conversation. `~` is your home, `~name` is refused, and a relative path starts from the session's
 folder. Talaria checks the folder exists; Hermes decides. `/cd` is refused while a turn runs: wait, or press Esc.
+
+`/permissions rules` reads the session profile's `command_allowlist` and `approvals.deny`
+through the local dashboard. Edit blocked rules in `/config`. Select an allowed rule with
+Up or Down and press `x` or Delete to review every exact match. Esc cancels. Enter in
+the review checks for changes, writes only `command_allowlist` if it still matches the
+reviewed list, then reads it back. See [Saved approval rules](terminal-ui.md#saved-approval-rules).
+
+Removal takes effect immediately for new approvals in every session of the profile.
+Each running session keeps any approval it already granted until that session ends.
+If another client adds an entry between the last comparison and the write, the write
+replaces that entry along with the list. The read-back cannot reveal the loss. Hermes
+asks again the next time a command would have used the lost entry.
 
 ## Doctor
 

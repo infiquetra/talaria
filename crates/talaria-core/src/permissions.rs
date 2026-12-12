@@ -11,9 +11,11 @@ use std::time::{Duration, Instant};
 use crate::commands::CommandOutcome;
 use crate::session::NoticeKind;
 
+pub mod permission_rules;
+
 /// The usage line shown for a `/permissions` line that does not parse.
 const USAGE: &str =
-    "Usage: /permissions [log | manual | smart | off | session off | session default]";
+    "Usage: /permissions [log | rules | manual | smart | off | session off | session default]";
 
 /// How long a first `/permissions off` stays open for its confirming repeat.
 const OFF_CONFIRM_WINDOW: Duration = Duration::from_secs(30);
@@ -91,6 +93,8 @@ pub enum PermissionsCommand {
     Show,
     /// Show the per-session approval provenance and mode log.
     Log,
+    /// Inspect saved rules and review removal of an allowed rule.
+    Rules,
     /// Set the profile's mode for every session of the profile.
     Profile(ApprovalMode),
     /// Approvals off for this session only.
@@ -106,6 +110,7 @@ pub fn parse_permissions_command(args: &str) -> Result<PermissionsCommand, Strin
     match words.as_slice() {
         [] => Ok(PermissionsCommand::Show),
         ["log"] => Ok(PermissionsCommand::Log),
+        words if permission_rules::is_rules(words) => Ok(PermissionsCommand::Rules),
         ["session", "off"] => Ok(PermissionsCommand::SessionOff),
         ["session", "default"] => Ok(PermissionsCommand::SessionDefault),
         [word] => ApprovalMode::parse(word)
@@ -184,6 +189,7 @@ pub struct PendingSessionCall {
 /// One input to the permissions reducer.
 #[derive(Clone, Debug, PartialEq)]
 pub enum PermissionsInput {
+    Rules(permission_rules::RulesReply),
     /// The connection opened; the profile mode is read again.
     ConnectionOpened,
     /// A session is now in front.
@@ -265,6 +271,7 @@ pub enum PermissionsInput {
 /// One effect the permissions reducer emits.
 #[derive(Clone, Debug, PartialEq)]
 pub enum PermissionsEffect {
+    Rules(permission_rules::RulesEffect),
     /// Read the profile's approval mode.
     ReadProfileMode {
         /// The generation of this read.
@@ -514,6 +521,8 @@ impl PermissionsState {
         effects: &mut Vec<PermissionsEffect>,
     ) {
         match input {
+            // Saved rules have their own state, including before the first session opens.
+            PermissionsInput::Rules(_) => {}
             PermissionsInput::ConnectionOpened => {
                 self.retire_connection();
                 self.off_confirm_until = None;
@@ -844,7 +853,7 @@ impl PermissionsState {
                 let text = self.show_text(key);
                 notice(effects, NoticeKind::System, text);
             }
-            PermissionsCommand::Log => {}
+            PermissionsCommand::Log | PermissionsCommand::Rules => {}
             PermissionsCommand::SessionOff => self.session_command(true, effects),
             PermissionsCommand::SessionDefault => self.session_command(false, effects),
             PermissionsCommand::Profile(mode) => self.profile_command(mode, now, effects),

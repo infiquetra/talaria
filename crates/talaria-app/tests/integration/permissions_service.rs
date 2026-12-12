@@ -700,6 +700,113 @@ mod permission_rules {
     }
 
     #[tokio::test]
+    async fn unauthorized_write_is_not_replayed_with_a_fresh_ticket() {
+        let mut session = Session::new().await;
+        session
+            .dashboard
+            .mock
+            .fail_status("PUT", ROUTE, 401, None)
+            .await;
+        session.review().await;
+        let result = session.confirm_once().await;
+        assert!(
+            result.contains("refused") && result.contains("unauthorized"),
+            "{result}"
+        );
+        session.dashboard.assert_saved(&ALLOWED).await;
+    }
+
+    #[tokio::test]
+    async fn reconnect_during_comparison_discards_the_pending_write() {
+        let mut session = Session::new().await;
+        session.review().await;
+        let check = session.next_request().await;
+        disconnect(&mut session.app);
+        session.send(AppMessage::Permissions(check)).await;
+        assert!(!session.is_open());
+        session.dashboard.assert_sequence(0, &["GET", "GET"]).await;
+    }
+
+    impl Session {
+        async fn next_request(&mut self) -> PermissionsInput {
+            use talaria_core::permissions::permission_rules::RulesKey;
+            let request = self.request(AppMessage::User(UserAction::PermissionRules(
+                RulesKey::Enter,
+            )));
+            self.service.execute(request).await.unwrap()
+        }
+
+        fn request(&mut self, message: AppMessage) -> PermissionsEffect {
+            update(&mut self.app, message)
+                .into_iter()
+                .find_map(|effect| match effect {
+                    AppEffect::Permissions(request) => Some(request),
+                    _ => None,
+                })
+                .unwrap()
+        }
+    }
+
+    fn disconnect(app: &mut AppState) -> Vec<String> {
+        let effects = update(
+            app,
+            AppMessage::Link(LinkEvent::State(LinkState::Reconnecting {
+                attempt: 1,
+                retry_in: Duration::from_secs(1),
+                reason: "fixture".into(),
+            })),
+        );
+        effects
+            .into_iter()
+            .flat_map(|effect| match effect {
+                AppEffect::CommitLines(lines) => lines,
+                _ => vec![],
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn reconnect_before_write_reply_reports_uncertainty_without_rule_text() {
+        let mut session = Session::new().await;
+        session.review().await;
+        let check = session.next_request().await;
+        let request = session.request(AppMessage::Permissions(check));
+        let read_back = Arc::new(tokio::sync::Notify::new());
+        let signal = read_back.clone();
+        session.dashboard.mock.set_route("GET", ROUTE, move |_| {
+            signal.notify_one();
+            (
+                200,
+                json!({"command_allowlist": KEPT, "approvals": {"deny": BLOCKED}}),
+            )
+        });
+        let (text, late) = {
+            let write = session.service.execute(request);
+            tokio::pin!(write);
+            // Interrupt as the mock receives the read-back, before consuming its reply.
+            let text = tokio::select! {
+                biased;
+                _ = read_back.notified() => disconnect(&mut session.app).join(" "),
+                _ = &mut write => panic!("write finished without reading back"),
+            };
+            (text, write.await.unwrap())
+        };
+        assert!(
+            text.contains("sent")
+                && text.contains("could not be confirmed")
+                && text.contains("/permissions rules")
+                && !text.contains("canary"),
+            "{text}"
+        );
+        session.send(AppMessage::Permissions(late)).await;
+        assert!(!session.is_open());
+        session
+            .dashboard
+            .assert_sequence(0, &["GET", "GET", "PUT", "GET"])
+            .await;
+    }
+
+    #[tokio::test]
     async fn lost_reply_is_unconfirmed_even_when_the_write_took_effect() {
         let mut session = Session::new().await;
         session

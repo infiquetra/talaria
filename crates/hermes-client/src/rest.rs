@@ -115,6 +115,7 @@ pub struct RestClient {
     authority: String,
     minter: Arc<dyn TicketMinter>,
     options: RestOptions,
+    retry_put: bool,
 }
 impl std::fmt::Debug for RestClient {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -154,7 +155,15 @@ impl RestClient {
             authority: authority.to_owned(),
             minter,
             options,
+            retry_put: true,
         })
+    }
+
+    /// For reviewed replacements, a second PUT would need a new comparison and confirmation.
+    #[must_use]
+    pub fn without_put_retry(mut self) -> Self {
+        self.retry_put = false;
+        self
     }
 
     pub async fn request(
@@ -206,7 +215,7 @@ impl RestClient {
     }
 
     /// Send one request and return the raw status and body, with the ticket it carried so a
-    /// caller can redact it. A 401 is retried once with a fresh ticket, as every request is.
+    /// caller can redact it. By default a 401 is retried once with a fresh ticket.
     pub(crate) async fn exchange(
         &self,
         method: Method,
@@ -241,7 +250,11 @@ impl RestClient {
                 let (status, bytes) = self
                     .attempt(method, path, body.as_deref(), ticket.as_ref(), sent.clone())
                     .await?;
-                if status == 401 && opts.ticket && attempt == 0 {
+                if status == 401
+                    && opts.ticket
+                    && attempt == 0
+                    && (method != Method::Put || self.retry_put)
+                {
                     continue;
                 }
                 return Ok((status, bytes));

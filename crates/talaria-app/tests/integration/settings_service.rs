@@ -682,6 +682,27 @@ async fn permission_rules_reads_leave_the_other_settings_profile_active() {
 }
 
 #[tokio::test]
+async fn permission_rules_refuse_extra_keys_or_non_string_writes() {
+    use rules_dashboard::{Dashboard, KEPT};
+
+    let dashboard = Dashboard::new().await;
+    for patch in [
+        json!({"command_allowlist": KEPT, "approvals": {"deny": []}}),
+        json!({"command_allowlist": [false]}),
+        json!({"approvals": {"deny": []}}),
+    ] {
+        assert_eq!(
+            dashboard
+                .settings
+                .write_profile_config("fixture", &patch)
+                .await,
+            Err(FailReason::BadData)
+        );
+    }
+    dashboard.assert_sequence(0, &[]).await;
+}
+
+#[tokio::test]
 async fn permission_rules_write_uses_its_own_ticket_and_only_the_allowlist() {
     use rules_dashboard::{Dashboard, KEPT};
 
