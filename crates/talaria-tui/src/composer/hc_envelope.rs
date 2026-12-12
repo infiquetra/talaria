@@ -115,15 +115,21 @@ mod tests {
 
     #[test]
     fn sanitizes_and_bounds_hostile_sender_labels() {
-        let sender = format!("t257\x07\x1b[31m\u{202e}{}", "z".repeat(1024));
-        let parsed =
-            parse_envelope(&format!(r#"<hc from="{sender}">plain body</hc>"#)).expect("parsed");
-        assert_eq!(parsed.body, "plain body");
-        assert!(parsed.sender.starts_with("t257"));
-        assert!(!parsed.sender.contains('\x07'));
-        assert!(!parsed.sender.contains('\x1b'));
-        assert!(!parsed.sender.contains('\u{202e}'));
-        assert_eq!(parsed.sender.chars().count(), MAX_SENDER_DISPLAY_CHARS);
-        assert!(parsed.sender.ends_with('\u{2026}'));
+        let suffix = "z".repeat(1024);
+        for control in (0..=u8::MAX).map(char::from).filter(|ch| ch.is_control()) {
+            let sender = format!("t257{control}\u{202e}{suffix}");
+            let envelope = format!(r#"<hc from="{sender}">plain body</hc>"#);
+            if matches!(control, '\r' | '\n') {
+                assert!(parse_envelope(&envelope).is_none());
+                continue;
+            }
+            let parsed = parse_envelope(&envelope).expect("parsed");
+            assert_eq!(parsed.body, "plain body");
+            assert!(parsed.sender.starts_with("t257"));
+            assert!(!parsed.sender.contains(char::is_control));
+            assert!(!parsed.sender.contains('\u{202e}'));
+            assert_eq!(parsed.sender.chars().count(), MAX_SENDER_DISPLAY_CHARS);
+            assert!(parsed.sender.ends_with('\u{2026}'));
+        }
     }
 }
