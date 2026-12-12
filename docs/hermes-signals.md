@@ -33,9 +33,9 @@ The client offers two subprotocols: `hermes-gateway-v1`, and `hermes-gateway-tic
 
 The handshake reads frames until it sees an event of type `gateway.ready` whose payload has `session_authority` set to true (`connect.rs:511`). Any other ready payload fails the handshake. Hermes writes that flag when the socket has an authority connection (`tui_gateway/ws.py:531` at Hermes v0.22.4; the v0.23.0 handler still sets the flag when the authority connection exists).
 
-Next, JSON-RPC id 1 calls the older method `client.capabilities` with `server_requests: true` (`connect.rs:531`). A timeout is treated as "no capabilities". Any other error fails the handshake.
+Next, when `GatewayReadyPayload.resumed_handshake` is `true` (Hermes v1.0.0), JSON-RPC id 1 calls canonical `client.hello` with `ClientHelloParams` carrying `capabilities` (`desktop_local: false`, `server_requests: true`) and decodes `SessionResumedResult.capabilities_result`. If `client.hello` answers JSON-RPC error `-32601` (method not found), Talaria falls back once to `client.capabilities` on id 2; any other `client.hello` error aborts the handshake. When `resumed_handshake` is absent or `false` (Hermes v0.23.x), JSON-RPC id 1 calls `client.capabilities` directly with `server_requests: true`, treating a timeout as "no capabilities".
 
-Then JSON-RPC id 2 calls the canonical method `runtime.describe` with an empty parameter object (`connect.rs:550`). A result that lacks `session_create` fails the handshake (`connect.rs:571`).
+Then the next JSON-RPC id (id 2 normally, or id 3 after a `-32601` fallback) calls the canonical method `runtime.describe` with an empty parameter object (`RuntimeDescribeResult`). Because neither `GatewayReadyPayload` nor `SessionResumedResult` in Hermes v1.0.0 carries authenticated `instance_id` or `profile_id`, Talaria keeps this second call and enforces `HandshakeError::IdentityChanged` unconditionally. A result that lacks `session_create` fails the handshake.
 
 That is the only `runtime.describe` on the normal open path. `ConnectionService::open` keeps the describe result from the handshake (`connection.rs:182`). A second call exists only on `open_with_dial`, which asks the link client for `runtime.describe` again after the link starts (`connection.rs:160`).
 
@@ -189,7 +189,7 @@ Talaria knows the name (`crates/hermes-contract/src/events.rs:258`). If a frame 
 
 The event describes a session of the older terminal server. It cannot name a session Talaria holds. The payload `session_id` is an eight-character runtime id. Talaria stores `local-` plus a sha256 (`hermes_state_keys.py:71` at Hermes v0.23.0). Those strings are not the same. The payload `stored_session_id` equals an id Talaria stores only if some other client passed that `local-...` id to the older `session.resume`. Talaria never does that, and without the older row the event is not emitted for the session Talaria attached.
 
-The bytes can still arrive, because broadcast writes every live socket. Talaria then drops the empty session id (`crates/talaria-app/src/app.rs:8954`).
+The bytes can still arrive, because broadcast writes every live socket. When a `session.reclaimed` frame names the open session (either on the envelope `session_id` or, on an empty-id broadcast, in `SessionReclaimedPayload.session_id`), Talaria settles any running turn and open prompts, preserves committed scrollback and the current draft, displays a system notice, and stops sending input to the unloaded worker. It does not silently re-attach or resubmit the draft; explicit follow-up input keeps the draft in the composer and requests session recovery. Frames naming another session leave foreground input unchanged.
 
 ### Cancelled approval
 

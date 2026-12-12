@@ -55,6 +55,7 @@ fn dispatch(state: &mut SessionState, intent: QueueIntent, ids: &mut dyn IdSourc
         QueueIntent::Move(direction) => move_row(state, direction, ids),
         QueueIntent::SteerText(text) => steer_text(state, text, ids),
         QueueIntent::SendDraftNow(text) => send_draft_now(state, &text, ids),
+        QueueIntent::Resume => resume(state),
     }
 }
 
@@ -323,7 +324,7 @@ fn send_now(state: &mut SessionState, ids: &mut dyn IdSource) -> Vec<Effect> {
     if !allowed(state, &row, Need::Replace) {
         return Vec::new();
     }
-    if state.queue.paused() {
+    if state.queue.unknown_head() {
         note(state, NoticeKind::System, notices::PAUSED.to_string());
         return Vec::new();
     }
@@ -393,6 +394,23 @@ fn steer_text(state: &mut SessionState, text: String, ids: &mut dyn IdSource) ->
         session_id: state.session_id.clone(),
         execution_generation,
         text,
+    }]
+}
+
+fn resume(state: &mut SessionState) -> Vec<Effect> {
+    if refuse_busy(state) || !state.queue.held() {
+        return Vec::new();
+    }
+    state.queue.in_flight = Some(InFlight {
+        action: QueueAction::Resume,
+        admission_id: None,
+        submission_id: None,
+        params_text: None,
+        retried: false,
+        awaiting_reconcile: false,
+    });
+    vec![Effect::ResumeQueue {
+        session_id: state.session_id.clone(),
     }]
 }
 

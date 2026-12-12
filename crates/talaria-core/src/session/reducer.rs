@@ -191,6 +191,7 @@ pub fn update(state: &mut SessionState, event: Event) -> Vec<Effect> {
         | Event::QueueCallRefused { .. }
         | Event::QueueCallUnknown { .. }
         | Event::SteerResult(_)
+        | Event::QueueResumed { .. }
         | Event::QueueReconcileDue { .. } => crate::queue::flow::on_event(state, &event),
         Event::HermesCommand { cell } => {
             state.hermes_command(cell.clone());
@@ -671,6 +672,12 @@ fn session(
         }
         "plugin.card" => {
             crate::session::injected::draw_plugin_card(state, payload["text"].as_str());
+        }
+        "session.reclaimed" => {
+            let target = nonblank(payload, "session_id");
+            if target.is_none_or(|id| id == state.session_id.as_str()) {
+                state.reclaim(nonblank(payload, "stored_session_id"));
+            }
         }
         _ if !unknown || hermes_contract::events::is_known_undrawn(name) => {}
         _ => {
