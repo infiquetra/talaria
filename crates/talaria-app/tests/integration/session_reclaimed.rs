@@ -858,6 +858,88 @@ fn unscoped_masked_request_survives_foreground_reclaim_and_session_switch() {
     );
 }
 
+fn send_now(state: &mut AppState) -> String {
+    use talaria_core::queue::QueueIntent;
+
+    let sent = update(
+        state,
+        AppMessage::ForegroundKey(UserAction::Queue(QueueIntent::SendDraftNow(DRAFT.into()))),
+    );
+    assert!(sent.iter().any(|effect| matches!(
+        effect, AppEffect::ClearSubmittedDraft(text) if text == DRAFT
+    )));
+    update(
+        state,
+        AppMessage::DraftSynced {
+            text: String::new(),
+            caret: 0,
+        },
+    );
+    sent.into_iter()
+        .find_map(|effect| match effect {
+            AppEffect::Send(Effect::SendPrompt { submission_id, .. }) => Some(submission_id),
+            _ => None,
+        })
+        .expect("Send Now submitted a prompt")
+}
+
+fn refused(submission_id: String, reason: &str) -> AppMessage {
+    AppMessage::SubmitDone {
+        submission_id,
+        outcome: talaria_app::sessions::ExecuteOutcome::Refused {
+            reason: reason.into(),
+        },
+    }
+}
+
+#[test]
+fn send_now_restores_a_stale_refusal_to_the_foreground_owner() {
+    let mut state = foreground(true);
+    let id = send_now(&mut state);
+    reclaim(&mut state, LIVE, STORED);
+    let effects = update(&mut state, refused(id, "session_reclaimed"));
+    assert!(
+        effects.iter().any(|effect| matches!(effect,
+            AppEffect::LoadDraft(text) | AppEffect::OfferDraft(text) if text == DRAFT
+        )),
+        "{effects:?}"
+    );
+    assert!(state.opened.as_ref().unwrap().state.reclaimed());
+}
+
+#[test]
+fn send_now_returns_a_refusal_only_to_the_submitting_profile() {
+    for stale in [false, true] {
+        let mut state = foreground(true);
+        let owner = state.profile.clone();
+        let id = send_now(&mut state);
+        if stale {
+            reclaim(&mut state, LIVE, STORED);
+        }
+        state.profile = "other-profile".into();
+        let open = || AppMessage::Opened {
+            opened: snapshot(LIVE, false),
+            notice: None,
+        };
+        update(&mut state, open());
+        let effects = update(&mut state, refused(id, "not_connected"));
+        assert!(state.draft.is_empty());
+        assert!(
+            !effects
+                .iter()
+                .any(|e| matches!(e, AppEffect::LoadDraft(_) | AppEffect::OfferDraft(_)))
+        );
+        state.profile = owner;
+        let restored = update(&mut state, open());
+        assert!(
+            restored.iter().any(|e| matches!(e,
+                AppEffect::LoadDraft(text) | AppEffect::OfferDraft(text) if text == DRAFT
+            )),
+            "stale={stale}: {restored:?}"
+        );
+    }
+}
+
 #[test]
 fn refused_submit_after_cross_profile_switch_returns_draft_to_its_owner() {
     use talaria_app::sessions::ExecuteOutcome;

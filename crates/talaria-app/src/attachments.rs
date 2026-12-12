@@ -732,55 +732,34 @@ impl AttachmentsState {
         }
     }
 
+    /// Check either the visible draft or the text saved after expanding its chips.
+    pub(crate) fn check_references(&self, text: &str) -> Result<(), String> {
+        if file_reference_is_credential(
+            text,
+            &self.workspace,
+            &self.home,
+            self.remote,
+            self.gateway_home.as_deref(),
+            &self.gateway_hermes_homes,
+        ) {
+            return Err(CREDENTIAL_FILE.to_owned());
+        }
+        Ok(())
+    }
+
     /// Expand the text for a submission route that does not carry attachment metadata.
     pub fn expand_pastes<'a>(&self, draft: &'a str) -> Result<Cow<'a, str>, String> {
-        if file_reference_is_credential(
-            draft,
-            &self.workspace,
-            &self.home,
-            self.remote,
-            self.gateway_home.as_deref(),
-            &self.gateway_hermes_homes,
-        ) {
-            return Err(CREDENTIAL_FILE.to_owned());
-        }
+        self.check_references(draft)?;
         let expanded = self.chips.expand_pastes(draft).map_err(expand_notice)?;
-        if file_reference_is_credential(
-            &expanded,
-            &self.workspace,
-            &self.home,
-            self.remote,
-            self.gateway_home.as_deref(),
-            &self.gateway_hermes_homes,
-        ) {
-            return Err(CREDENTIAL_FILE.to_owned());
-        }
+        self.check_references(&expanded)?;
         Ok(expanded)
     }
 
     /// Expand the draft. The error is the notice and the draft stays.
     pub fn on_submit(&mut self, draft: &str) -> Result<Expanded, String> {
-        if file_reference_is_credential(
-            draft,
-            &self.workspace,
-            &self.home,
-            self.remote,
-            self.gateway_home.as_deref(),
-            &self.gateway_hermes_homes,
-        ) {
-            return Err(CREDENTIAL_FILE.to_owned());
-        }
+        self.check_references(draft)?;
         let expanded = self.chips.expand(draft).map_err(expand_notice)?;
-        if file_reference_is_credential(
-            &expanded.text,
-            &self.workspace,
-            &self.home,
-            self.remote,
-            self.gateway_home.as_deref(),
-            &self.gateway_hermes_homes,
-        ) {
-            return Err(CREDENTIAL_FILE.to_owned());
-        }
+        self.check_references(&expanded.text)?;
         self.mention.close();
         self.pending_drops = 0;
         self.clipboard_busy = false;
@@ -1408,33 +1387,25 @@ fn home_credential(path: &Path, home: &Path, follow_symlinks: bool) -> bool {
         })
 }
 
-fn has_at_least_two_normal_components(path: &Path) -> bool {
-    path.components()
-        .filter(|component| matches!(component, std::path::Component::Normal(_)))
-        .count()
-        >= 2
-}
-
 /// Derive `(gateway_hermes_homes, gateway_home)` from an absolute `runtime.describe` profile path.
 ///
-/// Always includes the normalized absolute `profile_id` when it has at least two normal components
-/// (so `/` or `/tmp` is never treated as a Hermes home), plus the parent home when the path ends
-/// in `profiles/<name>` and that parent also has at least two normal components.
+/// Protect the advertised directory and the home above `profiles/<name>`, excluding the
+/// filesystem root itself.
 fn derive_gateway_homes(profile_id: &str) -> (Vec<PathBuf>, Option<PathBuf>) {
     let path = Path::new(profile_id.trim());
     if !path.is_absolute() {
         return (Vec::new(), None);
     }
     let normalized = normalize_path(path);
-    let mut homes = Vec::new();
-    if has_at_least_two_normal_components(&normalized) {
-        homes.push(normalized.clone());
+    if normalized.file_name().is_none() {
+        return (Vec::new(), None);
     }
+    let mut homes = vec![normalized.clone()];
     let mut hermes_root = normalized.as_path();
     if let Some(profiles_dir) = normalized.parent()
         && profiles_dir.file_name().and_then(|name| name.to_str()) == Some("profiles")
         && let Some(parent_home) = profiles_dir.parent()
-        && has_at_least_two_normal_components(parent_home)
+        && parent_home.file_name().is_some()
     {
         homes.push(parent_home.to_path_buf());
         hermes_root = parent_home;

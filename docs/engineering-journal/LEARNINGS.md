@@ -2,6 +2,24 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-11 — Check session ownership and remote paths again before sending
+
+**Evidence.** The replay and side request tests in
+[`app.rs`](../../crates/talaria-app/src/app.rs) deliver a reclaim before the application
+sees it or before a scheduled task runs. The [Send Now tests](../../crates/talaria-app/tests/integration/session_reclaimed.rs#L896)
+follow refused drafts across a profile change. The [remote attachment tests](../../crates/talaria-app/tests/integration/attachments_service.rs#L1807)
+cover a home directly under the root and a pasted reference held through startup.
+
+**Mechanism.** The link can learn that Hermes unloaded a session while an older replay gap is
+still waiting in the application inbox. Automatic recovery and side requests check the shared
+fence again when they run. Only a successful explicit resume can lift it. Send Now keeps the
+original draft with its submission, profile and session so a refusal can return it even after
+the queue changes. At startup the gateway can supply a home and workspace after the user types.
+Talaria checks both the held draft and its expanded text against those paths before dispatch.
+
+**Generalizable rule.** Keep the original input with its owner until settlement and recheck any
+conditions that can change while work waits.
+
 ## 2026-12-11 — Keep `runtime.describe` after `client.hello` and disable local symlink resolution on remote `@file` checks
 
 **Evidence.** Wiring Hermes v1.0.0 `client.hello` in

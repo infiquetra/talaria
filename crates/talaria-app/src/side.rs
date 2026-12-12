@@ -4,6 +4,7 @@
 //! so every `CallError` can be checked without a server.
 
 use hermes_client::Client;
+use hermes_client::liveness::ReclaimFence;
 use hermes_client::rpc::{CallError, RpcError};
 use hermes_contract::methods::{canonical, legacy};
 use hermes_contract::schemas::{
@@ -17,6 +18,7 @@ use crate::child_flight::{Stream, record_streams};
 /// Runs the two side effects through the link's one client.
 pub struct SideService {
     client: Client,
+    reclaim_fence: ReclaimFence,
 }
 
 impl SideService {
@@ -25,7 +27,15 @@ impl SideService {
     /// Why this constructor exists instead of building the client inside:
     /// tests must hand the service a client attached to the mock gateway.
     pub fn new(client: Client) -> Self {
-        Self { client }
+        Self {
+            client,
+            reclaim_fence: ReclaimFence::default(),
+        }
+    }
+
+    pub(crate) fn with_reclaim_fence(mut self, fence: ReclaimFence) -> Self {
+        self.reclaim_fence = fence;
+        self
     }
 
     /// Run one side effect and return the events to feed back. Other effects return nothing.
@@ -45,6 +55,9 @@ impl SideService {
                     command,
                     profile: None,
                 };
+                if self.reclaim_fence.is_fenced(session_id.as_str()) {
+                    return vec![shell_not_sent(request_id)];
+                }
                 let result = self
                     .client
                     .call::<canonical::shell_exec::Marker>(params)
@@ -67,6 +80,9 @@ impl SideService {
                     text: question,
                     profile: None,
                 };
+                if self.reclaim_fence.is_fenced(session_id.as_str()) {
+                    return vec![question_not_sent(request_id)];
+                }
                 let result = self.client.call::<legacy::prompt_btw::Marker>(params).await;
                 vec![side_reply_event(request_id, result, now_ms())]
             }
@@ -122,22 +138,46 @@ fn record_shell_response(
     record_streams(&writer, event, stdout, stderr);
 }
 
-/// The events for a side effect that could not be sent because no client is held.
+/// Identify the submitted draft and whether the request failed before handoff.
+pub(crate) fn completion(event: &Event) -> Option<(RequestId, bool)> {
+    match event {
+        Event::ShellFinished {
+            request_id,
+            outcome,
+            ..
+        } => Some((*request_id, matches!(outcome, ShellOutcome::NotSent { .. }))),
+        Event::SideNotSent { request_id, .. } => Some((*request_id, true)),
+        Event::SideAccepted { request_id, .. }
+        | Event::SideRefused { request_id, .. }
+        | Event::SideUnknown { request_id } => Some((*request_id, false)),
+        _ => None,
+    }
+}
+
+/// The events for a side effect without a connected session.
 #[must_use]
 pub fn not_sent(effect: &Effect) -> Vec<Event> {
     match effect {
-        Effect::RunShell { request_id, .. } => vec![Event::ShellFinished {
-            request_id: *request_id,
-            outcome: ShellOutcome::NotSent {
-                not_connected: true,
-            },
-            duration_ms: 0,
-        }],
-        Effect::AskSide { request_id, .. } => vec![Event::SideNotSent {
-            request_id: *request_id,
-            not_connected: true,
-        }],
+        Effect::RunShell { request_id, .. } => vec![shell_not_sent(*request_id)],
+        Effect::AskSide { request_id, .. } => vec![question_not_sent(*request_id)],
         _ => Vec::new(),
+    }
+}
+
+fn shell_not_sent(request_id: RequestId) -> Event {
+    Event::ShellFinished {
+        request_id,
+        outcome: ShellOutcome::NotSent {
+            not_connected: true,
+        },
+        duration_ms: 0,
+    }
+}
+
+fn question_not_sent(request_id: RequestId) -> Event {
+    Event::SideNotSent {
+        request_id,
+        not_connected: true,
     }
 }
 

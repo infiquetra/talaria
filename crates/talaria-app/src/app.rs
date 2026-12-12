@@ -1181,6 +1181,8 @@ pub struct AppState {
     attachment_home: PathBuf,
     attachment_folder: PathBuf,
     submitted_attachments: BTreeMap<String, (RowKey, SubmittedAttachments)>,
+    /// Original input, before removing the command prefix or expanding paste labels.
+    side_drafts: BTreeMap<(RowKey, talaria_core::side::RequestId), SubmittedAttachments>,
     held_attachments: VecDeque<SubmittedAttachments>,
     failed_attachments: VecDeque<(RowKey, SubmittedAttachments, bool)>,
     /// The fleet service of an interactive launch, once the first frame is drawn.
@@ -1232,6 +1234,25 @@ pub struct AppState {
 struct SubmittedAttachments {
     expanded: Expanded,
     media: Vec<Chip>,
+}
+
+impl SubmittedAttachments {
+    /// Keep the visible draft for routes that send only text, including expanded pastes.
+    fn text_only(
+        chips: &mut talaria_core::attachments::ChipStore,
+        display: String,
+        text: &str,
+    ) -> Self {
+        Self {
+            media: chips.take_draft_payloads(&display),
+            expanded: Expanded {
+                display,
+                text: text.to_owned(),
+                attachments: Vec::new(),
+                reference_count: talaria_core::attachments::count_references(text),
+            },
+        }
+    }
 }
 
 impl AppState {
@@ -1512,6 +1533,7 @@ impl AppState {
             review_repos: Vec::new(),
             fleet_clock: 0.0,
             submitted_attachments: BTreeMap::new(),
+            side_drafts: BTreeMap::new(),
             held_attachments: VecDeque::new(),
             failed_attachments: VecDeque::new(),
             automation: AutomationState::default(),
@@ -1926,7 +1948,7 @@ impl AppState {
     /// callers that open the session themselves, such as tests of the fleet overlay.
     #[doc(hidden)]
     pub fn set_session_service(&mut self, service: SessionService, link: Link) {
-        self.service = Some(service);
+        self.service = Some(service.with_reclaim_fence(link.reclaim_fence()));
         self.link = Some(link);
     }
 
@@ -5005,6 +5027,19 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
         }
         AppMessage::SideDone { key, events } => {
             let mut effects = Vec::new();
+            for event in &events {
+                if let Some((request_id, not_sent)) = side::completion(event)
+                    && let Some(draft) = state.side_drafts.remove(&(key.clone(), request_id))
+                    && not_sent
+                {
+                    state
+                        .failed_attachments
+                        .push_back((key.clone(), draft, false));
+                    if is_open_row(state, &key) {
+                        effects.extend(restore_failed_attachments(state));
+                    }
+                }
+            }
             if foreground_row(state).as_ref() == Some(&key) {
                 for event in events {
                     effects.extend(reduce(state, event));
@@ -11556,9 +11591,29 @@ fn queue_intent(state: &mut AppState, mut intent: QueueIntent) -> Vec<AppEffect>
     let produced = update_queue(&mut opened.state, intent, &mut ids);
     let accepted = produced
         .iter()
-        .any(|effect| matches!(effect, Effect::SendPrompt { .. } | Effect::Steer { .. }));
+        .find(|effect| matches!(effect, Effect::SendPrompt { .. } | Effect::Steer { .. }));
+    let clear = draft.filter(|_| accepted.is_some());
+    // Send Now bypasses send_expanded. Its draft must survive a reclaim or profile switch
+    // even when the queue no longer has the original submission.
+    if let (
+        Some(display),
+        Some(Effect::SendPrompt {
+            submission_id,
+            session_id,
+            text,
+            ..
+        }),
+    ) = (&clear, accepted)
+    {
+        let owner = session_owner_row(state, session_id.as_str());
+        let payload =
+            SubmittedAttachments::text_only(&mut state.attachments.chips, display.clone(), text);
+        state
+            .submitted_attachments
+            .insert(submission_id.clone(), (owner, payload));
+    }
     let mut effects = route(state, produced, None);
-    if accepted && let Some(text) = draft {
+    if let Some(text) = clear {
         effects.push(AppEffect::ClearSubmittedDraft(text));
     }
     effects
@@ -11659,9 +11714,9 @@ fn local_notice(state: &mut AppState, event: Event, text: &str, draft: String) -
 
 /// A command or side question needs a session. Without one nothing is sent and the draft stays.
 fn side_request(state: &mut AppState, draft: String, event: Event) -> Vec<AppEffect> {
-    if state.opened.is_none() {
+    let Some(owner) = foreground_row(state) else {
         return vec![notice_lines(NO_SESSION_NOTICE), AppEffect::LoadDraft(draft)];
-    }
+    };
     if let Some(session_id) = reclaimed_foreground(state) {
         let mut effects = vec![AppEffect::LoadDraft(draft)];
         if let Some(recover) = request_reclaimed_recovery(state, session_id) {
@@ -11669,7 +11724,31 @@ fn side_request(state: &mut AppState, draft: String, event: Event) -> Vec<AppEff
         }
         return effects;
     }
-    reduce(state, event)
+    if active_reclaim_fence(state).is_some_and(|fence| fence.is_fenced(&owner.session_id)) {
+        return vec![AppEffect::LoadDraft(draft)];
+    }
+    let effects = reduce(state, event);
+    if let Some((request_id, text)) = effects.iter().find_map(|effect| match effect {
+        AppEffect::Side {
+            effect:
+                Effect::RunShell {
+                    request_id,
+                    command: text,
+                    ..
+                }
+                | Effect::AskSide {
+                    request_id,
+                    question: text,
+                    ..
+                },
+            ..
+        } => Some((*request_id, text)),
+        _ => None,
+    }) {
+        let payload = SubmittedAttachments::text_only(&mut state.attachments.chips, draft, text);
+        state.side_drafts.insert((owner, request_id), payload);
+    }
+    effects
 }
 
 fn active_attachment_workspace(state: &AppState) -> PathBuf {
@@ -11703,6 +11782,7 @@ fn send_text(state: &mut AppState, text: String) -> Vec<AppEffect> {
         Err(notice) => return vec![notice_lines(&notice), AppEffect::LoadDraft(text)],
     };
     let media = state.attachments.chips.take_draft_payloads(&text);
+    clear_submitted_draft(state);
     send_expanded(state, SubmittedAttachments { expanded, media })
 }
 
@@ -11722,7 +11802,6 @@ fn send_expanded(state: &mut AppState, payload: SubmittedAttachments) -> Vec<App
     state
         .submitted_attachments
         .insert(submission_id.clone(), (owner, payload));
-    clear_submitted_draft(state);
     let mut effects = reduce(
         state,
         Event::Submit {
@@ -12714,6 +12793,8 @@ fn link_event(state: &mut AppState, event: LinkEvent) -> Vec<AppEffect> {
             if (is_open_session(state, &gap.session_id)
                 || retained_key(state, &gap.session_id).is_some())
                 && !is_session_reclaimed(state, Some(&gap.session_id))
+                && !active_reclaim_fence(state)
+                    .is_some_and(|fence| fence.is_fenced(&gap.session_id))
             {
                 let owner = session_owner_row(state, &gap.session_id);
                 let ticket = state.issue_ticket(owner.clone(), OpKind::Recover { explicit: false });
@@ -13173,7 +13254,26 @@ fn opened_session(
     {
         effects.push(notice_lines(&text));
     }
+    state
+        .attachments
+        .set_workspace(active_attachment_workspace(state));
     while let Some(text) = state.held.pop_front() {
+        // The gateway's homes and the session workspace may have been unknown at submission.
+        let held_payload = state
+            .held_attachments
+            .pop_front_if(|payload| payload.expanded.display == text);
+        let request = held_payload
+            .as_ref()
+            .map_or(text.as_str(), |payload| payload.expanded.text.as_str());
+        if let Err(notice) = state
+            .attachments
+            .check_references(&text)
+            .and_then(|()| state.attachments.check_references(request))
+        {
+            effects.push(notice_lines(&notice));
+            effects.extend(return_held_prompt(state, text, held_payload));
+            continue;
+        }
         if let Some(session) = state
             .opened
             .as_ref()
@@ -13185,16 +13285,7 @@ fn opened_session(
                 continue;
             }
             hivecode_note_conversation(state, &session);
-            let held_payload = state
-                .held_attachments
-                .front()
-                .filter(|payload| payload.expanded.display == text);
-            let request =
-                held_payload.map_or(text.as_str(), |payload| payload.expanded.text.as_str());
             if let Some(mut actions) = intercept_hivecode(state, &session, &text, request) {
-                if held_payload.is_some() {
-                    state.held_attachments.pop_front();
-                }
                 bind_hivecode_plan(state, &mut actions);
                 effects.extend(apply_hivecode(state, actions, false));
                 continue;
@@ -13205,18 +13296,10 @@ fn opened_session(
             && let Some(warning) = agent.first_send_warning(&mut state.workflow_agent_warned)
         {
             effects.push(notice_lines(&warning));
-            effects.extend(return_held_prompt(state, text));
+            effects.extend(return_held_prompt(state, text, held_payload));
             continue;
         }
-        if state
-            .held_attachments
-            .front()
-            .is_some_and(|payload| payload.expanded.display == text)
-        {
-            let payload = state
-                .held_attachments
-                .pop_front()
-                .expect("checked held payload");
+        if let Some(payload) = held_payload {
             effects.extend(send_expanded(state, payload));
         } else {
             effects.extend(send_text(state, text));
@@ -13227,30 +13310,20 @@ fn opened_session(
 
 /// Put a held prompt back in the composer, with its attachments, ahead of anything typed
 /// since.
-fn return_held_prompt(state: &mut AppState, text: String) -> Vec<AppEffect> {
-    let display = if state
-        .held_attachments
-        .front()
-        .is_some_and(|payload| payload.expanded.display == text)
-    {
-        let payload = state
-            .held_attachments
-            .pop_front()
-            .expect("checked held payload");
+fn return_held_prompt(
+    state: &mut AppState,
+    text: String,
+    payload: Option<SubmittedAttachments>,
+) -> Vec<AppEffect> {
+    if let Some(payload) = payload {
         state.attachments.chips.restore_payloads(payload.media);
-        state
-            .attachments
-            .chips
-            .restore_pastes(&payload.expanded.display);
-        payload.expanded.display
-    } else {
-        text
-    };
+    }
     state.draft = if state.draft.is_empty() {
-        display
+        text
     } else {
-        format!("{display}\n{}", state.draft)
+        format!("{text}\n{}", state.draft)
     };
+    state.attachments.chips.restore_pastes(&state.draft);
     state.caret = state.draft.len();
     state.attachment_epoch = state.attachment_epoch.wrapping_add(1);
     vec![AppEffect::LoadDraft(state.draft.clone())]
@@ -14365,6 +14438,29 @@ mod attachment_tests {
             assert!(effects.iter().any(|effect| matches!(effect,
                 AppEffect::ClearSubmittedDraft(text) if text == &draft
             )));
+            if !steer {
+                let id = effects
+                    .into_iter()
+                    .find_map(|effect| match effect {
+                        AppEffect::Send(Effect::SendPrompt { submission_id, .. }) => {
+                            Some(submission_id)
+                        }
+                        _ => None,
+                    })
+                    .unwrap();
+                let _ = submit_done(
+                    &mut state,
+                    id,
+                    ExecuteOutcome::Refused {
+                        reason: "not_connected".into(),
+                    },
+                );
+                assert_eq!(state.draft, draft);
+                assert_eq!(
+                    state.attachments.chips.expand_pastes(&draft).unwrap(),
+                    paste
+                );
+            }
         }
     }
 
@@ -16126,6 +16222,7 @@ fn apply<S: Screen>(
                 ..
             })
             | AppMessage::AttachmentResult { .. }
+            | AppMessage::SideDone { .. }
             | AppMessage::SubmitDone { .. }
     ) && let Some((text, caret)) = screen.flush_draft()
         && (text != state.draft || caret != state.caret)
@@ -17333,6 +17430,7 @@ fn apply<S: Screen>(
                 });
             }
             AppEffect::Side { key, effect } => {
+                let fence = active_reclaim_fence(state);
                 let client = state
                     .service
                     .as_ref()
@@ -17343,6 +17441,7 @@ fn apply<S: Screen>(
                     let events = match client {
                         Some(client) => {
                             SideService::new(client)
+                                .with_reclaim_fence(fence.unwrap_or_default())
                                 .execute(effect, move || clock_ms(started))
                                 .await
                         }
@@ -17759,10 +17858,16 @@ fn apply<S: Screen>(
                     continue;
                 };
                 executor.send_later(async move {
-                    AppMessage::RecoveryDone {
-                        ticket,
-                        result: service.recover(gap).await,
-                    }
+                    let result = if matches!(ticket.kind, OpKind::Recover { explicit: true }) {
+                        service
+                            .open(SessionRequest::ById {
+                                session_id: gap.session_id,
+                            })
+                            .await
+                    } else {
+                        service.recover(gap).await
+                    };
+                    AppMessage::RecoveryDone { ticket, result }
                 });
             }
             AppEffect::Quit => state.quitting = true,
@@ -18571,7 +18676,11 @@ fn provider_failed(
 }
 
 /// Take the opened session's handles into the state and start forwarding link events.
-fn install(state: &mut AppState, ready: Ready, executor: &Executor) -> AppMessage {
+fn install(
+    state: &mut AppState,
+    ready: Ready,
+    executor: &Executor,
+) -> (AppMessage, AppearanceChange) {
     let Ready {
         connection,
         service,
@@ -18597,7 +18706,7 @@ fn install(state: &mut AppState, ready: Ready, executor: &Executor) -> AppMessag
         .skin
         .as_ref()
         .and_then(|skin| serde_json::to_value(skin).ok());
-    state.appearance.update(AppearanceInput::Handshake {
+    let appearance = state.appearance.update(AppearanceInput::Handshake {
         ready: None,
         describe: skin,
     });
@@ -18631,7 +18740,7 @@ fn install(state: &mut AppState, ready: Ready, executor: &Executor) -> AppMessag
         executor.sender.clone(),
         inbound,
     );
-    AppMessage::Opened { opened, notice }
+    (AppMessage::Opened { opened, notice }, appearance)
 }
 
 /// Drop what the memory and connectors views hold about the profile Talaria is leaving.
@@ -20125,8 +20234,10 @@ async fn run_inner<S: Screen>(
                 pending = None;
                 match joined {
                     Ok(Ok(ready)) => {
-                        let message = install(&mut state, ready, &executor);
-                        screen.appearance_changed(&state.appearance.view());
+                        let (message, appearance) = install(&mut state, ready, &executor);
+                        if appearance != AppearanceChange::Unchanged {
+                            screen.appearance_changed(&state.appearance.view());
+                        }
                         redraw |= apply(&mut state, message, screen, &executor);
                     }
                     Ok(Err(failure)) => break Ending::Failed(failure),
@@ -27628,6 +27739,187 @@ mod reclaim_r3_tests {
             pause_first_resume,
             release_first_resume,
         )
+    }
+
+    fn replay_gap() -> AppMessage {
+        AppMessage::Link(LinkEvent::Gap(hermes_client::replay::ReplayGap {
+            session_id: "live-1".into(),
+            reason: hermes_client::replay::GapReason::SeqJump,
+            latest_seq: Some(10),
+            replay_epoch: Some("epoch-1".into()),
+        }))
+    }
+
+    #[tokio::test]
+    async fn older_replay_gap_cannot_resume_after_empty_envelope_reclaim() {
+        let (link, mut rx, seen, _, _, send_reclaim, _, release_resume) =
+            start_fence_test_link("live-1").await;
+        let fence = link.reclaim_fence();
+        let mut state = opened_state("live-1");
+        state.set_session_service(SessionService::with_client("gap", link.client()), link);
+        let gap = replay_gap();
+        send_reclaim.notify_one();
+        let broadcast = tokio::time::timeout(Duration::from_secs(3), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            matches!(&broadcast, LinkEvent::Inbound { item: Inbound::Event(event), .. }
+            if event.raw["session_id"] == "" && event.raw["type"] == "session.reclaimed")
+        );
+        assert!(fence.is_fenced("live-1"));
+        let effects = update(&mut state, gap);
+        assert!(!effects.iter().any(|e| matches!(e, AppEffect::Recover(_))));
+        assert!(state.recoveries.is_empty());
+        assert!(seen.lock().unwrap().is_empty());
+
+        // Only the user's next attempt may recover the session.
+        update(&mut state, AppMessage::Link(broadcast));
+        let (tx, mut replies) = mpsc::unbounded_channel();
+        let executor = Executor::new(tx);
+        release_resume.notify_one();
+        apply(
+            &mut state,
+            AppMessage::User(UserAction::Submit("resume".into())),
+            &mut SilentScreen,
+            &executor,
+        );
+        let done = tokio::time::timeout(Duration::from_secs(3), replies.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(
+            done,
+            AppMessage::RecoveryDone { result: Ok(_), .. }
+        ));
+        assert!(!fence.is_fenced("live-1"));
+        assert_eq!(seen.lock().unwrap()[0].0, "session.resume");
+    }
+
+    #[tokio::test]
+    async fn automatic_recovery_rechecks_the_fence_when_the_task_runs() {
+        let (link, _rx, seen, _, _, _, _, release_resume) = start_fence_test_link("live-1").await;
+        let fence = link.reclaim_fence();
+        let mut state = opened_state("live-1");
+        state.set_session_service(SessionService::with_client("gap", link.client()), link);
+        let (tx, mut replies) = mpsc::unbounded_channel();
+        let executor = Executor::new(tx);
+        apply(&mut state, replay_gap(), &mut SilentScreen, &executor);
+        // The spawned task cannot run until this single-threaded test yields.
+        fence.note_reclaimed("live-1");
+        release_resume.notify_one();
+        let done = tokio::time::timeout(Duration::from_secs(3), replies.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            matches!(&done, AppMessage::RecoveryDone { result: Err(OpenError::Refused { reason }), .. }
+            if reason == "session_reclaimed")
+        );
+        update(&mut state, done);
+        assert!(state.recoveries.is_empty());
+        assert!(fence.is_fenced("live-1"));
+        assert!(seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn side_inputs_preserve_the_draft_when_only_the_link_saw_reclaim() {
+        let (link, _rx, seen, ..) = start_fence_test_link("live-1").await;
+        let fence = link.reclaim_fence();
+        let mut state = opened_state("live-1");
+        state.set_session_service(SessionService::with_client("side", link.client()), link);
+        fence.note_reclaimed("live-1");
+        for draft in ["/btw  a question", "!echo fixture"] {
+            let effects = update(
+                &mut state,
+                AppMessage::User(UserAction::Submit(draft.into())),
+            );
+            assert!(
+                effects
+                    .iter()
+                    .any(|e| matches!(e, AppEffect::LoadDraft(text) if text == draft))
+            );
+            assert!(
+                !effects
+                    .iter()
+                    .any(|e| matches!(e, AppEffect::Side { .. } | AppEffect::Recover(_)))
+            );
+        }
+        assert!(
+            state
+                .opened
+                .as_ref()
+                .unwrap()
+                .state
+                .side()
+                .pending
+                .is_empty()
+        );
+        assert!(seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn side_tasks_refuse_reclaim_between_scheduling_and_dispatch() {
+        for draft in ["/btw  a question", "!echo fixture"] {
+            let (link, _rx, seen, ..) = start_fence_test_link("live-1").await;
+            let fence = link.reclaim_fence();
+            let mut state = opened_state("live-1");
+            state.set_session_service(SessionService::with_client("side", link.client()), link);
+            let (tx, mut replies) = mpsc::unbounded_channel();
+            let executor = Executor::new(tx);
+            apply(
+                &mut state,
+                AppMessage::User(UserAction::Submit(draft.into())),
+                &mut SilentScreen,
+                &executor,
+            );
+            fence.note_reclaimed("live-1");
+            let done = tokio::time::timeout(Duration::from_secs(3), replies.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            let newer_draft = draft.starts_with('!');
+            if newer_draft {
+                update(
+                    &mut state,
+                    AppMessage::DraftSynced {
+                        text: "new".into(),
+                        caret: 3,
+                    },
+                );
+            }
+            let mut effects = update(&mut state, done);
+            assert!(seen.lock().unwrap().is_empty(), "{draft}");
+            if newer_draft {
+                assert_eq!(state.draft, "new");
+                assert!(!effects.iter().any(|e| matches!(e, AppEffect::LoadDraft(_))));
+                effects = update(
+                    &mut state,
+                    AppMessage::User(UserAction::DraftEdited {
+                        text: String::new(),
+                        caret: 0,
+                        typed: true,
+                        recalled: false,
+                        now: Instant::now(),
+                    }),
+                );
+            }
+            assert!(
+                state
+                    .opened
+                    .as_ref()
+                    .unwrap()
+                    .state
+                    .side()
+                    .pending
+                    .is_empty()
+            );
+            assert!(
+                effects
+                    .iter()
+                    .any(|e| matches!(e, AppEffect::LoadDraft(text) if text == draft))
+            );
+        }
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

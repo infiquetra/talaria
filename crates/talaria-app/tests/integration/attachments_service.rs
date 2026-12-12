@@ -1804,6 +1804,102 @@ mod remote_mentions {
     }
 
     #[test]
+    fn remote_single_component_home_blocks_completion_and_submit_but_not_siblings() {
+        for (profile, path, blocked) in [
+            ("/mount", "/mount/notes.md", true),
+            ("/mount/profiles/work", "/mount/notes.md", true),
+            (
+                "/mount/profiles/work",
+                "/mount/profiles/work/notes.md",
+                true,
+            ),
+            ("/mount", "/mounts/notes.md", false),
+            ("/", "/work/notes.md", false),
+            ("/profiles/work", "/work/notes.md", false),
+        ] {
+            let mut state = opened(Path::new("/home/client"), Path::new("/work"), true);
+            state.attachments.set_gateway_profile_id(profile);
+            let completed = answer_query(&mut state, path);
+            assert_eq!(has_refusal(&completed), blocked, "{profile} {path}");
+            assert_eq!(
+                completed.iter().any(|effect| matches!(
+                    effect,
+                    AppEffect::Attachment(AttachmentEffect::EditDraft { .. })
+                )),
+                !blocked
+            );
+            let sent = update(
+                &mut state,
+                AppMessage::User(UserAction::Submit(format!("@file:{path}"))),
+            );
+            assert_eq!(has_refusal(&sent), blocked, "{profile} {path}");
+            assert_eq!(
+                sent.iter()
+                    .any(|effect| matches!(effect, AppEffect::Send(_))),
+                !blocked
+            );
+        }
+    }
+
+    #[test]
+    fn held_remote_prompt_rechecks_text_and_expansion_and_returns_attachments() {
+        use talaria_core::session::SessionId;
+
+        for pasted in [false, true] {
+            let mut state = AppState::new("held-reference");
+            state.attached_to_remote_gateway();
+            let mut snapshot: hermes_contract::schemas::CanonicalSnapshot =
+                serde_json::from_str(include_str!("../data/running_turn.json")).unwrap();
+            snapshot.info.cwd = Some("/srv/work".into());
+            let (chip, image) = state
+                .attachments
+                .chips
+                .begin_image("", &SessionId::new(snapshot.session_id.clone()))
+                .unwrap();
+            state
+                .attachments
+                .chips
+                .image_ready(chip, "held-image".into(), "image/png".into());
+            let reference = if pasted {
+                state
+                    .attachments
+                    .chips
+                    .collapse_paste("inspect @file:../custom-primary/notes.md")
+            } else {
+                "inspect @file:/srv/custom-primary/notes.md".into()
+            };
+            let draft = format!("{reference} {image}");
+            let held = update(
+                &mut state,
+                AppMessage::User(UserAction::Submit(draft.clone())),
+            );
+            assert!(!has_refusal(&held));
+            assert!(!held.iter().any(|e| matches!(e, AppEffect::Send(_))));
+            state
+                .attachments
+                .set_gateway_profile_id("/srv/custom-primary");
+            let effects = update(
+                &mut state,
+                AppMessage::Opened {
+                    opened: OpenedSession::from_snapshot(snapshot),
+                    notice: None,
+                },
+            );
+            assert!(has_refusal(&effects), "{effects:?}");
+            assert!(!effects.iter().any(|e| matches!(e, AppEffect::Send(_))));
+            assert!(
+                effects
+                    .iter()
+                    .any(|e| matches!(e, AppEffect::LoadDraft(text) if text == &draft))
+            );
+            assert_eq!(state.draft, draft);
+            let restored = state.attachments.chips.expand(&draft).unwrap();
+            assert!(restored.text.contains("custom-primary/notes.md"));
+            assert_eq!(restored.attachments[0].path, "held-image");
+        }
+    }
+
+    #[test]
     fn remote_named_profile_protects_profile_and_root() {
         let client_home = PathBuf::from("/Users/local-client");
         let gateway_workspace = PathBuf::from("/srv/workspace/project");
