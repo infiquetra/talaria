@@ -158,7 +158,86 @@ raw blobs, screen rows, terminal output and free-form error messages.
 `steps.json`, and Rust test scaffolding in `regression.rs`. Use sequence
 bounds or an error or bookmark selector to choose a smaller recording.
 Inspect `unsupported_transports` for exchanges requiring a separate test
-driver. Keep all three files together under the test crate. Include the Rust
-module from an integration test and pass its replay helper a driver that handles
-the recorded input and frames. The helper compares the resulting screen with the
-recorded rows using Ratatui's `TestBackend` or a `vt100` terminal parser.
+driver. Keep all three files together under the test crate. include the Rust module from an integration test and pass its replay helper a
+driver that handles the recorded input and frames. The helper compares the
+resulting screen with the recorded rows using Ratatui's `TestBackend` or a
+`vt100` terminal parser.
+
+### Counterfactual fork
+
+`talaria flight fork [flight-id] [--at-turn <turn> | --at-seq <seq> | --at-mark <mark>] [--model <id>] [--profile <name>] [--open] [--json]`
+branches a live Hermes session at a verified durable message anchor using the
+typed `session.mutate` `branch` operation (`through_message_id`). The anchor
+selectors are mutually exclusive; `--at-mark` accepts `latest`, a sequence
+number, a one-based bookmark index, or a bookmark label.
+
+If `--model <id>` is given, Talaria applies a fenced `session.mutate` `model`
+update to the forked child session; if that model switch is refused after the
+child session was already created, the error reports the created child session
+identifier and attach command. With `--json`, the command prints one
+object containing `forked_session_id`, `source_flight_id`, `fork_seq`, and
+`attach_command`. Passing `--open` attaches the interactive terminal client
+directly to the child session and requires an interactive terminal (TTY).
+
+`fork` refuses metadata-only recordings, content-scrubbed recordings, anchors
+that cannot be mapped to a recorded durable message identifier bound to the
+source session and selected turn (including incomplete `persisted_turn`
+records), and missing live source sessions before mutating anything on the
+gateway. Large wire frames stored in `blobs/` (> 4,096 bytes) are read through
+checksum-verified blob storage.
+
+A wire anchor must identify its own session. A replay request alone cannot
+supply that evidence for an unnamed reply. For a submitted turn, the completion
+must match the submission identifier. When the completion omits it, the event
+envelope must name the admission returned by that session's pending
+`prompt.submit` request. A cancellation reply cannot establish that link.
+
+### Structural diff
+
+`talaria flight diff <flight-a> <flight-b> [--include-content] [--json]`
+compares two recordings deterministically across turns, events, errors, tool
+call sequences, model and provider routing, duration, total tokens, and
+estimated cost (reading authoritative `message.complete.usage` and
+`session.usage`, including digest-referenced blob frames and content-scrubbed
+event streams). Unavailable usage measurements appear as `null` in JSON (`-` in
+Markdown) rather than zero so missing counters are distinguished from measured
+zero. A flight total is reported only when every participating session recorded
+that metric. Inbound message or tool activity counts even when the recording
+starts after submission. If any participating session lacks a reading, the
+flight total and delta remain `null`.
+
+For cumulative usage, Talaria orders replay epochs by their first appearance
+in each session, then uses the sequence number within the epoch. A late replay
+from an earlier epoch cannot replace a newer reading.
+
+By default, `diff` prints aggregate tables, deltas (`B - A`), and the first
+structural divergence without disclosing raw prompt text, tool arguments, tool
+results, or assistant replies; divergence explanations are derived from redacted
+fields and sanitized for terminal output. Changes that affect only private text
+while leaving structure, routing, errors, and usage intact report
+`first_divergence` as `null`. Pass `--include-content` to include redacted text
+snippets on the diverging step in both JSON and Markdown output.
+
+### Evaluation export
+
+`talaria flight to-eval [flight-id] --output <file.jsonl> [--around-error | --at-mark <mark> | --turn <turn> | --from-seq <n> --to-seq <n>] [--scrub-content]`
+writes deterministic JSON Lines evaluation cases to a new file outside the
+flight store (existing files are never overwritten). Each line is one JSON
+object with `case_id`, `source_flight_id`, `anchor_seq`, `conversation_prefix`,
+`observed_tool_trajectory`, `observed_outcome`, and `rubric_hints`, scoped to
+the selected conversation session and reading both inline and blob-backed wire
+frames. Slices without a terminal event are labeled `partial` / `incomplete`
+rather than `complete`.
+
+When a selected event also appears earlier in the recording, the selected
+copy takes precedence. A replayed answer stays out of `conversation_prefix`
+while distinct earlier replies remain available as context. Events before
+the selected range establish epoch order for the final reply and usage.
+
+Exported structured payloads preserve key-aware redaction through
+`flight_recorder::redact::redact_json_value` and pass every exported string and
+object key through `flight_recorder::redact::redact_text`, including prompts,
+tool arguments, tool results, assistant replies, and rubric hints. Passing
+`--scrub-content` (or exporting a metadata-only or content-scrubbed flight)
+omits conversation text, tool arguments and results, tool identifiers, and
+provider names, exporting structural fields only.
