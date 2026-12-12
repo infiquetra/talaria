@@ -1220,8 +1220,19 @@ impl PromptStack {
         self.stopping.clear();
     }
 
+    /// Check for a card without starting a new draw, for example when routing keys.
+    pub fn has_cards(&self) -> bool {
+        !self.cards.is_empty()
+    }
+
+    /// Build the card for this frame. Both layouts skip rendering zero-height sections,
+    /// so only a render that shows the required rows can enable approval confirmation.
     pub fn section(&self) -> Option<PromptSection<'_>> {
-        (!self.cards.is_empty()).then(|| PromptSection {
+        let card = self.cards.first()?;
+        if matches!(&card.content, Content::Prompt(cell) if cell.kind == PromptKind::Approval) {
+            self.set_approval_confirm_blocked(true);
+        }
+        Some(PromptSection {
             stack: self,
             views: ViewStyles::default(),
             pane: OnceCell::new(),

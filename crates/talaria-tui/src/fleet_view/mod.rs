@@ -449,7 +449,7 @@ fn panel_has_card(state: &FleetViewState, panel: Option<&Panel<'_>>) -> bool {
                     }
                 ))
             );
-            from_status || panel.stack.is_some_and(|stack| stack.section().is_some())
+            from_status || panel.stack.is_some_and(PromptStack::has_cards)
         }
         Some(Panel::External(panel)) => !panel.mapping.needs.is_empty(),
         _ => false,

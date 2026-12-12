@@ -3192,6 +3192,110 @@ fn replayed_prompt_keys_omit_stale_seconds_on_same_source_epoch() {
     );
 }
 
+fn check_approval_resize(workspace: bool) {
+    use talaria_core::layout::PanelVisibility;
+    use talaria_tui::history::PlainCellLines;
+    use talaria_tui::live::{LiveView, PlainTextSection};
+    use talaria_tui::pager::Details;
+    use talaria_tui::terminal::{InlineTerminal, ProbeReply, RestoreLink};
+    use talaria_tui::workspace::{self, WorkspaceView, menu::MenuState};
+
+    let mut terminal = InlineTerminal::new(
+        std::io::sink(),
+        (100, 28),
+        4,
+        ProbeReply::default(),
+        RestoreLink::detached(),
+    )
+    .unwrap();
+    if workspace {
+        terminal.enter_workspace().unwrap();
+    }
+    // The three composer rows and status take all four live rows at 40×6.
+    let bottom = PlainTextSection::new("top\ncomposer\nbottom\nstatus");
+    let mut draw = |rig: &Rig, width, height| {
+        terminal.resize(width, height).unwrap();
+        let card = rig.stack.section().expect("active approval");
+        let footer = LiveView {
+            sections: vec![&card, &bottom],
+        };
+        if workspace {
+            let view = WorkspaceView {
+                entries: &[],
+                details: Details::Expanded,
+                panel: PanelVisibility::Hidden,
+                menu: MenuState::hidden(),
+                checklist: None,
+                checklist_expanded: false,
+                footer: &footer,
+                work: None,
+            };
+            terminal
+                .draw_workspace(|area, buf| workspace::draw(&view, area, buf, &PlainCellLines))
+                .unwrap();
+        } else {
+            terminal.draw_live(&footer).unwrap();
+        }
+        let buf = terminal.active_buffer();
+        let rows = (0..buf.area.height)
+            .map(|y| crate::pager_support::row_text(buf, y))
+            .collect::<Vec<_>>();
+        assert!(has_row(&rows, "composer"), "{rows:?}");
+        if height == 6 {
+            assert!(!has_row_containing(&rows, "Allow once"), "{rows:?}");
+            assert!(!has_row_containing(&rows, "Always allow"), "{rows:?}");
+            assert!(!has_row_containing(&rows, "inspect42"), "{rows:?}");
+        } else {
+            for phrase in ["Always allow", "(saved to Hermes config)"] {
+                let (y, prefix) = rows
+                    .iter()
+                    .enumerate()
+                    .find_map(|(y, row)| row.split_once(phrase).map(|(prefix, _)| (y, prefix)))
+                    .unwrap_or_else(|| panic!("missing {phrase} in {rows:?}"));
+                let x = prefix.chars().count() as u16;
+                assert_eq!(buf[(x, y as u16)].fg, ratatui::style::Color::Yellow);
+            }
+        }
+        rows
+    };
+
+    for (key, choice) in [(named(KeyCode::Enter), "always"), (ch('1'), "once")] {
+        let mut rig = Rig::approval(&standard_approval());
+        assert!(has_row(&draw(&rig, 100, 28), "› 1. Allow once"));
+        draw(&rig, 40, 6);
+        rig.press(named(KeyCode::Enter)).nothing();
+        for _ in 0..2 {
+            rig.press(named(KeyCode::Down)).nothing();
+            draw(&rig, 40, 6);
+        }
+        rig.press(named(KeyCode::Enter)).nothing();
+        for digit in '1'..='4' {
+            rig.press(ch(digit)).nothing();
+        }
+        rig.press(named(KeyCode::Tab)).nothing();
+        rig.type_text("inspect42");
+        rig.press(named(KeyCode::Tab)).nothing();
+        draw(&rig, 40, 6);
+        rig.press(named(KeyCode::Enter)).nothing();
+        let restored = draw(&rig, 100, 28);
+        assert!(has_row_containing(&restored, "› 3. Always allow"));
+        assert!(has_row_containing(&restored, "inspect42"));
+        let (_, answer, note) = rig.press(key).approve();
+        assert_eq!(answer, choice);
+        assert_eq!(note.as_deref(), Some("inspect42"));
+    }
+}
+
+#[test]
+fn inline_approval_resize_blocks_hidden_answers_until_redrawn() {
+    check_approval_resize(false);
+}
+
+#[test]
+fn workspace_approval_resize_blocks_hidden_answers_until_redrawn() {
+    check_approval_resize(true);
+}
+
 #[test]
 fn degenerate_approval_viewport_gates_confirmation_until_critical_lines_fit() {
     let start = Instant::now();
