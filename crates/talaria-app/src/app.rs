@@ -26089,8 +26089,18 @@ mod workflow_agent_session_tests {
         assert!(state.view().workflow_agent.is_some());
         assert!(!state.view().agent_back);
         assert!(only_redraws(&back(&mut state)));
-        // An ordinary session has nowhere to go back to either.
-        let _ = opened_session(&mut state, session("runtime-1", "stored-1", None), None);
+        // Opening the ordinary session publishes its seat change before the next key.
+        let opening = update(
+            &mut state,
+            AppMessage::Opened {
+                opened: session("runtime-1", "stored-1", None),
+                notice: None,
+            },
+        );
+        assert!(opening.iter().any(|effect| matches!(
+            effect,
+            AppEffect::ReportSeatSidecar { session_id: Some(id), .. } if id == "runtime-1"
+        )));
         assert!(only_redraws(&back(&mut state)));
     }
 
