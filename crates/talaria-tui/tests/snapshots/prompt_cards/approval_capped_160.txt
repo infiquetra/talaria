@@ -12,6 +12,6 @@ $ echo step-01
 … 2 more lines
 This approval carries a proposed edit.
 Hermes denies this after 45 s without an answer.
-› 1. once
-  2. deny
+› 1. Allow once
+  2. Deny
 1-2 choose · Enter confirm · Esc deny · Tab note · Ctrl+C deny and stop

@@ -457,6 +457,19 @@ impl ViewStyles {
         }
     }
 
+    /// Warning style for a high-risk inline option such as a permanent approval grant.
+    /// Keeps the `dialog.warning` foreground both when unselected and when selected
+    /// (adding an underline when selected), with a yellow fallback when no theme file
+    /// is active and color output is enabled.
+    pub fn inline_warning_choice(&self, selected: bool) -> Style {
+        let style = self.inline(tokens::DIALOG_WARNING, Style::new().fg(Color::Yellow));
+        if selected {
+            style.add_modifier(Modifier::UNDERLINED)
+        } else {
+            style
+        }
+    }
+
     /// Use readable ink and an underline when the inline surface cannot keep a selection fill.
     pub fn inline_selection(&self, token: Token, fallback: Style) -> Style {
         let style = self.style(token, fallback);

@@ -1590,7 +1590,7 @@ fn sync_peek_cards(
 ) {
     let open: Vec<&PromptCell> = frame.state.open_prompts().collect();
     stack.set_gateway(frame.key.profile.as_str(), frame.gateway_host.as_deref());
-    stack.sync(
+    stack.sync_restored(
         Some(frame.key.session_id.as_str()),
         &open,
         &masked_views(&frame.masked),
@@ -1912,14 +1912,14 @@ impl<W: io::Write> TuiScreen<W> {
             && view.rewind.is_none()
             && self.search.is_none()
             && !self.selector_takes_keys(view)
-            && self.prompts.section().is_none()
+            && !self.prompts.has_cards()
             && self.composer.is_empty()
     }
 
     fn plan_takes_keys(&self, view: &View<'_>) -> bool {
         view.hivecode_plan.is_some()
             && matches!(self.overlay, Overlay::Live | Overlay::HivecodePlan)
-            && self.prompts.section().is_none()
+            && !self.prompts.has_cards()
             && view.masked.is_empty()
             && !view.state.is_some_and(|state| {
                 state.open_prompts().any(|prompt| {
@@ -1937,7 +1937,7 @@ impl<W: io::Write> TuiScreen<W> {
     fn selector_takes_keys(&self, view: &View<'_>) -> bool {
         (view.choice.is_some() || view.effort_scale.is_some())
             && self.search.is_none()
-            && self.prompts.section().is_none()
+            && !self.prompts.has_cards()
     }
 
     /// An open mention list takes completion keys, including Esc, at the active word.
@@ -2010,7 +2010,7 @@ impl<W: io::Write> TuiScreen<W> {
             && view.layout.panel != talaria_core::layout::PanelVisibility::OverlayOpen
             && !self.selector_takes_keys(view)
             && self.search.is_none()
-            && (self.prompts.section().is_none() || !self.composer.is_empty())
+            && (!self.prompts.has_cards() || !self.composer.is_empty())
             && !self.confirmation_takes_keys(view)
             && !queue_takes_keys(view)
             && !view.palette.open
@@ -2672,6 +2672,8 @@ impl<W: io::Write> TuiScreen<W> {
             .unwrap_or_default();
         self.prompts.set_usage_limit(view.usage_limit.cloned());
         self.prompts.set_corrections(&view.corrections);
+        self.prompts.set_replayed_prompts(view.replayed_prompts);
+        self.prompts.follow_source(view.source_epoch);
         self.prompts.sync(
             view.session_id,
             &open,
@@ -2689,6 +2691,8 @@ impl<W: io::Write> TuiScreen<W> {
         let session = open.first().map(|prompt| prompt.key.session_id.as_str());
         self.configure_prompts
             .set_gateway(view.profile, view.gateway_host);
+        self.configure_prompts
+            .set_replayed_prompts(view.replayed_prompts);
         self.configure_prompts.sync(session, &open, &[], true, now);
     }
 
@@ -3036,7 +3040,7 @@ impl<W: io::Write> TuiScreen<W> {
                 "work_panel"
             }
             _ if self.search.is_some() => "history_search",
-            _ if self.composer.is_empty() && self.prompts.section().is_some() => "prompt",
+            _ if self.composer.is_empty() && self.prompts.has_cards() => "prompt",
             _ if self.confirmation_takes_keys(view) => "confirmation",
             _ if self.selector_takes_keys(view) => "selector",
             _ if view.palette.open => "palette",
@@ -3562,7 +3566,7 @@ impl<W: io::Write> TuiScreen<W> {
                         )))];
                     }
                     if configure.phase == ConfigurePhase::Question
-                        && self.configure_prompts.section().is_some()
+                        && self.configure_prompts.has_cards()
                     {
                         let actions = Self::configure_prompt_actions(
                             self.configure_prompts.handle_key(key, now),
@@ -3902,7 +3906,7 @@ impl<W: io::Write> TuiScreen<W> {
                 }
                 let focus = if self.search.is_some() {
                     talaria_tui::comfort_route::Focus::Search
-                } else if self.composer.is_empty() && self.prompts.section().is_some() {
+                } else if self.composer.is_empty() && self.prompts.has_cards() {
                     talaria_tui::comfort_route::Focus::Card
                 } else {
                     talaria_tui::comfort_route::Focus::Composer
@@ -4197,7 +4201,7 @@ impl<W: io::Write> TuiScreen<W> {
                         return Vec::new();
                     }
                     if configure.phase == ConfigurePhase::Question
-                        && self.configure_prompts.section().is_some()
+                        && self.configure_prompts.has_cards()
                     {
                         return Self::configure_prompt_actions(
                             self.configure_prompts.handle_paste(&text, now),
@@ -5456,7 +5460,7 @@ impl<W: io::Write> Screen for TuiScreen<W> {
         self.sync_confirmation_focus(view, now);
         // The `/effort` scale opened while a card was up: the card has the keys, so the scale
         // closes as Esc would before the card takes this input.
-        let yield_scale = view.effort_scale.is_some() && self.prompts.section().is_some();
+        let yield_scale = view.effort_scale.is_some() && self.prompts.has_cards();
         let mut actions = match input {
             ScreenInput::ProfileEdited(result) => {
                 self.take_terminal();

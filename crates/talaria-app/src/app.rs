@@ -506,6 +506,8 @@ pub struct View<'a> {
     pub pager_typing: bool,
     /// Bumped when the session state was replaced.
     pub source_epoch: u64,
+    /// Open prompts that arrived via a replay window or snapshot rather than live events.
+    pub replayed_prompts: &'a HashSet<PromptKey>,
     /// The agent's task checklist while the turn runs.
     pub checklist: Option<&'a Checklist>,
     /// Whether the checklist panel shows every row.
@@ -1093,7 +1095,7 @@ pub struct AppState {
     /// The row a switch is running for.
     pub pending_switch: Option<RowKey>,
     /// Target events received before its resume snapshot is installed.
-    pending_switch_events: Vec<hermes_client::InboundEvent>,
+    pending_switch_events: Vec<(hermes_client::InboundEvent, bool)>,
     /// The gateway's refusal reason of the last failed switch.
     pub switch_reason: Option<String>,
     /// The channel the loop reads; a new link forwards its events through it.
@@ -1151,6 +1153,8 @@ pub struct AppState {
     pub pager_typed_len: usize,
     /// Bumped when the session state is replaced.
     pub source_epoch: u64,
+    /// Open prompts that arrived via a replay window or snapshot rather than live events.
+    replayed_prompts: HashSet<PromptKey>,
     pub checklist: ChecklistTracker,
     /// How notices name the approvals toggle key; `None` when it is unbound (#237).
     pub toggle_label: Option<String>,
@@ -1503,6 +1507,7 @@ impl AppState {
             pager_confirmed_before_typing: false,
             pager_typed_len: 0,
             source_epoch: 0,
+            replayed_prompts: HashSet::new(),
             checklist: ChecklistTracker::new(),
             open_keys: Vec::new(),
             counter: Arc::new(AtomicU64::new(0)),
@@ -1699,6 +1704,7 @@ impl AppState {
             pager_open: self.pager_open,
             pager_typing: self.pager_typing,
             source_epoch: self.source_epoch,
+            replayed_prompts: &self.replayed_prompts,
             checklist: self.checklist.live(),
             checklist_expanded: self.checklist.expanded(),
             approvals: self
@@ -1805,6 +1811,7 @@ impl AppState {
         copy.connection_generation = self.connection_generation;
         copy.model_evidence = self.model_evidence.clone();
         copy.opened = self.opened.clone();
+        copy.replayed_prompts = self.replayed_prompts.clone();
         copy.opened_profile = self.opened_profile.clone();
         copy.reclaim_generations = self.reclaim_generations.clone();
         copy.profile = self.profile.clone();
@@ -5864,12 +5871,12 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
                 state.session_action = false;
                 state.pending_switch = None;
                 let mut effects = vec![AppEffect::CronNotice(text.clone())];
-                for event in std::mem::take(&mut state.pending_switch_events) {
+                for (event, replayed) in std::mem::take(&mut state.pending_switch_events) {
                     effects.extend(link_event(
                         state,
                         LinkEvent::Inbound {
                             item: Inbound::Event(event),
-                            replayed: false,
+                            replayed,
                         },
                     ));
                 }
@@ -10472,12 +10479,12 @@ fn switched(
         }
     };
     effects.extend(workflow_origin_settle(state, switched_in));
-    for event in pending_events {
+    for (event, replayed) in pending_events {
         effects.extend(link_event(
             state,
             LinkEvent::Inbound {
                 item: Inbound::Event(event),
-                replayed: false,
+                replayed,
             },
         ));
     }
@@ -13254,7 +13261,7 @@ fn link_event(state: &mut AppState, event: LinkEvent) -> Vec<AppEffect> {
             }
             effects
         }
-        LinkEvent::Inbound { item, .. } => match item {
+        LinkEvent::Inbound { item, replayed } => match item {
             // A skill root moved: refetch the catalogue. It is not a session event.
             Inbound::Event(inbound)
                 if inbound.raw.get("type").and_then(Value::as_str) == Some("skills.changed") =>
@@ -13273,7 +13280,7 @@ fn link_event(state: &mut AppState, event: LinkEvent) -> Vec<AppEffect> {
                             == Some(target.session_id.as_str())
                         && !is_open_session(state, &target.session_id)
                 }) {
-                    state.pending_switch_events.push(inbound);
+                    state.pending_switch_events.push((inbound, replayed));
                     return finish_request_cancel(Vec::new(), &mut request_cancel);
                 }
                 if inbound
@@ -13365,23 +13372,33 @@ fn link_event(state: &mut AppState, event: LinkEvent) -> Vec<AppEffect> {
                     }
                     opened.state.background_mut().observe_time(state.now_ms);
                     opened.state.queue.observe_time(state.now_ms);
+                    let event_type = inbound.raw.get("type").and_then(Value::as_str);
                     // A compaction while the session is in the background moves it too.
-                    let rotated = (inbound.raw.get("type").and_then(Value::as_str)
-                        == Some("session.info"))
-                    .then(|| {
-                        inbound
-                            .raw
-                            .get("payload")
-                            .and_then(|payload| payload.get("stored_session_id"))
-                            .and_then(Value::as_str)
-                            .filter(|stored| !stored.is_empty())
-                            .map(str::to_owned)
-                    })
-                    .flatten();
-                    let is_reclaimed_event = inbound.raw.get("type").and_then(Value::as_str)
-                        == Some("session.reclaimed");
+                    let rotated = (event_type == Some("session.info"))
+                        .then(|| {
+                            inbound
+                                .raw
+                                .get("payload")
+                                .and_then(|payload| payload.get("stored_session_id"))
+                                .and_then(Value::as_str)
+                                .filter(|stored| !stored.is_empty())
+                                .map(str::to_owned)
+                        })
+                        .flatten();
+                    let is_reclaimed_event = event_type == Some("session.reclaimed");
+                    let tracks_prompts = event_type.is_some_and(event_mutates_prompts);
+                    let open_before = tracks_prompts.then(|| open_prompt_keys(&opened.state));
                     let produced =
                         apply_inbound(&mut opened.state, &session_id, inbound.frame, inbound.raw);
+                    if let Some(open_before) = open_before {
+                        update_replayed_prompts(
+                            &mut state.replayed_prompts,
+                            &session_id,
+                            &open_before,
+                            &open_prompt_keys(&opened.state),
+                            replayed,
+                        );
+                    }
                     let retained_reclaimed = is_reclaimed_event && opened.state.reclaimed();
                     // A new turn in the background retires that session's usage-limit card.
                     if (*opened.state.turn() == TurnState::Running || retained_reclaimed)
@@ -13494,8 +13511,19 @@ fn link_event(state: &mut AppState, event: LinkEvent) -> Vec<AppEffect> {
                 });
                 opened.state.background_mut().observe_time(state.now_ms);
                 let cells_before = opened.state.cells().len();
+                let tracks_prompts = event_mutates_prompts(&type_name);
+                let open_before = tracks_prompts.then(|| open_prompt_keys(&opened.state));
                 let produced =
                     apply_inbound(&mut opened.state, &session_id, inbound.frame, inbound.raw);
+                if let Some(open_before) = open_before {
+                    update_replayed_prompts(
+                        &mut state.replayed_prompts,
+                        &session_id,
+                        &open_before,
+                        &open_prompt_keys(&opened.state),
+                        replayed,
+                    );
+                }
                 let foreground_reclaimed =
                     type_name == "session.reclaimed" && opened.state.reclaimed();
                 // Only the notice this failed completion added can open the card.
@@ -13841,6 +13869,223 @@ mod link_event_prompt_tests {
             "the gateway may still be running the turn while the link redials"
         );
     }
+
+    fn approval_event(session_id: &str, prompt_id: &str, seq: u64, replayed: bool) -> LinkEvent {
+        let raw = serde_json::json!({
+            "type": "approval.request",
+            "session_id": session_id,
+            "replay_epoch": "epoch-1",
+            "seq": seq,
+            "payload": {
+                "prompt_id": prompt_id,
+                "execution_generation": 2,
+                "command": "chmod 777 ./notes.txt",
+                "description": "world-writable permissions",
+                "choices": ["once", "deny"],
+                "timeout_s": 60.0
+            }
+        });
+        LinkEvent::Inbound {
+            item: Inbound::Event(hermes_client::channel::InboundEvent {
+                generation: Generation(0),
+                frame: EventFrame::from_params(&raw).expect("approval frame"),
+                raw,
+            }),
+            replayed,
+        }
+    }
+
+    fn approval_settled(session_id: &str, prompt_id: &str, seq: u64) -> LinkEvent {
+        let raw = serde_json::json!({
+            "type": "approval.settled",
+            "session_id": session_id,
+            "replay_epoch": "epoch-1",
+            "seq": seq,
+            "payload": {
+                "prompt_id": prompt_id,
+                "execution_generation": 2,
+                "choice": "deny"
+            }
+        });
+        LinkEvent::Inbound {
+            item: Inbound::Event(hermes_client::channel::InboundEvent {
+                generation: Generation(0),
+                frame: EventFrame::from_params(&raw).expect("settled frame"),
+                raw,
+            }),
+            replayed: false,
+        }
+    }
+
+    #[test]
+    fn replayed_approval_on_attached_session_is_tracked_without_bumping_source_epoch() {
+        let mut state = state_with_retained_session();
+        let epoch_before = state.view().source_epoch;
+
+        // Replayed approval delivered on the already-attached foreground session ("s2").
+        let _ = link_event(&mut state, approval_event("s2", "p-replay", 50, true));
+        let replay_key = PromptKey {
+            session_id: SessionId::new("s2"),
+            prompt_id: "p-replay".into(),
+            execution_generation: 2,
+        };
+        assert_eq!(state.view().source_epoch, epoch_before);
+        assert!(
+            state.view().replayed_prompts.contains(&replay_key),
+            "replayed approval must be recorded in view.replayed_prompts"
+        );
+
+        // Live approval delivered on the same session stays outside view.replayed_prompts.
+        let _ = link_event(&mut state, approval_event("s2", "p-live", 51, false));
+        let live_key = PromptKey {
+            session_id: SessionId::new("s2"),
+            prompt_id: "p-live".into(),
+            execution_generation: 2,
+        };
+        assert!(state.view().replayed_prompts.contains(&replay_key));
+        assert!(
+            !state.view().replayed_prompts.contains(&live_key),
+            "live approval must not be marked replayed"
+        );
+
+        // Replayed approval delivered on a retained session ("s1") is tracked too.
+        let _ = link_event(&mut state, approval_event("s1", "p-ret-replay", 50, true));
+        let retained_key = PromptKey {
+            session_id: SessionId::new("s1"),
+            prompt_id: "p-ret-replay".into(),
+            execution_generation: 2,
+        };
+        assert!(state.view().replayed_prompts.contains(&retained_key));
+
+        // Closing the replayed approval prunes its key from replayed_prompts.
+        let _ = link_event(&mut state, approval_settled("s2", "p-replay", 52));
+        assert!(!state.view().replayed_prompts.contains(&replay_key));
+        assert!(state.view().replayed_prompts.contains(&retained_key));
+    }
+
+    fn streaming_event(session_id: &str, kind: &str, text: &str, seq: u64) -> LinkEvent {
+        let raw = json!({
+            "type": kind,
+            "session_id": session_id,
+            "replay_epoch": "epoch-1",
+            "seq": seq,
+            "payload": {
+                "text": text,
+                "execution_generation": 2
+            }
+        });
+        LinkEvent::Inbound {
+            item: Inbound::Event(hermes_client::channel::InboundEvent {
+                generation: Generation(0),
+                frame: EventFrame::from_params(&raw).expect("streaming frame"),
+                raw,
+            }),
+            replayed: false,
+        }
+    }
+
+    #[test]
+    fn approval_replay_tracking_skips_transcript_scan_on_streaming_events() {
+        assert!(event_mutates_prompts("approval.request"));
+        assert!(event_mutates_prompts("clarify.request"));
+        assert!(event_mutates_prompts("approval.settled"));
+        assert!(event_mutates_prompts("clarify.settled"));
+        assert!(event_mutates_prompts("approval.cancelled"));
+        assert!(event_mutates_prompts("session.reclaimed"));
+        assert!(!event_mutates_prompts("message.delta"));
+        assert!(!event_mutates_prompts("thinking.delta"));
+        assert!(!event_mutates_prompts("reasoning.delta"));
+        assert!(!event_mutates_prompts("tool.progress"));
+        assert!(!event_mutates_prompts("message.complete"));
+
+        let mut state = state_with_retained_session();
+
+        // A replayed approval still scans and records replay origin.
+        let before_prompt = open_prompt_scan_count();
+        let _ = link_event(&mut state, approval_event("s2", "p-replay", 50, true));
+        assert!(
+            open_prompt_scan_count() > before_prompt,
+            "prompt-opening event must update replay tracking"
+        );
+        let replay_key = PromptKey {
+            session_id: SessionId::new("s2"),
+            prompt_id: "p-replay".into(),
+            execution_generation: 2,
+        };
+        assert!(state.view().replayed_prompts.contains(&replay_key));
+
+        // Ordinary foreground and retained streaming deltas must perform zero prompt scans.
+        let before_streaming = open_prompt_scan_count();
+        for seq in 51..70 {
+            let _ = link_event(
+                &mut state,
+                streaming_event("s2", "message.delta", "chunk", seq),
+            );
+            let _ = link_event(
+                &mut state,
+                streaming_event("s1", "thinking.delta", "thinking", seq),
+            );
+        }
+        assert_eq!(
+            open_prompt_scan_count(),
+            before_streaming,
+            "ordinary streaming deltas must never scan the transcript for open prompts"
+        );
+        assert!(state.view().replayed_prompts.contains(&replay_key));
+
+        // Settling the replayed approval still prunes it.
+        let _ = link_event(&mut state, approval_settled("s2", "p-replay", 71));
+        assert!(!state.view().replayed_prompts.contains(&replay_key));
+    }
+}
+
+/// Prompt events and session reclamation can open or retire a `PromptCell`.
+/// Skipping replay-origin diffing on all other events keeps streaming O(1).
+fn event_mutates_prompts(event_type: &str) -> bool {
+    matches!(
+        event_type,
+        "approval.request"
+            | "clarify.request"
+            | "approval.settled"
+            | "clarify.settled"
+            | "approval.cancelled"
+            | "session.reclaimed"
+    )
+}
+
+#[cfg(test)]
+thread_local! {
+    static OPEN_PROMPT_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn open_prompt_scan_count() -> usize {
+    OPEN_PROMPT_SCANS.with(std::cell::Cell::get)
+}
+
+fn open_prompt_keys(session: &SessionState) -> HashSet<PromptKey> {
+    #[cfg(test)]
+    OPEN_PROMPT_SCANS.with(|count| count.set(count.get() + 1));
+    session
+        .open_prompts()
+        .map(|cell| cell.key.clone())
+        .collect()
+}
+
+fn update_replayed_prompts(
+    replayed_prompts: &mut HashSet<PromptKey>,
+    session_id: &str,
+    open_before: &HashSet<PromptKey>,
+    open_after: &HashSet<PromptKey>,
+    replayed: bool,
+) {
+    if replayed {
+        for key in open_after.difference(open_before) {
+            replayed_prompts.insert(key.clone());
+        }
+    }
+    replayed_prompts
+        .retain(|key| key.session_id.as_str() != session_id || open_after.contains(key));
 }
 
 fn opened_session(
@@ -13900,8 +14145,10 @@ fn opened_session(
         detach_pending_session_call(state, &old_profile);
         None
     };
+    let mut carried_open = HashSet::new();
     if let Some(mut old) = state.opened.take() {
         if same_session {
+            carried_open = open_prompt_keys(&old.state);
             carry_over(&mut old.state, &mut opened.state);
             opened.state.carry_safety_log_from(&old.state);
             opened.state.queue.carry_waiting_from(&old.state.queue);
@@ -13924,11 +14171,19 @@ fn opened_session(
         .and_then(|(epoch, call)| (epoch == state.permissions_epoch).then_some(call));
     let returned_call = returned_call.or(retained_call);
     if let Some(mut old) = state.retained_sessions.remove(&key) {
+        carried_open = open_prompt_keys(&old.state);
         carry_over(&mut old.state, &mut opened.state);
         opened.state.carry_safety_log_from(&old.state);
         opened.state.queue.carry_waiting_from(&old.state.queue);
         opened.carry_background_from(&old);
     }
+    update_replayed_prompts(
+        &mut state.replayed_prompts,
+        &opened.session_id,
+        &carried_open,
+        &open_prompt_keys(&opened.state),
+        true,
+    );
     state.recoveries.remove(&key);
     if let Some(perms) = state.permissions.as_ref() {
         let (profile_reading, _) = perms.provenance_readings();

@@ -95,3 +95,135 @@ fn backtab_toggles_and_rebinds() {
     });
     assert_eq!(held, None);
 }
+
+#[test]
+fn approval_card_digits_enter_esc_wire_values_and_guard_are_unchanged() {
+    use std::time::{Duration, Instant};
+
+    use talaria_core::session::{CellId, PromptCell, PromptKey, PromptKind, PromptState};
+    use talaria_tui::keys::Mods;
+    use talaria_tui::prompts::{KeyOutcome, PromptIntent, PromptStack};
+
+    let cell = PromptCell {
+        id: CellId::new(1),
+        key: PromptKey {
+            session_id: "sess-keys".into(),
+            prompt_id: "p-keys".to_owned(),
+            execution_generation: 1,
+        },
+        kind: PromptKind::Approval,
+        command: Some("chmod 777 ./notes.txt".to_owned()),
+        description: Some("world/other-writable permissions".to_owned()),
+        question: None,
+        choices: vec![
+            "deny".to_owned(),
+            "always".to_owned(),
+            "session".to_owned(),
+            "once".to_owned(),
+        ],
+        multi_select: false,
+        edit: None,
+        timeout_s: Some(120.0),
+        state: PromptState::Open,
+        sealed: false,
+    };
+
+    let press_code = |code: KeyCode, mods: Mods| Key {
+        code,
+        mods,
+        kind: talaria_tui::keys::KeyKind::Press,
+    };
+
+    let start = Instant::now();
+    let inside_guard = start + Duration::from_millis(100);
+    let after_guard = start + Duration::from_millis(300);
+
+    // Inside the 250 ms focus guard, digits, Enter, and Esc produce no intent.
+    let mut guarded = PromptStack::new();
+    guarded.enable_corrections();
+    guarded.set_gateway("default", None);
+    guarded.sync(Some("sess-keys"), &[&cell], &[], true, start);
+    for code in [
+        KeyCode::Char('1'),
+        KeyCode::Char('2'),
+        KeyCode::Char('3'),
+        KeyCode::Char('4'),
+        KeyCode::Char('5'),
+        KeyCode::Enter,
+        KeyCode::Esc,
+    ] {
+        assert!(matches!(
+            guarded.handle_key(press_code(code, Mods::default()), inside_guard),
+            KeyOutcome::Consumed {
+                intent: None,
+                interrupt_requested: false,
+                ..
+            }
+        ));
+    }
+
+    // After the guard, digits 1..4 send the exact wire choices, 5 opens correction without sending,
+    // Enter sends the default ("once"), and Esc sends "deny".
+    for (digit, wire) in [
+        ('1', "once"),
+        ('2', "session"),
+        ('3', "always"),
+        ('4', "deny"),
+    ] {
+        let mut stack = PromptStack::new();
+        stack.enable_corrections();
+        stack.set_gateway("default", None);
+        stack.sync(Some("sess-keys"), &[&cell], &[], true, start);
+        match stack.handle_key(
+            press_code(KeyCode::Char(digit), Mods::default()),
+            after_guard,
+        ) {
+            KeyOutcome::Consumed {
+                intent: Some(PromptIntent::Approve { choice, note, .. }),
+                interrupt_requested: false,
+                ..
+            } => {
+                assert_eq!(choice, wire, "digit {digit}");
+                assert_eq!(note, None);
+            }
+            _ => panic!("digit {digit}: expected approval intent"),
+        }
+    }
+
+    let mut stack = PromptStack::new();
+    stack.enable_corrections();
+    stack.set_gateway("default", None);
+    stack.sync(Some("sess-keys"), &[&cell], &[], true, start);
+    assert!(matches!(
+        stack.handle_key(press_code(KeyCode::Char('5'), Mods::default()), after_guard),
+        KeyOutcome::Consumed {
+            intent: None,
+            interrupt_requested: false,
+            ..
+        }
+    ));
+
+    let mut enter_stack = PromptStack::new();
+    enter_stack.enable_corrections();
+    enter_stack.set_gateway("default", None);
+    enter_stack.sync(Some("sess-keys"), &[&cell], &[], true, start);
+    assert!(matches!(
+        enter_stack.handle_key(press_code(KeyCode::Enter, Mods::default()), after_guard),
+        KeyOutcome::Consumed {
+            intent: Some(PromptIntent::Approve { choice, .. }),
+            ..
+        } if choice == "once"
+    ));
+
+    let mut esc_stack = PromptStack::new();
+    esc_stack.enable_corrections();
+    esc_stack.set_gateway("default", None);
+    esc_stack.sync(Some("sess-keys"), &[&cell], &[], true, start);
+    assert!(matches!(
+        esc_stack.handle_key(press_code(KeyCode::Esc, Mods::default()), after_guard),
+        KeyOutcome::Consumed {
+            intent: Some(PromptIntent::Approve { choice, .. }),
+            ..
+        } if choice == "deny"
+    ));
+}

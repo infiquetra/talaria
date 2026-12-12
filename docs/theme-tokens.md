@@ -92,7 +92,7 @@ for the format, layering, constraints and current drawing coverage.
 | `dialog.button.focused` | focus | bold | Focused action button | defined |
 | `dialog.button.disabled` | disabled | none | Unavailable action | defined |
 | `dialog.error` | error | bold | Validation failure | defined |
-| `dialog.warning` | warning | none | Approval risk or caution | defined |
+| `dialog.warning` | warning | none | Approval risk, permanent allowlist choice, or caution | defined |
 | `dialog.key` | accent | none | Keyboard hint | defined |
 | `dialog.backdrop` | background | none | Cleared rectangle behind modal | defined |
 | `dialog.approval.command` | text | none | Literal command requiring approval | defined |
