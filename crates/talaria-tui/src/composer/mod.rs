@@ -782,6 +782,7 @@ impl Composer {
             | Action::QueueMoveUp
             | Action::QueueMoveDown
             | Action::QueueLeave
+            | Action::QueueResume
             | Action::ComposerSendNow
             | Action::ComposerSteer
             // The jump key never edits the draft; it opens the fleet view.

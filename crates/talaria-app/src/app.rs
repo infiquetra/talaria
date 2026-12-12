@@ -59,8 +59,9 @@ use talaria_core::models::{
 };
 use talaria_core::mutation::{Confirmation, MutationLedger, MutationOutcome, MutationRequest};
 use talaria_core::permissions::{
-    ApprovalSegmentText, CallFailure as PermissionsFailure, PermissionsEffect, PermissionsInput,
-    PermissionsState, hermes_command_finished, parse_permissions_command,
+    ApprovalSegmentText, CallFailure as PermissionsFailure, PendingSessionCall, PermissionsCommand,
+    PermissionsEffect, PermissionsInput, PermissionsState, hermes_command_finished,
+    parse_permissions_command,
 };
 use talaria_core::profiles::{ProfilesEffect, ProfilesInput, ProfilesState, ProfilesView, RawEdit};
 use talaria_core::providers::{ProvidersEffect, ProvidersInput, ProvidersState, ProvidersView};
@@ -476,7 +477,8 @@ pub struct View<'a> {
     pub effort_wire: Option<&'a str>,
     /// Catalogue capability of the foreground route, when known.
     pub effort_offered: Option<bool>,
-    /// Count of authenticated model providers on the attached profile, when known.
+    /// Count of authenticated model providers on the attached profile, when every catalogue row
+    /// reports authentication.
     pub authenticated_providers: Option<usize>,
     pub masked: &'a [MaskedRequestInfo],
     pub held: usize,
@@ -690,6 +692,10 @@ pub trait Screen: ComposerDeadline + StatusHost {
     fn transcript(&mut self, _action: TranscriptAction) {}
     /// Write plain lines into the scrollback, once.
     fn commit_lines(&mut self, lines: Vec<String>);
+    /// Write plain lines into the scrollback without recording them to flight capture or cast.
+    fn commit_unrecorded_lines(&mut self, lines: Vec<String>) {
+        self.commit_lines(lines);
+    }
     /// Write a context block into the scrollback, once.
     fn commit_context(&mut self, block: &ContextBlock);
     /// Write the agent's task checklist into the scrollback, once.
@@ -976,6 +982,7 @@ pub struct AppState {
     mcp_waiting: Vec<talaria_core::mcp::McpEffect>,
     pub models: ModelsState,
     model_service: Option<Arc<crate::models::ModelService>>,
+    model_evidence: ModelEvidence,
     model_notice_counter: u64,
     model_warnings: BTreeSet<String>,
     attention: talaria_core::attention::AttentionTracker,
@@ -997,6 +1004,21 @@ pub struct AppState {
     /// Whether the foreground session's process overlay is open.
     pub processes_open: bool,
     pub(crate) retained_sessions: BTreeMap<RowKey, OpenedSession>,
+    /// Monotonic reclaim generation per `(profile, session_id)`, incremented on every reclaim so
+    /// pre-reclaim queued submits, replay-gap recoveries, and rewind replies are fenced out.
+    reclaim_generations: BTreeMap<RowKey, u64>,
+    /// Monotonic operation serial counter shared across submits, queue calls, and recoveries.
+    op_counter: u64,
+    /// Ticket for each in-flight prompt submission, keyed by `submission_id` so `SubmitDone`
+    /// keeps its shape while carrying full owner and reclaim-generation identity.
+    submissions: BTreeMap<String, OpTicket>,
+    /// Latest queue operation serial per `(profile, session_id)` so delayed queue replies cannot
+    /// settle a newer operation or survive reclaim.
+    queue_ops: BTreeMap<RowKey, u64>,
+    /// At most one outstanding recovery ticket per `(profile, session_id)`.
+    recoveries: BTreeMap<RowKey, OpTicket>,
+    /// The `runtime.describe` profile path reported on a newly opened profile link during switch.
+    pub(crate) switched_profile_id: Option<String>,
     connection_generation: u64,
     background_generation_base: u64,
     background_stop_bindings: BTreeMap<(String, u64), BackgroundBinding>,
@@ -1139,6 +1161,14 @@ pub struct AppState {
     open_keys: Vec<PromptKey>,
     /// The approval settings Hermes last confirmed, made when the first session opens.
     permissions: Option<PermissionsState>,
+    /// Monotonic token incremented whenever permissions ownership changes (profile switch or
+    /// replacement link), binding async replies to their originating profile and connection.
+    permissions_epoch: u64,
+    /// The highest connection generation already bound to the current permissions epoch.
+    permissions_connection_generation: u64,
+    /// Pending session-bypass calls (reads or writes) detached when switching away from a
+    /// foreground session before the call settled: `RowKey -> (permissions_epoch, PendingSessionCall)`.
+    pending_retained_session_sets: BTreeMap<RowKey, (u64, PendingSessionCall)>,
     /// The calls behind the permissions effects; a new one with every connection.
     permissions_service: Option<Arc<PermissionsService>>,
     /// The `/cd` reducer: at most one folder check or move at a time (#237).
@@ -1174,9 +1204,11 @@ pub struct AppState {
     attachment_epoch: u64,
     attachment_home: PathBuf,
     attachment_folder: PathBuf,
-    submitted_attachments: BTreeMap<String, (String, SubmittedAttachments)>,
+    submitted_attachments: BTreeMap<String, (RowKey, SubmittedAttachments)>,
+    /// Original input, before removing the command prefix or expanding paste labels.
+    side_drafts: BTreeMap<(RowKey, talaria_core::side::RequestId), SubmittedAttachments>,
     held_attachments: VecDeque<SubmittedAttachments>,
-    failed_attachments: VecDeque<(String, SubmittedAttachments, bool)>,
+    failed_attachments: VecDeque<(RowKey, SubmittedAttachments, bool)>,
     /// The fleet service of an interactive launch, once the first frame is drawn.
     fleet_service: Option<crate::fleet::FleetHandle>,
     acp_manager: Option<crate::fleet::ExternalHandle>,
@@ -1226,6 +1258,25 @@ pub struct AppState {
 struct SubmittedAttachments {
     expanded: Expanded,
     media: Vec<Chip>,
+}
+
+impl SubmittedAttachments {
+    /// Keep the visible draft for routes that send only text, including expanded pastes.
+    fn text_only(
+        chips: &mut talaria_core::attachments::ChipStore,
+        display: String,
+        text: &str,
+    ) -> Self {
+        Self {
+            media: chips.take_draft_payloads(&display),
+            expanded: Expanded {
+                display,
+                text: text.to_owned(),
+                attachments: Vec::new(),
+                reference_count: talaria_core::attachments::count_references(text),
+            },
+        }
+    }
 }
 
 impl AppState {
@@ -1321,6 +1372,7 @@ impl AppState {
             mcp_waiting: Vec::new(),
             models: ModelsState::new(&format!("{launch_id}-model"), Ok(SavedModels::empty())),
             model_service: None,
+            model_evidence: ModelEvidence::default(),
             model_notice_counter: 0,
             model_warnings: BTreeSet::new(),
             seat_reporting: true,
@@ -1367,6 +1419,12 @@ impl AppState {
             opened_profile: None,
             processes_open: false,
             retained_sessions: BTreeMap::new(),
+            reclaim_generations: BTreeMap::new(),
+            op_counter: 0,
+            submissions: BTreeMap::new(),
+            queue_ops: BTreeMap::new(),
+            recoveries: BTreeMap::new(),
+            switched_profile_id: None,
             connection_generation: 0,
             background_generation_base: 0,
             background_stop_bindings: BTreeMap::new(),
@@ -1455,6 +1513,9 @@ impl AppState {
             counter: Arc::new(AtomicU64::new(0)),
             toggle_label: Some(DEFAULT_TOGGLE_LABEL.to_string()),
             permissions: None,
+            permissions_epoch: 0,
+            permissions_connection_generation: 1,
+            pending_retained_session_sets: BTreeMap::new(),
             permissions_service: None,
             cd: CdState::new(),
             cd_ledger,
@@ -1502,6 +1563,7 @@ impl AppState {
             review_repos: Vec::new(),
             fleet_clock: 0.0,
             submitted_attachments: BTreeMap::new(),
+            side_drafts: BTreeMap::new(),
             held_attachments: VecDeque::new(),
             failed_attachments: VecDeque::new(),
             automation: AutomationState::default(),
@@ -1725,6 +1787,11 @@ impl AppState {
         wake.redraw
     }
 
+    /// Issue a monotonic evidence token for an outgoing `model.options` or effort read.
+    pub fn issue_model_options_token(&mut self) -> ModelOptionsToken {
+        next_model_options_token(self)
+    }
+
     /// A copy of the state a switch or a branch works on. The copy holds the handles the
     /// work needs and leaves the live state alone, so the loop keeps running while the
     /// network call is in flight.
@@ -1739,10 +1806,14 @@ impl AppState {
         copy.client_voice_config = self.client_voice_config.clone();
         copy.client_voice_worker = self.client_voice_worker.clone();
         copy.remote_gateway = self.remote_gateway;
+        copy.attachments.set_remote_gateway(self.remote_gateway);
         copy.remote_host = self.remote_host.clone();
         copy.connection_generation = self.connection_generation;
+        copy.model_evidence = self.model_evidence.clone();
         copy.opened = self.opened.clone();
         copy.replayed_prompts = self.replayed_prompts.clone();
+        copy.opened_profile = self.opened_profile.clone();
+        copy.reclaim_generations = self.reclaim_generations.clone();
         copy.profile = self.profile.clone();
         copy.fleet_enabled = self.fleet_enabled;
         copy.model = self.model.clone();
@@ -1765,6 +1836,66 @@ impl AppState {
     /// the gateway machine, so a remote attachment must refuse it.
     pub fn attached_to_remote_gateway(&mut self) {
         self.remote_gateway = true;
+        self.attachments.set_remote_gateway(true);
+    }
+
+    /// Current reclaim generation for `(profile, session_id)`.
+    #[must_use]
+    pub fn reclaim_generation(&self, owner: &RowKey) -> u64 {
+        self.reclaim_generations.get(owner).copied().unwrap_or(0)
+    }
+
+    fn next_op(&mut self) -> u64 {
+        self.op_counter = self.op_counter.saturating_add(1);
+        self.op_counter
+    }
+
+    fn issue_ticket(&mut self, owner: RowKey, kind: OpKind) -> OpTicket {
+        let reclaim_generation = self.reclaim_generation(&owner);
+        let op = self.next_op();
+        OpTicket {
+            owner,
+            reclaim_generation,
+            op,
+            kind,
+        }
+    }
+
+    /// Outstanding recovery ticket for `owner`, when one is in flight.
+    #[must_use]
+    pub fn recovery_ticket(&self, owner: &RowKey) -> Option<OpTicket> {
+        self.recoveries.get(owner).cloned()
+    }
+
+    /// Latest queue operation ticket for `owner`, when one has been issued since the last reclaim.
+    #[must_use]
+    pub fn queue_ticket(&self, owner: &RowKey) -> Option<OpTicket> {
+        let op = self.queue_ops.get(owner).copied()?;
+        Some(OpTicket {
+            owner: owner.clone(),
+            reclaim_generation: self.reclaim_generation(owner),
+            op,
+            kind: OpKind::Queue,
+        })
+    }
+
+    /// Ticket for an in-flight submission id, if still pending.
+    #[must_use]
+    pub fn submission_ticket(&self, submission_id: &str) -> Option<OpTicket> {
+        self.submissions.get(submission_id).cloned()
+    }
+
+    /// Read a retained (non-foreground) session by its profile and session id.
+    #[must_use]
+    pub fn retained_session(&self, owner: &RowKey) -> Option<&OpenedSession> {
+        self.retained_sessions.get(owner)
+    }
+
+    /// Increment and return the reclaim generation for `(profile, session_id)`.
+    fn bump_reclaim_generation(&mut self, owner: RowKey) -> u64 {
+        let entry = self.reclaim_generations.entry(owner).or_insert(0);
+        *entry = entry.wrapping_add(1);
+        *entry
     }
 
     /// Select the configured backend for a newly started application.
@@ -1845,10 +1976,12 @@ impl AppState {
         let opened = self.opened.take()?;
         let service = self.service.clone()?;
         let link = self.link.take();
+        let profile_id = self.switched_profile_id.take();
         Some(SwitchInstall {
             opened,
             service,
             link,
+            profile_id,
         })
     }
 
@@ -1856,7 +1989,7 @@ impl AppState {
     /// callers that open the session themselves, such as tests of the fleet overlay.
     #[doc(hidden)]
     pub fn set_session_service(&mut self, service: SessionService, link: Link) {
-        self.service = Some(service);
+        self.service = Some(service.with_reclaim_fence(link.reclaim_fence()));
         self.link = Some(link);
     }
 
@@ -1956,6 +2089,48 @@ pub enum TranscriptAction {
     Key(InputKey),
     /// The session changed while the transcript was open.
     Changed,
+}
+
+/// Monotonic serial ordering cockpit, model, effort, and provider evidence writes in one `AppState`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct EvidenceSerial(u64);
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct RouteEvidence {
+    serial: EvidenceSerial,
+    model: Option<String>,
+    provider: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct SessionEvidence {
+    route: RouteEvidence,
+    effort: EvidenceSerial,
+    catalogue: EvidenceSerial,
+}
+
+#[derive(Debug, Clone, Default)]
+struct ModelEvidence {
+    issued: EvidenceSerial,
+    auth: EvidenceSerial,
+    sessions: BTreeMap<String, SessionEvidence>,
+    picker_load: Option<(String, ModelOptionsToken)>,
+    /// The session.info effort that can settle one outstanding picker read.
+    picker_effort: Option<EvidenceSerial>,
+}
+
+impl ModelEvidence {
+    fn issue(&mut self) -> EvidenceSerial {
+        self.issued = EvidenceSerial(self.issued.0.saturating_add(1));
+        self.issued
+    }
+}
+
+/// Ownership token for an in-flight `model.options` or effort read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ModelOptionsToken {
+    pub serial: EvidenceSerial,
+    pub connection_generation: u64,
 }
 
 /// One input to [`update`].
@@ -2102,6 +2277,7 @@ pub enum AppMessage {
     Profiles(ProfilesInput),
     Providers {
         generation: u64,
+        token: Option<ModelOptionsToken>,
         input: ProvidersInput,
     },
     ProviderReady {
@@ -2134,7 +2310,17 @@ pub enum AppMessage {
         session_id: String,
         result: Result<OpenedSession, OpenError>,
     },
+    /// A fenced recovery snapshot stamped with its originating operation ticket.
+    RecoveryDone {
+        ticket: OpTicket,
+        result: Result<OpenedSession, OpenError>,
+    },
     Models(ModelsInput),
+    /// A `model.options` reply tagged with the request and connection/session epoch that issued it.
+    ModelOptions {
+        token: ModelOptionsToken,
+        input: ModelsInput,
+    },
     /// A result for the fleet overlay.
     FleetView(talaria_core::fleet_view::FleetViewInput),
     /// The jump key named a row: open the fleet view on it.
@@ -2183,6 +2369,11 @@ pub enum AppMessage {
         notices: Vec<String>,
         masked: Option<Vec<MaskedRequestInfo>>,
     },
+    /// Queue call, reconcile timer, or submit receipt bound to its originating operation ticket.
+    QueueDone {
+        ticket: OpTicket,
+        events: Vec<Event>,
+    },
     /// The steer that carried a correction finished.
     CorrectionSteerDone {
         op: CorrectionOp,
@@ -2212,6 +2403,13 @@ pub enum AppMessage {
     /// A rewind call's reply, bound to the session that issued it.
     RewindReply {
         owner: RowKey,
+        input: talaria_core::rewind::RewindInput,
+    },
+    /// A rewind call's reply fenced by reclaim generation so pre-reclaim replies cannot
+    /// reactivate or resubmit against a reclaimed session.
+    RewindReplyFenced {
+        owner: RowKey,
+        reclaim_generation: u64,
         input: talaria_core::rewind::RewindInput,
     },
     /// A local command's answer came back.
@@ -2263,6 +2461,12 @@ pub enum AppMessage {
     },
     /// A permissions reducer input (#237).
     Permissions(PermissionsInput),
+    /// A permissions gateway reply bound to the profile and connection epoch that issued it.
+    PermissionsReply {
+        profile: String,
+        epoch: u64,
+        input: PermissionsInput,
+    },
     /// A `/cd` folder check or move finished (#237).
     Cd(CdInput),
     /// One input for the session picker (#231).
@@ -2319,6 +2523,30 @@ pub enum AppMessage {
     PaneOpened(RowKey, PaneOutcome),
 }
 
+/// Kind of asynchronous session operation guarded by an [`OpTicket`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OpKind {
+    Submit,
+    Queue,
+    Recover { explicit: bool },
+}
+
+/// Identity, reclaim epoch, and operation serial for one asynchronous session completion.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpTicket {
+    pub owner: RowKey,
+    pub reclaim_generation: u64,
+    pub op: u64,
+    pub kind: OpKind,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Admit {
+    Foreground,
+    Retained { connected: bool },
+    Stale,
+}
+
 /// What a finished switch or branch brings back: the new session and, when the profile
 /// changed, the new link and its service.
 pub struct SwitchInstall {
@@ -2328,6 +2556,8 @@ pub struct SwitchInstall {
     pub service: SessionService,
     /// The new link, when the switch crossed to another profile.
     pub link: Option<Link>,
+    /// The `runtime.describe` profile path on a newly opened profile link.
+    pub profile_id: Option<String>,
 }
 
 /// Result of leaving the current session and opening a new one.
@@ -2514,6 +2744,12 @@ pub enum AppEffect {
         effect: BackgroundEffect,
     },
     Models(ModelsEffect),
+    /// Fetch `model.options` tagged with a monotonic request id and connection/session epoch.
+    ModelOptionsLoad {
+        token: ModelOptionsToken,
+        session_id: String,
+        refresh: bool,
+    },
     /// One peek effect for the peek worker; its results come back as [`AppMessage::FleetView`].
     FleetPeek(talaria_core::fleet_view::FleetViewEffect),
     /// The foreground row's reply or stop, through the foreground's own paths.
@@ -2541,6 +2777,9 @@ pub enum AppEffect {
         call: talaria_core::rewind::Call,
     },
     CommitLines(Vec<String>),
+    /// Display-only lines committed to the terminal without writing their contents to the
+    /// local flight recorder (used by `/permissions log`).
+    CommitUnrecordedLines(Vec<String>),
     /// Read the context or the usage of the open session.
     ContextRead {
         action: LocalAction,
@@ -2591,8 +2830,12 @@ pub enum AppEffect {
     OfferDraft(String),
     /// Clear the matching composer contents after a draft action is accepted.
     ClearSubmittedDraft(String),
-    /// Feed this event once the reconcile wait has passed. Issue #232.
-    ReconcileLater(Box<Event>),
+    /// Feed this event once the reconcile wait has passed for the originating ticket.
+    /// Issue #232.
+    ReconcileLater {
+        ticket: OpTicket,
+        event: Box<Event>,
+    },
     /// Deny open approvals, then `session.interrupt`.
     Interrupt(Effect),
     /// An approval or clarification answer, with the note to attach first.
@@ -2615,6 +2858,17 @@ pub enum AppEffect {
         method: String,
         reason: String,
     },
+    /// Retire live masked server requests explicitly scoped to a reclaimed session without
+    /// disturbing unscoped or other sessions' live responders.
+    RetireMasked {
+        session_id: String,
+    },
+    /// Advance the serial sender worker's reclaim fence so already-queued submits and retries
+    /// for a reclaimed session are dropped before reaching the wire.
+    FenceReclaimed {
+        owner: RowKey,
+        generation: u64,
+    },
     ConnectionOpened(u64),
     /// Remove masked duplicates of the requests restored by a snapshot.
     InstallRecovered {
@@ -2625,6 +2879,8 @@ pub enum AppEffect {
         session_id: String,
         cursor: Cursor,
     },
+    /// Stop link reconnect/replay tracking for a reclaimed session until explicit resume.
+    Untrack(String),
     Resync {
         session_id: String,
         cursor: Cursor,
@@ -2823,19 +3079,206 @@ fn sync_models<S: Screen>(state: &mut AppState, screen: &mut S) {
     );
 }
 
+fn confirmed_authenticated_providers(
+    providers: impl IntoIterator<Item = Option<bool>>,
+) -> Option<usize> {
+    let mut authenticated = 0usize;
+    for state in providers {
+        match state {
+            Some(true) => authenticated += 1,
+            Some(false) => {}
+            None => return None,
+        }
+    }
+    Some(authenticated)
+}
+
+fn next_model_options_token(state: &mut AppState) -> ModelOptionsToken {
+    ModelOptionsToken {
+        serial: state.model_evidence.issue(),
+        connection_generation: state.connection_generation,
+    }
+}
+
+enum EvidenceWrite<'a> {
+    Auth {
+        count: Option<usize>,
+    },
+    Route {
+        session_id: &'a str,
+        model: Option<String>,
+        provider: Option<String>,
+        replace_missing: bool,
+        force_foreground: bool,
+    },
+    Effort {
+        session_id: &'a str,
+        level: Option<String>,
+        wire: Option<Option<String>>,
+        keep_wire_if_same: bool,
+        force_foreground: bool,
+    },
+    EffortFailed {
+        session_id: &'a str,
+    },
+    Catalogue {
+        session_id: &'a str,
+    },
+}
+
+/// Apply one evidence write under last-writer-wins per field (`serial > current`).
+/// Every cockpit and status-line writer (`authenticated_providers`, `model`, `provider`,
+/// `effort`, and per-session `catalogue`) routes through this function.
+fn apply_evidence(state: &mut AppState, serial: EvidenceSerial, write: EvidenceWrite<'_>) -> bool {
+    match write {
+        EvidenceWrite::Auth { count } => {
+            if serial <= state.model_evidence.auth {
+                return false;
+            }
+            state.model_evidence.auth = serial;
+            state.authenticated_providers = count;
+            true
+        }
+        EvidenceWrite::Route {
+            session_id,
+            model,
+            provider,
+            replace_missing,
+            force_foreground,
+        } => {
+            let entry = state
+                .model_evidence
+                .sessions
+                .entry(session_id.to_owned())
+                .or_default();
+            if serial <= entry.route.serial {
+                return false;
+            }
+            entry.route.serial = serial;
+            if replace_missing {
+                entry.route.model = model;
+                entry.route.provider = provider;
+            } else {
+                if let Some(m) = model {
+                    entry.route.model = Some(m);
+                }
+                if let Some(p) = provider {
+                    entry.route.provider = Some(p);
+                }
+            }
+            let route_model = entry.route.model.clone();
+            let route_provider = entry.route.provider.clone();
+            let is_front = force_foreground
+                || state.opened.as_ref().map(|s| s.session_id.as_str()) == Some(session_id);
+            if is_front {
+                if replace_missing {
+                    state.model = route_model;
+                } else if let Some(m) = route_model {
+                    state.model = Some(m);
+                }
+                if let Some(opened) = &mut state.opened {
+                    if replace_missing {
+                        opened.info.provider = route_provider;
+                    } else if let Some(p) = route_provider {
+                        opened.info.provider = Some(p);
+                    }
+                }
+            }
+            true
+        }
+        EvidenceWrite::Effort {
+            session_id,
+            level,
+            wire,
+            keep_wire_if_same,
+            force_foreground,
+        } => {
+            let entry = state
+                .model_evidence
+                .sessions
+                .entry(session_id.to_owned())
+                .or_default();
+            if serial <= entry.effort {
+                return false;
+            }
+            entry.effort = serial;
+            let is_front = force_foreground
+                || state.opened.as_ref().map(|s| s.session_id.as_str()) == Some(session_id);
+            if is_front {
+                if keep_wire_if_same {
+                    // What Hermes sends on the route still holds while the level is the one it answered.
+                    if state.effort.as_deref() != level.as_deref() {
+                        state.effort_wire = None;
+                    }
+                    state.effort = level;
+                } else {
+                    state.effort = level;
+                    if let Some(w) = wire {
+                        state.effort_wire = w;
+                    }
+                }
+            }
+            true
+        }
+        EvidenceWrite::EffortFailed { session_id } => {
+            let entry = state
+                .model_evidence
+                .sessions
+                .entry(session_id.to_owned())
+                .or_default();
+            if serial <= entry.effort {
+                return false;
+            }
+            entry.effort = serial;
+            true
+        }
+        EvidenceWrite::Catalogue { session_id } => {
+            let entry = state
+                .model_evidence
+                .sessions
+                .entry(session_id.to_owned())
+                .or_default();
+            if serial <= entry.catalogue {
+                return false;
+            }
+            entry.catalogue = serial;
+            true
+        }
+    }
+}
+
 fn providers_input(state: &mut AppState, input: ProvidersInput) -> Vec<AppEffect> {
+    providers_input_with_serial(state, input, None)
+}
+
+fn providers_input_with_serial(
+    state: &mut AppState,
+    input: ProvidersInput,
+    serial: Option<EvidenceSerial>,
+) -> Vec<AppEffect> {
     if let ProvidersInput::OptionsLoaded(Ok(catalogue)) = &input {
-        state.authenticated_providers = Some(
-            catalogue
-                .providers
-                .iter()
-                .filter(|provider| provider.authenticated == Some(true))
-                .count(),
-        );
-    } else if let ProvidersInput::KeySaved(Ok(Some(row))) = &input
-        && row.authenticated == Some(true)
-    {
-        state.authenticated_providers = Some(state.authenticated_providers.unwrap_or(0).max(1));
+        if let Some(serial) = serial {
+            apply_evidence(
+                state,
+                serial,
+                EvidenceWrite::Auth {
+                    count: confirmed_authenticated_providers(
+                        catalogue
+                            .providers
+                            .iter()
+                            .map(|provider| provider.authenticated),
+                    ),
+                },
+            );
+        }
+    } else if let ProvidersInput::KeySaved(Ok(row)) = &input {
+        // A successful save supersedes earlier reads even when the gateway returns no row.
+        let count = match row.as_ref().and_then(|provider| provider.authenticated) {
+            Some(true) => state.authenticated_providers.map(|count| count.max(1)),
+            _ => None,
+        };
+        let serial = state.model_evidence.issue();
+        apply_evidence(state, serial, EvidenceWrite::Auth { count });
     }
     if matches!(&input, ProvidersInput::Open { .. }) {
         state.providers_model_return = None;
@@ -3096,118 +3539,439 @@ fn cron_not_connected(effect: CronEffect) -> Option<CronInput> {
     })
 }
 
-pub(crate) fn models_input(state: &mut AppState, input: ModelsInput) -> Vec<AppEffect> {
+fn dispatch_models_effects(state: &mut AppState, produced: Vec<ModelsEffect>) -> Vec<AppEffect> {
+    let mut effects = Vec::new();
+    for effect in produced {
+        match effect {
+            ModelsEffect::CloseOverlay => {
+                state.model_evidence.picker_load = None;
+                effects.push(AppEffect::Models(ModelsEffect::CloseOverlay));
+            }
+            ModelsEffect::OpenProviders { slug } => {
+                state.model_evidence.picker_load = None;
+                let provider = slug.clone();
+                effects.extend(providers_input(
+                    state,
+                    ProvidersInput::Open {
+                        target: talaria_core::providers::OpenTarget::Provider { slug },
+                        profile_name: state.profile.clone(),
+                        connected: state.link_state == LinkView::Connected,
+                    },
+                ));
+                state.providers_model_return = Some(provider);
+            }
+            ModelsEffect::LoadOptions {
+                session_id,
+                refresh,
+            } => {
+                let token = next_model_options_token(state);
+                if state.opened.as_ref().map(|s| s.session_id.as_str()) == Some(session_id.as_str())
+                    && state.models.view().is_some()
+                {
+                    state.model_evidence.picker_load = Some((session_id.clone(), token));
+                }
+                effects.push(AppEffect::ModelOptionsLoad {
+                    token,
+                    session_id,
+                    refresh,
+                });
+            }
+            other => effects.push(AppEffect::Models(other)),
+        }
+    }
+    choice::refresh_effort(state);
+    effects
+}
+
+fn picker_is_waiting_for(state: &AppState, session_id: &str) -> bool {
+    state.opened.as_ref().map(|s| s.session_id.as_str()) == Some(session_id)
+        && state.models.view().is_some_and(|view| {
+            view.banner == Some("Loading models\u{2026}")
+                || view.refreshing
+                || (state.link_state != LinkView::Connected && view.rows.is_empty())
+        })
+}
+
+fn clear_picker_load_if_superseded(state: &mut AppState, session_id: &str, serial: EvidenceSerial) {
+    if state
+        .model_evidence
+        .picker_load
+        .as_ref()
+        .is_some_and(|(sid, pending)| sid == session_id && pending.serial <= serial)
+    {
+        state.model_evidence.picker_load = None;
+    }
+}
+
+fn settle_discarded_picker(
+    state: &mut AppState,
+    token: ModelOptionsToken,
+    session_id: &str,
+    reason: &str,
+) -> Option<Vec<AppEffect>> {
+    let owns_picker = state
+        .model_evidence
+        .picker_load
+        .as_ref()
+        .is_some_and(|(sid, pending)| sid == session_id && *pending == token);
+    if !owns_picker {
+        return None;
+    }
+    state.model_evidence.picker_load = None;
+    if !picker_is_waiting_for(state, session_id) {
+        return None;
+    }
+    let produced = state.models.update(ModelsInput::OptionsFailed {
+        session_id: session_id.to_owned(),
+        unknown_method: false,
+        reason: reason.to_owned(),
+    });
+    Some(dispatch_models_effects(state, produced))
+}
+
+/// A newer observation supersedes the read's value, but the picker still needs
+/// the effort reply to finish recovering an uncertain model change.
+fn settle_superseded_effort(state: &mut AppState, session_id: String) -> Option<Vec<AppEffect>> {
+    let pushed = state.model_evidence.picker_effort?;
+    if !is_open_session(state, &session_id)
+        || state.models.view().is_none()
+        || state.model_evidence.sessions.get(&session_id)?.effort != pushed
+    {
+        return None;
+    }
+    // Only settle once. A later reply must preserve a choice made in the meantime.
+    state.model_evidence.picker_effort = None;
+    let level = talaria_core::models::Effort::parse(state.effort.as_deref()?)?;
+    let produced = state.models.update(ModelsInput::EffortRead {
+        session_id,
+        value: Some(level.as_wire().into()),
+    });
+    Some(dispatch_models_effects(state, produced))
+}
+
+fn model_options_message(
+    state: &mut AppState,
+    token: ModelOptionsToken,
+    input: ModelsInput,
+) -> Option<Vec<AppEffect>> {
+    if token.serial == EvidenceSerial(0) {
+        return None;
+    }
+    if token.connection_generation != state.connection_generation {
+        return match input {
+            ModelsInput::OptionsLoaded { session_id, .. }
+            | ModelsInput::OptionsFailed { session_id, .. } => {
+                settle_discarded_picker(state, token, &session_id, "connection changed")
+            }
+            _ => None,
+        };
+    }
+
     state.models.update(ModelsInput::Connection {
         connected: state.link_state == LinkView::Connected,
     });
-    let current = state.opened.as_ref().map(|s| s.session_id.as_str());
-    match &input {
-        ModelsInput::OptionsLoaded { session_id, result }
-            if Some(session_id.as_str()) == current =>
-        {
-            state.model = Some(result.model.clone());
-            state.authenticated_providers = Some(
-                result
-                    .providers
-                    .iter()
-                    .filter(|provider| provider.authenticated == Some(true))
-                    .count(),
-            );
-            if let Some(opened) = &mut state.opened {
-                opened.info.provider = Some(result.provider.clone());
+    match input {
+        ModelsInput::OptionsLoaded {
+            session_id,
+            mut result,
+        } => {
+            if !apply_evidence(
+                state,
+                token.serial,
+                EvidenceWrite::Catalogue {
+                    session_id: &session_id,
+                },
+            ) {
+                return settle_discarded_picker(
+                    state,
+                    token,
+                    &session_id,
+                    "a newer model list was already loaded",
+                );
             }
+            clear_picker_load_if_superseded(state, &session_id, token.serial);
+            let is_front =
+                state.opened.as_ref().map(|s| s.session_id.as_str()) == Some(session_id.as_str());
+            if is_front {
+                apply_evidence(
+                    state,
+                    token.serial,
+                    EvidenceWrite::Auth {
+                        count: confirmed_authenticated_providers(
+                            result
+                                .providers
+                                .iter()
+                                .map(|provider| provider.authenticated),
+                        ),
+                    },
+                );
+            }
+            let model = (!result.model.trim().is_empty()).then(|| result.model.clone());
+            let provider = (!result.provider.trim().is_empty()).then(|| result.provider.clone());
+            if model.is_some() || provider.is_some() {
+                apply_evidence(
+                    state,
+                    token.serial,
+                    EvidenceWrite::Route {
+                        session_id: &session_id,
+                        model,
+                        provider,
+                        replace_missing: false,
+                        force_foreground: false,
+                    },
+                );
+            }
+            if let Some(session_ev) = state.model_evidence.sessions.get(&session_id)
+                && token.serial < session_ev.route.serial
+            {
+                if let Some(recorded_model) = &session_ev.route.model {
+                    result.model = recorded_model.clone();
+                }
+                if let Some(recorded_provider) = &session_ev.route.provider {
+                    result.provider = recorded_provider.clone();
+                    for provider in &mut result.providers {
+                        provider.is_current = Some(provider.slug == *recorded_provider);
+                    }
+                }
+            }
+            let produced = state
+                .models
+                .update(ModelsInput::OptionsLoaded { session_id, result });
+            Some(dispatch_models_effects(state, produced))
         }
-        ModelsInput::EffortRead { session_id, value } if Some(session_id.as_str()) == current => {
+        ModelsInput::OptionsFailed {
+            session_id,
+            unknown_method,
+            reason,
+        } => {
+            if !apply_evidence(
+                state,
+                token.serial,
+                EvidenceWrite::Catalogue {
+                    session_id: &session_id,
+                },
+            ) {
+                return settle_discarded_picker(state, token, &session_id, &reason);
+            }
+            clear_picker_load_if_superseded(state, &session_id, token.serial);
+            let produced = state.models.update(ModelsInput::OptionsFailed {
+                session_id,
+                unknown_method,
+                reason,
+            });
+            Some(dispatch_models_effects(state, produced))
+        }
+        ModelsInput::EffortRead { session_id, value } => {
             let level = value.clone().unwrap_or_else(|| "medium".into());
-            // What Hermes sends on the route still holds while the level is the one it answered.
-            if state.effort.as_deref() != Some(level.as_str()) {
-                state.effort_wire = None;
+            if !apply_evidence(
+                state,
+                token.serial,
+                EvidenceWrite::Effort {
+                    session_id: &session_id,
+                    level: Some(level),
+                    wire: None,
+                    keep_wire_if_same: true,
+                    force_foreground: false,
+                },
+            ) {
+                return settle_superseded_effort(state, session_id);
             }
-            state.effort = Some(level);
+            let produced = state
+                .models
+                .update(ModelsInput::EffortRead { session_id, value });
+            Some(dispatch_models_effects(state, produced))
         }
+        ModelsInput::EffortReadFailed {
+            session_id,
+            unknown_method,
+            reason,
+        } => {
+            if !apply_evidence(
+                state,
+                token.serial,
+                EvidenceWrite::EffortFailed {
+                    session_id: &session_id,
+                },
+            ) {
+                return settle_superseded_effort(state, session_id);
+            }
+            let produced = state.models.update(ModelsInput::EffortReadFailed {
+                session_id,
+                unknown_method,
+                reason,
+            });
+            Some(dispatch_models_effects(state, produced))
+        }
+        other => Some(models_input(state, other)),
+    }
+}
+
+pub(crate) fn models_input(state: &mut AppState, input: ModelsInput) -> Vec<AppEffect> {
+    if matches!(
+        input,
+        ModelsInput::OptionsLoaded { .. }
+            | ModelsInput::OptionsFailed { .. }
+            | ModelsInput::EffortRead { .. }
+            | ModelsInput::EffortReadFailed { .. }
+    ) {
+        return Vec::new();
+    }
+    state.models.update(ModelsInput::Connection {
+        connected: state.link_state == LinkView::Connected,
+    });
+    match &input {
         ModelsInput::SessionEvent {
             session_id,
             payload,
             type_name,
-        } if Some(session_id.as_str()) == current
-            && type_name == "session.updated"
+        } if type_name == "session.updated"
             && payload.get("status").and_then(Value::as_str) == Some("confirmation_required") =>
         {
-            if let Some(model) = payload.get("committed_model").and_then(Value::as_str) {
-                state.model = Some(model.into());
+            if let Some(model) = payload
+                .get("committed_model")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+            {
+                let serial = state.model_evidence.issue();
+                apply_evidence(
+                    state,
+                    serial,
+                    EvidenceWrite::Route {
+                        session_id,
+                        model: Some(model.into()),
+                        provider: None,
+                        replace_missing: false,
+                        force_foreground: false,
+                    },
+                );
             }
         }
         ModelsInput::SessionEvent {
             session_id,
             payload,
             type_name,
-        } if Some(session_id.as_str()) == current && type_name == "session.info" => {
-            if let Some(model) = payload.get("model").and_then(Value::as_str) {
-                state.model = Some(model.into());
-            }
-            if let Some(provider) = payload.get("provider").and_then(Value::as_str)
-                && let Some(opened) = &mut state.opened
-            {
-                opened.info.provider = Some(provider.into());
-            }
-            if let Some(effort) = payload
+        } if type_name == "session.info" => {
+            let model = payload
+                .get("model")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_owned);
+            let provider = payload
+                .get("provider")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_owned);
+            let effort = payload
                 .get("reasoning_effort")
                 .or_else(|| payload.get("reasoning"))
                 .and_then(Value::as_str)
-            {
-                state.effort = Some(effort.into());
-                state.effort_wire = payload
-                    .get("reasoning_effort_wire")
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_owned);
+                .map(str::to_owned);
+            let effort_wire = payload
+                .get("reasoning_effort_wire")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            if model.is_some() || provider.is_some() || effort.is_some() {
+                let serial = state.model_evidence.issue();
+                if model.is_some() || provider.is_some() {
+                    apply_evidence(
+                        state,
+                        serial,
+                        EvidenceWrite::Route {
+                            session_id,
+                            model,
+                            provider,
+                            replace_missing: false,
+                            force_foreground: false,
+                        },
+                    );
+                }
+                if let Some(effort) = effort {
+                    if is_open_session(state, session_id) && state.models.view().is_some() {
+                        state.model_evidence.picker_effort = Some(serial);
+                    }
+                    apply_evidence(
+                        state,
+                        serial,
+                        EvidenceWrite::Effort {
+                            session_id,
+                            level: Some(effort),
+                            wire: Some(effort_wire),
+                            keep_wire_if_same: false,
+                            force_foreground: false,
+                        },
+                    );
+                }
             }
         }
         ModelsInput::MutationReturned {
             request,
             outcome: talaria_core::mutation::MutationOutcome::Committed(receipt),
-        } if Some(request.session_id.as_str()) == current => {
-            if let Some(model) = receipt.get("model").and_then(Value::as_str) {
-                state.model = Some(model.into());
-            }
-            if let Some(effort) = receipt.get("effort").and_then(Value::as_str) {
-                state.effort = Some(effort.into());
-                state.effort_wire = receipt
-                    .get("reasoning_effort_wire")
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_owned);
-            } else if receipt.get("effort").is_some() {
-                state.effort = None;
-                state.effort_wire = None;
-            }
-            if let Some(provider) = receipt.get("provider").and_then(Value::as_str)
-                && let Some(opened) = &mut state.opened
-            {
-                opened.info.provider = Some(provider.into());
+        } => {
+            let model = receipt
+                .get("model")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_owned);
+            let provider = receipt
+                .get("provider")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .map(str::to_owned);
+            let effort_field = receipt.get("effort");
+            if model.is_some() || provider.is_some() || effort_field.is_some() {
+                let serial = state.model_evidence.issue();
+                if model.is_some() || provider.is_some() {
+                    apply_evidence(
+                        state,
+                        serial,
+                        EvidenceWrite::Route {
+                            session_id: &request.session_id,
+                            model,
+                            provider,
+                            replace_missing: false,
+                            force_foreground: false,
+                        },
+                    );
+                }
+                if let Some(effort_val) = effort_field {
+                    if let Some(effort) = effort_val.as_str() {
+                        let effort_wire = receipt
+                            .get("reasoning_effort_wire")
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_owned);
+                        apply_evidence(
+                            state,
+                            serial,
+                            EvidenceWrite::Effort {
+                                session_id: &request.session_id,
+                                level: Some(effort.into()),
+                                wire: Some(effort_wire),
+                                keep_wire_if_same: false,
+                                force_foreground: false,
+                            },
+                        );
+                    } else {
+                        apply_evidence(
+                            state,
+                            serial,
+                            EvidenceWrite::Effort {
+                                session_id: &request.session_id,
+                                level: None,
+                                wire: Some(None),
+                                keep_wire_if_same: false,
+                                force_foreground: false,
+                            },
+                        );
+                    }
+                }
             }
         }
         _ => {}
     }
-    let mut effects = Vec::new();
-    for effect in state.models.update(input) {
-        if let ModelsEffect::OpenProviders { slug } = effect {
-            let provider = slug.clone();
-            effects.extend(providers_input(
-                state,
-                ProvidersInput::Open {
-                    target: talaria_core::providers::OpenTarget::Provider { slug },
-                    profile_name: state.profile.clone(),
-                    connected: state.link_state == LinkView::Connected,
-                },
-            ));
-            state.providers_model_return = Some(provider);
-        } else {
-            effects.push(AppEffect::Models(effect));
-        }
-    }
-    choice::refresh_effort(state);
-    effects
+    let produced = state.models.update(input);
+    dispatch_models_effects(state, produced)
 }
 
 /// Wall-clock milliseconds, for the double Esc window and the prompts' ages.
@@ -3236,6 +4000,11 @@ fn rewind_command(state: &mut AppState, action: LocalAction, argument: &str) -> 
     let Some(opened) = state.opened.as_ref().filter(|_| !state.session_gone) else {
         return vec![notice_lines(&no_session_notice(name))];
     };
+    if opened.state.reclaimed() {
+        return vec![notice_lines(
+            "Hermes unloaded this idle session. Send a message to resume it first.",
+        )];
+    }
     let turn_running = *opened.state.turn() == talaria_core::session::TurnState::Running;
     let input = match action {
         LocalAction::Rewind => RewindInput::Open { turn_running },
@@ -3281,10 +4050,10 @@ fn bind_rewind_session(state: &mut AppState, owner: Option<RowKey>) {
 
 /// Apply one rewind input and carry out what it asks for.
 fn rewind_input(state: &mut AppState, input: RewindInput) -> Vec<AppEffect> {
-    let owner = state.opened.as_ref().map(|opened| RowKey {
-        profile: state.profile.clone(),
-        session_id: opened.session_id.clone(),
-    });
+    if reclaimed_foreground(state).is_some() {
+        return Vec::new();
+    }
+    let owner = foreground_row(state);
     bind_rewind_session(state, owner);
     let mut effects = Vec::new();
     for effect in rewind_update(&mut state.rewind, input, wall_ms()) {
@@ -3751,8 +4520,27 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
                 !matches!(event, Event::Session { frame, .. } if frame.type_name() == Some("todo.updated"))
             })
         }
+        AppMessage::QueueDone { ticket, events } => {
+            admit(state, ticket) == Admit::Foreground && !events.is_empty()
+        }
         AppMessage::Link(LinkEvent::Inbound { item: Inbound::Event(event), .. }) => {
-            !event.raw.get("session_id").and_then(Value::as_str).is_some_and(|id| !is_open_session(state, id))
+            let target = event
+                .raw
+                .get("session_id")
+                .and_then(Value::as_str)
+                .filter(|id| !id.trim().is_empty())
+                .or_else(|| {
+                    (event.raw.get("type").and_then(Value::as_str) == Some("session.reclaimed"))
+                        .then(|| {
+                            event
+                                .raw
+                                .pointer("/payload/session_id")
+                                .and_then(Value::as_str)
+                        })
+                        .flatten()
+                        .filter(|id| !id.trim().is_empty())
+                });
+            !target.is_some_and(|id| !is_open_session(state, id))
                 && !matches!(event.frame.type_name(), Some("todo.updated" | "agent.terminal.output"))
         }
         AppMessage::Connectors { .. }
@@ -3915,11 +4703,25 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
             }
         }
         AppMessage::DoctorRestart(input) => doctor_restart_input(state, input),
-        AppMessage::Providers { generation, input } => {
+        AppMessage::Providers {
+            generation,
+            token,
+            input,
+        } => {
             if generation != state.provider_generation {
                 return Vec::new();
             }
-            providers_input(state, input)
+            if let Some(token) = token
+                && token.connection_generation != state.connection_generation
+            {
+                // Finish the old load so the overlay can dispatch its queued refresh.
+                providers_input(
+                    state,
+                    ProvidersInput::OptionsLoaded(Err(talaria_core::providers::Failure::Unknown)),
+                )
+            } else {
+                providers_input_with_serial(state, input, token.map(|token| token.serial))
+            }
         }
         AppMessage::ProviderReady { generation, result } => {
             if generation != state.provider_generation {
@@ -3961,12 +4763,40 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
             model_roles_input(state, input)
         }
         AppMessage::BackgroundRecovered { session_id, result } => {
-            if is_open_session(state, &session_id) {
+            if is_session_reclaimed(state, Some(&session_id)) {
+                redraw = false;
+                Vec::new()
+            } else if is_open_session(state, &session_id) {
+                if let Some(row) = foreground_row(state) {
+                    state.recoveries.remove(&row);
+                }
                 recovered(state, result)
             } else {
+                if let Some(key) = retained_key(state, &session_id) {
+                    state.recoveries.remove(&key);
+                }
                 recover_retained(state, &session_id, result)
             }
         }
+        AppMessage::RecoveryDone { ticket, result } => match admit(state, &ticket) {
+            Admit::Foreground => {
+                state.recoveries.remove(&ticket.owner);
+                recovered(state, result)
+            }
+            Admit::Retained { connected: true } => {
+                state.recoveries.remove(&ticket.owner);
+                recover_retained(state, &ticket.owner.session_id, result)
+            }
+            Admit::Retained { connected: false } => {
+                state.recoveries.remove(&ticket.owner);
+                redraw = false;
+                Vec::new()
+            }
+            Admit::Stale => {
+                redraw = false;
+                Vec::new()
+            }
+        },
         AppMessage::BackgroundDone {
             session_id,
             generation,
@@ -3977,7 +4807,21 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
             }
             background_event(state, session_id.as_str(), event)
         }
+        AppMessage::Models(
+            ModelsInput::OptionsLoaded { .. }
+            | ModelsInput::OptionsFailed { .. }
+            | ModelsInput::EffortRead { .. }
+            | ModelsInput::EffortReadFailed { .. },
+        ) => {
+            return Vec::new();
+        }
         AppMessage::Models(input) => models_input(state, input),
+        AppMessage::ModelOptions { token, input } => {
+            let Some(effects) = model_options_message(state, token, input) else {
+                return Vec::new();
+            };
+            effects
+        }
         AppMessage::Profiles(input) => profiles_input(state, input),
         AppMessage::Mcp { binding, input } => {
             if binding != state.mcp_binding {
@@ -4538,7 +5382,8 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
             notices,
             masked,
         } => {
-            if let Some(masked) = masked {
+            if let Some(mut masked) = masked {
+                masked.retain(|info| !is_session_reclaimed(state, info.session_id.as_deref()));
                 state.masked = masked;
             }
             let mut effects: Vec<AppEffect> =
@@ -4558,6 +5403,7 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
             }
             effects
         }
+        AppMessage::QueueDone { ticket, events } => queue_done(state, ticket, events),
         AppMessage::Kanban { board, input } => {
             if state.kanban.as_ref().is_some_and(|s| s.board == board) {
                 kanban_input(state, input)
@@ -4612,9 +5458,25 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
         AppMessage::Recovered(result) => recovered(state, result),
         AppMessage::Rewind(input) => rewind_input(state, input),
         AppMessage::RewindReply { owner, input } => {
-            if state.rewind_owner.as_ref() == Some(&owner)
-                && state.profile == owner.profile
-                && is_open_session(state, &owner.session_id)
+            if !is_session_reclaimed_row(state, &owner)
+                && state.rewind_owner.as_ref() == Some(&owner)
+                && foreground_row(state).as_ref() == Some(&owner)
+            {
+                rewind_input(state, input)
+            } else {
+                redraw = false;
+                Vec::new()
+            }
+        }
+        AppMessage::RewindReplyFenced {
+            owner,
+            reclaim_generation,
+            input,
+        } => {
+            if reclaim_generation == state.reclaim_generation(&owner)
+                && !is_session_reclaimed_row(state, &owner)
+                && state.rewind_owner.as_ref() == Some(&owner)
+                && foreground_row(state).as_ref() == Some(&owner)
             {
                 rewind_input(state, input)
             } else {
@@ -4825,6 +5687,19 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
         }
         AppMessage::SideDone { key, events } => {
             let mut effects = Vec::new();
+            for event in &events {
+                if let Some((request_id, not_sent)) = side::completion(event)
+                    && let Some(draft) = state.side_drafts.remove(&(key.clone(), request_id))
+                    && not_sent
+                {
+                    state
+                        .failed_attachments
+                        .push_back((key.clone(), draft, false));
+                    if is_open_row(state, &key) {
+                        effects.extend(restore_failed_attachments(state));
+                    }
+                }
+            }
             if foreground_row(state).as_ref() == Some(&key) {
                 for event in events {
                     effects.extend(reduce(state, event));
@@ -4913,6 +5788,11 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
             effects
         }
         AppMessage::Permissions(input) => permissions(state, input),
+        AppMessage::PermissionsReply {
+            profile,
+            epoch,
+            input,
+        } => permissions_reply(state, profile, epoch, input),
         AppMessage::Cd(input) => cd_input(state, input),
         AppMessage::Automation(event) => automation_event(state, event),
         AppMessage::Picker(input) => picker_input(state, input),
@@ -4959,6 +5839,7 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
                     left,
                 } => {
                     state.opened = None;
+                    state.model_evidence.picker_load = None;
                     state.workflow_agent = None;
                     state.workflow_origin = None;
                     state.workflow_return = None;
@@ -7197,7 +8078,16 @@ fn route(
     let mut effects = Vec::new();
     for effect in produced {
         match effect {
-            Effect::SendPrompt { .. } => effects.push(AppEffect::Send(effect)),
+            Effect::SendPrompt {
+                ref session_id,
+                ref submission_id,
+                ..
+            } => {
+                let owner = session_owner_row(state, session_id.as_str());
+                let ticket = state.issue_ticket(owner, OpKind::Submit);
+                state.submissions.insert(submission_id.clone(), ticket);
+                effects.push(AppEffect::Send(effect));
+            }
             Effect::Interrupt { .. } => {
                 if !state.interrupting {
                     state.interrupting = true;
@@ -7240,6 +8130,10 @@ fn route(
                     };
                     state.hivecode.retype_authoring(&session, &edit);
                 }
+                if let Some(session_id) = queue_effect_session_id(&effect) {
+                    let owner = session_owner_row(state, session_id.as_str());
+                    record_queue_op(state, owner);
+                }
                 effects.push(AppEffect::Queue(effect));
             }
             // Issue 232. Queue and steer. The queue service will run these calls.
@@ -7247,7 +8141,14 @@ fn route(
             | Effect::ReplaceQueued { .. }
             | Effect::SteerQueued { .. }
             | Effect::Steer { .. }
-            | Effect::ResolveUnknown { .. } => effects.push(AppEffect::Queue(effect)),
+            | Effect::ResolveUnknown { .. }
+            | Effect::ResumeQueue { .. } => {
+                if let Some(session_id) = queue_effect_session_id(&effect) {
+                    let owner = session_owner_row(state, session_id.as_str());
+                    record_queue_op(state, owner);
+                }
+                effects.push(AppEffect::Queue(effect));
+            }
             Effect::Background(effect) => {
                 if let Some(session_id) = state
                     .opened
@@ -7314,6 +8215,171 @@ fn share_fences(state: &mut AppState, session_id: &str) {
     }
 }
 
+/// Retire every outstanding permission request and unconfirm every cached approval reading
+/// across the foreground and all retained sessions when the active connection or profile owner
+/// changes.
+fn retire_permission_owner(state: &mut AppState) {
+    use talaria_core::permissions::Reading;
+    state.permissions_epoch = state.permissions_epoch.wrapping_add(1);
+    state.pending_retained_session_sets.clear();
+    if let Some(perms) = state.permissions.as_mut() {
+        perms.retire_connection();
+    }
+    if let Some(opened) = state.opened.as_mut() {
+        opened
+            .state
+            .set_approval_mode(Reading::Pending, Reading::Pending);
+    }
+    for retained in state.retained_sessions.values_mut() {
+        retained
+            .state
+            .set_approval_mode(Reading::Pending, Reading::Pending);
+    }
+}
+
+/// A session switch can observe the shared client's new socket before Connected arrives.
+/// Whichever arrives first retires the old readings, leaving the new requests intact.
+fn advance_permission_connection(state: &mut AppState, generation: u64) -> bool {
+    if generation <= state.permissions_connection_generation {
+        return false;
+    }
+    retire_permission_owner(state);
+    state.permissions_connection_generation = generation;
+    true
+}
+
+/// If the foreground session has an in-flight session bypass write or read, detach it under its
+/// owning session key so its reply still reaches the retained session (or travels back when the
+/// session returns to the foreground). An in-flight write also marks cached bypass `Pending`.
+fn detach_pending_session_call(state: &mut AppState, opened_profile: &str) {
+    let Some(perms) = state.permissions.as_ref() else {
+        return;
+    };
+    let Some(opened) = state.opened.as_mut() else {
+        return;
+    };
+    if opened_profile != perms.profile_name() {
+        return;
+    }
+    if let Some(call) = perms.pending_session_call(&opened.session_id) {
+        if call.write.is_some() {
+            opened
+                .state
+                .set_session_approval_mode(talaria_core::permissions::Reading::Pending);
+        }
+        state.pending_retained_session_sets.insert(
+            RowKey {
+                profile: opened_profile.to_owned(),
+                session_id: opened.session_id.clone(),
+            },
+            (state.permissions_epoch, call),
+        );
+    }
+}
+
+/// Replace the permissions reducer when moving to another profile: retire the previous owner's
+/// epoch and cached readings, and continue request generations monotonically so old replies cannot
+/// collide with generation 0.
+fn replace_permissions_for_profile(state: &mut AppState, new_profile: String) {
+    let next_generation = state
+        .permissions
+        .as_ref()
+        .map_or(0, PermissionsState::next_generation);
+    retire_permission_owner(state);
+    state.permissions = Some(PermissionsState::new_starting_at(
+        new_profile,
+        next_generation,
+    ));
+}
+
+/// Reconcile a settled write or read for a session that moved out of the foreground while the
+/// call was in flight on the current profile and connection epoch.
+fn reconcile_retained_permissions_reply(
+    state: &mut AppState,
+    profile: &str,
+    epoch: u64,
+    input: &PermissionsInput,
+) {
+    use talaria_core::permissions::Reading;
+    match input {
+        PermissionsInput::SessionOffSet {
+            session_id,
+            generation,
+            result,
+            ..
+        } => {
+            let key = RowKey {
+                profile: profile.to_owned(),
+                session_id: session_id.clone(),
+            };
+            if matches!(
+                state.pending_retained_session_sets.get(&key),
+                Some((entry_epoch, call))
+                    if *entry_epoch == epoch
+                        && call.generation == *generation
+                        && call.write.is_some()
+            ) {
+                state.pending_retained_session_sets.remove(&key);
+                if let Some(retained) = state.retained_sessions.get_mut(&key) {
+                    let reading = match result {
+                        Ok(off) => Reading::Known(*off),
+                        Err(_) => Reading::Pending,
+                    };
+                    retained.state.set_session_approval_mode(reading);
+                }
+            }
+        }
+        PermissionsInput::SessionOffRead {
+            session_id,
+            generation,
+            result,
+        } => {
+            let key = RowKey {
+                profile: profile.to_owned(),
+                session_id: session_id.clone(),
+            };
+            if matches!(
+                state.pending_retained_session_sets.get(&key),
+                Some((entry_epoch, call))
+                    if *entry_epoch == epoch
+                        && call.generation == *generation
+                        && call.write.is_none()
+            ) {
+                state.pending_retained_session_sets.remove(&key);
+                if let Some(retained) = state.retained_sessions.get_mut(&key) {
+                    let reading = match result {
+                        Ok(off) => Reading::Known(*off),
+                        Err(_) => Reading::Failed,
+                    };
+                    retained.state.set_session_approval_mode(reading);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Apply an asynchronous permissions reply only when it still belongs to the active profile and
+/// permissions connection epoch.
+pub(crate) fn permissions_reply(
+    state: &mut AppState,
+    profile: String,
+    epoch: u64,
+    input: PermissionsInput,
+) -> Vec<AppEffect> {
+    if profile != state.profile || epoch != state.permissions_epoch {
+        return Vec::new();
+    }
+    if state
+        .permissions
+        .as_ref()
+        .is_some_and(|perms| perms.profile_name() != profile)
+    {
+        return Vec::new();
+    }
+    permissions(state, input)
+}
+
 /// Feed the permissions reducer and turn its effects into executor effects. Before the first
 /// session opens there is no permissions state, and inputs change nothing.
 ///
@@ -7321,6 +8387,9 @@ fn share_fences(state: &mut AppState, session_id: &str) {
 /// the standing yolo mode again, as a finished `/yolo` does. A call that was never sent changed
 /// nothing, so it reads nothing.
 pub(crate) fn permissions(state: &mut AppState, input: PermissionsInput) -> Vec<AppEffect> {
+    let current_profile = state.profile.clone();
+    let current_epoch = state.permissions_epoch;
+    reconcile_retained_permissions_reply(state, &current_profile, current_epoch, &input);
     let label = state.toggle_label.clone();
     let bypass = match &input {
         PermissionsInput::SessionOffSet {
@@ -7356,6 +8425,26 @@ pub(crate) fn permissions(state: &mut AppState, input: PermissionsInput) -> Vec<
             effect => Some(AppEffect::Permissions(effect)),
         })
         .collect();
+    if let Some(perms) = state.permissions.as_ref() {
+        let (profile_reading, session_reading) = perms.provenance_readings();
+        let perms_session = perms.session_id();
+        if let Some(opened) = state.opened.as_mut()
+            && state.opened_profile.as_deref().unwrap_or(&state.profile) == state.profile
+        {
+            if perms_session == Some(opened.session_id.as_str()) {
+                opened
+                    .state
+                    .set_approval_mode(profile_reading, session_reading);
+            } else {
+                opened.state.set_profile_approval_mode(profile_reading);
+            }
+        }
+        for (key, retained) in &mut state.retained_sessions {
+            if key.profile == state.profile {
+                retained.state.set_profile_approval_mode(profile_reading);
+            }
+        }
+    }
     if let Some((session_id, sent)) = bypass {
         effects.extend(automation_event(
             state,
@@ -7376,6 +8465,22 @@ pub(crate) fn permissions(state: &mut AppState, input: PermissionsInput) -> Vec<
 /// `/permissions`: a parsed command goes to the reducer; anything else prints the usage line.
 fn permissions_command(state: &mut AppState, argument: &str) -> Vec<AppEffect> {
     match parse_permissions_command(argument) {
+        Ok(PermissionsCommand::Log) => {
+            let _ = permissions(
+                state,
+                PermissionsInput::Command {
+                    command: PermissionsCommand::Log,
+                    now: Instant::now(),
+                },
+            );
+            let text = match state.opened.as_ref().filter(|_| !state.session_gone) {
+                Some(opened) => opened.state.permissions_log(),
+                None => "No session is open, so there is no permissions log to show.".to_owned(),
+            };
+            vec![AppEffect::CommitUnrecordedLines(
+                text.lines().map(|line| format!("\u{b7} {line}")).collect(),
+            )]
+        }
         Ok(command) => permissions(
             state,
             PermissionsInput::Command {
@@ -7799,7 +8904,7 @@ fn user_action(state: &mut AppState, action: UserAction) -> Vec<AppEffect> {
                     ),
                 );
             }
-            if state.interrupting {
+            if state.interrupting || reclaimed_foreground(state).is_some() {
                 return Vec::new();
             }
             reduce(state, Event::Interrupt)
@@ -7835,7 +8940,7 @@ fn user_action(state: &mut AppState, action: UserAction) -> Vec<AppEffect> {
             let Some(opened) = state
                 .opened
                 .as_ref()
-                .filter(|opened| opened.session_id == session_id)
+                .filter(|opened| opened.session_id == session_id && !opened.state.reclaimed())
             else {
                 return Vec::new();
             };
@@ -7890,8 +8995,16 @@ fn user_action(state: &mut AppState, action: UserAction) -> Vec<AppEffect> {
                 None,
             )
         }
-        UserAction::CorrectApproval { key, text } => correct_approval(state, key, text),
+        UserAction::CorrectApproval { key, text } => {
+            if reclaimed_foreground(state).is_some() {
+                return Vec::new();
+            }
+            correct_approval(state, key, text)
+        }
         UserAction::Approve { key, choice, note } => {
+            if reclaimed_foreground(state).is_some() {
+                return Vec::new();
+            }
             if state
                 .corrections
                 .get(&key)
@@ -7914,10 +9027,18 @@ fn user_action(state: &mut AppState, action: UserAction) -> Vec<AppEffect> {
             );
             route(state, produced, note)
         }
-        UserAction::Clarify { key, answer } => reduce(state, Event::AnswerClarify { key, answer }),
+        UserAction::Clarify { key, answer } => {
+            if reclaimed_foreground(state).is_some() {
+                return Vec::new();
+            }
+            reduce(state, Event::AnswerClarify { key, answer })
+        }
         UserAction::UsageLimit { confirm } => usage_limit_answer(state, confirm),
         UserAction::Masked { target, value } => match target {
             MaskedTarget::Recovered { request_id } => {
+                if reclaimed_foreground(state).is_some() {
+                    return Vec::new();
+                }
                 if state.opened.as_ref().is_some_and(|opened| {
                     opened.state.open_prompts().any(|prompt| {
                         prompt.kind == PromptKind::ServerRequest
@@ -7930,7 +9051,12 @@ fn user_action(state: &mut AppState, action: UserAction) -> Vec<AppEffect> {
                     Vec::new()
                 }
             }
-            MaskedTarget::Live(target) => vec![AppEffect::AnswerMasked { target, value }],
+            MaskedTarget::Live(target) => {
+                if is_session_reclaimed(state, target.session_id.as_deref()) {
+                    return Vec::new();
+                }
+                vec![AppEffect::AnswerMasked { target, value }]
+            }
         },
         UserAction::Notice(text) => {
             let notice = notice_lines(&text);
@@ -9338,8 +10464,9 @@ fn switched(
                         }
                         if state.profile != target.profile {
                             forget_profile_views(state);
-                            // Approval notices name the profile they are about.
-                            state.permissions = Some(PermissionsState::new(target.profile.clone()));
+                            // Approval notices name the profile they are about, and in-flight
+                            // replies from the previous profile must not collide with the new one.
+                            replace_permissions_for_profile(state, target.profile.clone());
                         }
                         state.profile = target.profile;
                     }
@@ -9539,9 +10666,17 @@ fn install_session(
         opened,
         service,
         link,
+        profile_id,
     } = install;
+    if state.remote_gateway
+        && let Some(profile_id) = profile_id
+    {
+        state.attachments.set_gateway_profile_id(&profile_id);
+    }
     let mut effects = Vec::new();
+    let client_gen = service.client().map_or(0, |client| client.generation().0);
     if link.is_some() {
+        retire_permission_owner(state);
         state.mcp_binding = state.mcp_binding.saturating_add(1);
         state.mcp_preparing = false;
         state.mcp_waiting.clear();
@@ -9551,9 +10686,13 @@ fn install_session(
         }
         // A new profile connection starts its own client generation at one.
         state.background_generation_base = state.connection_generation.saturating_add(1);
-        state.connection_generation = state
+        state.connection_generation = state.background_generation_base.saturating_add(client_gen);
+        state.permissions_connection_generation = state
             .background_generation_base
-            .saturating_add(service.client().map_or(0, |client| client.generation().0));
+            .saturating_add(client_gen.max(1));
+    } else {
+        let generation = state.background_generation_base.saturating_add(client_gen);
+        advance_permission_connection(state, generation);
     }
     state.background_service = service
         .client()
@@ -10184,6 +11323,17 @@ fn submit_line(state: &mut AppState, text: String) -> Vec<AppEffect> {
             Err(reason) => vec![notice_lines(&reason), AppEffect::LoadDraft(text)],
         };
     }
+    if matches!(slash_line(&text), Slash::Quit) {
+        state.quitting = true;
+        return vec![AppEffect::Quit];
+    }
+    if let Some(session_id) = reclaimed_foreground(state) {
+        let mut effects = vec![AppEffect::LoadDraft(text)];
+        if let Some(recover) = request_reclaimed_recovery(state, session_id) {
+            effects.push(recover);
+        }
+        return effects;
+    }
     match classify(&text) {
         Submission::ShellEmpty => {
             return local_notice(state, Event::ShellEmpty, SHELL_EMPTY_HINT, text);
@@ -10474,7 +11624,11 @@ fn correct_approval(state: &mut AppState, key: PromptKey, text: String) -> Vec<A
         launch_id: state.launch_id.clone(),
         counter: Arc::clone(&state.counter),
     };
-    let Some(opened) = state.opened.as_mut() else {
+    let Some(opened) = state
+        .opened
+        .as_mut()
+        .filter(|opened| !opened.state.reclaimed())
+    else {
         return Vec::new();
     };
     // The text is sent as typed. Paste labels and the composer's draft belong to the composer.
@@ -10665,6 +11819,7 @@ fn correction_submit_done(
             effects.extend(return_correction(state, &op.origin, text));
         }
     } else {
+        state.submissions.remove(&submission_id);
         state.voice_submissions.remove(&submission_id);
         if matches!(
             outcome,
@@ -10713,7 +11868,11 @@ fn deny_after_correction(state: &mut AppState, key: &PromptKey, asked: bool) -> 
     {
         return Vec::new();
     }
-    let Some(opened) = state.opened.as_mut() else {
+    let Some(opened) = state
+        .opened
+        .as_mut()
+        .filter(|opened| !opened.state.reclaimed())
+    else {
         return Vec::new();
     };
     let produced = talaria_core::session::update(
@@ -11271,6 +12430,30 @@ fn queue_intent(state: &mut AppState, mut intent: QueueIntent) -> Vec<AppEffect>
     let Some(opened) = state.opened.as_mut() else {
         return Vec::new();
     };
+    if opened.state.reclaimed() {
+        let session_id = opened.session_id.clone();
+        opened.state.queue.edit = None;
+        opened.state.queue.selection = None;
+        return match intent {
+            QueueIntent::SaveEdit(text)
+            | QueueIntent::SendDraftNow(text)
+            | QueueIntent::SteerText(text) => {
+                let mut effects = vec![AppEffect::LoadDraft(text)];
+                if let Some(recover) = request_reclaimed_recovery(state, session_id) {
+                    effects.push(recover);
+                }
+                effects
+            }
+            QueueIntent::CancelEdit => {
+                if state.draft.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![AppEffect::LoadDraft(state.draft.clone())]
+                }
+            }
+            _ => Vec::new(),
+        };
+    }
     if !opened.state.queue.busy()
         && let QueueIntent::SendDraftNow(text)
         | QueueIntent::SteerText(text)
@@ -11285,9 +12468,29 @@ fn queue_intent(state: &mut AppState, mut intent: QueueIntent) -> Vec<AppEffect>
     let produced = update_queue(&mut opened.state, intent, &mut ids);
     let accepted = produced
         .iter()
-        .any(|effect| matches!(effect, Effect::SendPrompt { .. } | Effect::Steer { .. }));
+        .find(|effect| matches!(effect, Effect::SendPrompt { .. } | Effect::Steer { .. }));
+    let clear = draft.filter(|_| accepted.is_some());
+    // Send Now bypasses send_expanded. Its draft must survive a reclaim or profile switch
+    // even when the queue no longer has the original submission.
+    if let (
+        Some(display),
+        Some(Effect::SendPrompt {
+            submission_id,
+            session_id,
+            text,
+            ..
+        }),
+    ) = (&clear, accepted)
+    {
+        let owner = session_owner_row(state, session_id.as_str());
+        let payload =
+            SubmittedAttachments::text_only(&mut state.attachments.chips, display.clone(), text);
+        state
+            .submitted_attachments
+            .insert(submission_id.clone(), (owner, payload));
+    }
     let mut effects = route(state, produced, None);
-    if accepted && let Some(text) = draft {
+    if let Some(text) = clear {
         effects.push(AppEffect::ClearSubmittedDraft(text));
     }
     effects
@@ -11333,6 +12536,13 @@ fn submit_prose(state: &mut AppState, text: String) -> Vec<AppEffect> {
             LINK_STOPPED_NOTICE
         };
         return vec![notice_lines(notice), AppEffect::LoadDraft(text)];
+    }
+    if let Some(session_id) = reclaimed_foreground(state) {
+        let mut effects = vec![AppEffect::LoadDraft(text)];
+        if let Some(recover) = request_reclaimed_recovery(state, session_id) {
+            effects.push(recover);
+        }
+        return effects;
     }
     if state.opened.is_none() {
         return match hold_prompt(state, &text) {
@@ -11381,10 +12591,41 @@ fn local_notice(state: &mut AppState, event: Event, text: &str, draft: String) -
 
 /// A command or side question needs a session. Without one nothing is sent and the draft stays.
 fn side_request(state: &mut AppState, draft: String, event: Event) -> Vec<AppEffect> {
-    if state.opened.is_none() {
+    let Some(owner) = foreground_row(state) else {
         return vec![notice_lines(NO_SESSION_NOTICE), AppEffect::LoadDraft(draft)];
+    };
+    if let Some(session_id) = reclaimed_foreground(state) {
+        let mut effects = vec![AppEffect::LoadDraft(draft)];
+        if let Some(recover) = request_reclaimed_recovery(state, session_id) {
+            effects.push(recover);
+        }
+        return effects;
     }
-    reduce(state, event)
+    if active_reclaim_fence(state).is_some_and(|fence| fence.is_fenced(&owner.session_id)) {
+        return vec![AppEffect::LoadDraft(draft)];
+    }
+    let effects = reduce(state, event);
+    if let Some((request_id, text)) = effects.iter().find_map(|effect| match effect {
+        AppEffect::Side {
+            effect:
+                Effect::RunShell {
+                    request_id,
+                    command: text,
+                    ..
+                }
+                | Effect::AskSide {
+                    request_id,
+                    question: text,
+                    ..
+                },
+            ..
+        } => Some((*request_id, text)),
+        _ => None,
+    }) {
+        let payload = SubmittedAttachments::text_only(&mut state.attachments.chips, draft, text);
+        state.side_drafts.insert((owner, request_id), payload);
+    }
+    effects
 }
 
 fn active_attachment_workspace(state: &AppState) -> PathBuf {
@@ -11403,6 +12644,13 @@ fn active_attachment_workspace(state: &AppState) -> PathBuf {
 }
 
 fn send_text(state: &mut AppState, text: String) -> Vec<AppEffect> {
+    if let Some(session_id) = reclaimed_foreground(state) {
+        let mut effects = vec![AppEffect::LoadDraft(text)];
+        if let Some(recover) = request_reclaimed_recovery(state, session_id) {
+            effects.push(recover);
+        }
+        return effects;
+    }
     state
         .attachments
         .set_workspace(active_attachment_workspace(state));
@@ -11411,6 +12659,7 @@ fn send_text(state: &mut AppState, text: String) -> Vec<AppEffect> {
         Err(notice) => return vec![notice_lines(&notice), AppEffect::LoadDraft(text)],
     };
     let media = state.attachments.chips.take_draft_payloads(&text);
+    clear_submitted_draft(state);
     send_expanded(state, SubmittedAttachments { expanded, media })
 }
 
@@ -11423,15 +12672,13 @@ fn clear_submitted_draft(state: &mut AppState) {
 fn send_expanded(state: &mut AppState, payload: SubmittedAttachments) -> Vec<AppEffect> {
     let submission_id = state.next_submission_id();
     let expanded = payload.expanded.clone();
-    let owner = state
-        .opened
-        .as_ref()
-        .map(|opened| opened.session_id.clone())
-        .unwrap_or_default();
+    let owner = foreground_row(state).unwrap_or_else(|| RowKey {
+        profile: state.profile.clone(),
+        session_id: String::new(),
+    });
     state
         .submitted_attachments
         .insert(submission_id.clone(), (owner, payload));
-    clear_submitted_draft(state);
     let mut effects = reduce(
         state,
         Event::Submit {
@@ -11626,6 +12873,245 @@ fn is_open_session(state: &AppState, session_id: &str) -> bool {
         .is_some_and(|opened| opened.session_id == session_id)
 }
 
+fn is_open_row(state: &AppState, owner: &RowKey) -> bool {
+    foreground_row(state).as_ref() == Some(owner)
+}
+
+fn session_owner_row(state: &AppState, session_id: &str) -> RowKey {
+    if let Some(row) = foreground_row(state).filter(|row| row.session_id == session_id) {
+        return row;
+    }
+    if let Some(key) = retained_key(state, session_id) {
+        return key;
+    }
+    RowKey {
+        profile: state.profile.clone(),
+        session_id: session_id.to_owned(),
+    }
+}
+
+fn record_queue_op(state: &mut AppState, owner: RowKey) -> OpTicket {
+    let ticket = state.issue_ticket(owner.clone(), OpKind::Queue);
+    state.queue_ops.insert(owner, ticket.op);
+    ticket
+}
+
+fn active_reclaim_fence(state: &AppState) -> Option<hermes_client::liveness::ReclaimFence> {
+    state
+        .link
+        .as_ref()
+        .map(Link::reclaim_fence)
+        .or_else(|| state.service.as_ref().map(SessionService::reclaim_fence))
+}
+
+fn admit(state: &AppState, ticket: &OpTicket) -> Admit {
+    if ticket.reclaim_generation != state.reclaim_generation(&ticket.owner) {
+        return Admit::Stale;
+    }
+    match ticket.kind {
+        OpKind::Submit => {}
+        OpKind::Queue => {
+            if state.queue_ops.get(&ticket.owner) != Some(&ticket.op) {
+                return Admit::Stale;
+            }
+        }
+        OpKind::Recover { explicit } => {
+            if state.recoveries.get(&ticket.owner) != Some(ticket) {
+                return Admit::Stale;
+            }
+            if is_session_reclaimed_row(state, &ticket.owner) && !explicit {
+                return Admit::Stale;
+            }
+        }
+    }
+    if is_open_row(state, &ticket.owner) {
+        Admit::Foreground
+    } else if state.retained_sessions.contains_key(&ticket.owner) {
+        Admit::Retained {
+            connected: ticket.owner.profile == state.profile,
+        }
+    } else {
+        Admit::Stale
+    }
+}
+
+fn request_reclaimed_recovery(state: &mut AppState, session_id: String) -> Option<AppEffect> {
+    let owner = session_owner_row(state, &session_id);
+    let generation = state.reclaim_generation(&owner);
+    if state.recoveries.get(&owner).is_some_and(|existing| {
+        existing.reclaim_generation == generation
+            && matches!(existing.kind, OpKind::Recover { explicit: true })
+    }) {
+        return None;
+    }
+    let ticket = state.issue_ticket(owner.clone(), OpKind::Recover { explicit: true });
+    state.recoveries.insert(owner, ticket);
+    Some(AppEffect::Recover(hermes_client::replay::ReplayGap {
+        session_id,
+        reason: hermes_client::replay::GapReason::SnapshotRequired,
+        latest_seq: None,
+        replay_epoch: None,
+    }))
+}
+
+fn reclaimed_foreground(state: &AppState) -> Option<String> {
+    let opened = state.opened.as_ref()?;
+    opened.state.reclaimed().then(|| opened.session_id.clone())
+}
+
+fn is_session_reclaimed_row(state: &AppState, owner: &RowKey) -> bool {
+    if is_open_row(state, owner) {
+        return state
+            .opened
+            .as_ref()
+            .is_some_and(|opened| opened.state.reclaimed());
+    }
+    state
+        .retained_sessions
+        .get(owner)
+        .is_some_and(|retained| retained.state.reclaimed())
+}
+
+fn is_session_reclaimed(state: &AppState, session_id: Option<&str>) -> bool {
+    let Some(id) = session_id.map(str::trim).filter(|id| !id.is_empty()) else {
+        return false;
+    };
+    if let Some(opened) = state
+        .opened
+        .as_ref()
+        .filter(|opened| opened.session_id == id)
+    {
+        return opened.state.reclaimed();
+    }
+    retained_key(state, id)
+        .and_then(|key| state.retained_sessions.get(&key))
+        .is_some_and(|retained| retained.state.reclaimed())
+}
+
+fn queue_effect_session_id(effect: &Effect) -> Option<SessionId> {
+    match effect {
+        Effect::CancelQueued { session_id, .. }
+        | Effect::ReplaceQueued { session_id, .. }
+        | Effect::SteerQueued { session_id, .. }
+        | Effect::Steer { session_id, .. }
+        | Effect::ResolveUnknown { session_id, .. }
+        | Effect::ResumeQueue { session_id } => Some(session_id.clone()),
+        _ => None,
+    }
+}
+
+fn queue_done(state: &mut AppState, ticket: OpTicket, events: Vec<Event>) -> Vec<AppEffect> {
+    match admit(state, &ticket) {
+        Admit::Stale => Vec::new(),
+        Admit::Foreground => {
+            let mut effects = Vec::new();
+            for event in events {
+                if let Event::Submit {
+                    submission_id,
+                    text,
+                    ..
+                } = &event
+                {
+                    state
+                        .remembered_notes
+                        .insert(submission_id.clone(), text.clone());
+                }
+                effects.extend(reduce(state, event));
+            }
+            effects
+        }
+        Admit::Retained { connected } => {
+            let owner = ticket.owner;
+            let Some(retained) = state.retained_sessions.get_mut(&owner) else {
+                return Vec::new();
+            };
+            let mut produced = Vec::new();
+            for event in events {
+                produced.extend(talaria_core::session::update(&mut retained.state, event));
+            }
+            if !connected || retained.state.reclaimed() {
+                let reason = if retained.state.reclaimed() {
+                    "session_reclaimed"
+                } else {
+                    "not_sent"
+                };
+                for effect in produced {
+                    let refusal = if reason == "not_sent" {
+                        crate::queue::not_sent(&effect)
+                    } else {
+                        crate::queue::refused(&effect, reason)
+                    };
+                    if let Some(event) = refusal {
+                        let _ = talaria_core::session::update(&mut retained.state, event);
+                    }
+                }
+                return Vec::new();
+            }
+            let mut effects = Vec::new();
+            for effect in produced {
+                match effect {
+                    Effect::SendPrompt {
+                        ref submission_id, ..
+                    } => {
+                        let submit_ticket = state.issue_ticket(owner.clone(), OpKind::Submit);
+                        state
+                            .submissions
+                            .insert(submission_id.clone(), submit_ticket);
+                        effects.push(AppEffect::Send(effect));
+                    }
+                    Effect::Interrupt { .. } => effects.push(AppEffect::Interrupt(effect)),
+                    Effect::CancelQueued { .. }
+                    | Effect::ReplaceQueued { .. }
+                    | Effect::SteerQueued { .. }
+                    | Effect::Steer { .. }
+                    | Effect::ResolveUnknown { .. }
+                    | Effect::ResumeQueue { .. } => {
+                        record_queue_op(state, owner.clone());
+                        effects.push(AppEffect::Queue(effect));
+                    }
+                    Effect::Background(effect) => effects.extend(background_effects(
+                        SessionId::new(owner.session_id.clone()),
+                        vec![effect],
+                        false,
+                    )),
+                    Effect::RunShell { .. }
+                    | Effect::AskSide { .. }
+                    | Effect::RespondApproval { .. }
+                    | Effect::RespondConnection { .. }
+                    | Effect::RespondClarify { .. }
+                    | Effect::RefuseAnswer { .. } => {}
+                }
+            }
+            effects
+        }
+    }
+}
+
+fn bind_reclaimed_session(raw: &mut Value) {
+    if raw.get("type").and_then(Value::as_str) != Some("session.reclaimed") {
+        return;
+    }
+    if raw
+        .get("session_id")
+        .and_then(Value::as_str)
+        .is_some_and(|id| !id.trim().is_empty())
+    {
+        return;
+    }
+    let Some(target) = raw
+        .pointer("/payload/session_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned)
+    else {
+        return;
+    };
+    if let Some(object) = raw.as_object_mut() {
+        object.insert("session_id".to_owned(), Value::String(target));
+    }
+}
+
 fn link_event(state: &mut AppState, event: LinkEvent) -> Vec<AppEffect> {
     let now_ms = state.now_ms;
     match event {
@@ -11684,7 +13170,9 @@ fn link_event(state: &mut AppState, event: LinkEvent) -> Vec<AppEffect> {
                 effects.extend(route(state, produced, None));
             }
             effects.extend(commands_follow(state, CommandsInput::Connected));
-            effects.extend(permissions(state, PermissionsInput::ConnectionOpened));
+            if advance_permission_connection(state, state.connection_generation) {
+                effects.extend(permissions(state, PermissionsInput::ConnectionOpened));
+            }
             effects.extend(models_input(
                 state,
                 ModelsInput::Connection { connected: true },
@@ -11784,6 +13272,7 @@ fn link_event(state: &mut AppState, event: LinkEvent) -> Vec<AppEffect> {
             }
             Inbound::Event(mut inbound) => {
                 bind_approval_cancelled_session(&mut inbound.raw);
+                bind_reclaimed_session(&mut inbound.raw);
                 let mut request_cancel = request_cancel_effect(&inbound.frame);
                 if state.pending_switch.as_ref().is_some_and(|target| {
                     target.profile == state.profile
@@ -11883,31 +13372,36 @@ fn link_event(state: &mut AppState, event: LinkEvent) -> Vec<AppEffect> {
                     }
                     opened.state.background_mut().observe_time(state.now_ms);
                     opened.state.queue.observe_time(state.now_ms);
+                    let event_type = inbound.raw.get("type").and_then(Value::as_str);
                     // A compaction while the session is in the background moves it too.
-                    let rotated = (inbound.raw.get("type").and_then(Value::as_str)
-                        == Some("session.info"))
-                    .then(|| {
-                        inbound
-                            .raw
-                            .get("payload")
-                            .and_then(|payload| payload.get("stored_session_id"))
-                            .and_then(Value::as_str)
-                            .filter(|stored| !stored.is_empty())
-                            .map(str::to_owned)
-                    })
-                    .flatten();
-                    let open_before = open_prompt_keys(&opened.state);
+                    let rotated = (event_type == Some("session.info"))
+                        .then(|| {
+                            inbound
+                                .raw
+                                .get("payload")
+                                .and_then(|payload| payload.get("stored_session_id"))
+                                .and_then(Value::as_str)
+                                .filter(|stored| !stored.is_empty())
+                                .map(str::to_owned)
+                        })
+                        .flatten();
+                    let is_reclaimed_event = event_type == Some("session.reclaimed");
+                    let tracks_prompts = event_type.is_some_and(event_mutates_prompts);
+                    let open_before = tracks_prompts.then(|| open_prompt_keys(&opened.state));
                     let produced =
                         apply_inbound(&mut opened.state, &session_id, inbound.frame, inbound.raw);
-                    update_replayed_prompts(
-                        &mut state.replayed_prompts,
-                        &session_id,
-                        &open_before,
-                        &open_prompt_keys(&opened.state),
-                        replayed,
-                    );
+                    if let Some(open_before) = open_before {
+                        update_replayed_prompts(
+                            &mut state.replayed_prompts,
+                            &session_id,
+                            &open_before,
+                            &open_prompt_keys(&opened.state),
+                            replayed,
+                        );
+                    }
+                    let retained_reclaimed = is_reclaimed_event && opened.state.reclaimed();
                     // A new turn in the background retires that session's usage-limit card.
-                    if *opened.state.turn() == TurnState::Running
+                    if (*opened.state.turn() == TurnState::Running || retained_reclaimed)
                         && state
                             .usage_limit_owner
                             .as_ref()
@@ -11915,6 +13409,28 @@ fn link_event(state: &mut AppState, event: LinkEvent) -> Vec<AppEffect> {
                     {
                         state.usage_limit = None;
                         state.usage_limit_owner = None;
+                    }
+                    if retained_reclaimed {
+                        let owner = key.clone().unwrap_or_else(|| RowKey {
+                            profile: state.profile.clone(),
+                            session_id: session_id.clone(),
+                        });
+                        let generation = state.bump_reclaim_generation(owner.clone());
+                        state.recoveries.remove(&owner);
+                        state.queue_ops.remove(&owner);
+                        state
+                            .masked
+                            .retain(|info| info.session_id.as_deref() != Some(session_id.as_str()));
+                        for pending in state.corrections.values_mut() {
+                            if pending.op.origin == owner {
+                                pending.retired = true;
+                            }
+                        }
+                        hub_effects.push(AppEffect::FenceReclaimed { owner, generation });
+                        hub_effects.push(AppEffect::RetireMasked {
+                            session_id: session_id.clone(),
+                        });
+                        hub_effects.push(AppEffect::Untrack(session_id.clone()));
                     }
                     if let Some(stored) = rotated {
                         state
@@ -11995,16 +13511,21 @@ fn link_event(state: &mut AppState, event: LinkEvent) -> Vec<AppEffect> {
                 });
                 opened.state.background_mut().observe_time(state.now_ms);
                 let cells_before = opened.state.cells().len();
-                let open_before = open_prompt_keys(&opened.state);
+                let tracks_prompts = event_mutates_prompts(&type_name);
+                let open_before = tracks_prompts.then(|| open_prompt_keys(&opened.state));
                 let produced =
                     apply_inbound(&mut opened.state, &session_id, inbound.frame, inbound.raw);
-                update_replayed_prompts(
-                    &mut state.replayed_prompts,
-                    &session_id,
-                    &open_before,
-                    &open_prompt_keys(&opened.state),
-                    replayed,
-                );
+                if let Some(open_before) = open_before {
+                    update_replayed_prompts(
+                        &mut state.replayed_prompts,
+                        &session_id,
+                        &open_before,
+                        &open_prompt_keys(&opened.state),
+                        replayed,
+                    );
+                }
+                let foreground_reclaimed =
+                    type_name == "session.reclaimed" && opened.state.reclaimed();
                 // Only the notice this failed completion added can open the card.
                 let limit_card = (completed
                     && payload.get("status").and_then(Value::as_str) == Some("error"))
@@ -12035,7 +13556,7 @@ fn link_event(state: &mut AppState, event: LinkEvent) -> Vec<AppEffect> {
                     card.session_id = session_id.clone();
                     state.usage_limit_offers += 1;
                     state.usage_limit_owner = Some(crate::usage_limit::UsageLimitOwner {
-                        session: row,
+                        session: row.clone(),
                         offer: state.usage_limit_offers,
                     });
                     state.usage_limit = Some(card);
@@ -12047,6 +13568,37 @@ fn link_event(state: &mut AppState, event: LinkEvent) -> Vec<AppEffect> {
                 {
                     state.usage_limit = None;
                     state.usage_limit_owner = None;
+                }
+                if foreground_reclaimed {
+                    let generation = state.bump_reclaim_generation(row.clone());
+                    state.recoveries.remove(&row);
+                    state.queue_ops.remove(&row);
+                    state.rewind.change_session();
+                    state.rewind_owner = None;
+                    state
+                        .masked
+                        .retain(|info| info.session_id.as_deref() != Some(session_id.as_str()));
+                    effects.push(AppEffect::FenceReclaimed {
+                        owner: row.clone(),
+                        generation,
+                    });
+                    effects.push(AppEffect::RetireMasked {
+                        session_id: session_id.clone(),
+                    });
+                    effects.push(AppEffect::Untrack(session_id.clone()));
+                    if state
+                        .usage_limit_owner
+                        .as_ref()
+                        .is_some_and(|owner| owner.session == row)
+                    {
+                        state.usage_limit = None;
+                        state.usage_limit_owner = None;
+                    }
+                    for pending in state.corrections.values_mut() {
+                        if pending.op.origin == row {
+                            pending.retired = true;
+                        }
+                    }
                 }
                 effects.extend(route(state, produced, None));
                 // The move's fences and the folder come from this session's own events (#237).
@@ -12127,7 +13679,9 @@ fn link_event(state: &mut AppState, event: LinkEvent) -> Vec<AppEffect> {
                 }
                 // A same-profile workflow reuses this socket. Answering its request, including
                 // with `-32601`, settles the prompt for every viewer.
-                if !foreground_owns_request(state, request.session_id.as_deref()) {
+                if !foreground_owns_request(state, request.session_id.as_deref())
+                    || is_session_reclaimed(state, request.session_id.as_deref())
+                {
                     request.responder.ignore();
                     return Vec::new();
                 }
@@ -12136,9 +13690,15 @@ fn link_event(state: &mut AppState, event: LinkEvent) -> Vec<AppEffect> {
             Inbound::Malformed(_) | Inbound::Closed(_) => Vec::new(),
         },
         LinkEvent::Gap(gap) => {
-            if is_open_session(state, &gap.session_id)
-                || retained_key(state, &gap.session_id).is_some()
+            if (is_open_session(state, &gap.session_id)
+                || retained_key(state, &gap.session_id).is_some())
+                && !is_session_reclaimed(state, Some(&gap.session_id))
+                && !active_reclaim_fence(state)
+                    .is_some_and(|fence| fence.is_fenced(&gap.session_id))
             {
+                let owner = session_owner_row(state, &gap.session_id);
+                let ticket = state.issue_ticket(owner.clone(), OpKind::Recover { explicit: false });
+                state.recoveries.insert(owner, ticket);
                 vec![AppEffect::Recover(gap)]
             } else {
                 Vec::new()
@@ -12168,6 +13728,7 @@ fn link_event(state: &mut AppState, event: LinkEvent) -> Vec<AppEffect> {
             if !is_open_session(state, session_id) {
                 if let Some(key) = retained_key(state, session_id) {
                     state.retained_sessions.remove(&key);
+                    state.pending_retained_session_sets.remove(&key);
                 }
                 return Vec::new();
             }
@@ -12401,9 +13962,110 @@ mod link_event_prompt_tests {
         assert!(!state.view().replayed_prompts.contains(&replay_key));
         assert!(state.view().replayed_prompts.contains(&retained_key));
     }
+
+    fn streaming_event(session_id: &str, kind: &str, text: &str, seq: u64) -> LinkEvent {
+        let raw = json!({
+            "type": kind,
+            "session_id": session_id,
+            "replay_epoch": "epoch-1",
+            "seq": seq,
+            "payload": {
+                "text": text,
+                "execution_generation": 2
+            }
+        });
+        LinkEvent::Inbound {
+            item: Inbound::Event(hermes_client::channel::InboundEvent {
+                generation: Generation(0),
+                frame: EventFrame::from_params(&raw).expect("streaming frame"),
+                raw,
+            }),
+            replayed: false,
+        }
+    }
+
+    #[test]
+    fn approval_replay_tracking_skips_transcript_scan_on_streaming_events() {
+        assert!(event_mutates_prompts("approval.request"));
+        assert!(event_mutates_prompts("clarify.request"));
+        assert!(event_mutates_prompts("approval.settled"));
+        assert!(event_mutates_prompts("clarify.settled"));
+        assert!(event_mutates_prompts("approval.cancelled"));
+        assert!(event_mutates_prompts("session.reclaimed"));
+        assert!(!event_mutates_prompts("message.delta"));
+        assert!(!event_mutates_prompts("thinking.delta"));
+        assert!(!event_mutates_prompts("reasoning.delta"));
+        assert!(!event_mutates_prompts("tool.progress"));
+        assert!(!event_mutates_prompts("message.complete"));
+
+        let mut state = state_with_retained_session();
+
+        // A replayed approval still scans and records replay origin.
+        let before_prompt = open_prompt_scan_count();
+        let _ = link_event(&mut state, approval_event("s2", "p-replay", 50, true));
+        assert!(
+            open_prompt_scan_count() > before_prompt,
+            "prompt-opening event must update replay tracking"
+        );
+        let replay_key = PromptKey {
+            session_id: SessionId::new("s2"),
+            prompt_id: "p-replay".into(),
+            execution_generation: 2,
+        };
+        assert!(state.view().replayed_prompts.contains(&replay_key));
+
+        // Ordinary foreground and retained streaming deltas must perform zero prompt scans.
+        let before_streaming = open_prompt_scan_count();
+        for seq in 51..70 {
+            let _ = link_event(
+                &mut state,
+                streaming_event("s2", "message.delta", "chunk", seq),
+            );
+            let _ = link_event(
+                &mut state,
+                streaming_event("s1", "thinking.delta", "thinking", seq),
+            );
+        }
+        assert_eq!(
+            open_prompt_scan_count(),
+            before_streaming,
+            "ordinary streaming deltas must never scan the transcript for open prompts"
+        );
+        assert!(state.view().replayed_prompts.contains(&replay_key));
+
+        // Settling the replayed approval still prunes it.
+        let _ = link_event(&mut state, approval_settled("s2", "p-replay", 71));
+        assert!(!state.view().replayed_prompts.contains(&replay_key));
+    }
+}
+
+/// Prompt events and session reclamation can open or retire a `PromptCell`.
+/// Skipping replay-origin diffing on all other events keeps streaming O(1).
+fn event_mutates_prompts(event_type: &str) -> bool {
+    matches!(
+        event_type,
+        "approval.request"
+            | "clarify.request"
+            | "approval.settled"
+            | "clarify.settled"
+            | "approval.cancelled"
+            | "session.reclaimed"
+    )
+}
+
+#[cfg(test)]
+thread_local! {
+    static OPEN_PROMPT_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn open_prompt_scan_count() -> usize {
+    OPEN_PROMPT_SCANS.with(std::cell::Cell::get)
 }
 
 fn open_prompt_keys(session: &SessionState) -> HashSet<PromptKey> {
+    #[cfg(test)]
+    OPEN_PROMPT_SCANS.with(|count| count.set(count.get() + 1));
     session
         .open_prompts()
         .map(|cell| cell.key.clone())
@@ -12473,11 +14135,22 @@ fn opened_session(
             },
         ));
     }
+    let returned_call = if same_session {
+        state
+            .permissions
+            .as_ref()
+            .filter(|perms| perms.profile_name() == state.profile)
+            .and_then(|perms| perms.pending_session_call(&opened.session_id))
+    } else {
+        detach_pending_session_call(state, &old_profile);
+        None
+    };
     let mut carried_open = HashSet::new();
     if let Some(mut old) = state.opened.take() {
         if same_session {
             carried_open = open_prompt_keys(&old.state);
             carry_over(&mut old.state, &mut opened.state);
+            opened.state.carry_safety_log_from(&old.state);
             opened.state.queue.carry_waiting_from(&old.state.queue);
             opened.carry_background_from(&old);
         } else {
@@ -12492,9 +14165,15 @@ fn opened_session(
         profile: state.profile.clone(),
         session_id: opened.session_id.clone(),
     };
+    let retained_call = state
+        .pending_retained_session_sets
+        .remove(&key)
+        .and_then(|(epoch, call)| (epoch == state.permissions_epoch).then_some(call));
+    let returned_call = returned_call.or(retained_call);
     if let Some(mut old) = state.retained_sessions.remove(&key) {
         carried_open = open_prompt_keys(&old.state);
         carry_over(&mut old.state, &mut opened.state);
+        opened.state.carry_safety_log_from(&old.state);
         opened.state.queue.carry_waiting_from(&old.state.queue);
         opened.carry_background_from(&old);
     }
@@ -12505,10 +14184,35 @@ fn opened_session(
         &open_prompt_keys(&opened.state),
         true,
     );
+    state.recoveries.remove(&key);
+    if let Some(perms) = state.permissions.as_ref() {
+        let (profile_reading, _) = perms.provenance_readings();
+        opened.state.set_profile_approval_mode(profile_reading);
+    }
     state.opened_profile = Some(state.profile.clone());
-    state.model = opened.info.model.clone();
-    state.effort = opened.effort.clone();
-    state.effort_wire = None;
+    let snapshot_serial = state.model_evidence.issue();
+    apply_evidence(
+        state,
+        snapshot_serial,
+        EvidenceWrite::Route {
+            session_id: &opened.session_id,
+            model: opened.info.model.clone(),
+            provider: opened.info.provider.clone(),
+            replace_missing: true,
+            force_foreground: true,
+        },
+    );
+    apply_evidence(
+        state,
+        snapshot_serial,
+        EvidenceWrite::Effort {
+            session_id: &opened.session_id,
+            level: opened.effort.clone(),
+            wire: Some(None),
+            keep_wire_if_same: false,
+            force_foreground: true,
+        },
+    );
     // The snapshot's fences are the ones a later mutation must present.
     state
         .ledger
@@ -12555,6 +14259,13 @@ fn opened_session(
             effects.push(AppEffect::CommitCells(range.clone()));
         }
     }
+    if state.authenticated_providers.is_none() {
+        effects.push(AppEffect::ModelOptionsLoad {
+            token: next_model_options_token(state),
+            session_id: opened.session_id.clone(),
+            refresh: false,
+        });
+    }
     opened.state.publish_commit_cursor(range.end);
     state.committed_cells = range.end;
     effects.push(AppEffect::Track {
@@ -12562,9 +14273,6 @@ fn opened_session(
         cursor: opened.cursor.clone(),
     });
     let session_id = opened.session_id.clone();
-    state
-        .failed_attachments
-        .retain(|(owner, _, _)| owner == &session_id);
     state.attachment_epoch = state.attachment_epoch.wrapping_add(1);
     effects.extend(attachment_effects(
         state
@@ -12603,19 +14311,24 @@ fn opened_session(
             .update(talaria_core::voice::client::Input::Reopen);
     }
     if state.draft.is_empty() {
-        let returned = state
-            .retry_returns
-            .get_mut(&rewind_owner)
-            .and_then(VecDeque::pop_front);
-        if let Some(text) = returned {
-            effects.extend(return_prompt(state, text, false));
-        }
-        if state
-            .retry_returns
-            .get(&rewind_owner)
-            .is_some_and(VecDeque::is_empty)
-        {
-            state.retry_returns.remove(&rewind_owner);
+        let mut restored_attachments = restore_failed_attachments(state);
+        if !restored_attachments.is_empty() {
+            effects.append(&mut restored_attachments);
+        } else {
+            let returned = state
+                .retry_returns
+                .get_mut(&rewind_owner)
+                .and_then(VecDeque::pop_front);
+            if let Some(text) = returned {
+                effects.extend(return_prompt(state, text, false));
+            }
+            if state
+                .retry_returns
+                .get(&rewind_owner)
+                .is_some_and(VecDeque::is_empty)
+            {
+                state.retry_returns.remove(&rewind_owner);
+            }
         }
     }
     if state.voice.open(&session_id) {
@@ -12705,10 +14418,14 @@ fn opened_session(
     state
         .permissions
         .get_or_insert_with(|| PermissionsState::new(profile));
-    effects.extend(permissions(
-        state,
-        PermissionsInput::SessionOpened { session_id },
-    ));
+    let open_input = match returned_call {
+        Some(call) => PermissionsInput::SessionReturned {
+            session_id,
+            call: Some(call),
+        },
+        None => PermissionsInput::SessionOpened { session_id },
+    };
+    effects.extend(permissions(state, open_input));
     if let Some(session) = state
         .opened
         .as_ref()
@@ -12717,7 +14434,26 @@ fn opened_session(
     {
         effects.push(notice_lines(&text));
     }
+    state
+        .attachments
+        .set_workspace(active_attachment_workspace(state));
     while let Some(text) = state.held.pop_front() {
+        // The gateway's homes and the session workspace may have been unknown at submission.
+        let held_payload = state
+            .held_attachments
+            .pop_front_if(|payload| payload.expanded.display == text);
+        let request = held_payload
+            .as_ref()
+            .map_or(text.as_str(), |payload| payload.expanded.text.as_str());
+        if let Err(notice) = state
+            .attachments
+            .check_references(&text)
+            .and_then(|()| state.attachments.check_references(request))
+        {
+            effects.push(notice_lines(&notice));
+            effects.extend(return_held_prompt(state, text, held_payload));
+            continue;
+        }
         if let Some(session) = state
             .opened
             .as_ref()
@@ -12729,16 +14465,7 @@ fn opened_session(
                 continue;
             }
             hivecode_note_conversation(state, &session);
-            let held_payload = state
-                .held_attachments
-                .front()
-                .filter(|payload| payload.expanded.display == text);
-            let request =
-                held_payload.map_or(text.as_str(), |payload| payload.expanded.text.as_str());
             if let Some(mut actions) = intercept_hivecode(state, &session, &text, request) {
-                if held_payload.is_some() {
-                    state.held_attachments.pop_front();
-                }
                 bind_hivecode_plan(state, &mut actions);
                 effects.extend(apply_hivecode(state, actions, false));
                 continue;
@@ -12749,18 +14476,10 @@ fn opened_session(
             && let Some(warning) = agent.first_send_warning(&mut state.workflow_agent_warned)
         {
             effects.push(notice_lines(&warning));
-            effects.extend(return_held_prompt(state, text));
+            effects.extend(return_held_prompt(state, text, held_payload));
             continue;
         }
-        if state
-            .held_attachments
-            .front()
-            .is_some_and(|payload| payload.expanded.display == text)
-        {
-            let payload = state
-                .held_attachments
-                .pop_front()
-                .expect("checked held payload");
+        if let Some(payload) = held_payload {
             effects.extend(send_expanded(state, payload));
         } else {
             effects.extend(send_text(state, text));
@@ -12771,30 +14490,20 @@ fn opened_session(
 
 /// Put a held prompt back in the composer, with its attachments, ahead of anything typed
 /// since.
-fn return_held_prompt(state: &mut AppState, text: String) -> Vec<AppEffect> {
-    let display = if state
-        .held_attachments
-        .front()
-        .is_some_and(|payload| payload.expanded.display == text)
-    {
-        let payload = state
-            .held_attachments
-            .pop_front()
-            .expect("checked held payload");
+fn return_held_prompt(
+    state: &mut AppState,
+    text: String,
+    payload: Option<SubmittedAttachments>,
+) -> Vec<AppEffect> {
+    if let Some(payload) = payload {
         state.attachments.chips.restore_payloads(payload.media);
-        state
-            .attachments
-            .chips
-            .restore_pastes(&payload.expanded.display);
-        payload.expanded.display
-    } else {
-        text
-    };
+    }
     state.draft = if state.draft.is_empty() {
-        display
+        text
     } else {
-        format!("{display}\n{}", state.draft)
+        format!("{text}\n{}", state.draft)
     };
+    state.attachments.chips.restore_pastes(&state.draft);
     state.caret = state.draft.len();
     state.attachment_epoch = state.attachment_epoch.wrapping_add(1);
     vec![AppEffect::LoadDraft(state.draft.clone())]
@@ -12804,70 +14513,71 @@ fn restore_failed_attachments(state: &mut AppState) -> Vec<AppEffect> {
     if !state.draft.is_empty() || state.attachments.has_pending_work() {
         return Vec::new();
     }
-    while let Some((owner, payload, invalid_images)) = state.failed_attachments.pop_front() {
-        if state
-            .opened
-            .as_ref()
-            .map(|opened| opened.session_id.as_str())
-            != Some(owner.as_str())
-        {
-            continue;
-        }
-        state.attachments.chips.restore_payloads(payload.media);
+    let Some(fg) = foreground_row(state) else {
+        return Vec::new();
+    };
+    let Some(index) = state
+        .failed_attachments
+        .iter()
+        .position(|(owner, _, _)| owner == &fg)
+    else {
+        return Vec::new();
+    };
+    let (_, payload, invalid_images) = state
+        .failed_attachments
+        .remove(index)
+        .expect("checked index");
+    state.attachments.chips.restore_payloads(payload.media);
+    state
+        .attachments
+        .chips
+        .restore_pastes(&payload.expanded.display);
+    let mut effects = Vec::new();
+    if invalid_images && !payload.expanded.attachments.is_empty() {
         state
             .attachments
             .chips
-            .restore_pastes(&payload.expanded.display);
-        let mut effects = Vec::new();
-        if invalid_images && !payload.expanded.attachments.is_empty() {
-            state
-                .attachments
-                .chips
-                .invalidate_images(&payload.expanded.attachments);
-            effects.push(notice_lines(
-                "Hermes no longer has the attached images; attach them again.",
-            ));
-        }
-        state.draft = payload.expanded.display;
-        state.caret = state.draft.len();
-        state.attachment_epoch = state.attachment_epoch.wrapping_add(1);
-        effects.push(AppEffect::LoadDraft(state.draft.clone()));
-        return effects;
+            .invalidate_images(&payload.expanded.attachments);
+        effects.push(notice_lines(
+            "Hermes no longer has the attached images; attach them again.",
+        ));
     }
-    Vec::new()
+    state.draft = payload.expanded.display;
+    state.caret = state.draft.len();
+    state.attachment_epoch = state.attachment_epoch.wrapping_add(1);
+    effects.push(AppEffect::LoadDraft(state.draft.clone()));
+    effects
 }
 
 fn submit_done(state: &mut AppState, id: String, outcome: ExecuteOutcome) -> Vec<AppEffect> {
+    let ticket = state.submissions.remove(&id);
     let retried = state.retry.remove(&id);
-    if let Some((owner, text)) = retried.as_ref()
-        && (state.profile != owner.profile || !is_open_session(state, &owner.session_id))
+    let submitted = state.submitted_attachments.remove(&id);
+    let admission = match &ticket {
+        Some(ticket) => Some((ticket.owner.clone(), admit(state, ticket))),
+        None => retried
+            .as_ref()
+            .map(|(owner, _)| owner.clone())
+            .or_else(|| submitted.as_ref().map(|(owner, _)| owner.clone()))
+            .map(|owner| {
+                let decision = if is_open_row(state, &owner) {
+                    Admit::Foreground
+                } else if state.retained_sessions.contains_key(&owner) {
+                    Admit::Retained {
+                        connected: owner.profile == state.profile,
+                    }
+                } else {
+                    Admit::Stale
+                };
+                (owner, decision)
+            }),
+    };
+    if let Some((owner, decision)) = admission
+        && decision != Admit::Foreground
     {
-        return match outcome {
-            ExecuteOutcome::Refused { reason } => {
-                state
-                    .retry_returns
-                    .entry(owner.clone())
-                    .or_default()
-                    .push_back(text.clone());
-                vec![
-                    notice_lines(&rewind_text::resend_failed(&reason)),
-                    notice_lines("The retry is kept for its original session."),
-                ]
-            }
-            ExecuteOutcome::OutcomeUnknown => {
-                state
-                    .retry_returns
-                    .entry(owner.clone())
-                    .or_default()
-                    .push_back(text.clone());
-                vec![notice_lines(
-                    "The retry's outcome is unknown; its text is kept for its original session.",
-                )]
-            }
-            ExecuteOutcome::Sent | ExecuteOutcome::VoiceStopped => Vec::new(),
-        };
+        return submit_done_non_foreground(state, owner, id, outcome, retried, submitted);
     }
-    let mut effects = submit_outcome(state, id, outcome.clone());
+    let mut effects = submit_outcome(state, id, outcome.clone(), submitted);
     // `/retry` already removed the prompt, so a send that did not go through returns it.
     if let Some((_, text)) = retried {
         match outcome {
@@ -12882,7 +14592,146 @@ fn submit_done(state: &mut AppState, id: String, outcome: ExecuteOutcome) -> Vec
     effects
 }
 
-fn submit_outcome(state: &mut AppState, id: String, outcome: ExecuteOutcome) -> Vec<AppEffect> {
+fn submit_done_non_foreground(
+    state: &mut AppState,
+    owner: RowKey,
+    id: String,
+    outcome: ExecuteOutcome,
+    retried: Option<(RowKey, String)>,
+    submitted: Option<(RowKey, SubmittedAttachments)>,
+) -> Vec<AppEffect> {
+    let remembered = match &outcome {
+        ExecuteOutcome::Sent => {
+            state.remembered_notes.remove(&id);
+            None
+        }
+        ExecuteOutcome::Refused { .. } => state.remembered_notes.remove(&id),
+        ExecuteOutcome::OutcomeUnknown | ExecuteOutcome::VoiceStopped => None,
+    };
+    let voice_session = state.voice_submissions.remove(&id);
+    let mut effects = if matches!(outcome, ExecuteOutcome::VoiceStopped) {
+        voice_session.map_or_else(Vec::new, |session| {
+            voice_input(
+                state,
+                &session,
+                talaria_core::voice::VoiceInput::VoiceStopped,
+            )
+        })
+    } else {
+        Vec::new()
+    };
+
+    let mut saved_draft = false;
+    if let Some((att_owner, payload)) = submitted {
+        state.attachments.forget_submission(&payload.expanded);
+        if matches!(
+            outcome,
+            ExecuteOutcome::Refused { .. } | ExecuteOutcome::OutcomeUnknown
+        ) {
+            let invalid_images = matches!(
+                &outcome,
+                ExecuteOutcome::Refused { reason } if reason == "invalid_params"
+            );
+            state
+                .failed_attachments
+                .push_back((att_owner, payload, invalid_images));
+            saved_draft = true;
+        }
+    }
+
+    let in_front = is_open_row(state, &owner);
+    if let Some((retry_owner, text)) = retried {
+        match &outcome {
+            ExecuteOutcome::Refused { reason } => {
+                if in_front {
+                    effects.push(notice_lines(&rewind_text::resend_failed(reason)));
+                    effects.extend(return_prompt(state, text, false));
+                } else {
+                    state
+                        .retry_returns
+                        .entry(retry_owner)
+                        .or_default()
+                        .push_back(text);
+                    effects.push(notice_lines(&rewind_text::resend_failed(reason)));
+                    effects.push(notice_lines("The retry is kept for its original session."));
+                }
+                saved_draft = true;
+            }
+            ExecuteOutcome::OutcomeUnknown => {
+                if in_front {
+                    effects.extend(return_prompt(state, text, false));
+                } else {
+                    state
+                        .retry_returns
+                        .entry(retry_owner)
+                        .or_default()
+                        .push_back(text);
+                    effects.push(notice_lines(
+                        "The retry's outcome is unknown; its text is kept for its original session.",
+                    ));
+                }
+                saved_draft = true;
+            }
+            ExecuteOutcome::Sent | ExecuteOutcome::VoiceStopped => {}
+        }
+    }
+
+    if let ExecuteOutcome::Refused { reason } = &outcome {
+        state.hivecode.submission_failed(&id);
+        let retained_text = state
+            .retained_sessions
+            .get(&owner)
+            .and_then(|retained| retained.state.queue.ledger.get(&SubmissionId(id.clone())))
+            .filter(|entry| entry.retried || reason == "session_reclaimed")
+            .map(|entry| talaria_core::hivecode::shown_text(&entry.text).to_owned());
+        if reason != "session_reclaimed"
+            && let Some(retained) = state.retained_sessions.get_mut(&owner)
+            && !retained.state.reclaimed()
+        {
+            let _ = talaria_core::session::update(
+                &mut retained.state,
+                Event::SubmitFailed {
+                    submission_id: id,
+                    reason: "refused".to_string(),
+                },
+            );
+        }
+        if !saved_draft && let Some(text) = remembered.or(retained_text) {
+            if in_front {
+                effects.push(AppEffect::OfferDraft(text));
+            } else {
+                state
+                    .retry_returns
+                    .entry(owner)
+                    .or_default()
+                    .push_back(text);
+            }
+        }
+    } else if !saved_draft && let Some(text) = remembered {
+        if in_front {
+            effects.push(AppEffect::OfferDraft(text));
+        } else {
+            state
+                .retry_returns
+                .entry(owner)
+                .or_default()
+                .push_back(text);
+        }
+    }
+
+    if in_front {
+        effects.extend(restore_failed_attachments(state));
+    }
+
+    effects
+}
+
+fn submit_outcome(
+    state: &mut AppState,
+    id: String,
+    outcome: ExecuteOutcome,
+    submitted: Option<(RowKey, SubmittedAttachments)>,
+) -> Vec<AppEffect> {
     let remembered = match &outcome {
         ExecuteOutcome::Sent => {
             state.remembered_notes.remove(&id);
@@ -12905,13 +14754,21 @@ fn submit_outcome(state: &mut AppState, id: String, outcome: ExecuteOutcome) -> 
         Vec::new()
     };
     let mut attachment_notices = Vec::new();
-    if let Some((owner, payload)) = state.submitted_attachments.remove(&id) {
-        if state
-            .opened
-            .as_ref()
-            .map(|opened| opened.session_id.as_str())
-            != Some(owner.as_str())
-        {
+    if let Some((owner, payload)) = submitted {
+        if foreground_row(state).as_ref() != Some(&owner) {
+            state.attachments.forget_submission(&payload.expanded);
+            if matches!(
+                outcome,
+                ExecuteOutcome::Refused { .. } | ExecuteOutcome::OutcomeUnknown
+            ) {
+                let invalid_images = matches!(
+                    &outcome,
+                    ExecuteOutcome::Refused { reason } if reason == "invalid_params"
+                );
+                state
+                    .failed_attachments
+                    .push_back((owner, payload, invalid_images));
+            }
             return voice_effects;
         }
         state.attachments.forget_submission(&payload.expanded);
@@ -12929,6 +14786,13 @@ fn submit_outcome(state: &mut AppState, id: String, outcome: ExecuteOutcome) -> 
                 ));
             }
         }
+    }
+    if matches!(&outcome, ExecuteOutcome::Refused { reason } if reason == "session_reclaimed") {
+        let mut effects = voice_effects;
+        effects.extend(attachment_notices);
+        effects.extend(restore_failed_attachments(state));
+        effects.extend(remembered.map(AppEffect::OfferDraft));
+        return effects;
     }
     let (reason, notice) = match outcome {
         ExecuteOutcome::Sent => return attachment_notices,
@@ -12977,6 +14841,15 @@ fn submit_outcome(state: &mut AppState, id: String, outcome: ExecuteOutcome) -> 
 /// A lost submit reply is not a failure yet: the composer shows `Sending…` until the next queue
 /// frame or the reconcile wait, and the reducer then retries once with the same id (#232).
 fn lost_submit(state: &mut AppState, id: String) -> Vec<AppEffect> {
+    let Some(owner) = foreground_row(state).filter(|_| {
+        state
+            .opened
+            .as_ref()
+            .is_some_and(|opened| !opened.state.reclaimed())
+    }) else {
+        return Vec::new();
+    };
+    let ticket = state.issue_ticket(owner, OpKind::Submit);
     let submission_id = Some(SubmissionId(id));
     let mut effects = reduce(
         state,
@@ -12986,13 +14859,14 @@ fn lost_submit(state: &mut AppState, id: String) -> Vec<AppEffect> {
             submission_id: submission_id.clone(),
         },
     );
-    effects.push(AppEffect::ReconcileLater(Box::new(
-        Event::QueueReconcileDue {
+    effects.push(AppEffect::ReconcileLater {
+        ticket,
+        event: Box::new(Event::QueueReconcileDue {
             action: QueueAction::Submit,
             admission_id: None,
             submission_id,
-        },
-    )));
+        }),
+    });
     effects
 }
 
@@ -13744,6 +15618,29 @@ mod attachment_tests {
             assert!(effects.iter().any(|effect| matches!(effect,
                 AppEffect::ClearSubmittedDraft(text) if text == &draft
             )));
+            if !steer {
+                let id = effects
+                    .into_iter()
+                    .find_map(|effect| match effect {
+                        AppEffect::Send(Effect::SendPrompt { submission_id, .. }) => {
+                            Some(submission_id)
+                        }
+                        _ => None,
+                    })
+                    .unwrap();
+                let _ = submit_done(
+                    &mut state,
+                    id,
+                    ExecuteOutcome::Refused {
+                        reason: "not_connected".into(),
+                    },
+                );
+                assert_eq!(state.draft, draft);
+                assert_eq!(
+                    state.attachments.chips.expand_pastes(&draft).unwrap(),
+                    paste
+                );
+            }
         }
     }
 
@@ -14126,7 +16023,8 @@ pub async fn list_sessions(
     connection: &OpenConnection,
     launch_id: &str,
 ) -> Result<Vec<ListRow>, LaunchFailure> {
-    let service = SessionService::with_client(launch_id, connection.link.client());
+    let service = SessionService::with_client(launch_id, connection.link.client())
+        .with_reclaim_fence(connection.link.reclaim_fence());
     let live = service.list("live").await.map_err(LaunchFailure::from)?;
     let stored = service.list("stored").await.unwrap_or_default();
     Ok(merge_rows(live, stored))
@@ -14164,6 +16062,7 @@ async fn open_session(
     let request =
         plan(launch, new_request_id(), &connection.describe).map_err(LaunchFailure::from)?;
     let service = SessionService::with_client(launch_id, connection.link.client())
+        .with_reclaim_fence(connection.link.reclaim_fence())
         .with_create_defaults(
             &connection.profile_name,
             &connection.describe.session_create.parameters,
@@ -14287,6 +16186,14 @@ fn held_text(held: &VecDeque<String>) -> String {
 /// A unit of work that waits for the next frame.
 type Deferred = Box<dyn FnOnce() + Send + 'static>;
 
+/// One queued submission waiting for the serial prompt worker.
+struct PromptJob {
+    service: SessionService,
+    effect: Effect,
+    correction: Option<CorrectionOp>,
+    ticket: OpTicket,
+}
+
 /// The executor side of the loop: everything it needs to start a call.
 struct Executor {
     sender: mpsc::UnboundedSender<AppMessage>,
@@ -14296,7 +16203,10 @@ struct Executor {
     started: Instant,
     /// Prompts go through one worker, one call at a time, so they reach the gateway in the
     /// order they were submitted.
-    prompts: mpsc::UnboundedSender<(SessionService, Effect, Option<CorrectionOp>)>,
+    prompts: mpsc::UnboundedSender<PromptJob>,
+    /// Latest reclaim generation per `(profile, session_id)` read by the serial prompt worker
+    /// right before sending so queued submits and retries are dropped after reclaim.
+    reclaim_generations: Arc<std::sync::Mutex<BTreeMap<RowKey, u64>>>,
     model_files: mpsc::UnboundedSender<ModelFileJob>,
     /// The side connection: the listing, the picker renames and the exports.
     side: Arc<Mutex<DirectoryService>>,
@@ -14314,16 +16224,53 @@ enum ModelFileJob {
 
 impl Executor {
     fn new(sender: mpsc::UnboundedSender<AppMessage>) -> Self {
-        let (prompts, mut queue) =
-            mpsc::unbounded_channel::<(SessionService, Effect, Option<CorrectionOp>)>();
+        let (prompts, mut queue) = mpsc::unbounded_channel::<PromptJob>();
+        let reclaim_generations: Arc<std::sync::Mutex<BTreeMap<RowKey, u64>>> =
+            Arc::new(std::sync::Mutex::new(BTreeMap::new()));
+        let worker_generations = Arc::clone(&reclaim_generations);
         let results = sender.clone();
         tokio::spawn(async move {
-            while let Some((service, effect, correction)) = queue.recv().await {
-                let Effect::SendPrompt { submission_id, .. } = &effect else {
+            while let Some(job) = queue.recv().await {
+                let Effect::SendPrompt { submission_id, .. } = &job.effect else {
                     continue;
                 };
                 let submission_id = submission_id.clone();
-                let (outcome, receipt) = service.execute_with_receipt(effect).await;
+                let current_generation = worker_generations
+                    .lock()
+                    .ok()
+                    .and_then(|generations| generations.get(&job.ticket.owner).copied())
+                    .unwrap_or(0);
+                let link_fenced = job
+                    .service
+                    .reclaim_fence()
+                    .is_fenced(&job.ticket.owner.session_id);
+                if current_generation != job.ticket.reclaim_generation || link_fenced {
+                    let outcome = ExecuteOutcome::Refused {
+                        reason: "session_reclaimed".into(),
+                    };
+                    let closed = if let Some(op) = job.correction {
+                        results
+                            .send(AppMessage::CorrectionSubmitDone {
+                                op,
+                                submission_id,
+                                outcome,
+                                events: Vec::new(),
+                            })
+                            .is_err()
+                    } else {
+                        results
+                            .send(AppMessage::SubmitDone {
+                                submission_id,
+                                outcome,
+                            })
+                            .is_err()
+                    };
+                    if closed {
+                        break;
+                    }
+                    continue;
+                }
+                let (outcome, receipt) = job.service.execute_with_receipt(job.effect).await;
                 // The queue ledger matches this prompt's cell by its admission (#232).
                 let receipt = receipt.map(|result| Event::QueueCallResult {
                     action: QueueAction::Submit,
@@ -14331,7 +16278,7 @@ impl Executor {
                     submission_id: Some(SubmissionId(submission_id.clone())),
                     result,
                 });
-                if let Some(op) = correction {
+                if let Some(op) = job.correction {
                     // A correction's prompt reports to the session that sent it, which may
                     // no longer be the one in front.
                     if results
@@ -14348,10 +16295,9 @@ impl Executor {
                     continue;
                 }
                 if let Some(event) = receipt {
-                    let _ = results.send(AppMessage::PromptDone {
+                    let _ = results.send(AppMessage::QueueDone {
+                        ticket: job.ticket.clone(),
                         events: vec![event],
-                        notices: Vec::new(),
-                        masked: None,
                     });
                 }
                 if results
@@ -14390,12 +16336,20 @@ impl Executor {
             sender,
             doctor_posted_at: Arc::new(Mutex::new(None)),
             prompts,
+            reclaim_generations,
             model_files,
             started: Instant::now(),
             side: Arc::new(Mutex::new(DirectoryService::new())),
             side_open: Arc::new(AtomicBool::new(false)),
             workflow_connections: Arc::default(),
             deferred: std::sync::Mutex::new(Vec::new()),
+        }
+    }
+
+    fn fence_reclaimed(&self, owner: RowKey, generation: u64) {
+        if let Ok(mut generations) = self.reclaim_generations.lock() {
+            let entry = generations.entry(owner).or_insert(0);
+            *entry = (*entry).max(generation);
         }
     }
 
@@ -14415,24 +16369,40 @@ impl Executor {
         clock_ms(self.started)
     }
 
-    /// One queue call on a task; its events come back as one message. A lost reply also
-    /// arms the reconcile wait, whose end comes back as `QueueReconcileDue` (#232).
-    fn queue_call(&self, client: hermes_client::Client, session_id: SessionId, effect: Effect) {
+    /// One queue call on a task; its events come back as one message bound to its originating
+    /// ticket. A lost reply also arms the reconcile wait, whose end comes back as
+    /// `QueueReconcileDue` (#232).
+    fn queue_call(
+        &self,
+        client: hermes_client::Client,
+        fence: Option<hermes_client::liveness::ReclaimFence>,
+        ticket: OpTicket,
+        effect: Effect,
+    ) {
         let sender = self.sender.clone();
         tokio::spawn(async move {
+            if fence
+                .as_ref()
+                .is_some_and(|fence| fence.is_fenced(&ticket.owner.session_id))
+            {
+                let events = crate::queue::refused(&effect, "session_reclaimed")
+                    .into_iter()
+                    .collect();
+                let _ = sender.send(AppMessage::QueueDone { ticket, events });
+                return;
+            }
+            let session_id = SessionId::new(ticket.owner.session_id.clone());
             let events = QueueService::new(client, session_id).run(effect).await;
             let lost: Vec<Event> = events.iter().filter_map(reconcile_due).collect();
-            let _ = sender.send(AppMessage::PromptDone {
+            let _ = sender.send(AppMessage::QueueDone {
+                ticket: ticket.clone(),
                 events,
-                notices: Vec::new(),
-                masked: None,
             });
             if !lost.is_empty() {
                 tokio::time::sleep(RECONCILE_WAIT).await;
-                let _ = sender.send(AppMessage::PromptDone {
+                let _ = sender.send(AppMessage::QueueDone {
+                    ticket,
                     events: lost,
-                    notices: Vec::new(),
-                    masked: None,
                 });
             }
         });
@@ -14443,23 +16413,36 @@ impl Executor {
     fn correction_call(
         &self,
         client: Option<hermes_client::Client>,
+        fence: Option<hermes_client::liveness::ReclaimFence>,
         op: CorrectionOp,
         effect: Effect,
     ) {
         let sender = self.sender.clone();
         tokio::spawn(async move {
-            let events = match client {
-                Some(client) => {
-                    QueueService::new(client, op.key.session_id.clone())
-                        .run(effect)
-                        .await
-                }
-                None => vec![Event::QueueCallRefused {
+            let events = if fence
+                .as_ref()
+                .is_some_and(|fence| fence.is_fenced(op.key.session_id.as_str()))
+            {
+                vec![Event::QueueCallRefused {
                     action: QueueAction::SteerText,
                     admission_id: None,
-                    reason: "not_connected".into(),
+                    reason: "session_reclaimed".into(),
                     detail: None,
-                }],
+                }]
+            } else {
+                match client {
+                    Some(client) => {
+                        QueueService::new(client, op.key.session_id.clone())
+                            .run(effect)
+                            .await
+                    }
+                    None => vec![Event::QueueCallRefused {
+                        action: QueueAction::SteerText,
+                        admission_id: None,
+                        reason: "not_connected".into(),
+                        detail: None,
+                    }],
+                }
             };
             let _ = sender.send(AppMessage::CorrectionSteerDone { op, events });
         });
@@ -15383,6 +17366,50 @@ fn capture_notice(
     writer.enqueue(flight_recorder::FlightRedactor::event(event, writer.mode()));
 }
 
+fn capture_effect_notices<S: Screen>(
+    writer: &flight_recorder::FlightWriter,
+    seq: Option<u64>,
+    state: &AppState,
+    effects: &[AppEffect],
+    screen: &mut S,
+) {
+    for effect in effects {
+        match effect {
+            AppEffect::CommitCells(range) => {
+                if let Some(opened) = &state.opened {
+                    for cell in opened.state.cells().get(range.clone()).unwrap_or_default() {
+                        if let Cell::Notice(notice) = cell {
+                            let level = match notice.kind {
+                                NoticeKind::Error => "error",
+                                NoticeKind::Warning => "warn",
+                                _ => "info",
+                            };
+                            capture_notice(writer, seq, level, &notice.text);
+                            screen.flight_milestone(if level == "error" {
+                                "error"
+                            } else {
+                                "notice"
+                            });
+                        }
+                    }
+                }
+            }
+            AppEffect::CommitLines(lines) => {
+                for line in lines.iter().filter_map(|line| line.strip_prefix("· ")) {
+                    capture_notice(writer, seq, "info", line);
+                    screen.flight_milestone("notice");
+                }
+            }
+            AppEffect::CronNotice(text) => {
+                capture_notice(writer, seq, "info", text);
+                screen.flight_milestone("notice");
+            }
+            AppEffect::CommitUnrecordedLines(_) => {}
+            _ => {}
+        }
+    }
+}
+
 /// Apply one message and run its effects. Returns whether the screen needs a draw.
 #[inline(never)]
 fn apply<S: Screen>(
@@ -15419,6 +17446,7 @@ fn apply<S: Screen>(
                 ..
             })
             | AppMessage::AttachmentResult { .. }
+            | AppMessage::SideDone { .. }
             | AppMessage::SubmitDone { .. }
     ) && let Some((text, caret)) = screen.flush_draft()
         && (text != state.draft || caret != state.caret)
@@ -15508,40 +17536,7 @@ fn apply<S: Screen>(
                 screen.flight_milestone("turn_settle");
             }
         }
-        for effect in &effects {
-            match effect {
-                AppEffect::CommitCells(range) => {
-                    if let Some(opened) = &state.opened {
-                        for cell in opened.state.cells().get(range.clone()).unwrap_or_default() {
-                            if let Cell::Notice(notice) = cell {
-                                let level = match notice.kind {
-                                    NoticeKind::Error => "error",
-                                    NoticeKind::Warning => "warn",
-                                    _ => "info",
-                                };
-                                capture_notice(writer, seq, level, &notice.text);
-                                screen.flight_milestone(if level == "error" {
-                                    "error"
-                                } else {
-                                    "notice"
-                                });
-                            }
-                        }
-                    }
-                }
-                AppEffect::CommitLines(lines) => {
-                    for line in lines.iter().filter_map(|line| line.strip_prefix("· ")) {
-                        capture_notice(writer, seq, "info", line);
-                        screen.flight_milestone("notice");
-                    }
-                }
-                AppEffect::CronNotice(text) => {
-                    capture_notice(writer, seq, "info", text);
-                    screen.flight_milestone("notice");
-                }
-                _ => {}
-            }
-        }
+        capture_effect_notices(writer, seq, state, &effects, screen);
     }
     screen.sync_workspace_transcript(state.source_epoch, state.committed_cells);
     for effect in effects {
@@ -15996,6 +17991,7 @@ fn apply<S: Screen>(
                     if !matches!(opened, Ok(Some(_))) {
                         let _ = sender.send(AppMessage::Providers {
                             generation,
+                            token: None,
                             input: ProvidersInput::OpenFailed,
                         });
                     }
@@ -16062,6 +18058,8 @@ fn apply<S: Screen>(
                 let service = state.provider_service.clone();
                 let sender = executor.sender.clone();
                 let generation = state.provider_generation;
+                let token = matches!(effect, ProvidersEffect::LoadOptions)
+                    .then(|| next_model_options_token(state));
                 executor.defer(move || {
                     tokio::spawn(async move {
                         let inputs = match service {
@@ -16076,7 +18074,11 @@ fn apply<S: Screen>(
                             .collect(),
                         };
                         for input in inputs {
-                            let _ = sender.send(AppMessage::Providers { generation, input });
+                            let _ = sender.send(AppMessage::Providers {
+                                generation,
+                                token,
+                                input,
+                            });
                         }
                     });
                 });
@@ -16302,11 +18304,10 @@ fn apply<S: Screen>(
                 ticket,
                 call,
             } => {
-                let current = state.profile == owner.profile
-                    && state
-                        .opened
-                        .as_ref()
-                        .is_some_and(|opened| opened.session_id == owner.session_id);
+                let current = foreground_row(state).as_ref() == Some(&owner)
+                    && !is_session_reclaimed_row(state, &owner);
+                let reclaim_generation = state.reclaim_generation(&owner);
+                let fence = active_reclaim_fence(state);
                 let client = current
                     .then(|| {
                         state
@@ -16318,20 +18319,36 @@ fn apply<S: Screen>(
                     .flatten();
                 let session_id = current.then(|| owner.session_id.clone());
                 executor.send_later(async move {
-                    let input = match (client, session_id) {
-                        (Some(client), Some(session_id)) => {
-                            crate::rewind::RewindService::new(client, session_id)
-                                .execute(ticket, call)
-                                .await
-                        }
-                        _ => RewindInput::Reply {
+                    let fenced = fence
+                        .as_ref()
+                        .is_some_and(|fence| fence.is_fenced(&owner.session_id));
+                    let input = if fenced {
+                        RewindInput::Reply {
                             ticket,
                             reply: Reply::Failed(CallFailure::NotSent(
-                                "no session is open".to_string(),
+                                "session_reclaimed".to_string(),
                             )),
-                        },
+                        }
+                    } else {
+                        match (client, session_id) {
+                            (Some(client), Some(session_id)) => {
+                                crate::rewind::RewindService::new(client, session_id)
+                                    .execute(ticket, call)
+                                    .await
+                            }
+                            _ => RewindInput::Reply {
+                                ticket,
+                                reply: Reply::Failed(CallFailure::NotSent(
+                                    "no session is open".to_string(),
+                                )),
+                            },
+                        }
                     };
-                    AppMessage::RewindReply { owner, input }
+                    AppMessage::RewindReplyFenced {
+                        owner,
+                        reclaim_generation,
+                        input,
+                    }
                 });
             }
             AppEffect::Profiles(effect) => match effect {
@@ -16443,6 +18460,26 @@ fn apply<S: Screen>(
                 }
                 redraw |= state.mcp.is_open();
             }
+            AppEffect::ModelOptionsLoad {
+                token,
+                session_id,
+                refresh,
+            } => {
+                if let Some(service) = state.model_service.clone() {
+                    let sender = executor.sender.clone();
+                    tokio::spawn(async move {
+                        for input in service
+                            .execute(ModelsEffect::LoadOptions {
+                                session_id,
+                                refresh,
+                            })
+                            .await
+                        {
+                            let _ = sender.send(AppMessage::ModelOptions { token, input });
+                        }
+                    });
+                }
+            }
             AppEffect::Models(effect) => match effect {
                 ModelsEffect::OpenOverlay | ModelsEffect::CloseOverlay => redraw = true,
                 ModelsEffect::Notice { level, text, .. } => {
@@ -16474,6 +18511,40 @@ fn apply<S: Screen>(
                             .send(ModelFileJob::Save(service, saved));
                     }
                 }
+                ModelsEffect::LoadOptions {
+                    session_id,
+                    refresh,
+                } => {
+                    let token = next_model_options_token(state);
+                    if let Some(service) = state.model_service.clone() {
+                        let sender = executor.sender.clone();
+                        tokio::spawn(async move {
+                            for input in service
+                                .execute(ModelsEffect::LoadOptions {
+                                    session_id,
+                                    refresh,
+                                })
+                                .await
+                            {
+                                let _ = sender.send(AppMessage::ModelOptions { token, input });
+                            }
+                        });
+                    }
+                }
+                ModelsEffect::ReadEffort { session_id } => {
+                    let token = next_model_options_token(state);
+                    if let Some(service) = state.model_service.clone() {
+                        let sender = executor.sender.clone();
+                        tokio::spawn(async move {
+                            for input in service
+                                .execute(ModelsEffect::ReadEffort { session_id })
+                                .await
+                            {
+                                let _ = sender.send(AppMessage::ModelOptions { token, input });
+                            }
+                        });
+                    }
+                }
                 effect => {
                     if let Some(service) = state.model_service.clone() {
                         let sender = executor.sender.clone();
@@ -16487,6 +18558,7 @@ fn apply<S: Screen>(
             },
             AppEffect::FlightMark(note) => screen.flight_mark(note),
             AppEffect::CommitLines(lines) => screen.commit_lines(lines),
+            AppEffect::CommitUnrecordedLines(lines) => screen.commit_unrecorded_lines(lines),
             AppEffect::CommitContext(block) => screen.commit_context(&block),
             AppEffect::ContextRead {
                 action,
@@ -16561,22 +18633,57 @@ fn apply<S: Screen>(
                 redraw = true;
             }
             AppEffect::Send(effect) => {
-                if let Effect::SendPrompt {
+                let Effect::SendPrompt {
                     session_id,
                     submission_id,
                     ..
                 } = &effect
-                {
-                    state
-                        .voice_submissions
-                        .insert(submission_id.clone(), session_id.as_str().to_owned());
-                }
-                let Some(service) = state.service.clone() else {
+                else {
                     continue;
                 };
-                let _ = executor.prompts.send((service, effect, None));
+                let submission_id = submission_id.clone();
+                let owner = session_owner_row(state, session_id.as_str());
+                if is_session_reclaimed_row(state, &owner) {
+                    let _ = executor.sender.send(AppMessage::SubmitDone {
+                        submission_id,
+                        outcome: ExecuteOutcome::Refused {
+                            reason: "session_reclaimed".into(),
+                        },
+                    });
+                    continue;
+                }
+                let ticket = state
+                    .submissions
+                    .get(&submission_id)
+                    .cloned()
+                    .unwrap_or_else(|| {
+                        let ticket = state.issue_ticket(owner.clone(), OpKind::Submit);
+                        state
+                            .submissions
+                            .insert(submission_id.clone(), ticket.clone());
+                        ticket
+                    });
+                state
+                    .voice_submissions
+                    .insert(submission_id.clone(), session_id.as_str().to_owned());
+                let Some(service) = state.service.clone() else {
+                    let _ = executor.sender.send(AppMessage::SubmitDone {
+                        submission_id,
+                        outcome: ExecuteOutcome::Refused {
+                            reason: "not_connected".into(),
+                        },
+                    });
+                    continue;
+                };
+                let _ = executor.prompts.send(PromptJob {
+                    service,
+                    effect,
+                    correction: None,
+                    ticket,
+                });
             }
             AppEffect::Side { key, effect } => {
+                let fence = active_reclaim_fence(state);
                 let client = state
                     .service
                     .as_ref()
@@ -16587,6 +18694,7 @@ fn apply<S: Screen>(
                     let events = match client {
                         Some(client) => {
                             SideService::new(client)
+                                .with_reclaim_fence(fence.unwrap_or_default())
                                 .execute(effect, move || clock_ms(started))
                                 .await
                         }
@@ -16596,16 +18704,24 @@ fn apply<S: Screen>(
                 });
             }
             AppEffect::Interrupt(effect) => {
-                let (Some(service), Some(opened)) = (state.service.clone(), &state.opened) else {
+                let snapshot = match &effect {
+                    Effect::Interrupt { session_id, .. } => state
+                        .opened
+                        .as_ref()
+                        .filter(|opened| opened.session_id == session_id.as_str())
+                        .map(|opened| opened.state.clone())
+                        .or_else(|| {
+                            retained_key(state, session_id.as_str())
+                                .and_then(|key| state.retained_sessions.get(&key))
+                                .map(|retained| retained.state.clone())
+                        }),
+                    _ => state.opened.as_ref().map(|opened| opened.state.clone()),
+                };
+                let (Some(service), Some(snapshot)) = (state.service.clone(), snapshot) else {
                     state.interrupting = false;
                     continue;
                 };
-                let task = interrupt_sequence(
-                    service,
-                    state.prompts.clone(),
-                    opened.state.clone(),
-                    effect,
-                );
+                let task = interrupt_sequence(service, state.prompts.clone(), snapshot, effect);
                 executor.send_later(async move {
                     let (outcome, notices) = task.await;
                     AppMessage::InterruptDone { outcome, notices }
@@ -16642,26 +18758,51 @@ fn apply<S: Screen>(
                     );
                 }
             }
-            AppEffect::ReconcileLater(event) => executor.send_later(async move {
+            AppEffect::ReconcileLater { ticket, event } => executor.send_later(async move {
                 tokio::time::sleep(RECONCILE_WAIT).await;
-                AppMessage::PromptDone {
+                AppMessage::QueueDone {
+                    ticket,
                     events: vec![*event],
-                    notices: Vec::new(),
-                    masked: None,
                 }
             }),
             AppEffect::Queue(effect) => {
-                let (Some(client), Some(opened)) = (
+                let Some(session_id) = queue_effect_session_id(&effect).or_else(|| {
                     state
-                        .service
+                        .opened
                         .as_ref()
-                        .and_then(SessionService::client)
-                        .cloned(),
-                    &state.opened,
-                ) else {
+                        .map(|opened| SessionId::new(&opened.session_id))
+                }) else {
                     continue;
                 };
-                executor.queue_call(client, SessionId::new(&opened.session_id), effect);
+                let owner = session_owner_row(state, session_id.as_str());
+                let ticket = state
+                    .queue_ticket(&owner)
+                    .unwrap_or_else(|| record_queue_op(state, owner.clone()));
+                if is_session_reclaimed_row(state, &owner) {
+                    if let Some(event) = crate::queue::refused(&effect, "session_reclaimed") {
+                        let _ = executor.sender.send(AppMessage::QueueDone {
+                            ticket,
+                            events: vec![event],
+                        });
+                    }
+                    continue;
+                }
+                let Some(client) = state
+                    .service
+                    .as_ref()
+                    .and_then(SessionService::client)
+                    .cloned()
+                else {
+                    if let Some(event) = crate::queue::not_sent(&effect) {
+                        let _ = executor.sender.send(AppMessage::QueueDone {
+                            ticket,
+                            events: vec![event],
+                        });
+                    }
+                    continue;
+                };
+                let fence = active_reclaim_fence(state);
+                executor.queue_call(client, fence, ticket, effect);
             }
             AppEffect::CorrectionSteer { op, effect } => {
                 let client = state
@@ -16669,7 +18810,8 @@ fn apply<S: Screen>(
                     .as_ref()
                     .and_then(SessionService::client)
                     .cloned();
-                executor.correction_call(client, op, effect);
+                let fence = active_reclaim_fence(state);
+                executor.correction_call(client, fence, op, effect);
             }
             AppEffect::CorrectionSubmit { op, effect } => {
                 let Effect::SendPrompt {
@@ -16681,12 +18823,34 @@ fn apply<S: Screen>(
                     continue;
                 };
                 let submission_id = submission_id.clone();
+                let owner = op.origin.clone();
+                if is_session_reclaimed_row(state, &owner) {
+                    let _ = executor.sender.send(AppMessage::CorrectionSubmitDone {
+                        op,
+                        submission_id,
+                        outcome: ExecuteOutcome::Refused {
+                            reason: "session_reclaimed".into(),
+                        },
+                        events: Vec::new(),
+                    });
+                    continue;
+                }
+                let ticket = state
+                    .submissions
+                    .get(&submission_id)
+                    .cloned()
+                    .unwrap_or_else(|| state.issue_ticket(owner.clone(), OpKind::Submit));
                 state
                     .voice_submissions
                     .insert(submission_id.clone(), session_id.as_str().to_owned());
                 match state.service.clone() {
                     Some(service) => {
-                        let _ = executor.prompts.send((service, effect, Some(op)));
+                        let _ = executor.prompts.send(PromptJob {
+                            service,
+                            effect,
+                            correction: Some(op),
+                            ticket,
+                        });
                     }
                     None => {
                         let _ = executor.sender.send(AppMessage::CorrectionSubmitDone {
@@ -16886,9 +19050,45 @@ fn apply<S: Screen>(
                     (Vec::new(), notice_texts(notices))
                 });
             }
+            AppEffect::RetireMasked { session_id } => {
+                let Some(prompts) = &state.prompts else {
+                    continue;
+                };
+                executor.prompt_task(prompts, move |prompts| async move {
+                    let mut prompts = prompts.lock().await;
+                    let stale: Vec<(String, &'static str)> = prompts
+                        .masked_requests()
+                        .into_iter()
+                        .filter(|info| info.session_id.as_deref() == Some(session_id.as_str()))
+                        .map(|info| {
+                            let method = match info.kind {
+                                crate::prompts::MaskedKind::Sudo => "sudo",
+                                crate::prompts::MaskedKind::Secret => "secret",
+                                crate::prompts::MaskedKind::VaultCode => "vault.code",
+                                crate::prompts::MaskedKind::VaultUnlockPrompt => {
+                                    "vault.unlock_prompt"
+                                }
+                            };
+                            (info.id, method)
+                        })
+                        .collect();
+                    for (id, method) in stale {
+                        let _ = prompts.on_request_cancel(&id, method, "reclaimed");
+                    }
+                    (Vec::new(), Vec::new())
+                });
+            }
+            AppEffect::FenceReclaimed { owner, generation } => {
+                executor.fence_reclaimed(owner, generation);
+            }
             AppEffect::Track { session_id, cursor } => {
                 if let Some(link) = &state.link {
                     link.track(&session_id, cursor);
+                }
+            }
+            AppEffect::Untrack(session_id) => {
+                if let Some(link) = &state.link {
+                    link.untrack(&session_id);
                 }
             }
             AppEffect::Resync { session_id, cursor } => {
@@ -16897,15 +19097,30 @@ fn apply<S: Screen>(
                 }
             }
             AppEffect::Recover(gap) => {
+                let owner = session_owner_row(state, &gap.session_id);
+                let Some(ticket) = state.recoveries.get(&owner).cloned() else {
+                    continue;
+                };
                 let Some(service) = state.service.clone() else {
+                    let _ = executor.sender.send(AppMessage::RecoveryDone {
+                        ticket,
+                        result: Err(OpenError::Link(
+                            "Talaria is not connected to Hermes.".to_owned(),
+                        )),
+                    });
                     continue;
                 };
                 executor.send_later(async move {
-                    let session_id = gap.session_id.clone();
-                    AppMessage::BackgroundRecovered {
-                        session_id,
-                        result: service.recover(gap).await,
-                    }
+                    let result = if matches!(ticket.kind, OpKind::Recover { explicit: true }) {
+                        service
+                            .open(SessionRequest::ById {
+                                session_id: gap.session_id,
+                            })
+                            .await
+                    } else {
+                        service.recover(gap).await
+                    };
+                    AppMessage::RecoveryDone { ticket, result }
                 });
             }
             AppEffect::Quit => state.quitting = true,
@@ -17714,7 +19929,11 @@ fn provider_failed(
 }
 
 /// Take the opened session's handles into the state and start forwarding link events.
-fn install(state: &mut AppState, ready: Ready, executor: &Executor) -> AppMessage {
+fn install(
+    state: &mut AppState,
+    ready: Ready,
+    executor: &Executor,
+) -> (AppMessage, AppearanceChange) {
     let Ready {
         connection,
         service,
@@ -17729,22 +19948,29 @@ fn install(state: &mut AppState, ready: Ready, executor: &Executor) -> AppMessag
         describe,
         ..
     } = connection;
+    if state.remote_gateway {
+        state
+            .attachments
+            .set_gateway_profile_id(&describe.profile_id);
+    }
     // The launch skin is applied before any history is committed, so committed lines are
     // drawn with the profile's skin.
     let skin = describe
         .skin
         .as_ref()
         .and_then(|skin| serde_json::to_value(skin).ok());
-    state.appearance.update(AppearanceInput::Handshake {
+    let appearance = state.appearance.update(AppearanceInput::Handshake {
         ready: None,
         describe: skin,
     });
     // Made once, when the first connection opens, so notices can name the profile (#237).
-    state
-        .permissions
-        .get_or_insert_with(|| PermissionsState::new(profile_name.clone()));
     if state.profile != profile_name {
         forget_profile_views(state);
+        replace_permissions_for_profile(state, profile_name.clone());
+    } else {
+        state
+            .permissions
+            .get_or_insert_with(|| PermissionsState::new(profile_name.clone()));
     }
     state.profile = profile_name;
     if state.appearance.set_file_profile(&state.profile) {
@@ -17756,6 +19982,10 @@ fn install(state: &mut AppState, ready: Ready, executor: &Executor) -> AppMessag
         .cloned()
         .map(crate::background::BackgroundService::new)
         .map(Arc::new);
+    let client_gen = service.client().map_or(0, |client| client.generation().0);
+    state.permissions_connection_generation = state
+        .background_generation_base
+        .saturating_add(client_gen.max(1));
     state.service = Some(service);
     bind_link_services(state, executor);
     let counter = Arc::clone(&state.counter);
@@ -17769,7 +19999,7 @@ fn install(state: &mut AppState, ready: Ready, executor: &Executor) -> AppMessag
         executor.sender.clone(),
         inbound,
     );
-    AppMessage::Opened { opened, notice }
+    (AppMessage::Opened { opened, notice }, appearance)
 }
 
 /// Drop what the memory and connectors views hold about the profile Talaria is leaving.
@@ -17786,7 +20016,9 @@ fn forget_profile_views(state: &mut AppState) {
     state.connectors_reads.clear();
     state.connectors_generation = state.connectors_generation.wrapping_add(1);
     state.connectors = talaria_core::connectors::ConnectorsState::new();
-    state.authenticated_providers = None;
+    state.model_evidence.picker_load = None;
+    let reset_serial = state.model_evidence.issue();
+    apply_evidence(state, reset_serial, EvidenceWrite::Auth { count: None });
 }
 
 /// Bind the services that hold a client to the foreground link's client: Hermes commands,
@@ -17945,16 +20177,26 @@ fn start_provider_service(state: &mut AppState, executor: &Executor) {
 /// Run one permissions call on a task; its reply comes back as a message. With no connection
 /// the call is not sent, and the reducer hears that at once.
 fn run_permissions(state: &AppState, executor: &Executor, effect: PermissionsEffect) {
+    let profile = state.profile.clone();
+    let epoch = state.permissions_epoch;
     let Some(service) = state.permissions_service.clone() else {
         if let Some(input) = not_sent(effect) {
-            let _ = executor.sender.send(AppMessage::Permissions(input));
+            let _ = executor.sender.send(AppMessage::PermissionsReply {
+                profile,
+                epoch,
+                input,
+            });
         }
         return;
     };
     let sender = executor.sender.clone();
     tokio::spawn(async move {
         if let Some(input) = service.execute(effect).await {
-            let _ = sender.send(AppMessage::Permissions(input));
+            let _ = sender.send(AppMessage::PermissionsReply {
+                profile,
+                epoch,
+                input,
+            });
         }
     });
 }
@@ -18929,6 +21171,64 @@ pub async fn run_with_remote_audio<S: Screen>(
     .await
 }
 
+/// Drive `apply` once with a no-op screen and return any messages the executor posted
+/// synchronously (such as skip-path refusals when no service is attached).
+#[doc(hidden)]
+pub fn apply_without_screen(state: &mut AppState, message: AppMessage) -> Vec<AppMessage> {
+    struct NullScreen;
+    impl ComposerDeadline for NullScreen {
+        fn tick(&mut self, _: Instant) {}
+        fn next_tick(&self) -> Option<Instant> {
+            None
+        }
+    }
+    impl StatusHost for NullScreen {
+        fn on_tick(&mut self, _: Instant) {}
+        fn next_wake(&self, _: Instant) -> Option<Instant> {
+            None
+        }
+        async fn shutdown(&mut self) {}
+    }
+    impl Screen for NullScreen {
+        type Input = ();
+        fn input(&mut self, _: (), _: &View<'_>, _: Instant) -> Vec<UserAction> {
+            Vec::new()
+        }
+        fn draw(&mut self, _: &View<'_>) {}
+        fn commit_lines(&mut self, _: Vec<String>) {}
+        fn commit_context(&mut self, _: &ContextBlock) {}
+        fn commit_cells(&mut self, _: &[Cell]) {}
+        fn load_draft(&mut self, _: &str) {}
+        fn restore(&mut self) {}
+    }
+    let (sender, mut receiver) = mpsc::unbounded_channel();
+    let executor = Executor::new(sender);
+    let mut screen = NullScreen;
+    let _ = apply(state, message, &mut screen, &executor);
+    let mut posted = Vec::new();
+    while let Ok(msg) = receiver.try_recv() {
+        posted.push(msg);
+    }
+    posted
+}
+
+/// Install the live runner's attachment state while preserving remote-gateway mode.
+pub fn configure_run_attachments(
+    state: &mut AppState,
+    rule: CollapseRule,
+    folder: PathBuf,
+    home: PathBuf,
+) {
+    state.attachments = AttachmentsState::new(rule, 16 * 1024 * 1024);
+    state.attachment_home = home;
+    state.attachments.set_home(state.attachment_home.clone());
+    state.attachment_folder = folder;
+    state
+        .attachments
+        .set_workspace(state.attachment_folder.clone());
+    state.attachments.set_remote_gateway(state.remote_gateway);
+}
+
 async fn run_inner<S: Screen>(
     launch: Launch,
     mut setup: RunSetup,
@@ -18997,15 +21297,14 @@ async fn run_inner<S: Screen>(
             screen.appearance_changed(&state.appearance.view());
         }
     }
-    state.attachments = AttachmentsState::new(screen.attachment_rule(), 16 * 1024 * 1024);
-    state.attachment_home = std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_default();
-    state.attachments.set_home(state.attachment_home.clone());
-    state.attachment_folder = launch.folder.clone();
-    state
-        .attachments
-        .set_workspace(state.attachment_folder.clone());
+    configure_run_attachments(
+        &mut state,
+        screen.attachment_rule(),
+        launch.folder.clone(),
+        std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_default(),
+    );
     state.key_bindings = setup.keys.clone();
     state.toggle_label = screen.toggle_label();
     state.interrupt_label = screen.interrupt_label();
@@ -19207,8 +21506,10 @@ async fn run_inner<S: Screen>(
                 pending = None;
                 match joined {
                     Ok(Ok(ready)) => {
-                        let message = install(&mut state, ready, &executor);
-                        screen.appearance_changed(&state.appearance.view());
+                        let (message, appearance) = install(&mut state, ready, &executor);
+                        if appearance != AppearanceChange::Unchanged {
+                            screen.appearance_changed(&state.appearance.view());
+                        }
                         redraw |= apply(&mut state, message, screen, &executor);
                     }
                     Ok(Err(failure)) => break Ending::Failed(failure),
@@ -19240,7 +21541,7 @@ async fn run_inner<S: Screen>(
                 let _ = apply(&mut state, AppMessage::AttachmentTick(now), screen, &executor);
                 if provider_deadline.is_some_and(|due| due <= now) {
                     let generation = state.provider_generation;
-                    let _ = apply(&mut state, AppMessage::Providers { generation, input: ProvidersInput::Tick }, screen, &executor);
+                    let _ = apply(&mut state, AppMessage::Providers { generation, token: None, input: ProvidersInput::Tick }, screen, &executor);
                 }
                 if talaria_core::mcp::next_deadline(&state.mcp).is_some_and(|due| due <= now) {
                     let binding = state.mcp_binding;
@@ -20629,25 +22930,39 @@ mod providers_command_tests {
                 notice: None,
             },
         );
-        models_input(
+        let open_effects = models_input(
             &mut state,
             ModelsInput::OpenPicker {
                 session_id: Some(sid.clone()),
                 profile: "fixture".into(),
             },
         );
-        models_input(
+        let load_token = open_effects
+            .iter()
+            .find_map(|effect| match effect {
+                AppEffect::ModelOptionsLoad { token, .. } => Some(*token),
+                _ => None,
+            })
+            .expect("OpenPicker emits ModelOptionsLoad");
+        update(
             &mut state,
-            ModelsInput::OptionsLoaded {
-                session_id: sid.clone(),
-                result: model_setup_catalogue(),
+            AppMessage::ModelOptions {
+                token: load_token,
+                input: ModelsInput::OptionsLoaded {
+                    session_id: sid.clone(),
+                    result: model_setup_catalogue(),
+                },
             },
         );
-        models_input(
+        let effort_token = next_model_options_token(&mut state);
+        update(
             &mut state,
-            ModelsInput::EffortRead {
-                session_id: sid.clone(),
-                value: Some("high".into()),
+            AppMessage::ModelOptions {
+                token: effort_token,
+                input: ModelsInput::EffortRead {
+                    session_id: sid.clone(),
+                    value: Some("high".into()),
+                },
             },
         );
         for ch in "Example setup".chars() {
@@ -20703,10 +23018,11 @@ mod providers_command_tests {
                 .filter,
             "Example setup"
         );
-        assert!(effects.iter().any(|e| matches!(
-            e,
-            AppEffect::Models(ModelsEffect::LoadOptions { refresh: true, .. })
-        )));
+        assert!(
+            effects
+                .iter()
+                .any(|e| matches!(e, AppEffect::ModelOptionsLoad { refresh: true, .. }))
+        );
         assert!(
             !effects
                 .iter()
@@ -23477,6 +25793,7 @@ mod hivecode_visibility_tests {
             opened: session("child", "stored-child"),
             service: SessionService::new("launch"),
             link: None,
+            profile_id: None,
         };
         let effects = branched(
             &mut state,
@@ -23502,6 +25819,7 @@ mod hivecode_visibility_tests {
             opened: session("child", "stored-child"),
             service: SessionService::new("launch"),
             link: None,
+            profile_id: None,
         };
         let effects = branched(
             &mut off,
@@ -23803,6 +26121,7 @@ mod hivecode_visibility_tests {
             opened: session("child", "stored-child"),
             service: SessionService::new("launch"),
             link: None,
+            profile_id: None,
         };
         let effects = branched(
             &mut state,
@@ -25109,7 +27428,10 @@ mod voice_ownership_tests {
         state.submitted_attachments.insert(
             "prompt-1".into(),
             (
-                "earlier-session".into(),
+                RowKey {
+                    profile: state.profile.clone(),
+                    session_id: "earlier-session".into(),
+                },
                 SubmittedAttachments {
                     expanded: Expanded {
                         text: "stop".into(),
@@ -25121,7 +27443,7 @@ mod voice_ownership_tests {
                 },
             ),
         );
-        let effects = submit_outcome(&mut state, "prompt-1".into(), ExecuteOutcome::VoiceStopped);
+        let effects = submit_done(&mut state, "prompt-1".into(), ExecuteOutcome::VoiceStopped);
         assert!(effects.iter().any(|effect| matches!(effect, AppEffect::Voice { session_id, effect: talaria_core::voice::VoiceEffect::ReadMode } if session_id == "earlier-session")));
         assert_eq!(
             state
@@ -25725,6 +28047,7 @@ mod workflow_agent_session_tests {
                     opened,
                     service: SessionService::new("launch"),
                     link: None,
+                    profile_id: None,
                 }),
                 reason: None,
             },
@@ -26088,6 +28411,4385 @@ mod workflow_agent_session_tests {
                 AppEffect::Interrupt(_) | AppEffect::Send(_) | AppEffect::Queue(_)
             )),
             "{sent:?}"
+        );
+    }
+
+    fn model_options_load_token(
+        effects: &[AppEffect],
+        expected_session: &str,
+    ) -> ModelOptionsToken {
+        effects
+            .iter()
+            .find_map(|effect| match effect {
+                AppEffect::ModelOptionsLoad {
+                    token, session_id, ..
+                } if session_id == expected_session => Some(*token),
+                _ => None,
+            })
+            .unwrap_or_else(|| {
+                panic!("expected ModelOptionsLoad for {expected_session}: {effects:?}")
+            })
+    }
+
+    fn model_options_catalogue(
+        model: &str,
+        provider: &str,
+        providers: serde_json::Value,
+    ) -> hermes_contract::schemas::ModelOptionsResult {
+        serde_json::from_value(json!({
+            "model": model,
+            "provider": provider,
+            "providers": providers,
+        }))
+        .expect("valid model.options fixture")
+    }
+
+    #[test]
+    fn opened_session_fetches_model_options_and_distinguishes_zero_partial_and_complete_auth() {
+        let mut state = AppState::new("startup-providers");
+        state.link_state = LinkView::Connected;
+        let opened = session("s-fresh", "stored-fresh", None);
+
+        let effects = opened_session(&mut state, opened, None);
+        let token = model_options_load_token(&effects, "s-fresh");
+        assert!(
+            effects.iter().any(|effect| matches!(
+                effect,
+                AppEffect::ModelOptionsLoad {
+                    session_id,
+                    refresh: false,
+                    ..
+                } if session_id == "s-fresh"
+            )),
+            "startup must asynchronously fetch model.options for the attached profile: {effects:?}"
+        );
+        assert_eq!(state.view().authenticated_providers, None);
+
+        // An empty provider catalogue confirms zero authenticated providers.
+        let empty = model_options_catalogue("", "", json!([]));
+        let _ = update(
+            &mut state,
+            AppMessage::ModelOptions {
+                token,
+                input: ModelsInput::OptionsLoaded {
+                    session_id: "s-fresh".into(),
+                    result: empty,
+                },
+            },
+        );
+        assert_eq!(state.view().authenticated_providers, Some(0));
+
+        // All-false provider rows also confirm zero authenticated providers.
+        let all_false = model_options_catalogue(
+            "",
+            "",
+            json!([
+                {"name": "OpenAI", "slug": "openai", "models": [], "authenticated": false},
+                {"name": "Anthropic", "slug": "anthropic", "models": [], "authenticated": false}
+            ]),
+        );
+        let token = next_model_options_token(&mut state);
+        let _ = update(
+            &mut state,
+            AppMessage::ModelOptions {
+                token,
+                input: ModelsInput::OptionsLoaded {
+                    session_id: "s-fresh".into(),
+                    result: all_false,
+                },
+            },
+        );
+        assert_eq!(state.view().authenticated_providers, Some(0));
+
+        // Omitting the optional `authenticated` field leaves authentication unknown.
+        let omitted_auth = model_options_catalogue(
+            "gpt-5",
+            "openai",
+            json!([{
+                "name": "OpenAI",
+                "slug": "openai",
+                "models": ["gpt-5"]
+            }]),
+        );
+        let token = next_model_options_token(&mut state);
+        let _ = update(
+            &mut state,
+            AppMessage::ModelOptions {
+                token,
+                input: ModelsInput::OptionsLoaded {
+                    session_id: "s-fresh".into(),
+                    result: omitted_auth,
+                },
+            },
+        );
+        assert_eq!(state.view().authenticated_providers, None);
+        assert_eq!(state.view().model, Some("gpt-5"));
+
+        // A partial catalogue (authenticated row plus a row omitting `authenticated`)
+        // cannot prove an exact total and must report None rather than Some(1).
+        let partial_auth = model_options_catalogue(
+            "gpt-5",
+            "openai",
+            json!([
+                {"name": "OpenAI", "slug": "openai", "models": ["gpt-5"], "authenticated": true},
+                {"name": "Other", "slug": "other", "models": ["other-1"]}
+            ]),
+        );
+        let token = next_model_options_token(&mut state);
+        let _ = update(
+            &mut state,
+            AppMessage::ModelOptions {
+                token,
+                input: ModelsInput::OptionsLoaded {
+                    session_id: "s-fresh".into(),
+                    result: partial_auth,
+                },
+            },
+        );
+        assert_eq!(state.view().authenticated_providers, None);
+
+        // False plus omitted also reports None so the UI does not claim zero providers.
+        let false_and_omitted = model_options_catalogue(
+            "gpt-5",
+            "openai",
+            json!([
+                {"name": "OpenAI", "slug": "openai", "models": [], "authenticated": false},
+                {"name": "Other", "slug": "other", "models": ["other-1"]}
+            ]),
+        );
+        let token = next_model_options_token(&mut state);
+        let _ = update(
+            &mut state,
+            AppMessage::ModelOptions {
+                token,
+                input: ModelsInput::OptionsLoaded {
+                    session_id: "s-fresh".into(),
+                    result: false_and_omitted,
+                },
+            },
+        );
+        assert_eq!(state.view().authenticated_providers, None);
+
+        // Explicit `authenticated` on every row records the exact confirmed count.
+        let authed = model_options_catalogue(
+            "gpt-5",
+            "openai",
+            json!([
+                {"name": "OpenAI", "slug": "openai", "models": ["gpt-5"], "authenticated": true},
+                {"name": "Other", "slug": "other", "models": [], "authenticated": false}
+            ]),
+        );
+        let token = next_model_options_token(&mut state);
+        let _ = update(
+            &mut state,
+            AppMessage::ModelOptions {
+                token,
+                input: ModelsInput::OptionsLoaded {
+                    session_id: "s-fresh".into(),
+                    result: authed,
+                },
+            },
+        );
+        assert_eq!(state.view().authenticated_providers, Some(1));
+    }
+
+    #[test]
+    fn model_options_late_startup_reply_never_overwrites_newer_model_picker_reply() {
+        let mut state = AppState::new("model-options-out-of-order");
+        state.link_state = LinkView::Connected;
+        state.connection_generation = 1;
+        let opened = session("s-race", "stored-race", None);
+
+        // 1. Startup issues an asynchronous model.options read.
+        let startup_effects = opened_session(&mut state, opened, None);
+        let startup_token = model_options_load_token(&startup_effects, "s-race");
+
+        // 2. While startup is still delayed, the user opens /model.
+        let picker_effects = models_input(
+            &mut state,
+            ModelsInput::OpenPicker {
+                session_id: Some("s-race".into()),
+                profile: "default".into(),
+            },
+        );
+        let picker_token = model_options_load_token(&picker_effects, "s-race");
+        assert!(picker_token.serial > startup_token.serial);
+        assert_eq!(
+            picker_token.connection_generation,
+            startup_token.connection_generation
+        );
+
+        // 3. The newer /model reply arrives first with current-model and an authenticated provider.
+        let newer = model_options_catalogue(
+            "current-model",
+            "openai",
+            json!([{
+                "name": "OpenAI",
+                "slug": "openai",
+                "models": ["current-model"],
+                "authenticated": true
+            }]),
+        );
+        let _ = update(
+            &mut state,
+            AppMessage::ModelOptions {
+                token: picker_token,
+                input: ModelsInput::OptionsLoaded {
+                    session_id: "s-race".into(),
+                    result: newer,
+                },
+            },
+        );
+        assert_eq!(state.view().model, Some("current-model"));
+        assert_eq!(state.view().authenticated_providers, Some(1));
+        assert_eq!(
+            state
+                .opened
+                .as_ref()
+                .and_then(|s| s.info.provider.as_deref()),
+            Some("openai")
+        );
+        assert!(
+            state
+                .models
+                .view()
+                .expect("picker still open")
+                .rows
+                .iter()
+                .any(|row| row.text.contains("current-model"))
+        );
+
+        // 4. The delayed startup reply arrives while /model is open: must be discarded before
+        //    updating either the cockpit or the picker.
+        let stale = model_options_catalogue("previous-model", "stale-provider", json!([]));
+        let stale_while_open = update(
+            &mut state,
+            AppMessage::ModelOptions {
+                token: startup_token,
+                input: ModelsInput::OptionsLoaded {
+                    session_id: "s-race".into(),
+                    result: stale.clone(),
+                },
+            },
+        );
+        assert!(stale_while_open.is_empty(), "{stale_while_open:?}");
+        assert_eq!(state.view().model, Some("current-model"));
+        assert_eq!(state.view().authenticated_providers, Some(1));
+        assert_eq!(
+            state
+                .opened
+                .as_ref()
+                .and_then(|s| s.info.provider.as_deref()),
+            Some("openai")
+        );
+        assert!(
+            state
+                .models
+                .view()
+                .expect("picker still open")
+                .rows
+                .iter()
+                .any(|row| row.text.contains("current-model"))
+        );
+
+        // 5. Close /model and deliver the delayed startup reply again: cockpit and status line
+        //    must keep current-model and Some(1).
+        let _ = models_input(&mut state, ModelsInput::Picker(PickerKey::Close));
+        assert!(state.models.view().is_none());
+        let stale_after_close = update(
+            &mut state,
+            AppMessage::ModelOptions {
+                token: startup_token,
+                input: ModelsInput::OptionsLoaded {
+                    session_id: "s-race".into(),
+                    result: stale,
+                },
+            },
+        );
+        assert!(stale_after_close.is_empty(), "{stale_after_close:?}");
+        assert_eq!(state.view().model, Some("current-model"));
+        assert_eq!(state.view().authenticated_providers, Some(1));
+        assert_eq!(
+            state
+                .opened
+                .as_ref()
+                .and_then(|s| s.info.provider.as_deref()),
+            Some("openai")
+        );
+    }
+
+    #[test]
+    fn model_options_handles_startup_first_and_overlapping_in_order_replies() {
+        // Case A: sequential — startup finishes before /model opens, then /model refreshes.
+        let mut sequential = AppState::new("model-options-sequential");
+        sequential.link_state = LinkView::Connected;
+        sequential.connection_generation = 1;
+        let startup_effects =
+            opened_session(&mut sequential, session("s-seq", "stored-seq", None), None);
+        let startup_token = model_options_load_token(&startup_effects, "s-seq");
+
+        let initial = model_options_catalogue("previous-model", "old-provider", json!([]));
+        let applied_initial = update(
+            &mut sequential,
+            AppMessage::ModelOptions {
+                token: startup_token,
+                input: ModelsInput::OptionsLoaded {
+                    session_id: "s-seq".into(),
+                    result: initial,
+                },
+            },
+        );
+        assert!(!applied_initial.is_empty());
+        assert_eq!(sequential.view().model, Some("previous-model"));
+        assert_eq!(sequential.view().authenticated_providers, Some(0));
+
+        let picker_effects = models_input(
+            &mut sequential,
+            ModelsInput::OpenPicker {
+                session_id: Some("s-seq".into()),
+                profile: "default".into(),
+            },
+        );
+        let picker_token = model_options_load_token(&picker_effects, "s-seq");
+        let newer = model_options_catalogue(
+            "current-model",
+            "openai",
+            json!([{
+                "name": "OpenAI",
+                "slug": "openai",
+                "models": ["current-model"],
+                "authenticated": true
+            }]),
+        );
+        let _ = update(
+            &mut sequential,
+            AppMessage::ModelOptions {
+                token: picker_token,
+                input: ModelsInput::OptionsLoaded {
+                    session_id: "s-seq".into(),
+                    result: newer.clone(),
+                },
+            },
+        );
+        assert_eq!(sequential.view().model, Some("current-model"));
+        assert_eq!(sequential.view().authenticated_providers, Some(1));
+        assert!(
+            sequential
+                .models
+                .view()
+                .expect("picker open")
+                .rows
+                .iter()
+                .any(|row| row.text.contains("current-model"))
+        );
+
+        // Case B: overlapping in-order — no read cancels another, so startup's earlier reply
+        // populates the open picker immediately, a duplicate failure at the same serial is
+        // ignored, and /model's higher-serial reply upgrades cockpit and picker cleanly.
+        let mut overlapping = AppState::new("model-options-overlapping");
+        overlapping.link_state = LinkView::Connected;
+        overlapping.connection_generation = 1;
+        let startup_effects =
+            opened_session(&mut overlapping, session("s-ovl", "stored-ovl", None), None);
+        let startup_token = model_options_load_token(&startup_effects, "s-ovl");
+        let picker_effects = models_input(
+            &mut overlapping,
+            ModelsInput::OpenPicker {
+                session_id: Some("s-ovl".into()),
+                profile: "default".into(),
+            },
+        );
+        let picker_token = model_options_load_token(&picker_effects, "s-ovl");
+        assert!(picker_token.serial > startup_token.serial);
+
+        let first_reply = update(
+            &mut overlapping,
+            AppMessage::ModelOptions {
+                token: startup_token,
+                input: ModelsInput::OptionsLoaded {
+                    session_id: "s-ovl".into(),
+                    result: model_options_catalogue(
+                        "previous-model",
+                        "old",
+                        json!([{
+                            "name": "Old",
+                            "slug": "old",
+                            "models": ["previous-model"],
+                            "authenticated": false
+                        }]),
+                    ),
+                },
+            },
+        );
+        assert!(!first_reply.is_empty());
+        assert_eq!(overlapping.view().authenticated_providers, Some(0));
+        assert_eq!(overlapping.view().model, Some("previous-model"));
+        let view_after_first = overlapping
+            .models
+            .view()
+            .expect("picker loaded from earlier read");
+        assert_ne!(view_after_first.banner, Some("Loading models\u{2026}"));
+        assert!(!view_after_first.rows.is_empty());
+        assert!(
+            view_after_first
+                .browse
+                .and_then(|browse| browse.current)
+                .is_some_and(|current| current.contains("previous-model")),
+            "{:?}",
+            view_after_first.browse
+        );
+
+        let duplicate_failure = update(
+            &mut overlapping,
+            AppMessage::ModelOptions {
+                token: startup_token,
+                input: ModelsInput::OptionsFailed {
+                    session_id: "s-ovl".into(),
+                    unknown_method: false,
+                    reason: "late timeout".into(),
+                },
+            },
+        );
+        assert!(duplicate_failure.is_empty(), "{duplicate_failure:?}");
+
+        let _ = update(
+            &mut overlapping,
+            AppMessage::ModelOptions {
+                token: picker_token,
+                input: ModelsInput::OptionsLoaded {
+                    session_id: "s-ovl".into(),
+                    result: newer,
+                },
+            },
+        );
+        assert_eq!(overlapping.view().model, Some("current-model"));
+        assert_eq!(overlapping.view().authenticated_providers, Some(1));
+        assert!(
+            overlapping
+                .models
+                .view()
+                .expect("picker upgraded")
+                .rows
+                .iter()
+                .any(|row| row.text.contains("current-model"))
+        );
+    }
+
+    #[test]
+    fn model_options_discards_replies_across_connection_and_session_epochs() {
+        let mut state = AppState::new("model-options-epochs");
+        state.link_state = LinkView::Connected;
+        state.connection_generation = 1;
+
+        let first_effects = opened_session(&mut state, session("s-1", "stored-1", None), None);
+        let first_token = model_options_load_token(&first_effects, "s-1");
+
+        // Reconnect advances connection_generation: pre-reconnect reply is discarded.
+        let _ = update(
+            &mut state,
+            AppMessage::Link(LinkEvent::State(LinkState::Connected { generation: 2 })),
+        );
+        let stale_conn = update(
+            &mut state,
+            AppMessage::ModelOptions {
+                token: first_token,
+                input: ModelsInput::OptionsLoaded {
+                    session_id: "s-1".into(),
+                    result: model_options_catalogue("stale-conn", "old", json!([])),
+                },
+            },
+        );
+        assert!(stale_conn.is_empty(), "{stale_conn:?}");
+        assert_eq!(state.view().authenticated_providers, None);
+
+        // Re-opening issues a newer serial on connection_generation 2.
+        let reopen_effects = opened_session(&mut state, session("s-1", "stored-1", None), None);
+        let reopen_token = model_options_load_token(&reopen_effects, "s-1");
+        assert!(reopen_token.serial > first_token.serial);
+        assert_eq!(reopen_token.connection_generation, 2);
+
+        // Apply the reopen result so authenticated_providers becomes Some(1).
+        let _ = update(
+            &mut state,
+            AppMessage::ModelOptions {
+                token: reopen_token,
+                input: ModelsInput::OptionsLoaded {
+                    session_id: "s-1".into(),
+                    result: model_options_catalogue(
+                        "fresh-model",
+                        "openai",
+                        json!([{"name": "OpenAI", "slug": "openai", "models": ["fresh-model"], "authenticated": true}]),
+                    ),
+                },
+            },
+        );
+        assert_eq!(state.view().authenticated_providers, Some(1));
+
+        // Switching to a second session on the same profile rejects re-delivered older tokens
+        // for s-1 and preserves s-2's cockpit and authenticated_providers.
+        let _ = opened_session(&mut state, session("s-2", "stored-2", None), None);
+        let stale_session = update(
+            &mut state,
+            AppMessage::ModelOptions {
+                token: reopen_token,
+                input: ModelsInput::OptionsLoaded {
+                    session_id: "s-1".into(),
+                    result: model_options_catalogue("old-session-model", "old", json!([])),
+                },
+            },
+        );
+        assert!(stale_session.is_empty(), "{stale_session:?}");
+        assert_eq!(state.view().authenticated_providers, Some(1));
+        assert_eq!(state.view().model, None);
+
+        // Loading provider options through /providers carries a newer EvidenceSerial so an
+        // earlier in-flight startup model.options read cannot overwrite auth evidence.
+        let mut via_providers = AppState::new("model-options-providers-race");
+        via_providers.link_state = LinkView::Connected;
+        via_providers.connection_generation = 1;
+        let startup = opened_session(
+            &mut via_providers,
+            session("s-prov", "stored-prov", None),
+            None,
+        );
+        let startup_token = model_options_load_token(&startup, "s-prov");
+        let open_prov = update(
+            &mut via_providers,
+            AppMessage::User(UserAction::Submit("/providers".into())),
+        );
+        assert!(via_providers.providers.is_open());
+        assert!(
+            open_prov
+                .iter()
+                .any(|e| matches!(e, AppEffect::Providers(ProvidersEffect::LoadOptions)))
+        );
+        let prov_token = next_model_options_token(&mut via_providers);
+        assert!(prov_token.serial > startup_token.serial);
+        let prov_generation = via_providers.provider_generation;
+        let _ = update(
+            &mut via_providers,
+            AppMessage::Providers {
+                generation: prov_generation,
+                token: Some(prov_token),
+                input: ProvidersInput::OptionsLoaded(Ok(model_options_catalogue(
+                    "current-model",
+                    "openai",
+                    json!([
+                        {"name": "OpenAI", "slug": "openai", "models": ["current-model"], "authenticated": true},
+                        {"name": "Other", "slug": "other", "models": ["other-1"]}
+                    ]),
+                ))),
+            },
+        );
+        assert_eq!(via_providers.view().authenticated_providers, None);
+        let _ = update(
+            &mut via_providers,
+            AppMessage::ModelOptions {
+                token: startup_token,
+                input: ModelsInput::OptionsLoaded {
+                    session_id: "s-prov".into(),
+                    result: model_options_catalogue("previous-model", "old", json!([])),
+                },
+            },
+        );
+        assert_eq!(via_providers.view().authenticated_providers, None);
+    }
+
+    fn authed_catalogue(
+        model: &str,
+        provider: &str,
+    ) -> hermes_contract::schemas::ModelOptionsResult {
+        model_options_catalogue(
+            model,
+            provider,
+            json!([{
+                "name": provider,
+                "slug": provider,
+                "models": [model],
+                "authenticated": true
+            }]),
+        )
+    }
+
+    fn empty_catalogue(
+        model: &str,
+        provider: &str,
+    ) -> hermes_contract::schemas::ModelOptionsResult {
+        model_options_catalogue(model, provider, json!([]))
+    }
+
+    fn first_mutation_request(effects: &[AppEffect]) -> talaria_core::mutation::MutationRequest {
+        effects
+            .iter()
+            .find_map(|effect| match effect {
+                AppEffect::Models(ModelsEffect::Mutate(request)) => Some(request.clone()),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("expected ModelsEffect::Mutate: {effects:?}"))
+    }
+
+    #[test]
+    fn provider_read_older_than_picker_read_cannot_replace_auth() {
+        for picker_first in [true, false] {
+            let mut state = AppState::new("prov-vs-picker");
+            state.link_state = LinkView::Connected;
+            state.connection_generation = 1;
+            let _ = opened_session(&mut state, session("s-1", "stored-1", None), None);
+
+            // 1. Open and close /providers (issues an older provider LoadOptions read).
+            let open_prov = update(
+                &mut state,
+                AppMessage::User(UserAction::Submit("/providers".into())),
+            );
+            assert!(
+                open_prov
+                    .iter()
+                    .any(|e| matches!(e, AppEffect::Providers(ProvidersEffect::LoadOptions)))
+            );
+            let prov_token = next_model_options_token(&mut state);
+            let prov_gen = state.provider_generation;
+            let _ = providers_input(
+                &mut state,
+                talaria_core::providers::ProvidersInput::Key(
+                    talaria_core::providers::ProvidersKey::Esc,
+                ),
+            );
+            assert!(!state.providers.is_open());
+
+            // 2. Open /model (issues a newer picker LoadOptions read).
+            let picker_effects = models_input(
+                &mut state,
+                ModelsInput::OpenPicker {
+                    session_id: Some("s-1".into()),
+                    profile: "default".into(),
+                },
+            );
+            let picker_token = model_options_load_token(&picker_effects, "s-1");
+            assert!(picker_token.serial > prov_token.serial);
+
+            let send_provider = |state: &mut AppState| {
+                let _ = update(
+                    state,
+                    AppMessage::Providers {
+                        generation: prov_gen,
+                        token: Some(prov_token),
+                        input: ProvidersInput::OptionsLoaded(Ok(empty_catalogue("old", "old"))),
+                    },
+                );
+            };
+            let send_picker = |state: &mut AppState| {
+                let _ = update(
+                    state,
+                    AppMessage::ModelOptions {
+                        token: picker_token,
+                        input: ModelsInput::OptionsLoaded {
+                            session_id: "s-1".into(),
+                            result: authed_catalogue("current-model", "openai"),
+                        },
+                    },
+                );
+            };
+
+            if picker_first {
+                send_picker(&mut state);
+                send_provider(&mut state);
+            } else {
+                send_provider(&mut state);
+                send_picker(&mut state);
+            }
+            assert_eq!(
+                state.view().authenticated_providers,
+                Some(1),
+                "picker_first={picker_first}"
+            );
+        }
+    }
+
+    #[test]
+    fn startup_read_older_than_closed_provider_read_cannot_replace_auth() {
+        let mut state = AppState::new("startup-vs-closed-prov");
+        state.link_state = LinkView::Connected;
+        state.connection_generation = 1;
+        let startup = opened_session(&mut state, session("s-1", "stored-1", None), None);
+        let startup_token = model_options_load_token(&startup, "s-1");
+
+        // Open /providers (dispatches newer LoadOptions), then close overlay before reply.
+        let open_prov = update(
+            &mut state,
+            AppMessage::User(UserAction::Submit("/providers".into())),
+        );
+        assert!(
+            open_prov
+                .iter()
+                .any(|e| matches!(e, AppEffect::Providers(ProvidersEffect::LoadOptions)))
+        );
+        let prov_token = next_model_options_token(&mut state);
+        let prov_gen = state.provider_generation;
+        assert!(prov_token.serial > startup_token.serial);
+        let _ = providers_input(
+            &mut state,
+            talaria_core::providers::ProvidersInput::Key(
+                talaria_core::providers::ProvidersKey::Esc,
+            ),
+        );
+        assert!(!state.providers.is_open());
+
+        // Newer provider reply arrives after the overlay closed.
+        let _ = update(
+            &mut state,
+            AppMessage::Providers {
+                generation: prov_gen,
+                token: Some(prov_token),
+                input: ProvidersInput::OptionsLoaded(Ok(authed_catalogue(
+                    "provider-model",
+                    "openai",
+                ))),
+            },
+        );
+        assert_eq!(state.view().authenticated_providers, Some(1));
+
+        // Delayed startup read arrives with zero authenticated providers: auth stays Some(1).
+        let _ = update(
+            &mut state,
+            AppMessage::ModelOptions {
+                token: startup_token,
+                input: ModelsInput::OptionsLoaded {
+                    session_id: "s-1".into(),
+                    result: empty_catalogue("startup-model", "old"),
+                },
+            },
+        );
+        assert_eq!(state.view().authenticated_providers, Some(1));
+    }
+
+    #[test]
+    fn reconnect_settles_the_old_provider_load_without_using_its_count() {
+        let mut state = AppState::new("provider-reconnect");
+        let connected = |generation| LinkEvent::State(LinkState::Connected { generation });
+        link_event(&mut state, connected(1));
+        let startup = opened_session(&mut state, session("s", "stored", None), None);
+        update(
+            &mut state,
+            AppMessage::ModelOptions {
+                token: model_options_load_token(&startup, "s"),
+                input: ModelsInput::OptionsLoaded {
+                    session_id: "s".into(),
+                    result: authed_catalogue("current", "demo"),
+                },
+            },
+        );
+        let open = update(
+            &mut state,
+            AppMessage::User(UserAction::Submit("/providers".into())),
+        );
+        let loads_options = |effects: &[AppEffect]| {
+            effects
+                .iter()
+                .any(|effect| matches!(effect, AppEffect::Providers(ProvidersEffect::LoadOptions)))
+        };
+        assert!(loads_options(&open));
+        let generation = state.provider_generation;
+        let empty_reply = |token: ModelOptionsToken| AppMessage::Providers {
+            generation,
+            token: Some(token),
+            input: ProvidersInput::OptionsLoaded(Ok(empty_catalogue("", ""))),
+        };
+        let pending = next_model_options_token(&mut state);
+        link_event(
+            &mut state,
+            LinkEvent::State(LinkState::Reconnecting {
+                attempt: 1,
+                retry_in: Duration::ZERO,
+                reason: "test".into(),
+            }),
+        );
+        link_event(&mut state, connected(2));
+        assert_eq!(state.provider_generation, generation);
+        let retry = update(&mut state, empty_reply(pending));
+        assert_eq!(state.view().authenticated_providers, Some(1));
+        assert!(
+            loads_options(&retry),
+            "the deferred refresh must be released"
+        );
+        let fresh = next_model_options_token(&mut state);
+        update(&mut state, empty_reply(fresh));
+        assert_eq!(state.view().authenticated_providers, Some(0));
+    }
+
+    #[test]
+    fn key_saved_without_a_row_invalidates_older_counts_until_a_fresh_read() {
+        let mut state = AppState::new("key-saved-without-row");
+        state.link_state = LinkView::Connected;
+        let startup = opened_session(&mut state, session("s", "stored", None), None);
+        let startup_token = model_options_load_token(&startup, "s");
+        update(
+            &mut state,
+            AppMessage::User(UserAction::Submit("/providers".into())),
+        );
+        let older = next_model_options_token(&mut state);
+        let generation = state.provider_generation;
+        update(
+            &mut state,
+            AppMessage::Providers {
+                generation,
+                token: None,
+                input: ProvidersInput::KeySaved(Ok(None)),
+            },
+        );
+        providers_input(&mut state, ProvidersInput::Close);
+        update(
+            &mut state,
+            AppMessage::Providers {
+                generation,
+                token: Some(older),
+                input: ProvidersInput::OptionsLoaded(Ok(empty_catalogue("", ""))),
+            },
+        );
+        update(
+            &mut state,
+            AppMessage::ModelOptions {
+                token: startup_token,
+                input: ModelsInput::OptionsLoaded {
+                    session_id: "s".into(),
+                    result: empty_catalogue("", ""),
+                },
+            },
+        );
+        assert_eq!(state.view().authenticated_providers, None);
+        let refresh = next_model_options_token(&mut state);
+        update(
+            &mut state,
+            AppMessage::Providers {
+                generation,
+                token: Some(refresh),
+                input: ProvidersInput::OptionsLoaded(Err(
+                    talaria_core::providers::Failure::Unknown,
+                )),
+            },
+        );
+        assert_eq!(state.view().authenticated_providers, None);
+        let fresh = next_model_options_token(&mut state);
+        update(
+            &mut state,
+            AppMessage::Providers {
+                generation,
+                token: Some(fresh),
+                input: ProvidersInput::OptionsLoaded(Ok(authed_catalogue("current", "openrouter"))),
+            },
+        );
+        assert_eq!(state.view().authenticated_providers, Some(1));
+    }
+
+    #[test]
+    fn key_saved_outranks_older_read() {
+        let mut state = AppState::new("key-saved-outranks");
+        state.link_state = LinkView::Connected;
+        state.connection_generation = 1;
+        let startup = opened_session(&mut state, session("s-1", "stored-1", None), None);
+        let startup_token = model_options_load_token(&startup, "s-1");
+
+        // Confirm zero providers first, then issue an older read before saving a key.
+        let _ = update(
+            &mut state,
+            AppMessage::ModelOptions {
+                token: startup_token,
+                input: ModelsInput::OptionsLoaded {
+                    session_id: "s-1".into(),
+                    result: empty_catalogue("", ""),
+                },
+            },
+        );
+        assert_eq!(state.view().authenticated_providers, Some(0));
+
+        let older_read = next_model_options_token(&mut state);
+        let prov_generation = state.provider_generation;
+        let _ = update(
+            &mut state,
+            AppMessage::Providers {
+                generation: prov_generation,
+                token: None,
+                input: ProvidersInput::KeySaved(Ok(Some(
+                    serde_json::from_value(json!({
+                        "name": "OpenAI",
+                        "slug": "openai",
+                        "models": ["gpt-5"],
+                        "authenticated": true
+                    }))
+                    .expect("provider row"),
+                ))),
+            },
+        );
+        assert_eq!(state.view().authenticated_providers, Some(1));
+
+        // Older in-flight read reporting zero providers must not revert KeySaved.
+        let _ = update(
+            &mut state,
+            AppMessage::ModelOptions {
+                token: older_read,
+                input: ModelsInput::OptionsLoaded {
+                    session_id: "s-1".into(),
+                    result: empty_catalogue("", ""),
+                },
+            },
+        );
+        assert_eq!(state.view().authenticated_providers, Some(1));
+    }
+
+    #[test]
+    fn profile_switch_rejects_older_auth() {
+        let mut state = AppState::new("profile-switch-auth");
+        state.link_state = LinkView::Connected;
+        state.connection_generation = 1;
+        let startup = opened_session(&mut state, session("s-a", "stored-a", None), None);
+        let old_model_token = model_options_load_token(&startup, "s-a");
+        let old_prov_token = next_model_options_token(&mut state);
+        let old_prov_gen = state.provider_generation;
+
+        // Profile switch resets auth through forget_profile_views and advances generations.
+        forget_profile_views(&mut state);
+        state.provider_generation = state.provider_generation.wrapping_add(1);
+        state.connection_generation = 2;
+        assert_eq!(state.view().authenticated_providers, None);
+
+        // Old model.options reply (old connection_generation) is rejected.
+        let _ = update(
+            &mut state,
+            AppMessage::ModelOptions {
+                token: old_model_token,
+                input: ModelsInput::OptionsLoaded {
+                    session_id: "s-a".into(),
+                    result: authed_catalogue("old-model", "openai"),
+                },
+            },
+        );
+        assert_eq!(state.view().authenticated_providers, None);
+
+        // Even with the new connection_generation, an older serial predating profile reset is rejected.
+        let new_conn_gen = state.connection_generation;
+        let _ = update(
+            &mut state,
+            AppMessage::ModelOptions {
+                token: ModelOptionsToken {
+                    serial: old_model_token.serial,
+                    connection_generation: new_conn_gen,
+                },
+                input: ModelsInput::OptionsLoaded {
+                    session_id: "s-a".into(),
+                    result: authed_catalogue("old-model", "openai"),
+                },
+            },
+        );
+        assert_eq!(state.view().authenticated_providers, None);
+
+        // Old /providers reply (both old generation and old serial) is rejected.
+        let _ = update(
+            &mut state,
+            AppMessage::Providers {
+                generation: old_prov_gen,
+                token: Some(old_prov_token),
+                input: ProvidersInput::OptionsLoaded(Ok(authed_catalogue("old-model", "openai"))),
+            },
+        );
+        let new_prov_gen = state.provider_generation;
+        let _ = update(
+            &mut state,
+            AppMessage::Providers {
+                generation: new_prov_gen,
+                token: Some(ModelOptionsToken {
+                    connection_generation: new_conn_gen,
+                    ..old_prov_token
+                }),
+                input: ProvidersInput::OptionsLoaded(Ok(authed_catalogue("old-model", "openai"))),
+            },
+        );
+        assert_eq!(state.view().authenticated_providers, None);
+    }
+
+    #[test]
+    fn background_recovery_read_does_not_strand_front_picker() {
+        for recovery_first in [true, false] {
+            let mut state = AppState::new("bg-recovery-front-picker");
+            state.link_state = LinkView::Connected;
+            state.connection_generation = 1;
+            let _ = opened_session(&mut state, session("s-a", "stored-a", None), None);
+
+            // 1. Submit a model mutation in session A.
+            let switch_effects = models_input(
+                &mut state,
+                ModelsInput::Command {
+                    session_id: Some("s-a".into()),
+                    profile: "default".into(),
+                    command: Ok(talaria_core::models::ModelCommandOrEffort::Model(
+                        talaria_core::models::ModelCommand::Switch {
+                            model: "model-a".into(),
+                            provider: Some("openai".into()),
+                            effort: None,
+                            save_default: false,
+                        },
+                    )),
+                },
+            );
+            let request = first_mutation_request(&switch_effects);
+
+            // 2. Switch to session B and open B's /model picker.
+            let _ = opened_session(&mut state, session("s-b", "stored-b", None), None);
+            let picker_effects = models_input(
+                &mut state,
+                ModelsInput::OpenPicker {
+                    session_id: Some("s-b".into()),
+                    profile: "default".into(),
+                },
+            );
+            let picker_b_token = model_options_load_token(&picker_effects, "s-b");
+            assert_eq!(
+                state.models.view().expect("B picker open").banner,
+                Some("Loading models\u{2026}")
+            );
+
+            // 3. Unreadable reply to A's earlier mutation triggers A's recovery read (higher serial).
+            let recovery_effects = update(
+                &mut state,
+                AppMessage::Models(ModelsInput::MutationReturned {
+                    request,
+                    outcome: talaria_core::mutation::MutationOutcome::Unreadable,
+                }),
+            );
+            let recovery_a_token = model_options_load_token(&recovery_effects, "s-a");
+            assert!(recovery_a_token.serial > picker_b_token.serial);
+
+            let deliver_a = |state: &mut AppState| {
+                let _ = update(
+                    state,
+                    AppMessage::ModelOptions {
+                        token: recovery_a_token,
+                        input: ModelsInput::OptionsLoaded {
+                            session_id: "s-a".into(),
+                            result: authed_catalogue("model-a", "openai"),
+                        },
+                    },
+                );
+            };
+            let deliver_b = |state: &mut AppState| {
+                let _ = update(
+                    state,
+                    AppMessage::ModelOptions {
+                        token: picker_b_token,
+                        input: ModelsInput::OptionsLoaded {
+                            session_id: "s-b".into(),
+                            result: authed_catalogue("model-b", "anthropic"),
+                        },
+                    },
+                );
+            };
+
+            if recovery_first {
+                deliver_a(&mut state);
+                deliver_b(&mut state);
+            } else {
+                deliver_b(&mut state);
+                deliver_a(&mut state);
+            }
+
+            let view = state.models.view().expect("B picker still open");
+            assert_ne!(
+                view.banner,
+                Some("Loading models\u{2026}"),
+                "recovery_first={recovery_first}"
+            );
+            assert!(
+                view.rows.iter().any(|row| row.text.contains("model-b")),
+                "B picker rows missing (recovery_first={recovery_first}): {:?}",
+                view.rows
+            );
+            assert_eq!(state.view().model, Some("model-b"));
+            assert_eq!(
+                state
+                    .opened
+                    .as_ref()
+                    .and_then(|s| s.info.provider.as_deref()),
+                Some("anthropic")
+            );
+            assert_eq!(state.view().authenticated_providers, Some(1));
+            assert_eq!(
+                state.models.effort_offered("s-a", "openai", "model-a"),
+                Some(true),
+                "A's recovery catalogue must be stored under s-a"
+            );
+        }
+    }
+
+    #[test]
+    fn reconnect_settles_waiting_picker_and_writes_nothing() {
+        let mut state = AppState::new("reconnect-settles-picker");
+        state.link_state = LinkView::Connected;
+        state.connection_generation = 1;
+        let _ = opened_session(&mut state, session("s-reconn", "stored-reconn", None), None);
+        let picker_effects = models_input(
+            &mut state,
+            ModelsInput::OpenPicker {
+                session_id: Some("s-reconn".into()),
+                profile: "default".into(),
+            },
+        );
+        let picker_token = model_options_load_token(&picker_effects, "s-reconn");
+        assert_eq!(
+            state.models.view().expect("picker waiting").banner,
+            Some("Loading models\u{2026}")
+        );
+
+        // Reconnect advances connection_generation.
+        let _ = update(
+            &mut state,
+            AppMessage::Link(LinkEvent::State(LinkState::Connected { generation: 2 })),
+        );
+
+        // Pre-reconnect reply arrives: settles waiting picker without writing any evidence.
+        let effects = update(
+            &mut state,
+            AppMessage::ModelOptions {
+                token: picker_token,
+                input: ModelsInput::OptionsLoaded {
+                    session_id: "s-reconn".into(),
+                    result: authed_catalogue("stale-model", "openai"),
+                },
+            },
+        );
+        assert!(!effects.is_empty(), "picker settle must trigger redraw");
+        let view = state.models.view().expect("picker stays open");
+        assert_ne!(view.banner, Some("Loading models\u{2026}"));
+        assert!(view.banner.is_some(), "settled picker should explain retry");
+        assert!(view.rows.is_empty());
+        assert_eq!(state.view().model, None);
+        assert_eq!(state.view().authenticated_providers, None);
+        assert_eq!(
+            state
+                .opened
+                .as_ref()
+                .and_then(|s| s.info.provider.as_deref()),
+            None
+        );
+        assert_eq!(
+            state
+                .models
+                .effort_offered("s-reconn", "openai", "stale-model"),
+            None
+        );
+    }
+
+    #[test]
+    fn reply_for_switched_away_session_is_stored_not_shown() {
+        let mut state = AppState::new("switched-away-stored");
+        state.link_state = LinkView::Connected;
+        state.connection_generation = 1;
+        let effects_a = opened_session(&mut state, session("s-a", "stored-a", None), None);
+        let token_a = model_options_load_token(&effects_a, "s-a");
+
+        // Switch to session B with its own snapshot model/provider.
+        let mut sess_b = session("s-b", "stored-b", None);
+        sess_b.info.model = Some("b-model".into());
+        sess_b.info.provider = Some("b-provider".into());
+        let _ = opened_session(&mut state, sess_b, None);
+        assert_eq!(state.view().model, Some("b-model"));
+        assert_eq!(
+            state
+                .opened
+                .as_ref()
+                .and_then(|s| s.info.provider.as_deref()),
+            Some("b-provider")
+        );
+
+        // Session A's earlier read arrives while B is in front.
+        let _ = update(
+            &mut state,
+            AppMessage::ModelOptions {
+                token: token_a,
+                input: ModelsInput::OptionsLoaded {
+                    session_id: "s-a".into(),
+                    result: authed_catalogue("a-model", "a-provider"),
+                },
+            },
+        );
+
+        // Cockpit and status line stay strictly on B.
+        assert_eq!(state.view().model, Some("b-model"));
+        assert_eq!(
+            state
+                .opened
+                .as_ref()
+                .and_then(|s| s.info.provider.as_deref()),
+            Some("b-provider")
+        );
+        assert_eq!(state.view().authenticated_providers, None);
+        // Session A's catalogue was stored under s-a in state.models.
+        assert_eq!(
+            state.models.effort_offered("s-a", "a-provider", "a-model"),
+            Some(true)
+        );
+    }
+
+    #[test]
+    fn pushed_session_info_outranks_older_startup_catalogue() {
+        let mut state = AppState::new("pushed-info-outranks-startup");
+        state.link_state = LinkView::Connected;
+        state.connection_generation = 1;
+        let startup = opened_session(&mut state, session("s-push", "stored-push", None), None);
+        let startup_token = model_options_load_token(&startup, "s-push");
+
+        // Hermes pushes session.info before startup's model.options returns.
+        let _ = update(
+            &mut state,
+            AppMessage::Models(ModelsInput::SessionEvent {
+                session_id: "s-push".into(),
+                type_name: "session.info".into(),
+                payload: json!({
+                    "model": "pushed-model",
+                    "provider": "anthropic"
+                }),
+            }),
+        );
+        assert_eq!(state.view().model, Some("pushed-model"));
+        assert_eq!(
+            state
+                .opened
+                .as_ref()
+                .and_then(|s| s.info.provider.as_deref()),
+            Some("anthropic")
+        );
+
+        // Delayed startup catalogue returns with previous-model/openai and valid auth count.
+        let delayed = model_options_catalogue(
+            "previous-model",
+            "openai",
+            json!([
+                {"name": "OpenAI", "slug": "openai", "models": ["previous-model"], "authenticated": true, "is_current": true},
+                {"name": "Anthropic", "slug": "anthropic", "models": ["pushed-model"], "authenticated": true, "is_current": false}
+            ]),
+        );
+        let _ = update(
+            &mut state,
+            AppMessage::ModelOptions {
+                token: startup_token,
+                input: ModelsInput::OptionsLoaded {
+                    session_id: "s-push".into(),
+                    result: delayed,
+                },
+            },
+        );
+
+        // Cockpit keeps pushed route while still accepting current authentication count.
+        assert_eq!(state.view().model, Some("pushed-model"));
+        assert_eq!(
+            state
+                .opened
+                .as_ref()
+                .and_then(|s| s.info.provider.as_deref()),
+            Some("anthropic")
+        );
+        assert_eq!(state.view().authenticated_providers, Some(2));
+
+        // Opening the picker shows the cached catalogue with pushed-model/Anthropic as current.
+        let _ = models_input(
+            &mut state,
+            ModelsInput::OpenPicker {
+                session_id: Some("s-push".into()),
+                profile: "default".into(),
+            },
+        );
+        let picker = state.models.view().expect("picker open");
+        let current = picker
+            .browse
+            .expect("browse view")
+            .current
+            .expect("current route");
+        assert!(
+            current.contains("pushed-model") && current.contains("Anthropic"),
+            "delayed startup catalogue reverted picker route: {current}"
+        );
+        let rows: Vec<_> = picker.rows.iter().map(|row| row.text.trim()).collect();
+        assert!(rows.contains(&"OpenAI"), "{rows:?}");
+        assert!(rows.contains(&"Anthropic · current"), "{rows:?}");
+        assert!(rows.contains(&"● pushed-model"), "{rows:?}");
+    }
+
+    #[test]
+    fn catalogue_issued_after_session_info_replaces_route() {
+        let mut state = AppState::new("catalogue-after-info");
+        state.link_state = LinkView::Connected;
+        state.connection_generation = 1;
+        let _ = opened_session(&mut state, session("s-after", "stored-after", None), None);
+
+        let _ = update(
+            &mut state,
+            AppMessage::Models(ModelsInput::SessionEvent {
+                session_id: "s-after".into(),
+                type_name: "session.info".into(),
+                payload: json!({
+                    "model": "pushed-model",
+                    "provider": "anthropic"
+                }),
+            }),
+        );
+        assert_eq!(state.view().model, Some("pushed-model"));
+
+        // A catalogue read issued AFTER session.info has a higher serial and replaces the route.
+        let picker_effects = models_input(
+            &mut state,
+            ModelsInput::OpenPicker {
+                session_id: Some("s-after".into()),
+                profile: "default".into(),
+            },
+        );
+        let picker_token = model_options_load_token(&picker_effects, "s-after");
+        let _ = update(
+            &mut state,
+            AppMessage::ModelOptions {
+                token: picker_token,
+                input: ModelsInput::OptionsLoaded {
+                    session_id: "s-after".into(),
+                    result: authed_catalogue("newer-model", "openai"),
+                },
+            },
+        );
+        assert_eq!(state.view().model, Some("newer-model"));
+        assert_eq!(
+            state
+                .opened
+                .as_ref()
+                .and_then(|s| s.info.provider.as_deref()),
+            Some("openai")
+        );
+        let current = state
+            .models
+            .view()
+            .expect("picker open")
+            .browse
+            .expect("browse view")
+            .current
+            .expect("current route");
+        assert!(current.contains("newer-model"), "{current}");
+    }
+
+    #[test]
+    fn committed_receipt_outranks_older_read_with_picker_open_and_closed() {
+        for picker_open in [false, true] {
+            let mut state = AppState::new("committed-vs-older-read");
+            state.link_state = LinkView::Connected;
+            state.connection_generation = 1;
+            let startup = opened_session(&mut state, session("s-mut", "stored-mut", None), None);
+            let old_token = if picker_open {
+                let picker_effects = models_input(
+                    &mut state,
+                    ModelsInput::OpenPicker {
+                        session_id: Some("s-mut".into()),
+                        profile: "default".into(),
+                    },
+                );
+                model_options_load_token(&picker_effects, "s-mut")
+            } else {
+                model_options_load_token(&startup, "s-mut")
+            };
+
+            // Submit and commit a model change while the older read is still in flight.
+            let switch_effects = models_input(
+                &mut state,
+                ModelsInput::Command {
+                    session_id: Some("s-mut".into()),
+                    profile: "default".into(),
+                    command: Ok(talaria_core::models::ModelCommandOrEffort::Model(
+                        talaria_core::models::ModelCommand::Switch {
+                            model: "committed-model".into(),
+                            provider: Some("anthropic".into()),
+                            effort: None,
+                            save_default: false,
+                        },
+                    )),
+                },
+            );
+            let request = first_mutation_request(&switch_effects);
+            let _ = update(
+                &mut state,
+                AppMessage::Models(ModelsInput::MutationReturned {
+                    request,
+                    outcome: talaria_core::mutation::MutationOutcome::Committed(json!({
+                        "model": "committed-model",
+                        "provider": "anthropic",
+                        "revision": 2,
+                        "execution_generation": 1
+                    })),
+                }),
+            );
+            assert_eq!(state.view().model, Some("committed-model"));
+            assert_eq!(
+                state
+                    .opened
+                    .as_ref()
+                    .and_then(|s| s.info.provider.as_deref()),
+                Some("anthropic")
+            );
+
+            // Older read now returns with old-model/openai: must not overwrite committed route,
+            // and when picker is open must still settle the picker with committed-model.
+            let stale_cat = model_options_catalogue(
+                "old-model",
+                "openai",
+                json!([
+                    {"name": "OpenAI", "slug": "openai", "models": ["old-model"], "authenticated": true},
+                    {"name": "Anthropic", "slug": "anthropic", "models": ["committed-model"], "authenticated": true}
+                ]),
+            );
+            let _ = update(
+                &mut state,
+                AppMessage::ModelOptions {
+                    token: old_token,
+                    input: ModelsInput::OptionsLoaded {
+                        session_id: "s-mut".into(),
+                        result: stale_cat,
+                    },
+                },
+            );
+            assert_eq!(
+                state.view().model,
+                Some("committed-model"),
+                "picker_open={picker_open}"
+            );
+            assert_eq!(
+                state
+                    .opened
+                    .as_ref()
+                    .and_then(|s| s.info.provider.as_deref()),
+                Some("anthropic"),
+                "picker_open={picker_open}"
+            );
+            if picker_open {
+                let view = state.models.view().expect("picker still open");
+                assert_ne!(view.banner, Some("Loading models\u{2026}"));
+                let current = view
+                    .browse
+                    .expect("browse view")
+                    .current
+                    .expect("current route");
+                assert!(
+                    current.contains("committed-model") && current.contains("Anthropic"),
+                    "open picker reverted committed route: {current}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn older_failure_after_newer_success_and_older_success_after_newer_failure_are_ignored() {
+        // Sub-case A: older failure after newer success is ignored.
+        let mut a = AppState::new("older-fail-after-success");
+        a.link_state = LinkView::Connected;
+        a.connection_generation = 1;
+        let startup = opened_session(&mut a, session("s-a", "stored-a", None), None);
+        let old_token = model_options_load_token(&startup, "s-a");
+        let picker = models_input(
+            &mut a,
+            ModelsInput::OpenPicker {
+                session_id: Some("s-a".into()),
+                profile: "default".into(),
+            },
+        );
+        let new_token = model_options_load_token(&picker, "s-a");
+
+        let _ = update(
+            &mut a,
+            AppMessage::ModelOptions {
+                token: new_token,
+                input: ModelsInput::OptionsLoaded {
+                    session_id: "s-a".into(),
+                    result: authed_catalogue("current-model", "openai"),
+                },
+            },
+        );
+        let ignored_fail = update(
+            &mut a,
+            AppMessage::ModelOptions {
+                token: old_token,
+                input: ModelsInput::OptionsFailed {
+                    session_id: "s-a".into(),
+                    unknown_method: false,
+                    reason: "old timeout".into(),
+                },
+            },
+        );
+        assert!(ignored_fail.is_empty(), "{ignored_fail:?}");
+        let view_a = a.models.view().expect("picker open");
+        assert!(view_a.banner.is_none(), "{:?}", view_a.banner);
+        assert!(view_a.rows.iter().any(|r| r.text.contains("current-model")));
+        assert_eq!(a.view().authenticated_providers, Some(1));
+
+        // Sub-case B: older success after newer failure is ignored (failure advances catalogue).
+        let mut b = AppState::new("older-success-after-fail");
+        b.link_state = LinkView::Connected;
+        b.connection_generation = 1;
+        let startup_b = opened_session(&mut b, session("s-b", "stored-b", None), None);
+        let old_token_b = model_options_load_token(&startup_b, "s-b");
+        let picker_b = models_input(
+            &mut b,
+            ModelsInput::OpenPicker {
+                session_id: Some("s-b".into()),
+                profile: "default".into(),
+            },
+        );
+        let new_token_b = model_options_load_token(&picker_b, "s-b");
+
+        let _ = update(
+            &mut b,
+            AppMessage::ModelOptions {
+                token: new_token_b,
+                input: ModelsInput::OptionsFailed {
+                    session_id: "s-b".into(),
+                    unknown_method: false,
+                    reason: "gateway timeout".into(),
+                },
+            },
+        );
+        let view_after_fail = b.models.view().expect("picker shows failure");
+        assert!(
+            view_after_fail
+                .banner
+                .is_some_and(|banner| banner.contains("gateway timeout")),
+            "{:?}",
+            view_after_fail.banner
+        );
+
+        let ignored_success = update(
+            &mut b,
+            AppMessage::ModelOptions {
+                token: old_token_b,
+                input: ModelsInput::OptionsLoaded {
+                    session_id: "s-b".into(),
+                    result: authed_catalogue("stale-model", "openai"),
+                },
+            },
+        );
+        assert!(ignored_success.is_empty(), "{ignored_success:?}");
+        let view_b = b.models.view().expect("picker retains failure");
+        assert!(view_b.rows.is_empty());
+        assert!(
+            view_b
+                .banner
+                .is_some_and(|banner| banner.contains("gateway timeout")),
+            "{:?}",
+            view_b.banner
+        );
+        assert_eq!(b.view().model, None);
+        assert_eq!(b.view().authenticated_providers, None);
+    }
+
+    #[test]
+    fn pushed_effort_settles_picker_reads_and_allows_switching_after_recovery() {
+        use talaria_core::models::PickerKey;
+
+        for recovering in [true, false] {
+            let mut state = AppState::new("picker-effort");
+            state.link_state = LinkView::Connected;
+            let startup = opened_session(&mut state, session("s", "stored", None), None);
+            let catalogue = |token, model: &str| AppMessage::ModelOptions {
+                token,
+                input: ModelsInput::OptionsLoaded {
+                    session_id: "s".into(),
+                    result: model_options_catalogue(
+                        model,
+                        "demo",
+                        json!([{
+                            "name":"Demo", "slug":"demo", "authenticated":true, "models":[model,"alternative"]
+                        }]),
+                    ),
+                },
+            };
+            update(
+                &mut state,
+                catalogue(model_options_load_token(&startup, "s"), "old"),
+            );
+            let request = recovering.then(|| {
+                first_mutation_request(&model_command(
+                    &mut state,
+                    LocalAction::Model,
+                    "new --provider demo",
+                ))
+            });
+            let picker = model_command(&mut state, LocalAction::Model, "");
+            let mut reads = vec![(
+                model_options_load_token(&picker, "s"),
+                next_model_options_token(&mut state),
+            )];
+            if let Some(request) = request {
+                let recovery = models_input(
+                    &mut state,
+                    ModelsInput::MutationReturned {
+                        request,
+                        outcome: talaria_core::mutation::MutationOutcome::Unreadable,
+                    },
+                );
+                assert!(
+                    recovery
+                        .iter()
+                        .any(|e| matches!(e, AppEffect::Models(ModelsEffect::ReadEffort { .. })))
+                );
+                reads.push((
+                    model_options_load_token(&recovery, "s"),
+                    next_model_options_token(&mut state),
+                ));
+            }
+            models_input(
+                &mut state,
+                ModelsInput::SessionEvent {
+                    session_id: "s".into(),
+                    type_name: "session.info".into(),
+                    payload: json!({"model":"new", "provider":"demo", "reasoning_effort":"high"}),
+                },
+            );
+            let mut choice = None;
+            for (options, effort) in reads {
+                update(&mut state, catalogue(options, "old"));
+                let input = if recovering {
+                    ModelsInput::EffortRead {
+                        session_id: "s".into(),
+                        value: Some("low".into()),
+                    }
+                } else {
+                    ModelsInput::EffortReadFailed {
+                        session_id: "s".into(),
+                        unknown_method: false,
+                        reason: "late error".into(),
+                    }
+                };
+                update(
+                    &mut state,
+                    AppMessage::ModelOptions {
+                        token: effort,
+                        input,
+                    },
+                );
+                if recovering && choice.is_none() {
+                    // A second late reply must not reset a choice made after recovery.
+                    models_input(&mut state, ModelsInput::Picker(PickerKey::End));
+                    assert_eq!(state.models.view().unwrap().effort, "effort: high");
+                    models_input(&mut state, ModelsInput::Picker(PickerKey::Right));
+                    choice = Some(state.models.view().unwrap().effort.to_owned());
+                    assert_ne!(choice.as_deref(), Some("effort: high"));
+                }
+            }
+            models_input(&mut state, ModelsInput::Picker(PickerKey::End));
+            let view = state.models.view().unwrap();
+            assert_eq!(view.banner, None);
+            assert_eq!(view.browse.unwrap().current, Some("Demo / new · high"));
+            assert_eq!(view.effort, choice.as_deref().unwrap_or("effort: high"));
+            assert!(
+                view.rows[view.selected.unwrap()]
+                    .text
+                    .contains("alternative")
+            );
+            let enter = models_input(&mut state, ModelsInput::Picker(PickerKey::Enter));
+            assert_eq!(
+                enter
+                    .iter()
+                    .filter(|e| matches!(e, AppEffect::Models(ModelsEffect::Mutate(_))))
+                    .count(),
+                1
+            );
+        }
+    }
+
+    #[test]
+    fn older_effort_read_cannot_override_pushed_effort() {
+        let mut state = AppState::new("older-effort-vs-pushed");
+        state.link_state = LinkView::Connected;
+        state.connection_generation = 1;
+        let _ = opened_session(&mut state, session("s-eff", "stored-eff", None), None);
+
+        // Issue an older effort read token before Hermes pushes a newer session.info effort.
+        let old_effort_token = next_model_options_token(&mut state);
+        let _ = update(
+            &mut state,
+            AppMessage::Models(ModelsInput::SessionEvent {
+                session_id: "s-eff".into(),
+                type_name: "session.info".into(),
+                payload: json!({
+                    "reasoning_effort": "xhigh",
+                    "reasoning_effort_wire": "high"
+                }),
+            }),
+        );
+        assert_eq!(state.view().effort, Some("xhigh"));
+        assert_eq!(state.view().effort_wire, Some("high"));
+
+        // Older effort read (and older effort failure) cannot override pushed effort.
+        let ignored = update(
+            &mut state,
+            AppMessage::ModelOptions {
+                token: old_effort_token,
+                input: ModelsInput::EffortRead {
+                    session_id: "s-eff".into(),
+                    value: Some("low".into()),
+                },
+            },
+        );
+        assert!(ignored.is_empty(), "{ignored:?}");
+        assert_eq!(state.view().effort, Some("xhigh"));
+        assert_eq!(state.view().effort_wire, Some("high"));
+
+        let ignored_fail = update(
+            &mut state,
+            AppMessage::ModelOptions {
+                token: old_effort_token,
+                input: ModelsInput::EffortReadFailed {
+                    session_id: "s-eff".into(),
+                    unknown_method: false,
+                    reason: "late error".into(),
+                },
+            },
+        );
+        assert!(ignored_fail.is_empty(), "{ignored_fail:?}");
+        assert_eq!(state.view().effort, Some("xhigh"));
+        assert_eq!(state.view().effort_wire, Some("high"));
+
+        // A newer effort read issued AFTER session.info updates effort normally.
+        let newer_effort_token = next_model_options_token(&mut state);
+        let applied = update(
+            &mut state,
+            AppMessage::ModelOptions {
+                token: newer_effort_token,
+                input: ModelsInput::EffortRead {
+                    session_id: "s-eff".into(),
+                    value: Some("low".into()),
+                },
+            },
+        );
+        assert!(!applied.is_empty());
+        assert_eq!(state.view().effort, Some("low"));
+        assert_eq!(state.view().effort_wire, None);
+    }
+
+    #[test]
+    fn untagged_read_replies_write_nothing() {
+        let mut state = AppState::new("untagged-read-replies");
+        state.link_state = LinkView::Connected;
+        state.connection_generation = 1;
+        let mut sess = session("s-untagged", "stored-untagged", None);
+        sess.info.model = Some("initial-model".into());
+        sess.info.provider = Some("initial-provider".into());
+        sess.effort = Some("medium".into());
+        let _ = opened_session(&mut state, sess, None);
+        let _ = models_input(
+            &mut state,
+            ModelsInput::OpenPicker {
+                session_id: Some("s-untagged".into()),
+                profile: "default".into(),
+            },
+        );
+
+        // Untagged AppMessage::Models read replies write nothing and do not alter the picker.
+        for untagged in [
+            ModelsInput::OptionsLoaded {
+                session_id: "s-untagged".into(),
+                result: authed_catalogue("rogue-model", "rogue-provider"),
+            },
+            ModelsInput::OptionsFailed {
+                session_id: "s-untagged".into(),
+                unknown_method: false,
+                reason: "rogue failure".into(),
+            },
+            ModelsInput::EffortRead {
+                session_id: "s-untagged".into(),
+                value: Some("low".into()),
+            },
+            ModelsInput::EffortReadFailed {
+                session_id: "s-untagged".into(),
+                unknown_method: false,
+                reason: "rogue effort failure".into(),
+            },
+        ] {
+            let effects = update(&mut state, AppMessage::Models(untagged));
+            assert!(effects.is_empty(), "{effects:?}");
+        }
+
+        // An untagged provider reply writes nothing to auth.
+        let prov_generation = state.provider_generation;
+        let _ = update(
+            &mut state,
+            AppMessage::Providers {
+                generation: prov_generation,
+                token: None,
+                input: ProvidersInput::OptionsLoaded(Ok(authed_catalogue(
+                    "rogue-model",
+                    "rogue-provider",
+                ))),
+            },
+        );
+
+        // Zero-serial ModelOptionsToken writes nothing.
+        let conn_generation = state.connection_generation;
+        let zero_effects = update(
+            &mut state,
+            AppMessage::ModelOptions {
+                token: ModelOptionsToken {
+                    serial: EvidenceSerial(0),
+                    connection_generation: conn_generation,
+                },
+                input: ModelsInput::OptionsLoaded {
+                    session_id: "s-untagged".into(),
+                    result: authed_catalogue("rogue-model", "rogue-provider"),
+                },
+            },
+        );
+        assert!(zero_effects.is_empty(), "{zero_effects:?}");
+
+        assert_eq!(state.view().model, Some("initial-model"));
+        assert_eq!(
+            state
+                .opened
+                .as_ref()
+                .and_then(|s| s.info.provider.as_deref()),
+            Some("initial-provider")
+        );
+        assert_eq!(state.view().effort, Some("medium"));
+        assert_eq!(state.view().authenticated_providers, None);
+        assert_eq!(
+            state.models.view().expect("picker still waiting").banner,
+            Some("Loading models\u{2026}")
+        );
+    }
+}
+
+#[cfg(test)]
+mod reclaim_r3_tests {
+    use super::*;
+    use futures_util::{SinkExt, StreamExt};
+    use hermes_client::{Generation, Responder, ServerRequest};
+    use hermes_contract::schemas::SudoRequestParams;
+    use tokio::net::TcpListener;
+    use tokio::sync::Notify;
+    use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
+    use tokio_tungstenite::tungstenite::{Message, Utf8Bytes};
+
+    struct SilentScreen;
+
+    impl ComposerDeadline for SilentScreen {
+        fn tick(&mut self, _: Instant) {}
+        fn next_tick(&self) -> Option<Instant> {
+            None
+        }
+    }
+    impl StatusHost for SilentScreen {
+        fn on_tick(&mut self, _: Instant) {}
+        fn next_wake(&self, _: Instant) -> Option<Instant> {
+            None
+        }
+        async fn shutdown(&mut self) {}
+    }
+
+    impl Screen for SilentScreen {
+        type Input = ();
+        fn input(&mut self, _: (), _: &View<'_>, _: Instant) -> Vec<UserAction> {
+            Vec::new()
+        }
+        fn draw(&mut self, _: &View<'_>) {}
+        fn commit_lines(&mut self, _: Vec<String>) {}
+        fn commit_context(&mut self, _: &ContextBlock) {}
+        fn commit_cells(&mut self, _: &[Cell]) {}
+        fn load_draft(&mut self, _: &str) {}
+        fn restore(&mut self) {}
+    }
+
+    fn opened_state(id: &str) -> AppState {
+        let mut state = AppState::new("reclaim-r3-test");
+        state.link_state = LinkView::Connected;
+        let snapshot: hermes_contract::schemas::CanonicalSnapshot = serde_json::from_value(json!({
+            "session_id": id,
+            "stored_session_id": "stored-r3",
+            "messages": [],
+            "message_count": 0,
+            "running": true,
+            "authority_epoch": 1,
+            "replay_epoch": "epoch-1",
+            "last_sequence": 1,
+            "subscription_id": "sub-1",
+            "revision": 1,
+            "execution_generation": 1,
+            "pending": [],
+            "prompts": [],
+            "info": {"desktop_protocol": "1"},
+        }))
+        .expect("snapshot");
+        let _ = update(
+            &mut state,
+            AppMessage::Opened {
+                opened: OpenedSession::from_snapshot(snapshot),
+                notice: None,
+            },
+        );
+        state
+    }
+
+    fn reclaim_event(id: &str) -> AppMessage {
+        let raw = json!({
+            "type": "session.reclaimed",
+            "session_id": "",
+            "payload": {
+                "session_id": id,
+                "stored_session_id": "stored-r3",
+                "reason": "idle_timeout"
+            }
+        });
+        let frame = hermes_contract::events::EventFrame::from_params(&raw).expect("frame");
+        AppMessage::Link(LinkEvent::Inbound {
+            item: Inbound::Event(hermes_client::channel::InboundEvent {
+                generation: Generation(1),
+                frame,
+                raw,
+            }),
+            replayed: false,
+        })
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn serial_sender_fence_drops_queued_submit_after_reclaim_without_wire_send() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let seen_submits = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let first_arrived = Arc::new(Notify::new());
+        let release_first = Arc::new(Notify::new());
+
+        let server_seen = Arc::clone(&seen_submits);
+        let server_arrived = Arc::clone(&first_arrived);
+        let server_release = Arc::clone(&release_first);
+        tokio::spawn(async move {
+            let Ok((stream, _)) = listener.accept().await else {
+                return;
+            };
+            #[allow(clippy::result_large_err)]
+            let callback = |req: &Request, mut resp: Response| -> Result<Response, ErrorResponse> {
+                let proto = req
+                    .headers()
+                    .get("Sec-WebSocket-Protocol")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("");
+                if let Some(version) = proto.split(',').map(str::trim).next()
+                    && !version.is_empty()
+                {
+                    resp.headers_mut()
+                        .insert("Sec-WebSocket-Protocol", version.parse().unwrap());
+                }
+                Ok(resp)
+            };
+            let Ok(mut ws) = tokio_tungstenite::accept_hdr_async(stream, callback).await else {
+                return;
+            };
+            let mut count = 0usize;
+            while let Some(Ok(Message::Text(text))) = ws.next().await {
+                let Ok(req) = serde_json::from_str::<Value>(&text) else {
+                    continue;
+                };
+                if req["method"].as_str() == Some("prompt.submit") {
+                    count += 1;
+                    let sub_id = req["params"]["submission_id"]
+                        .as_str()
+                        .unwrap_or("")
+                        .to_owned();
+                    server_seen.lock().expect("seen").push(sub_id);
+                    if count == 1 {
+                        server_arrived.notify_one();
+                        server_release.notified().await;
+                    }
+                    let reply = json!({
+                        "jsonrpc": "2.0",
+                        "id": req["id"],
+                        "result": {
+                            "admission_id": format!("adm-{count}"),
+                            "authority_epoch": 1,
+                            "execution_generation": 1,
+                            "outcome": null,
+                            "ref": {"profile_id": "default", "session_id": "live-1"},
+                            "sequence": count,
+                            "status": "queued"
+                        }
+                    })
+                    .to_string();
+                    let _ = ws.send(Message::Text(Utf8Bytes::from(reply))).await;
+                }
+            }
+        });
+
+        let home = tempfile::tempdir().expect("home");
+        let canonical = home
+            .path()
+            .canonicalize()
+            .unwrap_or_else(|_| home.path().to_path_buf());
+        let identify = json!({
+            "runtime_protocol": 1,
+            "state": "ready",
+            "capabilities": ["session-authority-v1"],
+            "authority_epoch": 1,
+            "instance_id": "inst-r3",
+            "api_origin": format!("http://127.0.0.1:{port}"),
+            "supervisor": "none",
+            "served_profiles": [{"home": canonical, "profile_id": "prof-r3"}]
+        });
+        let endpoint = hermes_client::Endpoint::from_identify(&identify, home.path()).expect("ep");
+        let ticket =
+            hermes_client::Ticket::parse("ticket_000000000000000000000000000000000001".to_string())
+                .expect("ticket");
+        let conn = hermes_client::connect_with(
+            &endpoint,
+            ticket,
+            &hermes_client::ConnectOptions {
+                timeout: Duration::from_secs(5),
+            },
+        )
+        .await
+        .expect("connect");
+        let parts = conn.into_parts();
+        let (client, _inbound) = hermes_client::Client::start(parts);
+
+        let mut state = opened_state("live-1");
+        state.service = Some(SessionService::with_client("launch-r3", client));
+        let mut screen = SilentScreen;
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let executor = Executor::new(tx);
+
+        // Submit #1 blocks on the server; submit #2 queues behind it in the serial worker channel.
+        let _ = apply(
+            &mut state,
+            AppMessage::User(UserAction::Submit("first in-flight".into())),
+            &mut screen,
+            &executor,
+        );
+        tokio::time::timeout(Duration::from_secs(3), first_arrived.notified())
+            .await
+            .expect("first submit reached server");
+
+        let _ = apply(
+            &mut state,
+            AppMessage::User(UserAction::Submit("second queued behind first".into())),
+            &mut screen,
+            &executor,
+        );
+
+        // Reclaim arrives before first submit completes: must synchronously advance the serial
+        // sender fence via AppEffect::FenceReclaimed.
+        let _ = apply(&mut state, reclaim_event("live-1"), &mut screen, &executor);
+        assert!(state.opened.as_ref().unwrap().state.reclaimed());
+
+        // Release submit #1 on the server and wait for both SubmitDone results.
+        release_first.notify_one();
+        let mut outcomes = Vec::new();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        while outcomes.len() < 2 {
+            let msg = tokio::time::timeout_at(deadline, rx.recv())
+                .await
+                .expect("timed out waiting for SubmitDone")
+                .expect("channel open");
+            if let AppMessage::SubmitDone {
+                submission_id,
+                outcome,
+            } = msg
+            {
+                outcomes.push((submission_id, outcome));
+            }
+        }
+
+        let sent = seen_submits.lock().expect("seen").clone();
+        assert_eq!(
+            sent.len(),
+            1,
+            "queued submit #2 must be dropped by the reclaim fence before hitting the wire: {sent:?}"
+        );
+        assert!(
+            matches!(
+                &outcomes[1].1,
+                ExecuteOutcome::Refused { reason } if reason == "session_reclaimed"
+            ),
+            "fenced queued submit must report session_reclaimed refusal: {outcomes:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn retire_masked_preserves_unscoped_responder_in_prompt_service() {
+        let mut state = opened_state("live-1");
+        let prompts = Arc::new(Mutex::new(PromptService::new(Box::new(|| {
+            "sub-r3-1".to_owned()
+        }))));
+        {
+            let mut service = prompts.lock().await;
+            let _ = service
+                .on_server_request(ServerRequest {
+                    generation: Generation(1),
+                    id: "srq-fg".into(),
+                    session_id: Some("live-1".into()),
+                    request: hermes_contract::server_requests::ServerRequest::Sudo(
+                        SudoRequestParams {
+                            command: "ls".into(),
+                            session_id: "live-1".into(),
+                        },
+                    ),
+                    responder: Responder::detached(Arc::new(AtomicU64::new(0))),
+                })
+                .await;
+            let _ = service
+                .on_server_request(ServerRequest {
+                    generation: Generation(1),
+                    id: "srq-unscoped".into(),
+                    session_id: None,
+                    request: hermes_contract::server_requests::ServerRequest::Sudo(
+                        SudoRequestParams {
+                            command: "vault".into(),
+                            session_id: "   ".into(),
+                        },
+                    ),
+                    responder: Responder::detached(Arc::new(AtomicU64::new(0))),
+                })
+                .await;
+            state.masked = service.masked_requests();
+        }
+        assert_eq!(state.masked.len(), 2);
+        state.prompts = Some(Arc::clone(&prompts));
+
+        let mut screen = SilentScreen;
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let executor = Executor::new(tx);
+        let _ = apply(&mut state, reclaim_event("live-1"), &mut screen, &executor);
+
+        // Wait for the spawned RetireMasked prompt_task to complete and emit PromptDone.
+        let msg = tokio::time::timeout(Duration::from_secs(3), rx.recv())
+            .await
+            .expect("timed out waiting for PromptDone")
+            .expect("channel open");
+        let AppMessage::PromptDone { masked, .. } = msg else {
+            panic!("expected PromptDone after RetireMasked");
+        };
+        let remaining = masked.expect("PromptDone includes masked list");
+        assert_eq!(
+            remaining.len(),
+            1,
+            "only the foreground-scoped responder may be retired: {remaining:?}"
+        );
+        assert_eq!(remaining[0].id, "srq-unscoped");
+        assert_eq!(remaining[0].session_id, None);
+    }
+
+    async fn start_fence_test_link(
+        sid: &'static str,
+    ) -> (
+        Link,
+        mpsc::Receiver<LinkEvent>,
+        Arc<std::sync::Mutex<Vec<(String, Value)>>>,
+        Arc<tokio::sync::Notify>,
+        Arc<tokio::sync::Notify>,
+        Arc<tokio::sync::Notify>,
+        Arc<tokio::sync::Notify>,
+        Arc<tokio::sync::Notify>,
+    ) {
+        use futures_util::{SinkExt, StreamExt};
+        use hermes_client::liveness::{Dial, DialFailure, Dialed, LinkConfig};
+        use tokio::net::TcpListener;
+        use tokio::sync::Notify;
+        use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
+        use tokio_tungstenite::tungstenite::{Message, Utf8Bytes};
+
+        const INST: &str = "inst-r4-fence";
+        const PROF: &str = "prof-r4-fence";
+
+        let seen = Arc::new(std::sync::Mutex::new(Vec::<(String, Value)>::new()));
+        let first_submit_arrived = Arc::new(Notify::new());
+        let release_first_submit = Arc::new(Notify::new());
+        let send_reclaim = Arc::new(Notify::new());
+        let pause_first_resume = Arc::new(Notify::new());
+        let release_first_resume = Arc::new(Notify::new());
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+
+        let s_seen = Arc::clone(&seen);
+        let s_submit_arrived = Arc::clone(&first_submit_arrived);
+        let s_submit_release = Arc::clone(&release_first_submit);
+        let s_reclaim = Arc::clone(&send_reclaim);
+        let s_resume_arrived = Arc::clone(&pause_first_resume);
+        let s_resume_release = Arc::clone(&release_first_resume);
+
+        tokio::spawn(async move {
+            let Ok((stream, _)) = listener.accept().await else {
+                return;
+            };
+            #[allow(clippy::result_large_err)]
+            let callback = |req: &Request, mut resp: Response| -> Result<Response, ErrorResponse> {
+                let proto = req
+                    .headers()
+                    .get("Sec-WebSocket-Protocol")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("");
+                if let Some(version) = proto.split(',').map(str::trim).next()
+                    && !version.is_empty()
+                {
+                    resp.headers_mut()
+                        .insert("Sec-WebSocket-Protocol", version.parse().unwrap());
+                }
+                Ok(resp)
+            };
+            let Ok(mut ws) = tokio_tungstenite::accept_hdr_async(stream, callback).await else {
+                return;
+            };
+            let ready = json!({
+                "jsonrpc": "2.0",
+                "method": "event",
+                "params": {
+                    "type": "gateway.ready",
+                    "payload": {
+                        "skin": {"name": "mock"},
+                        "change_events": true,
+                        "replay_epoch": "proc-r4",
+                        "session_authority": true,
+                        "heartbeat": true
+                    }
+                }
+            })
+            .to_string();
+            let _ = ws.send(Message::Text(Utf8Bytes::from(ready))).await;
+
+            let (out_tx, mut out_rx) = mpsc::unbounded_channel::<String>();
+            let mut submit_count = 0usize;
+            let mut resume_count = 0usize;
+
+            loop {
+                tokio::select! {
+                    Some(msg) = out_rx.recv() => {
+                        if ws.send(Message::Text(Utf8Bytes::from(msg))).await.is_err() {
+                            return;
+                        }
+                    }
+                    _ = s_reclaim.notified() => {
+                        let broadcast = json!({
+                            "jsonrpc": "2.0",
+                            "method": "event",
+                            "params": {
+                                "type": "session.reclaimed",
+                                "session_id": "",
+                                "payload": {
+                                    "session_id": sid,
+                                    "stored_session_id": "stored-r4",
+                                    "reason": "idle_timeout"
+                                }
+                            }
+                        })
+                        .to_string();
+                        if ws.send(Message::Text(Utf8Bytes::from(broadcast))).await.is_err() {
+                            return;
+                        }
+                    }
+                    incoming = ws.next() => {
+                        let Some(Ok(Message::Text(text))) = incoming else {
+                            return;
+                        };
+                        let Ok(req) = serde_json::from_str::<Value>(&text) else {
+                            continue;
+                        };
+                        let id = req.get("id").cloned().unwrap_or(Value::Null);
+                        let method = req["method"].as_str().unwrap_or("").to_owned();
+                        let params = req.get("params").cloned().unwrap_or(Value::Null);
+                        if !matches!(method.as_str(), "client.capabilities" | "runtime.describe" | "gateway.ping") {
+                            s_seen.lock().expect("seen").push((method.clone(), params));
+                        }
+                        match method.as_str() {
+                            "client.capabilities" => {
+                                let reply = json!({
+                                    "jsonrpc": "2.0", "id": id,
+                                    "result": {"server_requests": [], "declines_not_shown": true}
+                                });
+                                let _ = out_tx.send(reply.to_string());
+                            }
+                            "runtime.describe" => {
+                                let reply = json!({
+                                    "jsonrpc": "2.0", "id": id,
+                                    "result": {
+                                        "instance_id": INST,
+                                        "profile_id": PROF,
+                                        "authority_epoch": 1,
+                                        "capabilities": ["event-replay-v1", "session-authority-v1"],
+                                        "session_create": {"sources": ["local"], "parameters": ["text"]}
+                                    }
+                                });
+                                let _ = out_tx.send(reply.to_string());
+                            }
+                            "prompt.submit" => {
+                                submit_count += 1;
+                                let n = submit_count;
+                                let out = out_tx.clone();
+                                let arrived = Arc::clone(&s_submit_arrived);
+                                let release = Arc::clone(&s_submit_release);
+                                tokio::spawn(async move {
+                                    if n == 1 {
+                                        arrived.notify_one();
+                                        release.notified().await;
+                                    }
+                                    let reply = json!({
+                                        "jsonrpc": "2.0",
+                                        "id": id,
+                                        "result": {
+                                            "admission_id": format!("adm-{n}"),
+                                            "authority_epoch": 1,
+                                            "execution_generation": 1,
+                                            "outcome": null,
+                                            "ref": {"profile_id": "default", "session_id": sid},
+                                            "sequence": n,
+                                            "status": "queued"
+                                        }
+                                    });
+                                    let _ = out.send(reply.to_string());
+                                });
+                            }
+                            "session.resume" => {
+                                resume_count += 1;
+                                let n = resume_count;
+                                let out = out_tx.clone();
+                                let arrived = Arc::clone(&s_resume_arrived);
+                                let release = Arc::clone(&s_resume_release);
+                                tokio::spawn(async move {
+                                    if n == 1 {
+                                        arrived.notify_one();
+                                        release.notified().await;
+                                    }
+                                    let reply = json!({
+                                        "jsonrpc": "2.0",
+                                        "id": id,
+                                        "result": {
+                                            "session_id": sid,
+                                            "stored_session_id": "stored-r4",
+                                            "messages": [],
+                                            "message_count": 0,
+                                            "running": false,
+                                            "authority_epoch": 1,
+                                            "replay_epoch": "epoch-r4",
+                                            "last_sequence": 1,
+                                            "subscription_id": format!("sub-{n}"),
+                                            "revision": 1,
+                                            "execution_generation": 1,
+                                            "pending": [],
+                                            "prompts": [],
+                                            "info": {"desktop_protocol": "1"}
+                                        }
+                                    });
+                                    let _ = out.send(reply.to_string());
+                                });
+                            }
+                            _ => {
+                                let reply = json!({"jsonrpc": "2.0", "id": id, "result": {"ok": true}});
+                                let _ = out_tx.send(reply.to_string());
+                            }
+                        }
+                    }
+                }
+            }
+        });
+
+        struct FenceDial {
+            port: u16,
+            home: tempfile::TempDir,
+        }
+        impl Dial for FenceDial {
+            fn dial(
+                &mut self,
+                _generation: u64,
+            ) -> impl std::future::Future<Output = Result<Dialed, DialFailure>> + Send {
+                let port = self.port;
+                let home = self.home.path().to_path_buf();
+                async move {
+                    let canonical = home.canonicalize().unwrap_or(home.clone());
+                    let identify = json!({
+                        "runtime_protocol": 1,
+                        "state": "ready",
+                        "capabilities": ["session-authority-v1"],
+                        "authority_epoch": 1,
+                        "instance_id": INST,
+                        "api_origin": format!("http://127.0.0.1:{port}"),
+                        "supervisor": "none",
+                        "served_profiles": [{"home": canonical, "profile_id": PROF}]
+                    });
+                    let endpoint =
+                        hermes_client::Endpoint::from_identify(&identify, &home).expect("endpoint");
+                    let ticket = hermes_client::Ticket::parse(
+                        "ticket_000000000000000000000000000000000001".to_owned(),
+                    )
+                    .expect("ticket");
+                    let mut conn = hermes_client::connect_with(
+                        &endpoint,
+                        ticket,
+                        &hermes_client::ConnectOptions {
+                            timeout: Duration::from_secs(5),
+                        },
+                    )
+                    .await
+                    .expect("connect");
+                    let hs = hermes_client::handshake_with(
+                        &mut conn,
+                        &hermes_client::HandshakeOptions {
+                            ready_timeout: Duration::from_secs(5),
+                            call_timeout: Duration::from_secs(5),
+                        },
+                    )
+                    .await
+                    .expect("handshake");
+                    Ok(Dialed {
+                        process_epoch: hs.ready.replay_epoch,
+                        heartbeat: hs.ready.heartbeat == Some(true),
+                        capabilities: hs.describe.capabilities,
+                        parts: conn.into_parts(),
+                    })
+                }
+            }
+        }
+
+        let dial = FenceDial {
+            port,
+            home: tempfile::TempDir::new().expect("home"),
+        };
+        let (link, mut rx) = Link::start(dial, LinkConfig::scaled_for_tests())
+            .await
+            .expect("link starts");
+        while let Some(event) = rx.recv().await {
+            if matches!(
+                event,
+                LinkEvent::State(LinkState::Connected { generation: 1 })
+            ) {
+                break;
+            }
+        }
+        (
+            link,
+            rx,
+            seen,
+            first_submit_arrived,
+            release_first_submit,
+            send_reclaim,
+            pause_first_resume,
+            release_first_resume,
+        )
+    }
+
+    fn replay_gap() -> AppMessage {
+        AppMessage::Link(LinkEvent::Gap(hermes_client::replay::ReplayGap {
+            session_id: "live-1".into(),
+            reason: hermes_client::replay::GapReason::SeqJump,
+            latest_seq: Some(10),
+            replay_epoch: Some("epoch-1".into()),
+        }))
+    }
+
+    #[tokio::test]
+    async fn older_replay_gap_cannot_resume_after_empty_envelope_reclaim() {
+        let (link, mut rx, seen, _, _, send_reclaim, _, release_resume) =
+            start_fence_test_link("live-1").await;
+        let fence = link.reclaim_fence();
+        let mut state = opened_state("live-1");
+        state.set_session_service(SessionService::with_client("gap", link.client()), link);
+        let gap = replay_gap();
+        send_reclaim.notify_one();
+        let broadcast = tokio::time::timeout(Duration::from_secs(3), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            matches!(&broadcast, LinkEvent::Inbound { item: Inbound::Event(event), .. }
+            if event.raw["session_id"] == "" && event.raw["type"] == "session.reclaimed")
+        );
+        assert!(fence.is_fenced("live-1"));
+        let effects = update(&mut state, gap);
+        assert!(!effects.iter().any(|e| matches!(e, AppEffect::Recover(_))));
+        assert!(state.recoveries.is_empty());
+        assert!(seen.lock().unwrap().is_empty());
+
+        // Only the user's next attempt may recover the session.
+        update(&mut state, AppMessage::Link(broadcast));
+        let (tx, mut replies) = mpsc::unbounded_channel();
+        let executor = Executor::new(tx);
+        release_resume.notify_one();
+        apply(
+            &mut state,
+            AppMessage::User(UserAction::Submit("resume".into())),
+            &mut SilentScreen,
+            &executor,
+        );
+        let done = tokio::time::timeout(Duration::from_secs(3), replies.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(
+            done,
+            AppMessage::RecoveryDone { result: Ok(_), .. }
+        ));
+        assert!(!fence.is_fenced("live-1"));
+        assert_eq!(seen.lock().unwrap()[0].0, "session.resume");
+    }
+
+    #[tokio::test]
+    async fn automatic_recovery_rechecks_the_fence_when_the_task_runs() {
+        let (link, _rx, seen, _, _, _, _, release_resume) = start_fence_test_link("live-1").await;
+        let fence = link.reclaim_fence();
+        let mut state = opened_state("live-1");
+        state.set_session_service(SessionService::with_client("gap", link.client()), link);
+        let (tx, mut replies) = mpsc::unbounded_channel();
+        let executor = Executor::new(tx);
+        apply(&mut state, replay_gap(), &mut SilentScreen, &executor);
+        // The spawned task cannot run until this single-threaded test yields.
+        fence.note_reclaimed("live-1");
+        release_resume.notify_one();
+        let done = tokio::time::timeout(Duration::from_secs(3), replies.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            matches!(&done, AppMessage::RecoveryDone { result: Err(OpenError::Refused { reason }), .. }
+            if reason == "session_reclaimed")
+        );
+        update(&mut state, done);
+        assert!(state.recoveries.is_empty());
+        assert!(fence.is_fenced("live-1"));
+        assert!(seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn side_inputs_preserve_the_draft_when_only_the_link_saw_reclaim() {
+        let (link, _rx, seen, ..) = start_fence_test_link("live-1").await;
+        let fence = link.reclaim_fence();
+        let mut state = opened_state("live-1");
+        state.set_session_service(SessionService::with_client("side", link.client()), link);
+        fence.note_reclaimed("live-1");
+        for draft in ["/btw  a question", "!echo fixture"] {
+            let effects = update(
+                &mut state,
+                AppMessage::User(UserAction::Submit(draft.into())),
+            );
+            assert!(
+                effects
+                    .iter()
+                    .any(|e| matches!(e, AppEffect::LoadDraft(text) if text == draft))
+            );
+            assert!(
+                !effects
+                    .iter()
+                    .any(|e| matches!(e, AppEffect::Side { .. } | AppEffect::Recover(_)))
+            );
+        }
+        assert!(
+            state
+                .opened
+                .as_ref()
+                .unwrap()
+                .state
+                .side()
+                .pending
+                .is_empty()
+        );
+        assert!(seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn side_tasks_refuse_reclaim_between_scheduling_and_dispatch() {
+        for draft in ["/btw  a question", "!echo fixture"] {
+            let (link, _rx, seen, ..) = start_fence_test_link("live-1").await;
+            let fence = link.reclaim_fence();
+            let mut state = opened_state("live-1");
+            state.set_session_service(SessionService::with_client("side", link.client()), link);
+            let (tx, mut replies) = mpsc::unbounded_channel();
+            let executor = Executor::new(tx);
+            apply(
+                &mut state,
+                AppMessage::User(UserAction::Submit(draft.into())),
+                &mut SilentScreen,
+                &executor,
+            );
+            fence.note_reclaimed("live-1");
+            let done = tokio::time::timeout(Duration::from_secs(3), replies.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            let newer_draft = draft.starts_with('!');
+            if newer_draft {
+                update(
+                    &mut state,
+                    AppMessage::DraftSynced {
+                        text: "new".into(),
+                        caret: 3,
+                    },
+                );
+            }
+            let mut effects = update(&mut state, done);
+            assert!(seen.lock().unwrap().is_empty(), "{draft}");
+            if newer_draft {
+                assert_eq!(state.draft, "new");
+                assert!(!effects.iter().any(|e| matches!(e, AppEffect::LoadDraft(_))));
+                effects = update(
+                    &mut state,
+                    AppMessage::User(UserAction::DraftEdited {
+                        text: String::new(),
+                        caret: 0,
+                        typed: true,
+                        recalled: false,
+                        now: Instant::now(),
+                    }),
+                );
+            }
+            assert!(
+                state
+                    .opened
+                    .as_ref()
+                    .unwrap()
+                    .state
+                    .side()
+                    .pending
+                    .is_empty()
+            );
+            assert!(
+                effects
+                    .iter()
+                    .any(|e| matches!(e, AppEffect::LoadDraft(text) if text == draft))
+            );
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn serial_sender_refuses_queued_prompt_when_only_link_saw_reclaim() {
+        let (
+            link,
+            _link_rx,
+            seen,
+            first_arrived,
+            release_first,
+            send_reclaim,
+            _pause_resume,
+            _release_resume,
+        ) = start_fence_test_link("live-1").await;
+        let fence = link.reclaim_fence();
+        let service = SessionService::with_client("launch-r4", link.client())
+            .with_reclaim_fence(fence.clone());
+
+        let mut state = opened_state("live-1");
+        state.set_session_service(service, link);
+        let mut screen = SilentScreen;
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let executor = Executor::new(tx);
+
+        // Submit #1 blocks on server; submit #2 queues behind it in the serial worker.
+        let _ = apply(
+            &mut state,
+            AppMessage::User(UserAction::Submit("first in-flight".into())),
+            &mut screen,
+            &executor,
+        );
+        tokio::time::timeout(Duration::from_secs(3), first_arrived.notified())
+            .await
+            .expect("first submit reached server");
+
+        let _ = apply(
+            &mut state,
+            AppMessage::User(UserAction::Submit("second queued behind first".into())),
+            &mut screen,
+            &executor,
+        );
+
+        // Link receives session.reclaimed, but the app loop NEVER processes it!
+        send_reclaim.notify_one();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        while !fence.is_fenced("live-1") {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "link must fence live-1"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert!(
+            !state.opened.as_ref().unwrap().state.reclaimed(),
+            "app loop intentionally has not processed reclaim yet"
+        );
+
+        release_first.notify_one();
+        let mut outcomes = Vec::new();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        while outcomes.len() < 2 {
+            let msg = tokio::time::timeout_at(deadline, rx.recv())
+                .await
+                .expect("timed out waiting for SubmitDone")
+                .expect("channel open");
+            if let AppMessage::SubmitDone {
+                submission_id,
+                outcome,
+            } = msg
+            {
+                outcomes.push((submission_id, outcome));
+            }
+        }
+
+        let submits: Vec<_> = seen
+            .lock()
+            .expect("seen")
+            .iter()
+            .filter(|(m, _)| m == "prompt.submit")
+            .cloned()
+            .collect();
+        assert_eq!(
+            submits.len(),
+            1,
+            "queued submit #2 must be stopped by the link fence even before app handles reclaim: {submits:?}"
+        );
+        assert!(
+            matches!(
+                &outcomes[1].1,
+                ExecuteOutcome::Refused { reason } if reason == "session_reclaimed"
+            ),
+            "fenced submit #2 must report session_reclaimed: {outcomes:?}"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn queue_call_refuses_resume_when_link_saw_reclaim() {
+        let (
+            link,
+            _link_rx,
+            seen,
+            _first_arrived,
+            _release_first,
+            send_reclaim,
+            _pause_resume,
+            _release_resume,
+        ) = start_fence_test_link("live-1").await;
+        let fence = link.reclaim_fence();
+        let service = SessionService::with_client("launch-r4", link.client())
+            .with_reclaim_fence(fence.clone());
+
+        let mut state = opened_state("live-1");
+        state.opened.as_mut().unwrap().state.queue.set_held(true);
+        state.set_session_service(service, link);
+        let mut screen = SilentScreen;
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let executor = Executor::new(tx);
+
+        // Link observes reclaim before the app loop handles the notification.
+        send_reclaim.notify_one();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        while !fence.is_fenced("live-1") {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "link must fence live-1"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert!(!state.opened.as_ref().unwrap().state.reclaimed());
+
+        let _ = apply(
+            &mut state,
+            AppMessage::User(UserAction::Queue(QueueIntent::Resume)),
+            &mut screen,
+            &executor,
+        );
+        let msg = tokio::time::timeout(Duration::from_secs(3), rx.recv())
+            .await
+            .expect("timed out waiting for QueueDone")
+            .expect("channel open");
+        let AppMessage::QueueDone { events, .. } = msg else {
+            panic!("expected QueueDone refusal");
+        };
+        assert!(
+            events.iter().any(|e| matches!(
+                e,
+                Event::QueueCallRefused {
+                    action: QueueAction::Resume,
+                    reason,
+                    ..
+                } if reason == "session_reclaimed"
+            )),
+            "queue_call must refuse prompt.resume_queue when link saw reclaim: {events:?}"
+        );
+        assert!(
+            seen.lock()
+                .expect("seen")
+                .iter()
+                .all(|(method, _)| method != "prompt.resume_queue"),
+            "no prompt.resume_queue frame may reach the gateway while fenced"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn picker_reopen_lifts_the_fence() {
+        let (
+            link,
+            _link_rx,
+            seen,
+            _first_arrived,
+            release_first_submit,
+            send_reclaim,
+            pause_first_resume,
+            release_first_resume,
+        ) = start_fence_test_link("live-1").await;
+        let fence = link.reclaim_fence();
+        let service = SessionService::with_client("launch-r4", link.client())
+            .with_reclaim_fence(fence.clone());
+
+        // Reclaim #1 trips the fence.
+        send_reclaim.notify_one();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        while !fence.is_fenced("live-1") {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "reclaim #1 must fence live-1"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+
+        // While fenced, SendPrompt is refused locally without crossing the wire.
+        let blocked = service
+            .execute(Effect::SendPrompt {
+                session_id: SessionId::new("live-1"),
+                text: "blocked while fenced".into(),
+                submission_id: "sub-blocked".into(),
+                attachments: Vec::new(),
+            })
+            .await;
+        assert_eq!(
+            blocked,
+            ExecuteOutcome::Refused {
+                reason: "session_reclaimed".into()
+            }
+        );
+        assert!(
+            seen.lock()
+                .expect("seen")
+                .iter()
+                .all(|(m, _)| m != "prompt.submit")
+        );
+
+        // Resume #1 starts (captures mark after reclaim #1), pauses on server while reclaim #2
+        // arrives, then completes: MUST NOT lift the fence because reclaim #2 happened after mark!
+        let svc_clone = service.clone();
+        let resume_1 = tokio::spawn(async move {
+            svc_clone
+                .open(crate::launch::SessionRequest::ById {
+                    session_id: "live-1".into(),
+                })
+                .await
+        });
+        tokio::time::timeout(Duration::from_secs(3), pause_first_resume.notified())
+            .await
+            .expect("resume #1 reached server");
+        let mark_before_reclaim_2 = fence.mark();
+        send_reclaim.notify_one();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        while fence.mark() == mark_before_reclaim_2 {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "reclaim #2 must advance fence counter"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        release_first_resume.notify_one();
+        let _ = resume_1
+            .await
+            .expect("join resume 1")
+            .expect("resume 1 snapshot");
+        assert!(
+            fence.is_fenced("live-1"),
+            "resume issued before reclaim #2 must NOT lift the fence"
+        );
+
+        // Picker reopen #2 issues a fresh `session.resume` after reclaim #2: lifts the fence!
+        let reopened = service
+            .open(crate::launch::SessionRequest::ById {
+                session_id: "live-1".into(),
+            })
+            .await
+            .expect("picker reopen succeeds");
+        assert_eq!(reopened.session_id, "live-1");
+        assert!(
+            !fence.is_fenced("live-1"),
+            "picker reopen (session.resume) must lift the fence when no newer reclaim intervened"
+        );
+
+        // Once lifted, prompt.submit reaches the gateway normally.
+        release_first_submit.notify_one();
+        let sent = service
+            .execute(Effect::SendPrompt {
+                session_id: SessionId::new("live-1"),
+                text: "after picker reopen".into(),
+                submission_id: "sub-after-reopen".into(),
+                attachments: Vec::new(),
+            })
+            .await;
+        assert_eq!(sent, ExecuteOutcome::Sent);
+        assert_eq!(
+            seen.lock()
+                .expect("seen")
+                .iter()
+                .filter(|(m, _)| m == "prompt.submit")
+                .count(),
+            1
+        );
+        link.close().await;
+    }
+}
+
+#[cfg(test)]
+#[path = "../../hermes-client/tests/support/peer.rs"]
+mod permissions_peer;
+
+#[cfg(test)]
+mod permissions_log_app_tests {
+    use super::*;
+    use talaria_core::permissions::{ApprovalMode, PermissionsInput, Reading};
+    use talaria_core::session::{ApprovalsOffSource, Event, PromptKey, update as reduce_session};
+
+    fn dummy_opened(session_id: &str) -> OpenedSession {
+        OpenedSession {
+            state: SessionState::empty(SessionId::new(session_id)),
+            session_id: session_id.into(),
+            stored_session_id: session_id.into(),
+            subscription_id: format!("sub-{session_id}"),
+            title: None,
+            revision: 0,
+            execution_generation: 1,
+            launch_notices: Vec::new(),
+            effort: None,
+            info: SessionInfoSummary {
+                model: None,
+                provider: None,
+                cwd: Some("/work/proj".into()),
+                branch: None,
+            },
+            cursor: Cursor {
+                replay_epoch: "epoch-1".into(),
+                last_sequence: 0,
+            },
+        }
+    }
+
+    #[derive(Default)]
+    struct CaptureScreen {
+        committed: Vec<String>,
+        unrecorded: Vec<String>,
+    }
+    impl ComposerDeadline for CaptureScreen {
+        fn tick(&mut self, _: Instant) {}
+        fn next_tick(&self) -> Option<Instant> {
+            None
+        }
+    }
+    impl StatusHost for CaptureScreen {
+        fn on_tick(&mut self, _: Instant) {}
+        fn next_wake(&self, _: Instant) -> Option<Instant> {
+            None
+        }
+        fn shutdown(&mut self) -> impl Future<Output = ()> + Send {
+            std::future::ready(())
+        }
+    }
+    impl Screen for CaptureScreen {
+        type Input = ();
+        fn input(&mut self, _: (), _: &View<'_>, _: Instant) -> Vec<UserAction> {
+            Vec::new()
+        }
+        fn draw(&mut self, _: &View<'_>) {}
+        fn commit_lines(&mut self, lines: Vec<String>) {
+            self.committed.extend(lines);
+        }
+        fn commit_unrecorded_lines(&mut self, lines: Vec<String>) {
+            self.unrecorded.extend(lines);
+        }
+        fn commit_context(&mut self, _: &ContextBlock) {}
+        fn commit_cells(&mut self, _: &[Cell]) {}
+        fn load_draft(&mut self, _: &str) {}
+        fn restore(&mut self) {}
+    }
+
+    #[test]
+    fn permissions_log_makes_no_gateway_calls_and_tracks_confirmed_modes() {
+        let mut state = AppState::new("perm-log");
+        // Without an open session, `/permissions log` emits only an unrecorded display effect and no RPCs.
+        let no_session = permissions_command(&mut state, "log");
+        assert!(
+            no_session
+                .iter()
+                .all(|effect| matches!(effect, AppEffect::CommitUnrecordedLines(_))),
+            "{no_session:?}"
+        );
+
+        let _ = opened_session(&mut state, dummy_opened("sess-log"), None);
+
+        // Confirm session approvals off via the permissions reducer and verify it syncs into SessionState.
+        let _ = permissions(
+            &mut state,
+            PermissionsInput::SessionOffRead {
+                session_id: "sess-log".into(),
+                generation: 1,
+                result: Ok(true),
+            },
+        );
+        let effects = permissions_command(&mut state, "log");
+        assert!(
+            effects
+                .iter()
+                .all(|effect| matches!(effect, AppEffect::CommitUnrecordedLines(_))),
+            "must make zero gateway calls and never emit recorded CommitLines: {effects:?}"
+        );
+        let joined: String = effects
+            .into_iter()
+            .filter_map(|effect| match effect {
+                AppEffect::CommitUnrecordedLines(lines) => Some(lines.join("\n")),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let lower = joined.to_lowercase();
+        assert!(
+            lower.contains("--yolo") && lower.contains("gateway"),
+            "{joined}"
+        );
+        assert!(lower.contains("session approvals off"), "{joined}");
+        assert_eq!(
+            state
+                .permissions
+                .as_ref()
+                .map(|p| (*p.profile(), *p.session_off())),
+            Some((Reading::NotRead, Reading::Known(true)))
+        );
+
+        // Confirm profile mode too.
+        let _ = permissions(
+            &mut state,
+            PermissionsInput::ProfileModeRead {
+                generation: 0,
+                result: Ok(ApprovalMode::Manual),
+            },
+        );
+        let effects = permissions_command(&mut state, "log");
+        assert!(
+            effects
+                .iter()
+                .all(|effect| matches!(effect, AppEffect::CommitUnrecordedLines(_))),
+            "{effects:?}"
+        );
+        let joined: String = effects
+            .into_iter()
+            .filter_map(|effect| match effect {
+                AppEffect::CommitUnrecordedLines(lines) => Some(lines.join("\n")),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            joined.to_lowercase().contains("profile approvals manual"),
+            "{joined}"
+        );
+    }
+
+    #[tokio::test]
+    async fn permissions_log_never_writes_entries_to_flight_events_file() {
+        let flight_dir = tempfile::tempdir().expect("flight tempdir");
+        let writer = flight_recorder::FlightWriter::open(
+            flight_dir.path(),
+            flight_recorder::FlightConfig {
+                app_name: "talaria".into(),
+                app_version: "0.0.0-test".into(),
+                command: "test".into(),
+                mode: flight_recorder::FlightMode::Full,
+                cast: false,
+                ..Default::default()
+            },
+        );
+
+        let mut state = AppState::new("perm-log-flight");
+        let mut opened = dummy_opened("sess-flight");
+        let marker = "harmless-permissions-log-marker-840";
+        let key = PromptKey {
+            session_id: SessionId::new("sess-flight"),
+            prompt_id: "p-marker".into(),
+            execution_generation: 1,
+        };
+        let raw = json!({
+            "session_id": "sess-flight",
+            "replay_epoch": "epoch-1",
+            "seq": 1,
+            "type": "approval.request",
+            "payload": {
+                "prompt_id": "p-marker",
+                "execution_generation": 1,
+                "command": marker,
+                "choices": ["once"],
+            },
+        });
+        reduce_session(
+            &mut opened.state,
+            Event::Session {
+                session_id: SessionId::new("sess-flight"),
+                frame: hermes_contract::events::EventFrame::from_params(&raw).expect("frame"),
+                raw,
+            },
+        );
+        reduce_session(
+            &mut opened.state,
+            Event::AnswerApproval {
+                key: key.clone(),
+                choice: "once".into(),
+            },
+        );
+        reduce_session(&mut opened.state, Event::AnswerAccepted { key });
+        let _ = opened_session(&mut state, opened, None);
+
+        let mut screen = CaptureScreen::default();
+        // Positive control: a regular notice IS recorded into events.jsonl in full mode.
+        let control_marker = "regular-control-notice-marker-840";
+        let control_effects = vec![notice_lines(control_marker)];
+        capture_effect_notices(&writer, Some(1), &state, &control_effects, &mut screen);
+
+        // Opening `/permissions log` through `apply` routes display lines through
+        // `commit_unrecorded_lines`, never `commit_lines`, and records nothing to events.jsonl.
+        let log_effects = permissions_command(&mut state, "log");
+        capture_effect_notices(&writer, Some(2), &state, &log_effects, &mut screen);
+        let (sender, _receiver) = tokio::sync::mpsc::unbounded_channel();
+        let executor = Executor::new(sender);
+        let _ = apply(
+            &mut state,
+            AppMessage::ForegroundKey(UserAction::Submit("/permissions log".into())),
+            &mut screen,
+            &executor,
+        );
+        assert!(
+            screen.unrecorded.iter().any(|line| line.contains(marker)),
+            "unrecorded display lines should contain the log marker: {:?}",
+            screen.unrecorded
+        );
+        assert!(
+            screen.committed.iter().all(|line| !line.contains(marker)),
+            "ordinary recorded commit_lines must not receive the log marker: {:?}",
+            screen.committed
+        );
+
+        let _ = writer.finish(0).expect("finish flight");
+        let events_path = std::fs::read_dir(flight_dir.path())
+            .expect("flight root")
+            .filter_map(Result::ok)
+            .map(|entry| entry.path().join("events.jsonl"))
+            .find(|path| path.is_file())
+            .expect("flight events.jsonl");
+        let events_text = std::fs::read_to_string(&events_path).expect("read events.jsonl");
+        assert!(
+            events_text.contains(control_marker),
+            "positive control notice should be in events.jsonl: {events_text}"
+        );
+        assert!(
+            !events_text.contains(marker),
+            "permissions log marker must never be written to flight events.jsonl: {events_text}"
+        );
+    }
+
+    #[test]
+    fn profile_mode_changes_propagate_to_retained_sessions_sharing_profile() {
+        let mut state = AppState::new("perm-retained");
+        state.profile = "default".into();
+
+        // Open session A on profile "default" and confirm profile mode Off.
+        let _ = opened_session(&mut state, dummy_opened("sess-a"), None);
+        let _ = permissions(
+            &mut state,
+            PermissionsInput::ProfileModeRead {
+                generation: 0,
+                result: Ok(ApprovalMode::Off),
+            },
+        );
+        let _ = permissions(
+            &mut state,
+            PermissionsInput::SessionOffRead {
+                session_id: "sess-a".into(),
+                generation: 1,
+                result: Ok(false),
+            },
+        );
+        assert_eq!(
+            state
+                .opened
+                .as_ref()
+                .unwrap()
+                .state
+                .safety_log()
+                .confirmed_approvals_off(),
+            Some(ApprovalsOffSource::Profile)
+        );
+
+        // Also seed a retained session D on the SAME profile with its own session bypass on,
+        // and a retained session C on a DIFFERENT profile with profile mode Off.
+        let mut sess_d = dummy_opened("sess-d");
+        sess_d
+            .state
+            .set_approval_mode(Reading::Known(ApprovalMode::Off), Reading::Known(true));
+        state.retained_sessions.insert(
+            RowKey {
+                profile: "default".into(),
+                session_id: "sess-d".into(),
+            },
+            sess_d,
+        );
+        let mut sess_c = dummy_opened("sess-c");
+        sess_c
+            .state
+            .set_approval_mode(Reading::Known(ApprovalMode::Off), Reading::Known(false));
+        state.retained_sessions.insert(
+            RowKey {
+                profile: "other".into(),
+                session_id: "sess-c".into(),
+            },
+            sess_c,
+        );
+
+        // Switch foreground to session B on the same profile ("default"); session A moves to retained_sessions.
+        let _ = opened_session(&mut state, dummy_opened("sess-b"), None);
+        assert!(state.retained_sessions.contains_key(&RowKey {
+            profile: "default".into(),
+            session_id: "sess-a".into(),
+        }));
+
+        // Foreground runs `/permissions manual` and Hermes confirms the shared profile switched
+        // from Off to Manual.
+        let set_effects = permissions_command(&mut state, "manual");
+        let generation = set_effects
+            .iter()
+            .find_map(|effect| match effect {
+                AppEffect::Permissions(
+                    talaria_core::permissions::PermissionsEffect::SetProfileMode {
+                        generation,
+                        mode: ApprovalMode::Manual,
+                    },
+                ) => Some(*generation),
+                _ => None,
+            })
+            .expect("SetProfileMode effect");
+        let _ = permissions(
+            &mut state,
+            PermissionsInput::ProfileModeSet {
+                generation,
+                sent: ApprovalMode::Manual,
+                result: Ok(ApprovalMode::Manual),
+            },
+        );
+
+        // Session A (same profile, session_off=false) must NO LONGER report ApprovalsOffSource::Profile.
+        let retained_a = state
+            .retained_sessions
+            .get(&RowKey {
+                profile: "default".into(),
+                session_id: "sess-a".into(),
+            })
+            .expect("retained sess-a");
+        assert_eq!(
+            retained_a.state.safety_log().confirmed_approvals_off(),
+            None
+        );
+
+        // Session D (same profile, session_off=true) drops Profile but keeps its own Session bypass.
+        let retained_d = state
+            .retained_sessions
+            .get(&RowKey {
+                profile: "default".into(),
+                session_id: "sess-d".into(),
+            })
+            .expect("retained sess-d");
+        assert_eq!(
+            retained_d.state.safety_log().confirmed_approvals_off(),
+            Some(ApprovalsOffSource::Session)
+        );
+
+        // Session C (different profile "other") is untouched.
+        let retained_c = state
+            .retained_sessions
+            .get(&RowKey {
+                profile: "other".into(),
+                session_id: "sess-c".into(),
+            })
+            .expect("retained sess-c");
+        assert_eq!(
+            retained_c.state.safety_log().confirmed_approvals_off(),
+            Some(ApprovalsOffSource::Profile)
+        );
+    }
+
+    #[test]
+    fn cross_profile_generation_zero_reply_cannot_satisfy_new_profile_read() {
+        let mut state = AppState::new("perm-cross-profile");
+        state.profile = "profile-a".into();
+        let epoch_a = state.permissions_epoch;
+
+        // Open session A on profile-a: its first ReadProfileMode has generation 0.
+        let open_a_effects = opened_session(&mut state, dummy_opened("sess-a"), None);
+        let gen_a = open_a_effects
+            .iter()
+            .find_map(|effect| match effect {
+                AppEffect::Permissions(
+                    talaria_core::permissions::PermissionsEffect::ReadProfileMode { generation },
+                ) => Some(*generation),
+                _ => None,
+            })
+            .expect("profile-a ReadProfileMode");
+        assert_eq!(gen_a, 0);
+
+        // Seed a retained session on profile-b so we also verify retained isolation.
+        state.retained_sessions.insert(
+            RowKey {
+                profile: "profile-b".into(),
+                session_id: "sess-b-retained".into(),
+            },
+            dummy_opened("sess-b-retained"),
+        );
+
+        // Switch to profile-b while profile-a's generation-0 read is still in flight.
+        replace_permissions_for_profile(&mut state, "profile-b".into());
+        state.profile = "profile-b".into();
+        let epoch_b = state.permissions_epoch;
+        assert_ne!(epoch_a, epoch_b);
+
+        let open_b_effects = opened_session(&mut state, dummy_opened("sess-b"), None);
+        let gen_b = open_b_effects
+            .iter()
+            .find_map(|effect| match effect {
+                AppEffect::Permissions(
+                    talaria_core::permissions::PermissionsEffect::ReadProfileMode { generation },
+                ) => Some(*generation),
+                _ => None,
+            })
+            .expect("profile-b ReadProfileMode");
+        assert!(
+            gen_b > gen_a,
+            "profile switch must not reset generation counter back to 0: gen_b={gen_b}"
+        );
+
+        // Even if a fresh reducer were forced onto generation 0, profile/epoch binding still
+        // rejects profile-a's stale reply and preserves profile-b's pending read.
+        let mut fresh_b = PermissionsState::new("profile-b".into());
+        let fresh_effects = fresh_b.update(
+            PermissionsInput::SessionOpened {
+                session_id: "sess-b".into(),
+            },
+            None,
+        );
+        let fresh_gen = fresh_effects
+            .iter()
+            .find_map(|effect| match effect {
+                talaria_core::permissions::PermissionsEffect::ReadProfileMode { generation } => {
+                    Some(*generation)
+                }
+                _ => None,
+            })
+            .expect("fresh profile-b ReadProfileMode");
+        assert_eq!(fresh_gen, 0);
+        state.permissions = Some(fresh_b);
+
+        // Deliver profile-a's stale generation-0 reply saying Off.
+        let _ = update(
+            &mut state,
+            AppMessage::PermissionsReply {
+                profile: "profile-a".into(),
+                epoch: epoch_a,
+                input: PermissionsInput::ProfileModeRead {
+                    generation: 0,
+                    result: Ok(ApprovalMode::Off),
+                },
+            },
+        );
+
+        // Profile-b must reject it: its own reading stays unread, and neither its foreground
+        // nor its retained session may adopt Off.
+        assert_eq!(
+            *state.permissions.as_ref().unwrap().profile(),
+            Reading::NotRead
+        );
+        assert_eq!(
+            state
+                .opened
+                .as_ref()
+                .unwrap()
+                .state
+                .safety_log()
+                .confirmed_approvals_off(),
+            None
+        );
+        assert_eq!(
+            state
+                .retained_sessions
+                .get(&RowKey {
+                    profile: "profile-b".into(),
+                    session_id: "sess-b-retained".into(),
+                })
+                .unwrap()
+                .state
+                .safety_log()
+                .confirmed_approvals_off(),
+            None
+        );
+
+        // Profile-b's own generation-0 reply still lands cleanly and sets Manual.
+        let _ = update(
+            &mut state,
+            AppMessage::PermissionsReply {
+                profile: "profile-b".into(),
+                epoch: epoch_b,
+                input: PermissionsInput::ProfileModeRead {
+                    generation: 0,
+                    result: Ok(ApprovalMode::Manual),
+                },
+            },
+        );
+        assert_eq!(
+            *state.permissions.as_ref().unwrap().profile(),
+            Reading::Known(ApprovalMode::Manual)
+        );
+    }
+
+    #[test]
+    fn pending_session_write_invalidates_and_reconciles_retained_session_after_switch() {
+        use talaria_core::session::tool_view;
+
+        let mut state = AppState::new("perm-retained-write");
+        state.profile = "default".into();
+        let epoch_default = state.permissions_epoch;
+
+        // Open sess-a on profile "default" with profile=Manual and session bypass=true.
+        let _ = opened_session(&mut state, dummy_opened("sess-a"), None);
+        let _ = permissions(
+            &mut state,
+            PermissionsInput::ProfileModeRead {
+                generation: 0,
+                result: Ok(ApprovalMode::Manual),
+            },
+        );
+        let _ = permissions(
+            &mut state,
+            PermissionsInput::SessionOffRead {
+                session_id: "sess-a".into(),
+                generation: 1,
+                result: Ok(true),
+            },
+        );
+        assert_eq!(
+            state
+                .opened
+                .as_ref()
+                .unwrap()
+                .state
+                .safety_log()
+                .confirmed_approvals_off(),
+            Some(ApprovalsOffSource::Session)
+        );
+
+        // Start `/permissions session default` (`SetSessionOff { off: false }`) on sess-a.
+        let set_effects = permissions_command(&mut state, "session default");
+        let write_gen = set_effects
+            .iter()
+            .find_map(|effect| match effect {
+                AppEffect::SetSessionOff {
+                    session_id,
+                    generation,
+                    off: false,
+                } if session_id == "sess-a" => Some(*generation),
+                _ => None,
+            })
+            .expect("SetSessionOff effect");
+
+        // Switch foreground to sess-b on the same profile BEFORE the write reply settles.
+        let _ = opened_session(&mut state, dummy_opened("sess-b"), None);
+        let key_a = RowKey {
+            profile: "default".into(),
+            session_id: "sess-a".into(),
+        };
+        assert_eq!(
+            state
+                .retained_sessions
+                .get(&key_a)
+                .unwrap()
+                .state
+                .safety_log()
+                .confirmed_approvals_off(),
+            None,
+            "retained session with an in-flight bypass write must lose stale cached bypass"
+        );
+
+        // A background tool completion arriving for sess-a while the write is still in flight
+        // must NOT claim `Approvals off (this session)`.
+        let bg_tool = |seq: u64, id: &str| {
+            let raw = json!({
+                "session_id": "sess-a",
+                "replay_epoch": "epoch-1",
+                "seq": seq,
+                "type": "tool.complete",
+                "payload": {
+                    "tool_id": id,
+                    "name": "terminal",
+                    "args": {"command": id},
+                    "result": {"output": "ok", "exit_code": 0},
+                },
+            });
+            LinkEvent::Inbound {
+                item: Inbound::Event(hermes_client::InboundEvent {
+                    generation: hermes_client::Generation(1),
+                    frame: hermes_contract::events::EventFrame::from_params(&raw).expect("frame"),
+                    raw,
+                }),
+                replayed: false,
+            }
+        };
+        let _ = link_event(&mut state, bg_tool(1, "cmd-in-flight"));
+        let prov_in_flight = state
+            .retained_sessions
+            .get(&key_a)
+            .unwrap()
+            .state
+            .cells()
+            .iter()
+            .find_map(|cell| match cell {
+                Cell::Tool(tool) if tool.tool_id == "cmd-in-flight" => {
+                    Some(tool_view(tool).provenance)
+                }
+                _ => None,
+            })
+            .expect("background tool cell");
+        assert_eq!(prov_in_flight, None);
+
+        // Now the pending write settles with Ok(false): retained sess-a reconciles to Known(false).
+        let _ = update(
+            &mut state,
+            AppMessage::PermissionsReply {
+                profile: "default".into(),
+                epoch: epoch_default,
+                input: PermissionsInput::SessionOffSet {
+                    session_id: "sess-a".into(),
+                    generation: write_gen,
+                    sent: false,
+                    result: Ok(false),
+                },
+            },
+        );
+        let _ = link_event(&mut state, bg_tool(2, "cmd-after-off"));
+        let prov_after = state
+            .retained_sessions
+            .get(&key_a)
+            .unwrap()
+            .state
+            .cells()
+            .iter()
+            .find_map(|cell| match cell {
+                Cell::Tool(tool) if tool.tool_id == "cmd-after-off" => {
+                    Some(tool_view(tool).provenance)
+                }
+                _ => None,
+            })
+            .expect("background tool cell");
+        assert_eq!(prov_after, None);
+
+        // Symmetric cross-profile case: confirm sess-b has bypass=false, start turning bypass ON,
+        // switch to another profile before the write settles, then reconcile Ok(true) onto
+        // retained sess-b without polluting the new profile.
+        let perms = state.permissions.as_ref().unwrap();
+        let next_gen = perms.next_generation();
+        let _ = permissions(
+            &mut state,
+            PermissionsInput::ProfileModeRead {
+                generation: next_gen - 2,
+                result: Ok(ApprovalMode::Manual),
+            },
+        );
+        let _ = permissions(
+            &mut state,
+            PermissionsInput::SessionOffRead {
+                session_id: "sess-b".into(),
+                generation: next_gen - 1,
+                result: Ok(false),
+            },
+        );
+        let on_effects = permissions_command(&mut state, "session off");
+        let on_gen = on_effects
+            .iter()
+            .find_map(|effect| match effect {
+                AppEffect::SetSessionOff {
+                    session_id,
+                    generation,
+                    off: true,
+                } if session_id == "sess-b" => Some(*generation),
+                _ => None,
+            })
+            .expect("SetSessionOff on effect");
+        let epoch_before_switch = state.permissions_epoch;
+        replace_permissions_for_profile(&mut state, "other".into());
+        state.profile = "other".into();
+        let _ = opened_session(&mut state, dummy_opened("sess-c"), None);
+
+        let key_b = RowKey {
+            profile: "default".into(),
+            session_id: "sess-b".into(),
+        };
+        assert_eq!(
+            state
+                .retained_sessions
+                .get(&key_b)
+                .unwrap()
+                .state
+                .safety_log()
+                .confirmed_approvals_off(),
+            None
+        );
+
+        let _ = update(
+            &mut state,
+            AppMessage::PermissionsReply {
+                profile: "default".into(),
+                epoch: epoch_before_switch,
+                input: PermissionsInput::SessionOffSet {
+                    session_id: "sess-b".into(),
+                    generation: on_gen,
+                    sent: true,
+                    result: Ok(true),
+                },
+            },
+        );
+        assert_eq!(
+            state
+                .retained_sessions
+                .get(&key_b)
+                .unwrap()
+                .state
+                .safety_log()
+                .confirmed_approvals_off(),
+            None,
+            "switching profiles retires the old profile's pending write and unconfirms retained readings"
+        );
+        assert_eq!(
+            state
+                .opened
+                .as_ref()
+                .unwrap()
+                .state
+                .safety_log()
+                .confirmed_approvals_off(),
+            None,
+            "old profile reply must never leak into the new profile's foreground session"
+        );
+    }
+
+    fn inbound_terminal_complete(
+        session_id: &str,
+        generation: u64,
+        seq: u64,
+        tool_id: &str,
+    ) -> LinkEvent {
+        let raw = json!({
+            "session_id": session_id,
+            "replay_epoch": "epoch-1",
+            "seq": seq,
+            "type": "tool.complete",
+            "payload": {
+                "tool_id": tool_id,
+                "name": "terminal",
+                "args": {"command": tool_id},
+                "result": {"output": "ok", "exit_code": 0},
+            },
+        });
+        LinkEvent::Inbound {
+            item: Inbound::Event(hermes_client::InboundEvent {
+                generation: hermes_client::Generation(generation),
+                frame: hermes_contract::events::EventFrame::from_params(&raw).expect("frame"),
+                raw,
+            }),
+            replayed: false,
+        }
+    }
+
+    fn tool_provenance(
+        state: &talaria_core::session::SessionState,
+        tool_id: &str,
+    ) -> Option<String> {
+        use talaria_core::session::tool_view;
+        state
+            .cells()
+            .iter()
+            .find_map(|cell| match cell {
+                Cell::Tool(tool) if tool.tool_id == tool_id => Some(tool_view(tool).provenance),
+                _ => None,
+            })
+            .expect("tool cell")
+    }
+
+    fn read_gens_from(effects: &[AppEffect]) -> (Option<u64>, Option<u64>) {
+        let mut prof = None;
+        let mut sess = None;
+        for effect in effects {
+            match effect {
+                AppEffect::Permissions(
+                    talaria_core::permissions::PermissionsEffect::ReadProfileMode { generation },
+                ) => prof = Some(*generation),
+                AppEffect::Permissions(
+                    talaria_core::permissions::PermissionsEffect::ReadSessionOff {
+                        generation, ..
+                    },
+                ) => sess = Some(*generation),
+                _ => {}
+            }
+        }
+        (prof, sess)
+    }
+
+    #[test]
+    fn stale_socket_read_after_reconnect_cannot_label_completion() {
+        let mut state = AppState::new("perm-reconnect");
+        state.profile = "default".into();
+        let epoch_1 = state.permissions_epoch;
+        let open_effects = opened_session(&mut state, dummy_opened("sess-a"), None);
+        let (prof_gen_1, _sess_gen_1) = read_gens_from(&open_effects);
+        let prof_gen_1 = prof_gen_1.expect("initial profile read");
+        let _ = link_event(
+            &mut state,
+            LinkEvent::State(LinkState::Connected { generation: 1 }),
+        );
+
+        // Seed a retained session on the same profile that had confirmed Off on socket 1.
+        let mut retained_b = dummy_opened("sess-b");
+        retained_b
+            .state
+            .set_approval_mode(Reading::Known(ApprovalMode::Off), Reading::Known(true));
+        let key_b = RowKey {
+            profile: "default".into(),
+            session_id: "sess-b".into(),
+        };
+        state.retained_sessions.insert(key_b.clone(), retained_b);
+
+        // Reconnect advances connection_generation: retires epoch_1 and unconfirms all sessions.
+        let reconnect_effects = link_event(
+            &mut state,
+            LinkEvent::State(LinkState::Connected { generation: 2 }),
+        );
+        assert_ne!(state.permissions_epoch, epoch_1);
+        let (prof_gen_2, sess_gen_2) = read_gens_from(&reconnect_effects);
+        assert!(prof_gen_2.is_some());
+        assert!(sess_gen_2.is_some());
+        assert_eq!(
+            state
+                .retained_sessions
+                .get(&key_b)
+                .unwrap()
+                .state
+                .safety_log()
+                .confirmed_approvals_off(),
+            None
+        );
+
+        // Delayed socket-1 Off reply arrives after reconnect and must be rejected.
+        let _ = update(
+            &mut state,
+            AppMessage::PermissionsReply {
+                profile: "default".into(),
+                epoch: epoch_1,
+                input: PermissionsInput::ProfileModeRead {
+                    generation: prof_gen_1,
+                    result: Ok(ApprovalMode::Off),
+                },
+            },
+        );
+        assert_eq!(
+            *state.permissions.as_ref().unwrap().profile(),
+            Reading::NotRead
+        );
+
+        // A completion on socket 2 must get neither receipt provenance nor an approvals-off log entry.
+        let _ = link_event(
+            &mut state,
+            inbound_terminal_complete("sess-a", 2, 1, "cmd-2"),
+        );
+        let opened = state.opened.as_ref().unwrap();
+        assert_eq!(tool_provenance(&opened.state, "cmd-2"), None);
+        assert!(
+            !opened
+                .state
+                .permissions_log()
+                .contains("Approvals off (profile)"),
+            "log={}",
+            opened.state.permissions_log()
+        );
+    }
+
+    #[test]
+    fn first_connected_event_keeps_initial_reads() {
+        let mut state = AppState::new("perm-first-connect");
+        state.profile = "default".into();
+        let epoch_0 = state.permissions_epoch;
+        let open_effects = opened_session(&mut state, dummy_opened("sess-a"), None);
+        let (prof_gen, sess_gen) = read_gens_from(&open_effects);
+        let prof_gen = prof_gen.expect("profile read");
+        let sess_gen = sess_gen.expect("session read");
+
+        // The link's first Connected { 1 } belongs to the socket already installed and must not
+        // retire the initial reads.
+        let _ = link_event(
+            &mut state,
+            LinkEvent::State(LinkState::Connected { generation: 1 }),
+        );
+        assert_eq!(state.permissions_epoch, epoch_0);
+
+        let _ = update(
+            &mut state,
+            AppMessage::PermissionsReply {
+                profile: "default".into(),
+                epoch: epoch_0,
+                input: PermissionsInput::ProfileModeRead {
+                    generation: prof_gen,
+                    result: Ok(ApprovalMode::Off),
+                },
+            },
+        );
+        let _ = update(
+            &mut state,
+            AppMessage::PermissionsReply {
+                profile: "default".into(),
+                epoch: epoch_0,
+                input: PermissionsInput::SessionOffRead {
+                    session_id: "sess-a".into(),
+                    generation: sess_gen,
+                    result: Ok(false),
+                },
+            },
+        );
+        assert_eq!(
+            *state.permissions.as_ref().unwrap().profile(),
+            Reading::Known(ApprovalMode::Off)
+        );
+        assert_eq!(
+            state
+                .opened
+                .as_ref()
+                .unwrap()
+                .state
+                .safety_log()
+                .confirmed_approvals_off(),
+            Some(ApprovalsOffSource::Profile)
+        );
+    }
+
+    #[tokio::test]
+    async fn same_profile_switch_retires_old_permissions_in_either_reconnect_order() {
+        for connected_first in [true, false] {
+            let (parts, _first) = permissions_peer::Peer::pair().await;
+            let (client, _events) = hermes_client::Client::start(parts);
+            let mut state = AppState::new("perm-switch");
+            let connected = |generation| LinkEvent::State(LinkState::Connected { generation });
+            let install = |id| SwitchInstall {
+                opened: dummy_opened(id),
+                service: SessionService::with_client("perm-switch", client.clone()),
+                link: None,
+                profile_id: None,
+            };
+            link_event(&mut state, connected(1));
+            let first = install_session(&mut state, install("sess-a"), None);
+            let (profile, session) = read_gens_from(&first);
+            let old_epoch = state.permissions_epoch;
+            permissions(
+                &mut state,
+                PermissionsInput::ProfileModeRead {
+                    generation: profile.unwrap(),
+                    result: Ok(ApprovalMode::Off),
+                },
+            );
+
+            // The switch can already be queued when the shared client changes sockets.
+            let switch = install("sess-b");
+            let (parts, _second) = permissions_peer::Peer::pair().await;
+            assert_eq!(client.replace_connection(parts).await.unwrap().0, 2);
+            if connected_first {
+                link_event(&mut state, connected(2));
+            }
+            let fresh = install_session(&mut state, switch, None);
+            let switch_epoch = state.permissions_epoch;
+            if !connected_first {
+                link_event(&mut state, connected(2));
+            }
+            link_event(
+                &mut state,
+                inbound_terminal_complete("sess-b", 2, 1, "front"),
+            );
+            let front = &state.opened.as_ref().unwrap().state;
+            assert_eq!(tool_provenance(front, "front"), None);
+            assert!(!front.permissions_log().contains("Command (front)"));
+            assert_ne!(switch_epoch, old_epoch);
+            assert_eq!(state.permissions_epoch, switch_epoch);
+
+            // A fresh profile reply must survive the second event, and the old
+            // bypass reply must not label a command in the retained session.
+            let profile_name = state.profile.clone();
+            permissions_reply(
+                &mut state,
+                profile_name.clone(),
+                switch_epoch,
+                PermissionsInput::ProfileModeRead {
+                    generation: read_gens_from(&fresh).0.unwrap(),
+                    result: Ok(ApprovalMode::Manual),
+                },
+            );
+            assert_eq!(
+                state.permissions.as_ref().unwrap().profile(),
+                &Reading::Known(ApprovalMode::Manual)
+            );
+            permissions_reply(
+                &mut state,
+                profile_name.clone(),
+                old_epoch,
+                PermissionsInput::SessionOffRead {
+                    session_id: "sess-a".into(),
+                    generation: session.unwrap(),
+                    result: Ok(true),
+                },
+            );
+            link_event(
+                &mut state,
+                inbound_terminal_complete("sess-a", 2, 1, "back"),
+            );
+            let key = RowKey {
+                profile: profile_name,
+                session_id: "sess-a".into(),
+            };
+            let retained = &state.retained_sessions[&key].state;
+            assert_eq!(tool_provenance(retained, "back"), None);
+            assert!(!retained.permissions_log().contains("Command (back)"));
+            client.close().await;
+        }
+    }
+
+    #[test]
+    fn pending_bypass_read_follows_its_session_across_reopens_and_repeated_switches() {
+        for visits in [
+            &["sess-a"][..],
+            &["sess-b", "sess-a"],
+            &["sess-b", "sess-a", "sess-b"],
+        ] {
+            let mut state = AppState::new("perm-return-read");
+            let first = opened_session(&mut state, dummy_opened("sess-a"), None);
+            let generation = read_gens_from(&first).1.unwrap();
+            let epoch = state.permissions_epoch;
+            let profile = state.profile.clone();
+            for id in visits {
+                let effects = opened_session(&mut state, dummy_opened(id), None);
+                if *id == "sess-a" {
+                    assert_eq!(read_gens_from(&effects).1, None);
+                }
+            }
+            let reply = |generation, result| AppMessage::PermissionsReply {
+                profile: profile.clone(),
+                epoch,
+                input: PermissionsInput::SessionOffRead {
+                    session_id: "sess-a".into(),
+                    generation,
+                    result,
+                },
+            };
+            update(&mut state, reply(generation, Ok(true)));
+            // An unreadable duplicate cannot overwrite the original confirmation.
+            let duplicate = state.permissions.as_ref().unwrap().next_generation();
+            update(
+                &mut state,
+                reply(duplicate, Err(PermissionsFailure::Unreadable)),
+            );
+            link_event(
+                &mut state,
+                inbound_terminal_complete("sess-a", 1, 1, "returned"),
+            );
+            let owner = if is_open_session(&state, "sess-a") {
+                &state.opened.as_ref().unwrap().state
+            } else {
+                let key = RowKey {
+                    profile,
+                    session_id: "sess-a".into(),
+                };
+                &state.retained_sessions[&key].state
+            };
+            assert_eq!(
+                tool_provenance(owner, "returned").as_deref(),
+                Some("Approvals off (this session)")
+            );
+            assert!(
+                owner
+                    .permissions_log()
+                    .contains("Command (returned): Approvals off (this session)")
+            );
+        }
+    }
+
+    #[test]
+    fn revisit_keeps_outstanding_bypass_write() {
+        let mut state = AppState::new("perm-revisit");
+        state.profile = "default".into();
+        let epoch = state.permissions_epoch;
+
+        let open_a = opened_session(&mut state, dummy_opened("sess-a"), None);
+        let (p_a, s_a) = read_gens_from(&open_a);
+        let _ = permissions(
+            &mut state,
+            PermissionsInput::ProfileModeRead {
+                generation: p_a.unwrap(),
+                result: Ok(ApprovalMode::Manual),
+            },
+        );
+        let _ = permissions(
+            &mut state,
+            PermissionsInput::SessionOffRead {
+                session_id: "sess-a".into(),
+                generation: s_a.unwrap(),
+                result: Ok(false),
+            },
+        );
+
+        // Start bypass write on sess-a.
+        let write_effects = permissions_command(&mut state, "session off");
+        let write_gen = write_effects
+            .iter()
+            .find_map(|effect| match effect {
+                AppEffect::SetSessionOff {
+                    session_id,
+                    generation,
+                    off: true,
+                } if session_id == "sess-a" => Some(*generation),
+                _ => None,
+            })
+            .expect("SetSessionOff");
+
+        // Away to sess-b, back to sess-a, away to sess-b again before write settles.
+        let _ = opened_session(&mut state, dummy_opened("sess-b"), None);
+        let return_a = opened_session(&mut state, dummy_opened("sess-a"), None);
+        assert_eq!(
+            read_gens_from(&return_a).1,
+            None,
+            "returning to sess-a with an unsettled write must not send ReadSessionOff"
+        );
+        let _ = opened_session(&mut state, dummy_opened("sess-b"), None);
+
+        // Now settle the write while sess-a is retained again.
+        let _ = update(
+            &mut state,
+            AppMessage::PermissionsReply {
+                profile: "default".into(),
+                epoch,
+                input: PermissionsInput::SessionOffSet {
+                    session_id: "sess-a".into(),
+                    generation: write_gen,
+                    sent: true,
+                    result: Ok(true),
+                },
+            },
+        );
+        let key_a = RowKey {
+            profile: "default".into(),
+            session_id: "sess-a".into(),
+        };
+        assert_eq!(
+            state
+                .retained_sessions
+                .get(&key_a)
+                .unwrap()
+                .state
+                .safety_log()
+                .confirmed_approvals_off(),
+            Some(ApprovalsOffSource::Session)
+        );
+
+        // A subsequent background command on sess-a gets both the receipt line and log entry.
+        let _ = link_event(
+            &mut state,
+            inbound_terminal_complete("sess-a", 1, 1, "cmd-after-revisit"),
+        );
+        let retained_a = state.retained_sessions.get(&key_a).unwrap();
+        assert_eq!(
+            tool_provenance(&retained_a.state, "cmd-after-revisit").as_deref(),
+            Some("Approvals off (this session)")
+        );
+        let log = retained_a.state.permissions_log();
+        assert!(log.contains("cmd-after-revisit"), "log={log}");
+        assert!(log.contains("Approvals off (this session)"), "log={log}");
+    }
+
+    #[test]
+    fn write_settles_on_owner_after_return_and_unreadable_read() {
+        let mut state = AppState::new("perm-return-unreadable");
+        state.profile = "default".into();
+        let epoch = state.permissions_epoch;
+
+        let open_a = opened_session(&mut state, dummy_opened("sess-a"), None);
+        let (p_a, s_a) = read_gens_from(&open_a);
+        let _ = permissions(
+            &mut state,
+            PermissionsInput::ProfileModeRead {
+                generation: p_a.unwrap(),
+                result: Ok(ApprovalMode::Manual),
+            },
+        );
+        let _ = permissions(
+            &mut state,
+            PermissionsInput::SessionOffRead {
+                session_id: "sess-a".into(),
+                generation: s_a.unwrap(),
+                result: Ok(false),
+            },
+        );
+
+        let write_effects = permissions_command(&mut state, "session off");
+        let write_gen = write_effects
+            .iter()
+            .find_map(|effect| match effect {
+                AppEffect::SetSessionOff {
+                    session_id,
+                    generation,
+                    off: true,
+                } if session_id == "sess-a" => Some(*generation),
+                _ => None,
+            })
+            .expect("SetSessionOff");
+
+        // Switch away to sess-b, then return to sess-a.
+        let _ = opened_session(&mut state, dummy_opened("sess-b"), None);
+        let return_a = opened_session(&mut state, dummy_opened("sess-a"), None);
+        let (prof_gen, sess_read_gen) = read_gens_from(&return_a);
+        assert_eq!(sess_read_gen, None);
+
+        // Deliver an unreadable profile read (and a stray unreadable session read) before the write settles.
+        if let Some(generation) = prof_gen {
+            let _ = update(
+                &mut state,
+                AppMessage::PermissionsReply {
+                    profile: "default".into(),
+                    epoch,
+                    input: PermissionsInput::ProfileModeRead {
+                        generation,
+                        result: Err(PermissionsFailure::Unreadable),
+                    },
+                },
+            );
+        }
+        let _ = update(
+            &mut state,
+            AppMessage::PermissionsReply {
+                profile: "default".into(),
+                epoch,
+                input: PermissionsInput::SessionOffRead {
+                    session_id: "sess-a".into(),
+                    generation: write_gen + 10,
+                    result: Err(PermissionsFailure::Unreadable),
+                },
+            },
+        );
+
+        // Now deliver the settled write on foreground sess-a.
+        let _ = update(
+            &mut state,
+            AppMessage::PermissionsReply {
+                profile: "default".into(),
+                epoch,
+                input: PermissionsInput::SessionOffSet {
+                    session_id: "sess-a".into(),
+                    generation: write_gen,
+                    sent: true,
+                    result: Ok(true),
+                },
+            },
+        );
+        assert_eq!(
+            state
+                .opened
+                .as_ref()
+                .unwrap()
+                .state
+                .safety_log()
+                .confirmed_approvals_off(),
+            Some(ApprovalsOffSource::Session)
+        );
+
+        let _ = link_event(
+            &mut state,
+            inbound_terminal_complete("sess-a", 1, 1, "cmd-settled-front"),
+        );
+        let opened = state.opened.as_ref().unwrap();
+        assert_eq!(
+            tool_provenance(&opened.state, "cmd-settled-front").as_deref(),
+            Some("Approvals off (this session)")
+        );
+        assert!(opened.state.permissions_log().contains("cmd-settled-front"));
+    }
+
+    #[test]
+    fn first_read_settling_after_switch_reaches_retained() {
+        let mut state = AppState::new("perm-first-read-retained");
+        state.profile = "default".into();
+        let epoch = state.permissions_epoch;
+
+        let open_a = opened_session(&mut state, dummy_opened("sess-a"), None);
+        let (_, read_gen_a) = read_gens_from(&open_a);
+        let read_gen_a = read_gen_a.expect("initial session read for sess-a");
+
+        // Switch to sess-b before sess-a's first read settles.
+        let _ = opened_session(&mut state, dummy_opened("sess-b"), None);
+
+        // First read settles for retained sess-a with Ok(true).
+        let _ = update(
+            &mut state,
+            AppMessage::PermissionsReply {
+                profile: "default".into(),
+                epoch,
+                input: PermissionsInput::SessionOffRead {
+                    session_id: "sess-a".into(),
+                    generation: read_gen_a,
+                    result: Ok(true),
+                },
+            },
+        );
+        let key_a = RowKey {
+            profile: "default".into(),
+            session_id: "sess-a".into(),
+        };
+        assert_eq!(
+            state
+                .retained_sessions
+                .get(&key_a)
+                .unwrap()
+                .state
+                .safety_log()
+                .confirmed_approvals_off(),
+            Some(ApprovalsOffSource::Session)
+        );
+        assert_eq!(
+            state
+                .opened
+                .as_ref()
+                .unwrap()
+                .state
+                .safety_log()
+                .confirmed_approvals_off(),
+            None
+        );
+
+        let _ = link_event(
+            &mut state,
+            inbound_terminal_complete("sess-a", 1, 1, "cmd-bg-read"),
+        );
+        assert_eq!(
+            tool_provenance(
+                &state.retained_sessions.get(&key_a).unwrap().state,
+                "cmd-bg-read"
+            )
+            .as_deref(),
+            Some("Approvals off (this session)")
+        );
+    }
+
+    #[test]
+    fn profile_switch_retires_retained_readings() {
+        let mut state = AppState::new("perm-profile-retires");
+        state.profile = "profile-a".into();
+        let epoch_a = state.permissions_epoch;
+
+        let open_a = opened_session(&mut state, dummy_opened("sess-a"), None);
+        let (p_a, s_a) = read_gens_from(&open_a);
+        let _ = permissions(
+            &mut state,
+            PermissionsInput::ProfileModeRead {
+                generation: p_a.unwrap(),
+                result: Ok(ApprovalMode::Off),
+            },
+        );
+        let _ = permissions(
+            &mut state,
+            PermissionsInput::SessionOffRead {
+                session_id: "sess-a".into(),
+                generation: s_a.unwrap(),
+                result: Ok(true),
+            },
+        );
+        let open_b = opened_session(&mut state, dummy_opened("sess-b"), None);
+        let (p_b, s_b) = read_gens_from(&open_b);
+        let _ = permissions(
+            &mut state,
+            PermissionsInput::ProfileModeRead {
+                generation: p_b.unwrap(),
+                result: Ok(ApprovalMode::Off),
+            },
+        );
+        let _ = permissions(
+            &mut state,
+            PermissionsInput::SessionOffRead {
+                session_id: "sess-b".into(),
+                generation: s_b.unwrap(),
+                result: Ok(false),
+            },
+        );
+
+        let key_a = RowKey {
+            profile: "profile-a".into(),
+            session_id: "sess-a".into(),
+        };
+        assert_eq!(
+            state
+                .retained_sessions
+                .get(&key_a)
+                .unwrap()
+                .state
+                .safety_log()
+                .confirmed_approvals_off(),
+            Some(ApprovalsOffSource::ProfileAndSession)
+        );
+        assert_eq!(
+            state
+                .opened
+                .as_ref()
+                .unwrap()
+                .state
+                .safety_log()
+                .confirmed_approvals_off(),
+            Some(ApprovalsOffSource::Profile)
+        );
+
+        // Switching to profile-b retires every foreground and retained reading.
+        replace_permissions_for_profile(&mut state, "profile-b".into());
+        state.profile = "profile-b".into();
+        assert_ne!(state.permissions_epoch, epoch_a);
+        assert_eq!(
+            state
+                .retained_sessions
+                .get(&key_a)
+                .unwrap()
+                .state
+                .safety_log()
+                .confirmed_approvals_off(),
+            None
+        );
+        assert_eq!(
+            state
+                .opened
+                .as_ref()
+                .unwrap()
+                .state
+                .safety_log()
+                .confirmed_approvals_off(),
+            None
+        );
+
+        // Old-epoch replies from profile-a cannot repopulate retained readings.
+        let _ = update(
+            &mut state,
+            AppMessage::PermissionsReply {
+                profile: "profile-a".into(),
+                epoch: epoch_a,
+                input: PermissionsInput::ProfileModeRead {
+                    generation: p_b.unwrap(),
+                    result: Ok(ApprovalMode::Off),
+                },
+            },
+        );
+        assert_eq!(
+            state
+                .retained_sessions
+                .get(&key_a)
+                .unwrap()
+                .state
+                .safety_log()
+                .confirmed_approvals_off(),
+            None
         );
     }
 }

@@ -121,6 +121,7 @@ pub async fn switch_foreground(app: &mut AppState, target: RowKey) -> SwitchOutc
         ..
     } = connection;
     let service = SessionService::with_client(&app.launch_id, link.client())
+        .with_reclaim_fence(link.reclaim_fence())
         .with_create_defaults(&profile_name, &describe.session_create.parameters);
     let opened = match service
         .open(SessionRequest::ById {
@@ -142,6 +143,7 @@ pub async fn switch_foreground(app: &mut AppState, target: RowKey) -> SwitchOutc
     app.service = Some(service);
     app.link = Some(link);
     app.profile = profile_name;
+    app.switched_profile_id = Some(describe.profile_id.clone());
     forward_events(app, inbound);
     SwitchOutcome::Switched { notice }
 }
@@ -194,6 +196,7 @@ pub async fn start_in_profile(
         ..
     } = connection;
     let service = SessionService::with_client(&app.launch_id, link.client())
+        .with_reclaim_fence(link.reclaim_fence())
         .with_create_defaults(&profile_name, &describe.session_create.parameters);
     let request = super::launch::NewSession {
         request_id: super::launch::new_request_id(),
@@ -225,6 +228,7 @@ pub async fn start_in_profile(
     app.service = Some(service);
     app.link = Some(link);
     app.profile = profile_name;
+    app.switched_profile_id = Some(describe.profile_id.clone());
     forward_events(app, inbound);
     SwitchOutcome::Switched { notice }
 }

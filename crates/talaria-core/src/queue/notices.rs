@@ -30,6 +30,10 @@ pub(crate) const REMOVAL_UNCONFIRMED: &str =
     "Hermes did not confirm the removal. The prompt is still queued.";
 pub(crate) const DISCARD_UNCONFIRMED: &str =
     "Hermes did not confirm the discard. Press d to try again.";
+pub(crate) const RESUME_UNSUPPORTED: &str =
+    "This Hermes gateway does not support resuming a held queue. Upgrade Hermes to resume it.";
+pub(crate) const RESUME_UNCONFIRMED: &str =
+    "Hermes did not confirm resuming the queue. Press r to try again.";
 pub(crate) const REMOVAL_TOO_LATE: &str = "That prompt had already started, so it was not removed.";
 pub(crate) const NOTHING_QUEUED: &str = "Nothing is queued.";
 pub(crate) const VOICE_ENDED: &str = "Voice chat ended; nothing was sent.";
@@ -47,11 +51,12 @@ pub(crate) const STEER_SENT_SUFFIX: &str = " · sent; the agent reads it after i
 /// [`QueueAction::Submit`] always maps to none.
 #[must_use]
 pub fn refusal_notice(action: QueueAction, reason: &str) -> Option<&'static str> {
-    use QueueAction::{Edit, Move, Remove, SendNow, Steer, SteerText, Submit};
+    use QueueAction::{Edit, Move, Remove, Resume, SendNow, Steer, SteerText, Submit};
     if action == Submit {
         return None;
     }
     match (reason, action) {
+        ("unknown_method" | "unsupported_control", Resume) => Some(RESUME_UNSUPPORTED),
         ("permission_denied", _) => Some("Hermes does not let this client change that prompt."),
         ("queue_full", Edit) => Some(
             "Hermes holds at most 32 queued prompts, so the edit could not be saved. Your edited text is still in the composer.",

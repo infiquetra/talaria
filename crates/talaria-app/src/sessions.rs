@@ -7,6 +7,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use hermes_client::Client;
+use hermes_client::liveness::ReclaimFence;
 use hermes_client::replay::{Cursor, ReplayGap};
 use hermes_client::rpc::{CallError, CallOptions};
 use hermes_contract::schemas::{AdmissionStatus, CanonicalSnapshot};
@@ -148,6 +149,7 @@ pub struct SessionService {
     launch_id: String,
     client: Option<Client>,
     create_defaults: Option<(String, crate::models::OfferedCreateKeys)>,
+    reclaim_fence: ReclaimFence,
 }
 
 impl SessionService {
@@ -158,6 +160,7 @@ impl SessionService {
             launch_id: launch_id.into(),
             client: None,
             create_defaults: None,
+            reclaim_fence: ReclaimFence::default(),
         }
     }
 
@@ -168,7 +171,22 @@ impl SessionService {
             launch_id: launch_id.into(),
             client: Some(client),
             create_defaults: None,
+            reclaim_fence: ReclaimFence::default(),
         }
+    }
+
+    /// Share the link's reclaim fence so sends refuse reclaimed sessions before crossing the wire
+    /// and explicit resumes lift only reclaims already seen when issued.
+    #[must_use]
+    pub fn with_reclaim_fence(mut self, fence: ReclaimFence) -> Self {
+        self.reclaim_fence = fence;
+        self
+    }
+
+    /// The reclaim fence attached to this service (or a detached fence).
+    #[must_use]
+    pub fn reclaim_fence(&self) -> ReclaimFence {
+        self.reclaim_fence.clone()
     }
 
     #[must_use]
@@ -205,8 +223,11 @@ impl SessionService {
             .await
     }
 
-    async fn snapshot(&self, method: &str, params: Value) -> Result<OpenedSession, OpenError> {
-        let value = self.call(method, params, None).await.map_err(open_error)?;
+    async fn snapshot(&self, params: Value) -> Result<OpenedSession, OpenError> {
+        let value = self
+            .call("session.resume", params, None)
+            .await
+            .map_err(open_error)?;
         snapshot_from(value)
     }
 
@@ -270,11 +291,13 @@ impl SessionService {
         match request {
             SessionRequest::New(new) => self.create(&new).await,
             SessionRequest::Latest { workspace } => {
-                let opened = self
-                    .snapshot("session.resume", resume_params_latest(&workspace))
-                    .await?;
+                let mark = self.reclaim_fence.mark();
+                let opened = self.snapshot(resume_params_latest(&workspace)).await?;
                 match belongs(opened.info.cwd.as_deref(), &workspace) {
-                    Belongs::Yes => Ok(opened),
+                    Belongs::Yes => {
+                        self.reclaim_fence.lift(&opened.session_id, mark);
+                        Ok(opened)
+                    }
                     outcome => {
                         let _ = self.detach(&opened).await;
                         Err(match outcome {
@@ -287,10 +310,11 @@ impl SessionService {
                 }
             }
             SessionRequest::ById { session_id } => {
-                let opened = self
-                    .snapshot("session.resume", resume_params_id(&session_id))
-                    .await?;
-                accept_requested_session(opened, &session_id)
+                let mark = self.reclaim_fence.mark();
+                let opened = self.snapshot(resume_params_id(&session_id)).await?;
+                let opened = accept_requested_session(opened, &session_id)?;
+                self.reclaim_fence.lift(&opened.session_id, mark);
+                Ok(opened)
             }
             SessionRequest::Pick => Err(OpenError::Link(
                 "a session must be chosen from the list first".to_string(),
@@ -339,6 +363,14 @@ impl SessionService {
                 submission_id,
                 attachments,
             } => {
+                if self.reclaim_fence.is_fenced(session_id.as_str()) {
+                    return (
+                        ExecuteOutcome::Refused {
+                            reason: "session_reclaimed".to_string(),
+                        },
+                        None,
+                    );
+                }
                 let params = submit_frame(session_id.as_str(), &text, &submission_id, &attachments);
                 match self.call("prompt.submit", params, None).await {
                     Ok(reply) if reply.get("voice_stopped") == Some(&Value::Bool(true)) => {
@@ -380,6 +412,7 @@ impl SessionService {
             | Effect::SteerQueued { .. }
             | Effect::Steer { .. }
             | Effect::ResolveUnknown { .. }
+            | Effect::ResumeQueue { .. }
             | Effect::Background(_) => {
                 return (
                     ExecuteOutcome::Refused {
@@ -407,11 +440,14 @@ impl SessionService {
         (outcome, receipt)
     }
 
-    /// After a replay gap: resume the session again for a fresh snapshot.
+    /// Automatic replay repair never authorizes input after a reclaim.
     pub async fn recover(&self, gap: ReplayGap) -> Result<OpenedSession, OpenError> {
-        let opened = self
-            .snapshot("session.resume", resume_params_id(&gap.session_id))
-            .await?;
+        if self.reclaim_fence.is_fenced(&gap.session_id) {
+            return Err(OpenError::Refused {
+                reason: "session_reclaimed".into(),
+            });
+        }
+        let opened = self.snapshot(resume_params_id(&gap.session_id)).await?;
         accept_requested_session(opened, &gap.session_id)
     }
 

@@ -117,6 +117,11 @@ pub enum Effect {
         /// Generation stored on that row.
         execution_generation: i64,
     },
+    /// `prompt.resume_queue`. Release a held queue without resubmitting any prompt.
+    ResumeQueue {
+        /// Target session.
+        session_id: SessionId,
+    },
     /// A background-process or detached-task follow-up.
     Background(BackgroundEffect),
 }

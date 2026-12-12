@@ -135,6 +135,12 @@ pub fn format_compact_permanent_lines(
         if prefix_cols + display_cols(&one_row_plain) <= width {
             return vec![format!("{prefix}{one_row_plain}")];
         }
+        if prefix.starts_with('›') {
+            let marked = format!("› {one_row_plain}");
+            if display_cols(&marked) <= width {
+                return vec![marked];
+            }
+        }
         if display_cols(&number) + display_cols(&one_row_plain) <= width {
             return vec![format!("{number}{one_row_plain}")];
         }

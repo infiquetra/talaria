@@ -285,6 +285,24 @@ fn two_zone_content_covers_local_remote_zero_providers_fleet_and_sanitization() 
         Some(Color::Rgb(0xff, 0xaa, 0x00))
     );
 
+    // 3b. Unknown provider count (None, e.g. partial catalogue) avoids the zero-provider warning
+    //     and keeps `/resume` primary instead of `/providers`.
+    let unknown_providers_cockpit = StartupCockpit {
+        authenticated_providers: None,
+        ..sample_local_cockpit()
+    };
+    let unknown_providers = ConversationStart::from_views(&views)
+        .with_terminal_rows(30)
+        .with_cockpit(unknown_providers_cockpit);
+    let (_, rows) = render_rows(&unknown_providers, 100, 7);
+    let text = rows.join("\n");
+    assert!(!text.contains("no provider configured"), "{text}");
+    assert!(
+        rows[3].contains("/resume"),
+        "unknown provider count should keep /resume primary:\n{text}"
+    );
+    assert!(!text.contains("/providers"), "{text}");
+
     // 4. Waiting / working fleet sessions -> `/fleet` primary callout with attention token.
     let fleet_cockpit = StartupCockpit {
         fleet_waiting: 2,
@@ -632,5 +650,184 @@ fn workspace_mode_honors_adaptive_breakpoints_and_off_setting() {
     assert!(
         !off.contains("Talaria") && !off.contains("/resume"),
         "{off}"
+    );
+}
+
+#[test]
+fn workspace_startup_notice_stays_above_cockpit_and_connecting_does_not_shift_title() {
+    use ratatui::text::Line;
+    use talaria_core::session::{Cell, CellId, UserCell};
+    use talaria_tui::pager::TranscriptEntry;
+
+    let views = theme_views(BorderPreset::Rounded, ColorDepth::TrueColor);
+    let footer_section = PlainTextSection::new("composer");
+    let footer = LiveView {
+        sections: vec![&footer_section],
+    };
+
+    // Frame 1 (Connecting) and Frame 2 (Connected) in 100x29 workspace with identical footer
+    // height must draw the cockpit title on the exact same row (zero 1-row attach jump).
+    let connecting_cockpit = StartupCockpit {
+        talaria_version: Some("0.9.5".to_owned()),
+        link: CockpitLink::Connecting,
+        target: CockpitTarget::Local,
+        profile: Some("default".to_owned()),
+        ..StartupCockpit::default()
+    };
+    let connected_cockpit = sample_local_cockpit();
+    let empty_view = WorkspaceView {
+        entries: &[],
+        details: Details::Expanded,
+        panel: PanelVisibility::Docked,
+        checklist: None,
+        checklist_expanded: false,
+        menu: MenuState::hidden(),
+        footer: &footer,
+        work: None,
+    };
+
+    let render_at = |view: &WorkspaceView<'_>, cockpit: &StartupCockpit| {
+        let mut buf = Buffer::empty(Rect::new(0, 0, 100, 29));
+        Workspace::default().draw_with_cockpit(
+            view,
+            buf.area,
+            &mut buf,
+            &PlainCellLines,
+            &talaria_tui::checklist::ChecklistStyle::default(),
+            None,
+            None,
+            &views,
+            Some(cockpit),
+            StartupDensity::Full,
+        );
+        (0..29).map(|y| row_text(&buf, y)).collect::<Vec<_>>()
+    };
+
+    let rows_connecting = render_at(&empty_view, &connecting_cockpit);
+    let rows_connected = render_at(&empty_view, &connected_cockpit);
+    let title_connecting = rows_connecting
+        .iter()
+        .position(|row| row.contains("Talaria v0.9.5"))
+        .expect("connecting title row");
+    let title_connected = rows_connected
+        .iter()
+        .position(|row| row.contains("Talaria v0.9.5"))
+        .expect("connected title row");
+    assert_eq!(
+        title_connecting, title_connected,
+        "workspace cockpit shifted on attach: connecting row {title_connecting} vs connected row {title_connected}"
+    );
+    assert_eq!(
+        rows_connecting
+            .iter()
+            .filter(|row| row.contains("Connecting to Hermes"))
+            .count(),
+        1,
+        "connecting banner must appear once inside the cockpit: {rows_connecting:?}"
+    );
+
+    // A startup config notice rendered as TranscriptEntry::Lines stays visible above the cockpit.
+    let notice_lines = vec![Line::from(
+        "warning: unknown [ui] startup_header value; using full",
+    )];
+    let with_notice = WorkspaceView {
+        entries: &[TranscriptEntry::Lines(&notice_lines)],
+        details: Details::Expanded,
+        panel: PanelVisibility::Docked,
+        checklist: None,
+        checklist_expanded: false,
+        menu: MenuState::hidden(),
+        footer: &footer,
+        work: None,
+    };
+    let rows_notice = render_at(&with_notice, &connected_cockpit);
+    let notice_row = rows_notice
+        .iter()
+        .position(|row| row.contains("unknown [ui] startup_header"))
+        .expect("startup notice row");
+    let cockpit_row = rows_notice
+        .iter()
+        .position(|row| row.contains("Talaria v0.9.5"))
+        .expect("cockpit must stay visible below startup notice");
+    assert!(
+        notice_row < cockpit_row,
+        "startup notice (row {notice_row}) must appear above cockpit (row {cockpit_row})"
+    );
+
+    // Once a real user turn cell exists, the cockpit is suppressed.
+    let user_cell = Cell::User(UserCell {
+        id: CellId::new(1),
+        text: "Hello".to_owned(),
+        expanded_paste: None,
+    });
+    let with_turn = WorkspaceView {
+        entries: &[
+            TranscriptEntry::Lines(&notice_lines),
+            TranscriptEntry::Cell(&user_cell),
+        ],
+        details: Details::Expanded,
+        panel: PanelVisibility::Docked,
+        checklist: None,
+        checklist_expanded: false,
+        menu: MenuState::hidden(),
+        footer: &footer,
+        work: None,
+    };
+    let rows_turn = render_at(&with_turn, &connected_cockpit);
+    assert!(
+        !rows_turn.iter().any(|row| row.contains("Talaria v0.9.5")),
+        "cockpit must hide once a user turn exists: {rows_turn:?}"
+    );
+}
+
+#[test]
+fn overriding_workspace_empty_recolors_cockpit_muted_text() {
+    let mut elements = BTreeMap::new();
+    elements.insert(
+        "workspace.empty".to_owned(),
+        StyleFields {
+            fg: Some(ColorValue::Rgb(0x44, 0xdd, 0x88)),
+            ..StyleFields::default()
+        },
+    );
+    let file = ThemeFile {
+        name: Some("muted-override-fixture".to_owned()),
+        extends: Base::Dark,
+        follow_hermes_skin: false,
+        palette: BTreeMap::new(),
+        roles: BTreeMap::new(),
+        elements,
+        chrome: Chrome::default(),
+    };
+    let inputs = ThemeInputs {
+        skin: None,
+        skipped: &[],
+        follow_hermes_skin: false,
+        polarity: (Polarity::Dark, PolaritySource::Config),
+        depth: (ColorDepth::TrueColor, DepthSource::Config),
+        motion: (Motion::Full, MotionSource::Default),
+        terminal: TerminalColors::default(),
+    };
+    let views = theme::resolve_with_theme_file(&inputs, Some(&file))
+        .theme
+        .views;
+    let start = ConversationStart::from_views(&views)
+        .with_density(StartupDensity::Full)
+        .with_terminal_rows(30)
+        .with_cockpit(sample_local_cockpit());
+    let (buf, rows) = render_rows(&start, 80, start.height(80));
+    let muted_row = rows
+        .iter()
+        .position(|row| row.contains("Resume a session"))
+        .expect("muted action description row");
+    let byte_pos = rows[muted_row]
+        .find("Resume a session")
+        .expect("muted action column");
+    let col = rows[muted_row][..byte_pos].chars().count() as u16;
+    assert_eq!(
+        buf[(col, muted_row as u16)].fg,
+        Color::Rgb(0x44, 0xdd, 0x88),
+        "overriding workspace.empty must recolor cockpit muted descriptions (row={:?}, col={col})",
+        rows[muted_row]
     );
 }

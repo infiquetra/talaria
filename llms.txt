@@ -1,15 +1,18 @@
 # Talaria
 
-A public terminal client for the Hermes gateway, being rewritten in Rust.
+A public Rust terminal client for the Hermes gateway.
 
 ## Read first
-
-- [README](README.md): status, workspace layout and checks.
-- [Agent guidance](AGENTS.md): architecture and contribution rules.
-- [Handoff](docs/handoff/2026-10-22-next-steps/README.md): rewrite direction.
-- [Engineering journal](docs/engineering-journal/): durable project knowledge.
 
 - [Guide](docs/guide.md)
 - [Keybindings](docs/keybindings.md)
 - [Configuration](docs/configuration.md)
+- [Hermes compatibility](docs/compatibility.md)
 - [Migrating from 0.6.5](docs/migrating-from-0.6.5.md)
+
+## For contributors
+
+- [README](README.md): workspace layout and checks.
+- [Agent guidance](AGENTS.md): architecture and contribution rules.
+- [Handoff](docs/handoff/2026-10-22-next-steps/README.md): original Rust rewrite plan.
+- [Engineering journal](docs/engineering-journal/): project decisions and lessons.

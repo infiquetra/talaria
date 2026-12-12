@@ -288,6 +288,14 @@ pub struct PromptStack {
     corrections: bool,
     /// Corrections the application is carrying, by approval.
     pending: Vec<CorrectionView>,
+    /// True when the latest draw could not visibly render all safety-critical approval elements
+    /// (the selected choice, the permanent persistence warning when offered, and any active note
+    /// or correction input). Gates Enter and digit confirmation until a draw can show them.
+    approval_confirm_blocked: Cell<bool>,
+    /// Row budget used by the latest compact approval render (`None` when unrendered or when the
+    /// full non-compact card fit), so toggling the note editor without a larger redraw cannot
+    /// confirm an unrendered input line.
+    approval_compact_budget: Cell<Option<usize>>,
 }
 
 /// The fields that decide whether the top card is still the same prompt.
@@ -358,7 +366,83 @@ impl PromptStack {
             refocus: false,
             corrections: false,
             pending: Vec::new(),
+            approval_confirm_blocked: Cell::new(false),
+            approval_compact_budget: Cell::new(None),
         }
+    }
+
+    /// Record whether the latest draw pass could visibly show the active approval card's
+    /// safety-critical elements. Calling with `true` (for example when the overlay is too small
+    /// or the peek panel had zero card rows) gates approval confirmation until a subsequent draw
+    /// succeeds.
+    pub(crate) fn set_approval_confirm_blocked(&self, blocked: bool) {
+        self.approval_confirm_blocked.set(blocked);
+        if blocked {
+            self.approval_compact_budget.set(Some(0));
+        }
+    }
+
+    /// Minimum vertical rows required to display the active approval card's safety-critical
+    /// elements simultaneously: the permanent persistence warning (when `always` is offered),
+    /// the highlighted choice (if distinct), and the active note or correction input.
+    pub(crate) fn approval_min_rows(&self) -> usize {
+        let Some(card) = self.cards.first() else {
+            return 0;
+        };
+        let Content::Prompt(cell) = &card.content else {
+            return 0;
+        };
+        if cell.kind != PromptKind::Approval {
+            return 0;
+        }
+        let choices = shown_approval_choices(&cell.choices);
+        let selected_choice = (!card.approval_unselected).then_some(card.selected);
+        let permanent_idx = choices
+            .iter()
+            .position(|wire| approval::is_permanent_choice(wire));
+        let has_permanent = permanent_idx.is_some();
+        let needs_separate_selected = selected_choice.is_some_and(|sel| Some(sel) != permanent_idx);
+        let needs_input = card.field || !card.text.is_empty() || card.correcting;
+        let base = usize::from(has_permanent)
+            + usize::from(needs_separate_selected)
+            + usize::from(needs_input);
+        base.max(usize::from(!choices.is_empty()))
+    }
+
+    /// Stable row floor reserved by fleet layout for an active approval card.
+    ///
+    /// Keeps at least 2 rows whenever the permanent choice (`always`) is offered (plus 1 when the
+    /// note editor is open or carries text) so moving selection across choices does not shift
+    /// surrounding fleet chrome or starve the selected choice, warning, or note editor.
+    pub(crate) fn approval_reserved_rows(&self) -> usize {
+        let Some(card) = self.cards.first() else {
+            return 0;
+        };
+        let Content::Prompt(cell) = &card.content else {
+            return 0;
+        };
+        if cell.kind != PromptKind::Approval {
+            return 0;
+        }
+        let choices = shown_approval_choices(&cell.choices);
+        let has_permanent = choices
+            .iter()
+            .any(|wire| approval::is_permanent_choice(wire));
+        let needs_note = card.field || !card.text.is_empty();
+        if has_permanent {
+            2 + usize::from(needs_note)
+        } else {
+            usize::from(!choices.is_empty()) + usize::from(needs_note)
+        }
+    }
+
+    fn approval_confirm_is_blocked(&self) -> bool {
+        if self.approval_confirm_blocked.get() {
+            return true;
+        }
+        self.approval_compact_budget
+            .get()
+            .is_some_and(|budget| budget < self.approval_min_rows())
     }
 
     /// Follow the application's session `source_epoch`. When the epoch changes (initial open,
@@ -750,6 +834,10 @@ impl PromptStack {
         self.cards.extend(usage_limit);
         let new_first = self.cards.first().map(|card| card.id.clone());
         let new_top = self.cards.first().map(|card| card.content.clone());
+        if old_first != new_first {
+            self.approval_confirm_blocked.set(false);
+            self.approval_compact_budget.set(None);
+        }
         let content_changed = old_first.is_some()
             && old_first == new_first
             && match (&old_top, &new_top) {
@@ -891,6 +979,7 @@ impl PromptStack {
         if key.mods.ctrl || key.mods.alt || key.mods.super_key || key.mods.other {
             return result;
         }
+        let confirm_blocked = self.approval_confirm_is_blocked();
         let card = &mut self.cards[0];
         let intent = match &card.content {
             Content::UsageLimit(limit) => match key.code {
@@ -950,6 +1039,10 @@ impl PromptStack {
                             card.close_correction();
                             None
                         }
+                        KeyCode::Enter if confirm_blocked => {
+                            result = blocked_approval_outcome();
+                            None
+                        }
                         KeyCode::Enter => {
                             let text = card.correction.trim().to_owned();
                             if text.is_empty() {
@@ -978,6 +1071,10 @@ impl PromptStack {
                             if !(key.mods.shift && key.code == KeyCode::Tab) =>
                         {
                             card.field = false;
+                            None
+                        }
+                        KeyCode::Enter if confirm_blocked => {
+                            result = blocked_approval_outcome();
                             None
                         }
                         KeyCode::Enter if !card.approval_unselected => choices
@@ -1041,10 +1138,18 @@ impl PromptStack {
                             card.field = true;
                             None
                         }
+                        KeyCode::Enter if confirm_blocked => {
+                            result = blocked_approval_outcome();
+                            None
+                        }
                         KeyCode::Enter if !card.approval_unselected => choices
                             .get(card.selected)
                             .cloned()
                             .and_then(|value| card.answer(value)),
+                        KeyCode::Char('1'..='9') if confirm_blocked => {
+                            result = blocked_approval_outcome();
+                            None
+                        }
                         KeyCode::Char(ch @ '1'..='9') => choices
                             .get(ch as usize - '1' as usize)
                             .cloned()
@@ -1115,8 +1220,19 @@ impl PromptStack {
         self.stopping.clear();
     }
 
+    /// Check for a card without starting a new draw, for example when routing keys.
+    pub fn has_cards(&self) -> bool {
+        !self.cards.is_empty()
+    }
+
+    /// Build the card for this frame. Both layouts skip rendering zero-height sections,
+    /// so only a render that shows the required rows can enable approval confirmation.
     pub fn section(&self) -> Option<PromptSection<'_>> {
-        (!self.cards.is_empty()).then(|| PromptSection {
+        let card = self.cards.first()?;
+        if matches!(&card.content, Content::Prompt(cell) if cell.kind == PromptKind::Approval) {
+            self.set_approval_confirm_blocked(true);
+        }
+        Some(PromptSection {
             stack: self,
             views: ViewStyles::default(),
             pane: OnceCell::new(),
@@ -1141,27 +1257,31 @@ impl PromptStack {
         let hint = match &card.content {
             Content::Connection(_) => "↑↓ choose · Enter confirm".into(),
             _ if card.masked() => "Type value · Enter send".into(),
-            Content::Prompt(cell) if cell.kind == PromptKind::Approval && card.field => {
-                if card.approval_unselected {
-                    "Tab choices · select before sending".into()
-                } else {
-                    "Enter send with note · Tab choices".into()
-                }
-            }
             Content::Prompt(cell) if cell.kind == PromptKind::Approval => {
-                let count = shown_approval_choices(&cell.choices).len();
-                if card.approval_unselected {
-                    if count > 1 {
-                        format!("↑↓ select · 1–{count} choose · Tab note")
-                    } else if count == 1 {
-                        "↑↓ select · 1 choose · Tab note".into()
+                if self.approval_confirm_is_blocked() {
+                    "Resize to confirm".into()
+                } else if card.field {
+                    if card.approval_unselected {
+                        "Tab choices · select before sending".into()
                     } else {
-                        "Tab note".into()
+                        "Enter send with note · Tab choices".into()
                     }
-                } else if count > 1 {
-                    format!("Enter confirm · 1–{count} choose · Tab note")
                 } else {
-                    "Enter confirm · Tab note".into()
+                    let choices = shown_approval_choices(&cell.choices);
+                    let count = choices.len();
+                    if card.approval_unselected {
+                        if count > 1 {
+                            format!("↑↓ select · 1–{count} choose · Tab note")
+                        } else if count == 1 {
+                            "↑↓ select · 1 choose · Tab note".into()
+                        } else {
+                            "Tab note".into()
+                        }
+                    } else if count > 1 {
+                        format!("Enter confirm · 1–{count} choose · Tab note")
+                    } else {
+                        "Enter confirm · Tab note".into()
+                    }
                 }
             }
             Content::Prompt(cell) if cell.kind == PromptKind::Clarify => {
@@ -1611,19 +1731,28 @@ impl PromptSection<'_> {
                         add_field(rows, "tell Hermes: ", &card.correction, width);
                     });
                 }
+                let offers_deny = choices.contains(&"deny");
+                let esc_hint = if offers_deny { "Esc deny" } else { "Esc close" };
+                let ctrl_c_hint = if offers_deny {
+                    "Ctrl+C deny and stop"
+                } else {
+                    "Ctrl+C stop"
+                };
                 if !correction_row {
                     if card.approval_unselected {
                         if choices.len() == 1 {
-                            "↑/↓ select · 1 choose · Tab note · Esc close · Ctrl+C stop".into()
+                            format!("↑/↓ select · 1 choose · Tab note · {esc_hint} · {ctrl_c_hint}")
                         } else {
                             format!(
-                                "↑/↓ select · 1-{} choose · Tab note · Esc close · Ctrl+C stop",
+                                "↑/↓ select · 1-{} choose · Tab note · {esc_hint} · {ctrl_c_hint}",
                                 choices.len()
                             )
                         }
+                    } else if choices.len() == 1 {
+                        format!("1 choose · Enter confirm · {esc_hint} · Tab note · {ctrl_c_hint}")
                     } else {
                         format!(
-                            "1-{} choose · Enter confirm · Esc deny · Tab note · Ctrl+C deny and stop",
+                            "1-{} choose · Enter confirm · {esc_hint} · Tab note · {ctrl_c_hint}",
                             choices.len()
                         )
                     }
@@ -1712,12 +1841,10 @@ impl PromptSection<'_> {
     /// available vertical `budget` (such as a `40×10` or `40×11` fleet peek).
     ///
     /// Reserves visible rows for the permanent choice (`Always allow` and `(saved to Hermes
-    /// config)`), the highlighted choice, and `Deny` before allocating any remaining rows to
-    /// title, warnings, command, or description.
+    /// config)`), the highlighted choice, any active note or correction input, and `Deny` before
+    /// allocating remaining rows to title, warnings, command, or description. Records whether all
+    /// safety-critical lines fit so `PromptStack` can gate confirmation on degenerate viewports.
     fn compact_approval_lines(&self, width: u16, budget: usize) -> Option<Vec<Line<'static>>> {
-        if budget == 0 {
-            return Some(Vec::new());
-        }
         let stack = self.stack;
         let card = stack.cards.first()?;
         let Content::Prompt(cell) = &card.content else {
@@ -1726,12 +1853,23 @@ impl PromptSection<'_> {
         if cell.kind != PromptKind::Approval {
             return None;
         }
+        if budget == 0 {
+            stack.set_approval_confirm_blocked(true);
+            return Some(Vec::new());
+        }
         let choices = shown_approval_choices(&cell.choices);
         let selected_choice = (!card.approval_unselected).then_some(card.selected);
-        let has_permanent = choices
+        let permanent_idx = choices
             .iter()
-            .any(|wire| approval::is_permanent_choice(wire));
-        let permanent_max_rows = if budget <= 1 { 1 } else { 2 };
+            .position(|wire| approval::is_permanent_choice(wire));
+        let has_permanent = permanent_idx.is_some();
+        let correction_row = self.correction && stack.offers_correction();
+        let needs_correction_input = correction_row && card.correcting;
+        let needs_note_input = !needs_correction_input && (card.field || !card.text.is_empty());
+        let needs_input = needs_correction_input || needs_note_input;
+        let needs_separate_selected = selected_choice.is_some_and(|sel| Some(sel) != permanent_idx);
+        let other_critical = usize::from(needs_separate_selected) + usize::from(needs_input);
+        let permanent_max_rows = budget.saturating_sub(other_critical).clamp(1, 2);
 
         // Build compact choice blocks (1 row for standard choices, <= 2 rows for `always`).
         let mut choice_blocks: Vec<Vec<Line<'static>>> = Vec::with_capacity(choices.len() + 1);
@@ -1788,7 +1926,6 @@ impl PromptSection<'_> {
                 choice_blocks.push(block);
             }
         }
-        let correction_row = self.correction && stack.offers_correction();
         if correction_row {
             let index = choices.len();
             let style = if selected_choice == Some(index) {
@@ -1799,23 +1936,39 @@ impl PromptSection<'_> {
             };
             let mut block = Vec::new();
             add_scoped_choice(&mut block, selected_choice, index, CORRECTION_ROW, width);
+            if budget <= 2 {
+                block.truncate(1);
+            }
             for line in &mut block {
                 line.style = style;
             }
             choice_blocks.push(block);
         }
 
-        // Reserve active input field row only when it cannot evict the permanent warning.
+        // Reserve the active input field row whenever it cannot evict the permanent warning or
+        // the currently highlighted choice.
         let mut input_rows: Vec<Line<'static>> = Vec::new();
-        let reserved_for_permanent = if has_permanent { permanent_max_rows } else { 0 };
-        if (card.field || (correction_row && card.correcting)) && budget > reserved_for_permanent {
+        let mut input_shows_text = true;
+        let reserved_for_choices = if has_permanent {
+            permanent_max_rows + usize::from(needs_separate_selected)
+        } else {
+            usize::from(selected_choice.is_some())
+        };
+        if needs_input && budget > reserved_for_choices {
             let input_style = self.views.inline(t::DIALOG_INPUT, Style::default());
-            if correction_row && card.correcting {
-                add_field(&mut input_rows, "tell Hermes: ", &card.correction, width);
+            if needs_correction_input {
+                input_shows_text = add_compact_field(
+                    &mut input_rows,
+                    "tell Hermes: ",
+                    "fix: ",
+                    &card.correction,
+                    width,
+                );
             } else {
-                add_field(
+                input_shows_text = add_compact_field(
                     &mut input_rows,
                     "note (sent after the answer) ",
+                    "note: ",
                     &card.text,
                     width,
                 );
@@ -1840,10 +1993,7 @@ impl PromptSection<'_> {
 
         // Strict choice reservation order:
         // 1. Permanent choice (`always`) first so the warning is never clipped.
-        if let Some(idx) = choices
-            .iter()
-            .position(|wire| approval::is_permanent_choice(wire))
-        {
+        if let Some(idx) = permanent_idx {
             try_keep(idx, &mut remaining, &mut kept_choice_indices);
         }
         // 2. Currently highlighted choice.
@@ -1858,6 +2008,24 @@ impl PromptSection<'_> {
         for idx in 0..choice_blocks.len() {
             try_keep(idx, &mut remaining, &mut kept_choice_indices);
         }
+
+        let permanent_visible = match permanent_idx {
+            None => true,
+            Some(idx) if kept_choice_indices.contains(&idx) => {
+                let text = choice_blocks[idx]
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                text.contains("Always allow") && text.contains("(saved to Hermes config)")
+            }
+            Some(_) => false,
+        };
+        let selected_visible = selected_choice.is_none_or(|sel| kept_choice_indices.contains(&sel));
+        let input_visible = !needs_input || (!input_rows.is_empty() && input_shows_text);
+        let blocked = !(permanent_visible && selected_visible && input_visible);
+        stack.approval_confirm_blocked.set(blocked);
+        stack.approval_compact_budget.set(Some(budget));
         kept_choice_indices.sort_unstable();
 
         // Allocate leftover rows above choices: title -> timeout/edit -> command -> description.
@@ -2479,6 +2647,73 @@ fn add_field(rows: &mut Vec<Line<'static>>, prefix: &str, text: &str, width: u16
     add(rows, &format!("{prefix}{suffix}"), width);
 }
 
+/// Render a single-line input field in a tight budget, keeping `full_prefix` whenever the
+/// sanitized text fits beside it and falling back to `short_prefix` when the value needs more
+/// horizontal columns. Returns `true` when any typed text had visible column room.
+fn add_compact_field(
+    rows: &mut Vec<Line<'static>>,
+    full_prefix: &str,
+    short_prefix: &str,
+    text: &str,
+    width: u16,
+) -> bool {
+    let width_us = usize::from(width);
+    let sanitized = sanitize(text);
+    let text_cols = approval::display_cols(&sanitized);
+    let prefix = if full_prefix.len() + text_cols <= width_us {
+        full_prefix
+    } else if short_prefix.len() < full_prefix.len() {
+        short_prefix
+    } else {
+        full_prefix
+    };
+    let room = width_us.saturating_sub(prefix.len());
+    add_field(rows, prefix, text, width);
+    sanitized.is_empty() || room > 0
+}
+
+fn blocked_approval_outcome() -> KeyOutcome {
+    KeyOutcome::Consumed {
+        intent: None,
+        interrupt_requested: false,
+        interrupt_session: None,
+        notice: Some(
+            "Resize the window so the approval choices are visible before confirming.".into(),
+        ),
+    }
+}
+
+impl PromptSection<'_> {
+    fn non_compact_approval_blocked(&self, width: u16, budget: usize) -> bool {
+        let Some(card) = self.stack.cards.first() else {
+            return false;
+        };
+        let Content::Prompt(cell) = &card.content else {
+            return false;
+        };
+        if cell.kind != PromptKind::Approval {
+            return false;
+        }
+        if budget == 0 || width == 0 {
+            return true;
+        }
+        let width_us = usize::from(width);
+        let has_permanent = shown_approval_choices(&cell.choices)
+            .iter()
+            .any(|wire| approval::is_permanent_choice(wire));
+        if has_permanent && width_us < 10 {
+            return true;
+        }
+        if (card.field || !card.text.is_empty())
+            && !sanitize(&card.text).is_empty()
+            && width_us <= "note (sent after the answer) ".len()
+        {
+            return true;
+        }
+        false
+    }
+}
+
 impl LiveSection for PromptSection<'_> {
     fn height(&self, width: u16) -> u16 {
         self.with_question(width, QuestionPane::height)
@@ -2504,6 +2739,9 @@ impl LiveSection for PromptSection<'_> {
             }
             return;
         }
+        let blocked = self.non_compact_approval_blocked(area.width, budget);
+        self.stack.approval_confirm_blocked.set(blocked);
+        self.stack.approval_compact_budget.set(None);
         for (index, line) in lines
             .iter()
             .skip(lines.len().saturating_sub(budget))

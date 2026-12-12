@@ -201,6 +201,7 @@ tool.shell.operator|text||Shell command operators in tool headers
 tool.metadata|muted||Duration path and count
 tool.output|text||Tool result text
 tool.error|error||Tool error text
+tool.provenance|warning||Tool approval provenance note
 alert.info|accent||Informational notice
 alert.success|success||Success notice
 alert.warning|warning|bold|Warning notice

@@ -3100,9 +3100,30 @@ fn sole_permanent_choice_opens_unselected_and_rejects_plain_enter() {
         has_row_containing(&selected_rows, "› 1. Always allow"),
         "Down must deliberately highlight row 1: {selected_rows:?}"
     );
+    assert!(
+        has_row_containing(&selected_rows, "Esc close"),
+        "sole-always card after Down must keep 'Esc close' hint: {selected_rows:?}"
+    );
+    assert!(
+        !selected_rows.iter().any(|row| row.contains("Esc deny")),
+        "sole-always card after Down must never advertise 'Esc deny': {selected_rows:?}"
+    );
     let (_, choice, note) = rig.press(named(KeyCode::Enter)).approve();
     assert_eq!(choice, "always");
     assert_eq!(note.as_deref(), Some("double checking"));
+
+    // Pressing Escape after moving highlight on a sole-always card still closes locally.
+    let mut down_esc_rig = Rig::approval(&only_always);
+    down_esc_rig.press(named(KeyCode::Down)).nothing();
+    let down_esc_rows = down_esc_rig.rows();
+    assert!(has_row_containing(&down_esc_rows, "Esc close"));
+    assert!(!down_esc_rows.iter().any(|row| row.contains("Esc deny")));
+    let outcome = down_esc_rig.press(named(KeyCode::Esc));
+    assert_eq!(
+        outcome.notice.as_deref(),
+        Some("closed without an answer: Hermes did not offer deny")
+    );
+    assert!(outcome.intent.is_none());
 
     // Explicit digit shortcut '1' still chooses immediately on a fresh card.
     let mut digit_rig = Rig::approval(&only_always);
@@ -3169,4 +3190,172 @@ fn replayed_prompt_keys_omit_stale_seconds_on_same_source_epoch() {
         ),
         "live approval on same epoch must keep its second count: {live_rows:?}"
     );
+}
+
+fn check_approval_resize(workspace: bool) {
+    use talaria_core::layout::PanelVisibility;
+    use talaria_tui::history::PlainCellLines;
+    use talaria_tui::live::{LiveView, PlainTextSection};
+    use talaria_tui::pager::Details;
+    use talaria_tui::terminal::{InlineTerminal, ProbeReply, RestoreLink};
+    use talaria_tui::workspace::{self, WorkspaceView, menu::MenuState};
+
+    let mut terminal = InlineTerminal::new(
+        std::io::sink(),
+        (100, 28),
+        4,
+        ProbeReply::default(),
+        RestoreLink::detached(),
+    )
+    .unwrap();
+    if workspace {
+        terminal.enter_workspace().unwrap();
+    }
+    // The three composer rows and status take all four live rows at 40×6.
+    let bottom = PlainTextSection::new("top\ncomposer\nbottom\nstatus");
+    let mut draw = |rig: &Rig, width, height| {
+        terminal.resize(width, height).unwrap();
+        let card = rig.stack.section().expect("active approval");
+        let footer = LiveView {
+            sections: vec![&card, &bottom],
+        };
+        if workspace {
+            let view = WorkspaceView {
+                entries: &[],
+                details: Details::Expanded,
+                panel: PanelVisibility::Hidden,
+                menu: MenuState::hidden(),
+                checklist: None,
+                checklist_expanded: false,
+                footer: &footer,
+                work: None,
+            };
+            terminal
+                .draw_workspace(|area, buf| workspace::draw(&view, area, buf, &PlainCellLines))
+                .unwrap();
+        } else {
+            terminal.draw_live(&footer).unwrap();
+        }
+        let buf = terminal.active_buffer();
+        let rows = (0..buf.area.height)
+            .map(|y| crate::pager_support::row_text(buf, y))
+            .collect::<Vec<_>>();
+        assert!(has_row(&rows, "composer"), "{rows:?}");
+        if height == 6 {
+            assert!(!has_row_containing(&rows, "Allow once"), "{rows:?}");
+            assert!(!has_row_containing(&rows, "Always allow"), "{rows:?}");
+            assert!(!has_row_containing(&rows, "inspect42"), "{rows:?}");
+        } else {
+            for phrase in ["Always allow", "(saved to Hermes config)"] {
+                let (y, prefix) = rows
+                    .iter()
+                    .enumerate()
+                    .find_map(|(y, row)| row.split_once(phrase).map(|(prefix, _)| (y, prefix)))
+                    .unwrap_or_else(|| panic!("missing {phrase} in {rows:?}"));
+                let x = prefix.chars().count() as u16;
+                assert_eq!(buf[(x, y as u16)].fg, ratatui::style::Color::Yellow);
+            }
+        }
+        rows
+    };
+
+    for (key, choice) in [(named(KeyCode::Enter), "always"), (ch('1'), "once")] {
+        let mut rig = Rig::approval(&standard_approval());
+        assert!(has_row(&draw(&rig, 100, 28), "› 1. Allow once"));
+        draw(&rig, 40, 6);
+        rig.press(named(KeyCode::Enter)).nothing();
+        for _ in 0..2 {
+            rig.press(named(KeyCode::Down)).nothing();
+            draw(&rig, 40, 6);
+        }
+        rig.press(named(KeyCode::Enter)).nothing();
+        for digit in '1'..='4' {
+            rig.press(ch(digit)).nothing();
+        }
+        rig.press(named(KeyCode::Tab)).nothing();
+        rig.type_text("inspect42");
+        rig.press(named(KeyCode::Tab)).nothing();
+        draw(&rig, 40, 6);
+        rig.press(named(KeyCode::Enter)).nothing();
+        let restored = draw(&rig, 100, 28);
+        assert!(has_row_containing(&restored, "› 3. Always allow"));
+        assert!(has_row_containing(&restored, "inspect42"));
+        let (_, answer, note) = rig.press(key).approve();
+        assert_eq!(answer, choice);
+        assert_eq!(note.as_deref(), Some("inspect42"));
+    }
+}
+
+#[test]
+fn inline_approval_resize_blocks_hidden_answers_until_redrawn() {
+    check_approval_resize(false);
+}
+
+#[test]
+fn workspace_approval_resize_blocks_hidden_answers_until_redrawn() {
+    check_approval_resize(true);
+}
+
+#[test]
+fn degenerate_approval_viewport_gates_confirmation_until_critical_lines_fit() {
+    let start = Instant::now();
+    let ready = start + AFTER_GUARD;
+    let cell = standard_approval();
+    let mut stack = PromptStack::new();
+    stack.set_gateway("default", None);
+    stack.sync(Some(MAIN), &[&cell], &[], true, start);
+
+    let render_at = |stack: &PromptStack, width: u16, height: u16| -> Vec<String> {
+        let area = Rect::new(0, 0, width, height);
+        let mut buf = Buffer::empty(area);
+        let section = stack.section().expect("approval card").without_correction();
+        section.render(area, &mut buf);
+        (0..height)
+            .map(|y| {
+                (0..width)
+                    .map(|x| buf[(x, y)].symbol())
+                    .collect::<String>()
+                    .trim_end()
+                    .to_owned()
+            })
+            .collect()
+    };
+
+    // 0-row render hides everything: Enter and digit shortcuts must be gated.
+    let _ = render_at(&stack, 40, 0);
+    consumed(stack.handle_key_without_correction(named(KeyCode::Enter), ready)).nothing();
+    consumed(stack.handle_key_without_correction(ch('3'), ready)).nothing();
+
+    // 1-row render with `once` selected shows only the permanent warning, hiding `once`: Enter gated.
+    let one_row = render_at(&stack, 40, 1);
+    assert!(one_row.join("\n").contains("Always allow"));
+    consumed(stack.handle_key_without_correction(named(KeyCode::Enter), ready)).nothing();
+
+    // 2-row render fits `once` + permanent warning, then opening the note editor and typing text
+    // requires 3 rows so confirmation must be gated at 2 rows.
+    let two_rows = render_at(&stack, 40, 2);
+    assert!(two_rows.join("\n").contains("Allow once"));
+    assert!(two_rows.join("\n").contains("Always allow"));
+    consumed(stack.handle_key_without_correction(named(KeyCode::Tab), ready)).nothing();
+    for c in "inspect42".chars() {
+        consumed(stack.handle_key_without_correction(ch(c), ready)).nothing();
+    }
+    let two_rows_with_note = render_at(&stack, 40, 2);
+    assert!(!two_rows_with_note.join("\n").contains("inspect42"));
+    consumed(stack.handle_key_without_correction(named(KeyCode::Enter), ready)).nothing();
+
+    // Redrawing at 3 rows shows selected choice, permanent warning, and typed note: Enter succeeds.
+    let three_rows = render_at(&stack, 40, 3);
+    let joined = three_rows.join("\n");
+    assert!(joined.contains("Allow once"), "{three_rows:?}");
+    assert!(joined.contains("Always allow"), "{three_rows:?}");
+    assert!(
+        joined.contains("(saved to Hermes config)"),
+        "{three_rows:?}"
+    );
+    assert!(joined.contains("inspect42"), "{three_rows:?}");
+    let (_, choice, note) =
+        consumed(stack.handle_key_without_correction(named(KeyCode::Enter), ready)).approve();
+    assert_eq!(choice, "once");
+    assert_eq!(note.as_deref(), Some("inspect42"));
 }
