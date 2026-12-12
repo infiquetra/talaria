@@ -171,34 +171,27 @@ jobs:
     env:
       HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
     steps:
-      - name: Is the tap token set
-        id: token
+      - name: Require the tap token after archive publication
         run: |
           if [ -z "$HOMEBREW_TAP_TOKEN" ]; then
-            echo "::warning::HOMEBREW_TAP_TOKEN is not set; the Homebrew tap was not updated"
-            echo "present=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "present=true" >> "$GITHUB_OUTPUT"
+            echo "::error::GitHub Release archives were published successfully. Only the Homebrew tap PR step failed because HOMEBREW_TAP_TOKEN is not set."
+            exit 1
           fi
-      - if: steps.token.outputs.present == 'true'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.check.outputs.tag }}
           path: talaria
-      - if: steps.token.outputs.present == 'true'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: infiquetra/homebrew-talaria
           token: ${{ env.HOMEBREW_TAP_TOKEN }}
           path: tap
       - name: Fetch the published checksums
-        if: steps.token.outputs.present == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.check.outputs.tag }}
         run: gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern SHA256SUMS --dir sums
       - name: Open the tap pull request
-        if: steps.token.outputs.present == 'true'
         env:
           GH_TOKEN: ${{ env.HOMEBREW_TAP_TOKEN }}
           TAG: ${{ needs.check.outputs.tag }}

@@ -14,6 +14,11 @@ brew uninstall talaria
 The tap lives in the `homebrew-talaria` repository in the `infiquetra`
 organization; use the full name `infiquetra/talaria/talaria` when installing.
 
+Release archives are available as soon as a final version is published. Homebrew
+offers the previous version until a maintainer merges the formula update in a
+reviewed pull request. The daily install check allows 24 hours for that review.
+For the new version during this window, use the release archive below.
+
 ## Release archives
 
 Each release supplies four archives named `talaria-<version>-<target>.tar.gz`

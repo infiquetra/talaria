@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import re
+import subprocess
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from time import gmtime, strftime, time
 
-from .support import repo_root
-
+from .support import repo_root, write_script
 
 _FORBIDDEN = "un" + "attended"
 
@@ -422,6 +425,25 @@ def _load_workflow_yaml(text):
     return _WorkflowYaml(text).parse()
 
 
+def _shell_step(step, directory, env):
+    """Run a workflow shell fragment with synthetic inputs and no inherited credentials."""
+    return subprocess.run(
+        ["/bin/bash", "-eo", "pipefail", "-c", step["run"]],
+        cwd=directory,
+        env={
+            "HOME": str(directory),
+            "PATH": str(directory),
+            "GITHUB_OUTPUT": str(directory / "output"),
+            **env,
+        },
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+
+
 class WorkflowTests(unittest.TestCase):
     def test_release_and_package_workflows_shape(self):
         root = repo_root() / ".github" / "workflows"
@@ -461,11 +483,6 @@ class WorkflowTests(unittest.TestCase):
         self.assertGreater(release.find(token), tap_at, "jobs missing")
         self.assertIn("if: needs.check.outputs.prerelease == 'false'", release, "jobs missing")
         self.assertIn('-z "$HOMEBREW_TAP_TOKEN"', release[tap_at:], "jobs missing")
-        self.assertIn(
-            "HOMEBREW_TAP_TOKEN is not set; the Homebrew tap was not updated",
-            release[tap_at:],
-            "jobs missing",
-        )
         self.assertLess(
             release.find("gh pr list", tap_at),
             release.find("git commit", tap_at),
@@ -493,6 +510,167 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("package.py version-gate", release[check_at:build_at], "jobs missing")
         self.assertIn("rustup toolchain install", check, "jobs missing")
         self.assertIn('PACKAGE_REQUIRE_RUBY: "1"', check, "jobs missing")
+
+        # Package discovery registers this test by name. Keep each additional
+        # contract in its own subtest so one failure does not hide the others.
+        for check_contract in (
+            self._missing_tap_token_fails_after_publication,
+            self._tap_secret_is_confined,
+            self._smoke_schedule_and_permissions,
+            self._smoke_install_and_version,
+            self._smoke_version_outcomes,
+        ):
+            with self.subTest(contract=check_contract.__name__):
+                check_contract()
+
+    def _missing_tap_token_fails_after_publication(self):
+        path = repo_root() / ".github/workflows/release.yml"
+        tap = _load_workflow_yaml(path.read_text(encoding="utf-8"))["jobs"]["tap"]
+        self.assertIn("publish", tap["needs"])
+        self.assertEqual(tap["if"], "needs.check.outputs.prerelease == 'false'")
+        self.assertNotIn(tap.get("continue-on-error"), ("true", True))
+        (guard,) = [s for s in tap["steps"] if '-z "$HOMEBREW_TAP_TOKEN"' in s.get("run", "")]
+        self.assertNotIn(guard.get("continue-on-error"), ("true", True))
+        with TemporaryDirectory() as tmp:
+            result = _shell_step(guard, Path(tmp), {"HOMEBREW_TAP_TOKEN": ""})
+            present = _shell_step(guard, Path(tmp), {"HOMEBREW_TAP_TOKEN": "fixture"})
+        self.assertEqual(present.returncode, 0, present.stdout)
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        message = result.stdout.lower()
+        self.assertIn("homebrew_tap_token", message)
+        self.assertRegex(message, r"github release.*archives?.*(succeed|publish|upload)")
+        self.assertRegex(message, r"(homebrew|tap).*\b(pr|pull request)\b")
+        self.assertRegex(message, r"fail|could not|not (opened|created)")
+
+    def _tap_secret_is_confined(self):
+        root = repo_root() / ".github/workflows"
+        secret = re.compile(
+            r"""\bsecrets\s*(?:\.\s*HOMEBREW_TAP_TOKEN\b|\[\s*['"]HOMEBREW_TAP_TOKEN['"]\s*\])""",
+            re.IGNORECASE,
+        )
+        references = [
+            path.name
+            for path in sorted(root.glob("*.yml"))
+            for _ in secret.finditer(path.read_text(encoding="utf-8"))
+        ]
+        self.assertEqual(references, ["release.yml"])
+        release = _load_workflow_yaml((root / "release.yml").read_text(encoding="utf-8"))
+        self.assertRegex(release["jobs"]["tap"]["env"]["HOMEBREW_TAP_TOKEN"], secret)
+
+    def _smoke_workflow(self):
+        path = repo_root() / ".github/workflows/homebrew-smoke.yml"
+        self.assertTrue(path.is_file(), "missing public Homebrew smoke workflow")
+        text = path.read_text(encoding="utf-8")
+        return text, _load_workflow_yaml(text)
+
+    def _smoke_schedule_and_permissions(self):
+        text, document = self._smoke_workflow()
+        triggers = document["on"]
+        self.assertEqual(set(triggers), {"workflow_dispatch", "schedule"})
+        (daily,) = triggers["schedule"]
+        minute, hour, *calendar = daily["cron"].split()
+        self.assertIn(int(minute), range(60))
+        self.assertIn(int(hour), range(24))
+        self.assertEqual(calendar, ["*", "*", "*"])
+        self.assertNotRegex(text, r"(?m)^\s*paths(?:-ignore)?:")
+        self.assertNotRegex(text, r"(?i)\bsecrets\s*[.\[]")
+        self.assertEqual(document["permissions"], {"contents": "read"})
+        for job in document["jobs"].values():
+            self.assertFalse(_grants_write(job.get("permissions")))
+            for step in job["steps"]:
+                for expr in re.findall(r"\$\{\{(.*?)\}\}", step.get("run", ""), re.DOTALL):
+                    # Only runner / matrix OS names are fixed by this workflow.
+                    self.assertIn(expr.strip(), ("runner.os", "matrix.os"))
+                if "uses" in step:
+                    self.assertRegex(step["uses"], r"^[^@\s]+@[0-9a-f]{40}$")
+                    self.assertRegex(text, re.escape(step["uses"]) + r"\s+#\s*\S+")
+
+    def _install_job(self):
+        _, document = self._smoke_workflow()
+        (job,) = [
+            job
+            for job in document["jobs"].values()
+            if any(
+                "brew install infiquetra/talaria/talaria" in step.get("run", "")
+                for step in job["steps"]
+            )
+        ]
+        return job
+
+    def _smoke_install_and_version(self):
+        job = self._install_job()
+        axis = re.fullmatch(r"\s*\$\{\{\s*matrix\.(\w+)\s*\}\}\s*", job["runs-on"])
+        self.assertIsNotNone(axis, "the matrix must select the runner")
+        matrix = job["strategy"]["matrix"]
+        key = axis.group(1)
+        runners = matrix.get(key, []) + [
+            row[key] for row in matrix.get("include", []) if key in row
+        ]
+        self.assertIn("ubuntu-latest", runners)
+        self.assertTrue(any(runner.startswith("macos-") for runner in runners))
+        steps = job["steps"]
+        (install,) = [
+            s for s in steps if "brew install infiquetra/talaria/talaria" in s.get("run", "")
+        ]
+        (version,) = [s for s in steps if "talaria --version" in s.get("run", "")]
+        self.assertLessEqual(steps.index(install), steps.index(version))
+        for scope in (job, install):
+            self.assertNotIn(scope.get("continue-on-error"), ("true", True))
+        with TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            write_script(directory / "brew", 'echo "$*" >> brew-calls\nexit 23\n')
+            write_script(
+                directory / "talaria",
+                "printf 'talaria 1.2.3\\nhermes: tested against v0.23.1 (12345678)\\n'\n",
+            )
+            result = _shell_step(install, directory, {})
+            calls = (directory / "brew-calls").read_text().splitlines()
+            reported = _shell_step(version, directory, {})
+            self.assertEqual(reported.returncode, 0, reported.stdout)
+            self.assertEqual((directory / "output").read_text().splitlines(), ["version=1.2.3"])
+        self.assertIn("install infiquetra/talaria/talaria", calls, result.stdout)
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+
+    def _smoke_version_outcomes(self):
+        job = self._install_job()
+        # Exercise the actual comparison step with the same four values its env supplies.
+        inputs = {"INSTALLED", "LATEST_FINAL", "PREVIOUS_FINAL", "PUBLISHED_AT"}
+        (step,) = [s for s in job["steps"] if inputs <= s.get("env", {}).keys()]
+        self.assertNotIn(step.get("continue-on-error"), ("true", True))
+        for name in inputs:
+            self.assertRegex(step["env"][name], r"\$\{\{.+\}\}", name)
+        for installed, age, outcome in [
+            ("1.2.3", 100_000, "pass"),
+            ("1.2.2", 86_390, "warn"),
+            ("1.2.2", 86_400, "fail"),
+            ("1.2.2", 100_000, "fail"),
+            ("1.2.1", 60, "fail"),
+        ]:
+            with self.subTest(installed=installed, age=age), TemporaryDirectory() as tmp:
+                published = strftime("%Y-%m-%dT%H:%M:%SZ", gmtime(time() - age))
+                result = _shell_step(
+                    step,
+                    Path(tmp),
+                    {
+                        "PATH": "/usr/bin:/bin",
+                        "INSTALLED": installed,
+                        "PREVIOUS_FINAL": "1.2.2",
+                        "LATEST_FINAL": "1.2.3",
+                        "PUBLISHED_AT": published,
+                    },
+                )
+                message = result.stdout.lower()
+                if outcome == "fail":
+                    self.assertNotEqual(result.returncode, 0, message)
+                    self.assertIn(installed, message)
+                    self.assertIn("1.2.3", message)
+                else:
+                    self.assertEqual(result.returncode, 0, message)
+                    self.assertEqual("::warning" in message, outcome == "warn", message)
+                    if outcome == "warn":
+                        for term in ("tap", "pending", "grace"):
+                            self.assertIn(term, message)
+                        self.assertRegex(message, r"\b(pr|pull request)\b")
 
     def test_release_workflow_permissions_are_least_privilege(self):
         path = repo_root() / ".github" / "workflows" / "release.yml"
