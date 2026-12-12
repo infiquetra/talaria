@@ -7,7 +7,9 @@ use std::time::{Duration, SystemTime};
 
 use flight_recorder::FlightMode;
 use serde_json::{Value, json};
-use talaria_app::config::{Config, load_user_config, user_config_path};
+use talaria_app::config::{
+    Config, FileProblem, SettingsSource, load_user_config, user_config_path,
+};
 use tempfile::TempDir;
 
 use crate::support;
@@ -115,7 +117,12 @@ fn clean_and_missing_keep_their_own_defaults() {
             assert!(loaded.notices.is_empty());
             if source.is_none() {
                 assert_eq!(loaded.config, Config::default());
+                assert_eq!(loaded.state.source, SettingsSource::Missing);
+            } else {
+                assert_eq!(loaded.state.source, SettingsSource::File);
             }
+            assert_eq!(loaded.state.problem, None);
+            assert!(!loaded.state.fail_safe);
             let result = report(home.path(), status, 0);
             check(home.path(), &["config", "check"], 0);
             assert_eq!(result.get("problem"), Some(&Value::Null));
@@ -161,6 +168,15 @@ fn invalid_privacy_values_keep_other_file_settings_even_beside_a_backup() {
                 assert!(!loaded.config.flight.cast);
             }
             assert!(loaded.config.herdr.report_state);
+            assert_eq!(loaded.state.source, SettingsSource::File);
+            assert!(loaded.state.fail_safe);
+            assert_eq!(
+                loaded.state.problem,
+                Some(FileProblem::InvalidPrivacyValue {
+                    flight_mode: source == BAD_MODE,
+                    history_save: source == BAD_HISTORY,
+                })
+            );
             assert_eq!(loaded.config.flight.mode, FlightMode::Metadata, "{key}");
             assert!(!loaded.config.history.save);
             let notice = loaded.notices.join(" ");
@@ -180,10 +196,26 @@ fn invalid_privacy_values_keep_other_file_settings_even_beside_a_backup() {
 
 fn check_failure(home: &Path, syntax: bool, recovered: bool) {
     let loaded = load_user_config(home);
+    assert_eq!(
+        loaded.state.problem,
+        Some(if syntax {
+            FileProblem::Syntax {
+                line: Some(2),
+                column: Some(8),
+            }
+        } else {
+            FileProblem::Unreadable
+        })
+    );
+    assert_eq!(loaded.state.fail_safe, !recovered);
     let notice = loaded.notices.join(" ");
     assert_private(home, &notice);
     assert!(notice.contains("~/.talaria/config.toml"));
     if recovered {
+        let SettingsSource::LastGood { age_seconds } = loaded.state.source else {
+            panic!("expected the backup");
+        };
+        assert!(age_seconds >= 90);
         assert_eq!(
             loaded.config.hermes.default_remote.as_deref(),
             Some("older-remote")
@@ -208,10 +240,13 @@ fn check_failure(home: &Path, syntax: bool, recovered: bool) {
             "{notice}"
         );
         assert!(
-            lower.contains("90") || lower.contains("1m") || lower.contains("1 min"),
+            lower.contains(&age_seconds.to_string())
+                || lower.contains("1m")
+                || lower.contains("1 min"),
             "{notice}"
         );
     } else {
+        assert_eq!(loaded.state.source, SettingsSource::Defaults);
         assert_eq!(loaded.config.flight.mode, FlightMode::Metadata);
         assert!(!loaded.config.history.save);
     }
@@ -240,6 +275,26 @@ fn check_failure(home: &Path, syntax: bool, recovered: bool) {
             "history_save": recovered, "fail_safe": !recovered
         })
     );
+}
+
+#[test]
+fn valid_backup_cannot_override_both_invalid_privacy_keys() {
+    let home = settings_home(
+        Some(b"[flight]\nmode = 5\n[history]\nsave = 1\n"),
+        Some(BACKUP),
+    );
+    let loaded = load_user_config(home.path());
+    assert_eq!(
+        loaded.state.problem,
+        Some(FileProblem::InvalidPrivacyValue {
+            flight_mode: true,
+            history_save: true,
+        })
+    );
+    assert!(loaded.state.fail_safe);
+    assert_eq!(loaded.state.source, SettingsSource::File);
+    assert_eq!(loaded.config.flight.mode, FlightMode::Metadata);
+    assert!(!loaded.config.history.save);
 }
 
 #[test]
@@ -277,7 +332,7 @@ fn invalid_utf8_without_backup_fails_safe() {
 fn check_permission_denied(backup: Option<&[u8]>) {
     let home = settings_home(Some(CLEAN), backup);
     let path = user_config_path(home.path());
-    fs::set_permissions(&path, fs::Permissions::from_mode(0)).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
     // A privileged test runner can still read mode 000 files.
     match fs::read(path) {
         Ok(_) => return,
@@ -294,6 +349,39 @@ fn permission_denied_recovers_from_backup() {
 #[test]
 fn permission_denied_without_backup_fails_safe() {
     check_permission_denied(None);
+}
+
+#[test]
+fn help_distinguishes_local_settings_from_gateway_proposals() {
+    let home = settings_home(Some(CLEAN), None);
+    let help = check(home.path(), &["config", "check", "--help"], 0);
+    assert!(help.contains("--json") && help.contains("talaria configure"));
+    for args in [&["--help"][..], &["configure", "--help"]] {
+        let help = check(home.path(), args, 0);
+        assert!(help.contains("config check"), "{help}");
+    }
+}
+
+#[test]
+fn notices_do_not_echo_quoted_paths_or_notification_values() {
+    let home = settings_home(
+        Some(b"'/home/private-user' = 1\n[notifications]\nbell=['private-value']\n"),
+        None,
+    );
+    report(home.path(), "notices", 1);
+    check(home.path(), &["config", "check"], 1);
+}
+
+#[test]
+fn symbolic_link_is_not_a_recovery_source() {
+    let home = settings_home(Some(BROKEN), None);
+    let other = home.path().join("other");
+    fs::write(&other, BACKUP).unwrap();
+    std::os::unix::fs::symlink(other, home.path().join(".talaria/config.toml.last-good")).unwrap();
+    let out = check(home.path(), &["config", "check", "--json"], 2);
+    let result: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(result["last_good"]["usable"], false);
+    assert_eq!(result["effective"]["fail_safe"], true);
 }
 
 #[test]

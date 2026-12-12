@@ -212,6 +212,50 @@ fn simultaneous_starts_replace_the_backup_atomically_and_privately() {
 }
 
 #[test]
+fn remote_interactive_start_saves_settings_even_with_capture_disabled() {
+    let text = "[hermes]\ndefault_remote = 'work'\n";
+    for args in ["--remote work", ""] {
+        let home = settings_home(text);
+        let dir = home.path().join(".talaria");
+        fs::write(
+            dir.join("remotes.toml"),
+            "[remotes.work]\nurl = 'http://127.0.0.1:1'\n",
+        )
+        .unwrap();
+        let mut terminal = support::Launch::new(home.path())
+            .script(&format!(
+                "unset HERMES_HOME; exec \"$TEST_TALARIA\" --no-flight {args}"
+            ))
+            .env("TEST_TALARIA", env!("CARGO_BIN_EXE_talaria"))
+            .spawn();
+        assert_eq!(terminal.wait_exit(WAIT).code, Some(1));
+        terminal.settle();
+        assert!(terminal.screen_text().contains("talaria remote login work"));
+        assert_eq!(
+            fs::read(dir.join("config.toml.last-good")).unwrap(),
+            text.as_bytes()
+        );
+    }
+}
+
+#[test]
+fn invalid_privacy_does_not_replace_a_previous_backup() {
+    let home = settings_home("[history]\nsave = 1\n");
+    let backup = home.path().join(".talaria/config.toml.last-good");
+    fs::write(&backup, "[flight]\nmode='off'\n").unwrap();
+    let before = backup.metadata().unwrap().ino();
+    let _gateway = resume_gateway(home.path());
+    let mut terminal = launch(home.path(), &[]).spawn();
+    assert!(terminal.wait_for_text("── Resumed:", WAIT));
+    end(terminal);
+    assert_eq!(backup.metadata().unwrap().ino(), before);
+    assert_eq!(
+        fs::read_to_string(backup).unwrap(),
+        "[flight]\nmode='off'\n"
+    );
+}
+
+#[test]
 fn interactive_start_never_writes_through_a_backup_symlink() {
     let home = settings_home("[fleet]\nenabled = false\n");
     let target = home.path().join("unrelated");

@@ -10329,3 +10329,19 @@ the way to the side effect; never substitute the currently focused object.
 **Mechanism.** `run_dir.join("control").join("pause.json")` names a file inside the run only when `control` is a real folder. When it is a link, the operating system follows it, and removing "the run's pause request" removes a file wherever the link points. Clearing a request left on a finished run made this reachable from a command whose only argument is a run. The control folder is now required to be a folder of the run itself, the removal goes through a handle on that folder opened without following a link, and a request that is itself a link is refused and left where it is.
 
 **Generalizable rule.** Before writing or removing through a folder that anyone can replace, prove the folder is the real one, and where the system allows it act through a handle on it and not through its name.
+
+## 2026-12-12 — A shared Boolean fallback can turn prompt history back on
+
+**Evidence.** In `crates/talaria-app/src/config.rs`, the test
+`privacy_errors_apply_after_both_sections_and_preserve_other_keys` covers both privacy
+settings. The interactive test `broken_settings_keep_prompts_out_of_recording_and_history`
+in `crates/talaria-cli/tests/flight_capture.rs` found full recording and a history file after
+submitting a prompt with broken settings.
+
+**Mechanism.** History saving and Herdr state reporting shared a Boolean parser that kept
+both defaults on a type error. Only history saving needs the privacy fallback. Applying
+the recording and history overrides after parsing both sections also prevents a later
+valid setting from undoing the other setting's protection.
+
+**Generalizable rule.** Decide error handling by what a setting permits, then test the
+combined result after all related settings have been read.

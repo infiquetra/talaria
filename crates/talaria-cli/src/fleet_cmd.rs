@@ -148,10 +148,8 @@ pub fn run(args: &[String]) -> u8 {
         }
     };
     let home = hermes_client::default_home();
-    let loaded = match std::env::var_os("HOME") {
-        Some(home) => talaria_app::config::load_user_config(&PathBuf::from(home)),
-        None => talaria_app::config::parse(""),
-    };
+    let user_home = std::env::var_os("HOME").map(PathBuf::from);
+    let loaded = crate::startup_config::get_or_load(user_home.as_deref());
     let mut cfg = loaded.config.fleet;
     cfg.only_profile = parsed.profile.clone();
     runtime.block_on(async move {
