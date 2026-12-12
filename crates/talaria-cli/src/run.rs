@@ -7741,11 +7741,9 @@ fn fail(failure: &LaunchFailure) -> ExitCode {
     ExitCode::from(failure.exit_code)
 }
 
-fn user_config() -> LoadedConfig {
-    match std::env::var_os("HOME") {
-        Some(home) => config::load_user_config(&PathBuf::from(home)),
-        None => config::parse(""),
-    }
+pub fn user_config() -> LoadedConfig {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    crate::startup_config::get_or_load(home.as_deref())
 }
 
 fn status_service(

@@ -492,10 +492,39 @@ full id, id prefix (at least four characters), or title. Without a profile it se
 profiles when permitted. Ambiguous matches require a longer id or `--profile`; listing searches
 the newest 200 live and stored rows per profile. A full id with `--profile` skips listing.
 
-Talaria never stops for this file: anything it cannot use falls back to its default with one notice
-naming `~/.talaria/config.toml`. A syntax error (with line and column) or an unreadable file gives
-all defaults; an unknown table, setting or `[keys]` action is ignored; a bad value or unreadable key
-gets its default; a key bound twice stays with one action and the other gets a notice.
+### Checking and recovering local settings
+
+Run `talaria config check` to validate `~/.talaria/config.toml` without contacting Hermes,
+starting a flight recording or writing any files. Add `--json` for the
+[machine-readable report](formats/config-check-v1.md). The command exits 0 for a clean or
+missing file, 1 for settings notices and 2 for unreadable files, syntax errors or bad arguments.
+A usable backup does not change the exit code. Use `talaria configure` to propose changes to
+Hermes settings and `talaria setup --check` to verify the gateway target.
+
+Talaria can start with a broken file. A missing file keeps the first-run defaults, including
+full recording and saved prompt history, even if a backup exists. Unknown settings produce
+notices. An unknown key action is ignored, and a key bound twice stays with one action.
+Most invalid settings fall back individually.
+
+If either `flight.mode` or `history.save` is invalid, both settings **fail safe**.
+Talaria uses `flight.mode = "metadata"` and `history.save = false`, keeps the other settings
+from the file and leaves the backup alone. These same privacy settings apply when the file
+cannot be read or parsed and there is no usable backup.
+
+At interactive startup, Talaria saves the exact file it parsed as
+`~/.talaria/config.toml.last-good` if both privacy settings are valid. Ordinary notices do
+not prevent a backup. Replacement is atomic and the file is readable and writable only by
+its owner (mode `0600`). The recorder, gateway selection and screen use the same startup
+settings. Edits take effect on the next launch.
+
+If the file is unreadable or has a syntax error, Talaria tries the backup. **An older backup
+can turn full recording or saved history back on, or select another gateway.** The startup
+notice reports the problem, the backup age, the privacy settings in effect and any gateway
+target from the backup. Syntax errors include a line and column when available. To stop
+using the backup, delete `~/.talaria/config.toml.last-good`. Repair the main file and run
+`talaria config check` before starting again.
+
+### Saved model choices
 
 `~/.talaria/models.json` keeps favourites and per-profile defaults (model, provider, effort) for new
 Talaria sessions; model and provider are saved together, and `/effort default --default` removes

@@ -64,29 +64,40 @@ pub fn run(args: &[String]) -> u8 {
     u8::try_from(runtime.block_on(run_doctor(args))).unwrap_or(1)
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DoctorTarget {
+    Local,
+    Remote(String),
+}
+
+/// Resolve the target without reading the environment or contacting a gateway.
+pub fn doctor_target(
+    args: &DoctorArgs,
+    env_home: Option<&str>,
+    hermes: &talaria_app::config::HermesConfig,
+) -> DoctorTarget {
+    if let Some(remote) = &args.remote {
+        DoctorTarget::Remote(remote.clone())
+    } else if args.profile.is_some() || env_home.is_some_and(|s| !s.trim().is_empty()) {
+        DoctorTarget::Local
+    } else if let Some(remote) = &hermes.default_remote {
+        DoctorTarget::Remote(remote.clone())
+    } else {
+        DoctorTarget::Local
+    }
+}
+
 /// Print the diagnostics and optionally drive the confirmed restart state machine.
 pub async fn run_doctor(args: DoctorArgs) -> i32 {
     if args.yes && !args.restart {
         eprintln!("talaria doctor: invalid arguments. Run talaria doctor --help.");
         return 2;
     }
-    let has_env_home = std::env::var_os("HERMES_HOME")
-        .and_then(|v| v.into_string().ok())
-        .is_some_and(|s| !s.trim().is_empty());
-    let configured_remote = if args.remote.is_none() && args.profile.is_none() && !has_env_home {
-        std::env::var_os("HOME")
-            .map(std::path::PathBuf::from)
-            .and_then(|home| {
-                talaria_app::config::load_user_config(&home)
-                    .config
-                    .hermes
-                    .default_remote
-            })
-    } else {
-        None
-    };
-    if let Some(remote_name) = args.remote.as_deref().or(configured_remote.as_deref()) {
-        return run_remote_doctor(remote_name, &args).await;
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    let hermes = crate::startup_config::hermes(home.as_deref());
+    let env_home = std::env::var("HERMES_HOME").ok();
+    if let DoctorTarget::Remote(name) = doctor_target(&args, env_home.as_deref(), &hermes) {
+        return run_remote_doctor(&name, &args).await;
     }
     let profile = args.profile.as_deref().unwrap_or("default").trim();
     if profile.is_empty() {

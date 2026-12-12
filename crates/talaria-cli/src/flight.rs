@@ -372,11 +372,8 @@ pub fn ring_policy(settings: &talaria_app::config::FlightSettings) -> RingPolicy
     }
 }
 
-pub(crate) fn load_flight_settings(home: Option<&Path>) -> talaria_app::config::FlightSettings {
-    home.filter(|p| !p.as_os_str().is_empty())
-        .map(talaria_app::config::load_user_config)
-        .map(|loaded| loaded.config.flight)
-        .unwrap_or_default()
+pub fn load_flight_settings(home: Option<&Path>) -> talaria_app::config::FlightSettings {
+    crate::startup_config::get_or_load(home).config.flight
 }
 
 fn store_root(

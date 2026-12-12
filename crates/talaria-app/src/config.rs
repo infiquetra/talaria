@@ -1,13 +1,15 @@
 //! Loader for `~/.talaria/config.toml`.
 //!
-//! The file is walked by hand, so one bad key costs only that key: each problem becomes one
-//! plain notice and the setting falls back to its default. Notices name the file by the literal
-//! text `~/.talaria/config.toml`, never by its real path.
+//! Ordinary mistakes affect one setting. Recording and prompt history fail safe together.
+//! The load state keeps the original problem even when startup recovers from a backup.
 
 use std::collections::BTreeMap;
-use std::io;
+use std::fs;
+use std::io::{self, Read};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
+use flight_recorder::FlightMode;
 pub use talaria_core::appearance::{ColorsSetting, ThemeMode};
 use talaria_core::attention::AlertKind;
 use talaria_core::fleet_attention::FleetScope;
@@ -329,6 +331,57 @@ pub struct LoadedConfig {
     pub config: Config,
     /// Plain sentences. Never a real path or user name.
     pub notices: Vec<String>,
+    pub state: LoadState,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoadState {
+    pub source: SettingsSource,
+    /// The original file's problem, even if a backup supplied the settings.
+    pub problem: Option<FileProblem>,
+    pub fail_safe: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsSource {
+    Missing,
+    File,
+    LastGood { age_seconds: u64 },
+    Defaults,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FileProblem {
+    Unreadable,
+    Syntax {
+        line: Option<usize>,
+        column: Option<usize>,
+    },
+    InvalidPrivacyValue {
+        flight_mode: bool,
+        history_save: bool,
+    },
+}
+
+impl LoadedConfig {
+    fn missing() -> Self {
+        Self {
+            config: Config::default(),
+            notices: Vec::new(),
+            state: LoadState {
+                source: SettingsSource::Missing,
+                problem: None,
+                fail_safe: false,
+            },
+        }
+    }
+
+    fn fail_safe(&mut self, problem: FileProblem) {
+        self.config.flight.mode = FlightMode::Metadata;
+        self.config.history.save = false;
+        self.state.problem = Some(problem);
+        self.state.fail_safe = true;
+    }
 }
 
 /// Default seconds between status command runs.
@@ -348,8 +401,8 @@ const INTERVAL_RANGE: std::ops::RangeInclusive<i64> = 1..=3600;
 /// How the file is named in every notice.
 const FILE: &str = "~/.talaria/config.toml";
 
-/// Longest parser message quoted in a notice, in characters.
-const MESSAGE_LIMIT: usize = 120;
+const BACKUP: &str = "~/.talaria/config.toml.last-good";
+const SAFE: &str = "Using metadata recording with history saving off.";
 
 impl Default for Config {
     fn default() -> Self {
@@ -417,37 +470,28 @@ impl Default for ComposerConfig {
     }
 }
 
-/// Parse configuration text. A syntax error returns defaults and one notice.
+/// Parse configuration text without looking for a backup.
 #[must_use]
 pub fn parse(text: &str) -> LoadedConfig {
     let home = std::env::var_os("HOME").map(PathBuf::from);
-    parse_with_home(text, home.as_deref())
+    parse_with_home(text, home.as_deref(), false).unwrap_or_else(|problem| recover(problem, None))
 }
 
-fn parse_with_home(text: &str, home: Option<&Path>) -> LoadedConfig {
-    let table = match toml::from_str::<Table>(text) {
-        Ok(table) => table,
-        Err(error) => {
-            let message: String = error.message().chars().take(MESSAGE_LIMIT).collect();
-            let notice = match error.span() {
-                Some(span) => {
-                    let (line, column) = line_column(text, span.start);
-                    format!(
-                        "Talaria could not read {FILE} (line {line}, column {column}): {message}. \
-                         Using the default settings."
-                    )
-                }
-                None => {
-                    format!("Talaria could not read {FILE}: {message}. Using the default settings.")
-                }
-            };
-            return LoadedConfig {
-                config: Config::default(),
-                notices: vec![notice],
-            };
-        }
-    };
-
+fn parse_with_home(
+    text: &str,
+    home: Option<&Path>,
+    from_disk: bool,
+) -> Result<LoadedConfig, FileProblem> {
+    let table = toml::from_str::<Table>(text).map_err(|error| {
+        // A parser message can quote private input. Keep just the location.
+        let (line, column) = error
+            .span()
+            .map(|span| line_column(text, span.start))
+            .unzip();
+        FileProblem::Syntax { line, column }
+    })?;
+    let mut invalid_mode = false;
+    let mut invalid_history = false;
     let mut config = Config::default();
     let mut notices = Vec::new();
     for name in [
@@ -475,13 +519,33 @@ fn parse_with_home(text: &str, home: Option<&Path>) -> LoadedConfig {
             continue;
         };
         let Some(section) = value.as_table() else {
+            if name == "flight" || name == "history" {
+                invalid_mode |= name == "flight";
+                invalid_history |= name == "history";
+                notices.push(format!("{name} in {FILE} must be a table. {SAFE}"));
+                continue;
+            }
             notices.push(format!(
                 "{name} in {FILE} must be a table; using the defaults for it."
             ));
             continue;
         };
         match name {
-            "flight" => config.flight = read_flight(section, home, &mut notices),
+            "flight" => config.flight = read_flight(section, home, &mut notices, &mut invalid_mode),
+            "history" => {
+                for (key, value) in section {
+                    if key != "save" {
+                        notices.push(unknown_setting(name, key));
+                    } else if let Some(save) = value.as_bool() {
+                        config.history.save = save;
+                    } else {
+                        invalid_history = true;
+                        notices.push(format!(
+                            "history.save in {FILE} must be true or false. {SAFE}"
+                        ));
+                    }
+                }
+            }
             "keys" => config.keys = read_keys(section, &mut notices),
             "status" => config.status = read_status(section, &mut notices),
             "environment" => config.environment = read_environment(section, &mut notices),
@@ -489,14 +553,24 @@ fn parse_with_home(text: &str, home: Option<&Path>) -> LoadedConfig {
             "ui" => config.ui = read_ui(section, &mut notices),
             "composer" => config.composer = read_composer(section, &mut notices),
             "fleet" => config.fleet = read_fleet(section, &mut notices),
-            "acp" => config.acp = crate::acp::parse_section(section, &mut notices),
+            "acp" => {
+                let start = notices.len();
+                config.acp = crate::acp::parse_section(section, &mut notices);
+                for notice in &mut notices[start..] {
+                    if notice.starts_with("Ignoring duplicate acp.agents id ") && from_disk {
+                        *notice = "Ignoring a duplicate acp.agents identifier.".into();
+                    } else if notice.replace(FILE, "").contains(['/', '\\', '@']) {
+                        *notice = format!("Ignoring an unknown acp setting in {FILE}.");
+                    }
+                }
+            }
             "panes" => config.panes = read_panes(section, &mut notices),
             "subagents" => config.subagents = read_subagents(section, &mut notices),
             "configure" => config.configure = read_configure(section, &mut notices),
             "voice" => config.voice = read_voice(section, &mut notices),
             "hermes" => config.hermes = read_hermes(section, home, &mut notices),
             "terminal" => config.terminal = read_terminal(section, &mut notices),
-            _ => read_comforts(name, section, &mut config, &mut notices),
+            _ => read_comforts(name, section, &mut config, &mut notices, from_disk),
         }
     }
     for (name, value) in &table {
@@ -524,19 +598,41 @@ fn parse_with_home(text: &str, home: Option<&Path>) -> LoadedConfig {
         ) {
             continue;
         }
+        let name = notice_key(name);
         let shown = if value.is_table() {
             format!("[{name}]")
         } else {
-            name.clone()
+            name.to_owned()
         };
         notices.push(format!(
             "Ignoring {shown} in {FILE}: Talaria does not read it yet."
         ));
     }
-    LoadedConfig { config, notices }
+    let mut loaded = LoadedConfig {
+        config,
+        notices,
+        state: LoadState {
+            source: SettingsSource::File,
+            problem: None,
+            fail_safe: false,
+        },
+    };
+    // Apply the pair after both sections. A later valid value cannot undo the override.
+    if invalid_mode || invalid_history {
+        loaded.fail_safe(FileProblem::InvalidPrivacyValue {
+            flight_mode: invalid_mode,
+            history_save: invalid_history,
+        });
+    }
+    Ok(loaded)
 }
 
-fn read_flight(section: &Table, home: Option<&Path>, notices: &mut Vec<String>) -> FlightSettings {
+fn read_flight(
+    section: &Table,
+    home: Option<&Path>,
+    notices: &mut Vec<String>,
+    invalid_mode: &mut bool,
+) -> FlightSettings {
     let mut settings = FlightSettings::default();
     for (key, value) in section {
         let number = value.as_integer().and_then(|n| u64::try_from(n).ok());
@@ -546,6 +642,12 @@ fn read_flight(section: &Table, home: Option<&Path>, notices: &mut Vec<String>) 
                 settings.mode = flight_recorder::FlightMode::Metadata
             }
             ("mode", Some("full"), _, _) => settings.mode = flight_recorder::FlightMode::Full,
+            ("mode", _, _, _) => {
+                *invalid_mode = true;
+                notices.push(format!(
+                    "flight.mode in {FILE} must be full, metadata or off. {SAFE}"
+                ));
+            }
             ("dir", Some(path), _, _) => {
                 let path = Path::new(path);
                 settings.dir = if path.is_absolute() {
@@ -567,7 +669,7 @@ fn read_flight(section: &Table, home: Option<&Path>, notices: &mut Vec<String>) 
             ("max_pinned_bytes", _, Some(n), _) => settings.max_pinned_bytes = n,
             ("cast", _, _, Some(b)) => settings.cast = b,
             ("snapshots", _, _, Some(b)) => settings.snapshots = b,
-            _ => notices.push(format!("Ignoring flight.{key} in {FILE}.")),
+            _ => notices.push(format!("Ignoring flight.{} in {FILE}.", notice_key(key))),
         }
     }
     settings
@@ -765,6 +867,7 @@ fn read_configure(section: &Table, notices: &mut Vec<String>) -> Option<(String,
 fn read_keys(section: &Table, notices: &mut Vec<String>) -> BTreeMap<String, Vec<String>> {
     let mut keys = BTreeMap::new();
     for (name, value) in section {
+        let shown = notice_key(name);
         match value {
             Value::String(chord) => {
                 keys.insert(name.clone(), vec![chord.clone()]);
@@ -775,7 +878,7 @@ fn read_keys(section: &Table, notices: &mut Vec<String>) -> BTreeMap<String, Vec
                     match item.as_str() {
                         Some(chord) => chords.push(chord.to_string()),
                         None => notices.push(format!(
-                            "[keys] {name} in {FILE}: item {} is not a key name; ignoring it.",
+                            "[keys] {shown} in {FILE}: item {} is not a key name; ignoring it.",
                             index + 1
                         )),
                     }
@@ -785,7 +888,7 @@ fn read_keys(section: &Table, notices: &mut Vec<String>) -> BTreeMap<String, Vec
                 }
             }
             _ => notices.push(format!(
-                "[keys] {name} in {FILE} must be a key name or a list of key names; using the \
+                "[keys] {shown} in {FILE} must be a key name or a list of key names; using the \
                  default."
             )),
         }
@@ -878,22 +981,23 @@ fn read_theme(section: &Table, notices: &mut Vec<String>) -> ThemeConfig {
             "profiles" => match value.as_table() {
                 Some(profiles) => {
                     for (profile, value) in profiles {
+                        let shown = notice_key(profile);
                         match value.as_table() {
                             Some(settings) => {
                                 for (key, value) in settings {
                                     if key != "file" {
-                                        notices.push(format!("[theme.profiles.{profile}] unknown setting {key}; ignoring it."));
+                                        notices.push(format!("[theme.profiles.{shown}] unknown setting {}. Ignoring it.", notice_key(key)));
                                     } else if let Some(id) =
                                         value.as_str().filter(|id| crate::theme_file::valid_id(id))
                                     {
                                         theme.profiles.insert(profile.clone(), id.to_owned());
                                     } else {
-                                        notices.push(format!("[theme.profiles.{profile}] file must be a valid theme identifier; ignoring it."));
+                                        notices.push(format!("[theme.profiles.{shown}] file must be a valid theme identifier; ignoring it."));
                                     }
                                 }
                             }
                             None => notices.push(format!(
-                                "[theme.profiles.{profile}] must be a table; ignoring it."
+                                "[theme.profiles.{shown}] must be a table; ignoring it."
                             )),
                         }
                     }
@@ -1191,19 +1295,39 @@ fn read_fleet_whole(
     }
 }
 
+// Quoted TOML keys can contain paths and terminal controls.
+fn notice_key(key: &str) -> &str {
+    if key.len() <= 80
+        && key
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+    {
+        key
+    } else {
+        "<unknown>"
+    }
+}
+
 fn unknown_setting(table: &str, key: &str) -> String {
+    let key = notice_key(key);
     format!("Ignoring {table}.{key} in {FILE}: it is not a known setting.")
 }
 
-fn read_comforts(table: &str, section: &Table, config: &mut Config, notices: &mut Vec<String>) {
+fn read_comforts(
+    table: &str,
+    section: &Table,
+    config: &mut Config,
+    notices: &mut Vec<String>,
+    from_disk: bool,
+) {
     for (key, value) in section {
         match (table,key.as_str()) {
             ("editor","command") => match value.as_str() {
                 Some(text) => config.editor.command=text.into(),
                 None => notices.push(format!("editor.command in {FILE} must be a text string; using the default.")),
             },
-            ("history","save") | ("herdr","report_state") => match value.as_bool() {
-                Some(enabled) => if table=="history" { config.history.save=enabled; } else { config.herdr.report_state=enabled; },
+            ("herdr","report_state") => match value.as_bool() {
+                Some(enabled) => config.herdr.report_state=enabled,
                 None => notices.push(format!("{table}.{key} in {FILE} must be true or false; using true.")),
             },
             ("herdr", "allow_hc_slash_commands") => match value.as_bool() {
@@ -1228,7 +1352,16 @@ fn read_comforts(table: &str, section: &Table, config: &mut Config, notices: &mu
                 let mut kinds=Vec::new();
                 for item in items {
                     let text=item.as_str().unwrap_or_default();
-                    let kind=match text { "needs_you"=>AlertKind::NeedsYou,"done"=>AlertKind::Done,"failed"=>AlertKind::Failed,_=>{notices.push(format!("Unknown notification kind \"{text}\" in [notifications] {key}; it is ignored."));continue;} };
+                    let kind = match text {
+                        "needs_you" => AlertKind::NeedsYou,
+                        "done" => AlertKind::Done,
+                        "failed" => AlertKind::Failed,
+                        _ => {
+                            let detail = if from_disk { String::new() } else { format!(" \"{}\"", notice_key(text)) };
+                            notices.push(format!("Unknown notification kind{detail} in [notifications] {key}; it is ignored."));
+                            continue;
+                        }
+                    };
                     if !kinds.contains(&kind) { kinds.push(kind); }
                 }
                 match key.as_str() { "bell" => config.notifications.bell=kinds, "desktop" => config.notifications.desktop=kinds, _ => config.notifications.speech=kinds }
@@ -1259,29 +1392,113 @@ fn read_comforts(table: &str, section: &Table, config: &mut Config, notices: &mu
     }
 }
 
-/// Read a configuration file. A missing file is defaults and no notice; any other read error
-/// is one notice naming the kind of error, never the path.
+/// Read a configuration file, using a sibling backup for config.toml.
 #[must_use]
 pub fn load_file(path: &Path) -> LoadedConfig {
     let home = std::env::var_os("HOME").map(PathBuf::from);
-    load_file_with_home(path, home.as_deref())
+    load_file_with_home(path, home.as_deref()).0
 }
 
-fn load_file_with_home(path: &Path, home: Option<&Path>) -> LoadedConfig {
-    match std::fs::read_to_string(path) {
-        Ok(text) => parse_with_home(&text, home),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => LoadedConfig {
-            config: Config::default(),
-            notices: Vec::new(),
-        },
-        Err(error) => LoadedConfig {
-            config: Config::default(),
-            notices: vec![format!(
-                "Talaria could not read {FILE} ({}). Using the default settings.",
-                error.kind()
-            )],
-        },
+fn read_regular(path: &Path) -> io::Result<(String, fs::Metadata)> {
+    // Opening a named pipe at startup must not wait for another process.
+    let mut flags = rustix::fs::OFlags::NONBLOCK;
+    if path.extension().is_some_and(|ext| ext == "last-good") {
+        flags |= rustix::fs::OFlags::NOFOLLOW;
     }
+    let mut file = fs::File::options()
+        .read(true)
+        .custom_flags(flags.bits() as i32)
+        .open(path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let mut text = String::new();
+    file.read_to_string(&mut text)?;
+    Ok((text, metadata))
+}
+
+fn load_file_with_home(path: &Path, home: Option<&Path>) -> (LoadedConfig, Option<Vec<u8>>) {
+    let problem = match read_regular(path) {
+        Ok((text, _)) => match parse_with_home(&text, home, true) {
+            Ok(loaded) => {
+                let bytes = loaded.state.problem.is_none().then(|| text.into_bytes());
+                return (loaded, bytes);
+            }
+            Err(problem) => problem,
+        },
+        Err(error) if error.kind() == io::ErrorKind::NotFound && !path.is_symlink() => {
+            return (LoadedConfig::missing(), None);
+        }
+        Err(_) => FileProblem::Unreadable,
+    };
+    // Never follow a chain of backups or treat an invalid privacy setting as recoverable.
+    let backup = if path.file_name().is_some_and(|name| name == "config.toml") {
+        read_backup(&path.with_added_extension("last-good"), home)
+    } else {
+        None
+    };
+    (recover(problem, backup), None)
+}
+
+fn read_backup(path: &Path, home: Option<&Path>) -> Option<(LoadedConfig, u64)> {
+    let (text, metadata) = read_regular(path).ok()?;
+    let loaded = parse_with_home(&text, home, true).ok()?;
+    let age = metadata
+        .modified()
+        .ok()?
+        .elapsed()
+        .unwrap_or_default()
+        .as_secs();
+    loaded.state.problem.is_none().then_some((loaded, age))
+}
+
+fn recover(problem: FileProblem, backup: Option<(LoadedConfig, u64)>) -> LoadedConfig {
+    let reason = match problem {
+        FileProblem::Syntax {
+            line: Some(line),
+            column: Some(column),
+        } => format!("Syntax error in {FILE} at line {line}, column {column}."),
+        FileProblem::Syntax { .. } => format!("Syntax error in {FILE}."),
+        FileProblem::Unreadable => format!("Talaria could not read {FILE}."),
+        FileProblem::InvalidPrivacyValue { .. } => {
+            unreachable!("only read and parse errors recover")
+        }
+    };
+    let Some((mut loaded, age_seconds)) = backup else {
+        let mut loaded = LoadedConfig::missing();
+        loaded.state.source = SettingsSource::Defaults;
+        loaded.fail_safe(problem);
+        loaded.notices.push(format!("{reason} {SAFE}"));
+        return loaded;
+    };
+    let mode = match loaded.config.flight.mode {
+        FlightMode::Off => "off",
+        FlightMode::Metadata => "metadata",
+        FlightMode::Full => "full",
+    };
+    let history = if loaded.config.history.save {
+        "on"
+    } else {
+        "off"
+    };
+    let hermes = &loaded.config.hermes;
+    let target = if let Some(remote) = &hermes.default_remote {
+        format!(" The backup selects remote gateway {remote} by default.")
+    } else if hermes.home.is_some() || hermes.binary.is_some() {
+        " The local gateway settings come from the backup.".to_owned()
+    } else {
+        String::new()
+    };
+    loaded.state = LoadState {
+        source: SettingsSource::LastGood { age_seconds },
+        problem: Some(problem),
+        fail_safe: false,
+    };
+    loaded.notices.insert(0, format!(
+        "{reason} Using {BACKUP} ({age_seconds} seconds old). Recording mode is {mode} and history saving is {history}.{target} Delete {BACKUP} to reset."
+    ));
+    loaded
 }
 
 /// Path of the user configuration file under `home`.
@@ -1293,7 +1510,16 @@ pub fn user_config_path(home: &Path) -> PathBuf {
 /// Read `<home>/.talaria/config.toml`.
 #[must_use]
 pub fn load_user_config(home: &Path) -> LoadedConfig {
-    load_file_with_home(&user_config_path(home), Some(home))
+    load_user_config_with_bytes(Some(home)).0
+}
+
+/// Return the exact input alongside its settings only when it is safe to back up.
+#[must_use]
+pub fn load_user_config_with_bytes(home: Option<&Path>) -> (LoadedConfig, Option<Vec<u8>>) {
+    match home.filter(|path| !path.as_os_str().is_empty()) {
+        Some(home) => load_file_with_home(&user_config_path(home), Some(home)),
+        None => (LoadedConfig::missing(), None),
+    }
 }
 
 #[cfg(test)]
@@ -1302,45 +1528,6 @@ mod tests {
         ColorsSetting, Config, DEFAULT_STATUS_INTERVAL_SECONDS, ThemeMode, load_file,
         load_user_config, parse, user_config_path,
     };
-
-    fn line_column(text: &str, byte_offset: usize) -> (usize, usize) {
-        if text.is_empty() {
-            return (1, 1);
-        }
-        let mut offset = byte_offset.min(text.len());
-        if offset == text.len() {
-            offset = text
-                .char_indices()
-                .next_back()
-                .map(|(index, _)| index)
-                .unwrap_or(0);
-        }
-        while offset > 0 && !text.is_char_boundary(offset) {
-            offset -= 1;
-        }
-        let head = &text[..offset];
-        let line = head.bytes().filter(|byte| *byte == b'\n').count() + 1;
-        let column = head.chars().rev().take_while(|ch| *ch != '\n').count() + 1;
-        (line, column)
-    }
-
-    fn syntax_notice(text: &str) -> String {
-        let error = toml::from_str::<toml::Table>(text).expect_err("this text is not valid toml");
-        let message: String = error.message().chars().take(120).collect();
-        match error.span() {
-            Some(span) => {
-                let (line, column) = line_column(text, span.start);
-                format!(
-                    "Talaria could not read ~/.talaria/config.toml (line {line}, column {column}): \
-                     {message}. Using the default settings."
-                )
-            }
-            None => format!(
-                "Talaria could not read ~/.talaria/config.toml: {message}. Using the default \
-                 settings."
-            ),
-        }
-    }
 
     #[test]
     fn configure_model_requires_a_valid_pair() {
@@ -1394,44 +1581,66 @@ mod tests {
     }
 
     #[test]
-    fn bad_file_gives_defaults_and_one_notice() {
-        let text = "x = 1\ny = = 2\n";
-        let loaded = parse(text);
-        assert_eq!(loaded.config, Config::default());
-        assert_eq!(loaded.notices, vec![syntax_notice(text)]);
-        assert!(
-            loaded.notices[0]
-                .starts_with("Talaria could not read ~/.talaria/config.toml (line 2, column ")
-        );
-
+    fn bad_file_fails_safe_with_one_notice() {
         let dir = tempfile::tempdir().unwrap();
-        let as_dir = dir.path().join("config.toml");
-        std::fs::create_dir(&as_dir).unwrap();
-        let loaded = load_file(&as_dir);
-        assert_eq!(loaded.config, Config::default());
-        assert_eq!(
-            loaded.notices,
-            vec![
-                "Talaria could not read ~/.talaria/config.toml (is a directory). Using the \
-                 default settings."
-                    .to_string()
-            ]
-        );
-        assert!(!loaded.notices[0].contains(&as_dir.display().to_string()));
+        let path = dir.path().join("config.toml");
+        let mut safe = Config::default();
+        safe.flight.mode = flight_recorder::FlightMode::Metadata;
+        safe.history.save = false;
+        for text in [b"x = 1\ny = = 2\n".as_slice(), b"\xff"] {
+            std::fs::write(&path, text).unwrap();
+            let loaded = load_file(&path);
+            assert_eq!(loaded.config, safe);
+            assert_eq!(loaded.notices.len(), 1);
+            let notice = &loaded.notices[0];
+            assert!(
+                notice.contains("~/.talaria/config.toml")
+                    && !notice.contains(path.to_str().unwrap())
+            );
+            assert!(notice.contains("metadata") && notice.contains("history"));
+            if text.is_ascii() {
+                assert!(notice.contains("line 2, column 5"), "{notice}");
+            }
+        }
+        let loaded = load_file(dir.path());
+        assert_eq!(loaded.config, safe);
+        assert_eq!(loaded.notices.len(), 1);
+    }
 
-        let bad_bytes = dir.path().join("bad.toml");
-        std::fs::write(&bad_bytes, [0xFFu8, 0xFE, 0x00]).unwrap();
-        let loaded = load_file(&bad_bytes);
-        assert_eq!(loaded.config, Config::default());
-        assert_eq!(
-            loaded.notices,
-            vec![
-                "Talaria could not read ~/.talaria/config.toml (invalid data). Using the default \
-                 settings."
-                    .to_string()
-            ]
-        );
-        assert!(!loaded.notices[0].contains(&bad_bytes.display().to_string()));
+    #[test]
+    fn privacy_errors_apply_after_both_sections_and_preserve_other_keys() {
+        for text in [
+            "[history]\nsave=true\n[flight]\nmode=123\ncast=false\n",
+            "[flight]\nmode='full'\ncast=false\n[history]\nsave=1\n",
+            "[flight]\nmode='typo'\ncast=false\n[history]\nsave='yes'\n",
+        ] {
+            let loaded = parse(text);
+            assert_eq!(
+                loaded.config.flight.mode,
+                flight_recorder::FlightMode::Metadata
+            );
+            assert!(!loaded.config.history.save);
+            assert!(!loaded.config.flight.cast);
+            assert!(loaded.config.herdr.report_state);
+        }
+    }
+
+    #[test]
+    fn recovery_describes_local_target_without_its_path() {
+        let home = tempfile::tempdir().unwrap();
+        let path = user_config_path(home.path());
+        std::fs::create_dir(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "[broken\n").unwrap();
+        std::fs::write(
+            path.with_added_extension("last-good"),
+            "[hermes]\nhome='/private-user'\n[flight]\nmode='off'\n",
+        )
+        .unwrap();
+        let loaded = load_user_config(home.path());
+        assert_eq!(loaded.config.flight.mode, flight_recorder::FlightMode::Off);
+        let notice = loaded.notices.join(" ");
+        assert!(notice.contains("local") && notice.contains("gateway"));
+        assert!(!notice.contains("private-user"));
     }
 
     #[test]
@@ -1642,7 +1851,8 @@ mod tests {
         let loaded = super::parse_with_home(
             "[hermes]\nbinary = \"~/.local/bin/hermes\"\nhome = \"~/custom-hermes\"\ndefault_remote = \"work-1\"\n",
             Some(home),
-        );
+            true,
+        ).unwrap();
         assert!(loaded.notices.is_empty(), "{:?}", loaded.notices);
         assert_eq!(
             loaded.config.hermes.binary,
@@ -1660,7 +1870,9 @@ mod tests {
         let bare = super::parse_with_home(
             "[hermes]\nbinary = \"hermes\"\nhome = \"/opt/hermes\"\n",
             Some(home),
-        );
+            true,
+        )
+        .unwrap();
         assert!(bare.notices.is_empty(), "{:?}", bare.notices);
         assert_eq!(
             bare.config.hermes.binary,
@@ -1678,7 +1890,8 @@ mod tests {
         let loaded = super::parse_with_home(
             "[hermes]\nbinary = \"./secret-dir/hermes\"\nhome = \"~alice/secret\"\ndefault_remote = \"BAD_REMOTE\"\n\"/home/alice/private-key\" = true\n",
             Some(home),
-        );
+            true,
+        ).unwrap();
         assert!(loaded.config.hermes.binary.is_none());
         assert!(loaded.config.hermes.home.is_none());
         assert!(loaded.config.hermes.default_remote.is_none());

@@ -1293,6 +1293,7 @@ pub fn attach(cli: crate::args::Cli) -> std::process::ExitCode {
             return std::process::ExitCode::from(failure.exit_code);
         }
     };
+    crate::startup_config::remember_interactive();
     crate::args::start_flight("attach");
     let loaded = talaria_home().and_then(|home| {
         let remotes = Remotes::load(&home)?;

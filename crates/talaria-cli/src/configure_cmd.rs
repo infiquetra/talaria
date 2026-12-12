@@ -10,7 +10,6 @@ use hermes_client::{
 };
 use serde_json::{Value, json};
 use talaria_app::{
-    config::load_user_config,
     configure::{ConfigureService, SiblingBackends, service::detect_secret},
     connection::ConnectionService,
     connectors::ConnectorsConsent,
@@ -117,6 +116,15 @@ fn parse(args: &[String]) -> Result<Options, &'static str> {
 }
 
 pub fn run(args: &[String]) -> ExitCode {
+    if args
+        .iter()
+        .any(|arg| matches!(arg.as_str(), "-h" | "--help"))
+    {
+        println!(
+            "Propose Hermes gateway settings. Check Talaria's local settings with talaria config check.\n\nUsage: talaria [--profile NAME] [--provider NAME --model NAME] configure --dry-run [--json] REQUEST"
+        );
+        return ExitCode::SUCCESS;
+    }
     let options = match parse(args) {
         Ok(options) => options,
         Err(error) => {
@@ -169,9 +177,10 @@ async fn run_async(mut options: Options) -> u8 {
         return 1;
     }
     if options.model.is_none() {
-        options.model = std::env::var_os("HOME")
-            .map(PathBuf::from)
-            .and_then(|home| load_user_config(&home).config.configure);
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        options.model = crate::startup_config::get_or_load(home.as_deref())
+            .config
+            .configure;
     }
     let home = default_home();
     let launch = Launch {

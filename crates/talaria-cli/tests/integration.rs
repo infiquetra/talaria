@@ -24,6 +24,8 @@ mod cli_args;
 mod cli_process;
 #[path = "integration/cli_sanitizers.rs"]
 mod cli_sanitizers;
+#[path = "integration/config_check.rs"]
+mod config_check;
 #[path = "integration/configure_cmd.rs"]
 mod configure_cmd;
 #[path = "integration/doctor_cli.rs"]

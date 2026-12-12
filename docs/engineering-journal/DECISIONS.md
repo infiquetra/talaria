@@ -6301,3 +6301,21 @@ warrants an independently readable block index.
 **Rejected.** Treating an unreadable request as a pause: the runner and its gate would then disagree with every earlier release, and a file nobody can remove through Talaria would hold a run for ever. Removing a link named `pause.json`: unlinking it is harmless, but refusing every link is one rule that is easy to state and to test. Clearing a stale request without the lock: a resume and a second pause could both happen between the check and the removal.
 
 **Revisit when.** The runner should refuse to run with a control folder it cannot trust, or other control requests (`stop.json`, restarts) need the same binding to the run's own folder.
+
+## 2026-12-12 — Read Talaria settings once before dispatch
+
+**Decision.** The binary installs one immutable snapshot before choosing a command. Gateway
+selection, recording and the screen share it. Interactive startup saves the original bytes
+only when parsing and privacy validation succeeded. Setup reads the latest file for its
+Hermes edit and returns the chosen target directly.
+
+**Why.** An editor can save the file while setup is open. The running session must keep its
+original privacy settings, and the backup must contain exactly the input that passed validation.
+Library callers that install no snapshot can still load settings from a supplied home.
+
+**Rejected.** Independent reads can select different gateways and privacy settings in one
+invocation. Serializing the parsed settings loses comments and unknown keys. Reading the file
+again before copying it can save an unchecked edit.
+
+**Revisit when.** Talaria supports reloading settings during a session or a setup flow changes
+privacy settings that must take effect immediately.

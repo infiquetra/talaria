@@ -4,11 +4,14 @@ use std::process::ExitCode;
 
 use clap::Parser;
 use talaria_cli::setup_cmd::{SetupOutcome, TargetResolution};
+use talaria_cli::startup_config;
 
 mod bench_replay;
 
 fn main() -> ExitCode {
     let started = std::time::Instant::now();
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    startup_config::load_and_install(home.as_deref());
     let mut args: Vec<String> = std::env::args_os()
         .skip(1)
         .map(|arg| arg.to_string_lossy().into_owned())
@@ -33,21 +36,16 @@ fn main() -> ExitCode {
     if args.first().is_some_and(|arg| arg == "flight") {
         return talaria_cli::flight::run(&args);
     }
+    if args.first().is_some_and(|arg| arg == "config") {
+        return ExitCode::from(talaria_cli::config_cmd::run(&args[1..], home.as_deref()));
+    }
     if talaria_cli::args::is_setup_command(&args) {
         return ExitCode::from(talaria_cli::setup_cmd::run(&args));
     }
     talaria_cli::args::enable_flight_capture(capture);
-    let exit = dispatch(args, started);
+    let exit = dispatch(args, started, startup_config::hermes(home.as_deref()));
     talaria_cli::args::finish_flight(exit);
     exit
-}
-
-fn load_user_hermes() -> talaria_app::config::HermesConfig {
-    std::env::var_os("HOME")
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
-        .map(|home| talaria_app::config::load_user_config(&home).config.hermes)
-        .unwrap_or_default()
 }
 
 fn apply_hermes(hermes: &talaria_app::config::HermesConfig) {
@@ -57,8 +55,11 @@ fn apply_hermes(hermes: &talaria_app::config::HermesConfig) {
     });
 }
 
-fn dispatch(args: Vec<String>, started: std::time::Instant) -> ExitCode {
-    let hermes = load_user_hermes();
+fn dispatch(
+    args: Vec<String>,
+    started: std::time::Instant,
+    hermes: talaria_app::config::HermesConfig,
+) -> ExitCode {
     if args.first().is_some_and(|arg| arg == "remote") {
         return ExitCode::from(talaria_cli::remote::run(&args));
     }
