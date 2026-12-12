@@ -440,6 +440,9 @@ fn default_remote_routes_bare_launch_and_doctor_and_rejects_local_only_modes() {
     f.remote_default();
     f.hermes("hermes");
     let mut term = f.terminal(&[]).spawn();
+    let exit = term.wait_exit(WAIT);
+    term.settle();
+    assert_eq!(exit.code, Some(1), "{}", transcript(&term));
     expect(&mut term, "talaria remote login work");
     assert!(!transcript(&term).to_lowercase().contains("install hermes"));
     let doctor = support::captured(f.command(&["doctor"]), WAIT);
@@ -1126,7 +1129,7 @@ fn expired_remote_access_token_reports_local_token_state_and_public_status_separ
     let f = Fixture::new();
     let gateway = Gated::start();
     let dir = f.config.parent().unwrap();
-    let sign_in = "work.expired1";
+    let sign_in = "work.0123456789abcdef0123456789abcdef";
     fs::write(&f.config, "[hermes]\ndefault_remote = 'work'\n").unwrap();
     fs::write(
         dir.join("remotes.toml"),
@@ -1507,6 +1510,70 @@ fn stale_socket_without_hermes_triggers_recovery() {
             "stale HERMES_HOME/gateway.sock must trigger setup recovery ({args:?}): {out}"
         );
     }
+}
+
+#[test]
+fn interactive_no_ensure_reports_setup_for_stale_socket_and_regular_file() {
+    for stale in [true, false] {
+        let f = Fixture::new();
+        let home = f.home().join(".hermes");
+        fs::create_dir(&home).unwrap();
+        let socket = home.join("gateway.sock");
+        if stale {
+            drop(std::os::unix::net::UnixListener::bind(&socket).unwrap());
+        } else {
+            fs::write(&socket, b"not a socket").unwrap();
+        }
+        fs::set_permissions(&socket, fs::Permissions::from_mode(0o600)).unwrap();
+        let mut term = f.terminal(&["--no-ensure"]).spawn();
+        let exit = term.wait_exit(WAIT);
+        term.settle();
+        let out = transcript(&term);
+        assert_eq!(exit.code, Some(1), "{out}");
+        assert_eq!(out.matches("talaria setup").count(), 1, "{out}");
+        assert!(!out.contains("installer"), "{out}");
+        assert!(!f.config.exists());
+    }
+}
+
+fn refuse_ambiguous_home(dangling: bool) {
+    let f = Fixture::new();
+    let config_dir = f.config.parent().unwrap();
+    fs::remove_dir(config_dir).unwrap();
+    let home = if dangling {
+        let link = f.home().join("hermes-link");
+        symlink(config_dir, &link).unwrap();
+        link
+    } else {
+        config_dir.join("../.talaria")
+    };
+    let binary = f.hermes("custom-hermes");
+    let script = format!("export HERMES_HOME={home:?}; exec \"$TEST_TALARIA\" setup");
+    let mut term = f.terminal(&[]).script(&script).spawn();
+    menu(&mut term);
+    term.type_keys(&format!("2\r{}\r\r\r", binary.display()));
+    let exit = term.wait_exit(WAIT);
+    term.settle();
+    let out = transcript(&term);
+    assert_eq!(exit.code, Some(1), "{out}");
+    assert!(
+        out.contains("Hermes home") && out.contains("ambiguous"),
+        "{out}"
+    );
+    assert!(
+        !config_dir.exists(),
+        "created a directory before checking the Hermes home"
+    );
+}
+
+#[test]
+fn setup_refuses_dangling_hermes_home_before_creating_config_dir() {
+    refuse_ambiguous_home(true);
+}
+
+#[test]
+fn setup_refuses_missing_hermes_home_component_before_parent() {
+    refuse_ambiguous_home(false);
 }
 
 #[test]

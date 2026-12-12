@@ -28,6 +28,8 @@ use crate::args::Cli;
 const UPSTREAM_INSTALL_CMD: &str =
     "curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash";
 
+pub(crate) const SETUP_HINT: &str = "Run `talaria setup` in an interactive terminal to configure Hermes or connect a remote gateway.";
+
 /// Options for the guided setup command.
 #[derive(Clone, Debug, Parser)]
 #[command(
@@ -216,7 +218,7 @@ pub fn resolve_startup_target(hermes: &HermesConfig, explicit_local: bool) -> Ta
 /// text/JSON/stream-json, `--bg` text/JSON, or standard two-line stderr), preserving input usage
 /// validation errors ahead of exit-4 missing-target results.
 pub fn emit_missing_target_error(cli: &Cli, started: Instant, reason: &str) -> u8 {
-    let next_step = "Run `talaria setup` in an interactive terminal to configure Hermes or connect a remote gateway.";
+    let next_step = SETUP_HINT;
     if cli.print {
         return crate::print::run_print_missing_target(cli, started, reason, next_step);
     }
@@ -643,9 +645,10 @@ fn flow_install_local(will_enter_session: bool, requested_profile: &str) -> Inst
                 .map(|p| p.to_string_lossy().into_owned()),
             default_remote: None,
         };
-        let protected =
-            ProtectedHomes::for_setup(&user_home, &existing, None, Some(&effective_home));
-        if let Err(err) = save_hermes_config(&user_home, &update, &protected) {
+        if let Err(err) =
+            ProtectedHomes::for_setup(&user_home, &existing, None, Some(&effective_home))
+                .and_then(|protected| save_hermes_config(&user_home, &update, &protected))
+        {
             eprintln!("talaria setup: {err}");
             return InstallStep::Completed(SetupOutcome::Aborted(1));
         }
@@ -767,13 +770,14 @@ fn flow_custom_local(will_enter_session: bool, requested_profile: &str) -> Setup
             .map(|p| p.to_string_lossy().into_owned()),
         default_remote: None,
     };
-    let protected = ProtectedHomes::for_setup(
+    if let Err(err) = ProtectedHomes::for_setup(
         &user_home,
         &existing,
         configured_home.as_deref(),
         Some(&effective_home),
-    );
-    if let Err(err) = save_hermes_config(&user_home, &update, &protected) {
+    )
+    .and_then(|protected| save_hermes_config(&user_home, &update, &protected))
+    {
         eprintln!("talaria setup: {err}");
         return SetupOutcome::Aborted(1);
     }
@@ -838,8 +842,18 @@ fn flow_remote(args: &SetupArgs, requested_profile: &str) -> SetupOutcome {
     };
     let existing_hermes = load_user_hermes_config();
     let effective_home = effective_hermes_home(existing_hermes.home.as_deref());
-    let protected =
-        ProtectedHomes::for_setup(&user_home, &existing_hermes, None, Some(&effective_home));
+    let protected = match ProtectedHomes::for_setup(
+        &user_home,
+        &existing_hermes,
+        None,
+        Some(&effective_home),
+    ) {
+        Ok(protected) => protected,
+        Err(err) => {
+            eprintln!("talaria setup: {err}");
+            return SetupOutcome::Aborted(1);
+        }
+    };
 
     let raw_talaria_home = match crate::remote::talaria_home() {
         Ok(home) => home,
@@ -1406,35 +1420,33 @@ fn resolve_as_filesystem(path: &Path) -> Result<PathBuf, String> {
         for comp in &comps[..prefix_len] {
             prefix.push(comp.as_os_str());
         }
-        if let Ok(mut resolved) = fs::canonicalize(&prefix) {
-            for comp in &comps[prefix_len..] {
-                match comp {
-                    Component::ParentDir => {
-                        return Err(
-                            "path contains '..' after a non-existent component; refusing ambiguous path."
-                                .to_owned(),
-                        );
-                    }
-                    Component::CurDir => {}
-                    Component::Normal(part) => {
-                        let next = resolved.join(part);
-                        if let Ok(meta) = fs::symlink_metadata(&next)
-                            && meta.file_type().is_symlink()
-                        {
-                            return Err(
-                                "path traverses a broken symbolic link; refusing ambiguous path."
-                                    .to_owned(),
-                            );
-                        }
-                        resolved = next;
-                    }
-                    Component::RootDir | Component::Prefix(_) => {
-                        return Err("unexpected root component in path tail.".to_owned());
+        let mut resolved = match fs::canonicalize(&prefix) {
+            Ok(path) => path,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
+            Err(_) => return Err("could not resolve path against the filesystem.".to_owned()),
+        };
+        for comp in &comps[prefix_len..] {
+            match comp {
+                Component::ParentDir => {
+                    return Err(
+                        "path contains '..' after a non-existent component; refusing ambiguous path."
+                            .to_owned(),
+                    );
+                }
+                Component::CurDir => {}
+                Component::Normal(part) => {
+                    resolved.push(part);
+                    match fs::symlink_metadata(&resolved) {
+                        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+                        _ => return Err("unresolved path component or broken symbolic link; refusing ambiguous path.".to_owned()),
                     }
                 }
+                Component::RootDir | Component::Prefix(_) => {
+                    return Err("unexpected root component in path tail.".to_owned());
+                }
             }
-            return Ok(resolved);
         }
+        return Ok(resolved);
     }
     Err("could not resolve path against the filesystem.".to_owned())
 }
@@ -1508,7 +1520,7 @@ struct ProtectedHomes {
 }
 
 impl ProtectedHomes {
-    fn from_candidates(candidates: Vec<PathBuf>) -> Self {
+    fn from_candidates(candidates: Vec<PathBuf>) -> Result<Self, String> {
         let mut entries = Vec::new();
         let mut add = |resolved: PathBuf| {
             #[cfg(unix)]
@@ -1525,20 +1537,14 @@ impl ProtectedHomes {
             }
         };
         for candidate in candidates {
-            if let Ok(resolved) = resolve_as_filesystem(&candidate) {
-                if let Some(root) = profile_parent_root(&resolved) {
-                    add(root);
-                }
-                add(resolved);
-            } else {
-                let fallback = strip_trailing_slashes(&candidate);
-                if let Some(root) = profile_parent_root(&fallback) {
-                    add(root);
-                }
-                add(fallback);
+            let resolved = resolve_as_filesystem(&candidate)
+                .map_err(|err| format!("could not resolve the Hermes home safely. {err}"))?;
+            if let Some(root) = profile_parent_root(&resolved) {
+                add(root);
             }
+            add(resolved);
         }
-        Self { entries }
+        Ok(Self { entries })
     }
 
     fn for_setup(
@@ -1546,7 +1552,7 @@ impl ProtectedHomes {
         configured: &HermesConfig,
         selected_home: Option<&Path>,
         effective_home: Option<&Path>,
-    ) -> Self {
+    ) -> Result<Self, String> {
         let env_home = has_hermes_home_env().then(hermes_client::default_home);
         Self::from_candidates(protected_candidates(
             user_home,
@@ -2266,7 +2272,7 @@ mod tests {
         std::fs::write(&outside, "# untouched\n").expect("write");
         symlink(&outside, cfg_dir.join("config.toml")).expect("symlink");
 
-        let protected = ProtectedHomes::from_candidates(vec![dir.path().join(".hermes")]);
+        let protected = ProtectedHomes::from_candidates(vec![dir.path().join(".hermes")]).unwrap();
         let err = save_hermes_config(
             dir.path(),
             &HermesSectionUpdate {
@@ -2291,7 +2297,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let hermes = dir.path().join(".hermes");
         std::fs::create_dir(&hermes).expect("mkdir");
-        let protected = ProtectedHomes::from_candidates(vec![hermes.clone()]);
+        let protected = ProtectedHomes::from_candidates(vec![hermes.clone()]).unwrap();
         let inside = hermes.join("nested-talaria");
         let err = validate_talaria_write_dir(&inside, &protected)
             .expect_err("must refuse dir inside hermes home");
@@ -2309,7 +2315,7 @@ mod tests {
     fn save_creates_config_with_0600_mode_atomically() {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().expect("tempdir");
-        let protected = ProtectedHomes::from_candidates(vec![dir.path().join(".hermes")]);
+        let protected = ProtectedHomes::from_candidates(vec![dir.path().join(".hermes")]).unwrap();
         save_hermes_config(
             dir.path(),
             &HermesSectionUpdate {
@@ -2400,7 +2406,7 @@ mod tests {
             .expect("chmod");
         std::fs::write(hermes_home.join("sentinel"), b"keep").expect("sentinel");
 
-        let protected = ProtectedHomes::from_candidates(vec![hermes_home.clone()]);
+        let protected = ProtectedHomes::from_candidates(vec![hermes_home.clone()]).unwrap();
         let err = validate_talaria_write_dir(&talaria_dir, &protected)
             .expect_err("must refuse when remote-tokens itself is the Hermes home");
         assert!(err.contains("Hermes home"), "{err}");
@@ -2842,6 +2848,224 @@ mod tests {
     }
 
     #[cfg(unix)]
+    mod sign_in_tests {
+        use super::make_test_tokens;
+        use crate::remote::{
+            PairingSlot, Remotes, commit_paired_remote, logout_remote, remove_remote,
+        };
+        use hermes_client::remote::{RemoteConfig, RemoteName, TokenStore};
+        use std::fs;
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        use std::path::Path;
+
+        fn config() -> RemoteConfig {
+            RemoteConfig {
+                name: RemoteName::parse("work").unwrap(),
+                base_url: url::Url::parse("https://example.invalid/root").unwrap(),
+                provider: None,
+            }
+        }
+
+        fn pair(home: &Path) -> TokenStore {
+            commit_paired_remote(
+                home,
+                config(),
+                &make_test_tokens("initial", "first"),
+                PairingSlot::CreateOrSameUrl,
+            )
+            .unwrap()
+        }
+
+        fn replace(home: &Path) -> Result<TokenStore, String> {
+            commit_paired_remote(
+                home,
+                config(),
+                &make_test_tokens("replacement", "second"),
+                PairingSlot::MustExist,
+            )
+        }
+
+        #[test]
+        fn malformed_or_foreign_records_never_select_a_cleanup_target() {
+            let dir = tempfile::tempdir().unwrap();
+            let home = dir.path();
+            let root = home.join("remote-credentials");
+            for id in [
+                "../outside",
+                "other.0123456789abcdef0123456789abcdef",
+                "work.backup",
+                "work.0123456789abcdef0123456789abcdeg",
+                "work.0123456789abcdef0123456789abcdef/child",
+                "work.0123456789abcdef0123456789abcdef0",
+            ] {
+                let folder = root.join(id);
+                fs::create_dir_all(&folder).unwrap();
+                fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
+                let marker = folder.join("gateway");
+                fs::write(&marker, b"keep").unwrap();
+                let record = format!(
+                    "[remotes.work]\nurl = 'https://example.invalid/root'\nsign_in = '{id}'\n"
+                );
+                fs::write(home.join("remotes.toml"), &record).unwrap();
+                assert!(replace(home).is_err(), "{id}");
+                assert!(logout_remote(home, "work").is_err(), "{id}");
+                assert!(remove_remote(home, "work").is_err(), "{id}");
+                assert_eq!(fs::read(&marker).unwrap(), b"keep");
+                assert_eq!(
+                    fs::read_to_string(home.join("remotes.toml")).unwrap(),
+                    record
+                );
+            }
+        }
+
+        #[test]
+        fn retirement_and_sweep_preserve_unrelated_files_and_siblings() {
+            let dir = tempfile::tempdir().unwrap();
+            let home = dir.path();
+            let old = pair(home);
+            let token_dir = old.path().parent().unwrap().to_owned();
+            let sibling = home.join("remote-credentials/work.backup");
+            let foreign = home.join("remote-credentials/other.0123456789abcdef0123456789abcdef");
+            for folder in [&sibling, &foreign] {
+                fs::create_dir(folder).unwrap();
+                fs::set_permissions(folder, fs::Permissions::from_mode(0o700)).unwrap();
+                fs::write(folder.join("gateway"), b"keep").unwrap();
+            }
+            let other = token_dir.join("other.json");
+            fs::write(&other, b"keep").unwrap();
+            // Simulate interruption just before publishing a new sign-in.
+            let orphan = home.join("remote-credentials/work.0123456789abcdef0123456789abcdef");
+            fs::create_dir(&orphan).unwrap();
+            fs::set_permissions(&orphan, fs::Permissions::from_mode(0o700)).unwrap();
+            fs::copy(
+                token_dir.parent().unwrap().join("gateway"),
+                orphan.join("gateway"),
+            )
+            .unwrap();
+            let store = TokenStore::new(&orphan, config().name);
+            store.save(&make_test_tokens("orphan", "unused")).unwrap();
+            fs::write(orphan.join("keep"), b"keep").unwrap();
+            replace(home).unwrap();
+            assert!(!store.path().exists());
+            assert_eq!(fs::read(orphan.join("keep")).unwrap(), b"keep");
+            logout_remote(home, "work").unwrap();
+            remove_remote(home, "work").unwrap();
+            assert!(!old.path().exists());
+            for file in [other, sibling.join("gateway"), foreign.join("gateway")] {
+                assert_eq!(fs::read(&file).unwrap(), b"keep", "{file:?}");
+            }
+        }
+
+        #[test]
+        fn replacement_retries_retirement_until_old_tokens_are_gone() {
+            let dir = tempfile::tempdir().unwrap();
+            let home = dir.path();
+            let old = pair(home);
+            let before = Remotes::load(home).unwrap();
+            let token_dir = old.path().parent().unwrap().to_owned();
+            fs::set_permissions(&token_dir, fs::Permissions::from_mode(0o500)).unwrap();
+            for _ in 0..2 {
+                assert!(replace(home).unwrap_err().contains("pending"));
+                let saved: toml::Table =
+                    toml::from_str(&fs::read_to_string(home.join("remotes.toml")).unwrap())
+                        .unwrap();
+                assert_eq!(
+                    saved["remotes"]["work"]["pending_retirement"].as_str(),
+                    before.sign_in_id("work")
+                );
+                assert!(old.load().unwrap().is_some());
+            }
+            assert!(logout_remote(home, "work").is_err());
+            fs::set_permissions(&token_dir, fs::Permissions::from_mode(0o700)).unwrap();
+            let current = replace(home).unwrap();
+            assert_eq!(current.load().unwrap().unwrap().user_id, "second");
+            assert!(old.load().unwrap().is_none());
+            assert!(
+                !fs::read_to_string(home.join("remotes.toml"))
+                    .unwrap()
+                    .contains("pending_retirement")
+            );
+        }
+
+        #[test]
+        fn logout_and_removal_keep_failed_retirements_retryable() {
+            for remove in [false, true] {
+                let dir = tempfile::tempdir().unwrap();
+                let home = dir.path();
+                let old = pair(home);
+                let token_dir = old.path().parent().unwrap().to_owned();
+                fs::set_permissions(&token_dir, fs::Permissions::from_mode(0o500)).unwrap();
+                let retire = if remove { remove_remote } else { logout_remote };
+                for _ in 0..2 {
+                    assert!(retire(home, "work").is_err());
+                    assert!(old.load().unwrap().is_some());
+                }
+                fs::set_permissions(&token_dir, fs::Permissions::from_mode(0o700)).unwrap();
+                retire(home, "work").unwrap();
+                assert!(old.load().unwrap().is_none());
+                let remotes = Remotes::load(home).unwrap();
+                assert!(remotes.sign_in_id("work").is_none());
+                assert_eq!(remotes.get("work").is_err(), remove);
+            }
+        }
+
+        #[test]
+        fn binding_rejects_linked_or_nonprivate_token_directory() {
+            let dir = tempfile::tempdir().unwrap();
+            let home = dir.path();
+            let old = pair(home);
+            let remotes = Remotes::load(home).unwrap();
+            let token_dir = old.path().parent().unwrap().to_owned();
+            let moved = home.join("unrelated");
+            fs::rename(&token_dir, &moved).unwrap();
+            symlink(&moved, &token_dir).unwrap();
+            assert!(remotes.signed_in_store(home, &config()).is_err());
+            assert!(logout_remote(home, "work").is_err());
+            assert!(moved.join("work.json").is_file());
+            fs::remove_file(&token_dir).unwrap();
+            fs::rename(&moved, &token_dir).unwrap();
+            for mode in [0o755, 0o500] {
+                fs::set_permissions(&token_dir, fs::Permissions::from_mode(mode)).unwrap();
+                assert!(remotes.signed_in_store(home, &config()).is_err());
+            }
+            fs::set_permissions(&token_dir, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+
+        #[test]
+        fn gateway_limit_applies_to_the_whole_binding_before_publication() {
+            let dir = tempfile::tempdir().unwrap();
+            let home = dir.path();
+            let mut cfg = config();
+            let prefix = "https://example.invalid/";
+            let address = format!("{prefix}{}", "a".repeat(4096 - prefix.len()));
+            cfg.base_url = url::Url::parse(&address).unwrap();
+            let tokens = make_test_tokens("tok", "user");
+            let store =
+                commit_paired_remote(home, cfg.clone(), &tokens, PairingSlot::CreateOrSameUrl)
+                    .unwrap();
+            let remotes = Remotes::load(home).unwrap();
+            assert!(remotes.signed_in_store(home, &cfg).unwrap().is_some());
+            let binding = store
+                .path()
+                .parent()
+                .unwrap()
+                .parent()
+                .unwrap()
+                .join("gateway");
+            let longer = format!("{address}b");
+            fs::write(&binding, &longer).unwrap();
+            assert!(remotes.signed_in_store(home, &cfg).is_err());
+            let empty_home = home.join("other");
+            cfg.base_url = url::Url::parse(&longer).unwrap();
+            assert!(
+                commit_paired_remote(&empty_home, cfg, &tokens, PairingSlot::CreateOrSameUrl)
+                    .is_err()
+            );
+            assert!(!empty_home.join("remotes.toml").exists());
+        }
+    }
+
+    #[cfg(unix)]
     #[test]
     fn replacement_pairing_never_reaches_an_open_store() {
         use hermes_client::remote::{RemoteConfig, RemoteName};
@@ -3059,7 +3283,7 @@ mod tests {
         );
 
         // A sign_in record whose `gateway` file is missing must return Err.
-        let cred_dir = home.join("remote-credentials/work.missinggw");
+        let cred_dir = home.join("remote-credentials/work.0123456789abcdef0123456789abcdef");
         std::fs::create_dir_all(&cred_dir).expect("mkdir");
         std::fs::set_permissions(
             home.join("remote-credentials"),
@@ -3069,7 +3293,7 @@ mod tests {
         std::fs::set_permissions(&cred_dir, std::fs::Permissions::from_mode(0o700)).expect("chmod");
         std::fs::write(
             home.join("remotes.toml"),
-            "[remotes.work]\nurl = \"http://127.0.0.1:41105\"\nsign_in = \"work.missinggw\"\n",
+            "[remotes.work]\nurl = \"http://127.0.0.1:41105\"\nsign_in = \"work.0123456789abcdef0123456789abcdef\"\n",
         )
         .expect("write remotes with sign_in");
         let remotes = crate::remote::Remotes::load(home).expect("load");
@@ -3186,7 +3410,7 @@ mod tests {
                 .expect("canon")
                 .join("new_talaria")
         );
-        let protected = ProtectedHomes::from_candidates(vec![real_hermes]);
+        let protected = ProtectedHomes::from_candidates(vec![real_hermes]).unwrap();
         let err = validate_talaria_write_dir(&tricky, &protected)
             .expect_err("symlink followed by .. into Hermes home must be refused");
         assert!(err.contains("Hermes home"), "{err}");
@@ -3246,7 +3470,7 @@ mod tests {
             std::fs::set_permissions(&inner, std::fs::Permissions::from_mode(0o755))
                 .expect("chmod");
             std::fs::write(inner.join("sentinel"), b"keep").expect("sentinel");
-            let protected = ProtectedHomes::from_candidates(vec![inner.clone()]);
+            let protected = ProtectedHomes::from_candidates(vec![inner.clone()]).unwrap();
             let err = validate_talaria_write_dir(&talaria_dir, &protected)
                 .expect_err("credential dirs must refuse overlapping or inner Hermes home");
             assert!(err.contains("Hermes home"), "{inner:?}: {err}");

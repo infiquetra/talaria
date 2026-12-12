@@ -8,9 +8,12 @@ use std::path::{Path, PathBuf};
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
+const MAX_GATEWAY_BYTES: usize = 4096;
+
 pub struct Remotes {
     pub entries: Vec<RemoteConfig>,
     sign_ins: BTreeMap<String, String>,
+    pending_retirements: BTreeMap<String, String>,
 }
 #[derive(Default, Serialize, Deserialize)]
 struct File {
@@ -24,6 +27,8 @@ struct Entry {
     provider: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     sign_in: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pending_retirement: Option<String>,
 }
 
 /// Whether committing a paired remote expects an existing alias or allows creating one.
@@ -43,6 +48,7 @@ impl Remotes {
                 return Ok(Self {
                     entries: Vec::new(),
                     sign_ins: BTreeMap::new(),
+                    pending_retirements: BTreeMap::new(),
                 });
             }
             Err(_) => return Err("could not read remotes.toml".into()),
@@ -50,11 +56,15 @@ impl Remotes {
         let file: File = toml::from_str(&text).map_err(|_| "could not parse remotes.toml")?;
         let mut entries = Vec::with_capacity(file.remotes.len());
         let mut sign_ins = BTreeMap::new();
+        let mut pending_retirements = BTreeMap::new();
         for (name, entry) in file.remotes {
             let parsed_name = RemoteName::parse(&name).map_err(|e| e.to_string())?;
             let base_url = base_url(&entry.url)?;
             if let Some(sign_in) = entry.sign_in {
                 sign_ins.insert(parsed_name.as_str().to_owned(), sign_in);
+            }
+            if let Some(pending) = entry.pending_retirement {
+                pending_retirements.insert(name, pending);
             }
             entries.push(RemoteConfig {
                 name: parsed_name,
@@ -62,7 +72,11 @@ impl Remotes {
                 provider: entry.provider,
             });
         }
-        Ok(Self { entries, sign_ins })
+        Ok(Self {
+            entries,
+            sign_ins,
+            pending_retirements,
+        })
     }
     pub fn save(&self, home: &Path) -> Result<(), String> {
         ensure_safe_remote_dir(home)?;
@@ -86,6 +100,10 @@ impl Remotes {
                             url: cfg.base_url.as_str().trim_end_matches('/').to_owned(),
                             provider: cfg.provider.clone(),
                             sign_in: self.sign_ins.get(cfg.name.as_str()).cloned(),
+                            pending_retirement: self
+                                .pending_retirements
+                                .get(cfg.name.as_str())
+                                .cloned(),
                         },
                     )
                 })
@@ -124,6 +142,7 @@ impl Remotes {
             .ok_or("no remote with that name")?;
         self.entries.remove(index);
         self.sign_ins.remove(name);
+        self.pending_retirements.remove(name);
         Ok(())
     }
     pub fn get(&self, name: &str) -> Result<RemoteConfig, String> {
@@ -137,6 +156,22 @@ impl Remotes {
     #[must_use]
     pub fn sign_in_id(&self, name: &str) -> Option<&str> {
         self.sign_ins.get(name).map(String::as_str)
+    }
+
+    /// The same rename that publishes a replacement records the old store. A failed cleanup
+    /// (or an interrupted process) must be retried before another sign-in can replace it.
+    fn retire_pending(&mut self, home: &Path, name: &RemoteName) -> Result<(), String> {
+        let Some(pending) = self.pending_retirements.get(name.as_str()) else {
+            return Ok(());
+        };
+        if self.sign_in_id(name.as_str()) == Some(pending) {
+            return Err("pending retirement selects the active sign-in; check remotes.toml".into());
+        }
+        retire_sign_in_folder(home, name, pending).map_err(|err| {
+            format!("cleanup of the previous sign-in for {} is pending. {err}. Correct the problem and retry.", name.as_str())
+        })?;
+        self.pending_retirements.remove(name.as_str());
+        Ok(())
     }
     /// Resolve the bound [`TokenStore`] for `cfg` through its `remotes.toml` sign-in record and
     /// `gateway` address file.
@@ -152,18 +187,12 @@ impl Remotes {
         let Some(sign_in) = self.sign_ins.get(cfg.name.as_str()) else {
             return Ok(None);
         };
-        if !valid_sign_in_id(cfg.name.as_str(), sign_in) {
-            return Err(format!(
-                "saved sign-in record for remote \"{}\" is invalid; run `talaria remote logout {}` and sign in again",
-                cfg.name.as_str(),
-                cfg.name.as_str()
-            ));
-        }
-        let creds_dir = credentials_root(home);
-        check_safe_existing_dir(&creds_dir, "remote-credentials")?;
-        let folder = creds_dir.join(sign_in);
-        check_safe_sign_in_folder(&folder, cfg.name.as_str())?;
+        let folder = sign_in_folder(home, &cfg.name, sign_in)?
+            .ok_or("saved credential folder is missing; log out and sign in again")?;
         verify_gateway_file(&folder, cfg)?;
+        if !private_dir_exists(&folder.join("remote-tokens"), "remote-tokens")? {
+            return Err("saved token directory is missing; log out and sign in again".into());
+        }
         Ok(Some(TokenStore::new(&folder, cfg.name.clone())))
     }
 }
@@ -229,26 +258,35 @@ fn ensure_safe_remote_dir(home: &Path) -> Result<(), String> {
 }
 
 /// Normalize a remote base URL for destination-binding comparisons.
-fn normalized_url(url: &url::Url) -> String {
-    url.as_str().trim_end_matches('/').to_owned()
+fn normalized_url(url: &url::Url) -> &str {
+    url.as_str().trim_end_matches('/')
+}
+
+fn gateway_binding(url: &url::Url) -> Result<&str, String> {
+    let address = normalized_url(url);
+    if address.len() > MAX_GATEWAY_BYTES {
+        return Err(format!(
+            "remote gateway URL exceeds {MAX_GATEWAY_BYTES} bytes"
+        ));
+    }
+    Ok(address)
 }
 
 fn credentials_root(home: &Path) -> PathBuf {
     home.join("remote-credentials")
 }
 
-fn valid_sign_in_id(alias: &str, sign_in: &str) -> bool {
+fn valid_sign_in_id(alias: &RemoteName, sign_in: &str) -> bool {
     let Some(suffix) = sign_in
-        .strip_prefix(alias)
+        .strip_prefix(alias.as_str())
         .and_then(|rest| rest.strip_prefix('.'))
     else {
         return false;
     };
-    !suffix.is_empty()
-        && suffix.len() <= 64
+    suffix.len() == 32
         && suffix
             .bytes()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 fn check_no_symlink(path: &Path, label: &str) -> Result<(), String> {
@@ -262,49 +300,43 @@ fn check_no_symlink(path: &Path, label: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn check_safe_existing_dir(path: &Path, label: &str) -> Result<(), String> {
-    let meta = std::fs::symlink_metadata(path).map_err(|_| format!("{label} is missing"))?;
-    if meta.file_type().is_symlink() {
-        return Err(format!(
-            "{label} is a symbolic link; refusing to read or write through a link"
-        ));
-    }
+fn private_dir_exists(path: &Path, label: &str) -> Result<bool, String> {
+    let meta = match std::fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(_) => return Err(format!("could not inspect {label}")),
+    };
     if !meta.is_dir() {
-        return Err(format!("{label} is not a directory"));
+        return Err(format!(
+            "{label} must be a real directory, not a symbolic link"
+        ));
     }
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        if meta.uid() != rustix::process::geteuid().as_raw() {
-            return Err(format!("{label} is not owned by the current user"));
-        }
-    }
-    Ok(())
-}
-
-fn check_safe_sign_in_folder(folder: &Path, alias: &str) -> Result<(), String> {
-    let meta = std::fs::symlink_metadata(folder).map_err(|_| {
-        format!(
-            "saved credential binding for remote \"{alias}\" is missing; run `talaria remote logout {alias}` and sign in again"
-        )
-    })?;
-    if meta.file_type().is_symlink() || !meta.is_dir() {
-        return Err(format!(
-            "saved credential folder for remote \"{alias}\" is invalid; run `talaria remote logout {alias}` and sign in again"
-        ));
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::{MetadataExt, PermissionsExt};
-        if meta.uid() != rustix::process::geteuid().as_raw()
-            || meta.permissions().mode() & 0o077 != 0
-        {
+        if meta.uid() != rustix::process::geteuid().as_raw() || meta.mode() & 0o7777 != 0o700 {
             return Err(format!(
-                "saved credential folder for remote \"{alias}\" has unsafe ownership or permissions; run `talaria remote logout {alias}` and sign in again"
+                "{label} must be owned by the current user with mode 0700"
             ));
         }
     }
-    Ok(())
+    Ok(true)
+}
+
+fn sign_in_folder(home: &Path, name: &RemoteName, id: &str) -> Result<Option<PathBuf>, String> {
+    // RemoteName and the exact generated hex suffix together form a single path component.
+    if !valid_sign_in_id(name, id) {
+        return Err(format!(
+            "invalid sign-in folder for {}; check remotes.toml",
+            name.as_str()
+        ));
+    }
+    let root = credentials_root(home);
+    if !private_dir_exists(&root, "remote-credentials")? {
+        return Ok(None);
+    }
+    let folder = root.join(id);
+    Ok(private_dir_exists(&folder, "remote sign-in folder")?.then_some(folder))
 }
 
 fn ensure_credentials_root(home: &Path) -> Result<PathBuf, String> {
@@ -409,7 +441,7 @@ fn create_sign_in_folder(
     Err("could not allocate a unique remote sign-in folder".into())
 }
 
-fn write_gateway_file(folder: &Path, base_url: &url::Url) -> Result<(), String> {
+fn write_gateway_file(folder: &Path, address: &str) -> Result<(), String> {
     let target = folder.join("gateway");
     check_no_symlink(&target, "remote gateway binding")?;
     let mut opts = std::fs::OpenOptions::new();
@@ -423,7 +455,7 @@ fn write_gateway_file(folder: &Path, base_url: &url::Url) -> Result<(), String> 
     let mut file = opts
         .open(&target)
         .map_err(|_| "could not create remote gateway binding file".to_owned())?;
-    file.write_all(normalized_url(base_url).as_bytes())
+    file.write_all(address.as_bytes())
         .and_then(|_| file.sync_all())
         .map_err(|_| "could not write remote gateway binding file".to_owned())?;
     Ok(())
@@ -473,10 +505,10 @@ fn verify_gateway_file(folder: &Path, cfg: &RemoteConfig) -> Result<(), String> 
     }
     let mut bound = String::new();
     use std::io::Read;
-    file.take(4096)
+    file.take(MAX_GATEWAY_BYTES as u64 + 1)
         .read_to_string(&mut bound)
         .map_err(|_| "could not read remote gateway binding".to_owned())?;
-    if bound.trim() != normalized_url(&cfg.base_url) {
+    if bound != gateway_binding(&cfg.base_url)? {
         return Err(format!(
             "saved credentials for remote \"{}\" belong to a different gateway address; run `talaria remote logout {}` and sign in again",
             cfg.name.as_str(),
@@ -486,16 +518,38 @@ fn verify_gateway_file(folder: &Path, cfg: &RemoteConfig) -> Result<(), String> 
     Ok(())
 }
 
+fn owned_file_exists(path: &Path) -> Result<bool, String> {
+    let meta = match std::fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(_) => return Err("could not inspect credential file".into()),
+    };
+    use std::os::unix::fs::MetadataExt;
+    if !meta.is_file() || meta.uid() != rustix::process::geteuid().as_raw() {
+        return Err("credential file must be a regular file owned by the current user".into());
+    }
+    Ok(true)
+}
+
 fn remove_file_if_exists(path: &Path) -> Result<(), String> {
-    if let Ok(meta) = std::fs::symlink_metadata(path)
-        && meta.file_type().is_symlink()
-    {
+    if !owned_file_exists(path)? {
         return Ok(());
     }
     match std::fs::remove_file(path) {
         Ok(()) => Ok(()),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(_) => Err("could not remove retired credential file".into()),
+    }
+}
+
+fn remove_if_empty(path: &Path) -> Result<(), String> {
+    use std::io::ErrorKind;
+    match std::fs::remove_dir(path) {
+        Ok(()) => Ok(()),
+        Err(err) => match err.kind() {
+            ErrorKind::NotFound | ErrorKind::DirectoryNotEmpty => Ok(()),
+            _ => Err("could not remove retired credential directory".into()),
+        },
     }
 }
 
@@ -532,95 +586,76 @@ fn acquire_refresh_lock(lock_path: &Path) -> Result<std::fs::File, String> {
 
 /// Retire a sign-in folder by acquiring its token refresh lock, deleting its token file under
 /// that lock (so any concurrent `refresh_cached` observes `None` and cannot recreate tokens), and
-/// removing the retired folder contents.
-fn retire_sign_in_folder(folder: &Path, name: &RemoteName) -> Result<(), String> {
-    let meta = match std::fs::symlink_metadata(folder) {
-        Ok(meta) => meta,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(_) => return Err("could not inspect retired sign-in folder".into()),
-    };
-    if meta.file_type().is_symlink() || !meta.is_dir() {
+/// leaving any unrelated files in place.
+fn retire_sign_in_folder(home: &Path, name: &RemoteName, id: &str) -> Result<(), String> {
+    let Some(folder) = sign_in_folder(home, name, id)? else {
         return Ok(());
-    }
-    let tokens_dir = folder.join("remote-tokens");
-    let _refresh_lock = match std::fs::symlink_metadata(&tokens_dir) {
-        Ok(tmeta) if !tmeta.file_type().is_symlink() && tmeta.is_dir() => {
-            let store = TokenStore::new(folder, name.clone());
-            let lock = acquire_refresh_lock(&store.lock_path())?;
-            store.clear().map_err(|e| e.to_string())?;
-            let _ = remove_file_if_exists(&store.lock_path());
-            Some(lock)
-        }
-        _ => None,
     };
-    let _ = remove_file_if_exists(&folder.join("gateway"));
-    if let Ok(tmeta) = std::fs::symlink_metadata(&tokens_dir)
-        && !tmeta.file_type().is_symlink()
-        && tmeta.is_dir()
-    {
-        if let Ok(entries) = std::fs::read_dir(&tokens_dir) {
-            for entry in entries.flatten() {
-                if entry.file_type().is_ok_and(|ft| ft.is_file()) {
-                    let _ = std::fs::remove_file(entry.path());
-                }
-            }
-        }
-        let _ = std::fs::remove_dir(&tokens_dir);
+    let tokens_dir = folder.join("remote-tokens");
+    if private_dir_exists(&tokens_dir, "remote-tokens")? {
+        let store = TokenStore::new(&folder, name.clone());
+        let _lock = acquire_refresh_lock(&store.lock_path())?;
+        remove_file_if_exists(&store.path())?;
+        remove_file_if_exists(&store.lock_path())?;
+        remove_if_empty(&tokens_dir)?;
     }
-    let _ = std::fs::remove_dir(folder);
-    Ok(())
+    remove_file_if_exists(&folder.join("gateway"))?;
+    remove_if_empty(&folder)
 }
 
 fn clear_legacy_tokens(home: &Path, name: &RemoteName) -> Result<(), String> {
     let token_dir = home.join("remote-tokens");
-    let Ok(meta) = std::fs::symlink_metadata(&token_dir) else {
-        return Ok(());
-    };
-    if meta.file_type().is_symlink() || !meta.is_dir() {
+    if !private_dir_exists(&token_dir, "legacy remote-tokens")? {
         return Ok(());
     }
     let legacy = TokenStore::new(home, name.clone());
-    if std::fs::symlink_metadata(legacy.path()).is_ok() {
+    if owned_file_exists(&legacy.path())? || owned_file_exists(&legacy.lock_path())? {
         let _lock = acquire_refresh_lock(&legacy.lock_path())?;
-        legacy.clear().map_err(|e| e.to_string())?;
-        let _ = remove_file_if_exists(&legacy.lock_path());
+        remove_file_if_exists(&legacy.path())?;
+        remove_file_if_exists(&legacy.lock_path())?;
     }
-    let _ = remove_file_if_exists(&token_dir.join(format!("{}.target", name.as_str())));
-    let _ = remove_file_if_exists(&legacy.lock_path());
-    Ok(())
+    remove_file_if_exists(&token_dir.join(format!("{}.target", name.as_str())))
 }
 
-fn sweep_unreferenced_credentials(home: &Path, remotes: &Remotes) {
+fn sweep_unreferenced_credentials(
+    home: &Path,
+    cfg: &RemoteConfig,
+    remotes: &Remotes,
+) -> Result<(), String> {
+    let name = &cfg.name;
     let creds_root = credentials_root(home);
-    let Ok(meta) = std::fs::symlink_metadata(&creds_root) else {
-        return;
-    };
-    if meta.file_type().is_symlink() || !meta.is_dir() {
-        return;
+    if !private_dir_exists(&creds_root, "remote-credentials")? {
+        return Ok(());
     }
-    let Ok(entries) = std::fs::read_dir(&creds_root) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let Ok(entry_meta) = std::fs::symlink_metadata(&path) else {
+    let entries =
+        std::fs::read_dir(&creds_root).map_err(|_| "could not list remote-credentials")?;
+    for entry in entries {
+        let entry = entry.map_err(|_| "could not inspect remote-credentials entry")?;
+        let Ok(id) = entry.file_name().into_string() else {
             continue;
         };
-        if entry_meta.file_type().is_symlink() || !entry_meta.is_dir() {
+        if remotes.sign_in_id(name.as_str()) == Some(&id) {
             continue;
         }
-        let Some(dir_name) = entry.file_name().into_string().ok() else {
+        // A sibling is only an orphan of this alias if it still has the expected layout.
+        let Ok(Some(folder)) = sign_in_folder(home, name, &id) else {
             continue;
         };
-        if remotes.sign_ins.values().any(|active| active == &dir_name) {
-            continue;
-        }
-        if let Some((alias, _)) = dir_name.split_once('.')
-            && let Ok(parsed) = RemoteName::parse(alias)
+        if matches!(owned_file_exists(&folder.join("gateway")), Ok(true))
+            && verify_gateway_file(&folder, cfg).is_ok()
+            && matches!(
+                private_dir_exists(&folder.join("remote-tokens"), "remote-tokens"),
+                Ok(true)
+            )
+            && matches!(
+                owned_file_exists(&TokenStore::new(&folder, name.clone()).path()),
+                Ok(true)
+            )
         {
-            let _ = retire_sign_in_folder(&path, &parsed);
+            retire_sign_in_folder(home, name, &id)?;
         }
     }
+    Ok(())
 }
 
 /// Acquire an exclusive advisory lock around `remotes.toml` and `remote-credentials` mutations.
@@ -671,11 +706,9 @@ pub fn commit_paired_remote(
     tokens: &hermes_client::remote::TokenSet,
     slot: PairingSlot,
 ) -> Result<TokenStore, String> {
+    let requested_norm = gateway_binding(&config.base_url)?;
     let _lock = acquire_remotes_lock(home)?;
-    let creds_root = ensure_credentials_root(home)?;
-
     let mut remotes = Remotes::load(home)?;
-    let requested_norm = normalized_url(&config.base_url);
     let existing_slot = remotes.entries.iter().position(|c| c.name == config.name);
     match (slot, existing_slot) {
         (PairingSlot::MustExist, None) => {
@@ -708,16 +741,22 @@ pub fn commit_paired_remote(
         (PairingSlot::CreateOrSameUrl, None) => {}
     }
 
-    let previous_sign_in = remotes.sign_ins.get(config.name.as_str()).cloned();
+    let alias = config.name.as_str();
+    let previous_sign_in = remotes.sign_ins.get(alias).cloned();
+    if let Some(id) = &previous_sign_in {
+        sign_in_folder(home, &config.name, id)?;
+    }
+    remotes.retire_pending(home, &config.name)?;
+    let creds_root = ensure_credentials_root(home)?;
     let (new_sign_in, folder) =
         create_sign_in_folder(&creds_root, &config.name, previous_sign_in.as_deref())?;
-    if let Err(err) = write_gateway_file(&folder, &config.base_url) {
-        let _ = retire_sign_in_folder(&folder, &config.name);
+    if let Err(err) = write_gateway_file(&folder, requested_norm) {
+        retire_sign_in_folder(home, &config.name, &new_sign_in)?;
         return Err(err);
     }
     let store = TokenStore::new(&folder, config.name.clone());
     if let Err(err) = store.save(tokens) {
-        let _ = retire_sign_in_folder(&folder, &config.name);
+        retire_sign_in_folder(home, &config.name, &new_sign_in)?;
         return Err(err.to_string());
     }
 
@@ -731,18 +770,36 @@ pub fn commit_paired_remote(
     }
     remotes
         .sign_ins
-        .insert(config.name.as_str().to_owned(), new_sign_in);
+        .insert(alias.to_owned(), new_sign_in.clone());
+    if let Some(previous) = previous_sign_in {
+        remotes
+            .pending_retirements
+            .insert(alias.to_owned(), previous);
+    }
     if let Err(err) = remotes.save(home) {
-        let _ = retire_sign_in_folder(&folder, &config.name);
+        retire_sign_in_folder(home, &config.name, &new_sign_in)?;
         return Err(err);
     }
 
-    if let Some(prev) = previous_sign_in {
-        let _ = retire_sign_in_folder(&creds_root.join(prev), &config.name);
+    if remotes.pending_retirements.contains_key(alias) {
+        remotes.retire_pending(home, &config.name)?;
+        remotes.save(home)?;
     }
-    let _ = clear_legacy_tokens(home, &config.name);
-    sweep_unreferenced_credentials(home, &remotes);
+    clear_legacy_tokens(home, &config.name)?;
+    sweep_unreferenced_credentials(home, &config, &remotes)?;
     Ok(store)
+}
+
+/// Keep the on-disk records until every token is gone, so a failed logout or removal is retryable.
+fn retire_remote(home: &Path, remotes: &mut Remotes, cfg: &RemoteConfig) -> Result<(), String> {
+    let name = &cfg.name;
+    remotes.retire_pending(home, name)?;
+    if let Some(id) = remotes.sign_in_id(name.as_str()) {
+        retire_sign_in_folder(home, name, id)?;
+        remotes.sign_ins.remove(name.as_str());
+    }
+    clear_legacy_tokens(home, name)?;
+    sweep_unreferenced_credentials(home, cfg, remotes)
 }
 
 /// Remove a remote's active sign-in record and retire its credential folder under its refresh lock.
@@ -750,15 +807,12 @@ pub fn logout_remote(home: &Path, name: &str) -> Result<(), String> {
     let _lock = acquire_remotes_lock(home)?;
     let mut remotes = Remotes::load(home)?;
     let cfg = remotes.get(name)?;
-    let previous_sign_in = remotes.sign_ins.remove(name);
-    if previous_sign_in.is_some() {
+    let changed =
+        remotes.sign_ins.contains_key(name) || remotes.pending_retirements.contains_key(name);
+    retire_remote(home, &mut remotes, &cfg)?;
+    if changed {
         remotes.save(home)?;
     }
-    if let Some(prev) = previous_sign_in {
-        retire_sign_in_folder(&credentials_root(home).join(prev), &cfg.name)?;
-    }
-    clear_legacy_tokens(home, &cfg.name)?;
-    sweep_unreferenced_credentials(home, &remotes);
     Ok(())
 }
 
@@ -768,15 +822,9 @@ pub fn remove_remote(home: &Path, name: &str) -> Result<(), String> {
     let _lock = acquire_remotes_lock(home)?;
     let mut remotes = Remotes::load(home)?;
     let cfg = remotes.get(name)?;
-    let previous_sign_in = remotes.sign_ins.remove(name);
+    retire_remote(home, &mut remotes, &cfg)?;
     remotes.remove(name)?;
-    remotes.save(home)?;
-    if let Some(prev) = previous_sign_in {
-        retire_sign_in_folder(&credentials_root(home).join(prev), &cfg.name)?;
-    }
-    clear_legacy_tokens(home, &cfg.name)?;
-    sweep_unreferenced_credentials(home, &remotes);
-    Ok(())
+    remotes.save(home)
 }
 
 /// Run PKCE sign-in without mutating `remotes.toml` or `TokenStore`.

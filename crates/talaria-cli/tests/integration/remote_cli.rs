@@ -123,8 +123,10 @@ fn run(home: &Path, args: &[&str]) -> Output {
     cmd.env("TALARIA_CONFIG_DIR", home);
     support::captured(cmd, Duration::from_secs(10))
 }
+const SIGN_IN: &str = "work.0123456789abcdef0123456789abcdef";
+
 fn seed(home: &Path, gateway_url: &str) {
-    let sign_in = "work.seed1";
+    let sign_in = SIGN_IN;
     let cred_dir = home.join("remote-credentials").join(sign_in);
     let token_dir = cred_dir.join("remote-tokens");
     std::fs::create_dir_all(&token_dir).unwrap();
@@ -201,7 +203,9 @@ fn add_list_status_logout_remove() {
     assert!(
         !home
             .path()
-            .join("remote-credentials/work.seed1/remote-tokens/work.json")
+            .join("remote-credentials")
+            .join(SIGN_IN)
+            .join("remote-tokens/work.json")
             .exists()
     );
     let list = run(home.path(), &["remote", "list"]);
