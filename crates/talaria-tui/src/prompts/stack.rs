@@ -14,6 +14,7 @@ use ratatui::{
     text::{Line, Span},
 };
 use talaria_app::prompts::{CorrectionPhase, CorrectionView};
+use talaria_core::seat_status::{CardKeyInputs, SeatFocus, card_owns_keys};
 use talaria_core::session::{
     ConnectionCard, ConnectionChoice, PromptCell, PromptKey, PromptKind, PromptState,
     UsageLimitCard, is_answerable, recovered_limit_seconds,
@@ -135,6 +136,13 @@ impl Card {
     fn answering(&self) -> bool {
         self.sent
             || matches!(&self.content, Content::Prompt(cell) if !matches!(cell.state, PromptState::Open))
+    }
+
+    fn editing_choice_text(&self) -> bool {
+        self.correcting
+            || (self.field
+                && matches!(&self.content, Content::Prompt(cell)
+                if cell.kind == PromptKind::Approval || !cell.choices.is_empty()))
     }
 
     fn insert(&mut self, text: &str) {
@@ -1120,6 +1128,21 @@ impl PromptStack {
         self.cards
             .first()
             .is_some_and(|card| matches!(&card.id, Identity::Prompt(shown) if shown == key))
+    }
+
+    /// Text editors keep local input, but their digits and Enter no longer select choices.
+    #[must_use]
+    pub fn seat_focus(&self, inputs: CardKeyInputs) -> SeatFocus {
+        SeatFocus {
+            top: self.top_seat_card(),
+            owns_keys: card_owns_keys(inputs)
+                && self.cards.first().is_some_and(|card| {
+                    !card.answering()
+                        && !card.editing_choice_text()
+                        && self.correction_phase().is_none()
+                        && !self.stopping.contains(&card.session().map(str::to_owned))
+                }),
+        }
     }
 
     /// Identity of the card currently on top of the stack for seat sidecar reporting,

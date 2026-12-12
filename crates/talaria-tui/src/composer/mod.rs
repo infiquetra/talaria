@@ -233,6 +233,17 @@ impl Composer {
             self.set_vim_enabled(!self.vim_enabled());
             return ComposerOutcome::Changed;
         }
+        // In normal mode Ctrl+C normally cancels a pending Vim command. An empty
+        // literal draft with no pending command still has an editing session to end.
+        if action == Some(Action::Cancel)
+            && self.is_empty()
+            && self.is_literal_draft()
+            && self.vim.as_ref().is_some_and(|state| {
+                state.mode() == VimMode::Normal && state.pending_label().is_none()
+            })
+        {
+            return self.cancel(ctx, now);
+        }
         if self.vim_mode().is_some_and(|mode| mode != VimMode::Insert)
             && let Some(mut state) = self.vim.take()
         {
@@ -286,24 +297,8 @@ impl Composer {
 
     /// Insert a bracketed paste. Never submits.
     pub fn handle_paste(&mut self, text: &str) -> ComposerOutcome {
-        if self.vim_mode().is_some_and(|mode| mode != VimMode::Insert)
-            && let Some(mut state) = self.vim.take()
-        {
-            let body = if self.draft.text().is_empty()
-                && let Some(envelope) = hc_envelope::parse_envelope(text)
-            {
-                self.apply_hc_envelope(&envelope.sender, &envelope.body);
-                Some(envelope.body)
-            } else {
-                None
-            };
-            let outcome = state.paste(self, body.as_deref().unwrap_or(text));
-            self.vim = Some(state);
-            return outcome;
-        }
         let mut inserted = self.flush_burst();
-        self.burst.reset();
-        self.run.clear();
+        // Apply the session policy while Vim history is still available to set_session.
         let pasted = if self.draft.text().is_empty()
             && let Some(envelope) = hc_envelope::parse_envelope(text)
         {
@@ -313,7 +308,17 @@ impl Composer {
         } else {
             None
         };
-        inserted |= self.insert_paste_text(pasted.as_deref().unwrap_or(text));
+        let body = pasted.as_deref().unwrap_or(text);
+        if self.vim_mode().is_some_and(|mode| mode != VimMode::Insert)
+            && let Some(mut state) = self.vim.take()
+        {
+            let outcome = state.paste(self, body);
+            self.vim = Some(state);
+            return outcome;
+        }
+        self.burst.reset();
+        self.run.clear();
+        inserted |= self.insert_paste_text(body);
         if inserted {
             self.disarm();
             ComposerOutcome::Changed
@@ -572,11 +577,13 @@ impl Composer {
     /// Only bodies starting with `/` are eligible for command routing (when enabled); all other
     /// bodies, including `!` shell prefixes, stay plain literal prompt text.
     pub fn apply_hc_envelope(&mut self, sender: &str, body: &str) {
-        let policy = if !self.allow_hc_slash_commands || !body.starts_with('/') {
-            SubmitPolicy::Literal
-        } else {
-            SubmitPolicy::Routed
-        };
+        // A paste edits the current draft, even when the last edit removed all its text.
+        let policy =
+            if self.is_literal_draft() || !self.allow_hc_slash_commands || !body.starts_with('/') {
+                SubmitPolicy::Literal
+            } else {
+                SubmitPolicy::Routed
+            };
         self.set_session(policy, Some(format!("from {sender}")));
     }
 

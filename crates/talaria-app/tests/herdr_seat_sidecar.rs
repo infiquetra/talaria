@@ -9,7 +9,8 @@ use std::fs::{self, File};
 use std::io::Read;
 use std::os::unix::fs::{MetadataExt, symlink};
 use std::path::{Path, PathBuf};
-use talaria_app::app::{AppEffect, AppMessage, AppState, update};
+use std::time::{Duration, Instant};
+use talaria_app::app::{AppEffect, AppMessage, AppState, UserAction, update};
 use talaria_app::herdr::SeatSidecar;
 use talaria_app::prompts::{MaskedKind, MaskedRequestInfo};
 use talaria_app::sessions::{OpenedSession, SessionInfoSummary};
@@ -18,6 +19,8 @@ use talaria_core::session::{
     CellId, PromptCell, PromptKey, PromptKind, PromptState, SessionId, SessionState,
 };
 use talaria_core::{BlockKind, SeatState};
+use talaria_tui::keys::{Key, KeyCode, KeyKind};
+use talaria_tui::prompts::{KeyOutcome, PromptIntent, PromptStack};
 
 const SESSION: &str = "session-fixture";
 const FLIGHT: &str = "flight-fixture";
@@ -405,6 +408,152 @@ fn sidecar_reports(effects: &[AppEffect]) -> Vec<(SeatState, Option<&SeatActiveC
             _ => None,
         })
         .collect()
+}
+
+struct ApprovalSeat {
+    state: AppState,
+    stack: PromptStack,
+    seat: SeatSidecar,
+    home: tempfile::TempDir,
+    now: Instant,
+}
+
+impl ApprovalSeat {
+    fn new() -> Self {
+        let home = tempfile::tempdir().unwrap();
+        let mut fixture = Self {
+            state: AppState::new("approval-seat"),
+            stack: PromptStack::new(),
+            seat: open(home.path(), "fixture"),
+            home,
+            now: Instant::now(),
+        };
+        fixture.stack.enable_corrections();
+        fixture.apply(AppMessage::Opened {
+            opened: opened_session_from_snapshot(snapshot_with_approval(
+                "choice",
+                "Approve this action?",
+                &["deny", "once"],
+                1,
+            )),
+            notice: None,
+        });
+        fixture.sync();
+        fixture
+    }
+
+    fn apply(&mut self, message: AppMessage) {
+        let effects = update(&mut self.state, message);
+        for (status, card, keys, at) in sidecar_reports(&effects) {
+            self.seat
+                .publish_card_with_focus(status, Some(SESSION), None, card, keys, at)
+                .unwrap();
+        }
+    }
+
+    fn sync(&mut self) {
+        let opened = self.state.opened.as_ref().unwrap();
+        let prompts: Vec<_> = opened.state.open_prompts().collect();
+        self.stack
+            .sync(Some(SESSION), &prompts, &[], true, self.now);
+        let focus = self
+            .stack
+            .seat_focus(talaria_core::seat_status::CardKeyInputs {
+                card_shown: self.stack.section().is_some(),
+                ..Default::default()
+            });
+        self.apply(AppMessage::User(UserAction::SeatFocus(focus)));
+    }
+
+    fn press(&mut self, code: KeyCode) -> Option<PromptIntent> {
+        self.now += Duration::from_secs(1);
+        let key = Key {
+            code,
+            kind: KeyKind::Press,
+            mods: Default::default(),
+        };
+        let KeyOutcome::Consumed { intent, .. } = self.stack.handle_key(key, self.now) else {
+            panic!("the prompt should receive the key");
+        };
+        intent
+    }
+
+    fn check_keys(&self, enabled: bool) {
+        let record = read(&path(self.home.path(), "fixture"));
+        let decision = &record["decision"];
+        assert_eq!(decision["options"], json!(["once", "deny"]));
+        let expected = if enabled {
+            json!(["1", "2", "enter", "esc"])
+        } else {
+            json!([])
+        };
+        assert_eq!(decision["keystrokes"], expected);
+    }
+}
+
+#[test]
+fn approval_editors_withdraw_shortcuts_without_blocking_local_typing() {
+    let mut seat = ApprovalSeat::new();
+    seat.check_keys(true);
+    assert!(seat.press(KeyCode::Tab).is_none());
+    seat.sync();
+    seat.check_keys(false);
+    assert!(seat.press(KeyCode::Char('2')).is_none());
+    assert!(seat.press(KeyCode::Tab).is_none());
+    seat.sync();
+    seat.check_keys(true);
+
+    // The correction editor also consumes digits as text.
+    assert!(seat.press(KeyCode::Char('3')).is_none());
+    seat.sync();
+    seat.check_keys(false);
+    assert!(seat.press(KeyCode::Char('1')).is_none());
+    assert!(seat.press(KeyCode::Esc).is_none());
+    seat.sync();
+    seat.check_keys(true);
+    assert!(matches!(
+        seat.press(KeyCode::Char('1')),
+        Some(PromptIntent::Approve { choice, note: Some(note), .. })
+            if choice == "once" && note == "2"
+    ));
+}
+
+#[test]
+fn approval_shortcuts_wait_for_both_terminal_and_reducer_to_reopen() {
+    for report_local_send_first in [false, true] {
+        let mut seat = ApprovalSeat::new();
+        seat.check_keys(true);
+        let Some(PromptIntent::Approve { key, choice, note }) = seat.press(KeyCode::Enter) else {
+            panic!("missing local approval");
+        };
+        if report_local_send_first {
+            // The terminal has sent the answer while the reducer still shows Open.
+            seat.sync();
+            seat.check_keys(false);
+        }
+        seat.apply(AppMessage::ForegroundKey(UserAction::Approve {
+            key: key.clone(),
+            choice,
+            note,
+        }));
+        // The reducer must withdraw keys even before a fresh terminal focus report.
+        seat.check_keys(false);
+        seat.sync();
+        seat.check_keys(false);
+        assert!(seat.press(KeyCode::Char('2')).is_none());
+        seat.apply(AppMessage::PromptDone {
+            events: vec![talaria_core::session::Event::AnswerFailed { key }],
+            notices: Vec::new(),
+            masked: None,
+        });
+        seat.check_keys(false);
+        seat.sync();
+        seat.check_keys(true);
+        assert!(matches!(
+            seat.press(KeyCode::Char('2')),
+            Some(PromptIntent::Approve { choice, .. }) if choice == "deny"
+        ));
+    }
 }
 
 fn decode_event(seq: u64, kind: &str, payload: Value) -> Inbound {

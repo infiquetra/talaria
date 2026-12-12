@@ -683,6 +683,27 @@ fn killed_literal_text_yanks_back_literal() {
 }
 
 #[test]
+fn second_wrapped_paste_cannot_route_an_emptied_literal_draft() {
+    let mut rig = Rig::new();
+    rig.composer.set_allow_hc_slash_commands(true);
+    rig.composer.handle_paste(r#"<hc from="first">hello</hc>"#);
+    for _ in 0..5 {
+        rig.press("Backspace");
+    }
+    assert!(rig.composer.is_empty());
+    assert!(rig.composer.is_literal_draft());
+    rig.composer.handle_paste(ENVELOPE);
+    let effects = submit(&mut opened_state(), &mut rig);
+    assert_eq!(command_text(&effects), None);
+    assert_eq!(prompt_text(&effects), Some("/help"));
+
+    // Submission ends the editing session. A fresh wrapped command can route again.
+    rig.composer.handle_paste(ENVELOPE);
+    let effects = submit(&mut opened_state(), &mut rig);
+    assert_eq!(command_text(&effects), Some("/help"));
+}
+
+#[test]
 fn emptied_literal_draft_stays_literal_until_ctrl_c() {
     use talaria_tui::composer::SubmitPolicy;
 

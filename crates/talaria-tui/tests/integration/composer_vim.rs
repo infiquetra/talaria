@@ -1107,6 +1107,49 @@ impl Rng {
 }
 
 #[test]
+fn vim_undo_after_second_wrapped_paste_keeps_restored_slash_literal() {
+    let mut rig = Rig::from_composer(Composer::from_startup(KeyMap::defaults(), Vec::new(), true));
+    rig.composer.set_allow_hc_slash_commands(true);
+    rig.composer.handle_paste(r#"<hc from="first">hello</hc>"#);
+    rig.press("dd i '/help' esc");
+    assert_eq!(rig.composer.text(), "/help");
+    assert!(rig.composer.is_literal_draft());
+    rig.press("dd");
+    assert!(rig.composer.is_empty());
+    rig.composer
+        .handle_paste(r#"<hc from="second">/model</hc>"#);
+    assert_eq!(rig.composer.text(), "/model");
+    rig.press("uu");
+    assert_eq!(rig.composer.text(), "/help");
+    assert_eq!(
+        rig.press("Enter"),
+        vec![ComposerOutcome::SubmitLiteral("/help".into())]
+    );
+    rig.press("esc u p");
+    assert!(rig.composer.is_empty());
+}
+
+#[test]
+fn cancelling_an_empty_literal_draft_in_normal_mode_discards_vim_history() {
+    let mut rig = Rig::from_composer(Composer::from_startup(KeyMap::defaults(), Vec::new(), true));
+    rig.composer.set_allow_hc_slash_commands(true);
+    rig.composer.handle_paste(r#"<hc from="first">hello</hc>"#);
+    rig.press("dd i '/help' esc dd");
+    assert!(rig.composer.is_empty());
+    assert!(rig.composer.is_literal_draft());
+    rig.press("Ctrl+c");
+    assert!(!rig.composer.is_literal_draft());
+    rig.press("u p .");
+    assert!(rig.composer.is_empty());
+    rig.composer
+        .handle_paste(r#"<hc from="second">/model</hc>"#);
+    assert_eq!(
+        rig.press("Enter"),
+        vec![ComposerOutcome::Submit("/model".into())]
+    );
+}
+
+#[test]
 fn vim_undo_never_restores_literal_text_as_command() {
     use talaria_tui::composer::SubmitPolicy;
 

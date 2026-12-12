@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::session::{ConnectionCard, PromptCell, PromptKey, PromptKind};
+use crate::session::{ConnectionCard, PromptCell, PromptKey, PromptKind, PromptState};
 
 /// Current JSON schema version for `~/.talaria/seats/<id>.json`.
 pub const SIDECAR_SCHEMA_VERSION: u32 = 1;
@@ -217,7 +217,8 @@ pub const fn card_owns_keys(inputs: CardKeyInputs) -> bool {
 pub struct SeatFocus {
     /// Identity of the card on top of the terminal prompt stack, if sidecar-describable.
     pub top: Option<SeatCardId>,
-    /// Whether the top card currently receives Enter, Esc, and digit keys.
+    /// Whether the top card accepts its advertised shortcuts. A note editor still
+    /// receives local keystrokes while this is false.
     pub owns_keys: bool,
 }
 
@@ -257,8 +258,11 @@ impl SeatActiveCard {
         match self {
             Self::Connection(_) | Self::MaskedAuth { .. } => true,
             Self::Prompt(cell) => {
-                cell.kind != PromptKind::ServerRequest
-                    || crate::session::is_answerable(cell.command.as_deref().unwrap_or_default())
+                matches!(cell.state, PromptState::Open)
+                    && (cell.kind != PromptKind::ServerRequest
+                        || crate::session::is_answerable(
+                            cell.command.as_deref().unwrap_or_default(),
+                        ))
             }
         }
     }
@@ -305,7 +309,7 @@ impl SeatActiveCard {
             }
             Self::Prompt(cell) => build_prompt_decision(cell),
         };
-        if !accepts_keys {
+        if !accepts_keys || !self.is_answerable() {
             decision.keystrokes.clear();
         }
         decision
@@ -719,7 +723,12 @@ mod tests {
         assert_eq!(decision.masked, Some(true));
         assert_eq!(decision.value_redacted, Some(true));
         assert!(decision.options.is_empty());
-        assert_eq!(decision.keystrokes, ["enter", "esc"]);
+        assert!(decision.keystrokes.is_empty());
+        let open = super::SeatActiveCard::Prompt(PromptCell {
+            state: PromptState::Open,
+            ..cell
+        });
+        assert_eq!(open.decision().keystrokes, ["enter", "esc"]);
     }
 
     #[test]

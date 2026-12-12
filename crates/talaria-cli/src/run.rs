@@ -7096,11 +7096,7 @@ impl Screen for TuiScreen {
     }
 
     fn seat_focus(&self, view: &View<'_>) -> Option<talaria_core::seat_status::SeatFocus> {
-        let inputs = self.card_key_inputs(view);
-        Some(talaria_core::seat_status::SeatFocus {
-            top: self.prompts.top_seat_card(),
-            owns_keys: talaria_core::seat_status::card_owns_keys(inputs),
-        })
+        Some(self.prompts.seat_focus(self.card_key_inputs(view)))
     }
 }
 
