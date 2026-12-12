@@ -1433,9 +1433,37 @@ mod remote_mentions {
         std::fs::create_dir(&ordinary_dir).unwrap();
         symlink(&ordinary_dir, home.path().join(".ssh")).unwrap();
 
+        assert_only_local_refusal(
+            home.path(),
+            project.path(),
+            &["notes.md", "shared/readme.md"],
+        );
+    }
+
+    #[test]
+    fn missing_mentions_under_a_symlinked_parent_resolve_the_local_store() {
+        let root = tempfile::tempdir().unwrap();
+        let var = root.path().join("var");
+        let private_var = root.path().join("private/var");
+        std::fs::create_dir_all(&private_var).unwrap();
+        symlink(&private_var, &var).unwrap();
+        let home = var.join("home");
+        let project = var.join("project");
+        std::fs::create_dir(&home).unwrap();
+        std::fs::create_dir_all(project.join("shared")).unwrap();
+        symlink(project.join("shared"), home.join(".ssh")).unwrap();
+
+        assert_only_local_refusal(
+            &home,
+            &project,
+            &["shared/readme.md", "shared/missing/readme.md"],
+        );
+    }
+
+    fn assert_only_local_refusal(home: &Path, project: &Path, names: &[&str]) {
         for remote in [false, true] {
-            let mut state = opened(home.path(), project.path(), remote);
-            for name in ["notes.md", "shared/readme.md"] {
+            let mut state = opened(home, project, remote);
+            for &name in names {
                 let accepted = answer_query(&mut state, name);
                 assert_eq!(
                     has_refusal(&accepted),

@@ -2,6 +2,21 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-11 — Resolve existing parents of missing local file mentions
+
+**Evidence.** The [attachment regression test](../../crates/talaria-app/tests/integration/attachments_service.rs#L1444)
+reproduced [the macOS failure](https://github.com/infiquetra/talaria/actions/runs/48916872520/job/150445937103)
+on Linux by linking `var` to `private/var`. Talaria accepted a missing `shared/readme.md`
+even though `~/.ssh` pointed to `shared`.
+
+**Mechanism.** The credential directory resolved through the parent link. The missing file
+prevented the full path from resolving, so the two paths had different prefixes. Local mentions
+now resolve the longest existing prefix and append the missing components. Remote mentions
+use only the path text.
+
+**Generalizable rule.** When a local path may be missing, resolve its existing ancestors before
+comparing it with a protected directory.
+
 ## 2026-12-11 — Check session ownership and remote paths again before sending
 
 **Evidence.** The replay and side request tests in

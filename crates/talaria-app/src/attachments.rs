@@ -1338,7 +1338,7 @@ fn credential_path(path: &Path, home: &Path, follow_symlinks: bool) -> bool {
     }
     let home = normalize_path(home);
     let hermes = hermes_client::default_home();
-    let hermes = if hermes.is_absolute() {
+    let hermes = if !follow_symlinks || hermes.is_absolute() {
         hermes
     } else {
         std::env::current_dir()
@@ -1576,7 +1576,22 @@ fn credential_reference(
             || remote_gateway_home_credential(path, &lexical, gateway_home, gateway_hermes_homes);
     }
     credential_path(&lexical, home, true)
-        || std::fs::canonicalize(&lexical).is_ok_and(|target| credential_path(&target, home, true))
+        || resolve_local_reference(&lexical)
+            .is_some_and(|target| credential_path(&target, home, true))
+}
+
+/// A mention can name a missing file beneath a symlinked directory. Resolve the
+/// existing prefix before comparing it with the canonical credential stores.
+fn resolve_local_reference(path: &Path) -> Option<PathBuf> {
+    for ancestor in path.ancestors() {
+        match std::fs::canonicalize(ancestor) {
+            Ok(target) if ancestor == path => return Some(target),
+            Ok(target) => return Some(target.join(path.strip_prefix(ancestor).ok()?)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => return None,
+        }
+    }
+    None
 }
 
 fn file_reference_values(text: &str, include_folders: bool) -> Vec<String> {
