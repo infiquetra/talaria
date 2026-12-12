@@ -1,11 +1,14 @@
 //! Interactive flight capture through the binary and its terminal.
 
 use std::fs;
+use std::os::unix::fs::{MetadataExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::time::Duration;
 
-use capabilities_fixture::mock_gateway::{StandaloneGateway, recorded_resume_snapshot};
+use capabilities_fixture::mock_gateway::{
+    StandaloneGateway, recorded_resume_snapshot, write_logging_stand_in,
+};
 use serde_json::{Value, json};
 
 #[path = "../../talaria-app/tests/support/capabilities_fixture.rs"]
@@ -16,32 +19,38 @@ const WAIT: Duration = Duration::from_secs(10);
 const SESSION: &str = "local-5ee5a14000000000000000000000000000000000000000000000000000000000";
 
 fn interactive(args: &[&str]) -> (tempfile::TempDir, StandaloneGateway, support::Terminal) {
+    let home = settings_home("[fleet]\nenabled = false\n");
+    let gateway = resume_gateway(home.path());
+    let mut terminal = launch(home.path(), args).spawn();
+    assert!(terminal.wait_for_text("── Resumed:", WAIT));
+    (home, gateway, terminal)
+}
+
+fn settings_home(text: &str) -> tempfile::TempDir {
     let home = tempfile::tempdir().expect("home");
     fs::create_dir(home.path().join(".talaria")).expect("config folder");
-    fs::write(
-        home.path().join(".talaria/config.toml"),
-        "[fleet]\nenabled = false\n",
-    )
-    .expect("disable unrelated fleet polling");
-    let gateway = StandaloneGateway::start(home.path());
+    fs::write(home.path().join(".talaria/config.toml"), text).unwrap();
+    home
+}
+
+fn resume_gateway(home: &Path) -> StandaloneGateway {
+    let gateway = StandaloneGateway::start(home);
     let mut snapshot = recorded_resume_snapshot();
     snapshot["session_id"] = json!(SESSION);
     snapshot["stored_session_id"] = json!(SESSION);
     snapshot["prompts"] = json!([]);
     snapshot["running"] = json!(false);
     gateway.set_resume_snapshot(snapshot);
+    gateway
+}
+
+fn launch(home: &Path, args: &[&str]) -> support::Launch {
     let mut launch_args = vec!["--resume", SESSION, "--profile", "fixture"];
     launch_args.extend_from_slice(args);
-    let mut terminal = support::Launch::new(home.path())
+    support::Launch::new(home)
         .args(&launch_args)
-        .env(
-            "TALARIA_FLIGHT_DIR",
-            home.path().join("flights").to_str().unwrap(),
-        )
+        .env("TALARIA_FLIGHT_DIR", home.join("flights").to_str().unwrap())
         .answer_queries()
-        .spawn();
-    assert!(terminal.wait_for_text("── Resumed:", WAIT));
-    (home, gateway, terminal)
 }
 
 fn flight(home: &Path) -> PathBuf {
@@ -113,6 +122,161 @@ fn type_line(terminal: &mut support::Terminal, text: &str) {
     assert!(terminal.wait_for_text(text, WAIT));
     terminal.settle();
     terminal.type_keys("\r");
+}
+
+fn submit_without_saving(
+    home: &Path,
+    gateway: &StandaloneGateway,
+    mut terminal: support::Terminal,
+) {
+    let prompt = "private-prompt-canary";
+    type_line(&mut terminal, prompt);
+    let submit = gateway
+        .wait_request("prompt.submit", 0, WAIT)
+        .expect("submitted prompt");
+    assert!(submit.params.to_string().contains(prompt));
+    end(terminal);
+    let dir = flight(home);
+    let manifest: Value =
+        serde_json::from_slice(&fs::read(dir.join("manifest.json")).unwrap()).unwrap();
+    let history = home.join(".talaria/history.jsonl");
+    assert_eq!(
+        (manifest["mode"].as_str(), history.try_exists().unwrap()),
+        (Some("metadata"), false),
+        "recorder mode and prompt history file after submission"
+    );
+    let events = fs::read_to_string(dir.join("events.jsonl")).unwrap();
+    assert!(events.contains("invocation.started") && !events.contains(prompt));
+    for name in ["terminal.cast", "snapshots", "blobs"] {
+        assert!(!dir.join(name).exists(), "unexpected {name}");
+    }
+}
+
+#[test]
+fn broken_settings_keep_prompts_out_of_recording_and_history() {
+    let home = settings_home("[flight]\nmode = 'off'\n[history]\nsave = false\n[broken\n");
+    let gateway = resume_gateway(home.path());
+    let mut terminal = launch(home.path(), &[]).spawn();
+    assert!(terminal.wait_for_text("── Resumed:", WAIT));
+    submit_without_saving(home.path(), &gateway, terminal);
+    assert!(!home.path().join(".talaria/config.toml.last-good").exists());
+}
+
+#[test]
+fn explicit_metadata_and_history_off_keep_prompts_private() {
+    let home = settings_home(
+        "[fleet]\nenabled = false\n[flight]\nmode = 'metadata'\n[history]\nsave = false\n",
+    );
+    let gateway = resume_gateway(home.path());
+    let mut terminal = launch(home.path(), &[]).spawn();
+    assert!(terminal.wait_for_text("── Resumed:", WAIT));
+    submit_without_saving(home.path(), &gateway, terminal);
+}
+
+#[test]
+fn simultaneous_starts_replace_the_backup_atomically_and_privately() {
+    let text =
+        "# preserve exact bytes\r\n[fleet]\r\nenabled = false\r\n[flight]\r\nmode = 'off'\r\n";
+    let home = settings_home(text);
+    let dir = home.path().join(".talaria");
+    let backup = dir.join("config.toml.last-good");
+    let old = home.path().join("previous");
+    fs::write(&backup, "# previous\n").unwrap();
+    // An in-place write would also change this other name for the old file.
+    fs::hard_link(&backup, &old).unwrap();
+    let other = tempfile::tempdir().unwrap();
+    let _first = resume_gateway(home.path());
+    let _second = resume_gateway(other.path());
+    let mut a = launch(home.path(), &[]).spawn();
+    let mut b = launch(home.path(), &[]).hermes_home(other.path()).spawn();
+    assert!(a.wait_for_text("── Resumed:", WAIT));
+    assert!(b.wait_for_text("── Resumed:", WAIT));
+    end(a);
+    end(b);
+    assert_eq!(fs::read(&backup).unwrap(), text.as_bytes());
+    assert_eq!(fs::metadata(&backup).unwrap().mode() & 0o7777, 0o600);
+    assert_eq!(fs::read(old).unwrap(), b"# previous\n");
+    for entry in fs::read_dir(dir).unwrap() {
+        let entry = entry.unwrap();
+        if entry.file_type().unwrap().is_file() {
+            assert!(
+                matches!(
+                    entry.file_name().to_str(),
+                    Some("config.toml" | "config.toml.last-good")
+                ),
+                "unexpected file {:?}",
+                entry.path()
+            );
+        }
+    }
+}
+
+#[test]
+fn interactive_start_never_writes_through_a_backup_symlink() {
+    let home = settings_home("[fleet]\nenabled = false\n");
+    let target = home.path().join("unrelated");
+    fs::write(&target, "unchanged").unwrap();
+    let backup = home.path().join(".talaria/config.toml.last-good");
+    symlink(&target, &backup).unwrap();
+    let _gateway = resume_gateway(home.path());
+    let mut terminal = launch(home.path(), &[]).spawn();
+    assert!(terminal.wait_for_text("── Resumed:", WAIT));
+    end(terminal);
+    assert_eq!(fs::read(target).unwrap(), b"unchanged");
+    assert!(backup.is_symlink());
+}
+
+#[test]
+fn first_run_setup_uses_selected_gateway_and_original_privacy_settings() {
+    let original =
+        "[fleet]\nenabled = false\n[flight]\nmode = 'metadata'\n[history]\nsave = false\n";
+    let home = settings_home(original);
+    let selected = home.path().join("selected");
+    fs::create_dir(&selected).unwrap();
+    let gateway = StandaloneGateway::start(&selected);
+    let binary = write_logging_stand_in(
+        home.path(),
+        "fixture-hermes",
+        &home.path().join("calls"),
+        "printf '%s\\n' 'Hermes Agent v1.0.0'",
+    );
+    let mut terminal = support::Launch::new(home.path())
+        .size(40, 180)
+        .script("unset HERMES_HOME; exec \"$TEST_TALARIA\"")
+        .env("TEST_TALARIA", env!("CARGO_BIN_EXE_talaria"))
+        .env("PATH", home.path().to_str().unwrap())
+        .env(
+            "TALARIA_FLIGHT_DIR",
+            home.path().join("flights").to_str().unwrap(),
+        )
+        .answer_queries()
+        .spawn();
+    assert!(terminal.wait_for_text("Select an option", WAIT));
+    // The wizard edits the latest file. The running session keeps its initial privacy choices.
+    let path = home.path().join(".talaria/config.toml");
+    let changed = "[fleet]\nenabled = false\n[flight]\nmode = 'full'\n[history]\nsave = true\n";
+    fs::write(&path, changed).unwrap();
+    terminal.type_keys(&format!(
+        "2\r{}\r{}\r",
+        binary.display(),
+        selected.display()
+    ));
+    assert!(
+        terminal.wait_for_text("/providers", Duration::from_secs(60)),
+        "{}",
+        terminal.screen_text()
+    );
+    terminal.type_keys("\r");
+    assert!(gateway.wait_request("session.create", 0, WAIT).is_some());
+    let mut saved: toml::Table = fs::read_to_string(path).unwrap().parse().unwrap();
+    let hermes = saved.remove("hermes").unwrap();
+    assert_eq!(
+        hermes["home"].as_str(),
+        selected.canonicalize().unwrap().to_str()
+    );
+    assert_eq!(saved, changed.parse::<toml::Table>().unwrap());
+    terminal.settle();
+    submit_without_saving(home.path(), &gateway, terminal);
 }
 
 #[test]

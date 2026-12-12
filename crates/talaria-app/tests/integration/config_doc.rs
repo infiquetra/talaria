@@ -7,6 +7,23 @@ use std::path::PathBuf;
 use talaria_app::config::{Config, parse};
 
 #[test]
+fn settings_reference_explains_recovery_and_config_check() {
+    let document = read_document();
+    for term in [
+        "talaria config check",
+        "config.toml.last-good",
+        "metadata",
+        "history.save",
+    ] {
+        assert!(
+            document.contains(term),
+            "missing {term} in the settings reference"
+        );
+    }
+    assert!(document.contains("fail safe") || document.contains("fail-safe"));
+}
+
+#[test]
 fn flight_dir_resolves_against_home_and_rejects_working_directory_paths() {
     let home = tempfile::tempdir().unwrap();
     let config = talaria_app::config::user_config_path(home.path());
