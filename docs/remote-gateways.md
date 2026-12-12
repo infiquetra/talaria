@@ -17,7 +17,8 @@ talaria --remote work --profile fixture
 
 You can also pair a remote gateway and record it as `[hermes] default_remote` with `talaria setup` (use `talaria setup --paste` or `--no-browser` when signing in without a local browser). When `default_remote` is set in `~/.talaria/config.toml`, bare `talaria` attaches to that remote and `talaria doctor` checks it without touching local Hermes; pass `--remote <name>` to target a different remote, or pass `--profile <name>` or set `HERMES_HOME` to override back to local Hermes. Local-only commands (`-p`, `--bg`, `--worktree`, and `talaria workflow`) exit 2 naming `default_remote` unless an explicit local override is given.
 
-The optional path prefix is preserved. Remote names contain lowercase letters, digits and
+The optional path prefix is preserved. The normalized gateway URL for sign-in can be at most
+4,096 bytes long. Remote names contain lowercase letters, digits and
 hyphens, start with a letter or digit, and have at most 32 characters. `remote add` checks for
 a gated listener offering `native_pkce`; `--no-check` defers that probe. HTTPS is required.
 An SSH local forward may use `http://127.0.0.1:<port>` or `http://[::1]:<port>`; `localhost`
@@ -49,11 +50,20 @@ talaria remote remove work
 shows the verified user, display name, provider and expiry. Logout deletes local credentials;
 Hermes's native routes provide no revoke endpoint. Removing a remote also deletes its tokens.
 
+If a new sign-in is saved but Talaria cannot delete the previous credentials, the command
+reports an error. The previous folder stays recorded as `pending_retirement` in `remotes.toml`.
+Correct the reported problem and retry sign-in or logout. Logout and removal also keep the
+folder name until Talaria can delete the token.
+
 The configuration root is a nonempty `TALARIA_CONFIG_DIR`, otherwise `~/.talaria`.
-`remotes.toml` contains the names, URLs and optional providers. Credentials are stored separately
-in `remote-tokens/<name>.json`: directory mode 0700, file mode 0600, atomically replaced. A token
-file readable by other users is refused; its mode is never silently repaired. An unknown token
-file version appears signed out.
+`remotes.toml` contains the names, URLs, optional providers, and each active sign-in folder name
+(`sign_in`). Credentials are stored per sign-in under `remote-credentials/<name>.<id>/`
+(directory mode 0700), with a `gateway` address binding file (mode 0600) alongside
+`remote-tokens/<name>.json` (mode 0600, atomically replaced). Tokens without a matching `sign_in`
+record in `remotes.toml` and matching `gateway` file are never used, including legacy unbound token
+files from earlier releases (sign in once with `talaria remote login <name>` after upgrading). A
+token file readable by other users is refused; its mode is never silently repaired. An unknown
+token file version appears signed out.
 
 Attach never opens a browser. Missing credentials or an expired refresh session fail with exit
 1 and a `talaria remote login <name>` next step. A temporarily unreachable provider keeps saved

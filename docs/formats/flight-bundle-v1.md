@@ -99,11 +99,12 @@ subprocess crash and user mark.
 
 ## Local inspection
 
-`talaria flight` reads the directory selected by `--flight-dir`, then
-`TALARIA_FLIGHT_DIR`, then `~/.talaria/flights`. An omitted flight identifier or
-`--last` selects the newest start time. Inspection and export leave the store
-untouched. Choose an existing parent outside the store. Archive and trace files
-must be new. A fixture directory can be new or empty.
+`talaria flight` resolves the store directory in order: `--flight-dir`, then
+`TALARIA_FLIGHT_DIR`, then `[flight] dir` in `~/.talaria/config.toml`, then
+`~/.talaria/flights`. An omitted flight identifier or `--last` selects the
+newest start time. Inspection and export leave the store untouched. Choose an
+existing parent outside the store. Archive and trace files must be new. A
+fixture directory can be new or empty.
 
 | Command | Result |
 | --- | --- |
@@ -112,7 +113,7 @@ must be new. A fixture directory can be new or empty.
 | `causal` | The selected event first, followed by connected causes, effects, span peers and request peers in order of distance |
 | `slice` | Events in write order within inclusive sequence, Unix millisecond or turn bounds |
 | `tail` | Newline-delimited events starting at the beginning, followed by new appends while a writer owns the lock |
-| `status` | Counts and bytes by pin state, active writers and default ring thresholds |
+| `status` | Counts and bytes by pin state, active writers and configured ring thresholds (`max_bytes`, `max_age_days`, `max_pinned_bytes`) |
 | `purge` | Inactive flights selected by `--all` or age such as `--older-than 7d`. Preview with `--dry-run`. Pinned flights require `--include-pinned`. |
 
 `ls --json` returns an object with a newest-first `flights` array, the `total`

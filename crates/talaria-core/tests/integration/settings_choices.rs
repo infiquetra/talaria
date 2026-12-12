@@ -211,7 +211,7 @@ fn x_search_effort_is_proven_by_the_list_its_reader_checks() {
         .iter()
         .find(|entry| entry["key"] == "x_search.reasoning_effort")
         .unwrap();
-    assert_eq!(entry["file"], "tools/x_search_tool.py");
+    assert_eq!(entry["file"], "plugins/web/xai/x_search.py");
     assert_eq!(entry["name"], "X_SEARCH_REASONING_EFFORTS");
     assert_eq!(
         values("x_search.reasoning_effort"),

@@ -321,6 +321,10 @@ macro_rules! server_requests {
 server_requests! {
     "approval" => Approval,
     "clarify" => Clarify,
+    "device.authorize" => DeviceAuthorize,
+    "device.cancel" => DeviceCancel,
+    "device.exec" => DeviceExec,
+    "device.release" => DeviceRelease,
     "display.install.sudo" => DisplayInstallSudo,
     "preview.act" => PreviewAct,
     "preview.read" => PreviewRead,
@@ -445,14 +449,16 @@ mod supported_range_tests {
 
     #[test]
     fn the_capability_hello_sends_no_client_identity_field_when_unset() {
-        // A v0.23.0 gateway does not declare `client` on client.capabilities.
+        // A v0.23.0 gateway does not declare `client` or `device` on client.capabilities.
         let params = legacy::client_capabilities::Params {
             client: None,
             desktop_local: false,
+            device: crate::schemas::Device::Null,
             server_requests: true,
         };
         let sent = serde_json::to_value(&params).unwrap();
         assert!(sent.get("client").is_none(), "{sent}");
+        assert!(sent.get("device").is_none(), "{sent}");
     }
 
     #[test]

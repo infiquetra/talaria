@@ -72,6 +72,7 @@ fn concrete_styles(theme: &Theme) -> BTreeMap<&'static str, Style> {
         meta,
         output,
         error,
+        provenance,
         diff_added,
         diff_removed,
         diff_context,
@@ -116,6 +117,7 @@ fn concrete_styles(theme: &Theme) -> BTreeMap<&'static str, Style> {
         ("tool.meta", meta),
         ("tool.output", output),
         ("tool.error", error),
+        ("tool.provenance", provenance),
         ("tool.diff_added", diff_added),
         ("tool.diff_removed", diff_removed),
         ("tool.diff_context", diff_context),
@@ -129,7 +131,7 @@ fn concrete_styles(theme: &Theme) -> BTreeMap<&'static str, Style> {
 
 #[test]
 fn all_42_concrete_fields_have_one_binding_and_obey_their_token() {
-    assert_eq!(theme::surfaces::SURFACE_BINDINGS.len(), 42);
+    assert_eq!(theme::surfaces::SURFACE_BINDINGS.len(), 43);
     let mut file = empty();
     let mut expected = BTreeMap::new();
     for (index, &(field, token)) in theme::surfaces::SURFACE_BINDINGS.iter().enumerate() {
@@ -155,7 +157,7 @@ fn all_42_concrete_fields_have_one_binding_and_obey_their_token() {
     }
     let result = theme::resolve_with_theme_file(&input(), Some(&file));
     let actual = concrete_styles(&result.theme);
-    assert_eq!(actual.len(), 42);
+    assert_eq!(actual.len(), 43);
     let inspected: BTreeMap<_, _> = theme::surfaces::bound_styles(&result.theme)
         .into_iter()
         .collect();
@@ -237,6 +239,7 @@ fn draw(file: &ThemeFile) -> vt100::Parser {
             result: None,
             diff: None,
             duration_s: None,
+            approval_origin: None,
         },
         &ToolRenderOptions {
             width: 100,

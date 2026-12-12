@@ -216,6 +216,7 @@ for the format, layering, constraints and current drawing coverage.
 | `tool.metadata` | muted | none | Duration path and count | defined |
 | `tool.output` | text | none | Tool result text | defined |
 | `tool.error` | error | none | Tool error text | defined |
+| `tool.provenance` | warning | none | Tool approval provenance note | defined |
 | `alert.info` | accent | none | Informational notice | defined |
 | `alert.success` | success | none | Success notice | defined |
 | `alert.warning` | warning | bold | Warning notice | defined |

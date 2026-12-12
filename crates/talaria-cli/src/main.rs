@@ -151,12 +151,29 @@ fn dispatch(args: Vec<String>, started: std::time::Instant) -> ExitCode {
                 );
                 return ExitCode::from(2);
             }
-            if let Err(error) = cli.clone().into_launch() {
-                let failure = talaria_app::failure::LaunchFailure::from(error);
-                eprint!("{}", failure.render());
-                return ExitCode::from(failure.exit_code);
-            }
-            match talaria_cli::setup_cmd::resolve_startup_target(&hermes, explicit_local) {
+            let validated_launch = match cli.clone().into_launch() {
+                Ok(launch) => launch,
+                Err(error) => {
+                    let failure = talaria_app::failure::LaunchFailure::from(error);
+                    eprint!("{}", failure.render());
+                    return ExitCode::from(failure.exit_code);
+                }
+            };
+            let interactive_mode = !cli.print && !cli.bg && !cli.worktree && cli.name.is_none();
+            let interactive_tty = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+            let target = if interactive_mode
+                && interactive_tty
+                && cli.no_ensure
+                && (explicit_local || hermes.default_remote.is_none())
+                && talaria_cli::setup_cmd::has_gateway_entry(&hermes)
+            {
+                // Interactive `--no-ensure` draws Frame 1 before contacting the gateway via
+                // `discover_with(..., EnsurePolicy::Never)` in the live session loop.
+                TargetResolution::Local
+            } else {
+                talaria_cli::setup_cmd::resolve_startup_target(&hermes, explicit_local)
+            };
+            match target {
                 TargetResolution::Remote(remote_name) => {
                     if cli.print || cli.bg || cli.worktree || cli.name.is_some() {
                         eprintln!(
@@ -171,19 +188,32 @@ fn dispatch(args: Vec<String>, started: std::time::Instant) -> ExitCode {
                     apply_hermes(&hermes);
                 }
                 TargetResolution::Missing { reason } => {
+                    if interactive_mode {
+                        if !validated_launch.folder.is_dir() {
+                            let failure = talaria_app::failure::folder_unreadable();
+                            eprint!("{}", failure.render());
+                            return ExitCode::from(failure.exit_code);
+                        }
+                        if let Some(record) = validated_launch.record.as_deref()
+                            && let Err(failure) = talaria_app::app::check_record_path(record)
+                        {
+                            eprint!("{}", failure.render());
+                            return ExitCode::from(failure.exit_code);
+                        }
+                    }
                     let managed_seat = std::env::var_os("HC_TERMINAL_ID").is_some();
-                    let bare_launch = !cli.print
-                        && !cli.bg
-                        && !cli.worktree
-                        && cli.name.is_none()
+                    let bare_launch = interactive_mode
                         && !cli.no_ensure
                         && !cli.continue_session
                         && cli.resume.is_none()
                         && cli.prompt.is_none();
-                    let interactive_tty =
-                        std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
-                    if bare_launch && interactive_tty && !managed_seat {
-                        match talaria_cli::setup_cmd::run_auto_entry() {
+                    if interactive_mode
+                        && !interactive_tty
+                        && talaria_cli::setup_cmd::has_explicit_existing_hermes_home_clean()
+                    {
+                        apply_hermes(&hermes);
+                    } else if bare_launch && interactive_tty && !managed_seat {
+                        match talaria_cli::setup_cmd::run_auto_entry(&cli.profile) {
                             SetupOutcome::LocalReady { binary, home } => {
                                 hermes_client::discovery::configure_hermes(
                                     hermes_client::discovery::ConfiguredHermes { binary, home },
@@ -198,7 +228,7 @@ fn dispatch(args: Vec<String>, started: std::time::Instant) -> ExitCode {
                         }
                     } else {
                         return ExitCode::from(talaria_cli::setup_cmd::emit_missing_target_error(
-                            &cli, &reason,
+                            &cli, started, &reason,
                         ));
                     }
                 }

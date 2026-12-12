@@ -683,6 +683,37 @@ fn send_now_skips_changed_generation() {
 }
 
 #[test]
+fn held_queue_snapshot_exposes_resume_without_changing_the_users_admissions() {
+    let view = |held: Option<bool>| {
+        let mut snapshot = crate::snapshot_json::base(SESSION);
+        snapshot["pending"] = json!([
+            admission("adm-a", "alpha", "queued", 1),
+            admission("adm-b", "bravo", "queued", 2)
+        ]);
+        if let Some(value) = held {
+            snapshot["queue_held"] = json!(value);
+        }
+        SessionState::from_snapshot(crate::snapshot_json::snapshot(snapshot))
+            .queue
+            .view(false)
+    };
+    let held = view(Some(true));
+    let released = view(Some(false));
+    assert_eq!(released, view(None), "legacy snapshots have no held queue");
+    let admissions: Vec<_> = held
+        .rows
+        .iter()
+        .map(|row| row.admission_id.clone())
+        .collect();
+    assert_eq!(admissions, [aid("adm-a"), aid("adm-b")]);
+    assert_eq!(held.rows, released.rows);
+    assert_ne!(
+        held, released,
+        "the queue bar must distinguish a held queue"
+    );
+}
+
+#[test]
 fn send_now_refused_while_paused() {
     let mut state = running();
     let mut lost = queued("adm-lost", "lost prompt", 1);
@@ -1593,4 +1624,51 @@ fn a_busy_queue_sends_no_typed_steer_and_returns_the_text_once() {
         Some(held),
         "the held call is untouched"
     );
+}
+
+#[test]
+fn queue_resume_completion_and_refusal_check_session_and_action() {
+    let mut state = running();
+    let other_call = InFlight {
+        action: QueueAction::Remove,
+        admission_id: Some(aid("adm-a")),
+        submission_id: None,
+        params_text: Some("alpha".into()),
+        retried: false,
+        awaiting_reconcile: false,
+    };
+    state.queue.in_flight = Some(other_call.clone());
+
+    // A stale Resume refusal must not clear a different in-flight operation.
+    let _ = update(
+        &mut state,
+        Event::QueueCallRefused {
+            action: QueueAction::Resume,
+            admission_id: None,
+            reason: "method_not_found".into(),
+            detail: None,
+        },
+    );
+    assert_eq!(state.queue.in_flight, Some(other_call));
+
+    // A QueueResumed for a different session must not clear this session's Resume in-flight call.
+    let resume_call = InFlight {
+        action: QueueAction::Resume,
+        admission_id: None,
+        submission_id: None,
+        params_text: None,
+        retried: false,
+        awaiting_reconcile: false,
+    };
+    state.queue.in_flight = Some(resume_call.clone());
+    let _ = update(
+        &mut state,
+        Event::QueueResumed {
+            session_id: SessionId::new("other-session"),
+        },
+    );
+    assert_eq!(state.queue.in_flight, Some(resume_call));
+
+    let _ = update(&mut state, Event::QueueResumed { session_id: sid() });
+    assert_eq!(state.queue.in_flight, None);
 }

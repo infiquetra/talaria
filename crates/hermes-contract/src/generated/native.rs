@@ -1,4 +1,4 @@
-// Hermes v0.23.5 commit a428f5344f777ccafe389c79d5b09384abef1437 contract sha256 958d300a402aa050a1b44769ce2e9828a18ce1b1c4414692a24c16de31164608
+// Hermes v1.0.0 commit 2e0157dd930767521e3f9ed1a7f61a7b59a0576d contract sha256 9e4f892b0dc2661890db30c8fffe491a62ac0581141a22fcd3ec444342196c05
 pub trait NativeMethod: crate::method::Method {}
 impl NativeMethod for crate::methods::canonical::a2a_forward::Marker {}
 impl NativeMethod for crate::methods::canonical::approval_respond::Marker {}
@@ -7,6 +7,7 @@ impl NativeMethod for crate::methods::canonical::bot_relay_deliver::Marker {}
 impl NativeMethod for crate::methods::canonical::bot_relay_settle::Marker {}
 impl NativeMethod for crate::methods::canonical::clarify_lock::Marker {}
 impl NativeMethod for crate::methods::canonical::clarify_respond::Marker {}
+impl NativeMethod for crate::methods::canonical::client_hello::Marker {}
 impl NativeMethod for crate::methods::canonical::command_observe::Marker {}
 impl NativeMethod for crate::methods::canonical::config_get::Marker {}
 impl NativeMethod for crate::methods::canonical::config_set::Marker {}
@@ -24,12 +25,15 @@ impl NativeMethod for crate::methods::canonical::groups_peer_register::Marker {}
 impl NativeMethod for crate::methods::canonical::groups_peer_revoke::Marker {}
 impl NativeMethod for crate::methods::canonical::groups_retry::Marker {}
 impl NativeMethod for crate::methods::canonical::image_attach_bytes::Marker {}
+impl NativeMethod for crate::methods::canonical::inbox_list::Marker {}
+impl NativeMethod for crate::methods::canonical::inbox_read::Marker {}
 impl NativeMethod for crate::methods::canonical::kanban_run::Marker {}
 impl NativeMethod for crate::methods::canonical::profiles_list::Marker {}
 impl NativeMethod for crate::methods::canonical::prompt_cancel::Marker {}
 impl NativeMethod for crate::methods::canonical::prompt_receipt::Marker {}
 impl NativeMethod for crate::methods::canonical::prompt_replace_queued::Marker {}
 impl NativeMethod for crate::methods::canonical::prompt_resolve_unknown::Marker {}
+impl NativeMethod for crate::methods::canonical::prompt_resume_queue::Marker {}
 impl NativeMethod for crate::methods::canonical::prompt_steer_queued::Marker {}
 impl NativeMethod for crate::methods::canonical::prompt_submit::Marker {}
 impl NativeMethod for crate::methods::canonical::rollback_session_diff::Marker {}
@@ -50,6 +54,7 @@ impl NativeMethod for crate::methods::canonical::session_resume::Marker {}
 impl NativeMethod for crate::methods::canonical::session_stats::Marker {}
 impl NativeMethod for crate::methods::canonical::session_steer::Marker {}
 impl NativeMethod for crate::methods::canonical::session_transcript::Marker {}
+impl NativeMethod for crate::methods::canonical::session_worktrees::Marker {}
 impl NativeMethod for crate::methods::canonical::shell_exec::Marker {}
 impl NativeMethod for crate::methods::canonical::worker_adopt::Marker {}
 impl NativeMethod for crate::methods::canonical::worker_persist::Marker {}
@@ -116,6 +121,7 @@ impl NativeMethod for crate::methods::legacy::groups_demote::Marker {}
 impl NativeMethod for crate::methods::legacy::groups_disband::Marker {}
 impl NativeMethod for crate::methods::legacy::groups_list::Marker {}
 impl NativeMethod for crate::methods::legacy::groups_log::Marker {}
+impl NativeMethod for crate::methods::legacy::groups_members_update::Marker {}
 impl NativeMethod for crate::methods::legacy::groups_promote::Marker {}
 impl NativeMethod for crate::methods::legacy::groups_rename::Marker {}
 impl NativeMethod for crate::methods::legacy::groups_replica_state::Marker {}
@@ -226,6 +232,7 @@ impl NativeMethod for crate::methods::legacy::session_most_recent::Marker {}
 impl NativeMethod for crate::methods::legacy::session_save::Marker {}
 impl NativeMethod for crate::methods::legacy::setup_runtime_check::Marker {}
 impl NativeMethod for crate::methods::legacy::setup_status::Marker {}
+impl NativeMethod for crate::methods::legacy::shared_metrics_desktop_connections::Marker {}
 impl NativeMethod for crate::methods::legacy::shared_metrics_desktop_daily::Marker {}
 impl NativeMethod for crate::methods::legacy::shared_metrics_desktop_dislike::Marker {}
 impl NativeMethod for crate::methods::legacy::shared_metrics_desktop_feature_use::Marker {}
@@ -268,6 +275,7 @@ impl NativeMethod for crate::methods::legacy::vault_remove::Marker {}
 impl NativeMethod for crate::methods::legacy::vault_source_set::Marker {}
 impl NativeMethod for crate::methods::legacy::vault_sources::Marker {}
 impl NativeMethod for crate::methods::legacy::vault_unlock::Marker {}
+impl NativeMethod for crate::methods::legacy::vault_update::Marker {}
 impl NativeMethod for crate::methods::legacy::verification_status::Marker {}
 impl NativeMethod for crate::methods::legacy::voice_record::Marker {}
 impl NativeMethod for crate::methods::legacy::voice_toggle::Marker {}

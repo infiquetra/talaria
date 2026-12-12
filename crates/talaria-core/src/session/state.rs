@@ -167,6 +167,7 @@ pub struct SessionState {
     pub(crate) execution_generation: Option<i64>,
     pub(crate) subscription_id: Option<String>,
     pub(crate) stored_session_id: Option<String>,
+    pub(crate) reclaimed: bool,
     pub(crate) needs_resume: bool,
     pub(crate) unknown: Vec<String>,
     pub(crate) queued_admissions_ignored: usize,
@@ -179,6 +180,7 @@ pub struct SessionState {
     /// Issue 232. Queue and steer. Empty until a snapshot or fanout is applied.
     pub queue: crate::queue::QueueState,
     pub(crate) background: BackgroundWork,
+    pub(crate) safety_log: super::safety_log::SafetyLog,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -226,6 +228,7 @@ impl SessionState {
             execution_generation: None,
             subscription_id: None,
             stored_session_id: None,
+            reclaimed: false,
             needs_resume: false,
             unknown: Vec::new(),
             queued_admissions_ignored: 0,
@@ -234,6 +237,7 @@ impl SessionState {
             history_truncated: false,
             queue: crate::queue::QueueState::default(),
             background: BackgroundWork::default(),
+            safety_log: super::safety_log::SafetyLog::default(),
         }
     }
 
@@ -242,7 +246,10 @@ impl SessionState {
     /// Rows come from `display_messages` when that array is present, otherwise `messages`.
     /// Open prompts come from `prompts`. `pending` is not turned into cells.
     pub fn from_snapshot(snapshot: CanonicalSnapshot) -> Self {
-        super::snapshot::from_snapshot(snapshot)
+        let held = snapshot.queue_held.unwrap_or(false);
+        let mut state = super::snapshot::from_snapshot(snapshot);
+        state.queue.set_held(held);
+        state
     }
 
     /// Every cell, oldest first.
@@ -292,6 +299,50 @@ impl SessionState {
     /// Background processes and detached tasks, to change.
     pub fn background_mut(&mut self) -> &mut BackgroundWork {
         &mut self.background
+    }
+
+    /// Update the client-tracked approval readings for this session and record confirmed
+    /// mode transitions in the in-memory safety log.
+    pub fn set_approval_mode(
+        &mut self,
+        profile: crate::permissions::Reading<crate::permissions::ApprovalMode>,
+        session_off: crate::permissions::Reading<bool>,
+    ) {
+        self.safety_log.set_approval_mode(profile, session_off);
+    }
+
+    /// Update only the shared profile approval mode reading for this session, preserving its
+    /// own session-bypass reading.
+    pub fn set_profile_approval_mode(
+        &mut self,
+        profile: crate::permissions::Reading<crate::permissions::ApprovalMode>,
+    ) {
+        self.safety_log.set_profile_approval_mode(profile);
+    }
+
+    /// Update only this session's bypass reading, preserving its shared profile approval mode.
+    pub fn set_session_approval_mode(&mut self, session_off: crate::permissions::Reading<bool>) {
+        self.safety_log.set_session_approval_mode(session_off);
+    }
+
+    /// Preserve bounded client-observed approval provenance and mode history when rebuilding
+    /// the same session from a snapshot (for example after a replay gap or rewind).
+    pub fn carry_safety_log_from(&mut self, previous: &Self) {
+        if self.session_id == previous.session_id {
+            self.safety_log = previous.safety_log.clone();
+        }
+    }
+
+    /// In-memory per-session approval provenance and mode log.
+    #[must_use]
+    pub fn safety_log(&self) -> &super::safety_log::SafetyLog {
+        &self.safety_log
+    }
+
+    /// Rendered `/permissions log` text for this session, beginning with the disclosure header.
+    #[must_use]
+    pub fn permissions_log(&self) -> String {
+        self.safety_log.render()
     }
 
     /// Insert one final cell at [`Self::final_prefix_len`], so it commits at once even while a
@@ -427,6 +478,56 @@ impl SessionState {
     /// Set on `session.replay_gap` or an epoch change. The reducer emits no resume effect.
     pub fn needs_resume(&self) -> bool {
         self.needs_resume
+    }
+
+    /// True after `session.reclaimed` unloaded this session's in-memory worker.
+    #[must_use]
+    pub fn reclaimed(&self) -> bool {
+        self.reclaimed
+    }
+
+    /// Stored session id from the snapshot or a `session.reclaimed` frame.
+    #[must_use]
+    pub fn stored_session_id(&self) -> Option<&str> {
+        self.stored_session_id.as_deref()
+    }
+
+    /// Settle the active turn and any open prompts when Hermes reclaims this session.
+    pub(crate) fn reclaim(&mut self, stored_session_id: Option<&str>) {
+        if let Some(stored) = stored_session_id.map(str::trim).filter(|id| !id.is_empty()) {
+            self.stored_session_id = Some(stored.to_owned());
+        }
+        if self.reclaimed {
+            return;
+        }
+        self.reclaimed = true;
+        self.seal_all();
+        if self.turn == TurnState::Running {
+            self.turn = TurnState::Idle;
+        }
+        self.activity = None;
+        self.drafting = None;
+        self.interrupted = false;
+        self.connection_card = None;
+        self.queue.on_reclaimed();
+        self.submissions.clear();
+        for cell in &mut self.cells {
+            if let Cell::Prompt(prompt) = cell
+                && matches!(prompt.state, PromptState::Open | PromptState::Answering(_))
+            {
+                prompt.state = PromptState::Settled(Settlement::Elsewhere);
+                prompt.sealed = true;
+                self.settled_order.push_back(prompt.key.clone());
+            }
+        }
+        self.open_prompt_count = 0;
+        self.notice(
+            NoticeKind::System,
+            "Hermes unloaded this idle session. Your history and draft are kept; send a message to resume it."
+                .to_owned(),
+            None,
+        );
+        self.advance_prefix();
     }
 
     /// Unknown event types noted on this connection, in the order first seen. At most 8.

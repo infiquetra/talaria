@@ -149,6 +149,29 @@ turn and explicit verdict, its task checklist, and its agents. The waiting reque
 the fleet queue used by Alt+A; running and queued agents come from the focused session's tree.
 The panel counts omitted items as `+N more`. Ctrl+T expands or collapses the checklist.
 
+## Tool receipts and permissions log
+
+When Hermes reports why a flagged command ran on `tool.complete`, Talaria draws a provenance
+line directly beneath the committed tool receipt using the `tool.provenance` theme element
+(see [theme tokens](theme-tokens.md)) and wraps it cleanly at narrow widths. Known Hermes
+provenance notes — saved `command_allowlist` rules, saved `'always'` approvals, earlier
+session approvals, smart approval, and interactive user approvals — are shown in concise form
+and keep an interrupted suffix when the run was interrupted. Any unrecognised Hermes approval
+note is shown sanitized and length-bounded rather than dropped. When a shell command completes
+without a wire `approval` field while Talaria has confirmed that approvals are off for the
+session or profile, the receipt notes that confirmed approvals-off mode. When the wire field
+is absent and approvals are tracked on or unknown, Talaria draws no provenance line and never
+invents a reason.
+
+Run `/permissions log` to inspect the current session's in-memory permissions log. It lists,
+in chronological order, approval cards settled locally, settled on another attached client, or
+withdrawn, commands with Hermes-reported approval provenance, shell commands run under a
+confirmed approvals-off mode, and confirmed approval mode changes. `/permissions log` reads
+local session state only: it makes no gateway calls, changes no settings, is bounded in
+memory, and is never persisted to disk or carried across a session switch. Its header states
+that only Hermes-reported provenance and client-visible approval modes are shown, and that a
+gateway launched with process-wide `--yolo` is not visible to Talaria.
+
 ## Subagent activity
 
 When Hermes delegates work, each child has a row above the composer or in the work panel.
@@ -503,7 +526,7 @@ retain their existing Accounts landing and do not start sign-in automatically.
 Describe a change with `/configure <request>`, review the proposed rows, and confirm before applying.
 The dry-run command presents the same review without making changes. Selecting a memory provider
 opens `/memory-settings` so its owner can validate and activate it.
-# Fleet voice replies
+## Fleet voice replies
 
 With client voice enabled, the configured push-to-talk key records for the selected
 fleet row. The transcript stays with that row as a draft; press Enter to send it.

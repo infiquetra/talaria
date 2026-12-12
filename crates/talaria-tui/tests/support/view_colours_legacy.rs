@@ -650,6 +650,7 @@ fn tools(fixtures: &mut Vec<Fixture>, resolved: &ThemeFileResolution) {
         result: Some("A synthetic failure".into()),
         diff: None,
         duration_s: Some(0.25),
+        approval_origin: None,
     };
     let options = ToolRenderOptions {
         width: 80,

@@ -11,6 +11,7 @@ pub(crate) mod injected;
 pub mod notices;
 pub mod prompts;
 pub mod reducer;
+pub mod safety_log;
 pub mod snapshot;
 pub mod state;
 pub mod text;
@@ -20,14 +21,18 @@ pub mod usage_limit;
 
 pub use cell::{
     AnswerRefusal, AssistantCell, Cell, CopyBelow, NoticeCell, NoticeKind, PromptCell, PromptKind,
-    PromptState, ReasoningCell, ReplyMiss, Settlement, ToolCell, ToolProgress, ToolStatus,
-    UserCell, assistant_reply, copy_below, is_answerable, recovered_limit_seconds,
+    PromptState, ReasoningCell, ReplyMiss, Settlement, ToolApprovalOrigin, ToolCell, ToolProgress,
+    ToolStatus, UserCell, assistant_reply, copy_below, is_answerable, recovered_limit_seconds,
 };
 pub use effect::Effect;
 pub use event::Event;
 pub use ids::{CellId, PromptKey, SessionId};
 pub use notices::{NoticeRow, NoticeStore};
 pub use reducer::update;
+pub use safety_log::{
+    ApprovalsOffSource, DISCLOSURE_HEADER, SafetyEvent, SafetyLog, confirmed_approvals_off,
+    format_wire_provenance,
+};
 pub use state::{
     ConnectionCard, ConnectionChoice, ReplayCursor, SessionState, StatusNote, TodoState,
     TurnOutcome, TurnState, Usage,

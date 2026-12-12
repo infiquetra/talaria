@@ -7,7 +7,7 @@ use serde_json::{Map, Value};
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::text::strip_terminal_escapes;
-use super::{ToolCell, ToolProgress, ToolStatus};
+use super::{ToolApprovalOrigin, ToolCell, ToolProgress, ToolStatus};
 use crate::diff::{DiffModel, parse_diff};
 
 /// What the screen shows for one tool cell.
@@ -32,6 +32,9 @@ pub struct ToolView {
     /// What a question row restored from history asked, and the answers it records. Empty for
     /// every other cell, a live question included: its prompt cell already shows both.
     pub questions: Vec<AskedQuestion>,
+    /// Concise approval provenance note when Hermes reported one on `tool.complete` or when a
+    /// terminal command ran while approvals were confirmed off.
+    pub provenance: Option<String>,
 }
 
 /// One question a restored question row asked.
@@ -488,6 +491,34 @@ fn asked_questions(cell: &ToolCell, parsed: Option<&Parsed>) -> Vec<AskedQuestio
         .collect()
 }
 
+fn provenance_of(cell: &ToolCell, parsed: Option<&Parsed>) -> Option<String> {
+    // Only the Hermes terminal tool emits command approval provenance, and a live completion
+    // whose own producer name was not `terminal` never inherits an earlier `terminal` start.
+    if cell.name != "terminal"
+        || matches!(
+            cell.approval_origin,
+            Some(ToolApprovalOrigin::NonTerminalCompletion)
+        )
+    {
+        return None;
+    }
+    if let Some(map) = parsed.and_then(|parsed| parsed.object.as_ref())
+        && let Some(raw) = map.get("approval")
+    {
+        // A present wire `approval` field (including explicit `null`, empty/control-only text,
+        // or non-string values) always owns provenance; never fall back into approvals-off mode.
+        return raw
+            .as_str()
+            .and_then(super::safety_log::format_wire_provenance);
+    }
+    if cell.status != ToolStatus::Unknown
+        && let Some(ToolApprovalOrigin::ConfirmedApprovalsOff(source)) = cell.approval_origin
+    {
+        return Some(source.provenance_line().to_owned());
+    }
+    None
+}
+
 /// Derive the view. Issue 221.
 #[must_use]
 pub fn tool_view(cell: &ToolCell) -> ToolView {
@@ -533,6 +564,7 @@ pub fn tool_view(cell: &ToolCell) -> ToolView {
         ToolStatus::Failed => failed_outcome(parsed.as_ref().unwrap_or(&Parsed::default())),
     };
     let questions = asked_questions(cell, parsed.as_ref());
+    let provenance = provenance_of(cell, parsed.as_ref());
     ToolView {
         title,
         subject,
@@ -543,6 +575,7 @@ pub fn tool_view(cell: &ToolCell) -> ToolView {
         diff,
         quiet,
         questions,
+        provenance,
     }
 }
 

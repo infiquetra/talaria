@@ -14,7 +14,7 @@ error[E0277]: the trait bound `hermes_contract::methods::legacy::session_compres
             hermes_contract::methods::canonical::bot_relay_settle::Marker
             hermes_contract::methods::canonical::clarify_lock::Marker
             hermes_contract::methods::canonical::clarify_respond::Marker
-            hermes_contract::methods::canonical::command_observe::Marker
+            hermes_contract::methods::canonical::client_hello::Marker
           and $N others
 note: required by a bound in `rpc::<impl Client>::call`
  --> src/rpc.rs
@@ -46,7 +46,7 @@ error[E0277]: the trait bound `hermes_contract::methods::legacy::session_compres
             hermes_contract::methods::canonical::bot_relay_settle::Marker
             hermes_contract::methods::canonical::clarify_lock::Marker
             hermes_contract::methods::canonical::clarify_respond::Marker
-            hermes_contract::methods::canonical::command_observe::Marker
+            hermes_contract::methods::canonical::client_hello::Marker
           and $N others
 note: required by a bound in `rpc::<impl Client>::call`
  --> src/rpc.rs
@@ -68,7 +68,7 @@ error[E0277]: the trait bound `hermes_contract::methods::legacy::session_compres
             hermes_contract::methods::canonical::bot_relay_settle::Marker
             hermes_contract::methods::canonical::clarify_lock::Marker
             hermes_contract::methods::canonical::clarify_respond::Marker
-            hermes_contract::methods::canonical::command_observe::Marker
+            hermes_contract::methods::canonical::client_hello::Marker
           and $N others
 note: required by a bound in `rpc::<impl Client>::call`
  --> src/rpc.rs
