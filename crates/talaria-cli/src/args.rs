@@ -23,19 +23,17 @@ pub fn start_flight(command: &'static str) {
         return;
     }
     let home = std::env::var_os("HOME").map(PathBuf::from);
-    let settings = home
-        .as_deref()
-        .map(talaria_app::config::load_user_config)
-        .map(|loaded| loaded.config.flight)
-        .unwrap_or_default();
+    let settings = crate::flight::load_flight_settings(home.as_deref());
     if settings.mode == flight_recorder::FlightMode::Off {
         return;
     }
-    let Some(root) = std::env::var_os("TALARIA_FLIGHT_DIR")
-        .map(PathBuf::from)
-        .or(settings.dir)
-        .or_else(|| home.map(|p| p.join(".talaria/flights")))
-    else {
+    let env_dir = std::env::var_os("TALARIA_FLIGHT_DIR").map(PathBuf::from);
+    let Some(root) = crate::flight::resolve_flight_dir(
+        None,
+        env_dir.as_deref(),
+        settings.dir.as_deref(),
+        home.as_deref(),
+    ) else {
         return;
     };
     let writer = Arc::new(flight_recorder::FlightWriter::open(
@@ -54,11 +52,7 @@ pub fn start_flight(command: &'static str) {
                 .unwrap_or_default(),
             parent_flight_id: std::env::var("TALARIA_PARENT_FLIGHT_ID").ok(),
             seat: std::env::var("HC_TERMINAL_ID").ok(),
-            ring: flight_recorder::RingPolicy {
-                max_bytes: settings.max_bytes,
-                max_age_days: settings.max_age_days,
-                max_pinned_bytes: settings.max_pinned_bytes,
-            },
+            ring: crate::flight::ring_policy(&settings),
             ..Default::default()
         },
     ));
