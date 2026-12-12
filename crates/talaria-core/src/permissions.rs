@@ -588,24 +588,26 @@ impl PermissionsState {
         self.profile_failure_noticed = false;
         self.session_failure_noticed = false;
         self.session_unknown = false;
-        // Every reply sent for the previous session is now stale, and so is the
-        // profile read that was in flight: the new session asks again.
+        // Only a call carried by the returning session can survive the switch.
         self.profile_floor = self.next_generation;
         self.session_floor = self.next_generation;
         self.profile_read = None;
         self.session_read = None;
         self.reread_profile = false;
         self.reread_session = false;
-        if let Some(PendingSessionCall {
-            generation,
-            write: Some(off),
-        }) = call
-            && (self.connection_floor..self.next_generation).contains(&generation)
-        {
-            self.session_set = Some((generation, off));
-        }
+        let call = call.filter(|call| {
+            (self.connection_floor..self.next_generation).contains(&call.generation)
+        });
         self.request_profile_read(effects);
-        self.request_session_read(effects);
+        if let Some(PendingSessionCall { generation, write }) = call {
+            self.session_floor = generation;
+            match write {
+                Some(off) => self.session_set = Some((generation, off)),
+                None => self.session_read = Some(generation),
+            }
+        } else {
+            self.request_session_read(effects);
+        }
     }
 
     fn close_session(&mut self) {
@@ -951,8 +953,8 @@ impl PermissionsState {
             }
             Err(failure) => {
                 write_failed_notice(&failure, effects);
-                if self.session_off == Reading::Pending {
-                    self.request_session_read(effects);
+                if self.profile == Reading::Pending {
+                    self.request_profile_read(effects);
                 }
             }
         }

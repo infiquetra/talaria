@@ -3,8 +3,8 @@
 use std::time::{Duration, Instant};
 
 use talaria_core::permissions::{
-    ApprovalMode, PendingSessionCall, PermissionsCommand, PermissionsEffect, PermissionsInput,
-    PermissionsState, Reading, parse_permissions_command,
+    ApprovalMode, CallFailure, PendingSessionCall, PermissionsCommand, PermissionsEffect,
+    PermissionsInput, PermissionsState, Reading, parse_permissions_command,
 };
 
 #[test]
@@ -290,6 +290,124 @@ fn reconnect_retires_unsettled_write() {
     );
     assert_eq!(*state.profile(), Reading::Pending);
     assert_eq!(*state.session_off(), Reading::Pending);
+}
+
+#[test]
+fn refused_profile_change_during_reconnect_refreshes_only_the_profile() {
+    let mut state = PermissionsState::new("fixture".into());
+    let open = state.update(
+        PermissionsInput::SessionOpened {
+            session_id: "sess-a".into(),
+        },
+        None,
+    );
+    state.update(
+        PermissionsInput::ProfileModeRead {
+            generation: read_gens(&open).0[0],
+            result: Ok(ApprovalMode::Off),
+        },
+        None,
+    );
+    let (profile, session) = read_gens(&state.update(PermissionsInput::ConnectionOpened, None));
+    let write = state.update(
+        PermissionsInput::Command {
+            command: PermissionsCommand::Profile(ApprovalMode::Manual),
+            now: Instant::now(),
+        },
+        None,
+    );
+    let [PermissionsEffect::SetProfileMode { generation, mode }] = write.as_slice() else {
+        panic!("expected a profile write, got {write:?}");
+    };
+    let refused = state.update(
+        PermissionsInput::ProfileModeSet {
+            generation: *generation,
+            sent: *mode,
+            result: Err(CallFailure::Refused {
+                reason: "permission_denied".into(),
+                rpc_code: 4001,
+                message: "Denied".into(),
+            }),
+        },
+        None,
+    );
+    let (retry, extra_session) = read_gens(&refused);
+    assert_eq!(retry.len(), 1);
+    assert!(extra_session.is_empty());
+    assert!(retry[0] > *generation);
+
+    // The write superseded the first profile read but left the bypass read intact.
+    state.update(
+        PermissionsInput::ProfileModeRead {
+            generation: profile[0],
+            result: Ok(ApprovalMode::Off),
+        },
+        None,
+    );
+    assert_eq!(state.profile(), &Reading::Pending);
+    let settled = state.update(
+        PermissionsInput::SessionOffRead {
+            session_id: "sess-a".into(),
+            generation: session[0].1,
+            result: Ok(false),
+        },
+        None,
+    );
+    assert_eq!(state.session_off(), &Reading::Known(false));
+    assert!(read_gens(&settled).1.is_empty());
+    let refreshed = state.update(
+        PermissionsInput::ProfileModeRead {
+            generation: retry[0],
+            result: Ok(ApprovalMode::Smart),
+        },
+        None,
+    );
+    assert_eq!(state.profile(), &Reading::Known(ApprovalMode::Smart));
+    assert!(read_gens(&refreshed).1.is_empty());
+}
+
+#[test]
+fn session_returned_keeps_only_a_current_connection_read_without_queuing_a_reread() {
+    let mut state = PermissionsState::new("fixture".into());
+    let open = |id: &str| PermissionsInput::SessionOpened {
+        session_id: id.into(),
+    };
+    state.update(open("sess-a"), None);
+    let stale = state.pending_session_call("sess-a").unwrap();
+    state.update(PermissionsInput::ConnectionOpened, None);
+    state.update(open("sess-b"), None);
+    let returned = |call| PermissionsInput::SessionReturned {
+        session_id: "sess-a".into(),
+        call: Some(call),
+    };
+    let (_, session) = read_gens(&state.update(returned(stale), None));
+    assert_eq!(session.len(), 1);
+    let current = state.pending_session_call("sess-a").unwrap();
+    assert_eq!(current.generation, session[0].1);
+    assert_eq!(current.write, None);
+
+    state.update(open("sess-b"), None);
+    let (profile, session) = read_gens(&state.update(returned(current), None));
+    assert!(session.is_empty());
+    assert_eq!(state.pending_session_call("sess-a"), Some(current));
+    state.update(
+        PermissionsInput::ProfileModeRead {
+            generation: profile[0],
+            result: Ok(ApprovalMode::Manual),
+        },
+        None,
+    );
+    let reply = |generation| PermissionsInput::SessionOffRead {
+        session_id: "sess-a".into(),
+        generation,
+        result: Ok(true),
+    };
+    state.update(reply(stale.generation), None);
+    assert_eq!(state.session_off(), &Reading::Pending);
+    let settled = state.update(reply(current.generation), None);
+    assert_eq!(state.session_off(), &Reading::Known(true));
+    assert!(read_gens(&settled).1.is_empty());
+    assert_eq!(state.pending_session_call("sess-a"), None);
 }
 
 #[test]

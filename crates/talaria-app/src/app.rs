@@ -7330,6 +7330,17 @@ fn retire_permission_owner(state: &mut AppState) {
     }
 }
 
+/// A session switch can observe the shared client's new socket before Connected arrives.
+/// Whichever arrives first retires the old readings, leaving the new requests intact.
+fn advance_permission_connection(state: &mut AppState, generation: u64) -> bool {
+    if generation <= state.permissions_connection_generation {
+        return false;
+    }
+    retire_permission_owner(state);
+    state.permissions_connection_generation = generation;
+    true
+}
+
 /// If the foreground session has an in-flight session bypass write or read, detach it under its
 /// owning session key so its reply still reaches the retained session (or travels back when the
 /// session returns to the foreground). An in-flight write also marks cached bypass `Pending`.
@@ -9729,6 +9740,7 @@ fn install_session(
         link,
     } = install;
     let mut effects = Vec::new();
+    let client_gen = service.client().map_or(0, |client| client.generation().0);
     if link.is_some() {
         retire_permission_owner(state);
         state.mcp_binding = state.mcp_binding.saturating_add(1);
@@ -9740,21 +9752,19 @@ fn install_session(
         }
         // A new profile connection starts its own client generation at one.
         state.background_generation_base = state.connection_generation.saturating_add(1);
-        let client_gen = service.client().map_or(0, |client| client.generation().0);
         state.connection_generation = state.background_generation_base.saturating_add(client_gen);
         state.permissions_connection_generation = state
             .background_generation_base
             .saturating_add(client_gen.max(1));
+    } else {
+        let generation = state.background_generation_base.saturating_add(client_gen);
+        advance_permission_connection(state, generation);
     }
     state.background_service = service
         .client()
         .cloned()
         .map(crate::background::BackgroundService::new)
         .map(Arc::new);
-    let client_gen = service.client().map_or(0, |client| client.generation().0);
-    state.permissions_connection_generation = state
-        .background_generation_base
-        .saturating_add(client_gen.max(1));
     state.service = Some(service);
     if let Some(link) = link {
         // From here the replaced link's events, its own closing among them, are not this
@@ -11879,9 +11889,7 @@ fn link_event(state: &mut AppState, event: LinkEvent) -> Vec<AppEffect> {
                 effects.extend(route(state, produced, None));
             }
             effects.extend(commands_follow(state, CommandsInput::Connected));
-            if state.connection_generation > state.permissions_connection_generation {
-                state.permissions_connection_generation = state.connection_generation;
-                retire_permission_owner(state);
+            if advance_permission_connection(state, state.connection_generation) {
                 effects.extend(permissions(state, PermissionsInput::ConnectionOpened));
             }
             effects.extend(models_input(
@@ -26203,6 +26211,10 @@ mod workflow_agent_session_tests {
 }
 
 #[cfg(test)]
+#[path = "../../hermes-client/tests/support/peer.rs"]
+mod permissions_peer;
+
+#[cfg(test)]
 mod permissions_log_app_tests {
     use super::*;
     use talaria_core::permissions::{ApprovalMode, PermissionsInput, Reading};
@@ -27135,6 +27147,152 @@ mod permissions_log_app_tests {
                 .confirmed_approvals_off(),
             Some(ApprovalsOffSource::Profile)
         );
+    }
+
+    #[tokio::test]
+    async fn same_profile_switch_retires_old_permissions_in_either_reconnect_order() {
+        for connected_first in [true, false] {
+            let (parts, _first) = permissions_peer::Peer::pair().await;
+            let (client, _events) = hermes_client::Client::start(parts);
+            let mut state = AppState::new("perm-switch");
+            let connected = |generation| LinkEvent::State(LinkState::Connected { generation });
+            let install = |id| SwitchInstall {
+                opened: dummy_opened(id),
+                service: SessionService::with_client("perm-switch", client.clone()),
+                link: None,
+            };
+            link_event(&mut state, connected(1));
+            let first = install_session(&mut state, install("sess-a"), None);
+            let (profile, session) = read_gens_from(&first);
+            let old_epoch = state.permissions_epoch;
+            permissions(
+                &mut state,
+                PermissionsInput::ProfileModeRead {
+                    generation: profile.unwrap(),
+                    result: Ok(ApprovalMode::Off),
+                },
+            );
+
+            // The switch can already be queued when the shared client changes sockets.
+            let switch = install("sess-b");
+            let (parts, _second) = permissions_peer::Peer::pair().await;
+            assert_eq!(client.replace_connection(parts).await.unwrap().0, 2);
+            if connected_first {
+                link_event(&mut state, connected(2));
+            }
+            let fresh = install_session(&mut state, switch, None);
+            let switch_epoch = state.permissions_epoch;
+            if !connected_first {
+                link_event(&mut state, connected(2));
+            }
+            link_event(
+                &mut state,
+                inbound_terminal_complete("sess-b", 2, 1, "front"),
+            );
+            let front = &state.opened.as_ref().unwrap().state;
+            assert_eq!(tool_provenance(front, "front"), None);
+            assert!(!front.permissions_log().contains("Command (front)"));
+            assert_ne!(switch_epoch, old_epoch);
+            assert_eq!(state.permissions_epoch, switch_epoch);
+
+            // A fresh profile reply must survive the second event, and the old
+            // bypass reply must not label a command in the retained session.
+            let profile_name = state.profile.clone();
+            permissions_reply(
+                &mut state,
+                profile_name.clone(),
+                switch_epoch,
+                PermissionsInput::ProfileModeRead {
+                    generation: read_gens_from(&fresh).0.unwrap(),
+                    result: Ok(ApprovalMode::Manual),
+                },
+            );
+            assert_eq!(
+                state.permissions.as_ref().unwrap().profile(),
+                &Reading::Known(ApprovalMode::Manual)
+            );
+            permissions_reply(
+                &mut state,
+                profile_name.clone(),
+                old_epoch,
+                PermissionsInput::SessionOffRead {
+                    session_id: "sess-a".into(),
+                    generation: session.unwrap(),
+                    result: Ok(true),
+                },
+            );
+            link_event(
+                &mut state,
+                inbound_terminal_complete("sess-a", 2, 1, "back"),
+            );
+            let key = RowKey {
+                profile: profile_name,
+                session_id: "sess-a".into(),
+            };
+            let retained = &state.retained_sessions[&key].state;
+            assert_eq!(tool_provenance(retained, "back"), None);
+            assert!(!retained.permissions_log().contains("Command (back)"));
+            client.close().await;
+        }
+    }
+
+    #[test]
+    fn pending_bypass_read_follows_its_session_across_reopens_and_repeated_switches() {
+        for visits in [
+            &["sess-a"][..],
+            &["sess-b", "sess-a"],
+            &["sess-b", "sess-a", "sess-b"],
+        ] {
+            let mut state = AppState::new("perm-return-read");
+            let first = opened_session(&mut state, dummy_opened("sess-a"), None);
+            let generation = read_gens_from(&first).1.unwrap();
+            let epoch = state.permissions_epoch;
+            let profile = state.profile.clone();
+            for id in visits {
+                let effects = opened_session(&mut state, dummy_opened(id), None);
+                if *id == "sess-a" {
+                    assert_eq!(read_gens_from(&effects).1, None);
+                }
+            }
+            let reply = |generation, result| AppMessage::PermissionsReply {
+                profile: profile.clone(),
+                epoch,
+                input: PermissionsInput::SessionOffRead {
+                    session_id: "sess-a".into(),
+                    generation,
+                    result,
+                },
+            };
+            update(&mut state, reply(generation, Ok(true)));
+            // An unreadable duplicate cannot overwrite the original confirmation.
+            let duplicate = state.permissions.as_ref().unwrap().next_generation();
+            update(
+                &mut state,
+                reply(duplicate, Err(PermissionsFailure::Unreadable)),
+            );
+            link_event(
+                &mut state,
+                inbound_terminal_complete("sess-a", 1, 1, "returned"),
+            );
+            let owner = if is_open_session(&state, "sess-a") {
+                &state.opened.as_ref().unwrap().state
+            } else {
+                let key = RowKey {
+                    profile,
+                    session_id: "sess-a".into(),
+                };
+                &state.retained_sessions[&key].state
+            };
+            assert_eq!(
+                tool_provenance(owner, "returned").as_deref(),
+                Some("Approvals off (this session)")
+            );
+            assert!(
+                owner
+                    .permissions_log()
+                    .contains("Command (returned): Approvals off (this session)")
+            );
+        }
     }
 
     #[test]

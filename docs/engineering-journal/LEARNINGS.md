@@ -2,6 +2,22 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-11 — Keep permission replies with the session and connection that requested them
+
+**Evidence.** The reconnect test in [app.rs](../../crates/talaria-app/src/app.rs#L27153)
+reproduced a command labelled “Approvals off (profile)” on a new connection before any fresh
+reply. The [return test](../../crates/talaria-app/src/app.rs#L27240) caught a second bypass read.
+The [refusal test](../../crates/talaria-core/tests/integration/permissions_command.rs#L296)
+found that a rejected profile change left the profile waiting for a reply.
+
+**Mechanism.** A session switch can see the new socket before the connection event arrives.
+The first observation retires the old requests and cached readings. On the same socket, a
+returning session keeps its pending bypass read and original request number. A refused profile
+write replaces the profile read it displaced while the existing bypass read continues.
+
+**Generalizable rule.** Invalidate readings when their connection changes. When only the visible
+session changes, carry each outstanding request with its owner.
+
 ## 2026-12-11 — Keep client-derived tool provenance typed on `ToolCell`, unrecorded by flight, and scoped to `terminal`
 
 **Evidence.** Cross-vendor review of `#840` (PR #924) caught seven bugs in the initial JSON-key-smuggling approach: `/permissions log` went through `CommitLines` (recording entries into flight `events.jsonl`), `tool.complete` read only string `result` payloads (dropping structured objects), omitted/plain-text/non-object results lost confirmed approvals-off receipts, non-terminal tools could supply an `approval` field, retained sessions kept stale profile modes, replay-gap rebuilds dropped `SafetyLog`, and substring clause matching could rewrite unfamiliar Hermes notes. Regressions in [`safety_log.rs`](../../crates/talaria-core/tests/integration/safety_log.rs), [`tool_view.rs`](../../crates/talaria-core/tests/integration/tool_view.rs), [`app.rs`](../../crates/talaria-app/src/app.rs), and [`rebuild.rs`](../../crates/talaria-app/src/rebuild.rs) lock in all seven invariants, alongside the theme pin updates (`catalogue.txt`, `docs/theme-tokens.md`, `legacy.rs`, `surfaces.rs`, and the four theme pin suites).
