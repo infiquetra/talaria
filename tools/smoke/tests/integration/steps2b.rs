@@ -644,6 +644,20 @@ fn context_passes() {
 }
 
 #[test]
+fn context_clears_the_rejected_draft_before_fast() {
+    let shapes = Shapes {
+        context: Context::Retained,
+        ..Shapes::default()
+    };
+    let exec = play(&shapes, Step::Headless);
+    assert_passes(&exec, "hermes-commands");
+    assert_keys_exact(
+        &exec,
+        &keys(&[K_PERMISSION, K_PICKER, K_REWIND, &["ctrl+u"]]),
+    );
+}
+
+#[test]
 fn context_header_missing_fails() {
     let shapes = Shapes {
         context: Context::HeaderMissing,

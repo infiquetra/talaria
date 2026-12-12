@@ -30,7 +30,7 @@ pub const FLEET_TITLE: &str = "Fleet \u{00b7} ";
 pub const NO_SESSIONS_MATCH: &str = "No sessions match \"zzz-no-match\".";
 // #240, the deny line on the approval card
 /// The suffix of a numbered deny choice. The digit stands in front of it.
-pub const DENY_SUFFIX: &str = ". deny";
+pub const DENY_SUFFIX: &str = ". Deny";
 // #240, the approval row detail
 /// The start of the approval detail on a fleet row.
 pub const APPROVAL_DETAIL_PREFIX: &str = "approval: ";

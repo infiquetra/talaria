@@ -73,27 +73,13 @@ pub fn idle_screen(text: &str) -> bool {
                 .starts_with(WORKFLOW_RUN_TITLE)
         })
         && !turn_active(text)
-        && text
-            .lines()
-            .map(composer_line)
-            .rfind(|line| line.starts_with(COMPOSER))
-            .is_some_and(empty_composer)
-}
-fn composer_line(line: &str) -> &str {
-    line.trim().trim_matches('│').trim()
-}
-fn empty_composer(line: &str) -> bool {
-    line == COMPOSER
-        || line == COMPOSER_HINT
-        || line == COMPOSER_HINT_ALT
-        || (line.starts_with("> Type a message.")
-            && (COMPOSER_HINT.starts_with(line) || COMPOSER_HINT_ALT.starts_with(line)))
+        && composer_found(text)
 }
 pub(crate) fn turn_active(text: &str) -> bool {
     crate::screen4b::turn_active(text)
 }
 pub(crate) fn composer_found(text: &str) -> bool {
-    text.lines().map(composer_line).any(empty_composer)
+    crate::screen::empty_composer(text)
 }
 pub(crate) fn toggle_on(text: &str) -> bool {
     text.lines().any(|l| {

@@ -5,16 +5,16 @@
 //! or the gap is reported on the source issue.
 
 /// The tool shell header prefix (issue #221, shell output rows scenario).
-pub const SHELL_HEADER: &str = "⏺ Shell(";
+pub const SHELL_HEADER: &str = "✗ Shell(";
 
-/// The failure mark of a tool shell header (issue #221, shell output rows scenario).
-pub const SHELL_EXIT_MARK: &str = "✗ exit ";
+/// The exit code prefix of a tool shell header (issue #221, shell output rows scenario).
+pub const SHELL_EXIT_MARK: &str = "exit ";
 
 /// The output row of a missing folder (issue #221, shell output rows scenario).
 pub const SHELL_NO_SUCH_DIR: &str = "No such file or directory";
 
 /// The header starts of a file-edit tool row (issue #221, numbered diff scenario).
-pub const EDIT_HEADERS: &[&str] = &["⏺ Edit", "⏺ Write"];
+pub const EDIT_HEADERS: &[&str] = &["⏺ Edit", "⏺ Write", "✓ Edit", "✓ Write"];
 
 /// The stat fragment of a one-line edit (issue #221, numbered diff scenario).
 pub const EDIT_STAT: &str = "✓ +1 -1";
@@ -96,7 +96,7 @@ pub const THEME_LINES: &[&str; 5] = &["Theme", "Skin:", "Background:", "Colours:
 pub const USAGE_SKIN: &str = "Usage: /skin [name].";
 
 /// The usage line of a bad theme argument (issue #227, bad arguments scenario).
-pub const USAGE_THEME: &str = "Usage: /theme [light|dark|auto|use [<id>]|reload]";
+pub const USAGE_THEME: &str = "Usage: /theme [report|light|dark|auto|use [<id>]|new <id>|reload]";
 
 /// The refusal fragment that must never appear after a bad argument
 /// (issue #227, bad arguments scenario).

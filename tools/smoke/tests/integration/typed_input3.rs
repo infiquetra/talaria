@@ -385,8 +385,8 @@ fn needs_you_types_only_the_digit_found_on_screen() {
         .collect();
     assert_eq!(
         digits,
-        ["1"],
-        "the only typed digit is the 1 beside deny on the card"
+        ["2"],
+        "the only typed digit is the 2 beside Deny on the card"
     );
 }
 

@@ -31,7 +31,9 @@ pub const PROVIDERS_NOT_SIGNED_IN: &str = "not signed in";
 // Model roles: profile title and refusal of an incomplete preset.
 pub const MODELS_TITLE_FMT: &str = "Model roles - profile ";
 pub const MODELS_PRESET_INCOMPLETE_FMT: &str =
-    "preset 'uat-test' reference 1: provider and model are required";
+    "preset 'uat-test': needs at least one complete reference model";
+pub const MODELS_AGGREGATOR_INCOMPLETE: &str =
+    "preset 'uat-test' aggregator: provider and model are required";
 // Model roles: review title and question about unapplied changes.
 pub const MODELS_REVIEW_TITLE_FMT: &str = "Review changes to ";
 pub const MODELS_UNSAVED_PROMPT_FMT: &str =

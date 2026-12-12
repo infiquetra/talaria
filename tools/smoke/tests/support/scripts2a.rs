@@ -754,16 +754,17 @@ pub fn editor_rules(shape: Editor) -> Vec<RuleBuilder> {
 
 /// The theme submissions on the first pane.
 pub fn theme_rules(shape: Theme) -> Vec<RuleBuilder> {
-    let report = "/theme\nTheme\nSkin: default\nBackground: dark (set with /theme)\nColours: off (NO_COLOR)\nMotion: full (default)";
-    let theme = |screen: &str| RuleBuilder::run("^/theme$").append(screen);
+    let report = "/theme report\nTheme\nSkin: default\nBackground: dark (set with /theme)\nColours: off (NO_COLOR)\nMotion: full (default)";
+    let theme = |screen: &str| RuleBuilder::run("^/theme report$").append(screen);
     let skin = |screen: &str| RuleBuilder::run("^/skin \\.\\./etc$").append(screen);
     let argument = |screen: &str| RuleBuilder::run("^/theme purple$").append(screen);
     let skin_usage = "/skin ../etc\nUsage: /skin [name]. A skin name is letters, digits, dot, dash or underscore, up to 64 characters.";
-    let argument_usage = "/theme purple\nUsage: /theme [light|dark|auto|use [<id>]|reload]";
+    let argument_usage =
+        "/theme purple\nUsage: /theme [report|light|dark|auto|use [<id>]|new <id>|reload]";
     match shape {
         Theme::Happy => vec![theme(report), skin(skin_usage), argument(argument_usage)],
         Theme::ReportMissing => vec![
-            theme("/theme\nTheme\nSkin: default\nBackground: dark (set with /theme)"),
+            theme("/theme report\nTheme\nSkin: default\nBackground: dark (set with /theme)"),
             skin(skin_usage),
             argument(argument_usage),
         ],
@@ -810,12 +811,14 @@ pub fn pane_state_rules(shape: PaneState) -> Vec<RuleBuilder> {
             rule
         }
     };
-    match shape {
+    let mut rules = match shape {
         PaneState::Happy => vec![count(100_000, true), esc(true)],
         PaneState::Counting => vec![count(10, true), esc(true)],
         PaneState::Working => vec![count(100_000, false), esc(true)],
         PaneState::Idle => vec![count(100_000, true), esc(false)],
-    }
+    };
+    rules.insert(1, RuleBuilder::send_keys("^esc$"));
+    rules
 }
 
 /// The checklist prompts on the first pane. The turn ends `end_polls` reads after the panel

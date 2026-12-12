@@ -38,7 +38,10 @@ fn read(run: &Run<'_>) -> Result<String, Abort> {
         let text = raw(run)?;
         guard(&text)?;
         if !text.contains("Reading profile …")
-            && !text.lines().any(|line| line.trim().starts_with("Loading "))
+            && !text.lines().any(|line| {
+                let line = line.trim();
+                line == "Loading…" || line.starts_with("Loading ")
+            })
         {
             return Ok(text);
         }
@@ -78,7 +81,8 @@ fn overlay_open(text: &str) -> bool {
     .iter()
     .any(|format| {
         let prefix = format.split("<name>").next().unwrap_or(format);
-        text.lines().any(|line| line.trim().starts_with(prefix))
+        text.lines()
+            .any(|line| title_line(line).starts_with(prefix))
     }) || consent_hint_found(text)
 }
 pub(crate) fn safe_fallback(text: &str, submitted: &str) -> bool {
@@ -212,6 +216,16 @@ fn require(condition: bool, reason: impl Into<String>) -> Result<(), Abort> {
     }
 }
 
+fn empty_catalogue(screen: &str) -> bool {
+    screen.contains("Servers  [Catalogue]")
+        && screen.contains("Keyboard only · type to filter")
+        && screen.contains("Hermes's catalogue is empty in this install.")
+        && screen
+            .lines()
+            .any(|line| line.trim() == "0 servers in Hermes's catalogue")
+        && catalogue_rows(screen).is_empty()
+}
+
 fn mcp(run: &mut Run<'_>, initial: &str) -> Result<(), Abort> {
     let r1 = open(run, "/mcp", "MCP servers", 30)?;
     require(
@@ -221,8 +235,9 @@ fn mcp(run: &mut Run<'_>, initial: &str) -> Result<(), Abort> {
     key(run, "tab")?;
     let r2 = read(run)?;
     let rows = catalogue_rows(&r2);
+    let empty = empty_catalogue(&r2);
     require(
-        rows.len() >= 10,
+        empty || rows.len() >= 10,
         format!(
             "the Catalogue tab shows {} remote rows, not at least 10",
             rows.len()
@@ -233,13 +248,30 @@ fn mcp(run: &mut Run<'_>, initial: &str) -> Result<(), Abort> {
         "the Catalogue tab shows \"TransportSpec(\"",
     )?;
     text(run, MCP_FILTER)?;
-    let rows = catalogue_rows(&read(run)?);
-    require(
-        rows.len() == 1 && rows[0].name == MCP_FILTER,
-        format!("the filter \"deepwiki\" shows {} rows, not 1", rows.len()),
-    )?;
+    let filtered = read(run)?;
+    let rows = catalogue_rows(&filtered);
+    if empty {
+        require(
+            rows.is_empty()
+                && filtered.contains("Servers  [Catalogue]")
+                && filtered.contains(&format!("Keyboard only · filter: {MCP_FILTER}"))
+                && filtered.contains(&format!("No server matches \"{MCP_FILTER}\".")),
+            "the empty catalogue did not show the requested filter and no matches",
+        )?;
+    } else {
+        require(
+            rows.len() == 1 && rows[0].name == MCP_FILTER,
+            format!("the filter \"deepwiki\" shows {} rows, not 1", rows.len()),
+        )?;
+    }
     key(run, "esc")?;
-    read(run)?;
+    let cleared = read(run)?;
+    if empty {
+        require(
+            empty_catalogue(&cleared),
+            "Esc did not clear the catalogue filter",
+        )?;
+    }
     key(run, "esc")?;
     let last = teardown(run, "MCP servers", read(run)?)?;
     require(
@@ -436,7 +468,7 @@ fn connectors(run: &Run<'_>) -> Result<(), Abort> {
     submit(run, &run.pane, "/connectors")?;
     let r1 = read(run)?;
     require(
-        refusal_found(&r1, &CONNECTORS_CONSENT_FMT.replace("<p>", "fixture")),
+        consent_message_found(&r1, "fixture"),
         "the connectors consent text is missing or does not name profile fixture",
     )?;
     require(

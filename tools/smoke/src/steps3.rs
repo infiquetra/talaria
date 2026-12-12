@@ -447,8 +447,7 @@ pub fn run_smoke_3(
         lines,
         id1: String::new(),
         id2: String::new(),
-        launched_at: HashMap::new(),
-        waiting: false,
+        probes: HashMap::new(),
         notes: Vec::new(),
     };
     for name in STEP_ORDER {
@@ -495,20 +494,34 @@ pub fn run_smoke_3(
                         unreachable!("passing and skipped outcomes were handled above")
                     }
                 };
-                if run.waiting {
-                    run.notes.push((
-                        name,
-                        format!(
-                            "{name}: a request may be waiting: it is denied by Hermes after 300 s"
-                        ),
-                    ));
-                }
                 report.outcomes.push(StepOutcome::Fail {
                     step: name,
                     reason,
                     capture: run.capture(),
                 });
                 break;
+            }
+        }
+    }
+    // A signal or a lost exit marker can arrive after the launch receipt was written.
+    if let Some(receipt) = launch_result(&run.file("ny.out"))
+        && receipt.status == "launched"
+    {
+        run.probes.entry(receipt.session_id).or_insert(start);
+    }
+    for id in run.probes.keys() {
+        if !run.drain_probe(id) {
+            let reason =
+                "could not confirm the background probe stopped and left the approval queue";
+            if let Some(StepOutcome::Fail { .. }) = report.outcomes.last() {
+                run.notes.push(("needs-you", format!("cleanup: {reason}")));
+            } else {
+                report.outcomes.pop();
+                report.outcomes.push(StepOutcome::Fail {
+                    step: "needs-you",
+                    reason: reason.to_owned(),
+                    capture: run.capture(),
+                });
             }
         }
     }
@@ -532,11 +545,16 @@ struct Run3<'a> {
     id1: String,
     /// The worktree session.
     id2: String,
-    /// When each background session was first launched.
-    launched_at: HashMap<String, Duration>,
-    /// An approval request the suite provoked is listed and not yet denied.
-    waiting: bool,
+    /// Session ids and first launch times from both approval probe attempts.
+    probes: HashMap<String, Duration>,
     notes: Vec<(&'static str, String)>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ProbeState {
+    Waiting,
+    Working,
+    Quiet,
 }
 
 fn failed(error: impl std::fmt::Display) -> Abort {
@@ -900,9 +918,6 @@ impl Run3<'_> {
         }
         match launch_result(&self.file("bg1.out")) {
             Some(result) if result.status == "launched" && !result.session_id.is_empty() => {
-                self.launched_at
-                    .entry(result.session_id.clone())
-                    .or_insert(started);
                 self.id1 = result.session_id;
             }
             _ => {
@@ -1398,9 +1413,9 @@ impl Run3<'_> {
         Ok(self.file("f4.json"))
     }
 
-    /// Whether the request is still listed, read by running the fleet list directly: talaria
-    /// holds the pane, so nothing can be typed into its shell.
-    fn still_listed(&self, id: &str) -> bool {
+    /// Read directly while Talaria owns the pane. A failed read, missing row or malformed
+    /// queue is never evidence that a request cleared.
+    fn probe_state(&self, id: &str) -> Option<ProbeState> {
         let cfg = self.base.cfg;
         let mut attempts = 0;
         let output = loop {
@@ -1415,11 +1430,76 @@ impl Run3<'_> {
                 other => break other,
             }
         };
-        output.is_ok_and(|output| {
-            needs_you_ids(&String::from_utf8_lossy(&output.stdout))
-                .iter()
-                .any(|item| item == id)
-        })
+        let output = output.ok().filter(|output| output.status.success())?;
+        let snapshot: serde_json::Value = serde_json::from_slice(&output.stdout).ok()?;
+        for item in snapshot["needs_you"].as_array()? {
+            if item["session_id"].as_str()? == id {
+                return Some(ProbeState::Waiting);
+            }
+        }
+        let row = snapshot["rows"]
+            .as_array()?
+            .iter()
+            .find(|row| row["session_id"] == id && row["stale"] != true)?;
+        match row["state"].as_str()? {
+            "needs_you" => Some(ProbeState::Waiting),
+            "working" => Some(ProbeState::Working),
+            "done" | "failed" | "idle" => Some(ProbeState::Quiet),
+            _ => None,
+        }
+    }
+
+    /// A failed check can leave a real approval or a still-running turn. Use a fresh pane
+    /// in the guarded tab so Ctrl+C goes only to the session named by our launch receipt.
+    /// Teardown has its own bound even if the step was interrupted or hit the run deadline.
+    fn drain_probe(&self, id: &str) -> bool {
+        let started = self.now();
+        let mut attempted = false;
+        loop {
+            let state = self.probe_state(id);
+            let elapsed = self.now().saturating_sub(started);
+            match state {
+                Some(ProbeState::Quiet) => return true,
+                _ if elapsed >= Duration::from_secs(QUIET_FLEET) => return false,
+                Some(ProbeState::Waiting | ProbeState::Working)
+                    if !attempted
+                        && (state == Some(ProbeState::Waiting)
+                            || elapsed >= Duration::from_secs(CLEARED)) =>
+                {
+                    attempted = true;
+                    self.interrupt_probe(id);
+                }
+                _ => {}
+            }
+            self.base.clock.sleep(DIRECT_EVERY);
+        }
+    }
+
+    fn interrupt_probe(&self, id: &str) {
+        let term = self.base.term;
+        let Ok(pane) = term.split_pane(&self.pane(), &self.root.join("probe")) else {
+            return;
+        };
+        let home = caller_hermes_home()
+            .map(|home| format!("export HERMES_HOME={}; ", quote(&home)))
+            .unwrap_or_default();
+        let attach = self.lines.attach(&quote(Path::new(id)));
+        if term.run(&pane, &format!("{home}{attach}")).is_err() {
+            return;
+        }
+        let started = self.now();
+        while self.now().saturating_sub(started) < Duration::from_secs(ATTACH) {
+            let Ok(screen) = term.read(&pane, ReadSource::Visible, None) else {
+                break;
+            };
+            if screen.contains(PROBE_COMMAND)
+                && (screen.contains(RESUMED_PREFIX) || screen.contains("Approval needed"))
+            {
+                let _ = term.send_keys(&pane, &["ctrl+c"]);
+                break;
+            }
+            self.base.clock.sleep(POLL_INTERVAL);
+        }
     }
 
     /// One launch that should ask for approval, polled until the fleet lists the request.
@@ -1443,7 +1523,7 @@ impl Run3<'_> {
             )));
         };
         let id = result.session_id;
-        self.launched_at.entry(id.clone()).or_insert(started);
+        self.probes.entry(id.clone()).or_insert(started);
         let limit = self.base.limit(LIST_POLL);
         let polled = self.now();
         loop {
@@ -1512,10 +1592,9 @@ impl Run3<'_> {
                 state.as_deref().unwrap_or("absent")
             ));
         };
-        self.waiting = true;
         let age = self
             .now()
-            .saturating_sub(self.launched_at.get(&id).copied().unwrap_or_default());
+            .saturating_sub(self.probes.get(&id).copied().unwrap_or_default());
         if age > TOO_OLD {
             return fail(format!(
                 "the request is {} s old, too old to answer before Hermes denies it at 300 s; run again",
@@ -1576,7 +1655,12 @@ impl Run3<'_> {
         self.typed("a")?;
         let mut digit = None;
         self.wait_changed(CARD, &before, |screen| {
-            digit = deny_digit(screen).filter(|_| screen.contains("Esc back to list"));
+            digit = deny_digit(screen).filter(|_| {
+                screen.contains("Esc back to list")
+                    && normalised(screen)
+                        .iter()
+                        .any(|line| line.strip_prefix("$ ") == Some(PROBE_COMMAND))
+            });
             digit.is_some()
         })?;
         let Some(digit) = digit else {
@@ -1588,7 +1672,6 @@ impl Run3<'_> {
 
         let card = self.read(ReadSource::Visible)?;
         self.typed(&digit.to_string())?;
-        self.waiting = false;
         let mut read_at: Option<Duration> = None;
         let mut listed = true;
         let limit = self.base.limit(CLEARED);
@@ -1600,7 +1683,10 @@ impl Run3<'_> {
                 let now = self.now();
                 if read_at.is_none_or(|at| now.saturating_sub(at) >= DIRECT_EVERY) {
                     read_at = Some(now);
-                    listed = self.still_listed(&id);
+                    listed = !matches!(
+                        self.probe_state(&id),
+                        Some(ProbeState::Working | ProbeState::Quiet)
+                    );
                 }
                 if !listed {
                     break;

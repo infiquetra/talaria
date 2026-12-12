@@ -39,6 +39,25 @@ fn settings_title_found_with_profile() {
     ));
 }
 #[test]
+fn settings_readable_labels_keep_the_key_and_restart_effect() {
+    let frame = "› General  │ Model     model-name\n  Agent    │ Setting\n  Terminal │ Setting\n  Display  │ › Display › compact    true    default   may require restarting │ Key display.compact\n  Memory  │ Delegation › api key    •••••••• (r reveals once)   set";
+    assert_eq!(settings_categories(frame), ["general", "agent", "terminal"]);
+    let compact = setting_row(frame, "display.compact").unwrap();
+    assert_eq!(compact.value, "true");
+    assert!(
+        compact
+            .flags
+            .iter()
+            .any(|flag| flag == "may require restarting")
+    );
+    assert_eq!(
+        setting_row(frame, "delegation.api_key").unwrap().value,
+        "••••••••"
+    );
+    assert!(setting_row(frame, "other.api_key").is_none());
+}
+
+#[test]
 fn settings_category_row_found() {
     assert_eq!(
         settings_categories(&screen("config-browse-r1.txt")),

@@ -17,6 +17,18 @@ fn screens(name: &str) -> String {
 }
 
 #[test]
+fn approvals_and_folder_in_the_current_status_bar() {
+    for mode in ["manual", "off (this session)"] {
+        let status = format!(
+            " profile fixture · model none · approvals: {mode} · ctx 2% · F3 help · Alt+P models       …/b (main)"
+        );
+        assert_eq!(status_approvals(&status).as_deref(), Some(mode));
+        assert_eq!(folder_segment(&status).as_deref(), Some("…/b (main)"));
+        assert_eq!(status_approvals(&format!(" You {status}")), None);
+    }
+}
+
+#[test]
 fn status_approvals_reads_manual_and_off() {
     assert_eq!(
         status_approvals(&screens("approvals_manual.txt")),
@@ -42,6 +54,15 @@ fn status_approvals_is_none_without_the_segment() {
         None,
         "a transcript without a status line"
     );
+}
+
+#[test]
+fn picker_distinguishes_provider_and_starred_current_row_from_details() {
+    let frame = "╭ Switch model · this session ─╮\n│ ▾ Ollama Cloud · current   31 models│Details │\n│> ★● minimax-m3.1-flash   current│ │\n│effort: none · Tab view│";
+    let picker = picker_state(frame);
+    assert_eq!(picker.groups, ["Ollama Cloud"]);
+    assert!(picker.has_current && picker.effort_footer);
+    assert!(!picker_state(&frame.replace("★●", "★")).has_current);
 }
 
 #[test]

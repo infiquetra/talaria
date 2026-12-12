@@ -919,7 +919,7 @@ fn interrupt_rules(interrupt: Interrupt) -> Vec<RuleBuilder> {
             .churn_lines("{n}", start, 1)
     };
     let esc = || RuleBuilder::send_keys("^esc$").stop_churn();
-    match interrupt {
+    let mut rules = match interrupt {
         Interrupt::Works => vec![counting(FOREVER, 1), esc().append("interrupted by user")],
         Interrupt::TooFewLines => vec![counting(10, 1)],
         Interrupt::NotGrowing => vec![counting(15, 1), esc().append("interrupted by user")],
@@ -931,7 +931,9 @@ fn interrupt_rules(interrupt: Interrupt) -> Vec<RuleBuilder> {
             esc().clear().append("interrupted by user"),
         ],
         Interrupt::CountVanishes => vec![counting(FOREVER, 1), esc().clear().append("3")],
-    }
+    };
+    rules.insert(1, RuleBuilder::send_keys("^esc$"));
+    rules
 }
 
 fn exit_text(code: i32) -> String {

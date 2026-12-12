@@ -193,6 +193,7 @@ fn screen_step_inner(run: &Run<'_>, name: &'static str) -> Result<Step, Abort> {
                     .any(|s| s == SETTINGS_SET || s == SETTINGS_DEFAULT)
                 || !row.flags.iter().any(|s| {
                     s.contains(SETTINGS_RESTART_FLAG)
+                        || s.starts_with("may require restarting")
                         || (s.starts_with("may need a restar")
                             && SETTINGS_RESTART_FLAG.starts_with(s.as_str()))
                 })
@@ -460,7 +461,9 @@ fn screen_step_inner(run: &Run<'_>, name: &'static str) -> Result<Step, Abort> {
             key(run, "esc")?;
             key(run, "ctrl+s")?;
             let r1 = read(run)?;
-            if !refusal_found(&r1, MODELS_PRESET_INCOMPLETE_FMT) {
+            if !refusal_found(&r1, MODELS_PRESET_INCOMPLETE_FMT)
+                || !refusal_found(&r1, MODELS_AGGREGATOR_INCOMPLETE)
+            {
                 return fail("the incomplete-preset refusal is missing");
             }
             if r1.contains(MODELS_REVIEW_TITLE_FMT) {

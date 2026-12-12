@@ -24,7 +24,7 @@ const CARD_LINES: usize = 25;
 const BLOCK_LINES: usize = 12;
 
 /// A number alone on its line: a list marker and a trailing dot are allowed.
-const COUNTING_LINE: &str = r"(?m)^[ \t*+•-]{0,6}(\d{1,4})[.)]?\s*$";
+const COUNTING_LINE: &str = r"^(?: Hermes  | {9}|[ \t*+•-]{0,6})(\d{1,4})[.)]?\s*$";
 /// The exit marker the launch line prints.
 const EXIT_MARKER: &str = r"SMOKE_EXIT:(\d+)";
 /// The number of a numbered choice line, with the word it holds.
@@ -166,6 +166,56 @@ pub fn approval_card(visible: &str, command: &str) -> Card {
         once_digit,
         once_highlighted,
     }
+}
+
+/// Match the last composer so an earlier empty prompt cannot hide a draft.
+pub(crate) fn empty_composer(text: &str) -> bool {
+    use crate::wording5::{COMPOSER_HINT, COMPOSER_HINT_ALT};
+    text.lines()
+        .rev()
+        .find_map(|line| {
+            let line = line.trim();
+            let inner = line
+                .strip_prefix('│')
+                .and_then(|row| row.strip_suffix('│'))
+                .map(str::trim);
+            let row = inner.unwrap_or(line);
+            if row.starts_with('›') {
+                return Some(inner == Some("› Type a message"));
+            }
+            row.starts_with('>').then(|| {
+                row == ">"
+                    || (row.starts_with("> Type a message.")
+                        && (COMPOSER_HINT.starts_with(row) || COMPOSER_HINT_ALT.starts_with(row)))
+            })
+        })
+        .unwrap_or(false)
+}
+
+/// A clipped live tail reserves one of its fifteen rows for a scrollback notice.
+/// Count distinct values across frames so repeated reads of a stalled reply never qualify.
+#[derive(Default)]
+pub(crate) struct CountProgress(std::collections::BTreeSet<u32>);
+
+impl CountProgress {
+    pub(crate) fn observe(&mut self, visible: &str, marker: &str) -> bool {
+        self.0.extend(counting_values(visible, marker));
+        self.0.len() >= 15
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn clipped_count_needs_distinct_values_across_frames() {
+    let mut progress = CountProgress::default();
+    let frame = |start| {
+        (start..start + 14)
+            .map(|number| format!("         {number}\n"))
+            .collect::<String>()
+    };
+    assert!(!progress.observe(&frame(10), "Count"));
+    assert!(!progress.observe(&frame(10), "Count"));
+    assert!(progress.observe(&frame(11), "Count"));
 }
 
 /// Counting lines after the last echo of the counting prompt.

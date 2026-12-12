@@ -95,7 +95,7 @@ const PAGER_TOOL_QUERY: &str = "No such file";
 const DRAFT: &str = "draft-one";
 const EDITED_DRAFT: &str = "draft-one plus-two";
 /// The three theme submissions.
-const THEME_COMMAND: &str = "/theme";
+const THEME_COMMAND: &str = "/theme report";
 const BAD_SKIN: &str = "/skin ../etc";
 const BAD_THEME: &str = "/theme purple";
 /// The plan prompt of the checklist step (issue #226, verbatim).
@@ -1166,7 +1166,7 @@ impl Run2a<'_> {
         Ok(Step::Pass)
     }
 
-    /// `/theme` prints its report; two bad arguments print their usage lines and never reach
+    /// `/theme report` prints its report; two bad arguments print their usage lines and never reach
     /// Hermes.
     fn theme(&mut self) -> Result<Step, Abort> {
         let pane = self.base.pane.clone();
@@ -1185,7 +1185,7 @@ impl Run2a<'_> {
                 .map(|(name, _)| *name)
                 .collect();
             return fail(format!(
-                "/theme did not print its report (missing: {}) within {} s",
+                "/theme report did not print its report (missing: {}) within {} s",
                 missing.join(", "),
                 run.limit_secs(THEME_CHECK)
             ));
@@ -1240,8 +1240,9 @@ impl Run2a<'_> {
             });
         }
         run.submit(&pane, COUNT_PROMPT)?;
+        let mut progress = crate::screen::CountProgress::default();
         if !run.wait_until(&pane, COUNT_LIMIT, Reads::Visible, false, |seen| {
-            counting_values(&seen.visible, COUNT_MARKER).len() >= 15
+            progress.observe(&seen.visible, COUNT_MARKER)
         })? {
             return fail(format!(
                 "fewer than 15 counting lines appeared within {} s",
@@ -1251,7 +1252,7 @@ impl Run2a<'_> {
         if agent_state(&pane_get(run)?) != Some(AgentState::Working) {
             return fail("the pane did not report 'working' while the reply streamed");
         }
-        run.key(&pane, "esc")?;
+        run.interrupt_turn()?;
         if !run.wait_until(&pane, SETTLE_LIMIT, Reads::Visible, false, |seen| {
             seen.quiet >= Duration::from_secs(QUIET_REPLY)
         })? {

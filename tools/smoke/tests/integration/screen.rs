@@ -548,6 +548,33 @@ fn highlighted_choice_is_found() {
 // ---------------------------------------------------------------- counting lines
 
 #[test]
+fn counting_reads_the_reply_gutter_but_ignores_tool_continuations() {
+    let text = "⎿  output\n         1911\n Hermes  1\n         2\n         3\n         4 seconds";
+    assert_eq!(counting_values(text, COUNT_PROMPT), [1, 2, 3]);
+    let streamed = " Hermes  19\n         20\n";
+    assert_eq!(counting_values(streamed, COUNT_PROMPT), [19, 20]);
+}
+
+#[test]
+fn rounded_composer_must_be_empty_and_idle() {
+    for idle in [
+        smoke::screen4a::idle_screen,
+        smoke::screen4b::idle_screen,
+        smoke::screen5::idle_screen,
+    ] {
+        for title in ["New conversation", "Message"] {
+            let frame = format!(
+                "╭ {title} ────╮\n│ › Type a message   │\n╰ Enter send ────╯\n profile fixture · approvals: manual"
+            );
+            assert!(idle(&frame));
+            assert!(!idle(&frame.replace("Type a message", "draft")));
+            assert!(!idle(&format!("{frame}\n│ › draft │")));
+            assert!(!idle(&format!("{frame}\n∴ thinking")));
+        }
+    }
+}
+
+#[test]
 fn counting_lines_and_highest_number() {
     let screen = [
         "› Count from 1 to 2000, one number per line, and do not stop early.",

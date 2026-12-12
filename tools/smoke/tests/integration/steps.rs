@@ -522,8 +522,8 @@ fn happy_path_passes_and_closes_the_tab() {
     assert_eq!(digits[0].1, "1");
     assert!(e.text_on(SECOND_PANE_ID).is_empty());
     let keys = e.keys_on(FIRST_PANE_ID);
-    assert_eq!(keys.len(), 1);
-    assert_eq!(keys[0].1, vec!["esc".to_owned()]);
+    assert_eq!(keys.len(), 2);
+    assert!(keys.iter().all(|(_, key)| key == &["esc"]));
     assert!(e.keys_on(SECOND_PANE_ID).is_empty());
 
     // Three tokens, three different values, each a word of the list and four digits.
@@ -998,7 +998,7 @@ fn approval_skips_when_command_ran() {
     );
     // The skip types nothing into the pane: no digit, no key before the interrupt.
     assert!(e.text_on(FIRST_PANE_ID).is_empty());
-    assert_eq!(e.key_times(FIRST_PANE_ID, "esc").len(), 1);
+    assert_eq!(e.key_times(FIRST_PANE_ID, "esc").len(), 2);
     assert!(e.key_times(FIRST_PANE_ID, "enter").is_empty());
     assert_cleaned(&e);
 }
@@ -1195,19 +1195,20 @@ fn interrupt_waits_400ms_after_esc() {
     let e = scenario(&happy().interrupt(Interrupt::Works));
     expect_all_pass(&e);
     let keys = e.keys_on(FIRST_PANE_ID);
-    assert_eq!(keys.len(), 1, "one key call in the first pane");
-    assert_eq!(keys[0].1, vec!["esc".to_owned()]);
-    let esc_at = keys[0].0;
+    assert_eq!(keys.len(), 2, "two separate interrupt presses");
+    assert!(keys.iter().all(|(_, key)| key == &["esc"]));
+    assert!((ms(400)..secs(2)).contains(&(keys[1].0 - keys[0].0)));
+    let esc_at = keys[1].0;
 
     // Fifteen counting lines and two readings one second apart come before Esc.
     let counted = e.run_time(FIRST_PANE_ID, |t| t == COUNT_PROMPT);
-    assert!(esc_at - counted >= secs(1));
+    assert!(keys[0].0 - counted >= secs(1));
 
     // Nothing at all happens for 400 ms after Esc.
     let calls = e.calls();
     let index = calls
         .iter()
-        .position(|r| matches!(&r.call, Call::SendKeys { keys, .. } if keys == &["esc"]))
+        .rposition(|r| matches!(&r.call, Call::SendKeys { keys, .. } if keys == &["esc"]))
         .expect("the Esc call");
     let next = calls[index + 1..].first().expect("a call after Esc");
     assert!(
@@ -1232,8 +1233,8 @@ fn interrupt_fails_if_output_keeps_growing() {
     let e = scenario(&happy().interrupt(Interrupt::KeepsGrowing));
     expect_fail(&e, "interrupt", "output kept growing after Esc");
     let esc = e.key_times(FIRST_PANE_ID, "esc");
-    assert_eq!(esc.len(), 1);
-    assert_within("settle wait", e.waited_since(esc[0]), ms(19_500), secs(27));
+    assert_eq!(esc.len(), 2);
+    assert_within("settle wait", e.waited_since(esc[1]), ms(19_500), secs(27));
     assert_eq!(
         e.token_prompts(FIRST_PANE_ID).len(),
         1,
@@ -1249,7 +1250,7 @@ fn interrupt_fails_if_count_finished() {
         "interrupt",
         "the count finished before the interrupt; use a slower prompt",
     );
-    assert_eq!(e.key_times(FIRST_PANE_ID, "esc").len(), 1);
+    assert_eq!(e.key_times(FIRST_PANE_ID, "esc").len(), 2);
 }
 
 #[test]
@@ -1270,7 +1271,7 @@ fn interrupt_fails_if_count_not_growing() {
 fn interrupt_fails_if_no_count_remains() {
     let e = scenario(&happy().interrupt(Interrupt::NoCountLeft));
     expect_fail(&e, "interrupt", "no counting output remained after Esc");
-    assert_eq!(e.key_times(FIRST_PANE_ID, "esc").len(), 1);
+    assert_eq!(e.key_times(FIRST_PANE_ID, "esc").len(), 2);
 }
 
 #[test]
@@ -1314,6 +1315,7 @@ fn interrupt_count_boundaries() {
     for (last, passes) in [("1899", true), ("1900", false)] {
         let script = script_to_interrupt()
             .on_first(count_rule(1_000_000))
+            .on_first(RuleBuilder::send_keys("^esc$"))
             .on_first(RuleBuilder::send_keys("^esc$").stop_churn().append(last))
             .on_first(token_rule());
         let e = exec(&script);

@@ -2,6 +2,22 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-12 — Prove interruption across streaming frames
+
+**Evidence.** The live count reached 2,000 after a single Escape. With the same prompt,
+two taps stopped the count early and the session answered a fresh prompt. The
+[smoke check](../../tools/smoke/src/steps.rs) verifies progress before the taps and
+checks that output settles afterward.
+
+**Mechanism.** The [terminal client](../../crates/talaria-cli/src/run.rs) caps the live
+tail at 15 rows. The [scrollback notice](../../crates/talaria-tui/src/live.rs) takes one
+of those rows when the tail is clipped. Counting distinct numbers across frames lets
+the harness observe 15 values while the reply is still streaming. The
+[interrupt key](../../docs/keybindings.md) requires a second press within two seconds.
+
+**Generalizable rule.** Measure progress across frames and exercise the same confirmation
+sequence a user needs to stop an active turn.
+
 ## 2026-12-12 — Reading approval focus must preserve the last rendered frame
 
 **Evidence.** The [seat file resize test](../../crates/talaria-app/tests/herdr_seat_sidecar.rs)

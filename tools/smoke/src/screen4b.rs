@@ -51,10 +51,15 @@ fn columns(line: &str) -> Vec<&str> {
         .collect()
 }
 
+pub(crate) fn title_line(line: &str) -> &str {
+    let line = line.trim();
+    line.strip_prefix("Keyboard only · ").unwrap_or(line)
+}
+
 pub fn overlay_title_found(text: &str, title_fmt: &str, profile: &str) -> bool {
     let title = title_fmt.replace("<name>", profile);
     text.lines()
-        .any(|line| columns(line.trim()).first() == Some(&title.as_str()))
+        .any(|line| columns(title_line(line)).first() == Some(&title.as_str()))
 }
 
 pub fn mcp_rows(text: &str) -> Vec<McpRow> {
@@ -190,7 +195,8 @@ pub fn cron_rows(text: &str) -> Vec<CronRow> {
 }
 
 pub fn cron_empty_found(text: &str, profile: &str) -> bool {
-    text.contains(&CRON_EMPTY_FMT.replace("<name>", profile))
+    let empty = CRON_EMPTY_FMT.replace("<name>", profile);
+    text.contains(&empty) || text.contains(&empty.replace("ctrl+n", "Ctrl+N"))
 }
 
 pub fn platform_rows(text: &str) -> Vec<PlatformRow> {
@@ -281,10 +287,16 @@ pub fn write_banner_found(text: &str) -> bool {
     WRITE_BANNERS.iter().any(|banner| text.contains(banner))
 }
 pub fn consent_found(text: &str, profile: &str) -> bool {
-    refusal_found(text, &CONNECTORS_CONSENT_FMT.replace("<p>", profile)) && consent_hint_found(text)
+    consent_message_found(text, profile) && consent_hint_found(text)
+}
+pub(crate) fn consent_message_found(text: &str, profile: &str) -> bool {
+    [CONNECTORS_CONSENT_FMT, CONNECTORS_SIGNED_OUT_FMT]
+        .iter()
+        .any(|wording| refusal_found(text, &wording.replace("<p>", profile)))
 }
 pub(crate) fn consent_hint_found(text: &str) -> bool {
-    text.to_lowercase().contains(CONNECTORS_CONSENT_HINT)
+    let lower = text.to_lowercase();
+    lower.contains(CONNECTORS_CONSENT_HINT) || lower.contains(CONNECTORS_MESSAGING_HINT)
 }
 pub(crate) fn turn_active(text: &str) -> bool {
     let lines: Vec<&str> = text.lines().collect();
@@ -294,7 +306,7 @@ pub(crate) fn turn_active(text: &str) -> bool {
             .strip_prefix('│')
             .map(|inner| inner.strip_suffix('│').unwrap_or(inner).trim())
             .unwrap_or(line);
-        line.starts_with(COMPOSER)
+        line.starts_with(COMPOSER) || line.starts_with('›')
     }) {
         Some(idx) => lines[idx + 1..]
             .iter()
@@ -321,29 +333,13 @@ pub fn idle_screen(text: &str) -> bool {
     ];
     let has_title = text.lines().any(|line| {
         titles.iter().any(|title| {
-            line.trim()
-                .starts_with(title.split("<name>").next().unwrap_or(title))
+            title_line(line).starts_with(title.split("<name>").next().unwrap_or(title))
         })
     });
     !has_title
         && !consent_hint_found(text)
         && !turn_active(text)
-        && text
-            .lines()
-            .map(|line| {
-                let line = line.trim();
-                line.strip_prefix('│')
-                    .map(|line| line.strip_suffix('│').unwrap_or(line).trim())
-                    .unwrap_or(line)
-            })
-            .rfind(|line| line.starts_with(COMPOSER))
-            .is_some_and(|line| {
-                let trimmed = line.trim();
-                trimmed == ">"
-                    || (trimmed.starts_with("> Type a message.")
-                        && "> Type a message. Enter sends, Shift+Enter adds a line."
-                            .starts_with(trimmed))
-            })
+        && crate::screen::empty_composer(text)
 }
 
 #[cfg(test)]
