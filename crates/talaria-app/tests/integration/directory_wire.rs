@@ -117,13 +117,17 @@ async fn check_list_calls(fallback: bool, picker: bool, cursor: bool) {
                     profile,
                     origin,
                     ..
-                } => (generation, profile, origin),
+                } => {
+                    assert!(!cursor || origin == RowOrigin::Live);
+                    (generation, profile, origin)
+                }
                 PickerInput::Page {
                     generation: received,
                     profile,
                     next_cursor,
                     ..
                 } => {
+                    assert!(cursor);
                     assert_eq!(next_cursor.as_deref(), (generation != 9).then_some("next"));
                     (received, profile, RowOrigin::Stored)
                 }
@@ -217,6 +221,49 @@ async fn profile_fallback_cursor_only() {
 #[tokio::test]
 async fn profile_fallback_both() {
     check_list_calls(true, true, true).await;
+}
+
+#[tokio::test]
+async fn legacy_start_list_keeps_listed_replies_on_cursor_gateways() {
+    use talaria_core::directory::state::PickerInput;
+
+    let home = tempfile::tempdir().unwrap();
+    let gateway = StandaloneGateway::start(home.path());
+    gateway.set_list_capabilities(&["session-list-picker-v1", "session-list-cursor-v1"]);
+    gateway.set_list_next_cursor(Some("next"));
+    seed_lists(&gateway);
+    let mut service = DirectoryService::new();
+    service.open(home.path(), "fixture").await.unwrap();
+    service.restrict_profiles(vec!["fixture".into()]);
+
+    let (tx, mut rx) = tokio::sync::mpsc::channel(2);
+    let generation = service.start_list(tx);
+    let mut origins = Vec::new();
+    while let Some(message) = tokio::time::timeout(std::time::Duration::from_secs(10), rx.recv())
+        .await
+        .unwrap()
+    {
+        let AppMessage::Picker(input) = message else {
+            panic!("expected picker reply");
+        };
+        let PickerInput::Listed {
+            generation: received,
+            origin,
+            rows,
+            ..
+        } = input
+        else {
+            panic!("start_list must return Listed, got {input:?}");
+        };
+        assert_eq!(received, generation);
+        if origin == RowOrigin::Stored {
+            assert_eq!(rows[0].title, "fixture earlier one");
+        }
+        origins.push(origin);
+    }
+    origins.sort();
+    assert_eq!(origins, [RowOrigin::Live, RowOrigin::Stored]);
+    gateway.assert_no_violations();
 }
 
 #[tokio::test]

@@ -143,11 +143,11 @@ impl DirectoryService {
         }
     }
 
-    /// List both scopes of every reachable profile. Returns the generation;
-    /// each reply arrives as a message. One task per profile and scope.
+    /// List both scopes of every reachable profile and return the generation.
+    /// Successful replies use `PickerInput::Listed` even when Hermes supports paging.
     pub fn start_list(&mut self, tx: tokio::sync::mpsc::Sender<AppMessage>) -> u64 {
         self.generation += 1;
-        self.start_lists(tx, self.generation, &ListRequest::default(), None);
+        self.start_lists(tx, self.generation, &ListRequest::default(), None, false);
         self.generation
     }
 
@@ -182,7 +182,7 @@ impl DirectoryService {
             } else {
                 None
             };
-        self.start_lists(tx, generation, request, workspace.as_deref());
+        self.start_lists(tx, generation, request, workspace.as_deref(), true);
     }
 
     fn start_lists(
@@ -191,6 +191,7 @@ impl DirectoryService {
         generation: u64,
         request: &ListRequest,
         workspace: Option<&str>,
+        paged_replies: bool,
     ) {
         let Some(connection) = self.connection.as_ref() else {
             return;
@@ -267,7 +268,7 @@ impl DirectoryService {
                                     None => skipped += 1,
                                 }
                             }
-                            if paged {
+                            if paged_replies && paged {
                                 PickerInput::Page {
                                     generation,
                                     profile,
