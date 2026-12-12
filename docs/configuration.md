@@ -421,6 +421,11 @@ max_age_days = 14
 max_pinned_bytes = 1073741824
 cast = true
 snapshots = true
+
+[hermes]
+# binary = "~/.local/bin/hermes"
+# home = "~/.hermes"
+# default_remote = "work"
 ```
 
 ## Settings
@@ -1117,6 +1122,16 @@ invalid value produces one notice and uses `collapsed`.
 | `auth_method` | string | not set | an agent-advertised authentication method | `agent-login` |
 | `allow_fs` | boolean | false | true or false | false |
 | `allow_terminal` | boolean | false | true or false | false |
+
+### `hermes`
+
+| Key | Type | Default | Range | Example |
+|---|---|---|---|---|
+| `binary` | string | not set | absolute path, `~/path`, or bare program name | `~/.local/bin/hermes` |
+| `home` | string | not set | absolute path, `~`, or `~/path` | `~/.hermes` |
+| `default_remote` | string | not set | remote name from `remotes.toml` (1–32 lowercase letters, digits, or hyphens starting with a letter or digit) | `work` |
+
+`[hermes]` is read only from user-level `~/.talaria/config.toml`; repository-local files are ignored. Command-line flags and `HERMES_HOME` take precedence over `[hermes]`, which takes precedence over `PATH` and `~/.hermes`. When `default_remote` is set, bare `talaria` and `talaria doctor` target that remote unless `--remote`, `--profile`, or `HERMES_HOME` overrides it; local-only commands (`-p`, `--bg`, `--worktree`, and `talaria workflow`) exit 2 naming `default_remote` unless an explicit local override is passed. Run `talaria setup` to update `[hermes]` safely, or `talaria setup --check` to verify the active target read-only. `talaria setup` coordinates concurrent Talaria writes through `config.lock` and checks for intervening edits before renaming, but an external editor that writes `~/.talaria/config.toml` without holding `config.lock` immediately before the atomic rename can still have its concurrent save overwritten.
 
 ## Environment
 

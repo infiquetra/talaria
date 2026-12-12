@@ -7161,9 +7161,27 @@ fn pick_session(
     }
 }
 
-fn print_outcome(outcome: &Outcome) {
-    print!("{}", outcome.stdout);
-    eprint!("{}", outcome.stderr);
+fn print_session_error(stderr: &str, local_no_ensure: bool) {
+    eprint!("{stderr}");
+    if !local_no_ensure || stderr.is_empty() {
+        return;
+    }
+    // Discovery runs after the first frame. Outcome carries only rendered errors, so use
+    // the same renderings as the app to distinguish a missing gateway from session failures.
+    use hermes_client::discovery::{DiscoveryError, NodeKind, NodeProblem};
+    let missing = [
+        DiscoveryError::NoGateway,
+        DiscoveryError::UnsafeNode {
+            node: NodeKind::Socket,
+            problem: NodeProblem::WrongType,
+        },
+    ];
+    if missing
+        .into_iter()
+        .any(|err| stderr.ends_with(&LaunchFailure::from(err).render()))
+    {
+        eprintln!("{}", crate::setup_cmd::SETUP_HINT);
+    }
 }
 
 pub fn run(launch: Launch) -> ExitCode {
@@ -7266,6 +7284,7 @@ fn run_selected(
         )
         .then(|| loaded.config.fleet.clone()),
     };
+    let local_no_ensure = launch.no_ensure && remote.is_none();
     let remote_audio =
         remote.as_ref().map(
             |(cfg, store)| hermes_client::audio_api::AudioRelay::Remote {
@@ -7301,7 +7320,10 @@ fn run_selected(
                 setup.list_title = title;
             }
             Ok(None) => return ExitCode::SUCCESS,
-            Err(failure) => return fail(&failure),
+            Err(failure) => {
+                print_session_error(&failure.render(), local_no_ensure);
+                return ExitCode::from(failure.exit_code);
+            }
         }
     }
     let status = status_service(&loaded, &launch.folder, &mut setup.notices);
@@ -7323,7 +7345,8 @@ fn run_selected(
             return fail(&failure::link_failure("the terminal could not be set up"));
         }
     };
-    print_outcome(&outcome);
+    print!("{}", outcome.stdout);
+    print_session_error(&outcome.stderr, local_no_ensure);
     runtime.shutdown_timeout(Duration::from_secs(1));
     ExitCode::from(outcome.code)
 }
