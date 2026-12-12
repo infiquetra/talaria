@@ -45,8 +45,14 @@ const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
 /// Bound on remembered settled server-request ids so late editor replies stay silent.
 const MAX_SETTLED_IDS: usize = 256;
 
+/// A receipt can settle a turn before the same admission's events arrive in replay.
+const MAX_SETTLED_ADMISSIONS: usize = 64;
+
 /// Bound on buffered completion events while awaiting a `prompt.submit` acknowledgement.
 const MAX_BUFFERED_COMPLETIONS: usize = 16;
+
+/// Larger early answers are read from the receipt once the admission is known.
+const MAX_BUFFERED_ANSWER_BYTES: usize = 16 * 1024;
 
 /// Bound on distinct pre-ack admissions tracked in `pre_ack_text`.
 const MAX_PRE_ACK_TEXT: usize = 16;
@@ -318,6 +324,7 @@ enum SessionSync {
 struct BridgedSession {
     opened: OpenedSession,
     active_prompt: Option<ActivePrompt>,
+    settled_admissions: VecDeque<String>,
     /// Link generation on which this session is currently attached via create/resume/reattach.
     attached_on: Option<u64>,
     /// Session-owned snapshot recovery state for replay gaps.
@@ -326,6 +333,19 @@ struct BridgedSession {
     attach_deadline: Option<Instant>,
     /// Monotonic counter incremented whenever a snapshot recovery or session attach supersedes older jobs.
     recovery_generation: u64,
+}
+
+impl BridgedSession {
+    fn finish_recovery(&mut self) {
+        if !matches!(self.sync, SessionSync::Live)
+            && let Some(active) = self.active_prompt.as_mut()
+            && active.text_gap
+            && active.admission_id.is_some()
+        {
+            active.arm_receipt();
+        }
+        self.sync = SessionSync::Live;
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -342,6 +362,7 @@ struct BufferedCompletion {
     outcome: Option<String>,
     status: Option<String>,
     failure_detail: Option<String>,
+    final_text: Option<String>,
 }
 
 struct ActivePrompt {
@@ -1465,6 +1486,12 @@ impl Bridge {
             };
             let plan = plan_turn_sends(session.attached_on, link_up, link_generation, active, now);
             let submit_wire = if plan.send_submit.is_some() {
+                // A pending snapshot can advance past this turn's entire event stream.
+                // Mark it at dispatch so a prompt waiting for reattachment stays live
+                // if its first submit only goes out after recovery.
+                if !matches!(session.sync, SessionSync::Live) {
+                    active.text_gap = true;
+                }
                 Some(build_prompt_submit_wire(
                     session_id,
                     &active.text,
@@ -1905,6 +1932,7 @@ impl Bridge {
                                 BridgedSession {
                                     opened,
                                     active_prompt: None,
+                                    settled_admissions: VecDeque::new(),
                                     attached_on,
                                     sync: SessionSync::Live,
                                     attach_deadline: None,
@@ -2005,13 +2033,12 @@ impl Bridge {
                                 .await;
                         }
 
-                        let mut buffered_resolution = None;
-                        let mut immediate_resolution = None;
+                        let mut finish = None;
 
                         if let Some(session) = self.sessions.get_mut(&session_id)
                             && let Some(active) = session.active_prompt.as_mut()
                         {
-                            if let Some(adm) = admission_id.clone() {
+                            if let Some(adm) = admission_id {
                                 active.adopt_admission(adm);
                             }
                             if matches!(status, Some("started" | "streaming")) {
@@ -2022,13 +2049,13 @@ impl Bridge {
                                 session.opened.execution_generation = exec_gen;
                             }
 
+                            let buffered = std::mem::take(&mut active.buffered_completions);
                             if let Some(adm) = active.admission_id.as_deref()
-                                && let Some(matched) =
-                                    active.buffered_completions.iter().find(|item| {
-                                        item.admission_id.as_deref() == Some(adm)
-                                            || item.submission_id.as_deref()
-                                                == Some(active.submission_id.as_str())
-                                    })
+                                && let Some(matched) = buffered.into_iter().find(|item| {
+                                    item.admission_id.as_deref() == Some(adm)
+                                        || item.submission_id.as_deref()
+                                            == Some(active.submission_id.as_str())
+                                })
                             {
                                 let resolution = classify_turn_completion(
                                     matched.outcome.as_deref(),
@@ -2038,12 +2065,13 @@ impl Bridge {
                                     None,
                                     active.cancel_requested,
                                 );
-                                if matches!(resolution, TurnResolution::EndTurn) && active.text_gap
+                                if resolution == TurnResolution::EndTurn
+                                    && matched.final_text.is_none()
                                 {
-                                    active.buffered_completions.clear();
+                                    active.text_gap = true;
                                     active.arm_receipt();
                                 } else {
-                                    buffered_resolution = Some(resolution);
+                                    finish = Some((resolution, matched.final_text));
                                 }
                             } else if status == Some("terminal") {
                                 let result_obj =
@@ -2058,36 +2086,37 @@ impl Bridge {
                                 );
                                 match resolution {
                                     TurnResolution::Error(_) | TurnResolution::Cancelled => {
-                                        immediate_resolution = Some(resolution);
+                                        finish = Some((resolution, None));
                                     }
                                     TurnResolution::EndTurn => {
                                         if active.admission_id.is_some() {
                                             active.text_gap = true;
                                             active.arm_receipt();
                                         } else {
-                                            immediate_resolution = Some(TurnResolution::Error(
-                                                "Replay gap occurred while prompt was active; turn receipt could not be queried without an admission identifier.".into(),
-                                            ));
+                                            let reason = "Replay gap occurred while prompt was active; turn receipt could not be queried without an admission identifier.";
+                                            finish =
+                                                Some((TurnResolution::Error(reason.into()), None));
                                         }
                                     }
                                 }
-                            } else {
-                                active.buffered_completions.clear();
-                                if (active.text_gap
-                                    || active.saw_untagged_completion
-                                    || active.completions_overflowed)
-                                    && active.admission_id.is_some()
-                                {
-                                    active.saw_untagged_completion = false;
-                                    active.completions_overflowed = false;
-                                    active.arm_receipt();
-                                }
+                            } else if (active.text_gap && matches!(session.sync, SessionSync::Live))
+                                || active.saw_untagged_completion
+                                || active.completions_overflowed
+                            {
+                                // If the snapshot is still pending, finish_recovery checks the gap.
+                                active.saw_untagged_completion = false;
+                                active.completions_overflowed = false;
+                                active.arm_receipt();
                             }
                         }
 
-                        if let Some(resolution) = buffered_resolution.or(immediate_resolution) {
+                        if let Some((resolution, final_text)) = finish {
                             return self
-                                .finish_active_prompt(&session_id, resolution, None)
+                                .finish_active_prompt(
+                                    &session_id,
+                                    resolution,
+                                    final_text.as_deref(),
+                                )
                                 .await;
                         }
                         self.drive_turn(&session_id).await
@@ -2208,15 +2237,12 @@ impl Bridge {
                                 )
                             )
                         {
-                            let (cancel_requested, text_gap, delivered) = {
-                                let Some(active) = self
-                                    .sessions
-                                    .get(&session_id)
-                                    .and_then(|session| session.active_prompt.as_ref())
-                                else {
-                                    return Ok(());
-                                };
-                                (active.cancel_requested, active.text_gap, active.delivered)
+                            let Some(active) = self
+                                .sessions
+                                .get(&session_id)
+                                .and_then(|session| session.active_prompt.as_ref())
+                            else {
+                                return Ok(());
                             };
                             let resolution = classify_turn_completion(
                                 outcome,
@@ -2224,55 +2250,14 @@ impl Bridge {
                                 result_obj,
                                 None,
                                 None,
-                                cancel_requested,
+                                active.cancel_requested,
                             );
                             let final_response = result_obj
                                 .and_then(|obj| obj.get("final_response"))
                                 .and_then(Value::as_str);
-                            match resolution {
-                                TurnResolution::Error(msg) => {
-                                    return self
-                                        .finish_active_prompt(
-                                            &session_id,
-                                            TurnResolution::Error(msg),
-                                            None,
-                                        )
-                                        .await;
-                                }
-                                TurnResolution::Cancelled => {
-                                    let missing =
-                                        delivered.reconcile(final_response, false).ok().flatten();
-                                    return self
-                                        .finish_active_prompt(
-                                            &session_id,
-                                            TurnResolution::Cancelled,
-                                            missing,
-                                        )
-                                        .await;
-                                }
-                                TurnResolution::EndTurn => {
-                                    match delivered.reconcile(final_response, text_gap) {
-                                        Ok(missing) => {
-                                            return self
-                                                .finish_active_prompt(
-                                                    &session_id,
-                                                    TurnResolution::EndTurn,
-                                                    missing,
-                                                )
-                                                .await;
-                                        }
-                                        Err(gap_error) => {
-                                            return self
-                                                .finish_active_prompt(
-                                                    &session_id,
-                                                    TurnResolution::Error(gap_error.to_owned()),
-                                                    None,
-                                                )
-                                                .await;
-                                        }
-                                    }
-                                }
-                            }
+                            return self
+                                .finish_active_prompt(&session_id, resolution, final_response)
+                                .await;
                         }
                         if matches!(status, Some("running" | "queued" | "started")) {
                             if let Some(session) = self.sessions.get_mut(&session_id)
@@ -2524,7 +2509,7 @@ impl Bridge {
                         let now = Instant::now();
                         if let Some(session) = self.sessions.get_mut(&session_id) {
                             session.opened = opened;
-                            session.sync = SessionSync::Live;
+                            session.finish_recovery();
                             if recovered_on.is_some_and(|link_gen| {
                                 self.link_up && link_gen == self.link_generation
                             }) {
@@ -2538,12 +2523,6 @@ impl Bridge {
                                 now,
                             );
                             self.connection.link.resync(&session_id, cursor);
-                            if let Some(active) = session.active_prompt.as_mut()
-                                && active.text_gap
-                                && active.admission_id.is_some()
-                            {
-                                active.arm_receipt();
-                            }
                         }
                         self.drive_turn(&session_id).await
                     }
@@ -2586,15 +2565,36 @@ impl Bridge {
         &mut self,
         session_id: &str,
         resolution: TurnResolution,
-        recovered_text: Option<&str>,
+        final_text: Option<&str>,
     ) -> std::io::Result<()> {
-        let Some(active) = self.sessions.get_mut(session_id).and_then(|session| {
-            session.attach_deadline = None;
-            session.active_prompt.take()
-        }) else {
+        let Some(session) = self.sessions.get_mut(session_id) else {
             return Ok(());
         };
-        if let Some(text) = recovered_text.filter(|text| !text.is_empty()) {
+        let Some(active) = session.active_prompt.take() else {
+            return Ok(());
+        };
+        session.attach_deadline = None;
+        if !matches!(resolution, TurnResolution::Error(_))
+            && let Some(admission) = active.admission_id
+        {
+            if session.settled_admissions.len() == MAX_SETTLED_ADMISSIONS {
+                session.settled_admissions.pop_front();
+            }
+            session.settled_admissions.push_back(admission);
+        }
+        // Receipts and completions (including those received before the submit reply)
+        // describe the whole answer. Only send the part the editor has not seen.
+        let (resolution, missing) = match resolution {
+            TurnResolution::Error(_) => (resolution, None),
+            TurnResolution::EndTurn | TurnResolution::Cancelled => {
+                let require_answer = active.text_gap && resolution == TurnResolution::EndTurn;
+                match active.delivered.reconcile(final_text, require_answer) {
+                    Ok(suffix) => (resolution, suffix),
+                    Err(reason) => (TurnResolution::Error(reason.to_owned()), None),
+                }
+            }
+        };
+        if let Some(text) = missing {
             self.send_update(
                 session_id,
                 json!({
@@ -2725,7 +2725,7 @@ impl Bridge {
                     session.opened.subscription_id = subscription_id;
                     session.attached_on = self.link_up.then_some(self.link_generation);
                     session.attach_deadline = None;
-                    session.sync = SessionSync::Live;
+                    session.finish_recovery();
                     session.recovery_generation = session.recovery_generation.saturating_add(1);
                 }
                 self.drive_turn(&session_id).await
@@ -2831,6 +2831,12 @@ impl Bridge {
             .and_then(Value::as_i64)
             .or_else(|| payload.get("execution_generation").and_then(Value::as_i64));
         if let Some(session) = self.sessions.get_mut(session_id) {
+            if matches!(kind, "message.delta" | "message.complete")
+                && let Some(admission) = event_admission
+                && session.settled_admissions.iter().any(|id| id == admission)
+            {
+                return Ok(());
+            }
             if let Some(generation) = generation {
                 session.opened.execution_generation = generation;
             }
@@ -2976,7 +2982,7 @@ impl Bridge {
                 let final_text = completion_final_text(payload);
 
                 let mut drive_receipt = false;
-                let mut finish: Option<(TurnResolution, Option<String>)> = None;
+                let mut finish = None;
                 {
                     let Some(session) = self.sessions.get_mut(session_id) else {
                         return Ok(());
@@ -3003,50 +3009,15 @@ impl Bridge {
                                 error_text,
                                 active.cancel_requested,
                             );
-                            match (resolution, active.text_gap) {
-                                (TurnResolution::Error(msg), _) => {
-                                    finish = Some((TurnResolution::Error(msg), None));
-                                }
-                                (TurnResolution::Cancelled, _) => {
-                                    let missing = active
-                                        .delivered
-                                        .reconcile(final_text, false)
-                                        .ok()
-                                        .flatten()
-                                        .map(str::to_owned);
-                                    finish = Some((TurnResolution::Cancelled, missing));
-                                }
-                                (TurnResolution::EndTurn, false) => {
-                                    finish = Some((TurnResolution::EndTurn, None));
-                                }
-                                (TurnResolution::EndTurn, true) => {
-                                    if let Some(full) = final_text {
-                                        match active.delivered.reconcile(Some(full), true) {
-                                            Ok(missing) => {
-                                                finish = Some((
-                                                    TurnResolution::EndTurn,
-                                                    missing.map(str::to_owned),
-                                                ));
-                                            }
-                                            Err(gap_error) => {
-                                                finish = Some((
-                                                    TurnResolution::Error(gap_error.to_owned()),
-                                                    None,
-                                                ));
-                                            }
-                                        }
-                                    } else if active.admission_id.is_some() {
-                                        active.arm_receipt();
-                                        drive_receipt = true;
-                                    } else {
-                                        finish = Some((
-                                            TurnResolution::Error(
-                                                "Replay gap occurred while prompt was active; completion did not include the final answer.".into(),
-                                            ),
-                                            None,
-                                        ));
-                                    }
-                                }
+                            if resolution == TurnResolution::EndTurn
+                                && active.text_gap
+                                && final_text.is_none()
+                                && active.admission_id.is_some()
+                            {
+                                active.arm_receipt();
+                                drive_receipt = true;
+                            } else {
+                                finish = Some(resolution);
                             }
                         }
                         CompletionMatch::VerifyReceipt => {
@@ -3065,6 +3036,9 @@ impl Bridge {
                                     failure_detail: failure_reason
                                         .or(error_text)
                                         .map(str::to_owned),
+                                    final_text: final_text
+                                        .filter(|text| text.len() <= MAX_BUFFERED_ANSWER_BYTES)
+                                        .map(str::to_owned),
                                 });
                             } else {
                                 active.completions_overflowed = true;
@@ -3075,8 +3049,8 @@ impl Bridge {
                 }
                 if drive_receipt {
                     self.drive_turn(session_id).await?;
-                } else if let Some((resolution, missing)) = finish {
-                    self.finish_active_prompt(session_id, resolution, missing.as_deref())
+                } else if let Some(resolution) = finish {
+                    self.finish_active_prompt(session_id, resolution, final_text)
                         .await?;
                 }
             }

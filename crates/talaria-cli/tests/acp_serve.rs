@@ -400,6 +400,18 @@ fn chunk<'a>(frame: &'a Value, session: &str) -> Option<&'a str> {
     None
 }
 
+fn completed_receipt(answer: &str) -> Value {
+    json!({
+        "admission_id": "adm-1", "ref": {"profile_id": "fixture", "session_id": SESSION_ID},
+        "sequence": 1, "status": "terminal", "outcome": "completed",
+        "authority_epoch": 1, "execution_generation": 1,
+        "result": {
+            "completed": true, "failed": false, "partial": false, "interrupted": false,
+            "final_response": answer,
+        },
+    })
+}
+
 fn select_permission(editor: &mut Editor, request: &Value, kind: &str) -> Value {
     let option = request["params"]["options"]
         .as_array()
@@ -680,6 +692,81 @@ fn reconnect_replays_a_missed_chunk_without_repeating_the_delivered_chunk() {
         1,
         "reconnect submitted the editor's prompt again"
     );
+}
+
+#[test]
+fn receipt_before_delayed_replay_does_not_repeat_the_answer_or_hide_other_viewers() {
+    let rig = Rig::new();
+    let mut editor = rig.editor(false);
+    let created = editor.new_session();
+    let session = session_id(&created);
+    let gateway = &rig.gateway;
+    let snapshot = recorded_create_snapshot();
+    let epoch = &snapshot["replay_epoch"];
+    let seq = snapshot["last_sequence"].as_u64().unwrap_or(0);
+    let answer = "Finished while offline.";
+    let other = "Another viewer's update.";
+    let event = |seq: u64, kind: &str, admission: &str, payload: Value| {
+        json!({
+            "type": kind, "session_id": SESSION_ID, "seq": seq, "replay_epoch": epoch,
+            "authority_epoch": 1, "execution_generation": 1, "admission_id": admission,
+            "payload": payload,
+        })
+    };
+    gateway.hold("session.resume");
+    gateway.queue_behavior(
+        "prompt.submit",
+        capabilities_fixture::mock_gateway::Behavior::DropBeforeReply,
+    );
+    editor.prompt(3, session, "Submitted before outage");
+    let first = rig.seen("prompt.submit", 0);
+    rig.seen("session.resume", 0);
+    gateway.push_method_result_after(
+        "session.events.since",
+        Duration::from_millis(400),
+        json!({
+            "events": [
+                event(seq + 1, "message.delta", "adm-1", json!({"text": answer})),
+                event(seq + 2, "message.complete", "adm-1",
+                    json!({"content": answer, "status": "complete", "outcome": "completed"})),
+                event(seq + 3, "message.delta", "adm-other", json!({"text": other})),
+            ],
+            "latest_seq": seq + 3, "last_sequence": seq + 3, "epoch": epoch, "replay_epoch": epoch,
+            "truncated": false, "snapshot_required": false, "count": 3,
+        }),
+    );
+    let mut admission = completed_receipt(answer);
+    admission
+        .as_object_mut()
+        .expect("admission object")
+        .remove("result");
+    gateway.push_method_result("prompt.submit", admission);
+    gateway.push_method_result("prompt.receipt", completed_receipt(answer));
+    gateway.release("session.resume");
+    let retry = rig.seen("prompt.submit", 1);
+    assert_eq!(first.params["submission_id"], retry.params["submission_id"]);
+    assert_eq!(
+        rig.seen("prompt.receipt", 0).params["admission_id"],
+        "adm-1"
+    );
+    assert_eq!(editor.result(3)["stopReason"], "end_turn");
+    assert!(
+        editor
+            .frames
+            .iter()
+            .any(|frame| chunk(frame, session) == Some(answer))
+    );
+    editor.until("other viewer's replayed update", |frame| {
+        chunk(frame, session) == Some(other)
+    });
+    editor.disconnect();
+    let chunks: Vec<_> = editor
+        .frames
+        .iter()
+        .filter_map(|f| chunk(f, session))
+        .collect();
+    assert_eq!(chunks, [answer, other]);
+    assert_eq!(editor.frames.iter().filter(|f| f["id"] == 3).count(), 1);
 }
 
 #[test]
@@ -1006,6 +1093,138 @@ fn clarify_request_events_handle_v1_skip_v2_multi_select_and_concurrent_settleme
     }));
     v2.disconnect();
     assert_eq!(rig_v2.gateway.requests("clarify.respond").len(), 1);
+}
+
+const COMPLETION_ANSWER: &str = "Delivered only in the completion.";
+
+fn check_completion_text(
+    before_ack: bool,
+    prefix: &str,
+    mut payload: Value,
+    receipt_answer: Option<&str>,
+    expected: &[&str],
+) {
+    let rig = Rig::new();
+    let mut editor = rig.editor(false);
+    let created = editor.new_session();
+    let session = session_id(&created);
+    let gateway = &rig.gateway;
+    if before_ack {
+        gateway.queue_behavior(
+            "prompt.submit",
+            capabilities_fixture::mock_gateway::Behavior::Delay(Duration::from_millis(350)),
+        );
+    }
+    if let Some(answer) = receipt_answer {
+        gateway.push_method_result("prompt.receipt", completed_receipt(answer));
+    }
+    editor.prompt(3, session, "Check the final answer");
+    rig.seen("prompt.submit", 0);
+    if !before_ack {
+        assert!(gateway.wait_until(WAIT, |mock| {
+            mock.written()
+                .iter()
+                .any(|frame| frame.method == "prompt.submit")
+        }));
+    }
+    gateway.block_on(gateway.send_stream_event("message.start", "adm-1", 1, json!({})));
+    if !prefix.is_empty() {
+        gateway.block_on(gateway.send_stream_event(
+            "message.delta",
+            "adm-1",
+            1,
+            json!({"text": prefix}),
+        ));
+        editor.until("streamed answer", |frame| {
+            chunk(frame, session) == Some(prefix)
+        });
+    }
+    payload["status"] = json!("complete");
+    payload["outcome"] = json!("completed");
+    gateway.block_on(gateway.send_stream_event("message.complete", "adm-1", 1, payload));
+    assert_eq!(editor.result(3)["stopReason"], "end_turn");
+    let chunks: Vec<_> = editor
+        .frames
+        .iter()
+        .filter_map(|f| chunk(f, session))
+        .collect();
+    assert_eq!(chunks, expected);
+    editor.disconnect();
+    let written = gateway.written();
+    let ack = written
+        .iter()
+        .position(|f| f.method == "prompt.submit")
+        .unwrap();
+    let completion = written
+        .iter()
+        .position(|f| f.event_type.as_deref() == Some("message.complete"))
+        .unwrap();
+    assert_eq!(completion < ack, before_ack);
+    assert_eq!(
+        gateway.requests("prompt.receipt").len(),
+        usize::from(receipt_answer.is_some())
+    );
+}
+
+#[test]
+fn completion_text_after_ack_delivers_the_unstreamed_answer() {
+    check_completion_text(
+        false,
+        "",
+        json!({"text": COMPLETION_ANSWER}),
+        None,
+        &[COMPLETION_ANSWER],
+    );
+}
+
+#[test]
+fn completion_text_before_ack_delivers_the_unstreamed_answer() {
+    check_completion_text(
+        true,
+        "",
+        json!({"content": COMPLETION_ANSWER}),
+        None,
+        &[COMPLETION_ANSWER],
+    );
+}
+
+#[test]
+fn completion_text_missing_before_ack_uses_the_receipt() {
+    check_completion_text(
+        true,
+        "",
+        json!({}),
+        Some(COMPLETION_ANSWER),
+        &[COMPLETION_ANSWER],
+    );
+}
+
+#[test]
+fn completion_text_too_large_to_buffer_uses_the_receipt() {
+    let answer = "x".repeat(16 * 1024 + 1);
+    check_completion_text(true, "", json!({"text": answer}), Some(&answer), &[&answer]);
+}
+
+#[test]
+fn completion_text_after_a_streamed_prefix_delivers_only_the_suffix() {
+    check_completion_text(
+        false,
+        "Delivered ",
+        json!({"final_response": COMPLETION_ANSWER}),
+        None,
+        &["Delivered ", "only in the completion."],
+    );
+}
+
+#[test]
+fn completion_text_already_streamed_is_not_repeated() {
+    check_completion_text(
+        false,
+        COMPLETION_ANSWER,
+        json!({"text": COMPLETION_ANSWER}),
+        None,
+        &[COMPLETION_ANSWER],
+    );
 }
 
 #[test]
@@ -1549,6 +1768,51 @@ fn replay_gap_receipt_delivers_missing_suffix_once_or_errors_when_unreconstructa
 }
 
 #[test]
+fn snapshot_retry_recovers_a_prompt_completed_during_an_idle_gap() {
+    let rig = Rig::new();
+    let mut editor = rig.editor(false);
+    let created = editor.new_session();
+    let session = session_id(&created);
+    let gateway = &rig.gateway;
+    let answer = "Done while resyncing.";
+    gateway.push_method_result_after(
+        "session.resume",
+        Duration::from_millis(500),
+        json!({"malformed": true}),
+    );
+    gateway.push_method_result("prompt.receipt", completed_receipt(answer));
+    gateway.block_on(gateway.send_event(
+        "session.replay_gap",
+        json!({"latest_seq": 50, "replay_epoch": "epoch-idle-gap"}),
+    ));
+    rig.seen("session.resume", 0);
+    editor.prompt(3, session, "Start during recovery");
+    rig.seen("prompt.submit", 0);
+    gateway.block_on(gateway.send_event("message.delta", json!({"text": answer})));
+    rig.complete("adm-1", "completed", answer);
+
+    // The retry's snapshot cursor includes both events, so replay cannot deliver either.
+    let retry = rig.seen("session.resume", 1);
+    let receipt = rig.seen("prompt.receipt", 0);
+    assert!(receipt.index > retry.index);
+    assert_eq!(receipt.params["admission_id"], "adm-1");
+    assert_eq!(editor.result(3)["stopReason"], "end_turn");
+    let chunks: Vec<_> = editor
+        .frames
+        .iter()
+        .filter_map(|f| chunk(f, session))
+        .collect();
+    assert_eq!(chunks, [answer]);
+
+    editor.prompt(4, session, "Can I continue?");
+    rig.seen("prompt.submit", 1);
+    rig.complete("adm-2", "completed", "Yes.");
+    assert_eq!(editor.result(4)["stopReason"], "end_turn");
+    editor.disconnect();
+    assert_eq!(editor.frames.iter().filter(|f| f["id"] == 3).count(), 1);
+}
+
+#[test]
 fn older_recovery_failure_does_not_terminate_newer_prompt() {
     let rig = Rig::new();
     let mut editor = rig.editor(false);
@@ -1568,11 +1832,23 @@ fn older_recovery_failure_does_not_terminate_newer_prompt() {
     let _ = rig.seen("session.resume", 0);
 
     // Start a brand-new prompt while the older idle recovery is still in flight.
+    rig.gateway.push_method_result(
+        "prompt.receipt",
+        json!({
+            "admission_id": "adm-1", "ref": {"profile_id": "fixture", "session_id": SESSION_ID},
+            "sequence": 1, "status": "running", "outcome": null,
+            "authority_epoch": 1, "execution_generation": 1,
+        }),
+    );
     editor.prompt(3, session, "New prompt after idle gap");
     let _ = rig.seen("prompt.submit", 0);
 
     // Wait past the delayed failure of the older recovery job and verify the resync retry ran.
     let _ = rig.seen("session.resume", 1);
+    assert_eq!(
+        rig.seen("prompt.receipt", 0).params["admission_id"],
+        "adm-1"
+    );
 
     rig.gateway.block_on(
         rig.gateway
