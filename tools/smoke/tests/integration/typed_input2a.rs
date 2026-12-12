@@ -375,7 +375,13 @@ fn nothing_typed_contains_unattended() {
 
 #[test]
 fn slash_lines_are_the_allowed_list() {
-    let allowed = ["/quit", "/vers", "/theme", "/theme purple", "/skin ../etc"];
+    let allowed = [
+        "/quit",
+        "/vers",
+        "/theme report",
+        "/theme purple",
+        "/skin ../etc",
+    ];
     let is_allowed = |text: &str| allowed.contains(&text) || text.starts_with("/btw ");
     for sent in collect_all() {
         let mut index = 0;

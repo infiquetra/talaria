@@ -162,7 +162,7 @@ fn live_handshake_skin_resolves() {
     );
     terminal.wait_first_frame(Duration::from_secs(20));
 
-    type_line(&mut terminal, "/theme");
+    type_line(&mut terminal, "/theme report");
     assert!(
         terminal.wait_for_text("Motion:", TURN_LIMIT),
         "the theme report prints"
@@ -221,7 +221,7 @@ fn live_skin_switch_round_trip() {
     // The pushed skin shows within three seconds.
     let deadline = std::time::Instant::now() + Duration::from_secs(3);
     loop {
-        type_line(&mut terminal, "/theme");
+        type_line(&mut terminal, "/theme report");
         if terminal.screen_text().contains("Skin: ares") || std::time::Instant::now() > deadline {
             break;
         }
@@ -237,7 +237,7 @@ fn live_skin_switch_round_trip() {
         terminal.wait_for_text(&format!("Skin set to \"{recorded}\""), TURN_LIMIT),
         "the restore confirms"
     );
-    type_line(&mut terminal, "/theme");
+    type_line(&mut terminal, "/theme report");
     assert!(
         terminal.wait_for_text("Motion:", TURN_LIMIT),
         "the report prints"

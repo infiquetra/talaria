@@ -297,6 +297,16 @@ pub fn script_4b(replacements: &[(&str, &str, &str)]) -> ScriptBuilder {
             } else {
                 rule = rule.clear().append(&fixture(name, replacements));
             }
+            if flag("@loading-messaging") && name == "messaging-browse-r1.txt" {
+                rule = rule.clear().append(
+                    "Keyboard only · Connectors and messaging · profile fixture\nConnectors   [Messaging]\nLoading…\n",
+                ).then(
+                    StageBuilder::new()
+                        .after_polls(2)
+                        .clear()
+                        .append(&fixture(name, replacements)),
+                );
+            }
             if flag("@delayed-memory-command")
                 && matches!(name, "memory-commands-r1.txt" | "memory-commands-r2.txt")
             {

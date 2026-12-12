@@ -190,6 +190,8 @@ pub enum Context {
     AggressiveMissing,
     /// The argument refusal never appears.
     ArgumentMissing,
+    /// An invalid argument remains editable after the refusal.
+    Retained,
     /// A compressed line appears after the refused commands.
     CompressedAppeared,
 }
@@ -599,6 +601,13 @@ pub fn context_rules(shape: Context) -> Vec<RuleBuilder> {
             argument(argument_hit),
         ],
         Context::HeaderMissing => vec![context("> /context")],
+        Context::Retained => vec![
+            context(&context_hit),
+            usage(&usage_hit),
+            aggressive(aggressive_hit),
+            argument("· /context does not take an argument.\n│ › /context now    │"),
+            RuleBuilder::send_keys(r"^ctrl\+u$").append("│ › Type a message     │"),
+        ],
         Context::RowsMissing => vec![
             context(&format!("> /context\n{CONTEXT_NO_SOURCE}")),
             usage(&usage_hit),

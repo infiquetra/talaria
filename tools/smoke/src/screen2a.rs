@@ -11,9 +11,9 @@ use regex::Regex;
 use crate::Token;
 use crate::wording::{
     AGENT_WORDS, DEBRIS, DIFF_ROWS, EDIT_HEADERS, EDIT_STAT, MENTION_ROW, PAGER_FOLLOW,
-    PAGER_HEADER, PAGER_NOMATCH, PALETTE_FOOTER, SHELL_CELL, SHELL_EXIT_MARK, SHELL_HEADER,
-    SIDE_EMPTY, SIDE_FAILED, SIDE_FOOTER, SIDE_HEADER, SYSTEM_GUTTER, TASK_ACTIVE, TASK_COLLAPSED,
-    TASK_EXPAND_HINT, TASK_EXPANDED, THEME_LINES,
+    PAGER_HEADER, PAGER_NOMATCH, PALETTE_FOOTER, SHELL_CELL, SIDE_EMPTY, SIDE_FAILED, SIDE_FOOTER,
+    SIDE_HEADER, SYSTEM_GUTTER, TASK_ACTIVE, TASK_COLLAPSED, TASK_EXPAND_HINT, TASK_EXPANDED,
+    THEME_LINES,
 };
 
 /// How many lines at the end of the screen the palette footer is looked for in.
@@ -201,28 +201,41 @@ fn columns(line: &str) -> Vec<&str> {
         .collect()
 }
 
-/// The tool header for `command`: the first line starting `⏺ Shell(<command>)` that holds
-/// the success mark or the failure mark with an exit code.
+/// Current cells put the result in the gutter. Older cells put it after the subject.
 pub fn tool_header(text: &str, command: &str) -> Option<ToolHeader> {
-    let start = format!("{SHELL_HEADER}{command})");
+    let subject = format!("Shell({command})");
     normalised(text)
         .iter()
         .enumerate()
         .find_map(|(line_index, line)| {
-            let rest = line.strip_prefix(&start)?;
-            if let Some((_, after)) = rest.split_once(SHELL_EXIT_MARK) {
-                let digits: String = after.chars().take_while(char::is_ascii_digit).collect();
-                let exit = digits.parse::<i32>().ok()?;
-                return Some(ToolHeader {
-                    line_index,
-                    mark: Mark::Failure,
-                    exit: Some(exit),
-                });
-            }
-            rest.contains(SUCCESS_MARK).then_some(ToolHeader {
+            let (mark, cell) = line.split_once(' ')?;
+            let tail = cell.strip_prefix(&subject)?.trim_start();
+            let (mark, detail) = if mark == "⏺" {
+                tail.split_once(' ').unwrap_or((tail, ""))
+            } else {
+                (mark, tail)
+            };
+            let (mark, exit) = match mark {
+                "✗" => {
+                    let code = detail
+                        .strip_prefix("exit ")?
+                        .split_whitespace()
+                        .next()?
+                        .trim_end_matches(':')
+                        .parse::<i32>()
+                        .ok()?;
+                    if code == 0 {
+                        return None;
+                    }
+                    (Mark::Failure, Some(code))
+                }
+                SUCCESS_MARK if !detail.starts_with("exit ") => (Mark::Success, None),
+                _ => return None,
+            };
+            Some(ToolHeader {
                 line_index,
-                mark: Mark::Success,
-                exit: None,
+                mark,
+                exit,
             })
         })
 }
@@ -246,7 +259,8 @@ pub fn edit_header(text: &str, file: &str) -> Option<EditHeader> {
             let is_edit = EDIT_HEADERS.iter().any(|start| line.starts_with(start));
             (is_edit && line.contains(file)).then(|| EditHeader {
                 line_index,
-                stat_ok: line.contains(EDIT_STAT),
+                stat_ok: line.contains(EDIT_STAT)
+                    || (line.starts_with("✓ ") && line.contains("  +1 -1")),
             })
         })
 }

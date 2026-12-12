@@ -553,12 +553,26 @@ impl Run<'_> {
         })
     }
 
+    /// Two separate taps confirm the interrupt. Leave the key quiet after each tap
+    /// so the terminal and the held-key guard both see distinct presses.
+    pub(crate) fn interrupt_turn(&self) -> Result<(), Abort> {
+        for _ in 0..2 {
+            self.check_stop()?;
+            self.term
+                .send_keys(&self.pane, &["esc"])
+                .map_err(|error| Abort::Failed(error.to_string()))?;
+            self.clock.sleep(AFTER_ESC);
+        }
+        Ok(())
+    }
+
     /// The fourth step: the count is interrupted and the session still answers.
     fn interrupt(&mut self) -> Result<Step, Abort> {
         self.term
             .run(&self.pane, COUNT_PROMPT)
             .map_err(|error| Abort::Failed(error.to_string()))?;
         let limit = self.limit(COUNT_LIMIT);
+        let mut progress = crate::screen::CountProgress::default();
         let started = self.clock.now();
         let mut watch = Watch::new(started);
         let mut visible;
@@ -569,7 +583,7 @@ impl Run<'_> {
                 return Err(Abort::Deadline);
             }
             visible = self.watch_visible(&self.pane.clone(), &mut watch)?;
-            if counting_values(&visible, COUNT_MARKER).len() >= 15 {
+            if progress.observe(&visible, COUNT_MARKER) {
                 break;
             }
             if now - started >= limit {
@@ -604,11 +618,7 @@ impl Run<'_> {
             });
         }
 
-        // Esc, and nothing else for a moment.
-        self.term
-            .send_keys(&self.pane, &["esc"])
-            .map_err(|error| Abort::Failed(error.to_string()))?;
-        self.clock.sleep(AFTER_ESC);
+        self.interrupt_turn()?;
 
         let limit = self.limit(SETTLE_LIMIT);
         let started = self.clock.now();

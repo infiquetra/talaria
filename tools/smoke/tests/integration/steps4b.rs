@@ -404,6 +404,25 @@ pair!(
         "the reply token did not appear and settle within 60 s"
     ),]
 );
+#[test]
+fn empty_catalogue_filters_and_clears_without_installing() {
+    let initial = scripts4b::fixture("mcp-browse-r2.txt", &[]);
+    let filtered = scripts4b::fixture("mcp-browse-r3.txt", &[]);
+    let empty = "MCP servers · profile fixture  Servers  [Catalogue]\nKeyboard only · type to filter\nHermes's catalogue is empty in this install.\n0 servers in Hermes's catalogue\n";
+    let no_match = "MCP servers · profile fixture  Servers  [Catalogue]\nKeyboard only · filter: deepwiki\nNo server matches \"deepwiki\".\n0 servers in Hermes's catalogue\n";
+    let changes = [
+        ("mcp-browse-r2.txt", initial.as_str(), empty),
+        ("mcp-browse-r3.txt", filtered.as_str(), no_match),
+    ];
+    let exec = exec_4b(&script_4b(&changes), false, false, 1.0, 900);
+    assert_eq!(exec.report.exit_code(), 0, "{}", exec.lines());
+    check_failure(
+        "mcp-browse",
+        &[changes[0], ("mcp-browse-r3.txt", &filtered, empty)],
+        "the empty catalogue did not show the requested filter and no matches",
+    );
+}
+
 pair!(
     mcp_browse_passes_on_the_recorded_screen,
     mcp_browse_fails_with_its_exact_reason,
@@ -624,6 +643,18 @@ pair!(
         ),
     ]
 );
+#[test]
+fn messaging_waits_for_the_platform_list_after_the_title_appears() {
+    let exec = exec_4b(
+        &script_4b(&[("@loading-messaging", "", "")]),
+        false,
+        false,
+        1.0,
+        900,
+    );
+    assert!(exec.passed("messaging-browse"), "{}", exec.lines());
+}
+
 pair!(
     messaging_browse_passes_on_the_recorded_screen,
     messaging_browse_fails_with_its_exact_reason,

@@ -75,6 +75,14 @@ fn launch_result_reads_launched() {
 }
 
 #[test]
+fn launch_result_requires_an_identifiable_session() {
+    assert_eq!(
+        launch_result(r#"{"status":"launched","session_id":" "}"#),
+        None
+    );
+}
+
+#[test]
 fn launch_result_refuses_two_lines() {
     let text = concat!(
         "{\"status\":\"launched\",\"session_id\":\"local-a1b2c3d4e5f67890\"}\n",
@@ -125,7 +133,14 @@ fn needs_you_ids_empty_queue() {
 
 #[test]
 fn deny_digit_reads_the_digit_beside_deny() {
-    assert_eq!(deny_digit(&screens("needs-you-card.screen.txt")), Some('1'));
+    assert_eq!(deny_digit(&screens("needs-you-card.screen.txt")), Some('2'));
+    assert_eq!(deny_digit("› 4. Deny"), Some('4'));
+    assert_eq!(
+        deny_digit("  1. Deny and tell Hermes what to do instead"),
+        None
+    );
+    assert_eq!(deny_digit("note: 3. Deny"), None);
+    assert_eq!(deny_digit("1. Deny\n4. Deny"), None);
 }
 
 #[test]

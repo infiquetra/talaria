@@ -639,7 +639,13 @@ pair!(
     [
         (
             "models-bad-preset-r1.txt",
-            "preset 'uat-test' reference 1: provider and model are required",
+            "preset 'uat-test': needs at least one complete reference model",
+            "",
+            "the incomplete-preset refusal is missing"
+        ),
+        (
+            "models-bad-preset-r1.txt",
+            "preset 'uat-test' aggregator: provider and model are required",
             "",
             "the incomplete-preset refusal is missing"
         ),

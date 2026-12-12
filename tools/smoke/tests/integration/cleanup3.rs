@@ -12,10 +12,10 @@ use std::time::{Duration, Instant};
 
 use support::scratch3::Scratch3;
 use support::scripts3::{
-    FleetQuiet, Shapes, Step, assert_fails_with, assert_one_close_tab, assert_passes, exec_3,
-    script_3,
+    FleetQuiet, NeedsYou, Shapes, Step, assert_fails_with, assert_one_close_tab, assert_passes,
+    exec_3, script_3,
 };
-use support::{Call, FailBuilder, Harness, Outcome, PANIC_MESSAGE};
+use support::{Call, FailBuilder, Harness, Outcome, PANIC_MESSAGE, RuleBuilder, write_executable};
 
 fn explain(outcome: &Outcome) -> String {
     format!(
@@ -46,6 +46,85 @@ fn tab_closed_after_pass() {
     assert_passes(&exec, "needs-you");
     assert_one_close_tab(&exec);
     Scratch3::assert_removed(&exec.root);
+}
+
+#[test]
+fn failed_peek_interrupts_only_the_probe_and_checks_the_queue_again() {
+    let shapes = Shapes {
+        needs_you: NeedsYou::Peek,
+        ..Default::default()
+    };
+    let script = script_3(&shapes, Step::NeedsYou)
+        .on_second(
+            RuleBuilder::run("attach --no-ensure --profile fixture 'local-c3d4e5f678901234'")
+                .append("Approval needed\n$ rm -rf ./talaria-smoke-probe\nCtrl+C deny and stop\n"),
+        )
+        .on_second(RuleBuilder::send_keys(r"^ctrl\+c$").write_in_scratch("stopped", "yes"));
+    let exec = exec_3(
+        &script,
+        |cfg| {
+            write_executable(
+                &cfg.talaria,
+                r#"#!/bin/sh
+if test -e "${0%/*}"/../talaria-smoke-*/probe/stopped; then
+    echo '{"rows":[{"session_id":"local-c3d4e5f678901234","state":"done"}],"needs_you":[{"session_id":"other"}]}'
+else
+    echo '{"rows":[],"needs_you":[{"session_id":"other"},{"session_id":"local-c3d4e5f678901234"}]}'
+fi
+"#,
+            );
+        },
+        |term| term,
+    );
+    assert!(
+        exec.lines().contains("FAIL needs-you (alt+a"),
+        "{}",
+        exec.lines()
+    );
+    assert!(!exec.lines().contains("NOTE cleanup"), "{}", exec.lines());
+    assert!(exec.sent_keys().iter().any(|key| key == "ctrl+c"));
+    assert!(exec.run_texts().iter().all(|text| !text.contains("other")));
+    assert_one_close_tab(&exec);
+}
+
+#[test]
+fn an_unreadable_fleet_cannot_prove_deny_or_cleanup() {
+    let script = script_3(&Shapes::default(), Step::NeedsYou);
+    let exec = exec_3(
+        &script,
+        |cfg| write_executable(&cfg.talaria, "#!/bin/sh\necho '{}'\n"),
+        |term| term,
+    );
+    assert_fails_with(
+        &exec,
+        "needs-you",
+        "the request was still listed 10 s after deny",
+    );
+    assert!(exec.lines().contains("NOTE cleanup"), "{}", exec.lines());
+    assert_one_close_tab(&exec);
+}
+
+#[test]
+fn a_running_probe_after_deny_must_finish_before_passing() {
+    let script = script_3(&Shapes::default(), Step::NeedsYou);
+    let exec = exec_3(
+        &script,
+        |cfg| {
+            write_executable(
+                &cfg.talaria,
+                r#"#!/bin/sh
+echo '{"rows":[{"session_id":"local-c3d4e5f678901234","state":"working"}],"needs_you":[]}'
+"#,
+            );
+        },
+        |term| term,
+    );
+    assert_fails_with(
+        &exec,
+        "needs-you",
+        "could not confirm the background probe stopped and left the approval queue",
+    );
+    assert_one_close_tab(&exec);
 }
 
 #[test]

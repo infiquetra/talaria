@@ -20,6 +20,37 @@ fn screens(name: &str) -> String {
 }
 
 #[test]
+fn tool_mark_in_the_gutter_must_match_the_result() {
+    let failed = " ✗ Shell(ls /x)  exit 2 · 4.3s\n   ⎿  No such file or directory";
+    let header = tool_header(failed, "ls /x").unwrap();
+    assert_eq!(header.mark, Mark::Failure);
+    assert_eq!(header.exit, Some(2));
+    assert!(rows_after(
+        failed,
+        header.line_index,
+        1,
+        "No such file or directory"
+    ));
+    assert_eq!(
+        tool_header("✓ Shell(ls)  0.2s", "ls").unwrap().mark,
+        Mark::Success
+    );
+    for invalid in [
+        "✗ Shell(ls)",
+        "✗ Shell(ls)  exit 0",
+        "✓ Shell(ls)  exit 2",
+        "Shell(ls)  exit 2",
+    ] {
+        assert_eq!(tool_header(invalid, "ls"), None);
+    }
+    assert!(
+        edit_header("✓ Edit(notes.txt)  +1 -1 · 0.2s", "notes.txt")
+            .unwrap()
+            .stat_ok
+    );
+}
+
+#[test]
 fn tool_header_found_with_mark_and_exit() {
     let text = screens("tool_shell_failed.txt");
     assert_eq!(

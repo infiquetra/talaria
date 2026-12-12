@@ -175,7 +175,7 @@ const NY_OLD: &str =
 const NY_NOTICE: &str = "the start-up notice \"1 background session needs you; press alt+a to see it.\" did not appear within 20 s";
 const NY_SEGMENT: &str = "the status line did not show \"\u{2691} 1 needs you\" within 20 s";
 const NY_PEEK: &str = "alt+a did not open the fleet view on the request (no \"rm -rf ./talaria-smoke-probe\") within 5 s";
-const NY_DENY: &str = "pressing a did not show a line \"<n>. deny\" within 5 s";
+const NY_DENY: &str = "pressing a did not show a line \"<n>. Deny\" within 5 s";
 const NY_CLEARED: &str = "the request was still listed 10 s after deny";
 const NY_RAN: &str =
     "the folder talaria-smoke-probe is gone: the command ran although it was denied";
@@ -804,7 +804,7 @@ fn needs_you_not_cleared_fails() {
         Step::NeedsYou,
         "needs-you",
         NY_CLEARED,
-        |exec| last_typed_at(exec, "1"),
+        |exec| last_typed_at(exec, "2"),
         10,
     );
 }
@@ -1054,6 +1054,6 @@ fn needs_you_waits_for_answer_focus_before_typing_deny() {
         Step::NeedsYou,
     );
     assert_passes(&exec, "needs-you");
-    assert!(last_typed_at(&exec, "1") > last_typed_at(&exec, "a") + Duration::from_millis(300));
+    assert!(last_typed_at(&exec, "2") > last_typed_at(&exec, "a") + Duration::from_millis(300));
     assert_one_close_tab(&exec);
 }

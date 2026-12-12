@@ -2,6 +2,40 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-12 — Check user references before expanding uploaded file labels
+
+**Evidence.** The live file drop produced a label for a plain text file, then
+submission refused it as a credential. The [attachment tests](../../crates/talaria-app/tests/integration/attachments_service.rs)
+reproduce the refusal for immediate and held prompts and check that typing or
+pasting the same storage path is still refused.
+
+**Mechanism.** Hermes can store a successful upload inside its protected home.
+Only an accepted upload creates a file chip in the [attachment handler](../../crates/talaria-app/src/attachments.rs).
+Checking the final request treated that chip's reference as user input.
+The handler now checks the visible draft and the text with paste labels expanded
+before substituting uploaded references. A held prompt keeps that user text so
+the [session open handler](../../crates/talaria-app/src/app.rs) can repeat both
+checks with the gateway's workspace and home.
+
+**Generalizable rule.** Keep the origin of each reference available until the
+last permission check. A storage directory alone cannot establish who supplied a path.
+
+## 2026-12-12 — Prove interruption across streaming frames
+
+**Evidence.** The live count reached 2,000 after a single Escape. With the same prompt,
+two taps stopped the count early and the session answered a fresh prompt. The
+[smoke check](../../tools/smoke/src/steps.rs) verifies progress before the taps and
+checks that output settles afterward.
+
+**Mechanism.** The [terminal client](../../crates/talaria-cli/src/run.rs) caps the live
+tail at 15 rows. The [scrollback notice](../../crates/talaria-tui/src/live.rs) takes one
+of those rows when the tail is clipped. Counting distinct numbers across frames lets
+the harness observe 15 values while the reply is still streaming. The
+[interrupt key](../../docs/keybindings.md) requires a second press within two seconds.
+
+**Generalizable rule.** Measure progress across frames and exercise the same confirmation
+sequence a user needs to stop an active turn.
+
 ## 2026-12-12 — Reading approval focus must preserve the last rendered frame
 
 **Evidence.** The [seat file resize test](../../crates/talaria-app/tests/herdr_seat_sidecar.rs)

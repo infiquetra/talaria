@@ -259,9 +259,11 @@ fn after(text: &str, needle: &str) -> String {
     lines_after_last(text, needle).join("\n")
 }
 fn command_echo(line: &str, command: &str) -> bool {
-    normalised(line)
-        .first()
-        .is_some_and(|line| line == command || line.strip_prefix(USER_LINE_PREFIX) == Some(command))
+    normalised(line).first().is_some_and(|line| {
+        line == command
+            || line.strip_prefix(USER_LINE_PREFIX) == Some(command)
+            || line.strip_prefix("› ") == Some(command)
+    })
 }
 fn after_command(text: &str, command: &str) -> String {
     let lines: Vec<_> = text.lines().collect();
@@ -277,7 +279,7 @@ fn working_status(text: &str) -> bool {
         .rev()
         .find(|line| line.contains("approvals:"))
         .is_some_and(|line| {
-            line.split('│').any(|part| {
+            line.split(['│', '·']).any(|part| {
                 let part = part.trim();
                 matches!(part, "working" | "streaming" | "busy")
                     || part
@@ -425,7 +427,14 @@ impl Run2b<'_> {
                 .lines()
                 .any(|line| line.trim_start().starts_with('│') && command_echo(line, command));
             if retained {
-                self.key("ctrl+c")?;
+                // A refused slash command may stay editable. Clear just this line
+                // and wait for the empty composer before sending another command.
+                self.key("ctrl+u")?;
+                if !self.wait(3, ReadSource::Visible, crate::screen::empty_composer)? {
+                    return Err(Abort::Failed(
+                        "the refused command stayed in the composer after Ctrl+U".to_owned(),
+                    ));
+                }
             }
             Ok(())
         } else {
@@ -582,6 +591,7 @@ impl Run2b<'_> {
                         .strip_prefix('>')
                         .map_or(line.as_str(), str::trim_start);
                     row_body
+                        .trim_start_matches('★')
                         .strip_prefix(PICKER_CURRENT_ROW)
                         .is_some_and(|rest| {
                             rest.is_empty() || rest.starts_with(char::is_whitespace)
@@ -640,7 +650,7 @@ impl Run2b<'_> {
             .find(|line| line.contains("approvals:"))
             .unwrap_or_default();
         if !status
-            .split('│')
+            .split(['│', '·'])
             .any(|part| part.split_whitespace().next() == Some(self.base.cfg.model.as_str()))
         {
             return fail(
@@ -654,9 +664,14 @@ impl Run2b<'_> {
         for prompt in [FIRST_CODE, SECOND_CODE] {
             self.submit(prompt)?;
             if !self.wait(90, ReadSource::RecentUnwrapped, |text| {
-                lines_after_last(text, prompt)
-                    .iter()
-                    .any(|line| line.trim().eq_ignore_ascii_case("ok"))
+                lines_after_last(text, prompt).iter().any(|line| {
+                    let reply = line.trim();
+                    reply
+                        .strip_prefix("Hermes  ")
+                        .unwrap_or(reply)
+                        .trim()
+                        .eq_ignore_ascii_case("ok")
+                })
             })? || !self.settle(90)?
             {
                 return fail(format!(
@@ -690,9 +705,11 @@ impl Run2b<'_> {
         }
         if !self.wait(3, ReadSource::Visible, |text| {
             normalised(text).iter().any(|line| {
-                line.strip_prefix(USER_LINE_PREFIX).is_some_and(|draft| {
-                    draft.starts_with("Now remember the code word lark instead")
-                })
+                line.strip_prefix(USER_LINE_PREFIX)
+                    .or_else(|| line.strip_prefix("› "))
+                    .is_some_and(|draft| {
+                        draft.starts_with("Now remember the code word lark instead")
+                    })
             })
         })? {
             return fail("the composer does not hold the second prompt after the rewind");
@@ -950,7 +967,9 @@ impl Run2b<'_> {
             let scoped = lines_after_last(&recent, LONG_MARKER);
             let first = scoped.iter().position(|line| word(line, "FIRST"));
             let prompt = scoped.iter().position(|line| {
-                line.trim_start().starts_with(USER_LINE_PREFIX) && line.contains(QUEUE_PREVIEW)
+                let row = line.trim_start();
+                (row.starts_with(USER_LINE_PREFIX) || row.starts_with("You  "))
+                    && row.contains(QUEUE_PREVIEW)
             });
             let omega = scoped.iter().position(|line| word(line, "OMEGA"));
             if !matches!((first, prompt, omega), (Some(a), Some(b), Some(c)) if a < b && b < c) {

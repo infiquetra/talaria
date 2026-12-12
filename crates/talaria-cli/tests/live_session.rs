@@ -117,7 +117,10 @@ fn type_line(terminal: &mut Terminal, text: &str) {
 }
 
 fn lines_equal_to(text: &str, wanted: &str) -> usize {
-    text.lines().filter(|line| line.trim() == wanted).count()
+    // Wide transcripts label the first reply row and indent its continuations.
+    text.lines()
+        .filter(|line| line.strip_prefix(" Hermes  ").unwrap_or(line).trim() == wanted)
+        .count()
 }
 
 /// Wait until a line of the screen is exactly `wanted` (a reasoning line that mentions the
@@ -139,10 +142,13 @@ fn wait_for_line(terminal: &mut Terminal, wanted: &str, limit: Duration) -> bool
 fn status_working(text: &str) -> bool {
     text.lines()
         .rfind(|line| !line.trim().is_empty())
+        .filter(|line| line.contains("approvals:"))
         .into_iter()
         .flat_map(|line| line.split(['│', '·']))
         .any(|part| {
-            part.trim().split_once(' ').is_some_and(|(count, state)| {
+            // The right-aligned folder shares the last segment, after the padding.
+            let segment = part.trim().split("  ").next().unwrap_or_default();
+            segment.split_once(' ').is_some_and(|(count, state)| {
                 state == "working" && count.parse::<u64>().is_ok_and(|n| n > 0)
             })
         })
@@ -475,7 +481,11 @@ fn interrupt_and_resume_list() {
     let mut session = new_session(user_home.path(), project.path());
     assert!(session.wait_first_frame(Duration::from_secs(5)).is_some());
     type_line(&mut session, "Reply with only the word OK.");
-    assert!(wait_for_line(&mut session, "OK", ANSWER_LIMIT));
+    assert!(
+        wait_for_line(&mut session, "OK", ANSWER_LIMIT),
+        "missing initial reply before interrupt:\n{}",
+        session.screen_text()
+    );
     assert!(wait_idle(
         &mut session,
         Duration::from_secs(2),
@@ -545,7 +555,24 @@ fn interrupt_and_resume_list() {
 }
 
 #[test]
+fn reply_matching_requires_the_whole_answer() {
+    let text = " You     OK\n Hermes  OK\n Hermes  not OK\n         7731\n│ › OK │";
+    assert_eq!(lines_equal_to(text, "OK"), 1);
+    assert_eq!(lines_equal_to(text, "7731"), 1);
+    assert_eq!(lines_equal_to(" Hermes  5555\n Hermes  5555", "5555"), 2);
+}
+
+#[test]
 fn status_working_reads_status_bar_not_prose() {
+    assert!(status_working(
+        " profile fixture · approvals: manual · ctx 2%  ───── · 1 working          …/project"
+    ));
+    assert!(!status_working(" Hermes  1 working"));
+    assert!(!status_working(
+        " approvals: manual · 0 working    …/project"
+    ));
+    assert!(!status_working(" approvals: manual · 1 working directory"));
+    assert!(!status_working(" approvals: manual · ctx 1%    1 working"));
     assert!(!status_working(
         "The working directory is /tmp\n minimax-m3.1-flash │ approvals: manual │ ctx 1%"
     ));

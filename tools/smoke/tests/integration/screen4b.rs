@@ -13,6 +13,22 @@ fn screen(name: &str) -> String {
 }
 
 #[test]
+fn keyboard_only_title_keeps_the_profile_and_blocks_idle() {
+    let screen = "Keyboard only · Capabilities · profile fixture\n│ › Type a message │";
+    assert!(overlay_title_found(
+        screen,
+        CAPABILITIES_TITLE_FMT,
+        "fixture"
+    ));
+    assert!(!overlay_title_found(
+        screen,
+        CAPABILITIES_TITLE_FMT,
+        "default"
+    ));
+    assert!(!idle_screen(screen));
+}
+
+#[test]
 fn overlay_title_found_with_profile() {
     for (file, title, exact) in [
         (
@@ -229,6 +245,10 @@ fn cron_empty_text_found() {
         "No scheduled jobs in profile fixture. ctrl+n creates one."
     );
     assert!(cron_empty_found(&screen("cron-empty.txt"), "fixture"));
+    assert!(cron_empty_found(
+        "No scheduled jobs in profile fixture. Ctrl+N creates one.",
+        "fixture"
+    ));
     assert!(!cron_empty_found(&screen("cron-empty.txt"), "default"));
     assert!(!cron_empty_found(&screen("cron-browse-r1.txt"), "fixture"));
     assert!(!cron_empty_found("No scheduled jobs.", "fixture"));
@@ -280,6 +300,14 @@ fn field_state_set_or_not_set() {
 
 #[test]
 fn consent_found_with_profile() {
+    let current = "Connectors run through Nous Research's hosted tool gateway. Profile fixture: This profile has no active Nous sign-in. Continuing may create a free guest identity.\nEnter continue · Tab messaging · Esc back";
+    assert!(consent_found(current, "fixture"));
+    assert!(!consent_found(current, "default"));
+    assert!(!consent_found(
+        &current.replace("free guest identity", "account"),
+        "fixture"
+    ));
+    assert!(!consent_found(&current.replace("Esc back", ""), "fixture"));
     let text = screen("connectors-consent-r1.txt");
     assert!(consent_found(&text, "fixture"));
     assert!(!consent_found(&text, "default"));

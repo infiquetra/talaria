@@ -622,7 +622,12 @@ pub fn exec_3(
     let root = std::fs::canonicalize(temp.path()).expect("resolve the temporary folder");
     let talaria = root.join("bin").join("talaria");
     std::fs::create_dir_all(talaria.parent().expect("a parent folder")).expect("create bin folder");
-    write_executable(&talaria, "#!/bin/sh\nexit 0\n");
+    write_executable(
+        &talaria,
+        &format!(
+            "#!/bin/sh\necho '{{\"rows\":[{{\"session_id\":\"{ID3}\",\"state\":\"done\"}}],\"needs_you\":[]}}'\n"
+        ),
+    );
     let mut cfg = SmokeConfig {
         talaria,
         profile: "fixture".to_owned(),

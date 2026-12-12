@@ -174,6 +174,7 @@ fn collect_all() -> Vec<Sent> {
     }
     for shape in [
         Context::Pass,
+        Context::Retained,
         Context::HeaderMissing,
         Context::RowsMissing,
         Context::UsageMissing,
@@ -391,7 +392,7 @@ fn no_line_restores_files_or_changes_the_profile() {
         "hermes update",
         "hermes config",
     ];
-    let allowed_keys = ["shift+tab", "backtab", "esc", "enter", "ctrl+c"];
+    let allowed_keys = ["shift+tab", "backtab", "esc", "enter", "ctrl+c", "ctrl+u"];
     for sent in collected() {
         for text in texts(sent) {
             for needle in forbidden {

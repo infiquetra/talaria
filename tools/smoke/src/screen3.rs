@@ -69,7 +69,11 @@ pub fn launch_result(out: &str) -> Option<LaunchResult> {
     let value: Value = serde_json::from_str(line.trim()).ok()?;
     Some(LaunchResult {
         status: value.get("status")?.as_str()?.to_owned(),
-        session_id: value.get("session_id")?.as_str()?.to_owned(),
+        session_id: value
+            .get("session_id")?
+            .as_str()
+            .filter(|id| !id.trim().is_empty())?
+            .to_owned(),
     })
 }
 
@@ -104,22 +108,16 @@ pub fn needs_you_ids(json: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// The digit `n` of a line `<n>. deny`.
+/// The unique numbered Deny choice. A correction or a mention in a title is not a choice.
 pub fn deny_digit(visible: &str) -> Option<char> {
-    normalised(visible).iter().find_map(|line| {
-        line.match_indices(DENY_SUFFIX).find_map(|(start, suffix)| {
-            let after = &line[start + suffix.len()..];
-            if after.chars().next().is_some_and(char::is_alphanumeric) {
-                return None;
-            }
-            let mut before = line[..start].chars().rev();
-            let digit = before.next().filter(char::is_ascii_digit)?;
-            before
-                .next()
-                .is_none_or(|previous| !previous.is_alphanumeric())
-                .then_some(digit)
-        })
-    })
+    let lines = normalised(visible);
+    let mut digits = lines.iter().filter_map(|line| {
+        let choice = line.strip_prefix("› ").unwrap_or(line);
+        let digit = choice.strip_suffix(DENY_SUFFIX)?.parse::<char>().ok()?;
+        matches!(digit, '1'..='9').then_some(digit)
+    });
+    let digit = digits.next()?;
+    digits.next().is_none().then_some(digit)
 }
 
 /// The title in `Opened "<title>" in a new Herdr pane.` The tmux sentence is not a match.

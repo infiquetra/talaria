@@ -88,6 +88,8 @@ pub const PLATFORM_STATES: [&str; 12] = [
 // Connectors: opening consent explains the hosted service and names the profile.
 pub const CONNECTORS_CONSENT_FMT: &str = "Connectors run through Nous Research's hosted tool gateway. If profile <p> has no Nous sign-in, Hermes creates a free guest identity for it when you continue.";
 pub const CONNECTORS_CONSENT_HINT: &str = "enter continue · esc back";
+pub const CONNECTORS_SIGNED_OUT_FMT: &str = "Connectors run through Nous Research's hosted tool gateway. Profile <p>: This profile has no active Nous sign-in. Continuing may create a free guest identity.";
+pub const CONNECTORS_MESSAGING_HINT: &str = "enter continue · tab messaging · esc back";
 
 // Configure: requests containing secret-shaped input are refused before opening a view.
 pub const CONFIGURE_SECRET_REFUSAL: &str = "That request contains something that looks like a key or token. Talaria never sends secrets to a model. Add keys with /providers.";

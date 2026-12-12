@@ -38,6 +38,7 @@ fn skip(reason: &str) {
 struct Live {
     client: Client,
     rest: RestClient,
+    code_version: Option<String>,
 }
 
 // Errors are fixed public descriptions: discovery errors can contain private paths.
@@ -95,7 +96,11 @@ async fn connect_fixture() -> Result<Live, String> {
         .await
         .map_err(|_| "fixture handshake unavailable")?;
     let (client, _inbound) = Client::start(connection.into_parts());
-    Ok(Live { client, rest })
+    Ok(Live {
+        client,
+        rest,
+        code_version: endpoint.code_version().map(str::to_owned),
+    })
 }
 
 async fn begin() -> Option<Live> {
@@ -207,15 +212,33 @@ async fn live_reads_on_fixture() {
         .unwrap_or_else(|_| panic!("list matches the pinned contract"));
     let _: McpServersStatusResult = serde_json::from_value(status)
         .unwrap_or_else(|_| panic!("status matches the pinned contract"));
-    let deepwiki = catalogue
-        .servers
-        .iter()
-        .find(|entry| entry.name == "deepwiki")
-        .unwrap_or_else(|| panic!("the curated catalogue includes deepwiki"));
-    assert!(
-        matches!(transport_kind(&deepwiki.transport), TransportKind::Remote),
-        "deepwiki is remote"
-    );
+    if catalogue.servers.is_empty() {
+        // Hermes 1.0 retired the bundled catalogue but kept the typed response.
+        assert!(
+            hermes_contract::pinned::version_skip_reason(live.code_version.as_deref(), (1, 0, 0))
+                .is_none(),
+            "earlier Hermes releases must return the curated catalogue"
+        );
+    } else {
+        for server in &catalogue.servers {
+            assert!(!server.name.trim().is_empty(), "catalogue entry has a name");
+            assert!(
+                matches!(
+                    transport_kind(&server.transport),
+                    TransportKind::Remote | TransportKind::Local
+                ),
+                "catalogue entry has a known transport"
+            );
+        }
+        assert!(
+            catalogue
+                .servers
+                .iter()
+                .any(|server| server.name == "deepwiki"
+                    && matches!(transport_kind(&server.transport), TransportKind::Remote)),
+            "the curated catalogue includes remote deepwiki"
+        );
+    }
     live.client.close().await;
     println!("LIVE_MCP_RESULT: PASSED");
 }

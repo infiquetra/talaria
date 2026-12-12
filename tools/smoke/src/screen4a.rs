@@ -55,19 +55,29 @@ pub fn settings_title_found(text: &str, profile: &str) -> bool {
 pub fn settings_categories(text: &str) -> Vec<String> {
     lines(text)
         .iter()
-        .flat_map(|line| {
-            line.split_whitespace()
-                .filter(|word| SETTINGS_CATEGORIES.contains(word))
-                .map(str::to_owned)
-                .collect::<Vec<_>>()
+        .filter_map(|line| {
+            let category = line
+                .trim_start_matches(['>', '›', ' '])
+                .split_whitespace()
+                .next()?;
+            SETTINGS_CATEGORIES
+                .iter()
+                .find(|name| name.eq_ignore_ascii_case(category))
+                .map(|name| (*name).to_owned())
         })
         .collect()
 }
 
 pub fn setting_row(text: &str, key: &str) -> Option<SettingRow> {
-    lines(text).iter().find_map(|line| {
+    let label = key.replace('_', " ").replace('.', " › ");
+    plain(text).lines().find_map(|line| {
+        // The settings table sits between the category rail and the inspector.
+        let line = line.split('│').nth(1).unwrap_or(line);
         let parts = columns(line);
-        let index = parts.iter().position(|part| *part == key)?;
+        let index = parts.iter().position(|part| {
+            let name = part.strip_prefix("› ").unwrap_or(part);
+            name == key || name.eq_ignore_ascii_case(&label)
+        })?;
         let value = parts.get(index + 1)?;
         Some(SettingRow {
             key: key.to_owned(),
@@ -262,12 +272,5 @@ pub fn idle_screen(text: &str) -> bool {
     ]
     .iter()
     .all(|title| !text.contains(title));
-    no_overlay
-        && normalised(&text).iter().any(|line| {
-            let trimmed = line.trim();
-            trimmed == ">"
-                || (trimmed.starts_with("> Type a message.")
-                    && "> Type a message. Enter sends, Shift+Enter adds a line."
-                        .starts_with(trimmed))
-        })
+    no_overlay && !text.contains("∴ thinking") && crate::screen::empty_composer(&text)
 }

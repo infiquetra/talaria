@@ -61,7 +61,7 @@ const K_SHELL: &[&str] = &["enter", "enter"];
 const K_PAGER: &[&str] = &["ctrl+o", "enter", "enter", "q"];
 const K_HISTORY: &[&str] = &["ctrl+r", "enter", "ctrl+c"];
 const K_EDITOR: &[&str] = &["ctrl+g", "ctrl+c"];
-const K_PANE_STATE: &[&str] = &["esc"];
+const K_PANE_STATE: &[&str] = &["esc", "esc"];
 const K_CHECKLIST: &[&str] = &["ctrl+t", "ctrl+t"];
 const K_RESUME_PAGER: &[&str] = &["ctrl+o", "enter", "q"];
 const K_TMUX: &[&str] = &["enter", "enter", "ctrl+g", "enter", "enter"];
@@ -74,7 +74,7 @@ const TOKEN_MISSING_90: &str = "the reply token did not appear and settle within
 
 /// The no-header reason quotes the cell shape with a literal `<n>`: with no matching cell
 /// there is no exit number to print.
-const NO_HEADER: &str = "no tool cell '⏺ Shell(ls /talaria-no-such-dir)  ✗ exit <n>' appeared";
+const NO_HEADER: &str = "no tool cell '✗ Shell(ls /talaria-no-such-dir)  exit <n>' appeared";
 
 /// The pane-state skip reason names its source issue and scenario in words.
 const PANE_STATE_SKIP: &str = "herdr pane get shows no agent state for talaria; read the Herdr sidebar by hand (issue #228, pane state scenario)";
@@ -947,11 +947,11 @@ fn theme_fails_without_a_line() {
     assert_fails_with(
         &exec,
         "theme",
-        "/theme did not print its report (missing: Colours:, Motion:) within 5 s",
+        "/theme report did not print its report (missing: Colours:, Motion:) within 5 s",
     );
     let trigger = last_call_at(
         &exec,
-        |call| matches!(call, Call::Run { text, .. } if text == "/theme"),
+        |call| matches!(call, Call::Run { text, .. } if text == "/theme report"),
     );
     assert_waited(&exec, trigger, 5);
     assert_one_close_tab(&exec);

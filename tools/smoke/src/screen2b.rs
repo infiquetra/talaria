@@ -121,7 +121,9 @@ pub fn picker_state(text: &str) -> PickerState {
             && let Some((group, _)) = line.split_once(" · ")
             && !group.is_empty()
         {
-            state.groups.push(group.to_owned());
+            state
+                .groups
+                .push(group.trim_start_matches(['▾', '▸']).trim_start().to_owned());
         } else if !state.not_set_up
             && !line.starts_with(['★', '●', '>'])
             && !line.starts_with("No model matches ")
@@ -285,6 +287,11 @@ pub fn queue_indicator(text: &str) -> Option<u32> {
 /// The folder segment of the status line, if one is shown.
 pub fn folder_segment(visible: &str) -> Option<String> {
     let segments = status_segments(visible)?;
+    if segments.first()?.starts_with("profile ") {
+        // The current status bar right-aligns the folder after the key hints.
+        let (_, folder) = segments.last()?.rsplit_once("  ")?;
+        return Some(folder.trim().to_owned());
+    }
     let approvals = segments
         .iter()
         .position(|part| part.starts_with("approvals: "))?;
@@ -351,6 +358,11 @@ fn number_prefix(value: &str) -> Option<(u32, &str)> {
 
 fn status_segments(visible: &str) -> Option<Vec<&str>> {
     visible.lines().rev().find_map(|line| {
+        if line.trim_start().starts_with("profile ") && line.contains(" · ") {
+            let parts: Vec<_> = line.split(" · ").map(str::trim).collect();
+            return (parts.len() >= 3 && parts.iter().any(|part| part.starts_with("approvals: ")))
+                .then_some(parts);
+        }
         let segments: Vec<_> = line.split('│').map(str::trim).collect();
         (segments.len() >= 3
             && !segments[0].is_empty()

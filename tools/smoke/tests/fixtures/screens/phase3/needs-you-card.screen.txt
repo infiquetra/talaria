@@ -1,4 +1,8 @@
 NEEDS YOU (1)
 approval: rm -rf ./talaria-smoke-probe
-› 1. deny
+── peek ──
+Approval needed
+$ rm -rf ./talaria-smoke-probe
+› 1. Allow once
+  2. Deny
 Esc back to list

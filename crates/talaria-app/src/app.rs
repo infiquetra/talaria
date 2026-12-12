@@ -1242,7 +1242,7 @@ pub struct AppState {
     submitted_attachments: BTreeMap<String, (RowKey, SubmittedAttachments)>,
     /// Original input, before removing the command prefix or expanding paste labels.
     side_drafts: BTreeMap<(RowKey, talaria_core::side::RequestId), SubmittedAttachments>,
-    held_attachments: VecDeque<SubmittedAttachments>,
+    held_attachments: VecDeque<HeldAttachments>,
     failed_attachments: VecDeque<(RowKey, SubmittedAttachments, bool)>,
     /// The fleet service of an interactive launch, once the first frame is drawn.
     fleet_service: Option<crate::fleet::FleetHandle>,
@@ -1297,6 +1297,12 @@ struct SidecarReportKey {
     decision: Option<talaria_core::seat_status::SeatDecision>,
     revision: Option<i64>,
     masked_token: Option<String>,
+}
+
+struct HeldAttachments {
+    payload: SubmittedAttachments,
+    /// User text with pastes expanded, if different from the visible draft.
+    pasted: Option<String>,
 }
 
 struct SubmittedAttachments {
@@ -12940,13 +12946,16 @@ fn submit_prose_with_policy(state: &mut AppState, text: String, literal: bool) -
                 state
                     .attachments
                     .set_workspace(active_attachment_workspace(state));
-                match state.attachments.on_submit(&text) {
-                    Ok(expanded) => {
+                match state.attachments.prepare_submission(&text) {
+                    Ok((expanded, pasted)) => {
                         let media = state.attachments.chips.take_draft_payloads(&text);
-                        state.held_attachments.push_back(SubmittedAttachments {
-                            expanded,
-                            media,
-                            literal,
+                        state.held_attachments.push_back(HeldAttachments {
+                            payload: SubmittedAttachments {
+                                expanded,
+                                media,
+                                literal,
+                            },
+                            pasted,
                         });
                         clear_submitted_draft(state);
                         Vec::new()
@@ -14852,21 +14861,24 @@ fn opened_session(
         .set_workspace(active_attachment_workspace(state));
     while let Some(text) = state.held.pop_front() {
         // The gateway's homes and the session workspace may have been unknown at submission.
-        let held_payload = state
+        let held = state
             .held_attachments
-            .pop_front_if(|payload| payload.expanded.display == text);
-        let request = held_payload
-            .as_ref()
-            .map_or(text.as_str(), |payload| payload.expanded.text.as_str());
-        if let Err(notice) = state
-            .attachments
-            .check_references(&text)
-            .and_then(|()| state.attachments.check_references(request))
-        {
+            .pop_front_if(|held| held.payload.expanded.display == text);
+        let checked = state.attachments.check_references(&text).and_then(|()| {
+            if let Some(pasted) = held.as_ref().and_then(|held| held.pasted.as_deref()) {
+                state.attachments.check_references(pasted)?;
+            }
+            Ok(())
+        });
+        let held_payload = held.map(|held| held.payload);
+        if let Err(notice) = checked {
             effects.push(notice_lines(&notice));
             effects.extend(return_held_prompt(state, text, held_payload));
             continue;
         }
+        let request = held_payload
+            .as_ref()
+            .map_or(text.as_str(), |payload| payload.expanded.text.as_str());
         if !held_payload.as_ref().is_some_and(|payload| payload.literal)
             && let Some(session) = state
                 .opened
