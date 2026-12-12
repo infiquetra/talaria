@@ -8,6 +8,26 @@ use talaria_core::permissions::{
 };
 
 #[test]
+fn permission_rules_is_a_view_not_a_typed_removal() {
+    let rules = parse_permissions_command("rules").expect("open the saved rules view");
+    assert_eq!(parse_permissions_command("  RuLeS  "), Ok(rules.clone()));
+    assert_ne!(rules, PermissionsCommand::Show);
+    assert_ne!(rules, PermissionsCommand::Log);
+    for args in [
+        "rules remove",
+        "rules remove 1",
+        "rules confirm",
+        "rules yes",
+    ] {
+        let usage = parse_permissions_command(args).unwrap_err();
+        assert!(
+            usage.starts_with("Usage: /permissions ") && usage.contains("rules"),
+            "{usage}"
+        );
+    }
+}
+
+#[test]
 fn parse_every_form_and_usage() {
     assert_eq!(parse_permissions_command(""), Ok(PermissionsCommand::Show));
     assert_eq!(
