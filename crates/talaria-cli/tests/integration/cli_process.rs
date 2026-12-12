@@ -546,20 +546,26 @@ fn startup_shortcuts_survive_a_catalog_warning_until_the_first_message() {
         .spawn();
     let limit = Duration::from_secs(5);
     let warning = "Use /skill plan";
+    let provider_shortcut = "Connect a model provider";
     let check_opening = |screen: &str| {
         for label in [
             warning,
             "skill.",
+            "no provider configured",
+            "/providers",
+            provider_shortcut,
             "Resume a session",
+            "Check gateway and providers",
             "Browse workflows",
-            "Choose a model",
             "New conversation",
         ] {
             assert!(screen.contains(label), "missing {label:?}:\n{screen}");
         }
+        assert!(!screen.contains("Choose a model"), "{screen}");
     };
+    // The mock's empty model.options reply and the commands.catalog warning arrive independently.
     assert!(
-        terminal.wait_for_text(warning, limit),
+        terminal.wait_for_text(warning, limit) && terminal.wait_for_text(provider_shortcut, limit),
         "{}",
         terminal.screen_text()
     );
@@ -585,7 +591,9 @@ fn startup_shortcuts_survive_a_catalog_warning_until_the_first_message() {
     );
     let screen = terminal.screen_text();
     assert!(
-        screen.contains(warning) && !screen.contains("Browse workflows"),
+        screen.contains(warning)
+            && !screen.contains(provider_shortcut)
+            && !screen.contains("Browse workflows"),
         "{screen}"
     );
 }

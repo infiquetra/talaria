@@ -385,6 +385,7 @@ work_panel = false
 menu_bar = false
 mouse = false
 reasoning = "collapsed"
+startup_header = "full"
 [fleet]
 enabled = true
 hot_poll_ms = 2000
@@ -1047,6 +1048,7 @@ record.
 | `menu_bar` | boolean | false | true or false | false |
 | `mouse` | boolean | false | true or false | true |
 | `reasoning` | string | collapsed | collapsed, full | full |
+| `startup_header` | string | full | full, compact, off | compact |
 
 `mouse` enables wheel navigation in the transcript and workflow views. Use
 `/layout mouse` to toggle it in a running client. In a run,
@@ -1072,6 +1074,14 @@ without saving this file; scrollback already written keeps its form, while the w
 every block in the new form. Talaria never asks Hermes
 to stop sending reasoning, so the transcript view (Ctrl+O) always holds the full text. An
 invalid value produces one notice and uses `collapsed`.
+
+`startup_header` controls the density of the Adaptive Startup Cockpit shown on an empty
+conversation in both inline mode and the optional workspace. `full` renders the two-zone
+7-row cockpit when the terminal is at least 22 rows by 64 columns, stepping down to the
+compact band at 16–21 rows or 20–63 columns and hiding below 16 rows or 20 columns.
+`compact` caps the cockpit to the 2–3 row band; `off` hides it completely. An invalid value
+produces one notice and uses `full`. See [terminal views](terminal-ui.md) for what the
+cockpit shows.
 
 ### `fleet`
 

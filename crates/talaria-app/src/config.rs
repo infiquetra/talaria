@@ -271,6 +271,15 @@ pub struct ThemeConfig {
     pub colors: ColorsSetting,
 }
 
+/// Density of the startup cockpit on an empty conversation (`[ui] startup_header`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum StartupHeader {
+    #[default]
+    Full,
+    Compact,
+    Off,
+}
+
 /// Interface settings from `[ui]`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UiConfig {
@@ -285,6 +294,8 @@ pub struct UiConfig {
     pub reasoning: talaria_core::layout::ReasoningDisplay,
     /// Reduced motion. The default is false.
     pub reduced_motion: bool,
+    /// Density of the startup cockpit on an empty conversation. The default is full.
+    pub startup_header: StartupHeader,
 }
 
 /// A configuration plus the notices produced while reading it.
@@ -360,6 +371,7 @@ impl Default for Config {
                 mouse: false,
                 reasoning: talaria_core::layout::ReasoningDisplay::Collapsed,
                 reduced_motion: false,
+                startup_header: StartupHeader::Full,
             },
             composer: ComposerConfig::default(),
             fleet: crate::fleet::FleetConfig::default(),
@@ -904,6 +916,15 @@ fn read_ui(section: &Table, notices: &mut Vec<String>) -> UiConfig {
                 None => {
                     notices.push("[ui] reduced_motion must be true or false; using false.".into());
                 }
+            },
+            "startup_header" => match value.as_str() {
+                Some("full") => ui.startup_header = StartupHeader::Full,
+                Some("compact") => ui.startup_header = StartupHeader::Compact,
+                Some("off") => ui.startup_header = StartupHeader::Off,
+                _ => notices.push(
+                    "[ui] startup_header must be \"full\", \"compact\" or \"off\"; using \"full\"."
+                        .into(),
+                ),
             },
             _ => notices.push(unknown_setting("ui", name)),
         }
@@ -1635,6 +1656,43 @@ mod tests {
             assert!(!notice.contains("alice"), "{notice}");
             assert!(!notice.contains("private-key"), "{notice}");
             assert!(!notice.contains("BAD_REMOTE"), "{notice}");
+        }
+    }
+
+    #[test]
+    fn startup_header_parses_all_values_and_defaults_to_full() {
+        let default = super::parse("");
+        assert_eq!(default.config.ui.startup_header, super::StartupHeader::Full);
+        assert!(default.notices.is_empty());
+
+        for (raw, expected) in [
+            ("full", super::StartupHeader::Full),
+            ("compact", super::StartupHeader::Compact),
+            ("off", super::StartupHeader::Off),
+        ] {
+            let loaded = super::parse(&format!("[ui]\nstartup_header = \"{raw}\"\n"));
+            assert!(loaded.notices.is_empty(), "{raw}: {:?}", loaded.notices);
+            assert_eq!(loaded.config.ui.startup_header, expected);
+        }
+    }
+
+    #[test]
+    fn startup_header_invalid_value_falls_back_to_full_with_plain_notice() {
+        for input in [
+            "[ui]\nstartup_header = \"minimal\"\n",
+            "[ui]\nstartup_header = 42\n",
+            "[ui]\nstartup_header = true\n",
+        ] {
+            let loaded = super::parse(input);
+            assert_eq!(loaded.config.ui.startup_header, super::StartupHeader::Full);
+            assert_eq!(
+                loaded.notices,
+                vec![
+                    "[ui] startup_header must be \"full\", \"compact\" or \"off\"; using \"full\"."
+                        .to_string()
+                ]
+            );
+            assert!(!loaded.notices[0].contains("minimal"));
         }
     }
 }

@@ -503,6 +503,7 @@ pub struct TuiScreen<W: io::Write = Stdout> {
     history: PromptHistory,
     search: Option<HistorySearch>,
     config: config::Config,
+    remote_name: Option<String>,
     folder: std::path::PathBuf,
     pane: PaneReport,
     report_session: Option<(String, String)>,
@@ -1961,6 +1962,45 @@ impl<W: io::Write> TuiScreen<W> {
                 .composer
                 .vim_mode()
                 .is_none_or(|mode| mode == VimMode::Normal)
+    }
+
+    fn startup_cockpit(&self, view: &View<'_>) -> talaria_tui::live::StartupCockpit {
+        let link = match view.link {
+            LinkView::Connecting => talaria_tui::live::CockpitLink::Connecting,
+            LinkView::Connected => talaria_tui::live::CockpitLink::Connected,
+            LinkView::Reconnecting => talaria_tui::live::CockpitLink::Reconnecting,
+            LinkView::Failed | LinkView::Closed => talaria_tui::live::CockpitLink::Disconnected,
+        };
+        let target = if view.menu_remote_gateway {
+            talaria_tui::live::CockpitTarget::Remote {
+                name: self.remote_name.clone(),
+                host: view.gateway_host.map(str::to_owned),
+            }
+        } else {
+            talaria_tui::live::CockpitTarget::Local
+        };
+        let working_dir = view
+            .folder
+            .and_then(|folder| folder.cwd.clone())
+            .or_else(|| Some(view.launch_folder.to_string_lossy().into_owned()));
+        let branch = view.folder.and_then(|folder| folder.branch.clone());
+        let (fleet_waiting, fleet_working) =
+            cockpit_fleet_counts(view.fleet_snapshot.map(|snapshot| &snapshot.counts));
+        talaria_tui::live::StartupCockpit {
+            talaria_version: Some(env!("CARGO_PKG_VERSION").to_owned()),
+            link,
+            target,
+            profile: (!view.profile.trim().is_empty()).then(|| view.profile.to_owned()),
+            hermes_version: view.gateway_version.map(str::to_owned),
+            model: view.model.map(str::to_owned),
+            effort: view.effort.map(str::to_owned),
+            working_dir,
+            home_dir: self.inputs.home_dir.clone(),
+            branch,
+            authenticated_providers: view.authenticated_providers,
+            fleet_waiting,
+            fleet_working,
+        }
     }
 
     /// No menu, panel, selector, search, card, confirmation, queue selection, list or overlay
@@ -6153,7 +6193,9 @@ impl<W: io::Write> Screen for TuiScreen<W> {
             .agent_back_offered(view)
             .then(|| self.keymap.label(Action::WorkflowAgentBack))
             .flatten();
-        let composer_focused = self.composer_gets_keys(view) && view.link == LinkView::Connected;
+        let composer_gets_keys = self.composer_gets_keys(view);
+        let cockpit = self.startup_cockpit(view);
+        let composer_focused = composer_gets_keys && view.link == LinkView::Connected;
         let no_messages = view
             .state
             .is_some_and(|state| state.cells().iter().all(Cell::is_advisory_notice));
@@ -6337,21 +6379,45 @@ impl<W: io::Write> Screen for TuiScreen<W> {
             choice
         });
         let workspace_enabled = view.layout.workspace_enabled() || view.layout.menu_transient;
-        let start = (!workspace_enabled
-            && composer_is_empty
-            && composer_focused
+        let startup_density = match self.config.ui.startup_header {
+            config::StartupHeader::Full => talaria_tui::live::StartupDensity::Full,
+            config::StartupHeader::Compact => talaria_tui::live::StartupDensity::Compact,
+            config::StartupHeader::Off => talaria_tui::live::StartupDensity::Off,
+        };
+        let empty_conversation = no_messages || self.connecting;
+        let transient_surface_open = view.palette.open
+            || mention.is_some()
+            || prompts.is_some()
+            || confirmation.is_some()
+            || choice.is_some()
+            || effort_scale.is_some()
+            || self.search.is_some();
+        let workspace_cockpit_width = view
+            .layout
+            .plan(width, self.rows)
+            .transcript_columns
+            .min(78);
+        let workspace_cockpit_visible = workspace_enabled
+            && empty_conversation
             && !turn_running
             && view.workflow_run.is_none()
             && view.workflow_agent.is_none()
-            && no_messages
-            && self.rows >= 16)
+            && !transient_surface_open
+            && startup_density.resolve(self.rows, workspace_cockpit_width)
+                != talaria_tui::live::StartupDensity::Off;
+        let start = (!workspace_enabled
+            && composer_gets_keys
+            && !turn_running
+            && view.workflow_run.is_none()
+            && view.workflow_agent.is_none()
+            && empty_conversation
+            && !transient_surface_open
+            && startup_density.resolve(self.rows, width) != talaria_tui::live::StartupDensity::Off)
             .then(|| {
-                let start = talaria_tui::live::ConversationStart::new(&self.palette);
-                if self.rows < 22 {
-                    start.compact()
-                } else {
-                    start
-                }
+                talaria_tui::live::ConversationStart::from_views(&self.theme.views)
+                    .with_density(startup_density)
+                    .with_terminal_rows(self.rows)
+                    .with_cockpit(cockpit.clone())
             });
         let panel_visible = workspace_enabled
             && talaria_tui::workspace::geometry(
@@ -6378,7 +6444,7 @@ impl<W: io::Write> Screen for TuiScreen<W> {
         if let Some(confirmation) = &confirmation {
             sections.push(confirmation);
         }
-        if self.connecting {
+        if show_connecting_footer(self.connecting, start.is_some(), workspace_cockpit_visible) {
             sections.push(&connecting);
         }
         if view.compacting_line.is_some() {
@@ -6644,12 +6710,17 @@ impl<W: io::Write> Screen for TuiScreen<W> {
             let render_workspace = &mut self.workspace_renderer;
             let style = &self.checklist_style;
             let hint = self.keymap.label(Action::ToggleTasks);
+            let workspace_header = if workspace_cockpit_visible {
+                startup_density
+            } else {
+                talaria_tui::live::StartupDensity::Off
+            };
             let mut workspace_drawn = false;
             let _ = self
                 .terminal
                 .draw_workspace_with_mouse(question_mouse, |area, buffer| {
                     workspace_drawn = true;
-                    render_workspace.draw_with_style_and_theme(
+                    render_workspace.draw_with_cockpit(
                         &workspace,
                         area,
                         buffer,
@@ -6658,6 +6729,8 @@ impl<W: io::Write> Screen for TuiScreen<W> {
                         hint,
                         None,
                         &self.theme.views,
+                        workspace_cockpit_visible.then_some(&cockpit),
+                        workspace_header,
                     );
                 });
             if workspace_drawn
@@ -7256,6 +7329,7 @@ fn run_selected(
     };
     let home = hermes_client::default_home();
     let launch_id = new_launch_id();
+    let remote_name = remote.as_ref().map(|(cfg, _)| cfg.name.as_str().to_owned());
     let remote_host = remote.as_ref().and_then(|(cfg, _)| {
         let host = cfg.base_url.host_str()?;
         Some(match cfg.base_url.port() {
@@ -7333,6 +7407,7 @@ fn run_selected(
         ConnectionSetup {
             setup,
             remote_audio,
+            remote_name,
         },
         keymap,
         status,
@@ -7362,6 +7437,7 @@ struct ThemeSettings {
 struct ConnectionSetup {
     setup: RunSetup,
     remote_audio: Option<hermes_client::audio_api::AudioRelay>,
+    remote_name: Option<String>,
 }
 
 /// Acquire the terminal, run the loop, restore. The guard drops before the caller prints.
@@ -7377,6 +7453,7 @@ fn session(
     let ConnectionSetup {
         setup,
         remote_audio,
+        remote_name,
     } = connection;
     let attachment_rule = CollapseRule {
         lines: config.composer.paste_collapse_lines,
@@ -7463,6 +7540,7 @@ fn session(
         search: None,
         folder: launch.folder.clone(),
         config,
+        remote_name,
         pane: PaneReport {
             state: PaneState::Idle,
             message: None,
@@ -7641,6 +7719,23 @@ fn should_record_submission(text: &str, has_session: bool) -> bool {
             _ => true,
         },
     }
+}
+
+fn cockpit_fleet_counts(counts: Option<&talaria_core::fleet::FleetCounts>) -> (u32, u32) {
+    counts.map_or((0, 0), |counts| {
+        (
+            u32::try_from(counts.needs_you).unwrap_or(u32::MAX),
+            u32::try_from(counts.working).unwrap_or(u32::MAX),
+        )
+    })
+}
+
+fn show_connecting_footer(
+    connecting: bool,
+    inline_cockpit_visible: bool,
+    workspace_cockpit_visible: bool,
+) -> bool {
+    connecting && !inline_cockpit_visible && !workspace_cockpit_visible
 }
 
 #[cfg(test)]
@@ -9320,6 +9415,26 @@ mod tests {
     }
 
     #[test]
+    fn cockpit_fleet_counts_uses_background_waiting_sessions_not_request_items() {
+        let counts = talaria_core::fleet::FleetCounts {
+            needs_you: 1,
+            needs_you_items: 4,
+            working: 2,
+            ..Default::default()
+        };
+        assert_eq!(super::cockpit_fleet_counts(Some(&counts)), (1, 2));
+        assert_eq!(super::cockpit_fleet_counts(None), (0, 0));
+    }
+
+    #[test]
+    fn connecting_footer_is_suppressed_when_inline_or_workspace_cockpit_is_visible() {
+        assert!(!super::show_connecting_footer(true, true, false));
+        assert!(!super::show_connecting_footer(true, false, true));
+        assert!(super::show_connecting_footer(true, false, false));
+        assert!(!super::show_connecting_footer(false, false, false));
+    }
+
+    #[test]
     fn permissions_log_stays_out_of_flight_events_cast_and_workspace_redraw() {
         use std::sync::Mutex;
         use talaria_app::app::{AppEffect, Screen};
@@ -9408,6 +9523,7 @@ mod tests {
             search: None,
             folder: history_dir.path().to_path_buf(),
             config: Config::default(),
+            remote_name: None,
             pane: super::PaneReport {
                 state: super::PaneState::Idle,
                 message: None,
@@ -9762,6 +9878,7 @@ mod tests {
             search: None,
             folder: history_dir.path().to_path_buf(),
             config: Config::default(),
+            remote_name: None,
             pane: super::PaneReport {
                 state: super::PaneState::Idle,
                 message: None,

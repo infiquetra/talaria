@@ -218,6 +218,8 @@ mod settings_render;
 mod shared_text_seam;
 #[path = "integration/side_render.rs"]
 mod side_render;
+#[path = "integration/startup_cockpit.rs"]
+mod startup_cockpit;
 #[path = "integration/status_approvals.rs"]
 mod status_approvals;
 #[path = "integration/status_command.rs"]

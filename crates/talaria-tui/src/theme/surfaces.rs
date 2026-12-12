@@ -60,6 +60,7 @@ pub mod tokens {
     pub const STATUS_MUTED: Token = Token("status.muted");
     pub const STATUS_SEPARATOR: Token = Token("status.separator");
     pub const STATUS_ACCENT: Token = Token("status.accent");
+    pub const STATUS_MODEL: Token = Token("status.model");
     pub const STATUS_SUCCESS: Token = Token("status.success");
     pub const STATUS_WARNING: Token = Token("status.warning");
     pub const STATUS_ERROR: Token = Token("status.error");
