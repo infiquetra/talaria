@@ -148,6 +148,10 @@ mod model_picker_render;
 mod model_roles_render;
 #[path = "integration/no_blink.rs"]
 mod no_blink;
+#[path = "integration/osc133_scrollback.rs"]
+mod osc133_scrollback;
+#[path = "integration/osc9_progress.rs"]
+mod osc9_progress;
 #[path = "integration/overlay.rs"]
 mod overlay;
 #[path = "integration/overlay_cursor.rs"]

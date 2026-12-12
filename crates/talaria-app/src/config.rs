@@ -117,6 +117,35 @@ pub struct Config {
     pub voice: VoiceConfig,
     /// Target Hermes binary, home directory, or default remote from `[hermes]`.
     pub hermes: HermesConfig,
+    /// Terminal protocol and input settings from `[terminal]`.
+    pub terminal: TerminalConfig,
+}
+
+/// When the composer applies paste-burst timing heuristics (`[terminal] paste_burst`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PasteBurstSetting {
+    #[default]
+    Auto,
+    Always,
+    Off,
+}
+
+/// Terminal integration settings from `[terminal]`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TerminalConfig {
+    /// When to apply the paste-burst heuristic (`"auto"`, `"always"`, or `"off"`).
+    pub paste_burst: PasteBurstSetting,
+    /// Whether to emit `OSC 133` semantic prompt/output zone markers in inline scrollback.
+    pub semantic_prompts: bool,
+}
+
+impl Default for TerminalConfig {
+    fn default() -> Self {
+        Self {
+            paste_burst: PasteBurstSetting::Auto,
+            semantic_prompts: true,
+        }
+    }
 }
 
 /// Hermes target settings from `[hermes]`.
@@ -381,6 +410,7 @@ impl Default for Config {
             configure: None,
             voice: VoiceConfig::default(),
             hermes: HermesConfig::default(),
+            terminal: TerminalConfig::default(),
         }
     }
 }
@@ -447,6 +477,7 @@ fn parse_with_home(text: &str, home: Option<&Path>) -> LoadedConfig {
         "configure",
         "voice",
         "hermes",
+        "terminal",
     ] {
         let Some(value) = table.get(name) else {
             continue;
@@ -472,6 +503,7 @@ fn parse_with_home(text: &str, home: Option<&Path>) -> LoadedConfig {
             "configure" => config.configure = read_configure(section, &mut notices),
             "voice" => config.voice = read_voice(section, &mut notices),
             "hermes" => config.hermes = read_hermes(section, home, &mut notices),
+            "terminal" => config.terminal = read_terminal(section, &mut notices),
             _ => read_comforts(name, section, &mut config, &mut notices),
         }
     }
@@ -496,6 +528,7 @@ fn parse_with_home(text: &str, home: Option<&Path>) -> LoadedConfig {
                 | "configure"
                 | "voice"
                 | "hermes"
+                | "terminal"
         ) {
             continue;
         }
@@ -930,6 +963,31 @@ fn read_ui(section: &Table, notices: &mut Vec<String>) -> UiConfig {
         }
     }
     ui
+}
+
+fn read_terminal(section: &Table, notices: &mut Vec<String>) -> TerminalConfig {
+    let mut terminal = Config::default().terminal;
+    for (name, value) in section {
+        match name.as_str() {
+            "paste_burst" => match value.as_str() {
+                Some("auto") => terminal.paste_burst = PasteBurstSetting::Auto,
+                Some("always") => terminal.paste_burst = PasteBurstSetting::Always,
+                Some("off") => terminal.paste_burst = PasteBurstSetting::Off,
+                _ => notices.push(
+                    "[terminal] paste_burst must be \"auto\", \"always\" or \"off\"; using \"auto\"."
+                        .into(),
+                ),
+            },
+            "semantic_prompts" => match value.as_bool() {
+                Some(enabled) => terminal.semantic_prompts = enabled,
+                None => notices.push(
+                    "[terminal] semantic_prompts must be true or false; using true.".into(),
+                ),
+            },
+            _ => notices.push(unknown_setting("terminal", name)),
+        }
+    }
+    terminal
 }
 
 fn read_composer(section: &Table, notices: &mut Vec<String>) -> ComposerConfig {
@@ -1694,5 +1752,64 @@ mod tests {
             );
             assert!(!loaded.notices[0].contains("minimal"));
         }
+    }
+
+    #[test]
+    fn terminal_settings_parse_all_values_and_defaults() {
+        let default = super::parse("");
+        assert_eq!(default.config.terminal, super::TerminalConfig::default());
+        assert_eq!(
+            default.config.terminal.paste_burst,
+            super::PasteBurstSetting::Auto
+        );
+        assert!(default.config.terminal.semantic_prompts);
+        assert!(default.notices.is_empty());
+
+        for (raw, expected) in [
+            ("auto", super::PasteBurstSetting::Auto),
+            ("always", super::PasteBurstSetting::Always),
+            ("off", super::PasteBurstSetting::Off),
+        ] {
+            let loaded = super::parse(&format!(
+                "[terminal]\npaste_burst = \"{raw}\"\nsemantic_prompts = false\n"
+            ));
+            assert!(loaded.notices.is_empty(), "{raw}: {:?}", loaded.notices);
+            assert_eq!(loaded.config.terminal.paste_burst, expected);
+            assert!(!loaded.config.terminal.semantic_prompts);
+        }
+    }
+
+    #[test]
+    fn terminal_invalid_values_and_unknown_keys_fall_back_with_plain_notices() {
+        let loaded = super::parse(
+            "[terminal]\npaste_burst = \"fast\"\nsemantic_prompts = \"yes\"\nextra = true\n",
+        );
+        assert_eq!(loaded.config.terminal, super::TerminalConfig::default());
+        assert_eq!(loaded.notices.len(), 3, "{:?}", loaded.notices);
+        assert!(
+            loaded
+                .notices
+                .iter()
+                .any(|notice| notice.contains("[terminal] paste_burst"))
+        );
+        assert!(
+            loaded
+                .notices
+                .iter()
+                .any(|notice| notice.contains("[terminal] semantic_prompts"))
+        );
+        assert!(
+            loaded
+                .notices
+                .iter()
+                .any(|notice| notice.contains("terminal.extra"))
+        );
+
+        let non_table = super::parse("terminal = false\n");
+        assert_eq!(non_table.config.terminal, super::TerminalConfig::default());
+        assert_eq!(
+            non_table.notices,
+            vec!["terminal in ~/.talaria/config.toml must be a table; using the defaults for it."]
+        );
     }
 }

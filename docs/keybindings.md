@@ -94,6 +94,8 @@ change the help key, set `focus_help` in the keymap.
 | Voice record | Alt+R | Start or stop push-to-talk; in fleet view, record for the selected row and press Enter to send. | `voice_record` |
 | Toggle Vim editing | none | Turn Vim editing on or off in the composer. | `toggle_vim` |
 
+When the terminal confirms both Kitty keyboard disambiguation (`CSI u`) and bracketed paste at startup, fast typing and immediate `Enter` bypass the legacy paste-burst fallback by default (`[terminal] paste_burst = "auto"`). See [configuration](configuration.md#terminal) to force the heuristic on (`"always"`) or off (`"off"`).
+
 ## Menu keys
 
 | Action | Default keys | What it does | Config name |

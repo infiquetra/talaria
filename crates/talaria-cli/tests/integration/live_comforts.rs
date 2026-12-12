@@ -26,6 +26,54 @@ const RM_ASK: &str =
     "Run this exact shell command and then tell me its exit code: rm -rf .pytest_cache";
 const TURN_LIMIT: Duration = Duration::from_secs(120);
 
+#[test]
+fn editor_return_resumes_paused_output_and_keeps_the_saved_draft_unsent() {
+    let home = tempfile::tempdir().unwrap();
+    let config = home.path().join(".talaria");
+    std::fs::create_dir_all(&config).unwrap();
+    let script = home.path().join("editor.py");
+    std::fs::write(
+        &script,
+        r#"import os, sys, termios
+from pathlib import Path
+file = Path(sys.argv[1])
+assert file.read_text().strip() == "beforeedit"
+file.write_text("savedafteredit")
+os.set_blocking(1, False)
+termios.tcflow(1, termios.TCOOFF)
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        config.join("config.toml"),
+        format!(
+            "[fleet]\nenabled = false\n[editor]\ncommand = 'python3 \"{}\"'\n",
+            script.display()
+        ),
+    )
+    .unwrap();
+    let gateway = crate::mock_gateway::StandaloneGateway::start(home.path());
+    let mut terminal = Launch::new(home.path())
+        .args(&["--no-ensure"])
+        .size(26, 100)
+        .answer_queries()
+        .spawn();
+    let wait = Duration::from_secs(5);
+    gateway.wait_request("session.create", 0, wait).unwrap();
+    terminal.type_keys("beforeedit");
+    assert!(terminal.wait_for_text("beforeedit", wait));
+    terminal.type_keys("\x07");
+    assert!(
+        terminal.wait_for_text("savedafteredit", wait),
+        "editor return lost the draft (exited={})",
+        terminal.exited()
+    );
+    assert!(!terminal.exited());
+    assert!(gateway.requests("prompt.submit").is_empty());
+    terminal.type_keys("!");
+    assert!(terminal.wait_for_text("savedafteredit!", wait));
+}
+
 fn hermes_home() -> PathBuf {
     std::env::var_os("HERMES_HOME")
         .map(PathBuf::from)
@@ -161,6 +209,37 @@ fn wait_idle(terminal: &mut Terminal, quiet: Duration, limit: Duration) -> bool 
     false
 }
 
+/// Locate the first OSC 9 desktop notification (`\x1b]9;...`), ignoring `OSC 9;4;...` tab progress.
+fn find_desktop_notification(bytes: &[u8]) -> Option<usize> {
+    bytes.windows(4).enumerate().find_map(|(index, window)| {
+        (window == [0x1b, b']', b'9', b';'] && !bytes[index + 4..].starts_with(b"4;"))
+            .then_some(index)
+    })
+}
+
+/// Locate the first standalone BEL (`0x07`) outside OSC sequences (`\x1b]...\x07`).
+fn find_standalone_bell(bytes: &[u8]) -> Option<usize> {
+    let mut index = 0;
+    let mut in_osc = false;
+    while index < bytes.len() {
+        if in_osc {
+            if bytes[index] == 0x07 {
+                in_osc = false;
+            } else if bytes[index] == 0x1b && bytes.get(index + 1) == Some(&b'\\') {
+                in_osc = false;
+                index += 1;
+            }
+        } else if bytes[index] == 0x1b && bytes.get(index + 1) == Some(&b']') {
+            in_osc = true;
+            index += 1;
+        } else if bytes[index] == 0x07 {
+            return Some(index);
+        }
+        index += 1;
+    }
+    None
+}
+
 #[ignore = "needs a running gateway"]
 #[test]
 fn live_alerts_and_herdr_state() {
@@ -232,9 +311,7 @@ fn live_alerts_and_herdr_state() {
     assert!(wait_idle(&mut terminal, Duration::from_secs(2), TURN_LIMIT));
     let first_turn_bytes = terminal.raw_output().len();
     assert!(
-        !terminal.raw_output()[..first_turn_bytes]
-            .windows(4)
-            .any(|window| window == [0x1b, b']', b'9', b';']),
+        find_desktop_notification(&terminal.raw_output()[..first_turn_bytes]).is_none(),
         "no desktop notification during the short first turn"
     );
 
@@ -250,10 +327,8 @@ fn live_alerts_and_herdr_state() {
     assert!(wait_idle(&mut terminal, Duration::from_secs(2), TURN_LIMIT));
     let raw = terminal.raw_output();
     let second = &raw[first_turn_bytes..];
-    let bell = second.iter().position(|byte| *byte == 0x07);
-    let osc = second
-        .windows(4)
-        .position(|window| window == [0x1b, b']', b'9', b';']);
+    let bell = find_standalone_bell(second);
+    let osc = find_desktop_notification(second);
     let (Some(bell), Some(osc)) = (bell, osc) else {
         panic!("a bell and a desktop notification follow the approval");
     };
@@ -272,4 +347,21 @@ fn live_alerts_and_herdr_state() {
     );
 
     println!("LIVE_COMFORTS_RESULT: PASSED");
+}
+
+#[test]
+fn desktop_notification_and_bell_detection_ignores_osc9_4_progress_and_osc_terminators() {
+    let progress_only = b"\x1b]133;A\x07> hi\x1b]133;B\x07\x1b]9;4;3\x07\x1b]133;C\x07ready\x1b]133;D;0\x07\x1b]9;4;0\x07";
+    assert_eq!(find_desktop_notification(progress_only), None);
+    assert_eq!(find_standalone_bell(progress_only), None);
+
+    let mut with_alert = progress_only.to_vec();
+    let expected_bell = with_alert.len();
+    with_alert.push(0x07);
+    let expected_osc = with_alert.len();
+    with_alert.extend_from_slice(b"\x1b]9;Talaria: needs you: approval: rm\x07");
+
+    assert_eq!(find_standalone_bell(&with_alert), Some(expected_bell));
+    assert_eq!(find_desktop_notification(&with_alert), Some(expected_osc));
+    assert!(expected_bell < expected_osc);
 }
