@@ -136,6 +136,57 @@ mod triage {
     }
 
     #[tokio::test]
+    async fn live_masked_request_without_prompt_generation_sends_only_its_own_answer() {
+        use talaria_app::prompts::MaskedTarget;
+        use talaria_core::fleet::{NeedDetail, NeedSlot, NeedSummary};
+        let mut pass = Pass::start(&[FIRST]).await;
+        let id = pass
+            .gateway
+            .server_request_with(
+                "sudo",
+                json!({"session_id":FIRST.1, "command":"echo ready"}),
+            )
+            .await;
+        let mut snapshot = triage_snapshot(&[(FIRST.row(), FIRST.2, FIRST.3)]);
+        snapshot.version = 2;
+        let item = &mut snapshot.queue[0];
+        item.id.slot = NeedSlot::Masked(id.clone());
+        item.execution_generation = None;
+        item.detail = NeedDetail::Known(NeedSummary::Sudo);
+        item.choices.clear();
+        pass.drive(AppMessage::Fleet(FleetNotice::Changed(snapshot.into())))
+            .await;
+        assert_eq!(pass.view().focus(), &Focus::List);
+        pass.next_frame().await;
+        let request = &pass.app.peek_frame.as_ref().unwrap().masked[0];
+        assert_eq!(request.id, id);
+        let target = request.target();
+        assert_eq!(pass.view().focus(), &Focus::Answer);
+        let decline = |pass: &mut Pass, target| {
+            let answer = CardAnswer::Masked {
+                row: FIRST.row(),
+                target: MaskedTarget::Live(target),
+                value: String::new(),
+            };
+            app::apply_without_screen(
+                &mut pass.app,
+                AppMessage::User(UserAction::FleetAnswer(answer)),
+            );
+        };
+        let mut stale = target.clone();
+        stale.instance_id += 1;
+        decline(&mut pass, stale);
+        assert!(pass.view().triage_armed());
+        decline(&mut pass, target.clone());
+        assert!(!pass.view().triage_armed());
+        decline(&mut pass, target);
+        pass.effects(vec![AppEffect::FleetPeek(FleetViewEffect::ClosePeek)])
+            .await;
+        assert_eq!(pass.gateway.answers_for(&id).len(), 1);
+        pass.assert_wire(&[]);
+    }
+
+    #[tokio::test]
     async fn masked_request_on_the_same_row_is_not_the_current_approval() {
         use talaria_app::prompts::MaskedTarget;
         let mut pass = Pass::start(&[FIRST, SECOND]).await;

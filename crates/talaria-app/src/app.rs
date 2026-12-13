@@ -1682,6 +1682,7 @@ impl AppState {
             acp_peek: self
                 .fleet
                 .as_ref()
+                .filter(|fleet| fleet.triage_request().is_none() || fleet.triage_armed())
                 .and_then(|fleet| fleet.peek())
                 .and_then(|(key, _)| self.acp_views.get(key)),
             voice: if self.client_voice_config.backend == "client-bridge" && opened.is_some() {
@@ -5121,7 +5122,17 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
                     {
                         return Vec::new();
                     }
-                    let mut effects = fleet_input(state, FleetViewInput::AnswerFocusEnded);
+                    // A completion identifies only the row. During triage, the queue
+                    // identifies which permission closed, even after a same-row skip.
+                    let mut effects = if state
+                        .fleet
+                        .as_ref()
+                        .is_some_and(|view| view.triage_request().is_some())
+                    {
+                        Vec::new()
+                    } else {
+                        fleet_input(state, FleetViewInput::AnswerFocusEnded)
+                    };
                     if let Err(reason) = result {
                         effects.extend(fleet_input(state, FleetViewInput::Notice(reason)));
                     }
@@ -9172,17 +9183,13 @@ fn user_action(state: &mut AppState, action: UserAction) -> Vec<AppEffect> {
             responder,
             tool_call_id,
             option_id,
-        } => {
-            if let Some(manager) = &state.acp_manager {
-                manager.send(crate::fleet::ExternalCommand::Answer {
-                    key,
-                    responder,
-                    tool_call_id,
-                    option_id,
-                });
-            }
-            Vec::new()
-        }
+        } => match send_external_answer(state, key, responder, tool_call_id, option_id) {
+            Ok(()) => Vec::new(),
+            Err(reason) => fleet_input(
+                state,
+                talaria_core::fleet_view::FleetViewInput::Notice(reason.into()),
+            ),
+        },
         UserAction::Review(key) => review_input(state, talaria_core::review::ReviewInput::Key(key)),
         UserAction::ReviewPaste(text) => {
             review_input(state, talaria_core::review::ReviewInput::Paste(text))
@@ -21407,6 +21414,62 @@ pub(crate) fn open_fleet_view(state: &mut AppState) -> Vec<AppEffect> {
 
 const STALE_FLEET_ANSWER: &str = "That request is no longer current. No answer was sent.";
 
+fn matches_permission(
+    request: &talaria_core::fleet::acp::PermissionRequest,
+    row: &RowKey,
+    responder: &str,
+) -> bool {
+    request.responder == responder
+        && request.key.session_id == row.session_id
+        && row.profile.strip_prefix("acp:") == Some(request.key.agent_id.as_str())
+}
+
+/// Keyboard and voice must agree on the permission currently shown by this pass.
+fn send_external_answer(
+    state: &mut AppState,
+    key: RowKey,
+    responder: String,
+    tool_call_id: String,
+    option_id: String,
+) -> Result<(), &'static str> {
+    if let Some(view) = &state.fleet
+        && let Some(item) = view.triage_request()
+    {
+        let shown = state
+            .acp_views
+            .get(&key)
+            .and_then(|mapping| mapping.needs.first());
+        if !view.triage_armed()
+            || item.id.key != key
+            || !matches!(&item.id.slot, talaria_core::fleet::NeedSlot::External(id) if id == &responder)
+            || !shown.is_some_and(|request| {
+                matches_permission(request, &key, &responder)
+                    && request.tool_call_id == tool_call_id
+                    && request.options.iter().any(|option| option.id == option_id)
+            })
+        {
+            return Err(STALE_FLEET_ANSWER);
+        }
+    }
+    let command = crate::fleet::ExternalCommand::Answer {
+        key,
+        responder,
+        tool_call_id,
+        option_id,
+    };
+    if !state
+        .acp_manager
+        .as_ref()
+        .is_some_and(|manager| manager.send(command))
+    {
+        return Err("the agent is unavailable");
+    }
+    if let Some(view) = &mut state.fleet {
+        view.mark_triage_answer_sent();
+    }
+    Ok(())
+}
+
 /// Check both keyboard and voice answers at dispatch, while the owning frame is still known.
 fn accepts_fleet_answer(
     state: &AppState,
@@ -21474,19 +21537,35 @@ pub(crate) fn fleet_input(
         return Vec::new();
     };
     // The worker's row status may precede its frame. Only the frame identifies the prompt.
-    if state.peek_worker.is_some()
-        && view.triage_request().is_some()
+    if let Some(item) = view.triage_request()
         && let FleetViewInput::Peek {
+            key,
             status: PeekStatus::Open {
                 has_open_prompt, ..
             },
-            ..
         } = &mut input
+        && *key == item.id.key
     {
-        *has_open_prompt = state
-            .peek_frame
-            .as_ref()
-            .is_some_and(|frame| frame_has_request(view, frame));
+        if let talaria_core::fleet::NeedSlot::External(responder) = &item.id.slot {
+            // The external panel and its key handler both use the first permission.
+            // A skipped request may still be first in the agent's own ordering.
+            *has_open_prompt = state.acp_views.get_mut(key).is_some_and(|mapping| {
+                let Some(index) = mapping
+                    .needs
+                    .iter()
+                    .position(|request| matches_permission(request, key, responder))
+                else {
+                    return false;
+                };
+                mapping.needs.swap(0, index);
+                true
+            });
+        } else if state.peek_worker.is_some() {
+            *has_open_prompt = state
+                .peek_frame
+                .as_ref()
+                .is_some_and(|frame| frame_has_request(view, frame));
+        }
     }
     let produced = talaria_core::fleet_view::update(view, input, FLEET_PAGE);
     fleet_effects(state, produced)
@@ -21640,20 +21719,22 @@ pub(crate) fn fleet_effect(
                 let (Some(option), None) = (options.next(), options.next()) else {
                     return refuse("speak one exact permission option");
                 };
-                if let Some(manager) = &state.acp_manager {
-                    let sent = manager.send(crate::fleet::ExternalCommand::Answer {
-                        key: key.clone(),
-                        responder: request.responder.clone(),
-                        tool_call_id: request.tool_call_id.clone(),
-                        option_id: option.id.clone(),
-                    });
-                    if sent {
-                        state.client_voice_inflight.insert(key.clone());
-                        return Vec::new();
-                    }
-                    return refuse("the agent is unavailable");
+                if need.key != *key {
+                    return refuse(STALE_FLEET_ANSWER);
                 }
-                return refuse("the agent is unavailable");
+                let tool_call_id = request.tool_call_id.clone();
+                let option_id = option.id.clone();
+                if let Err(reason) = send_external_answer(
+                    state,
+                    key.clone(),
+                    responder.clone(),
+                    tool_call_id,
+                    option_id,
+                ) {
+                    return refuse(reason);
+                }
+                state.client_voice_inflight.insert(key.clone());
+                return Vec::new();
             }
             if row.is_some_and(|row| {
                 matches!(
@@ -27516,10 +27597,210 @@ fn kanban_input(state: &mut AppState, input: talaria_core::kanban::KanbanInput) 
 
 #[cfg(test)]
 mod external_fleet_route_tests {
-    use super::{AppEffect, AppState, UserAction, fleet_effect, user_action};
-    use talaria_core::fleet::RowKey;
-    use talaria_core::fleet::acp::AcpMapping;
-    use talaria_core::fleet_view::FleetViewEffect;
+    use super::{AppEffect, AppMessage, AppState, UserAction, fleet_effect, update, user_action};
+    use crate::fleet::{ExternalCommand, ExternalHandle, FleetLinkState, FleetSnapshot};
+    use talaria_core::fleet::acp::{
+        AcpMapping, AcpSessionKey, PermissionOption, PermissionRequest,
+    };
+    use talaria_core::fleet::{
+        ExternalNeed, ExternalSession, FleetBackend, FleetRegistry, NeedSlot, RowKey, RowState,
+    };
+    use talaria_core::fleet_view::{FleetAction, FleetViewEffect, FleetViewInput, Focus};
+    use tokio::sync::mpsc;
+
+    fn permissions() -> (AppState, RowKey, mpsc::UnboundedReceiver<ExternalCommand>) {
+        let key = RowKey {
+            profile: "acp:example".into(),
+            session_id: "s1".into(),
+        };
+        let mut registry = FleetRegistry::new();
+        let mut mapping = AcpMapping::default();
+        let mut needs = Vec::new();
+        for responder in ["1:7", "1:8"] {
+            needs.push(ExternalNeed {
+                slot: NeedSlot::External(responder.into()),
+                text: "Read file".into(),
+                options: vec![],
+            });
+            mapping.needs.push(PermissionRequest {
+                key: AcpSessionKey {
+                    agent_id: "example".into(),
+                    session_id: key.session_id.clone(),
+                },
+                responder: responder.into(),
+                tool_call_id: format!("tool-{responder}"),
+                tool_title: "Read file".into(),
+                options: vec![PermissionOption {
+                    id: "reject".into(),
+                    name: "Deny".into(),
+                    kind: "reject_once".into(),
+                }],
+            });
+        }
+        registry.observe_external(ExternalSession {
+            key: key.clone(),
+            backend: FleetBackend::Acp,
+            agent: "example".into(),
+            title: "Task".into(),
+            model: None,
+            activity: None,
+            state: RowState::NeedsYou,
+            outcome: None,
+            used: None,
+            size: None,
+            cost: None,
+            needs,
+            at: 1.0,
+        });
+        let mut state = AppState::new("permissions");
+        state.fleet_snapshot = Some(
+            FleetSnapshot {
+                version: registry.version(),
+                scope: crate::side_connection::SideScope::Host { profiles: vec![] },
+                link: FleetLinkState::Connected,
+                profiles: vec![],
+                rows: registry.rows().into_iter().cloned().collect(),
+                queue: registry.queue().into_iter().cloned().collect(),
+                counts: registry.counts(),
+                diagnostics: vec![],
+                as_of: 1.0,
+            }
+            .into(),
+        );
+        state.acp_views.insert(key.clone(), mapping);
+        let _ = update(&mut state, AppMessage::FleetOpenAt(key.clone()));
+        let (tx, rx) = mpsc::unbounded_channel();
+        state.acp_manager = Some(ExternalHandle::new(tx, tokio::spawn(async {})));
+        (state, key, rx)
+    }
+
+    fn answer(key: &RowKey, responder: &str, tool: &str) -> UserAction {
+        UserAction::AcpAnswer {
+            key: key.clone(),
+            responder: responder.into(),
+            tool_call_id: tool.into(),
+            option_id: "reject".into(),
+        }
+    }
+
+    #[tokio::test]
+    async fn triage_external_keyboard_checks_responder_tool_and_duplicate_sends() {
+        let (mut state, key, mut rx) = permissions();
+        for action in [
+            answer(&key, "1:8", "tool-1:8"),
+            answer(&key, "1:7", "tool-1:8"),
+        ] {
+            let _ = user_action(&mut state, action);
+            assert!(rx.try_recv().is_err());
+            assert!(
+                state
+                    .fleet
+                    .as_ref()
+                    .unwrap()
+                    .notice()
+                    .unwrap()
+                    .contains("No answer was sent")
+            );
+        }
+        assert_eq!(state.fleet.as_ref().unwrap().focus(), &Focus::Answer);
+        for _ in 0..2 {
+            let _ = user_action(&mut state, answer(&key, "1:7", "tool-1:7"));
+        }
+        assert!(
+            matches!(rx.try_recv(), Ok(ExternalCommand::Answer { responder, .. }) if responder == "1:7")
+        );
+        assert!(rx.try_recv().is_err());
+        assert!(!state.fleet.as_ref().unwrap().triage_armed());
+    }
+
+    #[tokio::test]
+    async fn triage_external_voice_and_keyboard_share_one_dispatch_per_request() {
+        let (mut state, key, mut rx) = permissions();
+        let send = |state: &mut AppState, index: usize| {
+            let need = state.fleet_snapshot.as_ref().unwrap().queue[index]
+                .id
+                .clone();
+            state.client_voice_drafts.insert(
+                key.clone(),
+                talaria_core::voice::target::RecordTarget {
+                    key: key.clone(),
+                    backend: FleetBackend::Acp,
+                    need: Some(need),
+                },
+            );
+            fleet_effect(
+                state,
+                FleetViewEffect::SendReply {
+                    key: key.clone(),
+                    text: "Deny".into(),
+                },
+            )
+        };
+        let refused = send(&mut state, 1);
+        assert!(rx.try_recv().is_err());
+        assert!(matches!(
+            refused.as_slice(),
+            [AppEffect::FleetInput(FleetViewInput::ReplyDone {
+                outcome: talaria_core::fleet_view::ReplyOutcome::Refused { .. },
+                ..
+            })]
+        ));
+        assert!(send(&mut state, 0).is_empty());
+        assert!(!state.fleet.as_ref().unwrap().triage_armed());
+        let _ = user_action(&mut state, answer(&key, "1:7", "tool-1:7"));
+        let _ = send(&mut state, 0);
+        assert!(
+            matches!(rx.try_recv(), Ok(ExternalCommand::Answer { responder, .. }) if responder == "1:7")
+        );
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn triage_external_skip_displays_the_matching_permission_and_waits_for_its_mapping() {
+        let (mut state, key, mut rx) = permissions();
+        let _ = update(
+            &mut state,
+            AppMessage::FleetView(FleetViewInput::Action(FleetAction::PageDown)),
+        );
+        let mut mapping = state.acp_views[&key].clone();
+        assert_eq!(state.view().acp_peek.unwrap().needs[0].responder, "1:8");
+        assert_eq!(state.fleet.as_ref().unwrap().focus(), &Focus::Answer);
+        // The previous command's completion only names a row, not a responder.
+        let _ = update(
+            &mut state,
+            AppMessage::AcpResult(crate::fleet::ExternalResult::Answer {
+                key: key.clone(),
+                result: Ok(()),
+            }),
+        );
+        assert!(state.fleet.as_ref().unwrap().triage_armed());
+        let session = mapping.needs[0].key.clone();
+        let mut stale = mapping.clone();
+        stale.needs.retain(|need| need.responder == "1:7");
+        let _ = update(
+            &mut state,
+            AppMessage::AcpChanged {
+                key: session.clone(),
+                view: stale,
+            },
+        );
+        assert!(!state.fleet.as_ref().unwrap().triage_armed());
+        let _ = user_action(&mut state, answer(&key, "1:7", "tool-1:7"));
+        assert!(rx.try_recv().is_err());
+        mapping.needs.reverse();
+        let _ = update(
+            &mut state,
+            AppMessage::AcpChanged {
+                key: session,
+                view: mapping,
+            },
+        );
+        assert_eq!(state.view().acp_peek.unwrap().needs[0].responder, "1:8");
+        let _ = user_action(&mut state, answer(&key, "1:8", "tool-1:8"));
+        assert!(
+            matches!(rx.try_recv(), Ok(ExternalCommand::Answer { responder, .. }) if responder == "1:8")
+        );
+    }
 
     #[test]
     fn external_actions_never_fall_through_to_the_hermes_peek_worker() {

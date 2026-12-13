@@ -357,8 +357,12 @@ impl FleetViewState {
         self.triage.as_ref().is_some_and(|pass| !pass.sent)
             && self.triage_request().is_some_and(|item| {
                 item.exact
-                    && item.execution_generation.is_some()
-                    && item.id.slot != NeedSlot::Waiting
+                    && match &item.id.slot {
+                        NeedSlot::Prompt(_) => item.execution_generation.is_some(),
+                        // Live responders carry their own identities.
+                        NeedSlot::Masked(_) | NeedSlot::External(_) => true,
+                        NeedSlot::Waiting | NeedSlot::Connection(_) => false,
+                    }
                     && self.peek().is_some_and(|(row, status)| {
                         row == &item.id.key
                             && matches!(
@@ -951,9 +955,21 @@ pub fn update(
                         return vec![FleetViewEffect::FocusAnswer];
                     }
                     if state.triage.is_some()
-                        && matches!(state.peek(), Some((_, PeekStatus::Failed { .. })))
+                        && state.focus == Focus::Answer
+                        && matches!(
+                            state.peek(),
+                            Some((
+                                _,
+                                PeekStatus::Failed { .. }
+                                    | PeekStatus::Open {
+                                        has_open_prompt: false,
+                                        ..
+                                    }
+                            ))
+                        )
                     {
                         state.focus = Focus::List;
+                        state.dirty = true;
                     }
                 }
                 Some(_) => {}

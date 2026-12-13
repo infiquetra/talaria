@@ -157,6 +157,30 @@ mod triage {
     }
 
     #[test]
+    fn only_exact_masked_and_external_requests_can_arm_without_a_prompt_generation() {
+        for (slot, exact, armed) in [
+            (NeedSlot::Prompt("prompt".into()), true, false),
+            (NeedSlot::Waiting, true, false),
+            (NeedSlot::Masked("secret".into()), false, false),
+            (NeedSlot::External("1:2".into()), false, false),
+            (NeedSlot::Masked("secret".into()), true, true),
+            (NeedSlot::External("1:2".into()), true, true),
+        ] {
+            let mut item = need("one", 1);
+            item.id.slot = slot;
+            item.exact = exact;
+            item.execution_generation = None;
+            let mut state = begin(std::slice::from_ref(&item));
+            assert_waiting(&state, &item);
+            effects_of(&mut state, ready(&item));
+            assert_eq!(state.triage_armed(), armed, "{:?}", item.id);
+            assert_eq!(state.focus() == &Focus::Answer, armed);
+            state.mark_triage_answer_sent();
+            assert!(!state.triage_armed());
+        }
+    }
+
+    #[test]
     fn refining_a_placeholder_needs_a_fresh_peek_and_detaching_cannot_undo_skip() {
         let first = need("first", 1);
         let next = need("next", 2);

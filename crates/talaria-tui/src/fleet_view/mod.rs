@@ -102,13 +102,20 @@ impl FleetInputGate {
         }
     }
 
+    /// Re-entering even the same card must carry the key that reopened it.
+    pub fn clear_focus(&mut self) {
+        self.focused = None;
+        self.carried = None;
+        self.hint = false;
+    }
+
     /// The external agent's current permission can change between two draws.
     pub fn shows_permission(&self, need: &talaria_core::fleet::acp::PermissionRequest) -> bool {
         matches!(&self.focused, Some((_, FleetCard::External { responder, tool_call_id }))
             if responder == &need.responder && tool_call_id == &need.tool_call_id)
     }
 
-    pub fn focused_row(&self) -> Option<&RowKey> {
+    fn focused_row(&self) -> Option<&RowKey> {
         self.focused.as_ref().map(|(row, _)| row)
     }
 
