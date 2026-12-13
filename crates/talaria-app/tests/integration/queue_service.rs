@@ -29,6 +29,249 @@ fn sid() -> SessionId {
     SessionId::new("local-session-1")
 }
 
+#[tokio::test]
+async fn older_gateway_refuses_hold_queue_by_name() {
+    use hermes_client::rpc::{CallError, CallOptions};
+    use serde_json::json;
+
+    let (gateway, client, _inbound) = MockGateway::start().await;
+    let params = json!({"session_id":sid().as_str(),"execution_generation":7,"hold_queue":true});
+    let reply = client
+        .call_raw("session.interrupt", params.clone(), CallOptions::default())
+        .await;
+    let Err(CallError::Rpc(error)) = reply else {
+        panic!("expected an explicit refusal, got {reply:?}");
+    };
+    assert_eq!(error.code, 4001);
+    assert_eq!(error.reason.as_deref(), Some("invalid_params"));
+    assert_eq!(
+        error.data,
+        Some(json!({"reason":"invalid_params","fields":["hold_queue"]}))
+    );
+    gateway.accept_hold_queue();
+    client
+        .call_raw("session.interrupt", params, CallOptions::default())
+        .await
+        .expect("the opt-in switch accepts the identical request");
+}
+
+/// Exercise the service with the version from real discovery and the effect from
+/// a foreground Stop. In particular, keep the structured error until execute runs.
+async fn stop_call(
+    version: &str,
+    accepts: bool,
+    replies: Vec<Behavior>,
+) -> (ExecuteOutcome, Vec<Value>) {
+    use crate::directory_drive::Rig;
+    use talaria_app::app::{AppEffect, AppMessage, AppState, UserAction, connect_and_open, update};
+    use talaria_app::launch::StartMode;
+
+    let rig = Rig::start();
+    let gateway = &rig.gateway;
+    gateway.set_gateway_version(version);
+    if accepts {
+        gateway.accept_hold_queue();
+    }
+    for reply in replies {
+        gateway.queue_behavior("session.interrupt", reply);
+    }
+    gateway.set_resume_snapshot(mock_gateway::data_snapshot("running_turn.json"));
+    let ready = connect_and_open(
+        rig.launch(StartMode::Resume(Some(sid().as_str().into()))),
+        gateway.home().into(),
+        "launch-1".into(),
+        None,
+    )
+    .await
+    .expect("open running turn");
+    let mut app = AppState::new("launch-1");
+    update(
+        &mut app,
+        AppMessage::Opened {
+            opened: ready.opened,
+            notice: None,
+        },
+    );
+    let effects = update(&mut app, AppMessage::User(UserAction::Interrupt));
+    let mut interrupts = effects.into_iter().filter_map(|effect| match effect {
+        AppEffect::Interrupt(effect) => Some(effect),
+        _ => None,
+    });
+    let stop = interrupts.next().expect("foreground interrupt");
+    assert!(interrupts.next().is_none());
+    let outcome =
+        crate::directory_drive::within(10, "interrupt", ready.service.execute(stop)).await;
+    let requests = gateway
+        .requests("session.interrupt")
+        .into_iter()
+        .map(|seen| seen.params)
+        .collect();
+    ready.connection.link.close().await;
+    (outcome, requests)
+}
+
+fn interrupt_request(hold: bool) -> Value {
+    let mut params = serde_json::json!({"session_id":sid().as_str(),"execution_generation":2});
+    if hold {
+        params["hold_queue"] = true.into();
+    }
+    params
+}
+
+#[tokio::test]
+async fn named_refusal_retries_the_same_turn_once_and_reports_sent() {
+    let (outcome, calls) = stop_call("1.0.0", false, vec![]).await;
+    assert_eq!(calls, [interrupt_request(true), interrupt_request(false)]);
+    assert_eq!(outcome, ExecuteOutcome::Sent);
+}
+
+#[tokio::test]
+async fn second_refusal_ends_the_fallback() {
+    let named = Behavior::RefuseField {
+        reason: "invalid_params".into(),
+        field: "hold_queue".into(),
+    };
+    let (outcome, calls) = stop_call("1.0.0", true, vec![named.clone(), named]).await;
+    assert_eq!(calls, [interrupt_request(true), interrupt_request(false)]);
+    assert_eq!(
+        outcome,
+        ExecuteOutcome::Refused {
+            reason: "invalid_params".into()
+        }
+    );
+}
+
+#[tokio::test]
+async fn lost_interrupt_reply_is_never_retried() {
+    let (outcome, calls) = stop_call("1.0.0", true, vec![Behavior::DropBeforeReply]).await;
+    assert_eq!(outcome, ExecuteOutcome::OutcomeUnknown);
+    assert_eq!(calls, [interrupt_request(true)]);
+}
+
+#[tokio::test]
+async fn another_refusal_code_does_not_retry_the_interrupt() {
+    let refusal = Behavior::RefuseCode {
+        reason: "unknown_method".into(),
+        code: -32601,
+    };
+    let (outcome, calls) = stop_call("1.0.0", true, vec![refusal]).await;
+    assert_eq!(
+        outcome,
+        ExecuteOutcome::Refused {
+            reason: "unknown_method".into()
+        }
+    );
+    assert_eq!(calls, [interrupt_request(true)]);
+}
+
+#[tokio::test]
+async fn unrelated_refusal_naming_the_hold_key_is_reported_once() {
+    let refusal = Behavior::RefuseField {
+        reason: "permission_denied".into(),
+        field: "hold_queue".into(),
+    };
+    let (outcome, calls) = stop_call("1.0.0", true, vec![refusal]).await;
+    assert_eq!(
+        outcome,
+        ExecuteOutcome::Refused {
+            reason: "permission_denied".into()
+        }
+    );
+    assert_eq!(calls, [interrupt_request(true)]);
+}
+
+#[tokio::test]
+async fn invalid_params_without_fields_is_reported_without_retry() {
+    let (outcome, calls) = stop_call(
+        "1.0.0",
+        true,
+        vec![Behavior::Refuse("invalid_params".into())],
+    )
+    .await;
+    assert_eq!(
+        outcome,
+        ExecuteOutcome::Refused {
+            reason: "invalid_params".into()
+        }
+    );
+    assert_eq!(calls, [interrupt_request(true)]);
+}
+
+#[tokio::test]
+async fn invalid_generation_field_is_reported_without_retry() {
+    let refusal = Behavior::RefuseField {
+        reason: "invalid_params".into(),
+        field: "execution_generation".into(),
+    };
+    let (outcome, calls) = stop_call("1.0.0", true, vec![refusal]).await;
+    assert_eq!(
+        outcome,
+        ExecuteOutcome::Refused {
+            reason: "invalid_params".into()
+        }
+    );
+    assert_eq!(calls, [interrupt_request(true)]);
+}
+
+#[tokio::test]
+async fn supported_versions_send_the_hold_key() {
+    for version in ["1.0.0", "1.1.0"] {
+        let (outcome, calls) = stop_call(version, true, vec![]).await;
+        assert_eq!(outcome, ExecuteOutcome::Sent);
+        assert_eq!(calls, [interrupt_request(true)], "{version}");
+    }
+}
+
+#[tokio::test]
+async fn older_and_unparseable_versions_omit_the_key() {
+    for version in ["0.23.1", "unparseable"] {
+        let (outcome, calls) = stop_call(version, true, vec![]).await;
+        assert_eq!(outcome, ExecuteOutcome::Sent);
+        assert_eq!(calls, [interrupt_request(false)], "{version}");
+    }
+}
+
+#[test]
+fn only_the_session_service_builds_an_interrupt_with_hold_queue() {
+    use std::path::Path;
+    fn visit(path: &Path, owners: &mut Vec<PathBuf>) {
+        for entry in std::fs::read_dir(path).unwrap() {
+            let file = entry.unwrap().path();
+            if file.is_dir() {
+                visit(&file, owners);
+            } else if file.extension().is_some_and(|ext| ext == "rs") {
+                let source = std::fs::read_to_string(&file).unwrap();
+                if (source.contains("session.interrupt") || source.contains("session_interrupt"))
+                    && source.contains("hold_queue")
+                {
+                    owners.push(file);
+                }
+            }
+        }
+    }
+    let app = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut owners = Vec::new();
+    visit(&app.join("src"), &mut owners);
+    visit(&app.join("../talaria-workflow/src"), &mut owners);
+    assert_eq!(owners, [app.join("src/sessions.rs")]);
+}
+
+#[test]
+fn only_exact_queue_resume_releases_the_hold() {
+    assert_eq!(
+        queue_command("add resume"),
+        QueueCommand::Submit("resume".into())
+    );
+    assert_eq!(
+        queue_command("resume foo"),
+        QueueCommand::Submit("resume foo".into())
+    );
+    assert_eq!(
+        queue_command("resume"),
+        QueueCommand::Intent(QueueIntent::Resume)
+    );
+}
+
 fn aid(name: &str) -> AdmissionId {
     AdmissionId(name.to_string())
 }

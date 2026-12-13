@@ -294,6 +294,8 @@ fn submit(state: &mut AppState, text: &str) -> Vec<AppEffect> {
 
 #[derive(Default)]
 struct ScreenLog {
+    queue: Option<talaria_core::queue::QueueView>,
+    generation: Option<i64>,
     lines: Vec<String>,
     cells: Vec<String>,
     draws: usize,
@@ -349,6 +351,10 @@ impl Screen for Probe {
             log.draws_after_restore += 1;
         }
         log.session = view.session_id.map(str::to_string);
+        log.queue = view
+            .state
+            .map(|state| state.queue.view(state.turn() == &TurnState::Running));
+        log.generation = view.state.and_then(SessionState::execution_generation);
         log.masked = view.masked.iter().map(|info| info.target()).collect();
     }
 
@@ -488,6 +494,19 @@ impl Rig {
         F: FnOnce(Driver) -> Fut,
         Fut: Future<Output = ()>,
     {
+        self.drive_setup(launch, self.setup(), script).await
+    }
+
+    async fn drive_setup<F, Fut>(
+        &self,
+        launch: Launch,
+        setup: RunSetup,
+        script: F,
+    ) -> (Outcome, Log)
+    where
+        F: FnOnce(Driver) -> Fut,
+        Fut: Future<Output = ()>,
+    {
         let log = Log::default();
         let mut screen = Probe { log: log.clone() };
         let (inputs, receiver) = mpsc::unbounded_channel();
@@ -495,14 +514,568 @@ impl Rig {
             inputs,
             log: log.clone(),
         };
-        let running = within(
-            90,
-            "the loop",
-            run(launch, self.setup(), &mut screen, receiver),
-        );
+        let running = within(90, "the loop", run(launch, setup, &mut screen, receiver));
         let (outcome, ()) = tokio::join!(running, script(driver));
         (outcome, log)
     }
+}
+
+const STOP_SESSION: &str = "local-session-1";
+
+fn stop_snapshot(rig: &Rig, session: &str) -> Value {
+    let mut snapshot = running_turn(&rig.folder.display().to_string());
+    snapshot["session_id"] = json!(session);
+    snapshot["stored_session_id"] = json!(session);
+    snapshot["pending"] = Value::Array(
+        (1..=2)
+            .map(|i| {
+                json!({
+                    "admission_id":format!("waiting-{i}"),"input_id":format!("input-{i}"),
+                    "text":format!("queued question {i}"),
+                    "ref":{"profile_id":"fixture","session_id":session},
+                    "authority_epoch":1,"execution_generation":null,"sequence":i,
+                    "status":"queued","outcome":null,"steering":false,"controls":["replace"]
+                })
+            })
+            .collect(),
+    );
+    snapshot
+}
+
+fn stop_rig(version: Option<&str>, accept: bool) -> Rig {
+    let rig = Rig::start();
+    if let Some(version) = version {
+        rig.gateway.set_gateway_version(version);
+    }
+    if accept {
+        rig.gateway.accept_hold_queue();
+    }
+    rig.gateway
+        .set_resume_snapshot(stop_snapshot(&rig, STOP_SESSION));
+    rig.gateway
+        .push_method_result("process.stop", json!({"killed":0,"delegations":0}));
+    rig
+}
+
+fn stop_mode() -> StartMode {
+    StartMode::Resume(Some(STOP_SESSION.into()))
+}
+
+fn turn_stop(session: &str, generation: i64, hold: bool) -> (&'static str, Value) {
+    let mut params = json!({"session_id":session,"execution_generation":generation});
+    if hold {
+        params["hold_queue"] = json!(true);
+    }
+    ("session.interrupt", params)
+}
+
+fn process_stop() -> (&'static str, Value) {
+    ("process.stop", json!({"session_id":STOP_SESSION}))
+}
+
+fn assert_stops(gateway: &MockGateway, expected: &[(&str, Value)]) {
+    let seen = gateway.seen();
+    let calls = seen
+        .iter()
+        .filter_map(|frame| {
+            let method = frame.method.as_deref()?;
+            matches!(method, "session.interrupt" | "process.stop")
+                .then(|| (method, frame.params.clone()))
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(calls, expected, "stop requests in wire order");
+}
+
+fn assert_hold_notes(log: &Log, count: usize) {
+    let screen = locked(log);
+    let notes = screen
+        .lines
+        .iter()
+        .filter(|line| {
+            let text = line.to_lowercase();
+            text.contains("queue") && text.contains("not held")
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(notes.len(), count, "{:?}", screen.lines);
+    for line in notes {
+        assert!(
+            line.starts_with("· ") && line.contains("Stop") && line.contains("connection"),
+            "{line}"
+        );
+        assert!(
+            !line.contains("refus")
+                && !line.contains("invalid_params")
+                && !line.contains(char::is_numeric),
+            "{line}"
+        );
+    }
+    assert!(
+        !screen
+            .lines
+            .iter()
+            .any(|line| line.contains("did not stop") || line.contains("invalid_params")),
+        "{:?}",
+        screen.lines
+    );
+}
+
+async fn drive_stop(rig: &Rig, action: UserAction, wait_for: &str) -> Log {
+    let (outcome, log) = rig
+        .drive(stop_mode(), |driver| async move {
+            driver.opened().await;
+            assert_eq!(locked(&driver.log).queue.as_ref().unwrap().rows.len(), 2);
+            driver.send(action);
+            rig.gateway.wait_for_request(wait_for, 0).await;
+            settle().await;
+            driver.quit();
+        })
+        .await;
+    assert_eq!(outcome.code, 0, "{}", outcome.stderr);
+    log
+}
+
+#[tokio::test]
+async fn typed_stop_retries_only_the_interrupt_after_named_refusal() {
+    let rig = stop_rig(Some("1.0.0"), false);
+    let log = drive_stop(&rig, UserAction::Submit("/stop".into()), "process.stop").await;
+    assert_stops(
+        &rig.gateway,
+        &[
+            turn_stop(STOP_SESSION, 2, true),
+            turn_stop(STOP_SESSION, 2, false),
+            process_stop(),
+        ],
+    );
+    let violations = rig.gateway.violations();
+    assert_eq!(violations.len(), 1);
+    assert_eq!(violations[0].fields, ["hold_queue"]);
+    assert_hold_notes(&log, 1);
+}
+
+#[tokio::test]
+async fn typed_stop_holds_two_prompts_and_shows_how_to_resume() {
+    let rig = stop_rig(Some("1.0.0"), true);
+    let gateway = &rig.gateway;
+    let (outcome, log) = rig
+        .drive(stop_mode(), |driver| async move {
+            driver.opened().await;
+            assert_eq!(locked(&driver.log).queue.as_ref().unwrap().rows.len(), 2);
+            driver.submit("/stop");
+            gateway.wait_for_request("process.stop", 0).await;
+            assert_stops(gateway, &[turn_stop(STOP_SESSION, 2, true), process_stop()]);
+            gateway
+                .send_event(
+                    "session.info",
+                    json!({"execution_generation":2,"running":false,"queue_held":true}),
+                )
+                .await;
+            eventually("held queue", || {
+                locked(&driver.log).queue.as_ref().is_some_and(|q| q.paused)
+            })
+            .await;
+            let queue = locked(&driver.log).queue.clone().unwrap();
+            assert_eq!(queue.rows.len(), 2);
+            assert!(queue.selected.is_none());
+            let text = talaria_tui::queue::render_preview(&queue, 80, true)
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(" ");
+            assert!(
+                text.contains("Stop") && text.contains("/queue resume"),
+                "{text}"
+            );
+            driver.quit();
+        })
+        .await;
+    assert_eq!(outcome.code, 0, "{}", outcome.stderr);
+    assert_stops(gateway, &[turn_stop(STOP_SESSION, 2, true), process_stop()]);
+    assert_hold_notes(&log, 0);
+    gateway.assert_no_violations();
+}
+
+#[tokio::test]
+async fn typed_stop_older_gateway_still_stops_and_notes_once() {
+    let rig = stop_rig(None, false);
+    let log = drive_stop(&rig, UserAction::Submit("/stop".into()), "process.stop").await;
+    assert_stops(
+        &rig.gateway,
+        &[turn_stop(STOP_SESSION, 2, false), process_stop()],
+    );
+    rig.gateway.assert_no_violations();
+    assert_hold_notes(&log, 1);
+}
+
+#[tokio::test]
+async fn typed_stop_idle_only_stops_processes() {
+    let rig = stop_rig(Some("1.0.0"), true);
+    let mut idle = stop_snapshot(&rig, STOP_SESSION);
+    idle["running"] = json!(false);
+    rig.gateway.set_resume_snapshot(idle);
+    let log = drive_stop(&rig, UserAction::Submit("/stop".into()), "process.stop").await;
+    assert_stops(&rig.gateway, &[process_stop()]);
+    assert_hold_notes(&log, 0);
+}
+
+#[tokio::test]
+async fn typed_stop_ctrl_c_holds_without_stopping_processes() {
+    let rig = stop_rig(Some("1.0.0"), true);
+    let log = drive_stop(&rig, UserAction::Interrupt, "session.interrupt").await;
+    assert_stops(&rig.gateway, &[turn_stop(STOP_SESSION, 2, true)]);
+    assert_hold_notes(&log, 0);
+}
+
+#[tokio::test]
+async fn typed_stop_note_and_fallback_memory_belong_to_the_open_session() {
+    let rig = stop_rig(Some("1.0.0"), false);
+    let gateway = &rig.gateway;
+    gateway.add_session_snapshot(stop_snapshot(&rig, "s-two"));
+    gateway.set_detached(Some(false));
+    let (outcome, log) = rig
+        .drive(stop_mode(), |driver| async move {
+            driver.opened().await;
+            driver.submit("/stop");
+            gateway.wait_for_request("process.stop", 0).await;
+            gateway.track_generation(STOP_SESSION, 3);
+            gateway
+                .send_event("message.start", json!({"execution_generation":3}))
+                .await;
+            eventually("the next turn", || {
+                locked(&driver.log).generation == Some(3)
+            })
+            .await;
+            driver.send(UserAction::Interrupt);
+            // Both requests in the fallback for the first turn must precede this one.
+            eventually("second turn interrupted", || {
+                gateway
+                    .requests("session.interrupt")
+                    .iter()
+                    .any(|frame| frame.params["execution_generation"] == 3)
+            })
+            .await;
+            settle().await;
+            driver.submit("/resume s-two");
+            eventually("new foreground session", || {
+                locked(&driver.log).session.as_deref() == Some("s-two")
+            })
+            .await;
+            assert_hold_notes(&driver.log, 1);
+            driver.send(UserAction::Interrupt);
+            eventually("new session interrupted", || {
+                gateway
+                    .requests("session.interrupt")
+                    .iter()
+                    .any(|frame| frame.params["session_id"] == "s-two")
+            })
+            .await;
+            settle().await;
+            driver.quit();
+        })
+        .await;
+    assert_eq!(outcome.code, 0, "{}", outcome.stderr);
+    assert_stops(
+        gateway,
+        &[
+            turn_stop(STOP_SESSION, 2, true),
+            turn_stop(STOP_SESSION, 2, false),
+            process_stop(),
+            turn_stop(STOP_SESSION, 3, false),
+            turn_stop("s-two", 2, true),
+            turn_stop("s-two", 2, false),
+        ],
+    );
+    assert_hold_notes(&log, 2);
+}
+
+async fn check_unavailable_hold(version: Option<&str>) {
+    use hermes_client::liveness::GatewayDial;
+    let rig = stop_rig(Some(version.unwrap_or("1.0.0")), true);
+    let gateway = &rig.gateway;
+    let launch = rig.launch(stop_mode());
+    let mut setup = rig.setup();
+    if version.is_none() {
+        let dial = GatewayDial::new(setup.home.clone(), launch.profile.clone());
+        setup.preopened = Some(
+            ConnectionService::open_with_dial(&launch, dial)
+                .await
+                .unwrap(),
+        );
+    }
+    let (outcome, log) = rig
+        .drive_setup(launch, setup, |driver| async move {
+            driver.opened().await;
+            driver.submit("/stop");
+            gateway.wait_for_request("process.stop", 0).await;
+            gateway.track_generation(STOP_SESSION, 3);
+            gateway
+                .send_event("message.start", json!({"execution_generation":3}))
+                .await;
+            eventually("the next turn", || {
+                locked(&driver.log).generation == Some(3)
+            })
+            .await;
+            driver.send(UserAction::Interrupt);
+            gateway.wait_for_request("session.interrupt", 1).await;
+            settle().await;
+            driver.quit();
+        })
+        .await;
+    assert_eq!(outcome.code, 0, "{}", outcome.stderr);
+    assert_stops(
+        gateway,
+        &[
+            turn_stop(STOP_SESSION, 2, false),
+            process_stop(),
+            turn_stop(STOP_SESSION, 3, false),
+        ],
+    );
+    assert_hold_notes(&log, 1);
+}
+
+#[tokio::test]
+async fn typed_stop_before_one_notes_once_across_both_stop_sources() {
+    check_unavailable_hold(Some("0.23.1")).await;
+}
+
+#[tokio::test]
+async fn typed_stop_unparseable_version_notes_once() {
+    check_unavailable_hold(Some("unparseable")).await;
+}
+
+#[tokio::test]
+async fn typed_stop_supplied_dial_has_no_discovered_version() {
+    check_unavailable_hold(None).await;
+}
+
+#[tokio::test]
+async fn typed_stop_processes_overlay_stops_only_processes() {
+    let rig = stop_rig(Some("1.0.0"), true);
+    let action = UserAction::Processes(talaria_core::background::ProcessesIntent::StopAll);
+    let log = drive_stop(&rig, action, "process.stop").await;
+    assert_stops(&rig.gateway, &[process_stop()]);
+    assert_hold_notes(&log, 0);
+}
+
+#[tokio::test]
+async fn typed_stop_send_now_interrupts_without_a_hold() {
+    use talaria_core::queue::{Direction, QueueIntent};
+    let rig = stop_rig(Some("1.0.0"), true);
+    let gateway = &rig.gateway;
+    let (outcome, log) = rig
+        .drive(stop_mode(), |driver| async move {
+            driver.opened().await;
+            for intent in [
+                QueueIntent::EnterSelection,
+                QueueIntent::Select(Direction::Up),
+                QueueIntent::SendNow,
+            ] {
+                driver.send(UserAction::Queue(intent));
+            }
+            gateway.wait_for_request("session.interrupt", 0).await;
+            settle().await;
+            driver.quit();
+        })
+        .await;
+    assert_eq!(outcome.code, 0, "{}", outcome.stderr);
+    assert_stops(gateway, &[turn_stop(STOP_SESSION, 2, false)]);
+    assert_hold_notes(&log, 0);
+}
+
+#[tokio::test]
+async fn typed_stop_peek_interrupts_without_a_hold() {
+    use talaria_app::peek::{PeekService, PeekTimeouts};
+    let rig = stop_rig(Some("1.0.0"), true);
+    rig.gateway
+        .add_session_snapshot(stop_snapshot(&rig, "peek-session"));
+    let mut peek = PeekService::new(
+        rig.launch(StartMode::New),
+        rig.gateway.home().into(),
+        Arc::new(crate::fake_fleet::FakeFleetSink::new()),
+        Box::new(|| "unused".into()),
+        PeekTimeouts::scaled_for_tests(),
+    );
+    peek.open(talaria_core::directory::rows::RowKey {
+        profile: "fixture".into(),
+        session_id: "peek-session".into(),
+    })
+    .await
+    .expect("peek");
+    assert!(matches!(
+        peek.stop().await,
+        talaria_core::fleet_view::StopOutcome::Stopping
+    ));
+    assert_stops(&rig.gateway, &[turn_stop("peek-session", 2, false)]);
+}
+
+#[tokio::test]
+async fn typed_stop_fleet_foreground_row_interrupts_without_a_hold() {
+    use talaria_core::fleet_view::FleetViewEffect;
+    let rig = stop_rig(Some("1.0.0"), true);
+    let ready = talaria_app::app::connect_and_open(
+        rig.launch(stop_mode()),
+        rig.gateway.home().into(),
+        LAUNCH_ID.into(),
+        None,
+    )
+    .await
+    .unwrap();
+    let mut app = AppState::new(LAUNCH_ID);
+    app.profile = "fixture".into();
+    opened_effects(&mut app, ready.opened);
+    app.set_session_service(ready.service, ready.connection.link);
+    let key = talaria_core::directory::rows::RowKey {
+        profile: app.profile.clone(),
+        session_id: STOP_SESSION.into(),
+    };
+    talaria_app::fleet_actions::execute(&mut app, FleetViewEffect::Stop(key)).await;
+    assert_stops(&rig.gateway, &[turn_stop(STOP_SESSION, 2, false)]);
+    assert_eq!(rig.gateway.requests("session.resume").len(), 1);
+}
+
+#[tokio::test]
+async fn typed_stop_workflow_agent_interrupts_without_a_hold() {
+    use talaria_app::workflow_progress::ProgressService;
+    use talaria_workflow::progress::live::{ProgressEffect, ProgressState};
+    let rig = stop_rig(Some("1.0.0"), true);
+    let ready = talaria_app::app::connect_and_open(
+        rig.launch(stop_mode()),
+        rig.gateway.home().into(),
+        LAUNCH_ID.into(),
+        None,
+    )
+    .await
+    .unwrap();
+    let (_temp, dir) = crate::replay::empty_run();
+    let mut service = ProgressService::new(dir.clone());
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    service.set_connection(Some(ready.connection.link.client()), tx);
+    let mut state = ProgressState::blank(dir.manifest());
+    service
+        .execute(
+            &mut state,
+            vec![ProgressEffect::Interrupt {
+                session_id: STOP_SESSION.into(),
+                generation: 2,
+            }],
+        )
+        .await
+        .unwrap();
+    within(10, "workflow stop reply", rx.recv()).await.unwrap();
+    assert_stops(&rig.gateway, &[turn_stop(STOP_SESSION, 2, false)]);
+}
+
+#[tokio::test]
+async fn typed_stop_settled_interrupt_key_holds_without_stopping_processes() {
+    let rig = stop_rig(Some("1.0.0"), true);
+    let gateway = &rig.gateway;
+    let (outcome, log) = rig
+        .drive(stop_mode(), |driver| async move {
+            driver.opened().await;
+            driver.send(UserAction::InterruptKey);
+            driver.send(UserAction::InterruptKey);
+            gateway.wait_for_request("session.interrupt", 0).await;
+            settle().await;
+            driver.quit();
+        })
+        .await;
+    assert_eq!(outcome.code, 0, "{}", outcome.stderr);
+    assert_stops(gateway, &[turn_stop(STOP_SESSION, 2, true)]);
+    assert_hold_notes(&log, 0);
+}
+
+#[tokio::test]
+async fn typed_stop_queue_resume_sends_only_resume() {
+    let rig = stop_rig(Some("1.0.0"), true);
+    let mut snapshot = stop_snapshot(&rig, STOP_SESSION);
+    snapshot["running"] = json!(false);
+    snapshot["queue_held"] = json!(true);
+    rig.gateway.set_resume_snapshot(snapshot);
+    let gateway = &rig.gateway;
+    gateway.push_method_result("prompt.resume_queue", json!({
+        "instance_id":"fixture-instance","authority_epoch":1,"execution_generation":2,
+        "execution_state":"idle","revision":2,"ref":{"session_id":STOP_SESSION,"profile_id":"fixture"}
+    }));
+    let (outcome, _) = rig
+        .drive(stop_mode(), |driver| async move {
+            driver.opened().await;
+            driver.submit("/queue resume");
+            eventually("a queue command", || {
+                !gateway.requests("prompt.resume_queue").is_empty()
+                    || !gateway.requests("prompt.submit").is_empty()
+            })
+            .await;
+            settle().await;
+            driver.quit();
+        })
+        .await;
+    assert_eq!(outcome.code, 0, "{}", outcome.stderr);
+    let calls = gateway
+        .seen()
+        .into_iter()
+        .filter(|frame| {
+            frame.method.as_deref().is_some_and(|name| {
+                name.starts_with("prompt.")
+                    || matches!(name, "session.steer" | "session.interrupt" | "process.stop")
+            })
+        })
+        .map(|frame| (frame.method.unwrap(), frame.params))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        calls,
+        [(
+            "prompt.resume_queue".into(),
+            json!({"session_id":STOP_SESSION})
+        )]
+    );
+}
+
+#[test]
+fn typed_stop_queue_resume_with_arguments_queues_literal_text() {
+    for (line, expected) in [
+        ("/queue add resume", "resume"),
+        ("/queue resume foo", "resume foo"),
+    ] {
+        let mut app = AppState::new(LAUNCH_ID);
+        opened_effects(
+            &mut app,
+            OpenedSession::from_snapshot(snapshot_of(&running_turn("/work/proj"))),
+        );
+        let effects = submit(&mut app, line);
+        let prompts = sent_prompts(&effects);
+        assert_eq!(prompts.len(), 1, "{effects:?}");
+        assert_eq!(prompts[0].0, expected);
+        assert!(
+            !effects
+                .iter()
+                .any(|effect| matches!(effect, AppEffect::Queue(_) | AppEffect::Interrupt(_)))
+        );
+    }
+}
+
+#[test]
+fn typed_stop_queue_resume_when_not_held_explains_and_sends_nothing() {
+    let mut app = AppState::new(LAUNCH_ID);
+    opened_effects(
+        &mut app,
+        OpenedSession::from_snapshot(snapshot_of(&resume_snapshot("/work/proj"))),
+    );
+    let effects = submit(&mut app, "/queue resume");
+    assert!(
+        !effects.iter().any(|e| matches!(
+            e,
+            AppEffect::Send(_) | AppEffect::Queue(_) | AppEffect::Interrupt(_)
+        )),
+        "{effects:?}"
+    );
+    let mut notices = committed_lines(&effects);
+    notices.extend(app.view().state.unwrap().cells().iter().map(cell_text));
+    assert!(
+        notices.iter().any(|n| {
+            let text = n.to_lowercase();
+            text.contains("not held") || text.contains("nothing") || text.contains("not paused")
+        }),
+        "{notices:?}"
+    );
 }
 
 // ---------------------------------------------------------------------------------------------
