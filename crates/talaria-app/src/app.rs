@@ -22129,10 +22129,16 @@ fn peek_report(state: &mut AppState, report: crate::fleet_actions::PeekReport) -
             let Some(view) = state.fleet.as_ref() else {
                 return Vec::new();
             };
-            if view.peek().is_none_or(|(row, _)| row != &frame.key) {
+            let triaging = view.triage_request().is_some();
+            let expected = match view.peek() {
+                Some((row, _)) => row == &frame.key,
+                // A manual attachment can report its first frame before the row is selected.
+                None => !triaging,
+            };
+            if !expected {
                 return Vec::new();
             }
-            if view.triage_request().is_some() {
+            if triaging {
                 let current = frame_has_request(view, &frame);
                 let input = if !current && *view.focus() == Focus::Answer {
                     FleetViewInput::AnswerFocusEnded
