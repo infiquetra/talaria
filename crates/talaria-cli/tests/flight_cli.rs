@@ -761,7 +761,8 @@ mod report_tests {
     const REMOTE: &str = "private-report-remote";
     const NOTICE: &str = "private_setting_0123456789abcdef0123456789abcdef";
     const TOKEN: &str = "private_token_0123456789abcdef0123456789abcdef";
-    const SETTINGS: &str = "[flight]\nunknown_option = 'private-setting-value'\n";
+    // The invalid scope produces a notice with embedded quotation marks.
+    const SETTINGS: &str = "[flight]\nunknown_option = 'private-setting-value'\n[notifications]\nfleet_finished = 'invalid'\n";
     // The control probe has a five-second timeout. Bound the process too, including startup.
     const LIMIT: Duration = Duration::from_secs(15);
 
@@ -962,13 +963,37 @@ mod report_tests {
     }
 
     #[test]
+    fn report_rechecks_the_output_folder_after_confirmation() {
+        let f = Fixture::new();
+        let folder = f.home.path().join("destination");
+        fs::create_dir(&folder).unwrap();
+        let path = folder.join("report.gz");
+        let before = store_snapshot(&f.store);
+        let mut terminal = fork_terminal::Launch::new(f.home.path())
+            .args(&["flight", "report", "--output", path.to_str().unwrap()])
+            .env("TALARIA_FLIGHT_DIR", f.store.to_str().unwrap())
+            .spawn();
+        before_answer(&mut terminal, &path);
+        fs::remove_dir(&folder).unwrap();
+        std::os::unix::fs::symlink(&f.store, &folder).unwrap();
+        terminal.type_keys("yes\r");
+        assert_eq!(terminal.wait_exit(LIMIT).code, Some(1));
+        assert_eq!(before, store_snapshot(&f.store));
+        assert!(!path.exists());
+    }
+
+    #[test]
     fn report_refuses_without_terminal_or_yes() {
         let f = Fixture::new();
-        let output = fork_terminal::captured(f.command(&f.out), LIMIT);
-        assert_eq!(output.status.code(), Some(2));
-        let message = transcript(&output);
-        assert!(message.contains("--yes"), "{message}");
-        assert!(!f.out.exists());
+        let mut no_home = f.command(&f.out);
+        no_home.env_remove("HOME").env_remove("TALARIA_FLIGHT_DIR");
+        for cmd in [f.command(&f.out), no_home] {
+            let output = fork_terminal::captured(cmd, LIMIT);
+            assert_eq!(output.status.code(), Some(2));
+            let message = transcript(&output);
+            assert!(message.contains("--yes"), "{message}");
+            assert!(!f.out.exists());
+        }
     }
 
     #[test]
@@ -1052,6 +1077,54 @@ mod report_tests {
                     expected
                 );
             }
+        }
+    }
+
+    #[test]
+    fn report_lists_unique_sorted_error_notices_only() {
+        let f = Fixture::new();
+        let mut events = f.events();
+        for (index, kind) in ["submit_not_sent", "session_gone", "submit_not_sent"]
+            .into_iter()
+            .enumerate()
+        {
+            events[index]["event_name"] = json!("app.notice");
+            events[index]["severity"] = json!("error");
+            events[index]["attrs"] = json!({"level":"error", "error_kind":kind});
+        }
+        events[3]["event_name"] = json!("app.notice");
+        events[3]["attrs"] = json!({"level":"info", "error_kind":"submit_outcome_unknown"});
+        events[4]["severity"] = json!("error");
+        events[4]["attrs"]["error_kind"] = json!("provider_unavailable");
+        f.set_events(&events);
+        let (doc, _) = f.write();
+        assert_eq!(
+            doc["flight"]["error_kinds"],
+            json!(["session_gone", "submit_not_sent", "unknown"])
+        );
+    }
+
+    #[test]
+    fn report_scrubs_short_setting_and_profile_names_and_invalid_build_metadata() {
+        let f = Fixture::new();
+        write_config(f.home.path(), "[flight]\nprivate_key_name = true\n");
+        f.manifest(|m| {
+            m["talaria_version"] = json!("private-version");
+            m["git_commit"] = json!("private-commit");
+        });
+        let mut cmd = f.command(&f.out);
+        cmd.arg("--yes");
+        let (output, _) = gateways(&f, cmd, false);
+        let text = written(output);
+        let doc = archive(&f.out);
+        for marker in [
+            "private_key_name",
+            "private-profile",
+            "private-version",
+            "private-commit",
+        ] {
+            assert!(!doc.to_string().contains(marker), "archive leaked {marker}");
+            assert!(!text.contains(marker), "preview leaked {marker}");
         }
     }
 
@@ -1148,14 +1221,17 @@ mod report_tests {
         }
 
         fn remote(&self) -> std::net::TcpListener {
-            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            // Background services can connect to new localhost listeners during the
+            // silent-gateway test. Prefer a distinct loopback address where available.
+            let listener = std::net::TcpListener::bind("127.0.0.2:0")
+                .or_else(|_| std::net::TcpListener::bind("127.0.0.1:0"))
+                .unwrap();
             listener.set_nonblocking(true).unwrap();
+            let url = format!("https://{}", listener.local_addr().unwrap());
+            hermes_client::remote::validate_base(&url.parse().unwrap()).unwrap();
             fs::write(
                 self.home.path().join(".talaria/remotes.toml"),
-                format!(
-                    "[remotes.{REMOTE}]\nurl = 'http://{}'\n",
-                    listener.local_addr().unwrap()
-                ),
+                format!("[remotes.{REMOTE}]\nurl = '{url}'\n"),
             )
             .unwrap();
             listener
@@ -1278,7 +1354,7 @@ mod report_tests {
         write_config(home, &settings);
         let bin = home.join("bin");
         fs::create_dir(&bin).unwrap();
-        for program in ["talaria", "hermes"] {
+        for program in ["talaria", "hermes", "tput"] {
             let path = bin.join(program);
             fs::write(
                 &path,
@@ -1335,7 +1411,7 @@ mod report_tests {
         let reply = json!({"protocol":1,"id":1,"ok":true,"result":{
             "runtime_protocol":1,"state":"starting","code_version":"1.2.34",
             "served_profiles":[{"home":f.home.path()}],
-            "parked_profiles":{"fixture":format!("{} private_doctor_token_0123456789abcdef0123456789abcdef",
+            "parked_profiles":{"private-profile":format!("{} private_doctor_token_0123456789abcdef0123456789abcdef",
                 f.home.path().join("private-doctor-path").display())}
         }});
         let mut counts = [0; 3];

@@ -2,6 +2,22 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-13 — A flight report needs the same gateway choice as doctor
+
+**Evidence.** The [flight command tests](../../crates/talaria-cli/tests/flight_cli.rs)
+count connections at three local homes. Only the selected home received an
+identity request. A configured default remote received none, and the report
+contained no remote name or address. The confirmation test changes settings
+after the preview and compares the saved bytes with a scripted export.
+
+**Mechanism.** Flight inspection returns before normal startup installs the
+configured Hermes home. The [report command](../../crates/talaria-cli/src/flight_report.rs)
+uses doctor's target choice and installs the local home before probing. It
+previews the compressed bytes and keeps them through confirmation. Reading
+settings again at that point could change what the user agreed to share.
+
+**Generalizable rule.** Resolve the diagnostic target once and write exactly the bytes the user reviewed.
+
 ## 2026-12-13 — Reopening the same approval starts a new period of input
 
 **Evidence.** In the [terminal tests](../../crates/talaria-cli/src/run.rs),
