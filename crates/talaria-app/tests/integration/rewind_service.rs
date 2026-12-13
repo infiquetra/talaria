@@ -15,13 +15,13 @@ use hermes_client::{
 use mock_gateway::{Behavior, MockGateway};
 use serde_json::{Value, json};
 use talaria_app::app::{
-    AppEffect, AppMessage, AppState, ForkPrefill, RebuildMode, UserAction, fork_effects,
-    rebuild_foreground, update,
+    AppEffect, AppMessage, AppState, ForkPrefill, RebuildMode, SessionOperation, SwitchInstall,
+    UserAction, fork_effects, rebuild_foreground, update,
 };
 use talaria_app::launch::SessionRequest;
 use talaria_app::rewind::{RewindService, failure_from};
-use talaria_app::sessions::{ExecuteOutcome, SessionService};
-use talaria_app::switch::BranchOutcome;
+use talaria_app::sessions::{ExecuteOutcome, OpenedSession, SessionService};
+use talaria_app::switch::{BranchOutcome, SwitchOutcome};
 use talaria_core::commands::LOCAL_COMMANDS;
 use talaria_core::rewind::text::fork_draft_kept;
 use talaria_core::rewind::{Call, CallFailure, CallKind};
@@ -1184,8 +1184,225 @@ async fn rewind_reply_checks_its_profile_and_session_even_with_a_current_ticket(
 }
 
 #[tokio::test]
-async fn fork_sends_branch_with_through_message_id() {
+async fn branch_in_flight_keeps_a_title_that_fits_a_wide_terminal() {
+    let title = format!("{} project", "a".repeat(80));
+    let mut parent = prompts_snapshot();
+    parent["info"]["title"] = json!(title);
+    let (_mock, mut app) = opened_app(parent).await;
+    let _ = update(
+        &mut app,
+        AppMessage::ForegroundKey(UserAction::Submit("/branch".into())),
+    );
+    assert_eq!(app.view().operation, Some(&SessionOperation::Branch(title)));
+}
+
+#[tokio::test]
+async fn branch_block_fork_uses_only_the_child_before_the_selected_prompt() {
+    let mut parent = prompts_snapshot();
+    parent["info"]["title"] = json!("Parent");
+    let (_mock, mut app) = opened_app(parent).await;
+    fork_effects(
+        &mut app,
+        &Call::Branch {
+            through_message_id: Some(12),
+            text: "second\nline two".into(),
+            attachments_omitted: false,
+        },
+    );
+    let mut child = prompts_snapshot();
+    child["messages"].as_array_mut().unwrap().truncate(2);
+    child["display_messages"] = child["messages"].clone();
+    child["message_count"] = json!(2);
+    let effects = update(
+        &mut app,
+        AppMessage::Branched {
+            outcome: BranchOutcome::Branched {
+                copied_messages: 2,
+                named: false,
+            },
+            install: Some(child_install(child)),
+        },
+    );
+    let lines = committed_lines(&effects);
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.contains("Branched \"Parent\" into \"Child\" · 2 messages copied")),
+        "{lines:?}"
+    );
+    assert!(!lines.iter().any(|line| line.contains("Resumed:")));
+    assert!(
+        effects.iter().any(
+            |effect| matches!(effect, AppEffect::LoadDraft(text) if text == "second\nline two")
+        )
+    );
+    assert_eq!(app.view().title, Some("Child"));
+    assert!(app.view().operation.is_none());
+    let child = app.view().state.unwrap();
+    assert_eq!(
+        committed_context(child, &effects),
+        ["first prompt", "first reply"]
+    );
+    assert_eq!(child.commit_cursor(), 2);
+    assert_eq!(app.committed_cells, 2);
+}
+
+fn child_install(mut child: Value) -> SwitchInstall {
+    child["session_id"] = json!("child");
+    child["stored_session_id"] = json!("child");
+    child["info"]["title"] = json!("Child");
+    SwitchInstall {
+        opened: OpenedSession::from_snapshot(serde_json::from_value(child).unwrap()),
+        service: SessionService::new(LAUNCH_ID),
+        link: None,
+        profile_id: None,
+    }
+}
+
+#[tokio::test]
+async fn branch_block_keeps_the_full_workspace_and_advances_both_cursors() {
+    for (workspace, pager) in [(false, Some("F8")), (true, None)] {
+        let (_mock, mut app) = opened_app(prompts_snapshot()).await;
+        app.layout.preferences.menu_bar = workspace;
+        app.transcript_key_label = pager.map(str::to_owned);
+        let _ = update(
+            &mut app,
+            AppMessage::ForegroundKey(UserAction::Submit("/branch".into())),
+        );
+        assert!(app.view().operation.is_some());
+        let mut snapshot = prompts_snapshot();
+        let rows = json!([
+            {"role": "user", "row_id":1, "content":"earlier"},
+            {"role": "assistant", "row_id":2, "content":"old answer"},
+            {"role": "user", "row_id":3, "content":"latest"},
+            {"role": "assistant", "row_id":4, "content":"intermediate answer"},
+            {"role": "assistant", "row_id":5, "content":"final answer"}
+        ]);
+        snapshot["messages"] = rows.clone();
+        snapshot["display_messages"] = rows;
+        snapshot["message_count"] = json!(5);
+        let effects = update(
+            &mut app,
+            AppMessage::Branched {
+                outcome: BranchOutcome::Branched {
+                    copied_messages: 7,
+                    named: false,
+                },
+                install: Some(child_install(snapshot)),
+            },
+        );
+        assert!(app.view().operation.is_none());
+        let session = app.view().state.unwrap();
+        let lines = committed_lines(&effects);
+        assert_eq!(
+            lines
+                .iter()
+                .filter(|line| line.contains("7 messages copied"))
+                .count(),
+            1,
+            "{lines:?}"
+        );
+        assert!(
+            !lines
+                .iter()
+                .any(|line| line.contains("Resumed:") || line.contains("Ctrl+O"))
+        );
+        let footer = lines
+            .iter()
+            .find(|line| line.contains("/resume to return"))
+            .unwrap();
+        assert_eq!(footer.contains("F8 for full history"), pager.is_some());
+        assert_eq!(
+            committed_context(session, &effects),
+            ["latest", "final answer"]
+        );
+        let retained: Vec<_> = effects
+            .iter()
+            .filter_map(|effect| match effect {
+                AppEffect::WorkspaceCells(range) | AppEffect::CommitCells(range) => {
+                    Some(range.clone())
+                }
+                _ => None,
+            })
+            .flatten()
+            .collect();
+        assert_eq!(retained, [0, 1, 2, 3, 4]);
+        assert_eq!(session.cells().len(), 5);
+        assert_eq!(session.commit_cursor(), 5);
+        assert_eq!(app.committed_cells, 5);
+    }
+}
+
+fn committed_context(session: &SessionState, effects: &[AppEffect]) -> Vec<String> {
+    effects
+        .iter()
+        .filter_map(|effect| match effect {
+            AppEffect::CommitCells(range) => Some(&session.cells()[range.clone()]),
+            _ => None,
+        })
+        .flatten()
+        .map(cell_text)
+        .collect()
+}
+
+#[tokio::test]
+async fn switch_replays_separator_and_only_the_last_fifty_cells() {
     let (_mock, mut app) = opened_app(prompts_snapshot()).await;
+    update(
+        &mut app,
+        AppMessage::ForegroundKey(UserAction::Submit("/resume child".into())),
+    );
+    assert_eq!(
+        app.view().operation,
+        Some(&SessionOperation::Open(Some("child".into())))
+    );
+    let mut child = prompts_snapshot();
+    let rows: Vec<_> = (1..=54)
+        .map(|row| {
+            json!({
+                "role": if row%2==0 {"assistant"} else {"user"},
+                "content": format!("message {row}"), "row_id": row,
+            })
+        })
+        .collect();
+    child["messages"] = json!(rows);
+    child["display_messages"] = json!(rows);
+    child["message_count"] = json!(54);
+    let effects = update(
+        &mut app,
+        AppMessage::Switched {
+            outcome: SwitchOutcome::Switched {
+                notice: "Now showing Child.".into(),
+            },
+            install: Some(child_install(child)),
+            reason: None,
+        },
+    );
+    let lines = committed_lines(&effects);
+    assert_eq!(
+        lines,
+        [
+            "── Resumed: Child ──",
+            "(4 earlier messages not shown)",
+            "· Now showing Child."
+        ]
+    );
+    let session = app.view().state.unwrap();
+    assert_eq!(
+        committed_context(session, &effects),
+        (5..=54)
+            .map(|row| format!("message {row}"))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(session.commit_cursor(), 54);
+    assert!(app.view().operation.is_none());
+}
+
+#[tokio::test]
+async fn branch_in_flight_fork_sends_branch_with_through_message_id() {
+    let mut parent = prompts_snapshot();
+    parent["info"]["title"] = json!("Before the fork");
+    let (_mock, mut app) = opened_app(parent).await;
     let effects = fork_effects(
         &mut app,
         &Call::Branch {
@@ -1200,6 +1417,10 @@ async fn fork_sends_branch_with_through_message_id() {
     assert_eq!(request.operation, "branch");
     assert_ne!(request.operation, "rewind");
     assert_eq!(request.payload["through_message_id"], json!(4));
+    assert_eq!(
+        app.view().operation,
+        Some(&SessionOperation::Fork("Before the fork".into()))
+    );
     assert_eq!(
         app.fork_prefill,
         Some(ForkPrefill {
@@ -1216,11 +1437,14 @@ async fn fork_sends_branch_with_through_message_id() {
         },
     );
     assert_eq!(app.fork_prefill, None);
+    assert!(app.view().operation.is_none());
 }
 
 #[tokio::test]
-async fn oldest_prompt_starts_a_session_and_prefills() {
-    let (_mock, mut app) = opened_app(prompts_snapshot()).await;
+async fn branch_in_flight_oldest_prompt_starts_a_session_and_prefills() {
+    let mut parent = prompts_snapshot();
+    parent["info"]["title"] = json!("Beginning");
+    let (_mock, mut app) = opened_app(parent).await;
     let effects = fork_effects(
         &mut app,
         &Call::Branch {
@@ -1233,6 +1457,10 @@ async fn oldest_prompt_starts_a_session_and_prefills() {
         panic!("expected only a new-session effect, got {effects:?}");
     };
     assert!(!skip_detach);
+    assert_eq!(
+        app.view().operation,
+        Some(&SessionOperation::FromFirstPrompt("Beginning".into()))
+    );
     assert!(
         !effects
             .iter()

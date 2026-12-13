@@ -67,7 +67,7 @@ use talaria_core::session::{
     TurnState as SessionTurn, copy_below,
 };
 use talaria_core::subagents::{Clock as SubagentClock, FinishedBatch};
-use talaria_tui::activity::{ActivityClock, ActivityLine, ActivityStyle};
+use talaria_tui::activity::{ActivityClock, ActivityLine, ActivityStyle, SessionActivity};
 use talaria_tui::automation::AutomationSection;
 use talaria_tui::background::{BackgroundSection, BackgroundTheme, ProcessesView};
 use talaria_tui::checklist::{
@@ -2881,7 +2881,14 @@ impl<W: io::Write> TuiScreen<W> {
 
     /// The session picker's overlay: open it and draw it, or close it.
     fn sync_session_picker(&mut self, picker: Option<&PickerState>) {
-        match picker {
+        use talaria_core::directory::state::WaitingFor;
+        // Let the live line name the target. A refusal restores the picker at its old row.
+        match picker.filter(|picker| {
+            !matches!(
+                picker.mode(),
+                PickerMode::Waiting(WaitingFor::Open(_) | WaitingFor::Branch)
+            )
+        }) {
             Some(_) => {
                 self.open_overlay(Overlay::Sessions);
             }
@@ -6837,7 +6844,12 @@ impl<W: io::Write> Screen for TuiScreen<W> {
             .keymap
             .label(Action::Interrupt)
             .filter(|_| interrupt_reaches_turn);
+        let session_activity = view.operation.map(|operation| SessionActivity {
+            operation,
+            style: &activity_style,
+        });
         let activity = turn_elapsed
+            .filter(|_| session_activity.is_none())
             .filter(|_| prompts.is_none() && view.compacting_line.is_none())
             .map(|elapsed_ms| ActivityLine {
                 activity: view.state.and_then(|state| state.activity()),
@@ -6846,6 +6858,10 @@ impl<W: io::Write> Screen for TuiScreen<W> {
                 interrupt_armed: view.interrupt_armed,
                 style: &activity_style,
             });
+        let activity_row = session_activity
+            .as_ref()
+            .map(|row| row as &dyn LiveSection)
+            .or_else(|| activity.as_ref().map(|row| row as &dyn LiveSection));
         // The task checklist sits above the composer, and is one row on a short screen.
         let max_rows = if self.rows < SHORT_TERMINAL_ROWS {
             1
@@ -6943,7 +6959,7 @@ impl<W: io::Write> Screen for TuiScreen<W> {
             let available = [
                 Some(&status as &dyn LiveSection),
                 Some(&composer as &dyn LiveSection),
-                activity.as_ref().map(|row| row as &dyn LiveSection),
+                activity_row,
                 partial.as_ref().map(|line| line as &dyn LiveSection),
                 Some(&automation as &dyn LiveSection),
             ]
@@ -7058,8 +7074,8 @@ impl<W: io::Write> Screen for TuiScreen<W> {
             if let Some(background) = &background {
                 sections.push(background);
             }
-            if let Some(activity) = &activity {
-                sections.push(activity);
+            if let Some(row) = activity_row {
+                sections.push(row);
             }
             sections.push(search);
         } else {
@@ -7092,8 +7108,8 @@ impl<W: io::Write> Screen for TuiScreen<W> {
             if let Some(background) = &background {
                 sections.push(background);
             }
-            if let Some(activity) = &activity {
-                sections.push(activity);
+            if let Some(row) = activity_row {
+                sections.push(row);
             }
             if !composer_is_empty && let Some(question) = question {
                 sections.push(question);
@@ -7444,7 +7460,7 @@ impl<W: io::Write> Screen for TuiScreen<W> {
         self.commit_workspace_lines(lines);
     }
 
-    fn commit_cells(&mut self, cells: &[Cell]) {
+    fn retain_workspace_cells(&mut self, cells: &[Cell]) {
         let now = Instant::now();
         self.workspace_history.extend(cells.iter().map(|cell| {
             let took = match cell {
@@ -7453,6 +7469,11 @@ impl<W: io::Write> Screen for TuiScreen<W> {
             };
             WorkspaceCommit::Cell(Box::new(cell.clone()), took)
         }));
+    }
+
+    fn commit_cells(&mut self, cells: &[Cell]) {
+        self.retain_workspace_cells(cells);
+        let now = Instant::now();
         let transcript_key = self.keymap.label(Action::TranscriptOpen);
         let render = self
             .in_force
@@ -7629,6 +7650,10 @@ impl<W: io::Write> Screen for TuiScreen<W> {
 
     fn workflow_key_label(&self) -> Option<String> {
         self.keymap.label(Action::WorkflowView)
+    }
+
+    fn transcript_key_label(&self) -> Option<String> {
+        self.keymap.label(Action::TranscriptOpen)
     }
 
     fn alert(&mut self, alert: &Alert) {
@@ -11007,7 +11032,7 @@ mod tests {
             assert_eq!(screen.composer.text(), "last prompt");
             assert_eq!(super::queue_view(&state.view()).unwrap().selected, expected);
             if expected.is_none() {
-                let rows = draw_queue(&mut screen, &state);
+                let rows = draw_rows(&mut screen, &state);
                 assert!(rows.iter().any(|line| line.contains("history 1 of 1") && line.contains("Enter queue")), "{rows:#?}");
             }
         }
@@ -11161,13 +11186,13 @@ mod tests {
             )]));
             assert!(notices.is_empty(), "{notices:?}");
             let mut screen = test_screen(Vec::new(), &home, map);
-            let text = draw_queue(&mut screen, &state).join("\n");
+            let text = draw_rows(&mut screen, &state).join("\n");
             assert_eq!(text.contains("F12 resume"), bound, "{text}");
             assert!(!text.to_lowercase().contains("r resume"), "{text}");
         }
     }
 
-    fn draw_queue(screen: &mut TuiScreen<Vec<u8>>, state: &AppState) -> Vec<String> {
+    fn draw_rows(screen: &mut TuiScreen<Vec<u8>>, state: &AppState) -> Vec<String> {
         use talaria_app::app::Screen;
         screen.draw(&state.view());
         let buffer = screen.terminal.active_buffer();
@@ -11179,10 +11204,153 @@ mod tests {
     }
 
     #[test]
+    fn branch_block_copied_prompt_appears_once_when_the_workspace_opens_later() {
+        use talaria_app::app::Screen;
+        use talaria_core::session::UserCell;
+        let mut state = running_with_queue();
+        let home = tempfile::tempdir().unwrap();
+        let mut screen = test_screen(Vec::new(), &home, KeyMap::defaults());
+        screen.retain_workspace_cells(&[Cell::User(UserCell {
+            id: CellId::new(99),
+            text: "Earlier copied prompt".into(),
+            expanded_paste: None,
+        })]);
+        state.layout.preferences.menu_bar = true;
+        let rows = draw_rows(&mut screen, &state);
+        assert_eq!(
+            rows.iter()
+                .filter(|row| row.contains("Earlier copied prompt"))
+                .count(),
+            1,
+            "{rows:?}"
+        );
+    }
+
+    #[test]
+    fn branch_block_footer_follows_the_active_transcript_key() {
+        use talaria_app::app::Screen;
+        let home = tempfile::tempdir().unwrap();
+        for (chords, label) in [(vec!["f8".to_owned()], Some("F8")), (vec![], None)] {
+            let (keys, notices) =
+                KeyMap::from_entries(&BTreeMap::from([("transcript_open".into(), chords)]));
+            assert!(notices.is_empty());
+            let screen = test_screen(Vec::new(), &home, keys);
+            assert_eq!(screen.transcript_key_label().as_deref(), label);
+        }
+    }
+
+    #[test]
+    fn branch_in_flight_picker_shows_the_target_then_restores_the_list_on_failure() {
+        use talaria_app::app::Screen;
+        use talaria_app::switch::SwitchOutcome;
+        use talaria_core::directory::rows::{DirectoryRow, RowOrigin};
+        use talaria_core::directory::state::{PickerAction, PickerInput};
+        let mut state = running_with_queue();
+        let home = tempfile::tempdir().unwrap();
+        let mut screen = test_screen(Vec::new(), &home, KeyMap::defaults());
+        let _ = update(
+            &mut state,
+            AppMessage::ForegroundKey(UserAction::Submit("/resume".into())),
+        );
+        let row = DirectoryRow::from_list_row(
+            "fixture",
+            RowOrigin::Live,
+            &json!({
+                "session_id": "s-two", "title": "Other work"
+            }),
+        )
+        .unwrap();
+        let _ = update(
+            &mut state,
+            AppMessage::Picker(PickerInput::Opened {
+                profiles: vec!["fixture".into()],
+                foreground: None,
+                scope_note: None,
+                cached: vec![row],
+                generation: 1,
+            }),
+        );
+        screen.sync_picker(state.view().picker);
+        let _ = update(
+            &mut state,
+            AppMessage::Picker(PickerInput::Action(PickerAction::Open)),
+        );
+        assert!(state.switching);
+        screen.sync_picker(state.view().picker);
+        let rows = draw_rows(&mut screen, &state);
+        assert!(
+            rows.iter()
+                .any(|row| row.contains("Opening \"Other work\"…")),
+            "{rows:?}"
+        );
+        let _ = update(
+            &mut state,
+            AppMessage::Switched {
+                outcome: SwitchOutcome::Failed {
+                    text: "Could not open this session.".into(),
+                },
+                install: None,
+                reason: None,
+            },
+        );
+        screen.sync_picker(state.view().picker);
+        let rows = draw_rows(&mut screen, &state);
+        assert!(
+            rows.iter()
+                .any(|row| row.contains("Could not open this session.")),
+            "{rows:?}"
+        );
+    }
+
+    #[test]
+    fn branch_in_flight_replaces_the_working_row_until_the_switch_settles() {
+        use talaria_app::switch::SwitchOutcome;
+        let mut state = running_with_queue();
+        let home = tempfile::tempdir().unwrap();
+        let mut screen = test_screen(Vec::new(), &home, KeyMap::defaults());
+        let _ = update(
+            &mut state,
+            AppMessage::ForegroundKey(UserAction::Submit("/resume another-session".into())),
+        );
+        assert!(state.switching);
+        let rows = draw_rows(&mut screen, &state);
+        assert_eq!(
+            rows.iter()
+                .filter(|row| row.contains("Opening \"another-session\"…"))
+                .count(),
+            1,
+            "{rows:?}"
+        );
+        assert!(!rows.iter().any(|row| row.contains("twice to interrupt")));
+        assert!(
+            screen
+                .activity
+                .next_wake(Motion::Full, std::time::Instant::now())
+                .is_none()
+        );
+        let _ = update(
+            &mut state,
+            AppMessage::Switched {
+                outcome: SwitchOutcome::Failed {
+                    text: "Could not open this session.".into(),
+                },
+                install: None,
+                reason: None,
+            },
+        );
+        let rows = draw_rows(&mut screen, &state);
+        assert!(!rows.iter().any(|row| row.contains("Opening ")));
+        assert!(
+            rows.iter().any(|row| row.contains("twice to interrupt")),
+            "{rows:?}"
+        );
+    }
+
+    #[test]
     fn composer_queue_edge_and_preview_use_active_bindings() {
         let state = running_with_queue();
         let home = tempfile::tempdir().unwrap();
-        let draw = |keys| draw_queue(&mut test_screen(Vec::new(), &home, keys), &state);
+        let draw = |keys| draw_rows(&mut test_screen(Vec::new(), &home, keys), &state);
         let rows = draw(KeyMap::defaults());
         let edge = rows
             .iter()

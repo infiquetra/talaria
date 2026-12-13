@@ -147,6 +147,7 @@ pub const QUIT_WAIT: Duration = Duration::from_secs(5);
 pub const DENY_WAIT: Duration = Duration::from_secs(2);
 /// Titles in the resume separator are cut to this many characters, with no ellipsis.
 pub const TITLE_CHARS: usize = 60;
+const DEFAULT_TRANSCRIPT_LABEL: &str = "Ctrl+O";
 /// How notices name the approvals toggle until the screen reports its own binding (#237).
 pub const DEFAULT_TOGGLE_LABEL: &str = "Shift+Tab";
 /// Unsent prompts printed after a quit are cut to this many characters.
@@ -438,8 +439,19 @@ pub enum ToggleContext {
     Card,
 }
 
+/// The foreground change in progress. A new session has no title yet.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SessionOperation {
+    Open(Option<String>),
+    Branch(String),
+    Fork(String),
+    FromFirstPrompt(String),
+    ChangeProfile(String),
+}
+
 /// Everything the screen draws from, borrowed for one draw.
 pub struct View<'a> {
+    pub operation: Option<&'a SessionOperation>,
     pub layout: &'a talaria_core::layout::LayoutState,
     /// The usage-limit card, while its session is the one in front.
     pub usage_limit: Option<&'a UsageLimitCard>,
@@ -718,6 +730,8 @@ pub trait Screen: ComposerDeadline + StatusHost {
     fn commit_checklist(&mut self, _commit: &ChecklistCommit) {}
     /// Render cells into the scrollback, once.
     fn commit_cells(&mut self, cells: &[Cell]);
+    /// Keep copied history available in the workspace without replaying it inline.
+    fn retain_workspace_cells(&mut self, _cells: &[Cell]) {}
     /// Put text back into the composer.
     fn load_draft(&mut self, text: &str);
     /// Put returned literal text back into the composer, preserving plain-text submission policy.
@@ -812,6 +826,10 @@ pub trait Screen: ComposerDeadline + StatusHost {
     /// How workflow run notices name the key that opens the run; `None` leaves the key out.
     fn workflow_key_label(&self) -> Option<String> {
         None
+    }
+    /// The active pager key for branch footers, omitted when unbound.
+    fn transcript_key_label(&self) -> Option<String> {
+        Some(DEFAULT_TRANSCRIPT_LABEL.into())
     }
 
     /// The start-up probe colours and the polarity decided from them, captured once.
@@ -1133,6 +1151,7 @@ pub struct AppState {
     pub(crate) pending_pane: Option<(RowKey, String)>,
     /// A switch or a branch is in flight.
     pub switching: bool,
+    operation: Option<SessionOperation>,
     /// A rename, an export or a switch runs; one session action at a time.
     pub session_action: bool,
     /// The Hermes home, for opening a link for another profile.
@@ -1233,6 +1252,8 @@ pub struct AppState {
     pub interrupt_label: Option<String>,
     /// How workflow run notices name the key that opens the run.
     pub workflow_key_label: Option<String>,
+    /// The active transcript shortcut, as shown by the screen.
+    pub transcript_key_label: Option<String>,
     /// The folder check and the move; a new one with every connection (#237).
     workspace_service: Option<Arc<WorkspaceService>>,
     counter: Arc<AtomicU64>,
@@ -1551,6 +1572,7 @@ impl AppState {
             pane_runner: None,
             pending_pane: None,
             switching: false,
+            operation: None,
             session_action: false,
             hermes_home: PathBuf::new(),
             launch_folder: PathBuf::new(),
@@ -1604,6 +1626,7 @@ impl AppState {
             home: None,
             interrupt_label: None,
             workflow_key_label: None,
+            transcript_key_label: Some(DEFAULT_TRANSCRIPT_LABEL.into()),
             workspace_service: None,
             service: None,
             link: None,
@@ -1673,6 +1696,7 @@ impl AppState {
     pub fn view(&self) -> View<'_> {
         let opened = self.opened.as_ref();
         View {
+            operation: self.operation.as_ref().filter(|_| self.switching),
             layout: &self.layout,
             usage_limit: usage_limit_in_front(self),
             corrections: correction_views(self),
@@ -2893,6 +2917,8 @@ pub enum AppEffect {
     /// The task checklist, written into the scrollback as a block.
     CommitChecklist(ChecklistCommit),
     CommitCells(Range<usize>),
+    /// Part of a branch's copied history omitted from native scrollback.
+    WorkspaceCells(Range<usize>),
     Redraw,
     /// The transcript screen is open, closed, or takes a key.
     Transcript(TranscriptAction),
@@ -4256,8 +4282,9 @@ pub fn fork_effects(state: &mut AppState, call: &RewindCall) -> Vec<AppEffect> {
         attachments_omitted: *attachments_omitted,
     };
     let Some(through) = *through_message_id else {
-        state.switching = true;
-        state.session_action = true;
+        state.start_switch(SessionOperation::FromFirstPrompt(current_session_title(
+            state,
+        )));
         state.fork_prefill = Some(prefill);
         let cwd = state
             .folder
@@ -4272,14 +4299,11 @@ pub fn fork_effects(state: &mut AppState, call: &RewindCall) -> Vec<AppEffect> {
     };
     match crate::switch::branch_request(state, None, Some(through)) {
         Ok(request) => {
-            state.switching = true;
-            state.session_action = true;
+            state.start_switch(SessionOperation::Fork(current_session_title(state)));
             state.fork_prefill = Some(prefill);
             vec![AppEffect::BranchSession { request }]
         }
-        Err(BranchOutcome::Refused { text } | BranchOutcome::Branched { notice: text }) => {
-            vec![AppEffect::CommitLines(vec![text])]
-        }
+        Err(refusal) => branched(state, refusal, None),
     }
 }
 
@@ -5497,7 +5521,7 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
         }
         AppMessage::Input(key) => input_key(state, key),
         AppMessage::Opened { opened, notice } => {
-            let mut effects = opened_session(state, opened, notice);
+            let mut effects = opened_session(state, opened, notice.map(OpenNotice::Resume));
             effects.extend(prepare_cron(state, true));
             effects
         }
@@ -5959,8 +5983,7 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
         AppMessage::Automation(event) => automation_event(state, event),
         AppMessage::Picker(input) => picker_input(state, input),
         AppMessage::SessionCleared(result) => {
-            state.switching = false;
-            state.session_action = false;
+            state.finish_switch();
             let prefill = state.fork_prefill.take();
             match result {
                 SessionCleared::DetachFailed { reason } => vec![notice_lines(&format!(
@@ -5989,7 +6012,8 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
                     } else {
                         first.to_owned()
                     };
-                    let mut effects = opened_session(state, install.opened, Some(notice));
+                    let mut effects =
+                        opened_session(state, install.opened, Some(OpenNotice::Resume(notice)));
                     if let Some(prefill) = prefill {
                         effects.extend(place_fork_prefill(state, prefill, fits));
                     }
@@ -6029,8 +6053,7 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
             if std::mem::take(&mut state.cron.switching_run)
                 && let SwitchOutcome::Failed { text } = &outcome
             {
-                state.switching = false;
-                state.session_action = false;
+                state.finish_switch();
                 state.pending_switch = None;
                 let mut effects = vec![AppEffect::CronNotice(text.clone())];
                 for (event, replayed) in std::mem::take(&mut state.pending_switch_events) {
@@ -7896,8 +7919,7 @@ fn local_effect(
                 text: LINK_STOPPED_NOTICE.into(),
             }];
         }
-        state.switching = true;
-        state.session_action = true;
+        state.start_switch(SessionOperation::Open(None));
         let cwd = state
             .folder
             .cwd
@@ -10603,15 +10625,62 @@ fn open_picker(state: &mut AppState) -> Vec<AppEffect> {
     )
 }
 
+impl AppState {
+    fn start_switch(&mut self, operation: SessionOperation) {
+        self.switching = true;
+        self.session_action = true;
+        self.operation = Some(operation);
+    }
+
+    fn finish_switch(&mut self) {
+        self.switching = false;
+        self.session_action = false;
+        self.operation = None;
+    }
+}
+
+fn current_session_title(state: &AppState) -> String {
+    let opened = state.opened.as_ref();
+    // A live row can fit more than the resume separator. Only abbreviate a prompt fallback.
+    explicit_title(
+        opened.and_then(|session| session.title.as_deref()),
+        state.list_title.as_deref(),
+    )
+    .unwrap_or_else(|| {
+        session_title(
+            None,
+            None,
+            opened.map_or(&[], |session| session.state.cells()),
+        )
+    })
+}
+
+fn open_target(state: &mut AppState, key: RowKey, selected: Option<&str>) -> AppEffect {
+    let title = selected
+        .or_else(|| {
+            state
+                .fleet_snapshot
+                .as_ref()?
+                .rows
+                .iter()
+                .find(|row| row.key == key)
+                .map(|row| row.title.as_str())
+        })
+        .or_else(|| state.retained_session(&key)?.title.as_deref())
+        .map(plain)
+        .filter(|title| !title.trim().is_empty())
+        .unwrap_or_else(|| plain(&key.session_id));
+    state.start_switch(SessionOperation::Open(Some(title)));
+    state.pending_switch = Some(key.clone());
+    AppEffect::Switch { key }
+}
+
 /// Start a switch: the guards first, then the effect the executor runs.
 fn begin_switch(state: &mut AppState, key: RowKey) -> Vec<AppEffect> {
     if let Some(refusal) = session_busy(state) {
         return refusal;
     }
-    state.switching = true;
-    state.session_action = true;
-    state.pending_switch = Some(key.clone());
-    vec![AppEffect::Switch { key }]
+    vec![open_target(state, key, None)]
 }
 
 /// Start a new session on another served profile in this folder: the guards of a switch
@@ -10629,8 +10698,7 @@ fn begin_profile_start(state: &mut AppState, profile: String) -> Vec<AppEffect> 
         .as_ref()
         .map(PathBuf::from)
         .unwrap_or_else(|| state.launch_folder.clone());
-    state.switching = true;
-    state.session_action = true;
+    state.start_switch(SessionOperation::ChangeProfile(plain(&profile)));
     state.pending_switch = Some(RowKey {
         profile: profile.clone(),
         session_id: String::new(),
@@ -10702,13 +10770,10 @@ fn branch_command(state: &mut AppState, argument: &str) -> Vec<AppEffect> {
 fn start_branch(state: &mut AppState, title: Option<String>) -> Vec<AppEffect> {
     match crate::switch::branch_request(state, title, None) {
         Ok(request) => {
-            state.switching = true;
-            state.session_action = true;
+            state.start_switch(SessionOperation::Branch(current_session_title(state)));
             vec![AppEffect::BranchSession { request }]
         }
-        Err(BranchOutcome::Refused { text } | BranchOutcome::Branched { notice: text }) => {
-            vec![AppEffect::CommitLines(vec![text])]
-        }
+        Err(refusal) => branched(state, refusal, None),
     }
 }
 
@@ -10815,10 +10880,11 @@ fn picker_input(state: &mut AppState, input: PickerInput) -> Vec<AppEffect> {
                     effects.push(AppEffect::CommitLines(vec![ALREADY_HERE_NOTICE.to_owned()]));
                     continue;
                 }
-                state.switching = true;
-                state.session_action = true;
-                state.pending_switch = Some(key.clone());
-                effects.push(AppEffect::Switch { key });
+                let title = picker
+                    .selected()
+                    .filter(|row| row.key == key)
+                    .map(|row| row.title.as_str());
+                effects.push(open_target(state, key, title));
             }
             PickerEffect::Rename { key, title } => {
                 if let Some(refusal) = session_busy(state) {
@@ -10932,8 +10998,7 @@ fn switched(
     install: Option<SwitchInstall>,
     reason: Option<String>,
 ) -> Vec<AppEffect> {
-    state.switching = false;
-    state.session_action = false;
+    state.finish_switch();
     let target = state.pending_switch.take();
     let pending_events = std::mem::take(&mut state.pending_switch_events);
     let switched_in = matches!(&outcome, SwitchOutcome::Switched { .. }) && install.is_some();
@@ -10984,7 +11049,11 @@ fn switched(
                         }
                         state.profile = target.profile;
                     }
-                    effects.extend(install_session(state, install, Some(notice)));
+                    effects.extend(install_session(
+                        state,
+                        install,
+                        Some(OpenNotice::Resume(notice)),
+                    ));
                 }
                 None => effects.push(notice_lines(&notice)),
             }
@@ -11012,12 +11081,12 @@ fn branched(
     install: Option<SwitchInstall>,
 ) -> Vec<AppEffect> {
     let prefill = state.fork_prefill.take();
-    state.switching = false;
-    state.session_action = false;
+    state.finish_switch();
     match outcome {
-        BranchOutcome::Branched { notice } => {
-            // The notice follows the child's replayed history, so the copied messages do not
-            // bury it.
+        BranchOutcome::Branched {
+            copied_messages,
+            named,
+        } => {
             let mut effects = Vec::new();
             let parent = state
                 .opened
@@ -11034,12 +11103,20 @@ fn branched(
                         // The branch notice below says it; the open does not repeat it.
                         state.hivecode.mark_announced(&child);
                     }
+                    let notice = OpenNotice::Branch {
+                        parent: cut(&current_session_title(state), TITLE_CHARS),
+                        copied_messages,
+                        named,
+                    };
                     effects.extend(install_session(state, install, Some(notice)));
                     if carried {
                         effects.push(notice_lines(talaria_core::hivecode::notice::BRANCH_CARRIED));
                     }
                 }
-                None => effects.push(notice_lines(&notice)),
+                None => {
+                    end_picker_wait(state, crate::switch::BRANCH_FAILED_TEXT);
+                    return vec![notice_lines(crate::switch::BRANCH_FAILED_TEXT)];
+                }
             }
             effects.extend(close_picker(state));
             if let Some(prefill) = prefill {
@@ -11174,7 +11251,7 @@ mod link_forward_tests {
 fn install_session(
     state: &mut AppState,
     install: SwitchInstall,
-    notice: Option<String>,
+    notice: Option<OpenNotice>,
 ) -> Vec<AppEffect> {
     let SwitchInstall {
         opened,
@@ -13710,6 +13787,15 @@ fn bind_reclaimed_session(raw: &mut Value) {
 
 fn link_event(state: &mut AppState, event: LinkEvent) -> Vec<AppEffect> {
     let now_ms = state.now_ms;
+    if matches!(
+        &event,
+        LinkEvent::State(
+            LinkState::Reconnecting { .. } | LinkState::Failed { .. } | LinkState::Closed
+        )
+    ) {
+        // The task still owns the session action until it answers, even if the link went away.
+        state.operation = None;
+    }
     match event {
         LinkEvent::State(LinkState::Connected { generation }) => {
             state.connection_generation = state
@@ -14685,10 +14771,65 @@ fn update_replayed_prompts(
         .retain(|key| key.session_id.as_str() != session_id || open_after.contains(key));
 }
 
+/// Chosen before any part of the snapshot can reach native scrollback.
+enum OpenNotice {
+    Resume(String),
+    Branch {
+        parent: String,
+        copied_messages: u64,
+        named: bool,
+    },
+}
+
+/// Show only the last prompt and reply inline. Retain every final cell in its original
+/// order for the workspace, including when the person turns it on later.
+fn branch_block(
+    effects: &mut Vec<AppEffect>,
+    cells: &[Cell],
+    parent: &str,
+    child: &str,
+    copied: u64,
+    named: bool,
+    pager: Option<&str>,
+) -> usize {
+    let noun = if copied == 1 { "message" } else { "messages" };
+    effects.push(notice_lines(&format!(
+        "Branched \"{parent}\" into \"{child}\" · {copied} {noun} copied · you are now in \"{child}\""
+    )));
+    let cells = &cells[..final_prefix(cells)];
+    let mut context = [
+        cells.iter().rposition(|cell| matches!(cell, Cell::User(_))),
+        cells
+            .iter()
+            .rposition(|cell| matches!(cell, Cell::Assistant(_))),
+    ];
+    context.sort_unstable();
+    let mut start = 0;
+    for index in context.into_iter().flatten() {
+        if start < index {
+            effects.push(AppEffect::WorkspaceCells(start..index));
+        }
+        effects.push(AppEffect::CommitCells(index..index + 1));
+        start = index + 1;
+    }
+    if start < cells.len() {
+        effects.push(AppEffect::WorkspaceCells(start..cells.len()));
+    }
+    let mut footer = format!("/resume to return to \"{parent}\"");
+    if let Some(key) = pager {
+        footer.push_str(&format!(" · {key} for full history"));
+    }
+    if named {
+        footer.push_str("\nThe text after /branch named the new session. No prompt was sent.");
+    }
+    effects.push(notice_lines(&footer));
+    cells.len()
+}
+
 fn opened_session(
     state: &mut AppState,
     mut opened: OpenedSession,
-    notice: Option<String>,
+    notice: Option<OpenNotice>,
 ) -> Vec<AppEffect> {
     workflow_origin_follow(state, &opened);
     let rewind_owner = RowKey {
@@ -14837,26 +14978,49 @@ fn opened_session(
             effects.push(notice_lines(text));
         }
     }
-    let title = session_title(
-        opened.title.as_deref(),
-        state.list_title.as_deref(),
-        opened.state.cells(),
-    );
-    let (mut header, range) = resume_header(opened.state.cells(), &title);
-    if header.is_empty()
-        && matches!(
-            state.launch.as_ref().map(|launch| &launch.mode),
-            Some(StartMode::Resume(Some(_)))
-        )
-    {
-        header.push(format!("── Resumed: {title} ──"));
-    }
-    if !header.is_empty() {
-        effects.push(AppEffect::CommitLines(header));
-        if !range.is_empty() {
-            effects.push(AppEffect::CommitCells(range.clone()));
+    let committed = match &notice {
+        Some(OpenNotice::Branch {
+            parent,
+            copied_messages,
+            named,
+        }) => {
+            // A launch list title belongs to the parent. An untitled child gets its own fallback.
+            let child = session_title(opened.title.as_deref(), None, opened.state.cells());
+            state.list_title = opened.title.is_none().then(|| child.clone());
+            branch_block(
+                &mut effects,
+                opened.state.cells(),
+                parent,
+                &child,
+                *copied_messages,
+                *named,
+                state.transcript_key_label.as_deref(),
+            )
         }
-    }
+        _ => {
+            let title = session_title(
+                opened.title.as_deref(),
+                state.list_title.as_deref(),
+                opened.state.cells(),
+            );
+            let (mut header, range) = resume_header(opened.state.cells(), &title);
+            if header.is_empty()
+                && matches!(
+                    state.launch.as_ref().map(|launch| &launch.mode),
+                    Some(StartMode::Resume(Some(_)))
+                )
+            {
+                header.push(format!("── Resumed: {title} ──"));
+            }
+            if !header.is_empty() {
+                effects.push(AppEffect::CommitLines(header));
+                if !range.is_empty() {
+                    effects.push(AppEffect::CommitCells(range.clone()));
+                }
+            }
+            range.end
+        }
+    };
     if state.authenticated_providers.is_none() {
         effects.push(AppEffect::ModelOptionsLoad {
             token: next_model_options_token(state),
@@ -14864,8 +15028,8 @@ fn opened_session(
             refresh: false,
         });
     }
-    opened.state.publish_commit_cursor(range.end);
-    state.committed_cells = range.end;
+    opened.state.publish_commit_cursor(committed);
+    state.committed_cells = committed;
     effects.push(AppEffect::Track {
         session_id: opened.session_id.clone(),
         cursor: opened.cursor.clone(),
@@ -14998,7 +15162,9 @@ fn opened_session(
     if let Some(commit) = state.checklist.attach(todo, running) {
         effects.push(AppEffect::CommitChecklist(commit));
     }
-    if let Some(notice) = notice.filter(|notice| !notice.is_empty()) {
+    if let Some(OpenNotice::Resume(notice)) = notice
+        && !notice.is_empty()
+    {
         effects.push(notice_lines(&notice));
     }
     if announce_hivecode {
@@ -15594,27 +15760,33 @@ fn cut(text: &str, limit: usize) -> String {
     text.chars().take(limit).collect()
 }
 
+fn explicit_title(info_title: Option<&str>, list_title: Option<&str>) -> Option<String> {
+    [info_title, list_title]
+        .into_iter()
+        .flatten()
+        .map(plain)
+        .find(|title| !title.trim().is_empty())
+}
+
 /// The separator title: the session's title, else the picked list row's, else the first line
 /// of the first user message, else `untitled session`; cut to [`TITLE_CHARS`].
 #[must_use]
 pub fn session_title(info_title: Option<&str>, list_title: Option<&str>, cells: &[Cell]) -> String {
-    let first_user = cells.iter().find_map(|cell| match cell {
-        Cell::User(user) => user.text.lines().next().map(str::to_string),
-        _ => None,
-    });
-    [
-        info_title.map(str::to_string),
-        list_title.map(str::to_string),
-        first_user,
-    ]
-    .into_iter()
-    .flatten()
-    .map(|title| plain(&title))
-    .find(|title| !title.trim().is_empty())
-    .map_or_else(
-        || "untitled session".to_string(),
-        |title| cut(&title, TITLE_CHARS),
-    )
+    explicit_title(info_title, list_title)
+        .or_else(|| {
+            cells
+                .iter()
+                .find_map(|cell| match cell {
+                    Cell::User(user) => user.text.lines().next(),
+                    _ => None,
+                })
+                .map(plain)
+                .filter(|title| !title.trim().is_empty())
+        })
+        .map_or_else(
+            || "untitled session".to_string(),
+            |title| cut(&title, TITLE_CHARS),
+        )
 }
 
 /// The separator and marker for an opened session, and the cells to commit after them. A new
@@ -19432,6 +19604,15 @@ fn apply<S: Screen>(
                     }
                 }
             }
+            AppEffect::WorkspaceCells(range) => {
+                if let Some(cells) = state
+                    .opened
+                    .as_ref()
+                    .and_then(|opened| opened.state.cells().get(range))
+                {
+                    screen.retain_workspace_cells(cells);
+                }
+            }
             AppEffect::Redraw => redraw = true,
             AppEffect::UnrecordSubmit(text) => screen.unrecord_submit(&text),
             AppEffect::RecordSubmit(text) => {
@@ -21869,13 +22050,8 @@ pub(crate) fn fleet_effect(
             effects.push(AppEffect::FleetInput(FleetViewInput::PeekClosed));
             if is_foreground(&key) {
                 effects.push(AppEffect::CommitLines(vec![ALREADY_HERE_NOTICE.to_owned()]));
-            } else if let Some(refusal) = session_busy(state) {
-                effects.extend(refusal);
             } else {
-                state.switching = true;
-                state.session_action = true;
-                state.pending_switch = Some(key.clone());
-                effects.push(AppEffect::Switch { key });
+                effects.extend(begin_switch(state, key));
             }
             effects
         }
@@ -22399,6 +22575,7 @@ async fn run_inner<S: Screen>(
     state.toggle_label = screen.toggle_label();
     state.interrupt_label = screen.interrupt_label();
     state.workflow_key_label = screen.workflow_key_label();
+    state.transcript_key_label = screen.transcript_key_label();
     state.home = std::env::var_os("HOME").map(PathBuf::from);
     state.profile = launch.profile.trim().to_lowercase();
     state.hub = AttentionHub::new(
@@ -24471,7 +24648,7 @@ mod profiles_action_tests {
     }
 
     #[test]
-    fn connect_starts_a_session_on_the_profile_in_this_folder() {
+    fn branch_in_flight_connect_starts_a_session_on_the_profile_in_this_folder() {
         let mut state = loaded();
         key(&mut state, KeyAction::Connect);
         let effects = key(&mut state, KeyAction::Char('y'));
@@ -24485,6 +24662,19 @@ mod profiles_action_tests {
         );
         assert!(!state.profiles.is_open());
         assert!(state.switching);
+        assert_eq!(
+            state.view().operation,
+            Some(&SessionOperation::ChangeProfile("default".into()))
+        );
+        let _ = switched(
+            &mut state,
+            SwitchOutcome::Failed {
+                text: "could not connect".into(),
+            },
+            None,
+            None,
+        );
+        assert!(state.view().operation.is_none());
     }
 
     #[test]
@@ -25520,6 +25710,143 @@ mod workflow_wake_tests {
             "{logged:?}"
         );
         assert_eq!(state.workflow_views.states[&run].footer, None);
+    }
+}
+
+#[cfg(test)]
+mod session_operation_tests {
+    use super::*;
+
+    fn parent() -> AppState {
+        let mut snapshot: Value =
+            serde_json::from_str(include_str!("../tests/data/running_turn.json")).unwrap();
+        snapshot["running"] = json!(false);
+        snapshot["info"]["title"] = json!("Parent");
+        let session = OpenedSession::from_snapshot(serde_json::from_value(snapshot).unwrap());
+        let mut state = AppState::new("branch");
+        let _ = opened_session(&mut state, session, None);
+        state
+    }
+
+    #[test]
+    fn branch_in_flight_survives_the_receipt_and_clears_on_lost_link() {
+        for down in [
+            LinkState::Reconnecting {
+                attempt: 1,
+                retry_in: Duration::from_secs(1),
+                reason: "lost".into(),
+            },
+            LinkState::Failed {
+                reason: "failed".into(),
+                next_step: "restart".into(),
+            },
+            LinkState::Closed,
+        ] {
+            let mut state = parent();
+            let effects = start_branch(&mut state, Some("new title".into()));
+            let [AppEffect::BranchSession { request }] = effects.as_slice() else {
+                panic!("{effects:?}")
+            };
+            let operation = SessionOperation::Branch("Parent".into());
+            assert_eq!(state.view().operation, Some(&operation));
+            state.switching = false;
+            assert!(state.view().operation.is_none());
+            state.switching = true;
+            let _ = branch_sent(
+                &mut state,
+                request.clone(),
+                MutationOutcome::Committed(
+                    json!({"branched_session_id":"child", "copied_messages":2}),
+                ),
+            );
+            assert_eq!(state.view().operation, Some(&operation));
+            let _ = update(&mut state, AppMessage::Link(LinkEvent::State(down)));
+            assert!(state.view().operation.is_none());
+            assert!(state.operation.is_none());
+        }
+    }
+
+    #[test]
+    fn branch_in_flight_picker_uses_the_selected_title_and_clear_opens_a_new_session() {
+        use talaria_core::directory::rows::{DirectoryRow, RowOrigin};
+        use talaria_core::directory::state::PickerAction;
+        let mut state = parent();
+        state.picker = Some(PickerState::new());
+        let row = DirectoryRow::from_list_row(
+            "default",
+            RowOrigin::Live,
+            &json!({
+                "session_id": "s-2", "title": "Second project"
+            }),
+        )
+        .unwrap();
+        let _ = picker_input(
+            &mut state,
+            PickerInput::Opened {
+                profiles: vec!["default".into()],
+                foreground: None,
+                scope_note: None,
+                cached: vec![row],
+                generation: 1,
+            },
+        );
+        let _ = picker_input(&mut state, PickerInput::Action(PickerAction::Open));
+        assert_eq!(
+            state.view().operation,
+            Some(&SessionOperation::Open(Some("Second project".into())))
+        );
+        let _ = switched(&mut state, SwitchOutcome::AlreadyHere, None, None);
+        assert!(state.operation.is_none());
+
+        let mut state = parent();
+        let _ = update(
+            &mut state,
+            AppMessage::ForegroundKey(UserAction::Submit("/clear".into())),
+        );
+        assert_eq!(state.view().operation, Some(&SessionOperation::Open(None)));
+        let _ = update(
+            &mut state,
+            AppMessage::SessionCleared(SessionCleared::DetachFailed {
+                reason: "lost".into(),
+            }),
+        );
+        assert!(state.operation.is_none());
+    }
+
+    #[test]
+    fn branch_refused_clears_the_operation_and_keeps_the_reason() {
+        use crate::switch::*;
+        for text in [
+            BRANCH_BUSY_TEXT,
+            BRANCH_COMPRESSING_TEXT,
+            BRANCH_UNKNOWN_TEXT,
+            BRANCH_CHANGED_TEXT,
+            BRANCH_FAILED_TEXT,
+            "Branch made \"child\" but Hermes would not open it. Resume it from the picker when Hermes is reachable again.",
+        ] {
+            let mut state = parent();
+            let _ = start_branch(&mut state, None);
+            assert_eq!(
+                state.view().operation,
+                Some(&SessionOperation::Branch("Parent".into()))
+            );
+            let effects = branched(
+                &mut state,
+                BranchOutcome::Refused { text: text.into() },
+                None,
+            );
+            assert!(matches!(&effects[..], [AppEffect::CommitLines(lines)] if lines == &[text]));
+            assert_eq!(state.view().title, Some("Parent"));
+            assert!(
+                !state.switching && state.operation.is_none() && state.view().operation.is_none()
+            );
+        }
+        let mut empty = AppState::new("branch");
+        let effects = start_branch(&mut empty, None);
+        assert!(
+            matches!(&effects[..], [AppEffect::CommitLines(lines)] if lines == &["There is no session to branch."])
+        );
+        assert!(empty.view().operation.is_none());
     }
 }
 
@@ -26903,7 +27230,7 @@ mod hivecode_visibility_tests {
     }
 
     #[test]
-    fn branch_child_inherits_hivecode() {
+    fn branch_block_child_inherits_hivecode() {
         let mut state = opened("parent");
         turn_on(&mut state, "parent");
         let install = SwitchInstall {
@@ -26915,7 +27242,8 @@ mod hivecode_visibility_tests {
         let effects = branched(
             &mut state,
             BranchOutcome::Branched {
-                notice: "Branched into the fixture.".into(),
+                copied_messages: 0,
+                named: false,
             },
             Some(install),
         );
@@ -26923,8 +27251,14 @@ mod hivecode_visibility_tests {
         let shown = lines(&effects);
         let branch = shown
             .iter()
-            .position(|line| line.contains("Branched into the fixture."))
+            .position(|line| line.contains("0 messages copied"))
             .expect("branch notice");
+        assert!(
+            shown
+                .iter()
+                .any(|line| line.contains("/resume") && line.contains("Ctrl+O"))
+        );
+        assert!(!shown.iter().any(|line| line.contains("Resumed:")));
         let carried = shown
             .iter()
             .position(|line| line == &format!("\u{b7} {}", notice::BRANCH_CARRIED))
@@ -26941,7 +27275,8 @@ mod hivecode_visibility_tests {
         let effects = branched(
             &mut off,
             BranchOutcome::Branched {
-                notice: "Branched into the fixture.".into(),
+                copied_messages: 0,
+                named: false,
             },
             Some(install),
         );
@@ -27243,7 +27578,8 @@ mod hivecode_visibility_tests {
         let effects = branched(
             &mut state,
             BranchOutcome::Branched {
-                notice: "Branched into the fixture.".into(),
+                copied_messages: 0,
+                named: false,
             },
             Some(install),
         );

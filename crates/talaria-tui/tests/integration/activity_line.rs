@@ -6,9 +6,10 @@ use std::time::{Duration, Instant};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier};
+use talaria_app::app::SessionOperation;
 use talaria_tui::activity::{
-    ActivityClock, ActivityLine, ActivityStyle, FRAME_MS, SWEEP_PERIOD_MS, glow_weight, sweep_head,
-    sweep_radius, trailing_radius,
+    ActivityClock, ActivityLine, ActivityStyle, FRAME_MS, SWEEP_PERIOD_MS, SessionActivity,
+    glow_weight, sweep_head, sweep_radius, trailing_radius,
 };
 use talaria_tui::live::LiveSection;
 use talaria_tui::theme::{
@@ -48,7 +49,7 @@ fn line<'a>(
     }
 }
 
-fn render(section: &ActivityLine<'_>, width: u16) -> Buffer {
+fn render(section: &impl LiveSection, width: u16) -> Buffer {
     let area = Rect::new(0, 0, width, section.height(width));
     let mut buf = Buffer::empty(area);
     section.render(area, &mut buf);
@@ -74,6 +75,84 @@ fn elapsed_with_head_on(cell: f64, width: u16) -> u64 {
             da.total_cmp(&db)
         })
         .expect("a time in the first half of the sweep")
+}
+
+#[test]
+fn session_activity_at_60_and_120_columns_keeps_the_verb_quotes_and_suffix() {
+    let full = style(ColorDepth::TrueColor, Motion::Full);
+    let reduced = style(ColorDepth::TrueColor, Motion::Reduced);
+    let title = "a".repeat(150);
+    for (operation, prefix, suffix) in [
+        (
+            SessionOperation::Open(Some(title.clone())),
+            "Opening \"",
+            "\"…",
+        ),
+        (
+            SessionOperation::Branch(title.clone()),
+            "Branching \"",
+            "\"…",
+        ),
+        (
+            SessionOperation::Fork(title.clone()),
+            "Forking \"",
+            "\" at your earlier prompt…",
+        ),
+        (
+            SessionOperation::FromFirstPrompt(title.clone()),
+            "Starting \"",
+            "\" again from the first prompt…",
+        ),
+        (
+            SessionOperation::ChangeProfile(title.clone()),
+            "Changing to profile \"",
+            "\"…",
+        ),
+    ] {
+        for width in [60, 120] {
+            let draw = |style| {
+                render(
+                    &SessionActivity {
+                        operation: &operation,
+                        style,
+                    },
+                    width,
+                )
+            };
+            let frame = draw(&full);
+            assert_eq!(frame, draw(&reduced));
+            assert_eq!(frame.area.height, 1);
+            let keep = width as usize - prefix.chars().count() - suffix.chars().count() - 1;
+            assert_eq!(
+                text(&frame),
+                format!("{prefix}{}…{suffix}", "a".repeat(keep))
+            );
+        }
+    }
+}
+
+#[test]
+fn session_activity_fits_wide_titles_and_keeps_a_short_title_intact() {
+    let style = style(ColorDepth::TrueColor, Motion::Full);
+    let draw = |operation| {
+        text(&render(
+            &SessionActivity {
+                operation: &operation,
+                style: &style,
+            },
+            60,
+        ))
+    };
+    assert_eq!(draw(SessionOperation::Open(None)), "Opening a new session…");
+    assert_eq!(
+        draw(SessionOperation::Branch("Notes".into())),
+        "Branching \"Notes\"…"
+    );
+    let wide = draw(SessionOperation::Fork("会話".repeat(50)));
+    assert!(
+        wide.starts_with("Forking \"会") && wide.ends_with("…\" at your earlier prompt…"),
+        "{wide}"
+    );
 }
 
 #[test]

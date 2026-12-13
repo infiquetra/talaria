@@ -265,7 +265,7 @@ async fn taken_title_is_a_gateway_error() {
 }
 
 #[tokio::test]
-async fn branch_switches_into_the_child_and_adopts_its_fences() {
+async fn branch_block_switches_into_the_child_and_adopts_its_fences() {
     let rig = drive::Rig::start();
     let folder = rig.folder.to_string_lossy().to_string();
     // The parent carries a title Talaria knows, so the notice can name it.
@@ -279,13 +279,21 @@ async fn branch_switches_into_the_child_and_adopts_its_fences() {
     child["revision"] = json!(8);
     child["execution_generation"] = json!(3);
     child["info"]["title"] = json!("Launch title #2");
+    let rows = json!([
+        {"role":"user", "row_id":1, "content":"older prompt"},
+        {"role":"assistant", "row_id":2, "content":"older reply"},
+        {"role":"user", "row_id":3, "content":"child prompt"},
+        {"role":"assistant", "row_id":4, "content":"child reply"}
+    ]);
+    child["display_messages"] = rows.clone();
+    child["messages"] = rows;
     rig.gateway.queue_resume_snapshot(child);
 
     let (_outcome, log) = rig
         .drive(StartMode::New, |driver| async move {
             driver.opened().await;
             driver.submit("/branch");
-            driver.line("Branched into").await;
+            driver.line("Branched ").await;
             driver.submit("/rename After the branch");
             driver.line("Renamed to").await;
             driver.quit();
@@ -342,63 +350,43 @@ async fn branch_switches_into_the_child_and_adopts_its_fences() {
     assert_eq!(detaches.len(), 1);
     assert!(detaches[0].params.get("end_reason").is_none());
 
-    let lines = committed_text(&log);
-    assert!(
-        lines.iter().any(|line| line.starts_with(
-            "\u{b7} Branched into \"Launch title #2\" with 9 earlier messages. You are now in the new session."
-        )),
-        "the branch notice: {lines:?}"
-    );
-    assert!(
-        lines
-            .iter()
-            .any(|line| line.contains("Resumed: Launch title #2")),
-        "the child separator: {lines:?}"
-    );
-    // Without a typed name there is nothing to explain about a name.
-    assert!(
-        !lines.iter().any(|line| line.contains("not a prompt")),
-        "no name note without a name: {lines:?}"
-    );
-    // The way back is on screen, and it names the session the branch came from.
-    let way_back = lines
-        .iter()
-        .find(|line| line.contains("is unchanged"))
-        .unwrap_or_else(|| panic!("the original is said to be unchanged: {lines:?}"));
-    assert!(way_back.contains("/resume"), "the way back: {way_back}");
-    // It names the parent, not the new branch.
-    assert_eq!(
-        way_back, "\u{b7} \"Launch title\" is unchanged; /resume returns to it.",
-        "the notice names the session the branch came from"
-    );
-    assert!(
-        lines
-            .iter()
-            .any(|line| line.contains("with 9 earlier messages") && line.contains("Branched into")),
-        "the notice names the child: {lines:?}"
-    );
-
-    // The notice is the last thing on the screen after the child's replayed history, so the
-    // copied messages do not bury it.
     let order = committed_order(&log);
-    let notice = order
-        .iter()
-        .position(|entry| entry.contains("Branched into"))
-        .unwrap_or_else(|| panic!("the branch notice: {order:?}"));
-    let replayed_cells = order
-        .iter()
-        .enumerate()
-        .filter(|(_, entry)| entry.starts_with("cell: "))
-        .map(|(at, _)| at)
-        .max()
-        .expect("the child's history is replayed");
     let header = order
         .iter()
-        .position(|entry| entry.contains("Resumed: Launch title #2"))
-        .expect("the child separator");
+        .position(|line| line.contains("Branched "))
+        .unwrap_or_else(|| panic!("missing branch block: {order:?}"));
+    assert_eq!(
+        order[header],
+        "line: · Branched \"Launch title\" into \"Launch title #2\" · 9 messages copied · you are now in \"Launch title #2\""
+    );
+    assert_eq!(order[header + 1], "cell: user: child prompt");
+    assert_eq!(order[header + 2], "cell: assistant: child reply");
+    assert_eq!(
+        order[header + 3],
+        "line: · /resume to return to \"Launch title\" · Ctrl+O for full history"
+    );
+    assert_eq!(
+        order
+            .iter()
+            .filter(|line| line.contains("Branched "))
+            .count(),
+        1
+    );
     assert!(
-        notice > replayed_cells && notice > header,
-        "the notice comes after the replayed history: {order:?}"
+        !order
+            .iter()
+            .any(|line| line.contains("Resumed: Launch title #2")
+                || line.contains("older prompt")
+                || line.contains("older reply")
+                || line.contains("No prompt was sent")),
+        "{order:?}"
+    );
+    assert_eq!(
+        order
+            .iter()
+            .filter(|line| line.contains("child prompt") || line.contains("child reply"))
+            .count(),
+        2
     );
 }
 
@@ -419,8 +407,8 @@ async fn branch_name_is_not_sent_as_a_prompt() {
         .drive(StartMode::New, |driver| async move {
             driver.opened().await;
             driver.submit("/branch fixture name, write a fixture");
-            driver.line("Branched into").await;
-            driver.line("not a prompt").await;
+            driver.line("Branched ").await;
+            driver.line("No prompt was sent").await;
             driver.quit();
             driver.finished().await;
         })
@@ -436,48 +424,27 @@ async fn branch_name_is_not_sent_as_a_prompt() {
         rig.gateway.requests("prompt.submit").is_empty(),
         "the text after /branch is a name; it is never sent to the agent"
     );
-    let lines = committed_text(&log);
-    assert!(
-        lines
-            .iter()
-            .any(|line| line.contains("\u{b7} Branched into")
-                && line.contains("fixture name, write a fixture")),
-        "the notice names the branch: {lines:?}"
-    );
-    assert!(
-        lines
-            .iter()
-            .any(|line| line
-                .contains("The text after /branch is the new session's name, not a prompt")),
-        "the notice says the text became the name: {lines:?}"
-    );
-    // The notice is three lines in a row: the branch, the original, and the name note.
-    let start = lines
-        .iter()
-        .position(|line| line.starts_with("\u{b7} Branched into"))
-        .expect("the branch notice");
-    assert!(
-        lines[start + 1].contains("is unchanged; /resume returns to it."),
-        "the original follows the branch line: {lines:?}"
-    );
-    assert!(
-        lines[start + 2].contains("The text after /branch is the new session's name, not a prompt"),
-        "the name note is the third line: {lines:?}"
-    );
     let order = committed_order(&log);
-    let notice = order
+    let header = order
         .iter()
-        .position(|entry| entry.contains("not a prompt"))
-        .expect("the name note");
-    let last_cell = order
+        .position(|entry| {
+            entry.contains("Branched ") && entry.contains("fixture name, write a fixture")
+        })
+        .unwrap_or_else(|| panic!("the branch is named: {order:?}"));
+    let footer = order
         .iter()
-        .rposition(|entry| entry.starts_with("cell: "))
-        .expect("the child's history is replayed");
-    assert!(notice > last_cell, "the name note is last: {order:?}");
+        .position(|line| line.contains("/resume to return") && line.contains("Ctrl+O"))
+        .unwrap_or_else(|| panic!("the way back: {order:?}"));
+    assert!(footer > header);
+    assert!(
+        order[footer + 1]
+            .contains("The text after /branch named the new session. No prompt was sent."),
+        "{order:?}"
+    );
 }
 
 #[tokio::test]
-async fn branch_refusals_keep_the_parent() {
+async fn branch_refused_keeps_the_parent() {
     // A busy session, then a busy compressor, then an unknown turn.
     for (reason, field, text) in [
         (
