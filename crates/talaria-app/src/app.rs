@@ -1108,7 +1108,7 @@ pub struct AppState {
     pub link_state: LinkView,
     /// An interrupt sequence is in flight; further presses send nothing.
     pub interrupting: bool,
-    /// The title of the row picked from the `--resume` list.
+    /// The foreground session's fallback title from the resume list or a branch.
     pub list_title: Option<String>,
     pub model: Option<String>,
     pub effort: Option<String>,
@@ -6025,6 +6025,7 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
                     left,
                 } => {
                     state.opened = None;
+                    state.list_title = None;
                     state.model_evidence.picker_load = None;
                     state.workflow_agent = None;
                     state.workflow_origin = None;
@@ -14893,6 +14894,7 @@ fn opened_session(
             opened.carry_background_from(&old);
         } else {
             old.state.dismiss_failure();
+            state.list_title = None;
             let key = RowKey {
                 profile: old_profile,
                 session_id: old.session_id.clone(),

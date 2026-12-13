@@ -8,7 +8,8 @@
 opens a child with four display cells and a receipt for nine copied messages.
 The [rewind tests](../../crates/talaria-app/tests/integration/rewind_service.rs)
 check the child’s last prompt and reply, both commit cursors, and the 50-cell
-replay on an ordinary switch.
+replay on an ordinary switch. Resuming an untitled session after an untitled
+branch used to show the branch’s first prompt in the new session’s separator.
 
 **Mechanism.** The [session installer](../../crates/talaria-app/src/app.rs)
 used to print the resume separator and history before announcing the branch.
@@ -16,7 +17,8 @@ Native scrollback cannot take those lines back. The installer now chooses the
 branch block first. The receipt supplies the message count, while the child
 snapshot supplies the context and the end of the final cells. The workspace
 retains the skipped cells in order. Both cursors advance past them so the next
-event cannot print them again.
+event cannot print them again. The child’s fallback title expires when Talaria
+leaves the session, so the next snapshot supplies its own title.
 
 **Generalizable rule.** Decide what to print before writing to scrollback.
 Track progress through the source independently of how much context is shown.

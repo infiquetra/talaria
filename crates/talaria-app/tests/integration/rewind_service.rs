@@ -1247,12 +1247,16 @@ async fn branch_block_fork_uses_only_the_child_before_the_selected_prompt() {
     assert_eq!(app.committed_cells, 2);
 }
 
-fn child_install(mut child: Value) -> SwitchInstall {
-    child["session_id"] = json!("child");
-    child["stored_session_id"] = json!("child");
-    child["info"]["title"] = json!("Child");
+fn child_install(child: Value) -> SwitchInstall {
+    session_install(child, "child", Some("Child"))
+}
+
+fn session_install(mut snapshot: Value, id: &str, title: Option<&str>) -> SwitchInstall {
+    snapshot["session_id"] = json!(id);
+    snapshot["stored_session_id"] = json!(id);
+    snapshot["info"]["title"] = json!(title);
     SwitchInstall {
-        opened: OpenedSession::from_snapshot(serde_json::from_value(child).unwrap()),
+        opened: OpenedSession::from_snapshot(serde_json::from_value(snapshot).unwrap()),
         service: SessionService::new(LAUNCH_ID),
         link: None,
         profile_id: None,
@@ -1343,6 +1347,49 @@ fn committed_context(session: &SessionState, effects: &[AppEffect]) -> Vec<Strin
         .flatten()
         .map(cell_text)
         .collect()
+}
+
+#[tokio::test]
+async fn switch_replays_an_untitled_session_without_the_previous_branch_title() {
+    let (_mock, mut app) = opened_app(prompts_snapshot()).await;
+    update(
+        &mut app,
+        AppMessage::ForegroundKey(UserAction::Submit("/branch".into())),
+    );
+    update(
+        &mut app,
+        AppMessage::Branched {
+            outcome: BranchOutcome::Branched {
+                copied_messages: 4,
+                named: false,
+            },
+            install: Some(session_install(prompts_snapshot(), "child", None)),
+        },
+    );
+    assert_eq!(app.view().title, Some("first prompt"));
+
+    update(
+        &mut app,
+        AppMessage::ForegroundKey(UserAction::Submit("/resume other".into())),
+    );
+    let mut other = prompts_snapshot();
+    other["messages"][0]["content"] = json!("different prompt");
+    other["display_messages"] = other["messages"].clone();
+    let effects = update(
+        &mut app,
+        AppMessage::Switched {
+            outcome: SwitchOutcome::Switched {
+                notice: "Now showing the other session.".into(),
+            },
+            install: Some(session_install(other, "other", None)),
+            reason: None,
+        },
+    );
+    assert_eq!(
+        committed_lines(&effects)[0],
+        "── Resumed: different prompt ──"
+    );
+    assert_eq!(app.view().title, None);
 }
 
 #[tokio::test]
