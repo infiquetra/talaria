@@ -1030,6 +1030,18 @@ fn triage_header_keeps_position_and_total_at_eighty_columns() {
             header.contains(&row.title) && header.contains("fixture"),
             "{header}"
         );
+        assert!(header.contains("1m"), "{header}");
+        assert!(lines[23].contains("skip") && lines[23].contains("Esc"));
+        let area = Rect::new(0, 0, 80, 24);
+        let mut buf = Buffer::empty(area);
+        let theme = FleetTheme {
+            held_key_hint: true,
+            ..FleetTheme::default()
+        };
+        FleetView::draw(&state, None, area, &mut buf, &theme);
+        let hint = (0..80).map(|x| buf[(x, 22)].symbol()).collect::<String>();
+        assert!(hint.contains("press a different key"), "{hint}");
+        assert!(buf[(0, 22)].modifier.contains(Modifier::DIM));
         update(&mut state, FleetViewInput::AnswerFocusEnded, 8);
     }
 }

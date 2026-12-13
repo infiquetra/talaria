@@ -93,6 +93,17 @@ and the cost of holding finished output in memory.
 
 Use `/fleet` to find, peek at, answer, or attach to sessions. You can launch a background session with `--bg`, and add `--worktree` to create a separate checkout. Files shared through `.worktreeinclude` may remain linked to the main checkout; review changes before using them. Notifications highlight sessions needing attention.
 
+Press Alt+A to start a triage pass through waiting background requests, oldest first.
+In the fleet list, A starts the same pass when no card is ready to answer. The header
+shows your position, the session title, the profile and how long the request has waited.
+Check the card before answering. The next request opens automatically. PageDown skips
+a request for this pass, even while the card is loading or if it fails to open. Esc
+returns to the list. Requests in your foreground session stay in that session.
+
+Holding an answer key does not answer the next card. If your terminal reports key
+releases, let go before pressing it again. Otherwise, press a different key first,
+then press the answer key again. In a text field, digits still type normally.
+
 A Talaria session running in a Herdr terminal is a seat. [Running Talaria as a Herdr seat](herdr-seat.md) says what that seat reports and how to drive it from outside.
 
 ## Settings

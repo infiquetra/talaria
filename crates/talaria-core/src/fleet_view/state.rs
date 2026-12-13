@@ -5,7 +5,8 @@ use std::collections::{HashMap, HashSet};
 
 use super::detail::{row_detail, title_or_untitled};
 use crate::directory::rows::{RowKey, format_age};
-use crate::fleet::{FleetBackend, FleetRow, NeedItem, ProfileStatus, RowState};
+use crate::fleet::{FleetBackend, FleetRow, NeedId, NeedItem, NeedSlot, ProfileStatus, RowState};
+use crate::session::PromptKey;
 
 /// The longest title a notice names before it is cut.
 const TITLE_CHARS: usize = 40;
@@ -186,6 +187,55 @@ pub struct VisibleGroup<'a> {
     pub rows: Vec<(&'a FleetRow, String)>,
 }
 
+/// Progress through background requests, including the time the current one has waited.
+pub struct TriageHeader<'a> {
+    pub position: usize,
+    pub total: usize,
+    pub title: String,
+    pub profile: &'a str,
+    pub age: String,
+}
+
+#[derive(Clone, Debug)]
+struct Request {
+    id: NeedId,
+    generation: Option<i64>,
+    seq: u64,
+}
+
+impl Request {
+    fn from_item(item: &NeedItem) -> Self {
+        Self {
+            id: item.id.clone(),
+            generation: item.execution_generation,
+            seq: item.seq,
+        }
+    }
+
+    fn matches(&self, item: &NeedItem) -> bool {
+        self.id == item.id && self.generation == item.execution_generation
+    }
+
+    // The registry preserves order when a placeholder gains a name or a detached
+    // row loses its generation. Order can keep a skip, but can never authorize an answer.
+    fn same_wait(&self, item: &NeedItem) -> bool {
+        self.matches(item)
+            || (self.id.key == item.id.key
+                && self.seq == item.seq
+                && (self.generation.is_none() || item.execution_generation.is_none())
+                && (self.id.slot == item.id.slot
+                    || self.id.slot == NeedSlot::Waiting
+                    || item.id.slot == NeedSlot::Waiting))
+    }
+}
+
+#[derive(Clone, Debug)]
+struct TriagePass {
+    current: Request,
+    visited: Vec<Request>,
+    sent: bool,
+}
+
 /// The overlay. Fields stay private; tests use the methods below.
 #[derive(Clone, Debug)]
 pub struct FleetViewState {
@@ -201,6 +251,7 @@ pub struct FleetViewState {
     now: f64,
     size: Option<(u16, u16)>,
     focus: Focus,
+    triage: Option<TriagePass>,
     cursor: Option<RowKey>,
     filter: String,
     profile_filter: ProfileFilter,
@@ -238,6 +289,7 @@ impl FleetViewState {
             now,
             size: None,
             focus: Focus::List,
+            triage: None,
             cursor: None,
             filter: String::new(),
             profile_filter: ProfileFilter::All,
@@ -261,6 +313,131 @@ impl FleetViewState {
     #[must_use]
     pub fn focus(&self) -> &Focus {
         &self.focus
+    }
+
+    /// The current queue entry, including its row, slot and execution generation.
+    pub fn triage_request(&self) -> Option<&NeedItem> {
+        let pass = self.triage.as_ref()?;
+        self.queue.iter().find(|item| pass.current.matches(item))
+    }
+
+    pub fn triage_header(&self) -> Option<TriageHeader<'_>> {
+        let pass = self.triage.as_ref()?;
+        let item = self.triage_request()?;
+        Some(TriageHeader {
+            position: pass.visited.len() + 1,
+            total: pass.visited.len() + self.waiting(&pass.visited).count(),
+            title: self.title_of(&item.id.key),
+            profile: &item.id.key.profile,
+            age: format_age(Some(item.since), self.now),
+        })
+    }
+
+    pub fn triage_visited(&self, id: &NeedId) -> bool {
+        self.triage.as_ref().is_some_and(|pass| {
+            let item = self.queue.iter().find(|item| &item.id == id);
+            pass.visited
+                .iter()
+                .any(|request| item.map_or(&request.id == id, |item| request.same_wait(item)))
+        })
+    }
+
+    /// A status about some other prompt on the same row cannot identify this card.
+    pub fn matches_triage_prompt(&self, key: &PromptKey) -> bool {
+        self.triage_request().is_some_and(|item| {
+            item.exact
+                && item.id.key.session_id == key.session_id.as_str()
+                && item.execution_generation == Some(key.execution_generation)
+                && matches!(&item.id.slot, NeedSlot::Prompt(id) if id == &key.prompt_id)
+        })
+    }
+
+    /// The card is usable only after the matching peek and until its first dispatch.
+    pub fn triage_armed(&self) -> bool {
+        self.triage.as_ref().is_some_and(|pass| !pass.sent)
+            && self.triage_request().is_some_and(|item| {
+                item.exact
+                    && item.execution_generation.is_some()
+                    && item.id.slot != NeedSlot::Waiting
+                    && self.peek().is_some_and(|(row, status)| {
+                        row == &item.id.key
+                            && matches!(
+                                status,
+                                PeekStatus::Open {
+                                    has_open_prompt: true,
+                                    ..
+                                }
+                            )
+                    })
+            })
+    }
+
+    pub fn mark_triage_answer_sent(&mut self) {
+        if let Some(pass) = &mut self.triage {
+            pass.sent = true;
+        }
+    }
+
+    fn waiting<'a>(&'a self, visited: &'a [Request]) -> impl Iterator<Item = &'a NeedItem> {
+        self.queue.iter().filter(|item| {
+            !item.foreground
+                && self.foreground.as_ref() != Some(&item.id.key)
+                && self
+                    .row(&item.id.key)
+                    .is_some_and(|row| !row.foreground && !row.gone)
+                && !visited.iter().any(|old| old.same_wait(item))
+        })
+    }
+
+    /// Begin with the oldest background request in the latest snapshot.
+    pub fn start_triage(&mut self) -> Vec<FleetViewEffect> {
+        self.show_next(Vec::new(), None)
+    }
+
+    fn show_next(&mut self, visited: Vec<Request>, notice: Option<String>) -> Vec<FleetViewEffect> {
+        let next = self
+            .waiting(&visited)
+            .min_by_key(|item| item.seq)
+            .map(Request::from_item);
+        self.focus = Focus::List;
+        self.dirty = true;
+        self.notice = notice;
+        self.external_peek = None;
+        let Some(current) = next else {
+            self.notice = Some("Nothing in the background needs you.".into());
+            return self.leave_triage();
+        };
+        let key = current.id.key.clone();
+        self.triage = Some(TriagePass {
+            current,
+            visited,
+            sent: false,
+        });
+        // Do not reuse a status, even when two consecutive prompts share a row.
+        self.peek = None;
+        self.open_at(key)
+    }
+
+    fn advance_triage(&mut self, closed: bool) -> Vec<FleetViewEffect> {
+        let Some(mut pass) = self.triage.take() else {
+            return Vec::new();
+        };
+        let notice = (closed && !pass.sent)
+            .then(|| "The previous request closed in the background.".to_owned());
+        pass.visited.push(pass.current);
+        self.show_next(pass.visited, notice)
+    }
+
+    fn leave_triage(&mut self) -> Vec<FleetViewEffect> {
+        self.triage = None;
+        self.focus = Focus::List;
+        self.external_peek = None;
+        self.dirty = true;
+        self.peek
+            .take()
+            .map(|_| FleetViewEffect::ClosePeek)
+            .into_iter()
+            .collect()
     }
 
     /// Groups in [`RowState`] order with the filters applied; empty groups are omitted.
@@ -302,7 +479,12 @@ impl FleetViewState {
             _ => self.cursor.as_ref(),
         }?;
         let row = self.row(key)?;
-        let need = if self.focus == Focus::Answer {
+        let need = if let Some(item) = self.triage_request() {
+            if !self.triage_armed() || self.focus != Focus::Answer {
+                return None;
+            }
+            Some(item.id.clone())
+        } else if self.focus == Focus::Answer {
             let mut needs = self.queue.iter().filter(|item| item.id.key == *key);
             let first = needs.next().map(|item| item.id.clone());
             if row.backend() == FleetBackend::Hermes && needs.next().is_some() {
@@ -729,6 +911,16 @@ pub fn update(
 ) -> Vec<FleetViewEffect> {
     if is_key(&input) {
         state.dirty = true;
+        if state.triage.is_some() && matches!(state.focus, Focus::List | Focus::Answer) {
+            return match input {
+                FleetViewInput::Action(FleetAction::PageDown) => state.advance_triage(false),
+                FleetViewInput::Escape | FleetViewInput::CtrlC => {
+                    state.notice = None;
+                    state.leave_triage()
+                }
+                _ => Vec::new(),
+            };
+        }
         return match state.focus {
             Focus::List => list_key(state, input, page),
             Focus::Filter => filter_key(state, input),
@@ -752,6 +944,16 @@ pub fn update(
                     if *held != status {
                         state.peek = Some((key, status));
                         state.dirty = true;
+                    }
+                    if state.focus == Focus::List && state.triage_armed() {
+                        state.focus = Focus::Answer;
+                        state.dirty = true;
+                        return vec![FleetViewEffect::FocusAnswer];
+                    }
+                    if state.triage.is_some()
+                        && matches!(state.peek(), Some((_, PeekStatus::Failed { .. })))
+                    {
+                        state.focus = Focus::List;
                     }
                 }
                 Some(_) => {}
@@ -788,6 +990,9 @@ pub fn update(
             Vec::new()
         }
         FleetViewInput::PeekClosed => {
+            if state.triage.is_some() {
+                return Vec::new();
+            }
             state.external_peek = None;
             if state.peek.take().is_some() {
                 state.dirty = true;
@@ -826,6 +1031,9 @@ pub fn update(
             Vec::new()
         }
         FleetViewInput::AnswerFocusEnded => {
+            if state.triage.is_some() && state.focus == Focus::Answer {
+                return state.advance_triage(true);
+            }
             if state.focus == Focus::Answer {
                 state.focus = Focus::List;
                 state.dirty = true;
@@ -845,7 +1053,11 @@ pub fn update(
             Vec::new()
         }
         FleetViewInput::Tick { now } => {
-            if state.ages(state.now) != state.ages(now) {
+            if state.ages(state.now) != state.ages(now)
+                || state.triage_request().is_some_and(|item| {
+                    format_age(Some(item.since), state.now) != format_age(Some(item.since), now)
+                })
+            {
                 state.dirty = true;
             }
             state.now = now;
@@ -867,6 +1079,9 @@ fn snapshot(
     link_note: Option<String>,
 ) -> Vec<FleetViewEffect> {
     let first = !state.seen_snapshot;
+    if !first && version < state.version {
+        return Vec::new();
+    }
     state.seen_snapshot = true;
     let changed = first
         || state.rows != rows
@@ -909,6 +1124,19 @@ fn snapshot(
         }
     } else {
         state.fix_cursor(&before);
+    }
+    if let Some(pass) = &state.triage {
+        let current = state
+            .waiting(&pass.visited)
+            .find(|item| pass.current.same_wait(item));
+        match current {
+            None => return state.advance_triage(true),
+            Some(item) if !pass.current.matches(item) => {
+                return state.show_next(pass.visited.clone(), None);
+            }
+            Some(item) if !item.exact => state.focus = Focus::List,
+            Some(_) => {}
+        }
     }
     effects
 }
@@ -1265,6 +1493,9 @@ fn answer_start(state: &mut FleetViewState) -> Vec<FleetViewEffect> {
         _ => None,
     };
     let Some(key) = card else {
+        if state.waiting(&[]).next().is_some() {
+            return state.start_triage();
+        }
         state.notice = Some(NOTHING_TO_ANSWER.to_owned());
         return Vec::new();
     };

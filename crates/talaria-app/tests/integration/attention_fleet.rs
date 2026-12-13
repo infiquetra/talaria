@@ -902,6 +902,33 @@ fn fleet_answer_without_a_card_starts_a_pass_and_skip_does_not_alert_again() {
 }
 
 #[test]
+fn delayed_attention_for_a_skipped_request_does_not_ring() {
+    use talaria_core::fleet_view::{FleetAction, FleetViewInput};
+    let mut app = AppState::new("triage");
+    let snapshot = triage_snapshot(&[(key("oldest"), "a", 2), (key("next"), "b", 3)]);
+    let skipped = snapshot.queue[0].id.clone();
+    drive(
+        &mut app,
+        AppMessage::Fleet(FleetNotice::Changed(snapshot.into())),
+    );
+    drive(&mut app, AppMessage::FleetOpenAt(skipped.key.clone()));
+    drive(
+        &mut app,
+        AppMessage::FleetView(FleetViewInput::Action(FleetAction::PageDown)),
+    );
+    let delayed = drive(
+        &mut app,
+        AppMessage::Fleet(FleetNotice::Attention {
+            kind: AlertKind::NeedsYou,
+            key: skipped.key.clone(),
+            need: Some(skipped),
+            foreground: false,
+        }),
+    );
+    assert!(alerts(&delayed).is_empty());
+}
+
+#[test]
 fn attention_key_opens_fleet_view_or_notice() {
     let mut state = AppState::new("launch");
     let id = key("sess-bg");

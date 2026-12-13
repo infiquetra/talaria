@@ -1639,11 +1639,12 @@ impl Run3<'_> {
         let before = self.read(ReadSource::Visible)?;
         self.key(KEY_JUMP)?;
         if !self.wait_changed(PEEK, &before, |screen| {
-            fleet_headers(screen)
-                .iter()
-                .any(|(name, _)| name == HEADER_NEEDS_YOU)
-                && screen.contains(PROBE_COMMAND)
-                && (!screen.contains("── peek ──") || deny_digit(screen).is_some())
+            screen.contains("Triage · ")
+                || fleet_headers(screen)
+                    .iter()
+                    .any(|(name, _)| name == HEADER_NEEDS_YOU)
+                    && screen.contains(PROBE_COMMAND)
+                    && (!screen.contains("── peek ──") || deny_digit(screen).is_some())
         })? {
             return fail(format!(
                 "alt+a did not open the fleet view on the request (no \"{PROBE_COMMAND}\") within {} s",
@@ -1652,11 +1653,17 @@ impl Run3<'_> {
         }
 
         let before = self.read(ReadSource::Visible)?;
-        self.typed("a")?;
+        let triage = before.contains("Triage · ");
+        // A manual peek needs the answer key. In triage the card already owns input.
+        if !triage {
+            self.typed("a")?;
+        }
         let mut digit = None;
         self.wait_changed(CARD, &before, |screen| {
             digit = deny_digit(screen).filter(|_| {
                 screen.contains("Esc back to list")
+                    && !screen.contains("Waiting for request details")
+                    && (!triage || screen.contains("Triage · "))
                     && normalised(screen)
                         .iter()
                         .any(|line| line.strip_prefix("$ ") == Some(PROBE_COMMAND))
@@ -1664,12 +1671,17 @@ impl Run3<'_> {
             digit.is_some()
         })?;
         let Some(digit) = digit else {
+            let entry = if triage { "triage" } else { "pressing a" };
             return fail(format!(
-                "pressing a did not show a line \"<n>{DENY_SUFFIX}\" within {} s",
+                "{entry} did not show a line \"<n>{DENY_SUFFIX}\" within {} s",
                 self.base.limit_secs(CARD)
             ));
         };
 
+        if triage {
+            // Let the newly focused card's confirmation guard expire.
+            self.pause(AFTER_TYPED)?;
+        }
         let card = self.read(ReadSource::Visible)?;
         self.typed(&digit.to_string())?;
         let mut read_at: Option<Duration> = None;

@@ -39,12 +39,7 @@ mod triage {
     #[tokio::test]
     async fn two_sessions_answer_only_their_own_waiting_request() {
         let mut pass = Pass::start(&[FIRST, SECOND]).await;
-        // Let the existing one-card flow answer once so this test reaches the
-        // handoff. Automatic entry is checked separately.
-        if pass.view().focus() == &Focus::List {
-            pass.input(FleetViewInput::Action(FleetAction::Answer))
-                .await;
-        }
+        pass.assert_armed(FIRST);
         pass.answer(FIRST, 0).await;
         pass.assert_wire(&[FIRST]);
         pass.assert_armed(SECOND);
@@ -131,6 +126,11 @@ mod triage {
         // A real, answerable approval on the same session and generation. Only
         // the pass knows that this is not the request currently being shown.
         pass.submit(ALSO_FIRST.prompt());
+        assert!(
+            pass.view()
+                .notice()
+                .is_some_and(|line| line.contains("No answer was sent"))
+        );
         pass.flush_answers(FIRST).await;
         pass.assert_wire(&[]);
     }
@@ -192,6 +192,11 @@ mod triage {
         assert!(effects.iter().any(|effect| matches!(effect, AppEffect::FleetPeek(FleetViewEffect::OpenPeek(row)) if row == &FIRST.row())));
         pass.gateway.add_session_snapshot(ALSO_FIRST.snapshot());
         pass.effects(effects).await;
+        assert_eq!(
+            pass.view().focus(),
+            &Focus::List,
+            "a row status alone cannot arm a prompt"
+        );
         pass.next_frame().await;
         pass.assert_armed(ALSO_FIRST);
         pass.submit(FIRST.prompt());
@@ -328,10 +333,7 @@ mod triage {
     #[tokio::test]
     async fn stale_session_generation_or_prompt_and_duplicate_presses_never_send_twice() {
         let mut pass = Pass::start(&[FIRST, SECOND]).await;
-        if pass.view().focus() == &Focus::List {
-            pass.input(FleetViewInput::Action(FleetAction::Answer))
-                .await;
-        }
+        pass.assert_armed(FIRST);
         for session in [FIRST.1, SECOND.1] {
             for prompt in [FIRST.2, SECOND.2] {
                 for generation in [FIRST.3, SECOND.3] {

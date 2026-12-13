@@ -157,6 +157,47 @@ mod triage {
     }
 
     #[test]
+    fn refining_a_placeholder_needs_a_fresh_peek_and_detaching_cannot_undo_skip() {
+        let first = need("first", 1);
+        let next = need("next", 2);
+        let mut waiting = first.clone();
+        waiting.exact = false;
+        waiting.execution_generation = None;
+        waiting.id.slot = NeedSlot::Waiting;
+        let mut state = begin(&[waiting.clone(), next.clone()]);
+        effects_of(&mut state, ready(&first));
+        assert_eq!(state.focus(), &Focus::List);
+        let refined = effects_of(&mut state, pending(&[first.clone(), next.clone()], 2));
+        assert!(refined.contains(&FleetViewEffect::OpenPeek(first.id.key.clone())));
+        assert_waiting(&state, &first);
+        effects_of(&mut state, ready(&first));
+        assert_eq!(state.focus(), &Focus::Answer);
+        effects_of(&mut state, FleetViewInput::Action(FleetAction::PageDown));
+        waiting.id = first.id;
+        effects_of(&mut state, pending(&[waiting, next.clone()], 3));
+        effects_of(&mut state, ready(&next));
+        effects_of(&mut state, FleetViewInput::AnswerFocusEnded);
+        assert!(state.peek().is_none());
+    }
+
+    #[test]
+    fn skipped_placeholder_stays_skipped_when_the_prompt_is_named() {
+        let first = need("first", 1);
+        let next = need("next", 2);
+        let mut waiting = first.clone();
+        waiting.id.slot = NeedSlot::Waiting;
+        waiting.exact = false;
+        waiting.execution_generation = None;
+        let mut state = begin(&[waiting, next.clone()]);
+        effects_of(&mut state, FleetViewInput::Action(FleetAction::PageDown));
+        assert_waiting(&state, &next);
+        effects_of(&mut state, pending(&[first, next.clone()], 2));
+        effects_of(&mut state, ready(&next));
+        effects_of(&mut state, FleetViewInput::AnswerFocusEnded);
+        assert!(state.peek().is_none());
+    }
+
+    #[test]
     fn same_row_needs_a_new_peek_for_the_second_prompt() {
         let queue = [need("same", 1), need("same", 2)];
         let mut state = begin(&queue);

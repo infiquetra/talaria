@@ -666,8 +666,8 @@ commands containing a secret assignment are refused and excluded from prompt his
 `cancel` clears the draft; on an empty draft it stops the running turn; with nothing running, two
 presses within 2 seconds exit. The `completion_*` keys apply only while a list is open, and a tab
 inside pasted text is kept. `toggle_tasks` shows the task checklist; `attach_clipboard_image`
-attaches the clipboard's image. `attention_next` (Alt+A) jumps to the oldest background request
-that waits for an answer. `workflow_view` (Alt+W) opens the latest workflow run this window saw
+attaches the clipboard's image. `attention_next` (Alt+A) starts a triage pass through waiting
+background requests, oldest first. `workflow_view` (Alt+W) opens the latest workflow run this window saw
 start after a Hivecode-routed prompt in the foreground session, or the run list when it saw none. The model picker keys are not in the block: `model_picker` Alt+P,
 `effort_down` and `effort_up` Left and Right, `model_scope` Ctrl+G (also new sessions),
 `model_favourite` Ctrl+F, `model_refresh` Ctrl+R, `model_chips_next` Tab,

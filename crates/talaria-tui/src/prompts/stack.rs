@@ -899,6 +899,13 @@ impl PromptStack {
             .is_some_and(|at| now.saturating_duration_since(at) >= Duration::from_millis(250))
     }
 
+    /// Digits enter text on these cards, even when a previous card used them as choices.
+    pub fn taking_text(&self) -> bool {
+        self.cards
+            .first()
+            .is_some_and(|card| card.masked() || card.field || card.correcting)
+    }
+
     /// Character count of the masked field that owns the keyboard, if any.
     pub fn focused_masked_len(&self) -> Option<usize> {
         self.cards

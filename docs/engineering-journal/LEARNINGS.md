@@ -2,6 +2,22 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-13 — A fleet row can have several open requests
+
+**Evidence.** The [two-session tests](../../crates/talaria-app/tests/integration/fleet_view_flow.rs)
+count responses on each gateway connection. With two approvals in one session,
+the worker could answer the other open prompt when given its valid key.
+The [queue tests](../../crates/talaria-core/tests/integration/fleet_view_keys.rs)
+also exercise requests that gain or lose a generation as the peek changes.
+
+**Mechanism.** A row status reports whether any prompt is open. Triage tracks
+the profile, session, request slot and execution generation. Each new request
+waits for its own peek, and both keyboard and voice answers are checked again
+at dispatch. A placeholder keeps its place in the queue as its details arrive.
+That order lets a skip survive the change, but cannot authorize a response.
+
+**Generalizable rule.** Bind a response to the exact request shown and verify that identity again before sending.
+
 ## 2026-12-13 — Retrying Stop depends on which field Hermes refused
 
 **Evidence.** The [queue service tests](../../crates/talaria-app/tests/integration/queue_service.rs)

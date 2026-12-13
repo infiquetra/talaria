@@ -5114,6 +5114,13 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
                         };
                         return fleet_input(state, FleetViewInput::ReplyDone { key, outcome });
                     }
+                    if state
+                        .fleet
+                        .as_ref()
+                        .is_none_or(|view| view.peek().is_none_or(|(row, _)| row != &key))
+                    {
+                        return Vec::new();
+                    }
                     let mut effects = fleet_input(state, FleetViewInput::AnswerFocusEnded);
                     if let Err(reason) = result {
                         effects.extend(fleet_input(state, FleetViewInput::Notice(reason)));
@@ -5163,9 +5170,15 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
             }
             fleet_input(state, input)
         }
-        AppMessage::FleetOpenAt(key) => {
+        AppMessage::FleetOpenAt(_) => {
             redraw = false;
-            fleet_open_at(state, key)
+            // The attention queue can change between the key press and opening the view.
+            let mut effects = open_fleet_view(state);
+            if let Some(view) = state.fleet.as_mut() {
+                let produced = view.start_triage();
+                effects.extend(fleet_effects(state, produced));
+            }
+            effects
         }
         AppMessage::Peek(report) => {
             redraw = false;
@@ -6293,6 +6306,18 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
 
 /// One fleet notice: the alerts it raises, the notice it shows, and the next wake.
 fn fleet_notice(state: &mut AppState, notice: &crate::fleet::FleetNotice) -> Vec<AppEffect> {
+    if let crate::fleet::FleetNotice::Attention {
+        kind: talaria_core::attention::AlertKind::NeedsYou,
+        need: Some(id),
+        ..
+    } = notice
+        && state
+            .fleet
+            .as_ref()
+            .is_some_and(|view| view.triage_visited(id))
+    {
+        return Vec::new();
+    }
     if let crate::fleet::FleetNotice::Changed(snapshot) = notice
         && let SideScope::ProfileOnly { profile, .. } = &snapshot.scope
     {
@@ -20456,9 +20481,20 @@ fn apply<S: Screen>(
                 });
             }
             AppEffect::FleetAnswer(intent) => {
+                if !accepts_fleet_answer(state, &intent, None) {
+                    redraw |= !fleet_input(
+                        state,
+                        talaria_core::fleet_view::FleetViewInput::Notice(STALE_FLEET_ANSWER.into()),
+                    )
+                    .is_empty();
+                    continue;
+                }
                 let Some(worker) = &state.peek_worker else {
                     continue;
                 };
+                if let Some(view) = &mut state.fleet {
+                    view.mark_triage_answer_sent();
+                }
                 let result = worker.answer(intent);
                 let sender = executor.sender.clone();
                 executor.spawn(async move {
@@ -20473,6 +20509,18 @@ fn apply<S: Screen>(
             }
             AppEffect::FleetVoiceAnswer { key, answer } => {
                 use talaria_core::fleet_view::{FleetViewInput, ReplyOutcome};
+                if !accepts_fleet_answer(state, &answer, Some(&key)) {
+                    let _ =
+                        executor
+                            .sender
+                            .send(AppMessage::FleetView(FleetViewInput::ReplyDone {
+                                key,
+                                outcome: ReplyOutcome::Refused {
+                                    reason: STALE_FLEET_ANSWER.into(),
+                                },
+                            }));
+                    continue;
+                }
                 let Some(worker) = &state.peek_worker else {
                     let _ =
                         executor
@@ -20485,6 +20533,9 @@ fn apply<S: Screen>(
                             }));
                     continue;
                 };
+                if let Some(view) = &mut state.fleet {
+                    view.mark_triage_answer_sent();
+                }
                 let result = worker.answer(answer);
                 executor.send_later(async move {
                     let outcome = match result.await {
@@ -21354,47 +21405,107 @@ pub(crate) fn open_fleet_view(state: &mut AppState) -> Vec<AppEffect> {
     effects
 }
 
-/// Open the fleet view on the row the jump key named.
-///
-/// The overlay and the peek belong to the fleet view unit. The cursor goes on the
-/// row and the peek opens through the same path the overlay's own Space key uses, so
-/// the peek's work runs in the worker and its answer comes back as a message.
-fn fleet_open_at(state: &mut AppState, key: RowKey) -> Vec<AppEffect> {
-    let mut effects = open_fleet_view(state);
-    let produced = state
-        .fleet
-        .as_mut()
-        .map(|view| view.open_at(key.clone()))
-        .unwrap_or_default();
-    for effect in produced {
-        for out in fleet_effect(state, effect) {
-            match out {
-                AppEffect::FleetInput(input) => effects.extend(fleet_input(state, input)),
-                AppEffect::FleetForeground(job) => effects.extend(foreground_job(state, job)),
-                other => effects.push(other),
-            }
+const STALE_FLEET_ANSWER: &str = "That request is no longer current. No answer was sent.";
+
+/// Check both keyboard and voice answers at dispatch, while the owning frame is still known.
+fn accepts_fleet_answer(
+    state: &AppState,
+    answer: &crate::peek::CardAnswer,
+    row: Option<&RowKey>,
+) -> bool {
+    use crate::peek::CardAnswer;
+    use talaria_core::fleet::NeedSlot;
+    let Some(view) = &state.fleet else {
+        return false;
+    };
+    let Some(item) = view.triage_request() else {
+        return row.is_some() || *view.focus() == talaria_core::fleet_view::Focus::Answer;
+    };
+    let Some(frame) = &state.peek_frame else {
+        return false;
+    };
+    if !view.triage_armed() || frame.key != item.id.key || row.is_some_and(|key| key != &frame.key)
+    {
+        return false;
+    }
+    match answer {
+        CardAnswer::Approve { key, .. } | CardAnswer::Clarify { key, .. } => {
+            view.matches_triage_prompt(key)
+                && frame.state.open_prompts().any(|prompt| prompt.key == *key)
+        }
+        CardAnswer::Masked { row, target, .. } => {
+            let (NeedSlot::Masked(id), crate::prompts::MaskedTarget::Live(target)) =
+                (&item.id.slot, target)
+            else {
+                return false;
+            };
+            row == &item.id.key
+                && frame
+                    .masked
+                    .iter()
+                    .any(|request| request.id == *id && request.target() == *target)
         }
     }
-    if let Some(view) = state.fleet.as_mut()
-        && view.needs_redraw()
-    {
-        view.take_frame();
-        effects.push(AppEffect::Redraw);
-    }
-    effects
+}
+
+fn frame_has_request(view: &FleetViewState, frame: &crate::fleet_actions::PeekFrame) -> bool {
+    let Some(item) = view.triage_request() else {
+        return false;
+    };
+    item.id.key == frame.key
+        && match &item.id.slot {
+            talaria_core::fleet::NeedSlot::Prompt(_) => frame.state.open_prompts().any(|prompt| {
+                prompt.kind != PromptKind::ServerRequest && view.matches_triage_prompt(&prompt.key)
+            }),
+            talaria_core::fleet::NeedSlot::Masked(id) => {
+                frame.masked.iter().any(|request| &request.id == id)
+            }
+            _ => false,
+        }
 }
 
 /// Apply one overlay input and turn its effects into executor effects.
 pub(crate) fn fleet_input(
     state: &mut AppState,
-    input: talaria_core::fleet_view::FleetViewInput,
+    mut input: talaria_core::fleet_view::FleetViewInput,
 ) -> Vec<AppEffect> {
+    use talaria_core::fleet_view::{FleetViewInput, PeekStatus};
     let Some(view) = state.fleet.as_mut() else {
         return Vec::new();
     };
+    // The worker's row status may precede its frame. Only the frame identifies the prompt.
+    if state.peek_worker.is_some()
+        && view.triage_request().is_some()
+        && let FleetViewInput::Peek {
+            status: PeekStatus::Open {
+                has_open_prompt, ..
+            },
+            ..
+        } = &mut input
+    {
+        *has_open_prompt = state
+            .peek_frame
+            .as_ref()
+            .is_some_and(|frame| frame_has_request(view, frame));
+    }
     let produced = talaria_core::fleet_view::update(view, input, FLEET_PAGE);
+    fleet_effects(state, produced)
+}
+
+fn fleet_effects(
+    state: &mut AppState,
+    produced: Vec<talaria_core::fleet_view::FleetViewEffect>,
+) -> Vec<AppEffect> {
     let mut effects = Vec::new();
     for effect in produced {
+        use talaria_core::fleet_view::FleetViewEffect;
+        // Invalidate the previous card once per transition, even on the same row.
+        if matches!(
+            effect,
+            FleetViewEffect::OpenPeek(_) | FleetViewEffect::ClosePeek
+        ) {
+            state.peek_frame = None;
+        }
         for out in fleet_effect(state, effect) {
             match out {
                 AppEffect::FleetInput(input) => effects.extend(fleet_input(state, input)),
@@ -21934,16 +22045,29 @@ fn peek_report(state: &mut AppState, report: crate::fleet_actions::PeekReport) -
             Vec::new()
         }
         PeekReport::Frame(frame) => {
-            if state.fleet.is_none() {
+            let Some(view) = state.fleet.as_ref() else {
+                return Vec::new();
+            };
+            if view.peek().is_none_or(|(row, _)| row != &frame.key) {
                 return Vec::new();
             }
-            if state
-                .fleet
-                .as_ref()
-                .and_then(|fleet| fleet.peek())
-                .is_some_and(|(key, _)| is_external_row(state, key) && *key != frame.key)
-            {
-                return Vec::new();
+            if view.triage_request().is_some() {
+                let current = frame_has_request(view, &frame);
+                let input = if !current && *view.focus() == Focus::Answer {
+                    FleetViewInput::AnswerFocusEnded
+                } else {
+                    FleetViewInput::Peek {
+                        key: frame.key.clone(),
+                        status: talaria_core::fleet_view::PeekStatus::Open {
+                            has_open_prompt: current,
+                            running: *frame.state.turn() == TurnState::Running,
+                        },
+                    }
+                };
+                state.peek_frame = Some(*frame);
+                let mut effects = fleet_input(state, input);
+                effects.push(AppEffect::Redraw);
+                return effects;
             }
             let card = frame
                 .state

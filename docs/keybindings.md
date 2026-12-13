@@ -215,6 +215,8 @@ When Hermes supports folder filtering, Right shows all folders and Left returns 
 | Fleet new worktree | W | Create a background session in a worktree. | `fleet_new_worktree` |
 | Fleet review | V | Review the selected session’s changes. | `fleet_review` |
 
+During a triage pass started with Alt+A (or A in the fleet list when no card is ready), PageDown skips the current background request for this pass and Esc returns to the list.
+
 ## Agents keys
 
 | Action | Default keys | What it does | Config name |
