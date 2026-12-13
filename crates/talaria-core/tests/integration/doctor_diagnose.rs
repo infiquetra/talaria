@@ -64,6 +64,16 @@ fn ready() -> DoctorFacts {
         },
         status: StatusFacts::Read(status()),
         config: talaria_core::config_check::ConfigFacts::NotTried,
+        model: ModelFacts::Ready {
+            provider: "example".into(),
+            model: "small".into(),
+        },
+        mcp: McpFacts::Servers(vec![]),
+        local_config: LocalConfigFacts::Clean,
+        flight: FlightFacts {
+            mode: RecordingMode::Full,
+            fail_safe: false,
+        },
     }
 }
 fn row(facts: &DoctorFacts, id: CheckId) -> Check {
@@ -84,6 +94,175 @@ fn assert_row(
     assert_eq!(c.severity, severity);
     assert_eq!(c.summary, summary);
     assert_eq!(c.fix.as_deref(), fix);
+}
+
+#[test]
+fn model_readiness_failure_and_unavailable_are_distinct() {
+    let mut facts = ready();
+    assert_row(
+        &facts,
+        CheckId::Model,
+        Severity::Ok,
+        "example · small",
+        None,
+    );
+    facts.model = ModelFacts::Failed {
+        detail: format!("missing credential /tmp/private {}", "k".repeat(44)),
+    };
+    let report = diagnose(&facts);
+    let model = row(&facts, CheckId::Model);
+    assert_eq!(model.severity, Severity::Fail);
+    assert!(model.summary.contains("missing credential"));
+    assert_eq!(exit_code(&report, None), 1);
+    for text in [
+        render_text(&report),
+        render_json(&report, None, &pin(), "0.7.0"),
+    ] {
+        assert!(!text.contains("private"));
+        assert!(!text.contains(&"k".repeat(40)));
+        assert!(text.contains("hermes auth") && text.contains("hermes setup"));
+    }
+    for gap in [
+        ProbeGap::Denied,
+        ProbeGap::MethodMissing,
+        ProbeGap::TimedOut,
+        ProbeGap::Other,
+    ] {
+        facts.model = ModelFacts::Unavailable(gap);
+        facts.mcp = McpFacts::Unavailable(gap);
+        for id in [CheckId::Model, CheckId::McpServers] {
+            let check = row(&facts, id);
+            assert_eq!(check.severity, Severity::Info);
+            assert!(check.summary.contains(if gap == ProbeGap::TimedOut {
+                "timed out"
+            } else {
+                "this gateway does not report it"
+            }));
+        }
+        assert_eq!(exit_code(&diagnose(&facts), None), 0);
+    }
+}
+
+#[test]
+fn server_failure_warns_without_failing_the_report() {
+    let mut facts = ready();
+    assert_row(
+        &facts,
+        CheckId::McpServers,
+        Severity::Ok,
+        "none configured",
+        None,
+    );
+    facts.mcp = McpFacts::Servers(vec![
+        ("a".into(), "connected".into()),
+        ("b".into(), "connected".into()),
+    ]);
+    assert_row(
+        &facts,
+        CheckId::McpServers,
+        Severity::Ok,
+        "2 connected",
+        None,
+    );
+    facts.mcp = McpFacts::Servers(vec![
+        ("notes".into(), "failed".into()),
+        ("images".into(), "failed".into()),
+        ("unused".into(), "disabled".into()),
+    ]);
+    let check = row(&facts, CheckId::McpServers);
+    assert_eq!(check.severity, Severity::Warn);
+    assert!(check.summary.contains("notes") && check.summary.contains("images"));
+    assert!(!check.summary.contains("unused"));
+    assert!(render_text(&diagnose(&facts)).contains("hermes mcp test <name>"));
+    assert_eq!(exit_code(&diagnose(&facts), None), 0);
+}
+
+#[test]
+fn local_settings_and_effective_recording_are_visible_offline() {
+    let mut facts = ready();
+    facts.local_config = LocalConfigFacts::Notices {
+        count: 2,
+        fail_safe: false,
+    };
+    assert_eq!(row(&facts, CheckId::TalariaConfig).severity, Severity::Warn);
+    assert_eq!(exit_code(&diagnose(&facts), None), 0);
+    facts.local_config = LocalConfigFacts::Syntax {
+        line: Some(5),
+        column: Some(7),
+        backup_age_seconds: Some(90),
+    };
+    let check = row(&facts, CheckId::TalariaConfig);
+    assert_eq!(check.severity, Severity::Fail);
+    assert!(check.summary.contains("line 5") && check.summary.contains("column 7"));
+    let text = render_text(&diagnose(&facts));
+    assert!(text.contains("90") && text.contains("talaria config check"));
+    assert_eq!(exit_code(&diagnose(&facts), None), 1);
+    facts.gateway = GatewayFacts::Incompatible;
+    facts.model = ModelFacts::NotTried;
+    facts.mcp = McpFacts::NotTried;
+    facts.local_config = LocalConfigFacts::Clean;
+    for id in [CheckId::Model, CheckId::McpServers] {
+        assert_eq!(row(&facts, id).severity, Severity::Skip);
+    }
+    for (mode, label) in [
+        (RecordingMode::Full, "full"),
+        (RecordingMode::Metadata, "metadata"),
+        (RecordingMode::Off, "off"),
+    ] {
+        facts.flight = FlightFacts {
+            mode,
+            fail_safe: mode == RecordingMode::Metadata,
+        };
+        let text = render_text(&diagnose(&facts));
+        assert!(
+            text.lines()
+                .any(|line| line == "ok    Talaria settings file is valid")
+        );
+        let expected = format!(
+            "info  Flight recording {label}{} · talaria flight status",
+            if facts.flight.fail_safe {
+                " (fail-safe)"
+            } else {
+                ""
+            }
+        );
+        assert!(text.lines().any(|line| line == expected), "{text}");
+    }
+}
+
+#[test]
+fn doctor_format_doc_names_every_row() {
+    use talaria_core::config_check::{ConfigFacts, Finding};
+    let doc = include_str!("../../../../docs/formats/doctor-v1.md");
+    let mut facts = ready();
+    let mut ids = std::collections::BTreeSet::new();
+    for config in [
+        ConfigFacts::Unknown {
+            reason: "unavailable".into(),
+        },
+        ConfigFacts::Read(vec![
+            Finding::CompressionNotInPlace,
+            Finding::StepCap { turns: 10 },
+        ]),
+    ] {
+        facts.config = config;
+        for check in diagnose(&facts).checks {
+            let id = serde_json::to_value(check.id).unwrap();
+            let id = id.as_str().unwrap();
+            assert!(doc.contains(&format!("`{id}`")), "undocumented row {id}");
+            ids.insert(id.to_owned());
+        }
+    }
+    assert_eq!(ids.len(), 14);
+}
+
+#[test]
+fn name_cell_adds_a_gap_only_when_the_label_fills_its_column() {
+    for length in [15, 16, 17] {
+        let label = "x".repeat(length);
+        assert_eq!(name_cell(&label), format!("{label} "));
+    }
+    assert_eq!(name_cell("Runtime health"), "Runtime health  ");
 }
 
 #[test]
@@ -633,6 +812,11 @@ fn report_never_contains_paths_or_tickets() {
     let sentinel = "x".repeat(43);
     let poison = format!("{path} {sentinel}");
     let mut facts = ready();
+    facts.model = ModelFacts::Ready {
+        provider: poison.clone(),
+        model: poison.clone(),
+    };
+    facts.mcp = McpFacts::Servers(vec![(poison.clone(), "failed".into())]);
     facts.talaria_version = poison.clone();
     facts.gateway = GatewayFacts::Unreachable {
         message: poison.clone(),
@@ -667,14 +851,14 @@ fn report_never_contains_paths_or_tickets() {
                 .any(|prefix| line.starts_with(prefix))
         })
         .count();
-    assert_eq!(rows, 7);
+    assert_eq!(rows, 11);
     assert!(text.lines().any(|line| line.starts_with("Result: ")));
     assert!(!text.contains(&home));
     assert!(!text.contains(&path));
     assert!(!contains_long_token(&text));
     let mut value: serde_json::Value =
         serde_json::from_str(&render_json(&report, None, &pin(), "0.7.0")).unwrap();
-    assert_eq!(value["checks"].as_array().unwrap().len(), 7);
+    assert_eq!(value["checks"].as_array().unwrap().len(), 11);
     value["talaria"]
         .as_object_mut()
         .unwrap()
@@ -705,7 +889,11 @@ fn text_and_json_golden() {
             "warn  Runtime health  the gateway's housekeeping has not run for 125 s\n",
             "      Fix: Restart the gateway: press R here, or run talaria doctor --restart.\n",
             "      also: Hermes configuration is at version 22; this Hermes expects 23. Fix: Run hermes config migrate.\n",
-            "Result: 6 ok, 1 warning, 0 failures.\n",
+            "ok    Model           example · small\n",
+            "ok    MCP servers     none configured\n",
+            "ok    Talaria settings file is valid\n",
+            "info  Flight recording full · talaria flight status\n",
+            "Result: 9 ok, 1 warning, 0 failures.\n",
             "For provider keys, tools and dependencies, run hermes doctor.\n"
         ),
         tag = hermes_contract::pinned::TAG,
@@ -735,7 +923,11 @@ fn text_and_json_golden() {
             "capabilities",
             "profiles",
             "attach",
-            "runtime_health"
+            "runtime_health",
+            "model",
+            "mcp_servers",
+            "talaria_config",
+            "flight_recorder"
         ]
     );
     let outcome = RestartOutcome::Restarted {

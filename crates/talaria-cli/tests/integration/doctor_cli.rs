@@ -39,6 +39,8 @@ fn invoke(home: &Path, fake_bin: &Path, marker: &Path, args: &[&str]) -> Output 
     Command::new(env!("CARGO_BIN_EXE_talaria"))
         .arg("doctor")
         .args(args)
+        .env("HOME", home)
+        .env("TALARIA_FLIGHT_DIR", home.join("flights"))
         .env("HERMES_HOME", home)
         .env("PATH", std::env::join_paths(paths).expect("path list"))
         .env("DOCTOR_MARK", marker)
@@ -113,7 +115,7 @@ fn exit_codes_and_outputs() {
             .lines()
             .filter(|line| line.trim_start().starts_with("skip"))
             .count(),
-        5
+        7
     );
     let json = invoke(&home, &fake_bin, &marker, &["--json"]);
     assert_eq!(json.status.code(), Some(1));
@@ -152,4 +154,102 @@ fn exit_codes_and_outputs() {
         !marker.exists(),
         "doctor must not invoke the gateway command"
     );
+}
+
+#[test]
+fn offline_text_and_one_line_json_include_all_four_checks() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path();
+    let marker = home.join("invoked");
+    fs::create_dir(home.join(".talaria")).unwrap();
+    fs::write(
+        home.join(".talaria/config.toml"),
+        "[flight]\nmode = 'off'\n",
+    )
+    .unwrap();
+    let plain = invoke(home, home, &marker, &[]);
+    let text = text(&plain);
+    for line in [
+        "ok    Talaria settings file is valid",
+        "info  Flight recording off · talaria flight status",
+    ] {
+        assert!(text.lines().any(|s| s == line), "{text}");
+    }
+    let output = invoke(home, home, &marker, &["--json"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(output.stdout.iter().filter(|&&b| b == b'\n').count(), 1);
+    let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(value["format"], "talaria-doctor-v1");
+    let rows = value["checks"].as_array().unwrap();
+    for (row, (id, severity)) in rows[7..].iter().zip([
+        ("model", "skip"),
+        ("mcp_servers", "skip"),
+        ("talaria_config", "ok"),
+        ("flight_recorder", "info"),
+    ]) {
+        assert_eq!(row["id"], id);
+        assert_eq!(row["severity"], severity);
+    }
+    assert_eq!(rows.len(), 11);
+    assert!(!home.join(".talaria/config.toml.last-good").exists());
+}
+
+#[test]
+fn only_an_explicit_model_failure_changes_the_exit_status() {
+    use serde_json::json;
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path();
+    let server = crate::mock_gateway::StandaloneGateway::start(home);
+    server.doctor_set_revision(hermes_contract::pinned::COMMIT);
+    for (ready, exit) in [(true, 0), (false, 1)] {
+        server.push_method_result(
+            "setup.runtime_check",
+            json!({
+                "ok":ready, "model":"example", "provider":"fixture",
+                "error":format!("credential at {}/private {}", home.display(), "x".repeat(48))
+            }),
+        );
+        server.push_method_result(
+            "mcp.servers.status",
+            json!({
+                "checked_at":1, "servers":[{"name":"notes","status":"failed","source":"config",
+                    "disabled":false,"connected":false,"tools":0,"transport":"stdio"}]
+            }),
+        );
+        let out = invoke(
+            home,
+            home,
+            &home.join("marker"),
+            &["--profile", "fixture", "--json"],
+        );
+        assert_eq!(out.status.code(), Some(exit), "{}", text(&out));
+        assert_eq!(text(&out).lines().count(), 1);
+        let value: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(
+            value["checks"][7]["severity"],
+            if ready { "ok" } else { "fail" }
+        );
+        assert_eq!(value["checks"][8]["severity"], "warn");
+        assert!(!text(&out).contains("private"));
+        assert!(!text(&out).contains(&"x".repeat(40)));
+    }
+}
+
+#[test]
+fn unknown_remote_keeps_its_own_report_without_a_login() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path();
+    let out = invoke(
+        home,
+        home,
+        &home.join("marker"),
+        &["--remote", "missing", "--json"],
+    );
+    assert_eq!(out.status.code(), Some(1));
+    let value: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(value["mode"], "remote");
+    assert_eq!(value["remote"], "missing");
+    assert_eq!(value["token_state"], "not configured");
+    assert!(value.get("checks").is_none());
+    assert!(!home.join(".talaria/remote-credentials").exists());
 }

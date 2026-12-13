@@ -24,6 +24,13 @@ fn facts(gateway: GatewayFacts) -> DoctorFacts {
         attach: AttachFacts::NotTried,
         status: StatusFacts::NotTried,
         config: talaria_core::config_check::ConfigFacts::NotTried,
+        model: ModelFacts::NotTried,
+        mcp: McpFacts::NotTried,
+        local_config: LocalConfigFacts::Missing,
+        flight: FlightFacts {
+            mode: RecordingMode::Full,
+            fail_safe: false,
+        },
     }
 }
 fn ready() -> DoctorFacts {

@@ -8,31 +8,41 @@ use futures_util::SinkExt;
 use hermes_client::gateway_api::{gateway_status, restart_gateway};
 use hermes_client::rest::{NativeHttpMinter, RestClient, RestError, RestOptions};
 use hermes_client::{
-    DiscoverOptions, DiscoveryError, Endpoint, EnsurePolicy, GatewayState, ProfileId, Purpose,
-    ReadVerb, Scope, connect, control_query, handshake, mint_ticket,
+    CallError, CallOptions, Client, DiscoverOptions, DiscoveryError, Endpoint, EnsurePolicy,
+    GatewayState, ProfileId, Purpose, ReadVerb, Scope, ServerRequestPolicy, connect, control_query,
+    handshake, mint_ticket,
 };
-use hermes_contract::pinned;
+use hermes_contract::{methods::legacy, pinned, schemas};
 use serde_json::Value;
 use talaria_core::config_check::ConfigFacts;
 use talaria_core::doctor::{
-    AttachFacts, DoctorFacts, GatewayFacts, IdentityFacts, Pin, PostResult, ProbeResult,
-    StatusFacts, StatusPage, WorkSummary, scrub_text,
+    AttachFacts, DoctorFacts, FlightFacts, GatewayFacts, IdentityFacts, LocalConfigFacts, McpFacts,
+    ModelFacts, Pin, PostResult, ProbeGap, ProbeResult, RecordingMode, StatusFacts, StatusPage,
+    WorkSummary, scrub_text,
 };
 
 pub struct DoctorService {
     pub home: PathBuf,
     pub options: DiscoverOptions,
+    user_home: Option<PathBuf>,
 }
 
 impl DoctorService {
     pub fn new(home: PathBuf) -> Self {
         Self {
             home,
+            user_home: std::env::var_os("HOME").map(PathBuf::from),
             options: DiscoverOptions {
                 ensure: EnsurePolicy::Never,
                 ..DiscoverOptions::default()
             },
         }
+    }
+
+    /// Select the user's settings folder independently of the gateway's Hermes home.
+    pub fn with_user_home(mut self, home: PathBuf) -> Self {
+        self.user_home = Some(home);
+        self
     }
 
     fn scrub(&self, text: &str) -> String {
@@ -55,8 +65,48 @@ impl DoctorService {
         }
     }
 
+    /// Both local rows describe the same read, even during recovery or when offline.
+    fn local_settings(&self) -> (LocalConfigFacts, FlightFacts) {
+        use crate::config::{FileProblem, SettingsSource, load_user_config_with_bytes};
+        use flight_recorder::FlightMode;
+
+        let (loaded, _) = load_user_config_with_bytes(self.user_home.as_deref());
+        let state = loaded.state;
+        let backup_age_seconds = match state.source {
+            SettingsSource::LastGood { age_seconds } => Some(age_seconds),
+            _ => None,
+        };
+        let settings = match state.problem {
+            Some(FileProblem::Unreadable) => LocalConfigFacts::Unreadable { backup_age_seconds },
+            Some(FileProblem::Syntax { line, column }) => LocalConfigFacts::Syntax {
+                line,
+                column,
+                backup_age_seconds,
+            },
+            None if state.source == SettingsSource::Missing => LocalConfigFacts::Missing,
+            None if loaded.notices.is_empty() => LocalConfigFacts::Clean,
+            None | Some(FileProblem::InvalidPrivacyValue { .. }) => LocalConfigFacts::Notices {
+                count: loaded.notices.len(),
+                fail_safe: state.fail_safe,
+            },
+        };
+        let mode = match loaded.config.flight.mode {
+            FlightMode::Full => RecordingMode::Full,
+            FlightMode::Metadata => RecordingMode::Metadata,
+            FlightMode::Off => RecordingMode::Off,
+        };
+        (
+            settings,
+            FlightFacts {
+                mode,
+                fail_safe: state.fail_safe,
+            },
+        )
+    }
+
     /// Read identity once, then independently check attach and public health.
     pub async fn gather(&self, profile: &str) -> DoctorFacts {
+        let (local_config, flight) = self.local_settings();
         let started = Instant::now();
         let mut facts = DoctorFacts {
             talaria_version: self.scrub(env!("CARGO_PKG_VERSION")),
@@ -71,6 +121,10 @@ impl DoctorService {
             attach: AttachFacts::NotTried,
             status: StatusFacts::NotTried,
             config: ConfigFacts::NotTried,
+            model: ModelFacts::NotTried,
+            mcp: McpFacts::NotTried,
+            local_config,
+            flight,
         };
         let result = match control_query(&self.home, ReadVerb::Identify, &self.options).await {
             Ok(result) => result,
@@ -116,12 +170,14 @@ impl DoctorService {
             },
         };
         let endpoint = Arc::new(endpoint);
-        let (attach, status, config) = tokio::join!(
+        let ((attach, model, mcp), status, config) = tokio::join!(
             self.attach(&endpoint, profile, identify_ms),
             self.status(endpoint.clone(), profile),
             self.config(endpoint.clone(), profile),
         );
         facts.attach = attach;
+        facts.model = model;
+        facts.mcp = mcp;
         facts.status = status;
         facts.config = config;
         facts
@@ -196,9 +252,15 @@ impl DoctorService {
         }
     }
 
-    async fn attach(&self, endpoint: &Endpoint, profile: &str, identify_ms: u64) -> AttachFacts {
+    async fn attach(
+        &self,
+        endpoint: &Endpoint,
+        profile: &str,
+        identify_ms: u64,
+    ) -> (AttachFacts, ModelFacts, McpFacts) {
+        let skipped = |attach| (attach, ModelFacts::NotTried, McpFacts::NotTried);
         let Ok(profile_id) = endpoint.resolve_profile(profile) else {
-            return AttachFacts::NotTried;
+            return skipped(AttachFacts::NotTried);
         };
         let started = Instant::now();
         let ticket = match mint_ticket(
@@ -212,10 +274,10 @@ impl DoctorService {
         {
             Ok(ticket) => ticket,
             Err(error) => {
-                return AttachFacts::Failed {
+                return skipped(AttachFacts::Failed {
                     message: self.scrub(&error.to_string()),
                     next_step: self.scrub(error.next_step()),
-                };
+                });
             }
         };
         let ticket_ms = milliseconds(started.elapsed());
@@ -223,37 +285,88 @@ impl DoctorService {
         let mut connection = match connect(endpoint, ticket).await {
             Ok(connection) => connection,
             Err(error) => {
-                return AttachFacts::Failed {
+                return skipped(AttachFacts::Failed {
                     message: self.scrub(&error.to_string()),
                     next_step: self.scrub(error.next_step()),
-                };
+                });
             }
         };
         let upgrade_ms = milliseconds(started.elapsed());
-        let result = handshake(&mut connection).await;
-        let mut parts = connection.into_parts();
-        // Closing is best effort and bounded; a successful handshake remains a fact.
-        let _ = tokio::time::timeout(Duration::from_secs(1), parts.sink.close()).await;
-        match result {
-            Ok(handshake) => AttachFacts::Attached {
-                describe_capabilities: handshake
-                    .describe
-                    .capabilities
-                    .iter()
-                    .map(|s| self.scrub(s))
+        let handshake = match handshake(&mut connection).await {
+            Ok(handshake) => handshake,
+            Err(error) => {
+                let _ = tokio::time::timeout(
+                    Duration::from_secs(1),
+                    connection.into_parts().sink.close(),
+                )
+                .await;
+                return skipped(AttachFacts::Failed {
+                    message: self.scrub(&error.to_string()),
+                    next_step: self.scrub(error.next_step()),
+                });
+            }
+        };
+        let attach = AttachFacts::Attached {
+            describe_capabilities: handshake
+                .describe
+                .capabilities
+                .iter()
+                .map(|s| self.scrub(s))
+                .collect(),
+            identify_ms,
+            ticket_ms,
+            upgrade_ms,
+            ready_ms: milliseconds(handshake.timings.ready),
+            capabilities_ms: milliseconds(handshake.timings.capabilities),
+            describe_ms: milliseconds(handshake.timings.describe),
+        };
+        // This diagnostic connection never answers interactive requests.
+        let (client, _inbound) =
+            Client::start_with_policy(connection.into_parts(), ServerRequestPolicy::IgnoreAll);
+        let (model, mcp) = self.profile_checks(&client, profile).await;
+        let _ = tokio::time::timeout(Duration::from_secs(1), client.close()).await;
+        (attach, model, mcp)
+    }
+
+    async fn profile_checks(&self, client: &Client, profile: &str) -> (ModelFacts, McpFacts) {
+        let profile = Some(profile.trim().to_lowercase());
+        let options = CallOptions {
+            timeout: Some(self.options.control_timeout),
+        };
+        let (model, mcp) = tokio::join!(
+            client.call_with::<legacy::setup_runtime_check::Marker>(
+                schemas::SetupRuntimeCheckParams {
+                    profile: profile.clone(),
+                    provider: None
+                },
+                options
+            ),
+            client.call_with::<legacy::mcp_servers_status::Marker>(
+                schemas::ProfileParams { profile },
+                options
+            ),
+        );
+        let model = match model {
+            Ok(reply) if reply.ok => ModelFacts::Ready {
+                provider: self.scrub(reply.provider.as_deref().unwrap_or_default()),
+                model: self.scrub(reply.model.as_deref().unwrap_or_default()),
+            },
+            Ok(reply) => ModelFacts::Failed {
+                detail: self.scrub(reply.error.as_deref().unwrap_or_default()),
+            },
+            Err(error) => ModelFacts::Unavailable(probe_gap(&error)),
+        };
+        let mcp = match mcp {
+            Ok(reply) => McpFacts::Servers(
+                reply
+                    .servers
+                    .into_iter()
+                    .map(|server| (self.scrub(&server.name), server.status.to_string()))
                     .collect(),
-                identify_ms,
-                ticket_ms,
-                upgrade_ms,
-                ready_ms: milliseconds(handshake.timings.ready),
-                capabilities_ms: milliseconds(handshake.timings.capabilities),
-                describe_ms: milliseconds(handshake.timings.describe),
-            },
-            Err(error) => AttachFacts::Failed {
-                message: self.scrub(&error.to_string()),
-                next_step: self.scrub(error.next_step()),
-            },
-        }
+            ),
+            Err(error) => McpFacts::Unavailable(probe_gap(&error)),
+        };
+        (model, mcp)
     }
 
     fn rest(&self, endpoint: Arc<Endpoint>, selected: &str) -> Result<RestClient, RestError> {
@@ -381,6 +494,22 @@ impl DoctorService {
     }
 }
 
+fn probe_gap(error: &CallError) -> ProbeGap {
+    match error {
+        CallError::TimedOut { .. } => ProbeGap::TimedOut,
+        CallError::Rpc(reply) if reply.code == -32601 => ProbeGap::MethodMissing,
+        CallError::Rpc(reply)
+            if matches!(
+                reply.reason.as_deref(),
+                Some("permission_denied" | "forbidden" | "profile_mismatch")
+            ) =>
+        {
+            ProbeGap::Denied
+        }
+        _ => ProbeGap::Other,
+    }
+}
+
 fn milliseconds(duration: Duration) -> u64 {
     u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
 }
@@ -457,7 +586,8 @@ mod tests {
     #[tokio::test]
     async fn missing_gateway_never_creates_files() {
         let home = tempfile::tempdir().unwrap();
-        let service = DoctorService::new(home.path().to_path_buf());
+        let service =
+            DoctorService::new(home.path().to_path_buf()).with_user_home(home.path().to_owned());
         assert!(matches!(service.options.ensure, EnsurePolicy::Never));
         let facts = service.gather(" fixture ").await;
         assert_eq!(facts.profile, "fixture");

@@ -18,6 +18,13 @@ fn facts(config: ConfigFacts) -> DoctorFacts {
         attach: AttachFacts::NotTried,
         status: StatusFacts::NotTried,
         config,
+        model: ModelFacts::NotTried,
+        mcp: McpFacts::NotTried,
+        local_config: LocalConfigFacts::Missing,
+        flight: FlightFacts {
+            mode: RecordingMode::Full,
+            fail_safe: false,
+        },
     }
 }
 
@@ -117,8 +124,8 @@ fn doctor_adds_one_warning_row_per_finding() {
         Finding::CompressionNotInPlace,
         Finding::StepCap { turns: 60 },
     ])));
-    assert_eq!(report.checks.len(), 9);
-    let rows = &report.checks[7..];
+    assert_eq!(report.checks.len(), 13);
+    let rows = &report.checks[7..9];
     assert_eq!(rows[0].id, CheckId::Compression);
     assert_eq!(rows[1].id, CheckId::StepCap);
     for row in rows {
@@ -155,14 +162,14 @@ fn doctor_adds_one_warning_row_per_finding() {
         .iter()
         .map(|c| c["id"].as_str().unwrap().to_owned())
         .collect();
-    assert_eq!(&ids[7..], ["compression", "step_cap"]);
+    assert_eq!(&ids[7..9], ["compression", "step_cap"]);
     assert_eq!(value["checks"][7]["severity"], "warn");
 }
 
 #[test]
 fn doctor_adds_nothing_when_the_settings_are_fine_or_were_not_checked() {
     for config in [ConfigFacts::NotTried, ConfigFacts::Read(Vec::new())] {
-        assert_eq!(diagnose(&facts(config)).checks.len(), 7);
+        assert_eq!(diagnose(&facts(config)).checks.len(), 11);
     }
 }
 
@@ -171,7 +178,7 @@ fn an_unreadable_configuration_is_an_unknown_row_that_does_not_warn() {
     let report = diagnose(&facts(ConfigFacts::Unknown {
         reason: "the gateway refused the request".into(),
     }));
-    assert_eq!(report.checks.len(), 8);
+    assert_eq!(report.checks.len(), 12);
     let row = &report.checks[7];
     assert_eq!(row.id, CheckId::Settings);
     assert_eq!(row.severity, Severity::Info);
@@ -194,5 +201,5 @@ fn the_selection_can_reach_the_added_rows() {
     for _ in 0..20 {
         doctor_view_update(&mut view, &RestartState::Idle, DoctorKey::Down);
     }
-    assert_eq!(view.selected, 8);
+    assert_eq!(view.selected, 12);
 }

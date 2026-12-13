@@ -34,6 +34,10 @@ pub enum CheckId {
     Compression,
     StepCap,
     Settings,
+    Model,
+    McpServers,
+    TalariaConfig,
+    FlightRecorder,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -158,6 +162,62 @@ pub enum StatusFacts {
     Read(StatusPage),
 }
 
+/// The gateway gave no verdict about a check.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProbeGap {
+    Denied,
+    MethodMissing,
+    TimedOut,
+    Other,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ModelFacts {
+    NotTried,
+    Unavailable(ProbeGap),
+    Ready { provider: String, model: String },
+    Failed { detail: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum McpFacts {
+    NotTried,
+    Unavailable(ProbeGap),
+    /// One name and status per configured server.
+    Servers(Vec<(String, String)>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LocalConfigFacts {
+    Missing,
+    Clean,
+    Notices {
+        count: usize,
+        fail_safe: bool,
+    },
+    Unreadable {
+        backup_age_seconds: Option<u64>,
+    },
+    Syntax {
+        line: Option<usize>,
+        column: Option<usize>,
+        backup_age_seconds: Option<u64>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecordingMode {
+    Full,
+    Metadata,
+    Off,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FlightFacts {
+    pub mode: RecordingMode,
+    pub fail_safe: bool,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct DoctorFacts {
     pub talaria_version: String,
@@ -169,6 +229,10 @@ pub struct DoctorFacts {
     pub status: StatusFacts,
     /// The profile's harmful Hermes settings; `NotTried` adds no row.
     pub config: ConfigFacts,
+    pub model: ModelFacts,
+    pub mcp: McpFacts,
+    pub local_config: LocalConfigFacts,
+    pub flight: FlightFacts,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -889,6 +953,132 @@ fn config_checks(config: &ConfigFacts, profile: &str) -> Vec<Check> {
     }
 }
 
+fn unavailable(id: CheckId, gap: ProbeGap) -> Check {
+    let summary = match gap {
+        ProbeGap::TimedOut => "the check timed out",
+        ProbeGap::Denied | ProbeGap::MethodMissing | ProbeGap::Other => {
+            "this gateway does not report it"
+        }
+    };
+    check(id, Severity::Info, summary, None)
+}
+
+fn model_check(model: &ModelFacts) -> Check {
+    let id = CheckId::Model;
+    match model {
+        ModelFacts::NotTried => check(id, Severity::Skip, "not checked", None),
+        ModelFacts::Unavailable(gap) => unavailable(id, *gap),
+        ModelFacts::Ready { provider, model } => {
+            let route = match (provider.is_empty(), model.is_empty()) {
+                (true, true) => "model route ready".to_owned(),
+                (false, true) => provider.clone(),
+                (true, false) => model.clone(),
+                (false, false) => format!("{provider} · {model}"),
+            };
+            check(id, Severity::Ok, route, None)
+        }
+        ModelFacts::Failed { detail } => check(
+            id,
+            Severity::Fail,
+            if detail.is_empty() {
+                "model check failed"
+            } else {
+                detail
+            },
+            Some("Check credentials with hermes auth or run hermes setup."),
+        ),
+    }
+}
+
+fn mcp_check(mcp: &McpFacts) -> Check {
+    let id = CheckId::McpServers;
+    let servers = match mcp {
+        McpFacts::NotTried => return check(id, Severity::Skip, "not checked", None),
+        McpFacts::Unavailable(gap) => return unavailable(id, *gap),
+        McpFacts::Servers(servers) => servers,
+    };
+    if servers.is_empty() {
+        return check(id, Severity::Ok, "none configured", None);
+    }
+    let failed: Vec<_> = servers
+        .iter()
+        .filter(|(_, status)| status == "failed")
+        .map(|(name, _)| name.as_str())
+        .collect();
+    if !failed.is_empty() {
+        return check(
+            id,
+            Severity::Warn,
+            format!("failed: {}", failed.join(", ")),
+            Some("Run hermes mcp test <name> for each failed server."),
+        );
+    }
+    let connected = servers
+        .iter()
+        .filter(|(_, status)| status == "connected")
+        .count();
+    let summary = if connected == servers.len() {
+        format!("{connected} connected")
+    } else {
+        format!("{connected} of {} connected", servers.len())
+    };
+    check(id, Severity::Ok, summary, None)
+}
+
+fn local_config_check(config: &LocalConfigFacts) -> Check {
+    let id = CheckId::TalariaConfig;
+    let remedy = Some("Run talaria config check.");
+    let (mut problem, age) = match *config {
+        LocalConfigFacts::Missing => {
+            return check(id, Severity::Ok, "no file, using defaults", None);
+        }
+        LocalConfigFacts::Clean => return check(id, Severity::Ok, "file is valid", None),
+        LocalConfigFacts::Notices { count, fail_safe } => {
+            let noun = if count == 1 { "notice" } else { "notices" };
+            let marker = if fail_safe { " (fail-safe)" } else { "" };
+            return check(
+                id,
+                Severity::Warn,
+                format!("{count} {noun}{marker}"),
+                remedy,
+            );
+        }
+        LocalConfigFacts::Unreadable { backup_age_seconds } => {
+            ("cannot read settings file".to_owned(), backup_age_seconds)
+        }
+        LocalConfigFacts::Syntax {
+            line,
+            column,
+            backup_age_seconds,
+        } => {
+            let where_at = match (line, column) {
+                (Some(line), Some(column)) => format!(" at line {line}, column {column}"),
+                _ => String::new(),
+            };
+            (format!("syntax error{where_at}"), backup_age_seconds)
+        }
+    };
+    if let Some(seconds) = age {
+        problem.push_str(&format!(" · using backup ({seconds} s old)"));
+    }
+    check(id, Severity::Fail, problem, remedy)
+}
+
+fn flight_check(flight: FlightFacts) -> Check {
+    let mode = match flight.mode {
+        RecordingMode::Full => "full",
+        RecordingMode::Metadata => "metadata",
+        RecordingMode::Off => "off",
+    };
+    let marker = if flight.fail_safe { " (fail-safe)" } else { "" };
+    check(
+        CheckId::FlightRecorder,
+        Severity::Info,
+        format!("{mode}{marker} · talaria flight status"),
+        None,
+    )
+}
+
 fn scrub_check(mut check: Check) -> Check {
     check.summary = output_text(&check.summary);
     check.details = check.details.iter().map(|s| output_text(s)).collect();
@@ -917,6 +1107,12 @@ pub fn diagnose(facts: &DoctorFacts) -> Report {
         runtime_check(&facts.status),
     ];
     checks.extend(config_checks(&facts.config, &facts.profile));
+    checks.extend([
+        model_check(&facts.model),
+        mcp_check(&facts.mcp),
+        local_config_check(&facts.local_config),
+        flight_check(facts.flight),
+    ]);
     Report {
         profile: output_text(facts.profile.trim()),
         checks: checks.into_iter().map(scrub_check).collect(),
@@ -935,8 +1131,19 @@ pub fn check_name(id: CheckId) -> &'static str {
         CheckId::Compression => "Compression",
         CheckId::StepCap => "Step cap",
         CheckId::Settings => "Settings",
+        CheckId::Model => "Model",
+        CheckId::McpServers => "MCP servers",
+        CheckId::TalariaConfig => "Talaria settings",
+        CheckId::FlightRecorder => "Flight recording",
     }
 }
+
+/// Preserve the existing column and leave a gap even when the name fills it.
+pub fn name_cell(name: &str) -> String {
+    let width = 16.max(name.chars().count() + 1);
+    format!("{name:<width$}")
+}
+
 pub fn severity_text(severity: Severity) -> &'static str {
     match severity {
         Severity::Skip => "skip",
@@ -958,9 +1165,9 @@ pub fn render_text(report: &Report) -> String {
     for row in &report.checks {
         let row = scrub_check(row.clone());
         lines.push(format!(
-            "{:<6}{:<16}{}",
+            "{:<6}{}{}",
             severity_text(row.severity),
-            check_name(row.id),
+            name_cell(check_name(row.id)),
             row.summary
         ));
         if matches!(row.severity, Severity::Warn | Severity::Fail)

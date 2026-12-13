@@ -7,7 +7,7 @@ Talaria was tested against; the field names are kept for existing consumers. The
 version appears only in the `hermes_version` check, and a gateway newer than the tested release
 is reported as `ok`.
 
-`checks` contains seven objects in order: `talaria`, `gateway`, `hermes_version`, `capabilities`,
+`checks` starts with seven objects in order: `talaria`, `gateway`, `hermes_version`, `capabilities`,
 `profiles`, `attach`, and `runtime_health`. Each has `id`, `severity` (`ok`, `warn`, `fail`,
 `skip`, or `info`), `summary`, an array of `details`, and a nullable `fix`.
 
@@ -18,6 +18,20 @@ long-running one fails with a context overflow. `step_cap` (warning) appears whe
 `agent.max_turns` is a finite number: sessions on the profile stop after that many steps.
 `settings` (`info`) appears instead when the settings could not be read. A profile whose settings
 are fine adds no row.
+
+Every local report ends with these four rows, in order.
+
+| Identifier | Label | Result |
+| --- | --- | --- |
+| `model` | Model | `ok` shows the reported provider and model when available. An explicit failed route or credential check is `fail`. |
+| `mcp_servers` | MCP servers | `ok` gives the connected count or says none are configured. A `failed` server produces a `warn` naming it. |
+| `talaria_config` | Talaria settings | A clean or missing file is `ok`. Notices are `warn`. Syntax and read errors are `fail` even if a backup supplied the settings. |
+| `flight_recorder` | Flight recording | `info` shows the effective mode (`full`, `metadata` or `off`) and marks fail-safe operation. |
+
+The first two rows are `skip` when Talaria cannot attach to the profile. A denied,
+unsupported, timed-out or otherwise unavailable check is `info`. Only a `fail` row
+changes a normal check's exit code to 1. The last two rows are available offline.
+The separate remote gateway report keeps its own format.
 
 `restart` is null unless a restart was requested. Otherwise it contains `outcome`, `seconds`,
 `http_status`, and `text`. Outcomes are `restarted`, `refused`, `changed`, `did_not_restart`,

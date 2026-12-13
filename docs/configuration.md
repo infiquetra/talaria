@@ -775,6 +775,17 @@ requires confirmation; `--yes` provides it for scripts. The [JSON format](format
 describes the machine-readable report. Exit codes are 0 for success, 1 for a failed check or
 restart, 2 for invalid arguments, 3 when restart confirmation requires a terminal or `--yes`, and 4 when confirmation is declined.
 
+For a local gateway, **Model** checks the selected profile's model route and credentials.
+An explicit failure exits 1. Check `hermes auth` or run `hermes setup` to repair the route.
+**MCP servers** reports Model Context Protocol server status. A failing server gives a
+warning. Inspect it with `/mcp` or run `hermes mcp test <name>`. Talaria asks for both
+checks on the same profile connection without sending a prompt or starting sign-in.
+A refused, unavailable or timed-out check is informational.
+
+Even offline, **Talaria settings** reports problems in `~/.talaria/config.toml`. Run
+`talaria config check` for details. **Flight recording** shows the effective recording
+mode and marks a fail-safe fallback. Use `talaria flight status` to inspect the store.
+
 ## Profiles
 
 `/profiles` opens the profile list without changing the foreground session. It joins the installed profile roster with the gateway's served and parked names and the optional host
