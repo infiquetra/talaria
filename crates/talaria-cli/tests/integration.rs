@@ -94,6 +94,8 @@ mod reply_scrollback;
 mod stream_args;
 #[path = "integration/stream_process.rs"]
 mod stream_process;
+#[path = "integration/update_cmd.rs"]
+mod update_cmd;
 #[path = "integration/voice_vim.rs"]
 mod voice_vim;
 #[path = "integration/workflow_authoring.rs"]

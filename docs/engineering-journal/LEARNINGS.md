@@ -143,6 +143,37 @@ movement all use that layout.
 
 **Generalizable rule.** Measure visible content after wrapping and share the resulting dimensions with input handling.
 
+## 2026-12-12 — Check package identities when sharing release dependencies
+
+**Evidence.** Comparing the sorted name, version and source of every entry in
+[`Cargo.lock`](../../Cargo.lock) before and after the updater gave the same
+453 entries. Only ten dependency lines appeared under `talaria-cli`. The
+[dependency test](../../crates/talaria-cli/tests/integration/update_cmd.rs)
+checks the network stack, the two existing `sha2` versions and excluded clients
+and providers.
+
+**Mechanism.** The lock file already listed `flate2` and `http` for tests.
+Moving those dependencies into the regular build is visible only in the
+[manifest](../../crates/talaria-cli/Cargo.toml). Keeping default features off
+when inheriting `rustls` and `tokio-rustls` keeps the build on ring alone.
+
+**Generalizable rule.** Compare package identities and inspect dependency
+sections and features separately when promoting test dependencies.
+
+## 2026-12-12 — Distinguish release requests from local listener probes
+
+**Evidence.** The [update test server](../../crates/talaria-cli/tests/integration/update_cmd.rs)
+received a cleartext request for `/` even in a control run with no updater
+process. The release client requests only the release paths and asset locations.
+
+**Mechanism.** Checking just the first byte counted every local web probe as a
+download. The fixture now ignores unrelated root probes. A cleartext request
+to any other path, one identifying Talaria, or one carrying credentials still
+fails the test.
+
+**Generalizable rule.** Run the listener alone as a control before attributing
+every incoming connection to the client under test.
+
 ## 2026-12-12 — Check user references before expanding uploaded file labels
 
 **Evidence.** The live file drop produced a label for a plain text file, then

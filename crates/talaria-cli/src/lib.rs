@@ -25,6 +25,7 @@ pub mod remote;
 pub mod run;
 pub mod setup_cmd;
 pub mod startup_config;
+pub mod update_cmd;
 pub mod workflow;
 pub mod workflow_check;
 pub mod workflow_lessons;
