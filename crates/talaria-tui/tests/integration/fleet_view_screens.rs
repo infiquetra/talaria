@@ -24,7 +24,7 @@ use talaria_core::session::{
 };
 use talaria_tui::fleet_view::{FleetTheme, FleetView, PeekPanel};
 use talaria_tui::history::sanitize;
-use talaria_tui::keys::{Key, KeyCode, KeyKind, Mods};
+use talaria_tui::keys::{Action, Key, KeyCode, KeyKind, KeyMap, Mods};
 use talaria_tui::live::{LiveSection, LiveView, PlainTextSection};
 use talaria_tui::prompts::PromptStack;
 use talaria_tui::terminal::{InlineTerminal, RestoreLink};
@@ -278,6 +278,13 @@ fn expect_screen(spec: Expect<'_>) -> (Vec<String>, Marks) {
         let visible = ordered(spec.rows);
         if visible.is_empty() {
             body.push("No live sessions in the served profiles.".to_owned());
+            let opener = KeyMap::defaults()
+                .label(Action::FleetViewOpen)
+                .expect("fleet opener");
+            body.push(format!(
+                "talaria --bg \"<prompt>\" · {} fleet",
+                opener.to_lowercase()
+            ));
         }
         let show_profile = visible
             .iter()
@@ -440,17 +447,21 @@ fn paint(
     width: u16,
     height: u16,
 ) -> (Vec<String>, Buffer) {
+    paint_themed(state, peek, width, height, &FleetTheme::default())
+}
+
+fn paint_themed(
+    state: &FleetViewState,
+    peek: Option<PeekPanel<'_>>,
+    width: u16,
+    height: u16,
+    theme: &FleetTheme,
+) -> (Vec<String>, Buffer) {
     let backend = TestBackend::new(width, height);
     let mut terminal = Terminal::new(backend).expect("terminal");
     terminal
         .draw(|frame| {
-            FleetView::draw(
-                state,
-                peek,
-                frame.area(),
-                frame.buffer_mut(),
-                &FleetTheme::default(),
-            );
+            FleetView::draw(state, peek, frame.area(), frame.buffer_mut(), theme);
         })
         .expect("draw");
     let buffer = terminal.backend().buffer().clone();
@@ -1175,6 +1186,51 @@ fn peek_approval_card_clause_follows_focus() {
     assert!(actual.last().unwrap().contains("enter send"));
     assert!(!actual.join("\n").contains("Enter confirm"));
     assert!(!actual.join("\n").contains("Esc deny"));
+}
+
+#[test]
+fn empty_fleet_names_the_rebound_opener_or_just_the_background_command() {
+    let state = hold(Vec::new(), listed(&["fixture"]), None, None);
+    for chords in [vec![], vec!["f12".into()]] {
+        let (map, notices) = KeyMap::from_entries(&[("fleet_view_open".into(), chords)].into());
+        assert!(notices.is_empty(), "{notices:?}");
+        let theme = FleetTheme::with_key_map(&map);
+        let (rows, _) = paint_themed(&state, None, 40, 10, &theme);
+        let hint = map
+            .label(Action::FleetViewOpen)
+            .map_or_else(String::new, |s| format!(" · {} fleet", s.to_lowercase()));
+        assert_eq!(rows[2], format!("talaria --bg \"<prompt>\"{hint}"));
+    }
+}
+
+#[test]
+fn filtered_empty_fleet_keeps_its_message_without_start_instructions() {
+    let mut state = hold(Vec::new(), listed(&["fixture"]), None, None);
+    update(
+        &mut state,
+        FleetViewInput::Action(FleetAction::ProfileNext),
+        8,
+    );
+    let (rows, _) = paint(&state, None, 80, 24);
+    assert!(
+        rows.iter()
+            .any(|row| row == "No live sessions in profile fixture.")
+    );
+    assert!(!rows.join("\n").contains("--bg"));
+    update(
+        &mut state,
+        FleetViewInput::Action(FleetAction::ProfileNext),
+        8,
+    );
+    update(&mut state, FleetViewInput::Action(FleetAction::Filter), 8);
+    update(&mut state, FleetViewInput::Text('q'), 8);
+    let (rows, _) = paint(&state, None, 80, 24);
+    assert!(
+        rows.iter().any(
+            |row| row == "No sessions match \"q\". Change the filter or press Esc to clear it."
+        )
+    );
+    assert!(!rows.join("\n").contains("--bg"));
 }
 
 #[test]

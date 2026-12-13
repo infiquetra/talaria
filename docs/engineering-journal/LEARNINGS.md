@@ -2,6 +2,26 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-13 — A fleet shortcut depends on what the terminal sends
+
+**Evidence.** We tested Meta+L in an 80×24 Linux terminal running tmux 3.4
+against the [local test gateway](../../crates/talaria-app/tests/support/mock_gateway.rs).
+On macOS 27.2.1 we used tmux 3.7c, GNU Screen 4.00.03 and a direct
+pseudoterminal with tui-test 0.1.1. In all four cases the shortcut opened
+the fleet with both an empty composer and an unsent draft. Esc restored
+the original contents exactly. Sending the composed character `¬` inserted
+it without opening the fleet. The macOS tests exercised terminal input
+directly and did not test physical Option key settings in desktop apps.
+The [key map tests](../../crates/talaria-tui/src/keys.rs) also exercise the
+same shortcut in the model picker without a conflict.
+
+**Mechanism.** The composer receives either a letter with a modifier or a
+composed character. Only the former matches the fleet shortcut. The model
+picker resolves its effort keys in a separate context.
+
+**Generalizable rule.** Check a new shortcut through the terminal with a
+draft present and verify the draft again after closing the overlay.
+
 ## 2026-12-13 — Keep tool receipt paths separate from replay matching
 
 **Evidence.** [Replay matching](../../crates/talaria-app/src/rebuild.rs) compares the

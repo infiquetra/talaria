@@ -107,7 +107,7 @@ picker_format_markdown = ["m"]
 picker_format_json = ["j"]
 picker_format_html = ["h"]
 picker_toggle_redact = ["x"]
-fleet_view_open = []
+fleet_view_open = ["alt+l"]
 fleet_up = ["up", "k"]
 fleet_down = ["down", "j"]
 fleet_page_up = ["pageup"]
@@ -694,7 +694,13 @@ and keeps the current field or selection. Ctrl+Z suspends to a shell with job co
 `fg` returns to the overlay. The session picker has its own keys (`j` moves down there and picks
 JSON in its export dialog); `session_picker_open` has no default; Esc and Ctrl+C are fixed.
 
-The fleet overlay (`/fleet`, or `fleet_view_open`, which has no default) has its own context:
+With a local gateway and the fleet enabled, Alt+L (`fleet_view_open`) or `/fleet`
+opens the fleet list. Set `fleet_view_open = []` under `[keys]` to remove the
+shortcut. The status line shows the `attention_next` key beside the waiting
+count when space allows. Set `attention_next = []` to remove that shortcut
+and its hint while keeping the count.
+
+The fleet overlay has its own key context.
 `fleet_peek` attaches and shows a session (moving the cursor never does), `fleet_reply` queues a
 prompt behind its running turn, `fleet_stop` asks first and stops on a second press,
 `fleet_answer` hands keys to the peeked card, and `fleet_open` makes the row the foreground

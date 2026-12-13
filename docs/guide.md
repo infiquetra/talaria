@@ -91,9 +91,17 @@ turning the panel off restores inline rendering and commits finished output once
 See [terminal views](terminal-ui.md#optional-workspace-and-work-panel) for size rules
 and the cost of holding finished output in memory.
 
-Use `/fleet` to find, peek at, answer, or attach to sessions. You can launch a background session with `--bg`, and add `--worktree` to create a separate checkout. Files shared through `.worktreeinclude` may remain linked to the main checkout; review changes before using them. Notifications highlight sessions needing attention.
+With a local gateway, run `talaria --bg "Review the latest changes"` from a shell
+to start a background session. Add `--worktree` for a separate checkout. Files
+shared through `.worktreeinclude` may remain linked to the main checkout, so
+review changes before using them.
 
-Press Alt+A to start a triage pass through waiting background requests, oldest first.
+In the composer, press the [fleet view shortcut](keybindings.md#composer-keys)
+or enter `/fleet` to list live sessions. You can peek at a session, answer a
+request or attach to it. Esc closes the list and returns you to your draft.
+
+The status line counts requests that need you. Press Alt+A, shown beside the
+count when space allows, to visit waiting background requests oldest first.
 In the fleet list, A starts the same pass when no card is ready to answer. The header
 shows your position, the session title, the profile and how long the request has waited.
 Check the card before answering. The next request opens automatically. PageDown skips
@@ -103,6 +111,9 @@ returns to the list. Requests in your foreground session stay in that session.
 Holding an answer key does not answer the next card. If your terminal reports key
 releases, let go before pressing it again. Otherwise, press a different key first,
 then press the answer key again. In a text field, digits still type normally.
+
+The same shortcuts work in [Hivecode](workflows/hivecode.md), a mode where
+plain prompts can lead to workflow proposals that you review before they run.
 
 A Talaria session running in a Herdr terminal is a seat. [Running Talaria as a Herdr seat](herdr-seat.md) says what that seat reports and how to drive it from outside.
 

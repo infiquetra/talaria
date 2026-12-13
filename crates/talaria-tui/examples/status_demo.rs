@@ -59,6 +59,7 @@ fn full() -> StatusInputs {
         cost_usd: Some(0.12),
         cost_status: Some("actual".to_string()),
         needs_you: 2,
+        attention_key: None,
         working: 3,
         mode: RunMode::Live,
         session: Some(SessionRef {

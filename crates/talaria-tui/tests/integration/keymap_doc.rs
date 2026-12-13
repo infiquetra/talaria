@@ -4,7 +4,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use talaria_app::config::parse;
-use talaria_tui::keys::{Action, KeyMap};
+use talaria_tui::keys::{Action, KeyMap, ModelAction};
 
 #[test]
 fn work_panel_action_and_default_are_documented() {
@@ -89,6 +89,29 @@ fn queue_select_and_steer_defaults_are_documented() {
         let action = Action::from_config_name(name).unwrap();
         assert_eq!(labels(&KeyMap::defaults(), action), [chord]);
     }
+}
+
+#[test]
+fn fleet_opener_as_picker_effort_in_a_settings_file_loads_without_notices() {
+    let chord = KeyMap::defaults()
+        .label(Action::FleetViewOpen)
+        .expect("fleet opener");
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("config.toml");
+    fs::write(
+        &file,
+        format!("[keys]\neffort_up = [\"{}\"]\n", chord.to_lowercase()),
+    )
+    .unwrap();
+    let loaded = talaria_app::config::load_file(&file);
+    assert!(loaded.notices.is_empty(), "{:?}", loaded.notices);
+    let (map, notices) = KeyMap::from_entries(&loaded.config.keys);
+    assert!(notices.is_empty(), "{notices:?}");
+    assert_eq!(map.label(Action::FleetViewOpen), Some(chord));
+    assert_eq!(
+        map.model_chords(ModelAction::EffortUp),
+        map.chords(Action::FleetViewOpen)
+    );
 }
 
 #[test]
@@ -212,7 +235,7 @@ fn expected(action: Action, defaults: &KeyMap) -> Vec<String> {
         Action::PickerFormatJson => &["J"],
         Action::PickerFormatHtml => &["H"],
         Action::PickerToggleRedact => &["X"],
-        Action::FleetViewOpen => &[],
+        Action::FleetViewOpen => &["Alt+L"],
         Action::FleetUp => &["Up", "K"],
         Action::FleetDown => &["Down", "J"],
         Action::FleetPageUp => &["PageUp"],

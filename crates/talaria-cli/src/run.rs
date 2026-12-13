@@ -6508,6 +6508,7 @@ impl<W: io::Write> Screen for TuiScreen<W> {
         }
         self.connecting = view.state.is_none() && view.link == LinkView::Connecting;
         self.inputs = status_inputs(view, self.inputs.home_dir.clone());
+        self.inputs.attention_key = self.attention_key_label();
         self.sync_prompts(view, now);
         self.sync_queue(view);
         self.clock.observe(
@@ -7639,7 +7640,7 @@ impl<W: io::Write> Screen for TuiScreen<W> {
     }
 
     fn attention_key_label(&self) -> Option<String> {
-        // The start-up notice names the key the way a person presses it.
+        // The startup notice and the status line use the same key label.
         self.keymap
             .label(Action::AttentionNext)
             .map(|label| label.to_ascii_lowercase())
@@ -9330,6 +9331,38 @@ mod tests {
         let entries = BTreeMap::from([("cron_reload".into(), vec!["esc".into()])]);
         let (_, notices) = KeyMap::from_entries(&entries);
         assert!(!notices.is_empty());
+    }
+
+    #[test]
+    fn status_names_the_active_attention_key_instead_of_the_fleet_opener() {
+        use talaria_app::app::Screen;
+        use talaria_tui::keys::Action;
+        let state = AppState::new("fleet-status");
+        let mut view = state.view();
+        view.fleet_counts.needs_you = 1;
+        let home = tempfile::tempdir().unwrap();
+        let mut screen = test_screen(Vec::new(), &home, KeyMap::defaults());
+        for keys in [None, Some(vec!["f12".into()]), Some(vec![])] {
+            if let Some(keys) = keys {
+                let (map, notices) =
+                    KeyMap::from_entries(&BTreeMap::from([("attention_next".into(), keys)]));
+                assert!(notices.is_empty(), "{notices:?}");
+                screen.keymap = map;
+            }
+            screen.draw(&view);
+            let hint = screen
+                .keymap
+                .label(Action::AttentionNext)
+                .map_or_else(String::new, |label| {
+                    format!(" · {}", label.to_ascii_lowercase())
+                });
+            let line = talaria_tui::status::plan(&screen.inputs, None, 100);
+            assert!(
+                line.text().ends_with(&format!("⚑ 1 needs you{hint}")),
+                "{}",
+                line.text()
+            );
+        }
     }
 
     #[test]

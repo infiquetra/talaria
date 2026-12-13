@@ -80,6 +80,8 @@ pub struct StatusInputs {
     pub cost_status: Option<String>,
     /// Prompts waiting for the operator.
     pub needs_you: u32,
+    /// First key bound to the action that visits waiting requests.
+    pub attention_key: Option<String>,
     /// Background rows whose turn failed.
     pub failed: u32,
     /// Background rows whose turn is done.
@@ -391,6 +393,21 @@ fn plan_status(
             .sum();
         let need = need + 3 * pieces.len().saturating_sub(1);
         if need <= available {
+            // Fit the count first. Its optional key must never displace a segment or be clipped.
+            if let Some(key) = inputs
+                .attention_key
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                && let Some((_, count, _)) = pieces
+                    .iter_mut()
+                    .find(|(id, _, _)| *id == Segment::NeedsYou)
+            {
+                let hint = format!(" · {}", sanitize(key));
+                if hint.width() <= available - need {
+                    count.push_str(&hint);
+                }
+            }
             break;
         }
         if pieces.len() == 1 {

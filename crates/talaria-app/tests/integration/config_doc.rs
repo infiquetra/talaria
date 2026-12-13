@@ -288,7 +288,7 @@ fn default_keys() -> BTreeMap<String, Vec<String>> {
         ("picker_format_json", &["j"][..]),
         ("picker_format_html", &["h"][..]),
         ("picker_toggle_redact", &["x"][..]),
-        ("fleet_view_open", &[][..]),
+        ("fleet_view_open", &["alt+l"][..]),
         ("fleet_up", &["up", "k"][..]),
         ("fleet_down", &["down", "j"][..]),
         ("fleet_page_up", &["pageup"][..]),
