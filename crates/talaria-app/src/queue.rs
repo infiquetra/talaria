@@ -284,7 +284,7 @@ pub enum QueueCommand {
 
 /// The notice for `/queue list`, `/queue edit` and the other forms Talaria does not have.
 const QUEUE_EDIT_NOTICE: &str =
-    "Talaria edits the queue with Up. Type /queue <text> to queue a prompt.";
+    "Type /queue to select a queued prompt or /queue <text> to queue a prompt.";
 
 /// Parse the text after `/queue`. Issue 232. Queue and steer.
 #[must_use]

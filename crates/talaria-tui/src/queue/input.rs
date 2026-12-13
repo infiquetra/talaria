@@ -9,9 +9,8 @@ use crate::keys::{Action, Key, KeyCode, KeyContext, KeyKind, KeyMap};
 
 /// The intent for one key in selection, or none when the key leaves selection to be typed.
 ///
-/// Issue 232. Queue and steer. With no row selected only Up starts selection, and the caller
-/// checks that the draft is empty and no card has focus first. Up past the oldest row and Down
-/// past the newest give no intent: selection ends and the composer takes the key.
+/// Only the composer's select binding opens the queue. Up past the oldest row and Down
+/// past the newest give no intent, so selection ends and the composer takes the key.
 #[must_use]
 pub fn handle_selection_key(key: KeyEvent, view: &QueueView, keys: &KeyMap) -> Option<QueueIntent> {
     let key = Key::from(key);
@@ -24,7 +23,7 @@ pub fn handle_selection_key(key: KeyEvent, view: &QueueView, keys: &KeyMap) -> O
         return (action == Some(Action::QueueLeave)).then_some(QueueIntent::CancelEdit);
     }
     let Some(selected) = view.selected else {
-        let starts = key.code == KeyCode::Up && key.mods == Default::default();
+        let starts = keys.resolve_in(&key, KeyContext::Composer) == Some(Action::QueueSelect);
         return (starts && !view.rows.is_empty()).then_some(QueueIntent::EnterSelection);
     };
     if let Some(action) = action {

@@ -60,7 +60,7 @@ change the help key, set `focus_help` in the keymap.
 | Cancel | Ctrl+C | In the composer, clear the draft, interrupt, or exit on a second press. In an overlay, interrupt the foreground turn and keep the current field open. | `cancel` |
 | Move left | Left | Move the caret left. | `move_left` |
 | Move right | Right | Move the caret right. | `move_right` |
-| Move up | Up | Move the caret up. | `move_up` |
+| Move up | Up | Move the caret up. On the first row, recall an older prompt. | `move_up` |
 | Move down | Down | Move the caret down. | `move_down` |
 | Line start | Home, Ctrl+A | Move to the start of the line. | `line_start` |
 | Line end | End, Ctrl+E | Move to the end of the line. | `line_end` |
@@ -84,8 +84,9 @@ change the help key, set `focus_help` in the keymap.
 | Layout panel | Alt+D | Toggle the work panel, or reopen its dismissed overlay. | `layout_panel` |
 | Toggle menu bar | Alt+I | Toggle and focus the menu bar. | `toggle_menu_bar` |
 | Approvals toggle | Shift+Tab | Toggle this session’s approval bypass. | `approvals_toggle` |
-| Composer send now | Ctrl+Enter | Send the draft immediately. | `composer_send_now` |
-| Composer steer | none | Steer the active turn. | `composer_steer` |
+| Queue select | Alt+Up | Select the newest queued prompt. | `queue_select` |
+| Composer send now | Ctrl+Enter | Stop the current turn and send the draft immediately. | `composer_send_now` |
+| Composer steer | Alt+K | Steer the active turn with the draft. | `composer_steer` |
 | Session picker open | none | Open the session picker. | `session_picker_open` |
 | Fleet view open | none | Open the fleet view. | `fleet_view_open` |
 | Agents panel | Alt+S | Open the subagent panel. | `agents_panel` |

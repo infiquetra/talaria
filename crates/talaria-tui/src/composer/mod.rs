@@ -84,6 +84,7 @@ struct Prepared {
     below: usize,
     /// The borderless layout ends with a hint row.
     hint_row: bool,
+    suppressed_enter: bool,
     height: u16,
 }
 
@@ -98,6 +99,8 @@ pub struct Composer {
     recall_scratch_policy: Option<(Option<String>, SubmitPolicy)>,
     recall_edit_policy: BTreeMap<usize, SubmitPolicy>,
     burst: PasteBurst,
+    /// Show the line break notice after the burst until the next key press.
+    suppressed_enter: bool,
     /// Exact insertion positions and byte lengths for the provisional fast run.
     run: Vec<(usize, usize)>,
     exit_armed: Option<Instant>,
@@ -143,6 +146,7 @@ impl Composer {
             recall_scratch_policy: None,
             recall_edit_policy: BTreeMap::new(),
             burst: PasteBurst::new(),
+            suppressed_enter: false,
             run: Vec::new(),
             exit_armed: None,
             title: None,
@@ -233,6 +237,9 @@ impl Composer {
         if key.kind == KeyKind::Release {
             return ComposerOutcome::Unchanged;
         }
+        if !self.is_collecting_burst() {
+            self.suppressed_enter = false;
+        }
         let action = self.keymap.resolve(&key, KeyContext::Composer);
         if action == Some(Action::ToggleVim) {
             self.set_vim_enabled(!self.vim_enabled());
@@ -302,6 +309,7 @@ impl Composer {
 
     /// Insert a bracketed paste. Never submits.
     pub fn handle_paste(&mut self, text: &str) -> ComposerOutcome {
+        self.suppressed_enter = false;
         let mut inserted = self.flush_burst();
         // Apply the session policy while Vim history is still available to set_session.
         let pasted = if self.draft.text().is_empty()
@@ -364,6 +372,16 @@ impl Composer {
         self.burst.is_active()
     }
 
+    /// Check a send or steer key against the same paste window as submit. Never feed
+    /// the key to a collecting buffer, where it would append an unwanted newline.
+    pub fn accepts_queue_shortcut(&mut self, now: Instant) -> bool {
+        if self.is_collecting_burst() {
+            return false;
+        }
+        self.run.clear();
+        self.burst.on_enter(now) == EnterStep::Submit
+    }
+
     /// When the caller should wake with no key, if something is pending.
     #[must_use]
     pub fn next_tick(&self) -> Option<Instant> {
@@ -415,6 +433,13 @@ impl Composer {
     #[must_use]
     pub fn last_history_recall(&self) -> bool {
         self.last_history_recall
+    }
+
+    /// One-based position, oldest first, and total while walking history.
+    #[must_use]
+    pub fn history_position(&self) -> Option<(usize, usize)> {
+        self.recall_browsing
+            .map(|index| (index + 1, self.history().len()))
     }
 
     /// The draft has no characters. Spaces are not empty.
@@ -504,6 +529,7 @@ impl Composer {
     }
 
     fn recall_end(&mut self) {
+        self.suppressed_enter = false;
         self.recall.end();
         self.recall_browsing = None;
         self.recall_scratch_policy = None;
@@ -694,10 +720,12 @@ impl Composer {
 
         let limit =
             usize::from(if boxed { max_rows - 2 } else { max_rows }).clamp(1, MAX_COMPOSER_ROWS);
-        let exit_hint = self.exit_armed.is_some();
+        let suppressed_enter = !self.is_collecting_burst() && self.suppressed_enter;
+        let has_hint =
+            self.exit_armed.is_some() || suppressed_enter || self.history_position().is_some();
         let (shown, hint_row) = if boxed {
             (total.min(limit), false)
-        } else if max_rows >= 2 && (total > limit || exit_hint || self.vim.is_some()) {
+        } else if max_rows >= 2 && (total > limit || has_hint || self.vim.is_some()) {
             (total.min(limit - 1).max(1), true)
         } else {
             (total.min(limit), false)
@@ -728,6 +756,7 @@ impl Composer {
             above: first,
             below: total - first - shown,
             hint_row,
+            suppressed_enter,
             height,
         });
         ComposerSection::new(self)
@@ -791,6 +820,7 @@ impl Composer {
     /// Enter on `submit` or `newline`, through the burst detector when enabled.
     fn enter(&mut self, action: Action, now: Instant) -> ComposerOutcome {
         self.run.clear();
+        self.suppressed_enter = false;
         if !self.paste_burst_enabled() {
             return if action == Action::Newline {
                 self.insert_newline()
@@ -798,7 +828,9 @@ impl Composer {
                 self.submit()
             };
         }
-        match self.burst.on_enter(now) {
+        let step = self.burst.on_enter(now);
+        self.suppressed_enter = action == Action::Submit && step != EnterStep::Submit;
+        match step {
             EnterStep::Append => {
                 self.disarm();
                 ComposerOutcome::Unchanged
@@ -982,6 +1014,7 @@ impl Composer {
             | Action::FocusHelp
             | Action::LayoutPanel
             | Action::ApprovalsToggle
+            | Action::QueueSelect
             | Action::QueueEdit
             | Action::QueueRemove
             | Action::QueueSteer

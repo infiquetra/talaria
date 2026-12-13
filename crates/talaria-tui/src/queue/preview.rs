@@ -7,6 +7,7 @@ use ratatui::text::{Line, Span};
 use talaria_core::queue::{QueueView, QueuedRow, RowStatus, WaitingAge};
 
 use crate::history::sanitize;
+use crate::keys::{Action, KeyMap};
 use crate::theme::surfaces::{ViewStyles, tokens as t};
 use crate::tool_cell::{cut_to, spaces, text_width};
 
@@ -20,17 +21,36 @@ const WIDE: u16 = 60;
 const FULL_HINT: u16 = 100;
 /// The label always sits at least this far from the text it follows.
 const GAP: usize = 2;
+/// Leave room for a wide character and the ellipsis before adding a shortcut.
+const MIN_PROMPT_WIDTH: usize = 3;
 
-const SELECT_HINT: &str = " · ↑ select";
 const STEERING_PREFIX: &str = "↳ steering into the running turn: ";
 const LOST_ROW: &str = "⚠ lost in a gateway restart · d to discard";
 const HINT_FULL: &str =
     "enter edit · d remove · s steer · n send now (stops the turn) · K/J move · esc back";
 const HINT_MID: &str = "enter edit · d remove · s steer · n now · K/J move · esc";
 const HINT_NARROW: &str = "⏎ e · d · s · n · K/J · esc";
-const HINT_HELD_FULL: &str = "r resume · enter edit · d remove · s steer · n send now (stops the turn) · K/J move · esc back";
-const HINT_HELD_MID: &str = "r resume · enter edit · d remove · s steer · n now · K/J move · esc";
-const HINT_HELD_NARROW: &str = "r · ⏎ e · d · s · n · K/J · esc";
+
+/// Active shortcuts shared by the queue preview and the composer. Unbound actions have no label.
+#[derive(Debug)]
+pub struct QueueKeyLabels {
+    pub select: Option<String>,
+    pub resume: Option<String>,
+    pub send_now: Option<String>,
+    pub steer: Option<String>,
+}
+
+impl QueueKeyLabels {
+    #[must_use]
+    pub fn from_keymap(keys: &KeyMap) -> Self {
+        Self {
+            select: keys.label(Action::QueueSelect),
+            resume: keys.label(Action::QueueResume),
+            send_now: keys.label(Action::ComposerSendNow),
+            steer: keys.label(Action::ComposerSteer),
+        }
+    }
+}
 
 /// The right-aligned count. No label when `count` is 0.
 ///
@@ -42,7 +62,7 @@ pub fn render_indicator(count: usize, paused: bool, width: u16) -> Span<'static>
 
 /// At most five dimmed preview lines, or at most ten selection lines.
 ///
-/// Issue 232. Queue and steer. `show_select_hint` adds ` · ↑ select` at 60 columns or more.
+/// `show_select_hint` includes the default selection key.
 #[must_use]
 pub fn render_preview(view: &QueueView, width: u16, show_select_hint: bool) -> Vec<Line<'static>> {
     render_preview_with_theme(view, width, show_select_hint, &ViewStyles::default())
@@ -56,21 +76,48 @@ pub fn render_preview_with_theme(
     show_select_hint: bool,
     theme: &ViewStyles,
 ) -> Vec<Line<'static>> {
+    static DEFAULTS: std::sync::LazyLock<QueueKeyLabels> =
+        std::sync::LazyLock::new(|| QueueKeyLabels::from_keymap(&KeyMap::defaults()));
+    render_preview_with_keys(view, width, show_select_hint, theme, &DEFAULTS)
+}
+
+/// Draw the queue with the shortcuts active in this terminal.
+#[must_use]
+pub fn render_preview_with_keys(
+    view: &QueueView,
+    width: u16,
+    show_select_hint: bool,
+    theme: &ViewStyles,
+    keys: &QueueKeyLabels,
+) -> Vec<Line<'static>> {
     let styles = PreviewStyles::new(theme);
     let columns = usize::from(width);
-    let label = indicator_text(view.rows.len(), view.paused, width);
+    let label = cut_to(
+        &indicator_text(view.rows.len(), view.paused, width),
+        columns,
+    );
     let selecting = view.selected.is_some() && view.editing.is_none();
-    let hint = if show_select_hint && !selecting && width >= WIDE && !label.is_empty() {
-        SELECT_HINT
-    } else {
-        ""
-    };
+    let mut hint = String::new();
+    if show_select_hint
+        && !selecting
+        && view.editing.is_none()
+        && !label.is_empty()
+        && let Some(select) = &keys.select
+    {
+        let room = columns.saturating_sub(text_width(&label) + GAP + MIN_PROMPT_WIDTH);
+        let full = format!(" · {select} select");
+        if text_width(&full) <= room {
+            hint = full;
+        } else if text_width(select) < room {
+            hint = format!(" {select}");
+        }
+    }
 
     // The label takes the end of the first line, so that line's text gives way for it.
     let reserve = if label.is_empty() {
         0
     } else {
-        text_width(&label) + text_width(hint) + GAP
+        text_width(&label) + text_width(&hint) + GAP
     };
     let mut lines: Vec<Line<'static>> = Vec::new();
     if let Some(newest) = view.steering.last() {
@@ -90,7 +137,7 @@ pub fn render_preview_with_theme(
     }
 
     if selecting {
-        push_selection(&mut lines, view, columns, reserve, &styles);
+        push_selection(&mut lines, view, columns, reserve, &styles, keys);
     } else {
         push_preview(&mut lines, view, columns, reserve, &styles);
     }
@@ -205,6 +252,7 @@ fn push_selection(
     columns: usize,
     reserve: usize,
     styles: &PreviewStyles,
+    keys: &QueueKeyLabels,
 ) {
     let total = view.rows.len();
     let selected = view.selected.unwrap_or(0).min(total.saturating_sub(1));
@@ -239,13 +287,23 @@ fn push_selection(
             .first()
             .is_some_and(|row| row.status == RowStatus::Unknown);
     let hint = if columns >= usize::from(FULL_HINT) {
-        if held { HINT_HELD_FULL } else { HINT_FULL }
+        HINT_FULL
     } else if columns >= usize::from(WIDE) {
-        if held { HINT_HELD_MID } else { HINT_MID }
-    } else if held {
-        HINT_HELD_NARROW
+        HINT_MID
     } else {
         HINT_NARROW
+    };
+    let with_resume;
+    let hint = if held && let Some(resume) = &keys.resume {
+        let verb = if columns >= usize::from(WIDE) {
+            " resume"
+        } else {
+            ""
+        };
+        with_resume = format!("{resume}{verb} · {hint}");
+        &with_resume
+    } else {
+        hint
     };
     let room = room_for(lines, columns, reserve);
     lines.push(body_line("", hint, &suffix, styles.action, room));
@@ -321,7 +379,7 @@ fn body_line(
 fn add_label(
     line: &mut Line<'static>,
     label: &str,
-    hint: &'static str,
+    hint: String,
     columns: usize,
     styles: &PreviewStyles,
 ) {
@@ -333,7 +391,7 @@ fn add_label(
         .iter()
         .map(|span| text_width(&span.content))
         .sum();
-    let pad = columns.saturating_sub(used + text_width(label) + text_width(hint));
+    let pad = columns.saturating_sub(used + text_width(label) + text_width(&hint));
     line.spans.push(Span::styled(spaces(pad), styles.label));
     line.spans
         .push(Span::styled(label.to_owned(), styles.label));

@@ -6,8 +6,96 @@ use std::time::{Duration, Instant};
 
 use talaria_tui::composer::paste_burst::{CharStep, EnterStep, PasteBurst};
 use talaria_tui::composer::{ComposerContext, ComposerOutcome};
+use talaria_tui::keys::KeyKind;
 
-use composer_support::{Rig, keys};
+use composer_support::{Rig, keys, rows};
+
+fn edge(rig: &mut Rig) -> String {
+    use talaria_tui::live::LiveSection;
+    let section = rig
+        .composer
+        .section(100, 8)
+        .in_conversation("Message", true);
+    rows(&section, 100, section.height(100)).pop().unwrap()
+}
+
+#[test]
+fn suppressed_enter_reports_one_line_break_before_or_after_flush() {
+    for (enhanced, bracketed) in [(false, false), (true, false), (false, true)] {
+        for flushed in [false, true] {
+            let mut rig = Rig::new();
+            rig.composer.set_keyboard_enhancement(enhanced);
+            rig.composer.set_bracketed_paste(bracketed);
+            rig.burst("abc");
+            if flushed {
+                rig.advance(8);
+                rig.tick();
+            }
+            let outcome = rig.composer.handle_key(keys("enter")[0], idle(), rig.now);
+            assert!(!matches!(outcome, ComposerOutcome::Submit(_)));
+            if !flushed {
+                rig.burst("d");
+                assert!(!edge(&mut rig).contains("fast input"));
+            }
+            rig.advance(8);
+            rig.tick();
+            let expected = if flushed { "abc\n" } else { "abc\nd" };
+            assert_eq!(rig.composer.text(), expected);
+            let hint = edge(&mut rig);
+            assert!(hint.contains("Enter added a line (fast input)"), "{hint}");
+            assert_eq!(edge(&mut rig), hint);
+            let mut release = keys("enter")[0];
+            release.kind = KeyKind::Release;
+            rig.composer.handle_key(release, idle(), rig.now);
+            assert_eq!(edge(&mut rig), hint);
+            rig.advance(80);
+            rig.tick();
+            assert_eq!(edge(&mut rig), hint);
+            rig.press("x");
+            assert!(!edge(&mut rig).contains("fast input"));
+        }
+    }
+}
+
+#[test]
+fn bypass_bracketed_paste_and_intentional_newlines_never_report_fast_input() {
+    let mut rig = Rig::new();
+    rig.composer.set_keyboard_enhancement(true);
+    rig.composer.set_bracketed_paste(true);
+    rig.burst("abc");
+    assert_eq!(
+        rig.composer.handle_key(keys("enter")[0], idle(), rig.now),
+        ComposerOutcome::Submit("abc".into())
+    );
+    assert!(!edge(&mut rig).contains("fast input"));
+    let mut rig = Rig::new();
+    rig.burst("abc");
+    rig.composer
+        .handle_key(keys("alt+enter")[0], idle(), rig.now);
+    rig.advance(8);
+    rig.tick();
+    assert_eq!(rig.composer.text(), "abc\n");
+    assert!(!edge(&mut rig).contains("fast input"));
+    rig.composer.handle_paste("pasted\ntext");
+    assert!(!edge(&mut rig).contains("fast input"));
+    assert_eq!(
+        rig.composer.handle_key(keys("enter")[0], idle(), rig.now),
+        ComposerOutcome::Submit("abc\npasted\ntext".into())
+    );
+    assert!(!edge(&mut rig).contains("fast input"));
+}
+
+#[test]
+fn history_position_tracks_the_entry_and_clears_on_return_to_draft() {
+    let mut rig = Rig::with_history(vec!["first".into(), "second".into()]);
+    rig.press("draft up");
+    assert!(edge(&mut rig).contains("history 2 of 2"));
+    rig.press("up");
+    assert!(edge(&mut rig).contains("history 1 of 2"));
+    rig.press("down down");
+    assert_eq!(rig.composer.text(), "draft");
+    assert!(!edge(&mut rig).contains("history"));
+}
 
 #[test]
 fn paste_inserts_literally_as_one_change() {

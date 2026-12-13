@@ -439,7 +439,7 @@ async fn plan_runs_in_order_stops_on_refusal() {
 
 #[test]
 fn queue_and_steer_commands() {
-    let edit = "Talaria edits the queue with Up. Type /queue <text> to queue a prompt.";
+    let edit = "Type /queue to select a queued prompt or /queue <text> to queue a prompt.";
     assert_eq!(
         queue_command(""),
         QueueCommand::Intent(QueueIntent::EnterSelection)

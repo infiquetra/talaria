@@ -37,9 +37,27 @@ presets across `full` (6–7 rows at 22×64 or larger), `compact` (2–3 rows at
 you send a message, speaker labels line up beside the conversation. Split windows
 put the speaker above the text. Very narrow windows use a compact marker. The composer names the current
 conversation in the top edge of the input box, or shows **Hivecode workflow** when a prompt will start workflow authoring.
-The bottom edge shows the configured send, newline
-and transcript keys that fit. Editing a queued message, scrolling within a long draft
-and confirming exit take priority over those hints.
+The bottom edge shows the configured send, newline and transcript keys that fit.
+During a turn it shows **Enter queue**, **Alt+K steer** and **Ctrl+Enter send now**
+with your current bindings. Enter queues the draft for the next turn. Alt+K gives
+the running turn more instructions. Ctrl+Enter stops that turn and sends the draft.
+Editing a queued message, scrolling within a long draft and confirming exit take
+priority over those hints.
+
+Up moves the caret up a row. On the first row it recalls an older prompt, even
+when messages are queued. The bottom edge shows your position, for example
+`history 3 of 41`, counting from the oldest prompt. Down takes you back to your
+draft. When the slash list is open, Up and Down move through the list.
+
+Press **Alt+Up** to select the newest queued prompt. Up and Down then move
+through the queue. Press Esc to leave it. Send or clear any draft before editing
+a queued prompt. If a terminal or multiplexer takes a shortcut, rebind
+`queue_select` or `composer_steer` under [`[keys]`](configuration.md), or use
+`/queue` to select the queue and `/steer <text>` to steer.
+
+When fast input looks like an unmarked paste, Talaria can treat Enter as a line
+break. The bottom edge shows `Enter added a line (fast input)` until you press
+another key or paste again. Pause briefly and press Enter again to submit.
 
 Long pastes use a compact label in the composer and inline conversation. Open the
 transcript with Ctrl+O to read the full paste or search for words inside it.

@@ -2,6 +2,25 @@
 
 > Repo-scoped tactical decisions with rationale and revisit conditions.
 
+## 2026-12-12
+
+### Give queue selection and steering their own composer keys
+
+**Decision.** Up on the first row recalls history. Alt+Up selects a queued prompt
+and Alt+K steers the running turn. Both are configurable. Enter still queues a
+message during a turn.
+
+**Why.** A prompt arriving in the queue must leave the history key alone.
+The model roles list can keep Alt+Up for moving a role because it has its own
+[key context](../../crates/talaria-tui/src/keys.rs).
+
+**Rejected.** Sharing Up made its effect depend on the queue. Alt+S belongs to
+the agents panel, Alt+P opens the model picker and Alt+A goes to the next
+waiting request. Alt+L is reserved for the fleet view.
+
+**Revisit when.** Reconsider the defaults if common terminals or multiplexers
+prevent users from sending them. The queue and steer commands remain available.
+
 ## 2026-12-06
 
 ### A new workflow run is `starting` while a start lock is held
