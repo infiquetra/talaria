@@ -27,6 +27,7 @@ fn cell(name: &str, status: ToolStatus) -> ToolCell {
         result: None,
         diff: None,
         duration_s: None,
+        folder: None,
         approval_origin: None,
     }
 }
@@ -51,6 +52,117 @@ fn row(line: &Line<'_>) -> String {
 
 fn rows(lines: &[Line<'_>]) -> Vec<String> {
     lines.iter().map(row).collect()
+}
+
+fn assert_refusal(name: &str, result: serde_json::Value) {
+    let mut call = cell(name, ToolStatus::Failed);
+    call.args = Some(json!({"command":"run check","code":"check()"}));
+    call.result = Some(result.to_string());
+    for width in [80, 160] {
+        let lines = rows(&tool_lines(&call, &options(width)));
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].contains('✗'), "{lines:?}");
+        assert_eq!(
+            lines[0].matches("Commande refusée.").count(),
+            1,
+            "{lines:?}"
+        );
+        assert!(!lines[0].contains("exit"), "{lines:?}");
+    }
+}
+
+#[test]
+fn receipt_blocked_command_shows_only_the_sentence() {
+    assert_refusal(
+        "terminal",
+        json!({"status":"blocked","exit_code":4,
+        "user_summary":"Commande refusée.","output":"internal reason"}),
+    );
+}
+
+#[test]
+fn receipt_negative_one_with_a_summary_shows_only_the_sentence() {
+    assert_refusal(
+        "terminal",
+        json!({"exit_code":-1,"user_summary":"Commande refusée."}),
+    );
+}
+
+#[test]
+fn receipt_code_execution_error_without_an_exit_shows_only_the_sentence() {
+    assert_refusal(
+        "execute_code",
+        json!({"status":"error","user_summary":"Commande refusée.",
+        "error":"execution was stopped"}),
+    );
+}
+
+#[test]
+fn receipt_keeps_real_failures_and_the_approval_reason() {
+    let mut call = cell("terminal", ToolStatus::Failed);
+    call.result = Some(json!({"exit_code":-9}).to_string());
+    assert!(row(&tool_lines(&call, &options(80))[0]).contains("exit -9"));
+    let reason = "Command required approval (fixture) and was approved by the user";
+    call.result =
+        Some(json!({"exit_code":1,"user_summary":"Tests failed.","approval":reason}).to_string());
+    let lines = rows(&tool_lines(&call, &options(80)));
+    assert!(lines[0].contains("exit 1: Tests failed."), "{lines:?}");
+    assert!(lines[1].contains("Approved by user"), "{lines:?}");
+}
+
+#[test]
+fn receipt_renderer_uses_the_supplied_home_for_outside_paths() {
+    let mut call = cell("read_file", ToolStatus::Succeeded);
+    call.args = Some(json!({"path":"/home/reader/other/notes.txt"}));
+    let renderer = ToolCellLines::new(Box::new(PlainCellLines), options(80))
+        .with_home(Some("/home/reader".into()))
+        .in_conversation();
+    let lines = renderer.lines(&Cell::Tool(call), 80);
+    assert!(row(&lines[0]).contains("Read(~/other/notes.txt)"));
+}
+
+#[test]
+fn receipt_has_one_result_fact_at_both_widths() {
+    for width in [80, 160] {
+        for (name, result, fact) in [
+            ("read_file", json!({"content":"one\ntwo\n"}), "2 lines"),
+            ("search_files", json!({"total_count":0}), "no matches"),
+            ("patch", json!({"content":"one\ntwo\n"}), "+1 -1"),
+            ("terminal", json!({"exit_code":2}), "exit 2"),
+        ] {
+            let mut call = cell(name, ToolStatus::Succeeded);
+            call.result = Some(result.to_string());
+            call.summary = Some("duplicate fact".into());
+            if name == "patch" {
+                call.diff = Some(INLINE.to_string());
+            }
+            let first = row(&tool_lines(&call, &options(width))[0]);
+            assert_eq!(first.matches(fact).count(), 1, "{first}");
+            assert!(!first.contains("duplicate fact"), "{first}");
+        }
+    }
+}
+
+#[test]
+fn receipt_drops_the_fact_before_shortening_a_path_at_eighty_columns() {
+    let path = format!("src/{}/notes.txt", "a".repeat(53));
+    for name in ["read_file", "patch"] {
+        let mut call = cell(name, ToolStatus::Succeeded);
+        call.args = Some(json!({"path":path}));
+        call.result = Some(json!({"content":"a\nb\n"}).to_string());
+        let fact = if name == "patch" {
+            call.diff = Some(INLINE.into());
+            "+1 -1"
+        } else {
+            "2 lines"
+        };
+        let wide = row(&tool_lines(&call, &options(160))[0]);
+        assert!(wide.contains(fact), "{wide}");
+        let narrow = row(&tool_lines(&call, &options(80))[0]);
+        assert!(narrow.contains(&path) && narrow.contains('✓'), "{narrow}");
+        assert!(!narrow.contains(fact), "{narrow}");
+        assert!(narrow.width() <= 80);
+    }
 }
 
 #[test]

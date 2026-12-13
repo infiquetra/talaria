@@ -249,6 +249,7 @@ fn nothing_is_committed_unless_the_reply_heads_the_live_tail() {
         result: None,
         diff: None,
         duration_s: None,
+        folder: None,
         approval_origin: None,
     });
     let text = "One\n\nTwo\n\nThree";

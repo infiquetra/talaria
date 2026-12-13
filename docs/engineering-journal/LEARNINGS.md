@@ -2,6 +2,19 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-13 — Keep tool receipt paths separate from replay matching
+
+**Evidence.** [Replay matching](../../crates/talaria-app/src/rebuild.rs) compares the
+subjects of live and stored tool calls. The [receipt tests](../../crates/talaria-core/tests/integration/tool_view.rs)
+cover a folder change during a call, a restored row and a path long enough to lose its middle.
+
+**Mechanism.** A snapshot knows the current folder but cannot identify the folder of an
+earlier call. The reducer copies the folder only when a call starts. A compact receipt
+shortens the original path argument against that copy before fitting it to the available
+columns. The subject used to match the same call on reconnect stays independent of the folder.
+
+**Generalizable rule.** Capture display context when an event happens and keep it out of replay identity.
+
 ## 2026-12-13 — A branch can show two cells and commit the whole snapshot
 
 **Evidence.** The [branch test](../../crates/talaria-app/tests/integration/mutate_wire.rs)

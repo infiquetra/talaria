@@ -1,11 +1,13 @@
 //! Tool view. Issue 221. Expected headlines are written out by hand.
 
-use crate::bake;
+use crate::{bake, events::ev, snapshot_json};
 
 use serde_json::{Value, json};
+use std::path::Path;
+use talaria_core::session::tool_view::tool_receipt;
 use talaria_core::session::{
-    AskedQuestion, Cell, CellId, OutcomeView, ToolCell, ToolProgress, ToolStatus, format_duration,
-    format_progress, tool_view,
+    AskedQuestion, Cell, CellId, OutcomeView, SessionState, ToolCell, ToolProgress, ToolStatus,
+    format_duration, format_progress, tool_view, update,
 };
 
 const TS: &str = "../../docs/handoff/2026-10-22-next-steps/reference-slices/typescript/tests/fixtures/live-two-turns.jsonl";
@@ -24,6 +26,7 @@ fn cell(name: &str, status: ToolStatus) -> ToolCell {
         result: None,
         diff: None,
         duration_s: None,
+        folder: None,
         approval_origin: None,
     }
 }
@@ -32,6 +35,193 @@ fn failed(result: &str) -> ToolCell {
     let mut tool = cell("terminal", ToolStatus::Failed);
     tool.result = Some(result.to_string());
     tool
+}
+
+#[test]
+fn receipt_shortens_the_original_path_before_width_clipping_without_changing_replay() {
+    let folder = format!("/home/test/{}repo", "deep/".repeat(25));
+    let path = format!("{folder}/src/notes.txt");
+    let mut read = cell("read_file", ToolStatus::Succeeded);
+    read.args = Some(json!({"path": path}));
+    let original = tool_view(&read).subject;
+    read.folder = Some(folder);
+    let receipt = tool_receipt(&read, Some(Path::new("/home/test")));
+    assert_eq!(receipt.subject.as_deref(), Some("src/notes.txt"));
+    assert_eq!(tool_view(&read).subject, original);
+    assert!(original.unwrap().contains('…'));
+}
+
+#[test]
+fn receipt_respects_component_boundaries_home_and_relative_arguments() {
+    let mut read = cell("read_file", ToolStatus::Succeeded);
+    read.folder = Some("/home/test/work".into());
+    for (path, expected) in [
+        ("/home/test/workbench/a", "~/workbench/a"),
+        ("/home/test/a", "~/a"),
+        ("/home/test", "~"),
+        ("/home/tester/a", "/home/tester/a"),
+        ("/home/test/work", "."),
+        ("./src/notes.txt", "./src/notes.txt"),
+        ("../relative.txt", "../relative.txt"),
+    ] {
+        read.args = Some(json!({"path": path}));
+        let receipt = tool_receipt(&read, Some(Path::new("/home/test")));
+        assert_eq!(receipt.subject.as_deref(), Some(expected), "{path}");
+    }
+}
+
+fn tools(state: &SessionState) -> Vec<&ToolCell> {
+    state
+        .cells()
+        .iter()
+        .filter_map(|c| match c {
+            Cell::Tool(tool) => Some(tool),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn receipt_keeps_the_folder_at_start_and_never_guesses_one_for_an_orphan_completion() {
+    let mut state = bake::empty();
+    let read = json!({"tool_id":"a","name":"read_file","args":{"path":"/one/notes.txt"}});
+    update(&mut state, ev(1, "session.info", json!({"cwd":"/one"})));
+    update(&mut state, ev(2, "session.info", json!({"model":"other"})));
+    update(&mut state, ev(3, "tool.start", read.clone()));
+    update(&mut state, ev(4, "session.info", json!({"cwd":"/two"})));
+    update(&mut state, ev(5, "tool.complete", read));
+    let orphan = json!({"tool_id":"b","name":"read_file","args":{"path":"/two/notes.txt"}});
+    update(&mut state, ev(6, "tool.complete", orphan));
+    let calls = tools(&state);
+    assert_eq!(calls[1].folder, None);
+    assert_eq!(
+        tool_receipt(calls[1], None).subject.as_deref(),
+        Some("/two/notes.txt")
+    );
+    assert_eq!(calls[0].folder.as_deref(), Some("/one"));
+    assert_eq!(
+        tool_receipt(calls[0], None).subject.as_deref(),
+        Some("notes.txt")
+    );
+}
+
+#[test]
+fn receipt_uses_the_snapshot_folder_only_for_new_calls() {
+    let mut snapshot = snapshot_json::base(crate::events::SESSION);
+    snapshot["info"]["cwd"] = json!("/work");
+    snapshot["messages"] = json!([{"role":"tool","tool_call_id":"old","name":"read_file",
+        "args":{"path":"/work/old.rs"}}]);
+    snapshot["message_count"] = json!(1);
+    let mut state = SessionState::from_snapshot(snapshot_json::snapshot(snapshot));
+    let read = json!({"tool_id":"new","name":"read_file","args":{"path":"/work/new.rs"}});
+    update(&mut state, ev(1, "tool.start", read));
+    let calls = tools(&state);
+    assert_eq!(calls[0].folder, None);
+    assert_eq!(
+        tool_receipt(calls[0], None).subject.as_deref(),
+        Some("/work/old.rs")
+    );
+    assert_eq!(calls[1].folder.as_deref(), Some("/work"));
+    assert_eq!(
+        tool_receipt(calls[1], None).subject.as_deref(),
+        Some("new.rs")
+    );
+}
+
+#[test]
+fn receipt_refusals_use_the_user_sentence_without_exit_or_detail() {
+    let sentence = "Vous avez refusé cette commande. Elle ne sera pas exécutée sur cette machine.";
+    for result in [
+        json!({"status":"blocked","exit_code":4,"user_summary":sentence}),
+        json!({"status":"blocked","exit_code":-1,"user_summary":sentence}),
+        json!({"exit_code":-1,"user_summary":sentence}),
+        json!({"status":"error","user_summary":sentence,"error":"internal reason"}),
+    ] {
+        let receipt = tool_receipt(&failed(&result.to_string()), None);
+        assert_eq!(
+            receipt.outcome,
+            OutcomeView::Failed {
+                headline: sentence.into(),
+                detail: None
+            }
+        );
+    }
+}
+
+#[test]
+fn receipt_blocked_without_a_summary_keeps_the_gateway_reason() {
+    let result = json!({"status":"blocked","exit_code":-1,"error":"Declined by policy."});
+    let receipt = tool_receipt(&failed(&result.to_string()), None);
+    assert_eq!(
+        receipt.outcome,
+        OutcomeView::Failed {
+            headline: "Declined by policy.".into(),
+            detail: None
+        }
+    );
+}
+
+#[test]
+fn receipt_preserves_real_exit_codes_and_explanations() {
+    for (result, expected) in [
+        (json!({"exit_code":-9}), "exit -9"),
+        (
+            json!({"exit_code":-9,"user_summary":"Stopped."}),
+            "exit -9: Stopped.",
+        ),
+        (
+            json!({"exit_code":-1,"error":"spawn failed"}),
+            "exit -1: spawn failed",
+        ),
+        (
+            json!({"status":"error","exit_code":1,"user_summary":"Tests failed."}),
+            "exit 1: Tests failed.",
+        ),
+        (json!({"exit_code":2}), "exit 2"),
+    ] {
+        let receipt = tool_receipt(&failed(&result.to_string()), None);
+        assert_eq!(
+            receipt.outcome,
+            OutcomeView::Failed {
+                headline: expected.into(),
+                detail: None
+            }
+        );
+    }
+}
+
+#[test]
+fn receipt_uses_the_returned_lines_entries_or_empty_search_as_its_one_fact() {
+    for (name, result, expected) in [
+        (
+            "read_file",
+            json!({"content":"a\nb\n","total_lines":100}),
+            "2 lines",
+        ),
+        ("read_file", json!({"total_lines":1}), "1 line"),
+        ("read_file", json!({"entries":["one","two"]}), "2 entries"),
+        (
+            "search_files",
+            json!({"total_count":2,"files":["one","two"]}),
+            "2 entries",
+        ),
+        ("search_files", json!({"total_count":0}), "no matches"),
+        ("search_files", json!({"matches":[]}), "no matches"),
+        ("terminal", json!({"exit_code":3}), "exit 3"),
+    ] {
+        let mut call = cell(name, ToolStatus::Succeeded);
+        if result.get("files").is_some() {
+            call.args = Some(json!({"target":"files","path":"."}));
+        }
+        call.result = Some(result.to_string());
+        let receipt = tool_receipt(&call, None);
+        assert_eq!(
+            receipt.outcome,
+            OutcomeView::Succeeded {
+                headline: Some(expected.into())
+            }
+        );
+    }
 }
 
 /// The inner document is longer than 65,536 characters. The outer result keeps 32,768.

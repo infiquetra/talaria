@@ -114,6 +114,13 @@ fn corrected_records_match_the_code() {
         (&adr, "SessionState::from_snapshot"),
         (&adr, "a process crash can lose it"),
         (&keys, "## Slash command palette\n"),
+        (
+            &terminal,
+            "relative to the session folder at the start of the call",
+        ),
+        (&terminal, "at most one result fact"),
+        (&terminal, "A refusal takes one line"),
+        (&terminal, "The pager still shows the full arguments"),
         (&themes, "This client does not provide"),
         (&themes, "## Input and resolution rules"),
         (

@@ -11,6 +11,7 @@ use super::{
 
 pub(crate) fn from_snapshot(snapshot: CanonicalSnapshot) -> SessionState {
     let mut state = SessionState::empty(SessionId::new(snapshot.session_id));
+    state.tool_folder = snapshot.info.cwd;
     state.queue.apply_snapshot(
         &snapshot.pending,
         snapshot.authority_epoch,
@@ -111,6 +112,8 @@ pub(crate) fn from_snapshot(snapshot: CanonicalSnapshot) -> SessionState {
             }
             "tool" => state.cells.push(Cell::Tool(ToolCell {
                 id: state.next_id(),
+                // The snapshot's current folder says nothing about earlier calls.
+                folder: None,
                 tool_id: row.tool_call_id.unwrap_or_default(),
                 name: row.name.unwrap_or_default(),
                 context: row.context,

@@ -1252,6 +1252,7 @@ fn tool_cells(theme: &Theme, keymap: &KeyMap) -> ToolCellLines {
             elapsed: None,
         },
     )
+    .with_home(std::env::var_os("HOME").map(PathBuf::from))
     .in_conversation()
 }
 
@@ -5084,6 +5085,7 @@ fn transcript_tool_renderer(
             elapsed: None,
         },
     )
+    .with_home(std::env::var_os("HOME").map(PathBuf::from))
     .in_conversation()
 }
 
@@ -7311,12 +7313,7 @@ impl<W: io::Write> Screen for TuiScreen<W> {
                 footer: &footer,
                 work: Some(&work),
             };
-            let renderer = transcript_tool_renderer(
-                talaria_tui::pager::Details::Expanded,
-                body_width,
-                self.color,
-                &self.theme,
-            );
+            // The document uses this renderer for tools only. Keep replies expanded.
             let render_workspace = &mut self.workspace_renderer;
             let style = &self.checklist_style;
             let hint = self.keymap.label(Action::ToggleTasks);
@@ -7334,7 +7331,7 @@ impl<W: io::Write> Screen for TuiScreen<W> {
                         &workspace,
                         area,
                         buffer,
-                        &renderer,
+                        &self.cells,
                         style,
                         hint,
                         None,
@@ -10670,6 +10667,7 @@ mod tests {
             ),
             diff: None,
             duration_s: Some(0.1),
+            folder: None,
             approval_origin: None,
         })
     }
@@ -11856,6 +11854,29 @@ mod tests {
             editing: None,
             edit_closing: false,
         }
+    }
+
+    #[test]
+    fn workspace_render_uses_compact_tool_receipts_in_the_terminal_loop() {
+        use talaria_app::app::Screen;
+        let history = tempfile::tempdir().unwrap();
+        let mut screen = test_screen(Vec::new(), &history, KeyMap::defaults());
+        let mut state = AppState::new("workspace-receipt");
+        state.layout.preferences.work_panel = true;
+        screen.workspace_history.push(super::WorkspaceCommit::Cell(
+            Box::new(ten_line_tool()),
+            None,
+        ));
+        screen.draw(&state.view());
+        let output: String = screen
+            .terminal
+            .active_buffer()
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+        assert!(output.contains("seq 1 10"), "{output:?}");
+        assert!(!output.contains("Arguments"), "{output:?}");
     }
 
     #[test]
