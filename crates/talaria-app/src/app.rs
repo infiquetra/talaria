@@ -682,7 +682,7 @@ pub trait Screen: ComposerDeadline + StatusHost {
     /// Open, draw or close the fleet overlay: `view.fleet` is its state and `view.peek` the
     /// peeked background session.
     fn sync_fleet(&mut self, _view: &View<'_>) {}
-    fn model_list_height(&self) -> usize {
+    fn model_list_height(&self, _picker: &PickerView<'_>) -> usize {
         9
     }
     fn model_details_scroll_limit(&self) -> Option<usize> {
@@ -3133,7 +3133,11 @@ fn sync_models<S: Screen>(state: &mut AppState, screen: &mut S) {
     if state.profiles.is_open() {
         return;
     }
-    state.models.set_list_height(screen.model_list_height());
+    if let Some(picker) = state.models.view() {
+        state
+            .models
+            .set_list_height(screen.model_list_height(&picker));
+    }
     state
         .models
         .set_details_scroll_limit(screen.model_details_scroll_limit());

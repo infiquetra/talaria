@@ -1870,9 +1870,10 @@ impl PromptSection<'_> {
             hint
         };
         if self.key_hints {
-            for line in approval::wrap_hint_segments(&hint, width) {
-                rows.add(t::DIALOG_KEY, &line);
-            }
+            let hints = approval::wrap_hint_segments(&sanitize(&hint), width);
+            rows.append(t::DIALOG_KEY, |rows| {
+                rows.extend(hints.into_iter().map(Line::from));
+            });
         }
         rows.rows
     }

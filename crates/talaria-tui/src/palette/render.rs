@@ -22,8 +22,6 @@ const MAX_SELECTABLE: usize = 8;
 const NAME_CAP: usize = 28;
 /// Below this width the tag is dropped.
 const TAG_MIN_WIDTH: u16 = 80;
-/// Space for a description beside its command on a compact row.
-const COMPACT_DESCRIPTION: usize = 12;
 /// At or above this width the footer shows the key hints.
 const HINT_MIN_WIDTH: u16 = 60;
 /// Tag of a row the connection refused.
@@ -67,7 +65,7 @@ fn render_palette_inner(
 
     let list_lines = usize::from(lines) - 1;
     let window = window(&state.rows, state.selected, list_lines);
-    let name_column = name_column(&state.rows, area.width);
+    let name_column = name_column(&state.rows[window.clone()], area.width);
     let style = |token, fallback| views.map_or(fallback, |v| v.inline(token, fallback));
     for (offset, index) in window.take(list_lines).enumerate() {
         let y = area.y + u16::try_from(offset).unwrap_or(0);
@@ -144,7 +142,7 @@ fn window(rows: &[PaletteRow], selected: usize, max_lines: usize) -> Range<usize
     start..selected + 1
 }
 
-/// Width of the name column: the longest command name in the whole list, capped.
+/// Size the visible command names to at most two fifths of the pane.
 fn name_column(rows: &[PaletteRow], width: u16) -> usize {
     let longest = rows
         .iter()
@@ -152,13 +150,7 @@ fn name_column(rows: &[PaletteRow], width: u16) -> usize {
         .map(|row| cell_width(&clean(&row.name)))
         .max()
         .unwrap_or(0);
-    let width = usize::from(width);
-    let room = if (32..50).contains(&width) {
-        width - COMPACT_DESCRIPTION - 4
-    } else {
-        width.saturating_sub(2)
-    };
-    longest.min(NAME_CAP).min(room)
+    longest.min(NAME_CAP).min(usize::from(width) * 2 / 5)
 }
 
 fn draw_row(

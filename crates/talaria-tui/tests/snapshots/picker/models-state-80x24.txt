@@ -4,17 +4,17 @@
 │1 model · 1 provider · Current: Example provider 00 / reasoner-large · high   │
 │  ▾ Example provider 00                                                1 model│
 │>  ● reasoner-large                                                    current│
-│                                                                              │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-│                                                                              │
-│                                                                              │
 │Details · ● reasoner-large ───────────────────────────────────────────────────│
 │Effort: high requested; Hermes limits it to what this route accepts           │
 │Account: configured in Hermes (not checked)                                   │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
 │                                                                              │
 │                                                                              │
 │                                                                              │

@@ -25,7 +25,7 @@ pub fn hit_test(view: &PickerView<'_>, area: Rect, column: u16, row: u16) -> Opt
     if view.browse.is_some_and(|browse| browse.details_open) {
         return None;
     }
-    let list = browse_layout(view, area).list;
+    let list = model_layout(view, area).list;
     if !list.contains(Position::new(column, row)) {
         return None;
     }
@@ -101,7 +101,11 @@ fn draw_frame(
             buffer[(x, y)].reset();
         }
     }
-    let layout = browse_layout(view, area);
+    let layout = if labels.is_some() {
+        browse_layout(view, area)
+    } else {
+        model_layout(view, area)
+    };
     if layout.mode == PickerMode::SizeMessage {
         paint(
             "Picker needs at least 40×10 · Esc close",
@@ -284,6 +288,21 @@ fn draw_frame(
     if let Some(v) = views {
         v.finish(area, buffer, t::PICKER_BACKGROUND, true);
     }
+}
+
+/// Use the current selection's wrapped summary for drawing, hit testing and paging.
+pub fn model_layout(view: &PickerView<'_>, area: Rect) -> PickerLayout {
+    let mut layout = browse_layout(view, area);
+    if layout.mode == PickerMode::Below
+        && !view.rows.is_empty()
+        && !view.browse.is_some_and(|browse| browse.details_open)
+    {
+        layout.fit_summary(
+            details::summary_line_count(view, area.width),
+            view.rows.len(),
+        );
+    }
+    layout
 }
 
 fn browse_layout(view: &PickerView<'_>, area: Rect) -> PickerLayout {

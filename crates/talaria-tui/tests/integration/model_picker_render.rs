@@ -8,7 +8,7 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use serde_json::{Map, Value, json};
 use support::{ByteSink, Vt, probe};
-use talaria_core::models::{PickerRow, PickerView, RowKey};
+use talaria_core::models::{BrowseCounts, BrowseView, ListScope, PickerRow, PickerView, RowKey};
 use talaria_core::mutation::Confirmation;
 use talaria_tui::live::LiveSection;
 use talaria_tui::model_picker::{ModelConfirmSection, draw_model_picker};
@@ -197,6 +197,50 @@ fn layout_at_100_columns() {
         screen.iter().any(|row| row.contains("enter switch")),
         "the footer names the switch key: {screen:?}"
     );
+}
+
+#[test]
+fn two_detail_lines_leave_room_for_more_models_at_24_rows() {
+    let rows = (0..30)
+        .map(|i| {
+            let model = format!("model-{i:02}");
+            let key = RowKey::Model {
+                provider: "example".into(),
+                model: model.clone(),
+            };
+            row(&model, Some(key), &[], None, false)
+        })
+        .collect::<Vec<_>>();
+    let details = ["Context: 200K".into(), "Effort: high".into()];
+    let mut picker = view(&rows, None, false);
+    picker.browse = Some(BrowseView {
+        scope: ListScope::All,
+        counts: BrowseCounts {
+            models: rows.len(),
+            ..BrowseCounts::default()
+        },
+        details: &details,
+        details_open: false,
+        details_scroll: 0,
+        current: None,
+    });
+    for width in [60, 80, 120] {
+        let (mut term, sink, mut vt) = open(width, 24);
+        term.open_overlay().unwrap();
+        let _ = sink.take();
+        paint(&mut term, &sink, &mut vt, &picker);
+        let screen = vt.rows();
+        if width == 120 {
+            assert!(screen[4].contains("Details") && screen[4].contains("model-00"));
+            assert!(screen[20].contains("Rows 1–16 of 30"));
+        } else {
+            assert!(screen[16].contains("model-12"), "{width}: {}", screen[16]);
+            assert!(screen[17].contains("Rows 1–13 of 30"));
+            assert!(screen[18].contains("Details"));
+            assert!(screen[19].contains(&details[0]));
+            assert!(screen[20].contains(&details[1]));
+        }
+    }
 }
 
 /// Issue 230, scenario "narrow widths".

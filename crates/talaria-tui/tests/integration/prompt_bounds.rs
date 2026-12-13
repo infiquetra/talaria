@@ -6,7 +6,9 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use talaria_core::session::{CellId, PromptCell, PromptKey, PromptKind, PromptState};
 use talaria_tui::live::LiveSection;
+use talaria_tui::prompts::approval::wrap_hint_segments;
 use talaria_tui::prompts::{LiveMaskedTarget, MaskedView, PromptStack};
+use unicode_width::UnicodeWidthStr;
 
 const MAIN: &str = "sess-main";
 const WIDTH: u16 = 40;
@@ -288,6 +290,27 @@ fn approval_60_column_hints_wrap_strictly_on_separator_boundaries() {
             }
         }
     }
+}
+
+#[test]
+fn long_hint_segment_uses_a_single_ellipsis_at_60_columns() {
+    let segment = "x".repeat(90);
+    let clipped = format!("{}…", "x".repeat(59));
+    assert_eq!(wrap_hint_segments(&segment, 60), [clipped.as_str()]);
+    assert_eq!(
+        wrap_hint_segments(&format!("Enter send · {segment} · Esc skip"), 60),
+        ["Enter send", &clipped, "Esc skip"]
+    );
+}
+
+#[test]
+fn wide_hint_segment_is_clipped_in_display_columns() {
+    let segment = "界".repeat(45);
+    assert_eq!(segment.width(), 90);
+    let lines = wrap_hint_segments(&segment, 60);
+    assert_eq!(lines, [format!("{}…", "界".repeat(29))]);
+    assert!(lines[0].width() <= 60);
+    assert_eq!(wrap_hint_segments(&segment, 90), [segment]);
 }
 
 #[test]

@@ -2,6 +2,21 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-12 — Measure the rows that the terminal will draw
+
+**Evidence.** In the [slash palette test](../../crates/talaria-tui/tests/integration/palette_render.rs),
+an offscreen command moved the description of `/quit` from column 10 to column 33
+in a 60-column pane. The [model picker test](../../crates/talaria-tui/tests/integration/model_picker_render.rs)
+shows 13 models at 80 by 24 with two lines of details, up from nine.
+
+**Mechanism.** The palette now measures only visible command names. The
+[picker layout](../../crates/talaria-tui/src/picker_frame/mod.rs) counts the wrapped
+banner, heading and details for the current selection. A short list leaves its
+unused scroll indicator row for the heading. Drawing, mouse selection and page
+movement all use that layout.
+
+**Generalizable rule.** Measure visible content after wrapping and share the resulting dimensions with input handling.
+
 ## 2026-12-12 — Check user references before expanding uploaded file labels
 
 **Evidence.** The live file drop produced a label for a plain text file, then

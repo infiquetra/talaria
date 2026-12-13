@@ -5659,9 +5659,10 @@ impl<W: io::Write> Screen for TuiScreen<W> {
         self.config.subagents
     }
 
-    fn model_list_height(&self) -> usize {
+    fn model_list_height(&self, picker: &PickerView<'_>) -> usize {
         terminal_size().map_or(9, |(cols, rows)| {
-            talaria_tui::picker_frame::list_height(ratatui::layout::Rect::new(0, 0, cols, rows))
+            let area = ratatui::layout::Rect::new(0, 0, cols, rows);
+            talaria_tui::picker_frame::model_layout(picker, area).list_height()
         })
     }
 
