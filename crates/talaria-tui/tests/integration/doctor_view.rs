@@ -12,6 +12,82 @@ use talaria_tui::{
 };
 use unicode_width::UnicodeWidthStr;
 
+fn doctor_lines(report: Report, width: u16) -> Vec<String> {
+    use ratatui::{buffer::Buffer, layout::Rect};
+    let mut view = DoctorView::new();
+    view.running = false;
+    view.report = Some(report);
+    let area = Rect::new(0, 0, width, 24);
+    let mut buf = Buffer::empty(area);
+    draw_doctor(&view, &RestartState::Idle, area, &mut buf);
+    (0..area.height)
+        .map(|y| {
+            (0..width)
+                .map(|x| buf[(x, y)].symbol())
+                .collect::<String>()
+                .trim_end()
+                .to_owned()
+        })
+        .collect()
+}
+
+#[test]
+fn offline_overlay_has_four_single_line_checks_and_exact_name_gaps_at_80_columns() {
+    use talaria_core::doctor::*;
+    let facts = DoctorFacts {
+        talaria_version: "1.0.0".into(),
+        pin: Pin {
+            tag: "v1.0.0".into(),
+            commit: "abcdef12".into(),
+        },
+        profile: "fixture".into(),
+        gateway: GatewayFacts::Unreachable {
+            message: "offline".into(),
+            next_step: "Start the gateway.".into(),
+        },
+        identity: None,
+        attach: AttachFacts::NotTried,
+        status: StatusFacts::NotTried,
+        config: talaria_core::config_check::ConfigFacts::NotTried,
+        model: ModelFacts::NotTried,
+        mcp: McpFacts::NotTried,
+        local_config: LocalConfigFacts::Clean,
+        flight: FlightFacts {
+            mode: RecordingMode::Metadata,
+            fail_safe: false,
+        },
+    };
+    let lines = doctor_lines(diagnose(&facts), 80);
+    let expected = [
+        "skip  Model           not checked",
+        "skip  MCP servers     not checked",
+        "ok    Talaria settings file is valid",
+        "info  Flight recording metadata · talaria flight status",
+    ];
+    assert!(lines.windows(4).any(|rows| rows == expected), "{lines:#?}");
+}
+
+#[test]
+fn full_width_labels_indent_wrapped_summaries_and_fixes_at_the_summary() {
+    let mut report = report();
+    report.checks = vec![Check {
+        id: CheckId::TalariaConfig,
+        severity: Severity::Fail,
+        summary: "local file is unreadable".into(),
+        details: vec![],
+        fix: Some("Run talaria config check and read the notice.".into()),
+    }];
+    let lines = doctor_lines(report.clone(), 40);
+    assert_eq!(lines[1], "FAIL  Talaria settings local file is");
+    assert_eq!(lines[2], "                       unreadable");
+    assert!(lines[4].starts_with(&" ".repeat(23)), "{lines:#?}");
+    assert!(
+        !doctor_lines(report, 39)
+            .join("\n")
+            .contains("Talaria settings")
+    );
+}
+
 fn report() -> Report {
     let rows = [
         (CheckId::Talaria, Severity::Ok, "client ready", None),

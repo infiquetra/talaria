@@ -9,8 +9,8 @@ use ratatui::{
 };
 pub use talaria_core::doctor::DoctorKey;
 use talaria_core::doctor::{
-    DoctorView, RestartState, Severity, check_name, confirmation_lines, outcome_fix, outcome_text,
-    severity_text,
+    DoctorView, RestartState, Severity, check_name, confirmation_lines, name_cell, outcome_fix,
+    outcome_text, severity_text,
 };
 
 use crate::theme::surfaces::{ViewStyles, tokens as t};
@@ -51,9 +51,9 @@ pub fn draw_doctor_with_theme(
                 format!("{:<6}", severity_text(check.severity))
             } else {
                 format!(
-                    "{:<6}{:<16}",
+                    "{:<6}{}",
                     severity_text(check.severity),
-                    check_name(check.id)
+                    name_cell(check_name(check.id))
                 )
             };
             let style = if index == view.selected {
@@ -79,7 +79,7 @@ pub fn draw_doctor_with_theme(
                     &format!("Fix: {fix}"),
                     area.width,
                     views.style(t::LIST_MUTED, Style::default()),
-                    if area.width < 40 { 6 } else { 22 },
+                    unicode_width::UnicodeWidthStr::width(prefix.as_str()),
                 );
             }
             if view.expanded.contains(&check.id) {

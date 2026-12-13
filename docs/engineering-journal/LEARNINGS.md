@@ -2,6 +2,22 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-12 — Separate model readiness from gateway health
+
+**Evidence.** The [doctor service tests](../../crates/talaria-app/tests/integration/doctor_service.rs)
+exercise a healthy gateway that reports missing credentials, denies the check or
+leaves it unanswered. The [command tests](../../crates/talaria-cli/tests/integration/doctor_cli.rs)
+show that a failed model check exits 1 while a server warning alone exits 0.
+
+**Mechanism.** A successful handshake establishes access to a profile. The model
+route can still lack credentials. The [doctor](../../crates/talaria-app/src/doctor.rs)
+keeps that connection open for two concurrent read-only calls. An explicit negative
+model result establishes failure. A missing method, denial or timeout leaves the
+answer unknown. The settings and recording rows come from a single local read
+before gateway discovery, so they remain available offline.
+
+**Generalizable rule.** Keep an explicit failure separate from an unavailable check.
+
 ## 2026-12-12 — Reading a saved approval list back cannot reveal an overwritten addition
 
 **Evidence.** The dashboard tests in `crates/talaria-app/tests/integration/permissions_service.rs`

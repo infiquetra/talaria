@@ -22783,8 +22783,8 @@ mod review_cwd_trust_tests {
 mod doctor_loop_tests {
     use super::*;
     use talaria_core::doctor::{
-        AttachFacts, CheckId, GatewayFacts, IdentityFacts, Pin, PostResult, ProbeResult,
-        StatusFacts,
+        AttachFacts, CheckId, FlightFacts, GatewayFacts, IdentityFacts, LocalConfigFacts, McpFacts,
+        ModelFacts, Pin, PostResult, ProbeResult, RecordingMode, StatusFacts,
     };
 
     fn facts() -> DoctorFacts {
@@ -22810,6 +22810,13 @@ mod doctor_loop_tests {
             attach: AttachFacts::NotTried,
             status: StatusFacts::NotTried,
             config: talaria_core::config_check::ConfigFacts::NotTried,
+            model: ModelFacts::NotTried,
+            mcp: McpFacts::NotTried,
+            local_config: LocalConfigFacts::Missing,
+            flight: FlightFacts {
+                mode: RecordingMode::Full,
+                fail_safe: false,
+            },
         }
     }
 
@@ -22864,15 +22871,15 @@ mod doctor_loop_tests {
         assert_eq!(view.selected, 0);
         assert!(view.running);
         assert!(view.report.is_none());
-        view.selected = 10;
+        view.selected = usize::MAX;
         view.expanded.insert(CheckId::HermesVersion);
 
         update(&mut state, AppMessage::DoctorFacts(facts()));
         let view = state.doctor.as_ref().unwrap();
-        assert_eq!(view.selected, 6);
+        assert_eq!(view.selected, 10);
         assert!(view.expanded.contains(&CheckId::HermesVersion));
         assert!(!view.running);
-        assert_eq!(view.report.as_ref().unwrap().checks.len(), 7);
+        assert_eq!(view.report.as_ref().unwrap().checks.len(), 11);
 
         let effects = update(
             &mut state,
