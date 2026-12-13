@@ -133,6 +133,26 @@ also left out while the key would do something else (the focused menu bar, an op
 slash palette, mention list or history search takes it first) and while the link to the gateway is redialling. When the
 gateway reports the session gone, or the link gives up, the turn ends and the row leaves.
 
+When a turn fails, Talaria keeps any partial reply. If Hermes identifies the cause,
+a card below the reply shows the provider when known, Hermes's explanation and the
+available actions. Reset times use Coordinated Universal Time (UTC). The card
+never starts another turn on its own, even when a limit resets.
+
+The composer keeps the keyboard. With an empty draft and no command or completion
+list open, press **Tab** to focus the card. Wait a quarter second before pressing
+an action key. **Esc** dismisses the focused card. Typing other text returns to
+the composer. Starting another turn or switching sessions closes the card.
+
+| Failure | Available keys |
+| --- | --- |
+| Provider or streaming error that allows another attempt | **c** sends `continue`. **m** opens `/model`. **r** runs `/retry` only when Talaria saw the turn start, saw no tool events and has no prompt waiting behind it. |
+| Other provider or streaming error | **m** opens `/model`. For a provider context overflow, **k** runs `/compact`. |
+| Authentication, endpoint or billing | **p** opens `/providers`. The billing address appears as text when available. No key buys credit. |
+| Gateway or disk | **d** runs `/doctor`. |
+
+Usage limits keep their own card. Safety refusals and failures without a recognized
+cause keep their usual notice.
+
 While a workflow run of the open session is running, its dock line above the composer shows
 that the run is alive: `⠹ Workflow <name> · running 5m51s · 1/4 agents · Alt+W to open`. The
 spinner moves under full motion and is the still `⚙` under reduced motion, where only the

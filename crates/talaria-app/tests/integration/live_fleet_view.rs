@@ -542,6 +542,7 @@ async fn live_answer_approval_from_peek() {
         PromptIntent::Clarify { .. }
         | PromptIntent::Masked { .. }
         | PromptIntent::Connect { .. }
+        | PromptIntent::Failure { .. }
         | PromptIntent::UsageLimit { .. } => {
             fail(NAME_ANSWER, "the approval intent was not an approval");
         }

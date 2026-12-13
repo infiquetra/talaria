@@ -99,6 +99,8 @@ const CORE_STOP_REASONS: &[&str] = &[
     "start_race",
 ];
 
+const TALARIA_ERROR_KINDS: &[&str] = &talaria_core::session::ERROR_KINDS;
+
 struct ScrubVocabulary {
     event_names: BTreeSet<&'static str>,
     actions: BTreeSet<&'static str>,
@@ -125,7 +127,11 @@ static VOCABULARY: LazyLock<ScrubVocabulary> = LazyLock::new(|| ScrubVocabulary 
     actions: ACTIONS.split_whitespace().collect(),
     message_kinds: MESSAGE_KINDS.split_whitespace().collect(),
     overlays: OVERLAYS.iter().copied().collect(),
-    error_kinds: CORE_ERROR_KINDS.iter().copied().collect(),
+    error_kinds: CORE_ERROR_KINDS
+        .iter()
+        .chain(TALARIA_ERROR_KINDS)
+        .copied()
+        .collect(),
     roles: CORE_ROLES
         .iter()
         .chain(TALARIA_ROLES.iter())
@@ -219,6 +225,7 @@ pub(crate) fn vocabulary_audit() -> VocabularyAudit {
 pub static TALARIA_SCRUB_ALLOWLIST: LazyLock<ScrubAllowlist> = LazyLock::new(|| {
     ScrubAllowlist::core()
         .with_event_names(TALARIA_EVENT_NAMES.iter().copied())
+        .with_error_kinds(TALARIA_ERROR_KINDS.iter().copied())
         .with_screen_reasons(TALARIA_SCREEN_REASONS.iter().copied())
         .with_roles(TALARIA_ROLES.iter().copied())
         .with_kinds(TALARIA_KINDS.iter().copied())
@@ -297,7 +304,7 @@ pub(crate) const ACTIONS: &str =
     MoveUp Newline OpenModels Quit Submit acp_answer acp_select approvals_toggle approve
     attachment_key attention_next cancel capabilities choice clarify close configure connect
     connectors cron delete_backward delete_forward dismiss_work_panel doctor draft_edited
-    effort_scale escape fleet fleet_answer fleet_answer_edited fleet_open focus_menu input
+    effort_scale escape failure fleet fleet_answer fleet_answer_edited fleet_open focus_menu input
     interrupt interrupt_key kanban launch_dialog layout_panel mark masked mcp memory menu_command
     menu_focus model_confirm model_filter_paste model_picker model_roles move_down move_left
     move_right move_up newline notice open open_in_pane open_models palette paste permission_rules picker processes
@@ -331,7 +338,7 @@ pub(crate) const MESSAGE_KINDS: &str =
     session.reclaimed session.replay_gap session.resume_progress session.title session.usage
     session_cleared sessions.changed settings setup.ready side_done skills.changed skin.changed
     status.update subagent.complete subagent.progress subagent.spawn_requested subagent.start
-    subagent.thinking subagent.tool subagents submit_done switched terminal.close theme_file_done
+    subagent.thinking subagent.tool subagents submit_done submit_not_sent switched terminal.close theme_file_done
     thinking.delta tick tip.show todo.updated tool.complete tool.generating tool.output_risk
     tool.progress tool.start update user user_action voice voice.interrupted voice.partial
     voice.status voice.transcript voice_full voice_notice voice_status wake.detected
@@ -348,7 +355,7 @@ const EFFECT_KINDS: &str =
     configure connect connection_opened connector_local connector_wake connectors context_read
     continue_theme_files copy_memory_setup copy_reply cron cron_frame cron_notice describe
     disconnect doctor_active_work doctor_gather doctor_post doctor_probe_after export_session
-    fetch_catalog fleet_answer fleet_foreground fleet_input fleet_peek fleet_voice_answer
+    failure_notice fetch_catalog fleet_answer fleet_foreground fleet_input fleet_peek fleet_voice_answer
     flight_mark hivecode hivecode_save hivecode_scan install_recovered interrupt kanban
     list_sessions load_draft mcp memory model_roles models mutate notice offer_draft
     open_branch_child open_fleet_view_at permissions prepare_cron prepare_kanban prepare_mcp

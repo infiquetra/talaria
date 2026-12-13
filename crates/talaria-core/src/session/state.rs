@@ -6,8 +6,8 @@ use hermes_contract::schemas::{
 use std::collections::{HashMap, VecDeque};
 
 use super::{
-    Cell, CellId, NoticeCell, NoticeKind, NoticeStore, PromptCell, PromptKey, PromptState,
-    SessionId, Settlement, ToolStatus, UserCell,
+    Cell, CellId, ErrorKind, FailedTurn, NoticeCell, NoticeKind, NoticeStore, PromptCell,
+    PromptKey, PromptState, SessionId, Settlement, ToolStatus, UserCell,
 };
 use crate::automation::HermesCommandCell;
 use crate::background::BackgroundWork;
@@ -143,6 +143,11 @@ pub struct SessionState {
     /// The snapshot this state came from showed a turn already running, so that turn's earlier
     /// cells sit before `turn_start` and its tools are not in `tools`. A new turn clears it.
     pub(crate) resumed_running: bool,
+    pub(crate) observed_from_start: bool,
+    pub(crate) tool_events: u32,
+    pub(crate) failed_turn: Option<(CellId, FailedTurn)>,
+    /// The stable notice id survives cell insertions, prompt pruning and card dismissal.
+    notice_errors: HashMap<CellId, ErrorKind>,
     pub(crate) assistant: Option<usize>,
     pub(crate) reasoning: Option<usize>,
     pub(crate) had_reasoning: bool,
@@ -193,6 +198,32 @@ pub(crate) struct Submission {
 }
 
 impl SessionState {
+    pub fn notice_error_kind(&self, id: CellId) -> Option<ErrorKind> {
+        self.notice_errors.get(&id).copied()
+    }
+
+    pub(crate) fn classify_next_notice(&mut self, kind: ErrorKind) {
+        self.notice_errors.insert(self.next_id(), kind);
+    }
+
+    pub fn failed_turn(&self) -> Option<&FailedTurn> {
+        self.failed_turn.as_ref().map(|(_, turn)| turn)
+    }
+
+    pub fn failure_notice_id(&self) -> Option<CellId> {
+        self.failed_turn.as_ref().map(|(id, _)| *id)
+    }
+
+    pub fn dismiss_failure(&mut self) {
+        self.failed_turn = None;
+    }
+
+    pub(crate) fn has_waiting_prompt(&self) -> bool {
+        !self.submissions.is_empty()
+            || self.queue.ledger.values().any(|entry| !entry.cell_drawn)
+            || self.queue.queued_count() > 0
+    }
+
     /// An empty session. No cells, idle turn, no cursor epoch.
     pub fn empty(session_id: SessionId) -> Self {
         Self {
@@ -204,6 +235,10 @@ impl SessionState {
             turn: TurnState::Idle,
             turn_start: 0,
             resumed_running: false,
+            observed_from_start: false,
+            tool_events: 0,
+            failed_turn: None,
+            notice_errors: HashMap::new(),
             assistant: None,
             reasoning: None,
             had_reasoning: false,
@@ -399,6 +434,7 @@ impl SessionState {
     /// What streamed is sealed, running tools are marked unfinished, and no turn is left open,
     /// so nothing waits on a turn that will never end.
     pub fn abandon_turn(&mut self) {
+        self.dismiss_failure();
         if self.turn != TurnState::Running {
             return;
         }
@@ -501,6 +537,8 @@ impl SessionState {
             return;
         }
         self.reclaimed = true;
+        self.dismiss_failure();
+        self.observed_from_start = false;
         self.seal_all();
         if self.turn == TurnState::Running {
             self.turn = TurnState::Idle;
@@ -661,6 +699,9 @@ impl SessionState {
     }
 
     pub(crate) fn begin_turn(&mut self) {
+        self.dismiss_failure();
+        self.observed_from_start = false;
+        self.tool_events = 0;
         self.seal_all();
         self.turn_start = self.cells.len();
         self.resumed_running = false;

@@ -187,6 +187,7 @@ fn intent_kind(intent: &Option<PromptIntent>) -> &'static str {
         Some(PromptIntent::Masked { .. }) => "a masked intent",
         Some(PromptIntent::Connect { .. }) => "a connect intent",
         Some(PromptIntent::UsageLimit { .. }) => "a usage-limit intent",
+        Some(PromptIntent::Failure { .. }) => "a failure intent",
     }
 }
 
@@ -2020,6 +2021,133 @@ fn limit_rig(card: UsageLimitCard) -> Rig {
         stack,
         at: start + AFTER_GUARD,
     }
+}
+
+fn failure_stack(now: Instant) -> PromptStack {
+    use talaria_core::session::{ErrorKind, FailureCard, FailureKey::*};
+    let mut stack = PromptStack::new();
+    stack.follow_source(9);
+    stack.set_failure(Some((
+        CellId::new(7),
+        FailureCard {
+            kind: ErrorKind::ProviderUnavailable,
+            title: "Provider unavailable · Example".into(),
+            detail: "The provider is busy.".into(),
+            billing_url: None,
+            resets_at: Some("14:05 UTC".into()),
+            keys: vec![Continue, Resend, SwitchModel],
+        },
+    )));
+    stack.sync(Some(MAIN), &[], &[], true, now);
+    stack
+}
+
+#[test]
+fn failure_card_draws_title_sentence_clock_and_shortcuts_at_both_widths() {
+    let stack = failure_stack(Instant::now());
+    for width in [80, 120] {
+        let rows = draw(&stack, width, 24);
+        for text in [
+            "Provider unavailable · Example",
+            "The provider is busy.",
+            "resets at 14:05 UTC",
+            "c Continue",
+            "r Resend prompt",
+            "m Switch model",
+            "Tab",
+        ] {
+            assert!(
+                has_row_containing(&rows, text),
+                "{text} at {width}: {rows:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn failure_card_tab_requires_empty_draft_and_starts_a_fresh_key_guard() {
+    let now = Instant::now();
+    let mut stack = failure_stack(now);
+    let tab = now + AFTER_GUARD;
+    assert!(matches!(
+        stack.handle_key(ch('c'), tab),
+        KeyOutcome::NotHandled
+    ));
+    stack.sync(Some(MAIN), &[], &[], false, tab);
+    assert!(matches!(
+        stack.handle_key(named(KeyCode::Tab), tab),
+        KeyOutcome::NotHandled
+    ));
+    stack.sync(Some(MAIN), &[], &[], true, tab);
+    consumed(stack.handle_key(named(KeyCode::Tab), tab)).nothing();
+    consumed(stack.handle_key(ch('r'), tab + INSIDE_GUARD)).nothing();
+    assert!(matches!(
+        consumed(stack.handle_key(ch('c'), tab + AFTER_GUARD)).intent,
+        Some(PromptIntent::Failure {
+            key: Some(talaria_core::session::FailureKey::Continue),
+            ..
+        })
+    ));
+}
+
+#[test]
+fn failure_card_text_paste_and_source_changes_release_focus() {
+    let now = Instant::now();
+    for cause in ["text", "paste", "source", "draft"] {
+        let mut stack = failure_stack(now);
+        consumed(stack.handle_key(named(KeyCode::Tab), now)).nothing();
+        let after = now + AFTER_GUARD;
+        match cause {
+            "text" => assert!(matches!(
+                stack.handle_key(ch('x'), after),
+                KeyOutcome::NotHandled
+            )),
+            "paste" => assert!(matches!(
+                stack.handle_paste("r", after),
+                KeyOutcome::NotHandled
+            )),
+            "source" => stack.follow_source(10),
+            _ => {
+                stack.sync(Some(MAIN), &[], &[], false, after);
+                stack.sync(Some(MAIN), &[], &[], true, after);
+            }
+        }
+        assert!(
+            matches!(
+                stack.handle_key(ch('r'), after + AFTER_GUARD),
+                KeyOutcome::NotHandled
+            ),
+            "{cause}"
+        );
+    }
+}
+
+#[test]
+fn failure_card_billing_text_is_literal_and_repeat_cannot_activate_a_key() {
+    use talaria_core::session::{ErrorKind, FailureCard, FailureKey};
+    let now = Instant::now();
+    let mut stack = failure_stack(now);
+    let billing = FailureCard {
+        kind: ErrorKind::ProviderUnavailable,
+        title: "Billing".into(),
+        detail: "Check your account.".into(),
+        billing_url: Some("https://example.org/\u{1b}[2J\u{202e}safe".into()),
+        resets_at: None,
+        keys: vec![FailureKey::OpenProviders],
+    };
+    stack.set_failure(Some((CellId::new(8), billing.clone())));
+    let text = draw(&stack, 80, 24).join("\n");
+    assert!(text.contains("https://example.org/") && text.contains("p Open providers"));
+    assert!(!text.contains(['\u{1b}', '\u{202e}']));
+    consumed(stack.handle_key(named(KeyCode::Tab), now)).nothing();
+    let mut repeat = ch('p');
+    repeat.kind = KeyKind::Repeat;
+    consumed(stack.handle_key(repeat, now + AFTER_GUARD)).nothing();
+    stack.set_failure(Some((CellId::new(9), billing)));
+    assert!(matches!(
+        stack.handle_key(ch('p'), now + AFTER_GUARD),
+        KeyOutcome::NotHandled
+    ));
 }
 
 #[test]

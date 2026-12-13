@@ -2,6 +2,21 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-12 — An empty tool list cannot prove a turn was safe to repeat
+
+**Evidence.** The [failure card tests](../../crates/talaria-core/tests/integration/failure_card.rs)
+exercise a session opened mid-turn, a tool completion without a start, and a turn
+that outlives the limit on settled prompt cells. The [queue flow](../../crates/talaria-core/src/queue/flow.rs)
+can also keep an entry for the current prompt until its receipt arrives.
+
+**Mechanism.** A snapshot may contain no evidence of earlier tools, and a message
+delta can mark a turn as running without a start event. The reducer tracks the
+start and counts tool events independently of transcript rows. At failure it
+remembers whether another prompt was waiting. The card checks the queue again
+before acting, excluding the current prompt's already drawn entry.
+
+**Generalizable rule.** Require positive evidence for a repeated action and recheck it when the user acts.
+
 ## 2026-12-12 — Separate model readiness from gateway health
 
 **Evidence.** The [doctor service tests](../../crates/talaria-app/tests/integration/doctor_service.rs)

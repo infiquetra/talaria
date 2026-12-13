@@ -14,7 +14,7 @@ use super::notices::{self, preview, refusal_notice};
 use super::{
     AdmissionId, InFlight, LedgerEntry, MovePlan, QueueAction, QueuedRow, RowStatus, SubmissionId,
 };
-use crate::session::{Effect, Event, NoticeKind, SessionState, TurnState};
+use crate::session::{Effect, ErrorKind, Event, NoticeKind, SessionState, TurnState};
 
 /// Append a final notice cell.
 pub(crate) fn note(state: &mut SessionState, kind: NoticeKind, text: String) {
@@ -1238,6 +1238,7 @@ fn settle_submit(state: &mut SessionState, key: &SubmissionId) -> Vec<Effect> {
     state.queue.ledger.remove(key);
     state.submissions.retain(|entry| entry.id != key.0);
     note_dropped(state, &text);
+    state.classify_next_notice(ErrorKind::SubmitOutcomeUnknown);
     note(
         state,
         NoticeKind::Warning,

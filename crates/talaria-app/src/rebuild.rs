@@ -7,7 +7,7 @@ use talaria_core::directory::rows::RowKey;
 use talaria_core::models::ModelsInput;
 use talaria_core::permissions::PermissionsInput;
 use talaria_core::rewind::text as rewind_text;
-use talaria_core::session::{Cell, NoticeKind, PromptKind, ToolCell, tool_view};
+use talaria_core::session::{Cell, ErrorKind, NoticeKind, PromptKind, ToolCell, tool_view};
 use talaria_core::side::carry_over;
 use talaria_core::workspace::SessionFolder;
 
@@ -283,7 +283,13 @@ pub(crate) fn recovered(
         Err(OpenError::NotFound) => {
             let mut effects = close_processes(state);
             state.session_gone = true;
-            effects.push(notice_lines(SESSION_GONE_NOTICE));
+            if let Some(opened) = state.opened.as_mut() {
+                opened.state.dismiss_failure();
+            }
+            effects.push(AppEffect::FailureNotice {
+                kind: ErrorKind::SessionGone,
+                text: SESSION_GONE_NOTICE.into(),
+            });
             effects.extend(permissions(state, PermissionsInput::SessionClosed));
             effects.extend(automation_event(state, AutomationEvent::Detached));
             return effects;

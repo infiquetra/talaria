@@ -6,6 +6,7 @@
 pub mod cell;
 pub mod effect;
 pub mod event;
+pub mod failure_card;
 pub mod ids;
 pub(crate) mod injected;
 pub mod notices;
@@ -26,6 +27,7 @@ pub use cell::{
 };
 pub use effect::Effect;
 pub use event::Event;
+pub use failure_card::{ERROR_KINDS, ErrorKind, FailedTurn, FailureCard, FailureKey, failure_card};
 pub use ids::{CellId, PromptKey, SessionId};
 pub use notices::{NoticeRow, NoticeStore};
 pub use reducer::update;

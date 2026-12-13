@@ -155,6 +155,8 @@ mod doctor_restart;
 mod drop_path;
 #[path = "integration/effort_scale.rs"]
 mod effort_scale;
+#[path = "integration/failure_card.rs"]
+mod failure_card;
 #[path = "integration/fleet_attention.rs"]
 mod fleet_attention;
 #[path = "integration/fleet_external_seam.rs"]
