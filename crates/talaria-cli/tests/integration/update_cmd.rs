@@ -60,7 +60,9 @@ fn cli(args: &[&str], exit: i32) -> String {
     let home = tempfile::tempdir().unwrap();
     let before = snapshot(home.path(), true);
     let mut command = support::talaria(args, home.path());
-    command.env("TALARIA_FLIGHT_DIR", home.path().join("flights"));
+    command
+        .env("TALARIA_FLIGHT_DIR", home.path().join("flights"))
+        .env("SSL_CERT_FILE", home.path().join("no-certificates"));
     let output = support::captured(command, Duration::from_secs(10));
     let text = format!(
         "{}{}",
@@ -70,6 +72,12 @@ fn cli(args: &[&str], exit: i32) -> String {
     assert_eq!(output.status.code(), Some(exit), "{text}");
     assert_eq!(snapshot(home.path(), true), before, "{text}");
     text
+}
+
+#[test]
+fn real_check_dispatch_with_no_roots_fails_without_writing_or_recording() {
+    let text = cli(&["update", "--check", "--json"], 1);
+    assert!(text.contains("trusted certificates"), "{text}");
 }
 
 #[test]
@@ -157,7 +165,7 @@ fn update_dependency_versions_stay_with_the_existing_network_stack() {
 // Use the same standard-library archive writer as tools/package/package.py. A test-only
 // certificate covers both loopback names so the host tests cannot pass on a name mismatch.
 const SERVER: &str = r#"
-import hashlib, http.server, io, socket, ssl, subprocess, sys, tarfile
+import gzip, hashlib, http.client, http.server, io, socket, ssl, subprocess, sys, tarfile
 from pathlib import Path
 
 case, latest, name, *targets = sys.argv[1:]
@@ -186,15 +194,27 @@ with tarfile.open(fileobj=out, mode='w:gz', format=tarfile.USTAR_FORMAT) as tar:
         files.append(('unexpected', b'extra'))
     if case == 'missing':
         files.pop()
+    if case == 'duplicate':
+        files[-1] = files[1]
     for member, body in files:
         path = '../README.md' if case == 'escape' and member == 'README.md' else member
         info = tarfile.TarInfo(name[:-7] + '/' + path)
         info.mode = 0o755 if member == 'talaria' else 0o644
         if case == 'link' and member == 'README.md':
             info.type, info.linkname, body = tarfile.SYMTYPE, 'LICENSE', b''
+        if case == 'hardlink' and member == 'README.md':
+            info.type, info.linkname, body = tarfile.LNKTYPE, 'LICENSE', b''
         info.size = len(body)
         tar.addfile(info, io.BytesIO(body))
 archive = out.getvalue()
+if case == 'bad-header':
+    archive = gzip.compress(gzip.decompress(archive).replace(b'ustar', b'other', 1))
+if case == 'truncated':
+    archive = archive[:-5]
+if case == 'trailing':
+    archive += gzip.compress(b'another archive')
+if case == 'bad-padding':
+    archive = gzip.compress(gzip.decompress(archive)[:-1] + b'x')
 digest = hashlib.sha256(archive).hexdigest()
 rows = []
 for target in targets:
@@ -205,6 +225,8 @@ for target in targets:
     if file == name and case == 'wrong-hash':
         checksum = '0'*64
     rows.append(f'{checksum}  {file}\n')
+    if case == 'duplicate-row' and file == name:
+        rows.append(rows[-1])
 sums = ''.join(sorted(rows, key=lambda row: row[66:]))
 if case == 'tamper':
     archive = b'not gzip'
@@ -222,12 +244,23 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if any(key in self.headers for key in ['Authorization','Proxy-Authorization','Cookie']) or 'fixture-token' in str(self.headers):
             log('credential sent')
         if self.path == prefix + 'latest':
+            if case == 'wrong-repo':
+                return self.redirect(base + '/other/talaria/releases/tag/v1.2.3')
+            if case == 'bad-tag':
+                return self.redirect(base + prefix + 'tag/v1.2.3%2Fother')
             return self.redirect(base + prefix + 'tag/v' + latest)
         if self.path == prefix + 'tag/v' + latest:
             return self.reply(b'')
         if self.path == prefix + 'download/v1.2.3/SHA256SUMS':
             return self.redirect(asset + '/sums')
         if self.path == '/sums':
+            if case == 'loop':
+                return self.redirect(asset + '/sums')
+            if case == 'oversize-stream':
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b'x' * (1024 * 1024 + 1))
+                return
             if case == 'oversize':
                 self.send_response(200)
                 self.send_header('Content-Length', str(2**34))
@@ -254,7 +287,16 @@ class Server(http.server.HTTPServer):
     def get_request(self):
         sock, addr = super().get_request()
         if sock.recv(1, socket.MSG_PEEK) in (b'G', b'H'):
-            log('cleartext sent')
+            # Some hosts probe every new listener at /. The updater never requests
+            # that route. Still catch its user agent or credentials on any path.
+            with sock.makefile('rb') as reader:
+                request = reader.readline(4096)
+                headers = http.client.parse_headers(reader)
+            if (not request.startswith((b'GET / HTTP/', b'HEAD / HTTP/'))
+                or headers.get('User-Agent', '').startswith('talaria/')
+                or any(k in headers for k in ['Authorization', 'Proxy-Authorization', 'Cookie'])
+                or 'fixture-token' in str(headers)):
+                log('cleartext sent')
             sock.close()
             raise OSError()
         return tls.wrap_socket(sock, server_side=True), addr
@@ -325,6 +367,12 @@ echo "talaria {CURRENT}""#
         let smoke = match case {
             "smoke-fail" => "exit 1",
             "smoke-wrong" => "echo 'talaria 1.2.2'",
+            "smoke-swap" => {
+                r#"mv "$0" "$0.old"
+echo changed > "$0"
+echo 'talaria 1.2.3'"#
+            }
+            "smoke-extra" => "echo 'talaria 1.2.3'; echo unrelated",
             _ => "echo 'talaria 1.2.3'",
         };
         executable(
@@ -338,11 +386,16 @@ echo "talaria {CURRENT}""#
         executable(&dir.join("brew"), r#"echo "brew $*" >> "$HOME/../events""#);
         if case != "absent" {
             let exit = if case == "rejected" { 1 } else { 0 };
+            let auth = match case {
+                "signed-out" => 1,
+                "auth-error" => 2,
+                _ => 0,
+            };
             executable(
                 &dir.join("gh"),
                 &format!(
                     r#"echo "gh $*" >> "$HOME/../events"
-if [ "$1" = auth ]; then exit 0; fi
+if [ "$1" = auth ]; then exit {auth}; fi
 ls -ld "$(dirname "$3")" | cut -c1-10 >> "$HOME/../events"
 exit {exit}"#
                 ),
@@ -414,6 +467,8 @@ exit {exit}"#
             .env("TALARIA_FLIGHT_DIR", self.home.join("flights"))
             .env("GH_TOKEN", "fixture-token")
             .env("GITHUB_TOKEN", "fixture-token")
+            .env("SSL_CERT_FILE", self.home.join("empty-ca"))
+            .env("SSL_CERT_DIR", self.home.join("tmp"))
             .env("TALARIA_UPDATE_ORIGIN", "https://127.0.0.1:1")
             .env("TEST_RELEASE", &self.base)
             .env("TEST_INSTALL", &self.install)
@@ -425,7 +480,10 @@ exit {exit}"#
         if let Some(profile) = support::coverage_profile() {
             child.env("LLVM_PROFILE_FILE", profile);
         }
-        let output = support::captured(child, Duration::from_secs(15));
+        // A successful replacement syncs the file before rename. Give a busy
+        // filesystem time to flush it without changing the client's deadlines.
+        let seconds = if !read_only && exit == 0 { 60 } else { 15 };
+        let output = support::captured(child, Duration::from_secs(seconds));
         let stdout = String::from_utf8(output.stdout).unwrap();
         let stdout = stdout.strip_prefix("\nrunning 1 test\n").unwrap_or(&stdout);
         let text = format!("{stdout}{}", String::from_utf8_lossy(&output.stderr));
@@ -477,7 +535,10 @@ fn injected_update() {
         hosts.push("localhost".to_owned());
     }
     let mut roots = Vec::new();
-    if case != "untrusted" {
+    if case == "wrong-root" {
+        let unrelated = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+        roots.push(unrelated.cert.der().to_vec());
+    } else if case != "untrusted" {
         roots.push(fs::read(root.join("root.der")).unwrap());
     }
     let origin = Origin {
@@ -502,6 +563,76 @@ fn names_match_all_four_packaged_targets() {
         );
     }
     assert!(archive_name("v1.2.3", "linux", "riscv64").is_none());
+}
+
+#[test]
+fn default_release_origin_is_limited_to_the_verified_release_hosts() {
+    let origin = talaria_cli::update_cmd::Origin::github(PathBuf::from("talaria")).unwrap();
+    assert_eq!(origin.base.as_str(), "https://github.com/");
+    assert_eq!(
+        origin.allowed_hosts,
+        ["github.com", "release-assets.githubusercontent.com"]
+    );
+    assert!(origin.extra_roots.is_empty());
+    let source = include_str!("../../src/update_https.rs");
+    for name in ["GH_TOKEN", "GITHUB_TOKEN", "TALARIA_UPDATE_ORIGIN"] {
+        assert!(!source.contains(name));
+    }
+}
+
+#[test]
+fn invalid_tags_and_unrelated_release_locations_cannot_select_a_download() {
+    let f = Release::new("ok");
+    for tag in ["1.2.3", "v1.2.3/other", "v1.2.3?x", "v1.2.3%00"] {
+        f.run(&["--yes", "--version", tag], 2);
+    }
+    assert!(f.events().is_empty());
+    for case in ["wrong-repo", "bad-tag"] {
+        let f = Release::new(case);
+        f.run(&["--check"], 1);
+        assert_eq!(f.events().lines().count(), 1);
+    }
+}
+
+#[test]
+fn automatic_selection_never_downgrades_and_compares_numbers() {
+    let f = Release::start("ok", "0.0.1", STANDALONE);
+    let old = snapshot(&f.home, true);
+    let json: Value = serde_json::from_str(&f.run(&["--yes", "--json"], 0)).unwrap();
+    assert_eq!(json["update_available"], false);
+    assert_eq!(old, snapshot(&f.home, true));
+    assert!(!f.events().contains("download"));
+    let f = Release::start("ok", "0.1000.0", STANDALONE);
+    let json: Value = serde_json::from_str(&f.run(&["--check", "--json"], 0)).unwrap();
+    assert_eq!(json["update_available"], true);
+}
+
+#[test]
+fn authentication_tool_error_cannot_silently_skip_verification() {
+    let f = Release::new("auth-error");
+    f.run(PIN, 1);
+    assert!(!f.events().contains("smoke"));
+}
+
+#[test]
+fn signed_out_attestation_obeys_the_requirement_and_reports_skips() {
+    let f = Release::new("signed-out");
+    f.run(&["--yes", "--require-attestation"], 1);
+    assert!(!f.events().contains("smoke"));
+    let text = f.run(PIN, 0);
+    assert!(text.contains("provenance"));
+    assert!(!f.events().contains("gh attestation"));
+}
+
+#[test]
+fn standalone_json_reports_the_verified_install() {
+    let f = Release::new("ok");
+    let json: Value =
+        serde_json::from_str(&f.run(&["--yes", "--json", "--require-attestation"], 0)).unwrap();
+    assert_eq!(json["format"], "talaria.update.v1");
+    assert_eq!(json["installed_version"], "1.2.3");
+    assert_eq!(json["install_kind"], "standalone");
+    assert_eq!(json["attestation"], "verified");
 }
 
 #[test]
@@ -647,7 +778,7 @@ fn pin_uses_the_requested_tag_and_cross_host_download_sends_no_credentials() {
 
 #[test]
 fn checksum_failure_precedes_decompression_and_attestation() {
-    for case in ["tamper", "wrong-hash", "no-row"] {
+    for case in ["tamper", "wrong-hash", "no-row", "duplicate-row"] {
         let f = Release::new(case);
         let text = f.run(PIN, 1).to_lowercase();
         assert!(
@@ -656,7 +787,7 @@ fn checksum_failure_precedes_decompression_and_attestation() {
         );
         let events = f.events();
         assert!(events.contains("/sums"), "{case}: {events}");
-        if case != "no-row" {
+        if matches!(case, "tamper" | "wrong-hash") {
             assert!(events.contains(&f.archive), "{events}");
         }
         assert!(
@@ -668,7 +799,18 @@ fn checksum_failure_precedes_decompression_and_attestation() {
 
 #[test]
 fn rejects_traversal_links_missing_and_extra_members_even_after_valid_executable() {
-    for case in ["escape", "link", "missing", "extra"] {
+    for case in [
+        "escape",
+        "link",
+        "hardlink",
+        "missing",
+        "extra",
+        "duplicate",
+        "bad-header",
+        "truncated",
+        "trailing",
+        "bad-padding",
+    ] {
         let f = Release::new(case);
         f.run(PIN, 1);
         let events = f.events();
@@ -695,9 +837,17 @@ fn redirect_outside_release_host_allowlist_or_http_downgrade_is_refused() {
 
 #[test]
 fn rejects_untrusted_release_and_oversize_body() {
-    let untrusted = Release::new("untrusted");
-    untrusted.run(PIN, 1);
-    assert!(untrusted.events().is_empty());
+    for case in ["untrusted", "wrong-root"] {
+        let untrusted = Release::new(case);
+        untrusted.run(PIN, 1);
+        assert!(untrusted.events().is_empty());
+    }
+    for case in ["loop", "oversize-stream"] {
+        let f = Release::new(case);
+        f.run(PIN, 1);
+        assert!(!f.events().contains(&f.archive));
+        assert!(f.events().lines().count() < 10);
+    }
     let oversized = Release::new("oversize");
     let text = oversized.run(PIN, 1).to_lowercase();
     assert!(oversized.events().contains("/sums"));
@@ -711,7 +861,7 @@ fn rejects_untrusted_release_and_oversize_body() {
 
 #[test]
 fn smoke_failure_or_wrong_version_keeps_the_original_install() {
-    for case in ["smoke-fail", "smoke-wrong"] {
+    for case in ["smoke-fail", "smoke-wrong", "smoke-extra", "smoke-swap"] {
         let f = Release::new(case);
         f.run(PIN, 1);
         assert!(f.events().contains("smoke --version"));

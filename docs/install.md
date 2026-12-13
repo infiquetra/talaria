@@ -19,6 +19,48 @@ offers the previous version until a maintainer merges the formula update in a
 reviewed pull request. The daily install check allows 24 hours for that review.
 For the new version during this window, use the release archive below.
 
+## Updating Talaria
+
+Run a check to see the current version, latest release and installation method.
+It reads GitHub's latest release address without downloading an archive, writing
+files or starting a flight recording. Talaria checks only when you ask.
+
+```bash
+talaria update --check
+talaria update --check --json
+talaria update
+```
+
+Review the proposed change and answer `y` to install. For scripts, use
+`talaria update --yes` (or `-y`). Without a terminal, installation requires
+that flag. See the [update result and exit codes](formats/update-v1.md).
+
+- **Homebrew** runs `brew upgrade infiquetra/talaria/talaria` after confirmation,
+  then checks the linked program's version. A message tells you if the tap is
+  still behind. Homebrew cannot honor `--version` or `--require-attestation`.
+- **Standalone** verifies the archive against the release's SHA-256 checksum.
+  That verifies the download matches the list. To verify who built it,
+  Talaria also runs `gh attestation verify` when the GitHub command line tool
+  is installed and signed in. A failed verification stops the update. If the
+  tool is missing or signed out, Talaria prints a notice and continues unless
+  you require an attestation.
+- **Source builds** stay in place. Run `git pull && cargo build --release`
+  in the checkout, or install a standalone release archive.
+
+For a standalone installation you can require build verification, or
+select an exact release tag to upgrade or roll back.
+
+```bash
+talaria update --require-attestation
+talaria update --version v0.9.7
+```
+
+The executable and its containing folder must be writable and cannot be
+symbolic links. Talaria checks the staged executable's version before replacing
+the old file in a single rename. A failed check leaves your program in place.
+Running sessions continue on their original version. Start a new session to
+use the installed version.
+
 ## Release archives
 
 Each release supplies four archives named `talaria-<version>-<target>.tar.gz`

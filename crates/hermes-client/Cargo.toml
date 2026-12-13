@@ -16,9 +16,9 @@ bytes.workspace = true
 getrandom.workspace = true
 subtle = "=2.6.1"
 tempfile.workspace = true
-rustls = { version = "=0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
-rustls-native-certs = "=0.8.5"
-tokio-rustls = { version = "=0.26.6", default-features = false, features = ["ring", "tls12"] }
+rustls.workspace = true
+rustls-native-certs.workspace = true
+tokio-rustls.workspace = true
 base64.workspace = true
 tokio-util.workspace = true
 http.workspace = true
@@ -48,9 +48,9 @@ workspace = true
 toml.workspace = true
 hermes-client = { path = ".", features = ["test-support"] }
 portable-pty.workspace = true
-rcgen = "=0.14.10"
-rustls = { version = "=0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
-tokio-rustls = { version = "=0.26.6", default-features = false, features = ["ring", "tls12"] }
+rcgen.workspace = true
+rustls.workspace = true
+tokio-rustls.workspace = true
 bytes.workspace = true
 rand.workspace = true
 futures-util = { workspace = true, features = ["sink"] }

@@ -90,6 +90,30 @@ waiting request. Alt+L is reserved for the fleet view.
 **Revisit when.** Reconsider the defaults if common terminals or multiplexers
 prevent users from sending them. The queue and steer commands remain available.
 
+## 2026-12-12 — Keep release downloads separate from gateway authentication
+
+**Decision.** The [release client](../../crates/talaria-cli/src/update_https.rs)
+uses the workspace's existing Transport Layer Security (TLS) stack. Both clients
+inherit the same exact versions, native trust roots, ring provider and TLS 1.2
+support. The release client builds each request with fixed headers and accepts
+only HTTPS on `github.com` and `release-assets.githubusercontent.com`.
+
+**Why.** Header-only requests on 2026-12-12 confirmed that
+`github.com/infiquetra/talaria/releases/latest` redirected to the tag
+`v0.9.7` on `github.com`. The `SHA256SUMS` file and all four archives for that tag
+redirected from `github.com` to `release-assets.githubusercontent.com`. Each chain returned
+302 followed by 200. Reading the tag directly needs no API token. Downloads
+need no gateway ticket, cookies or credentials, even after a redirect.
+
+**Rejected.** Sharing the private gateway transport would couple release
+downloads to gateway trust. Pinning a second copy in the command line crate
+would let versions drift. Enabling default TLS features would add a second
+cryptography provider.
+
+**Revisit when.** GitHub changes its redirect chain, the release format changes,
+or the workspace changes its TLS provider. Verify the hosts again before
+expanding the list.
+
 ## 2026-12-06
 
 ### A new workflow run is `starting` while a start lock is held

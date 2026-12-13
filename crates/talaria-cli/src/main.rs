@@ -11,7 +11,6 @@ mod bench_replay;
 fn main() -> ExitCode {
     let started = std::time::Instant::now();
     let home = std::env::var_os("HOME").map(PathBuf::from);
-    startup_config::load_and_install(home.as_deref());
     let mut args: Vec<String> = std::env::args_os()
         .skip(1)
         .map(|arg| arg.to_string_lossy().into_owned())
@@ -33,6 +32,10 @@ fn main() -> ExitCode {
         }
         true
     });
+    if args.first().is_some_and(|arg| arg == "update") {
+        return ExitCode::from(talaria_cli::update_cmd::run(&args[1..]));
+    }
+    startup_config::load_and_install(home.as_deref());
     if args.first().is_some_and(|arg| arg == "flight") {
         return talaria_cli::flight::run(&args);
     }
