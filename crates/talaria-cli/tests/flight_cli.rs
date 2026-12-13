@@ -686,15 +686,22 @@ fn purge_removes_unpinned_flights_and_preserves_pinned_and_active_flights() {
     assert!(!pinned.exists() && active.exists());
 }
 
-fn inventory(path: &Path, result: &mut Vec<(PathBuf, SystemTime, u64)>) {
-    let meta = path.metadata().unwrap();
-    result.push((path.to_owned(), meta.modified().unwrap(), meta.len()));
-    if meta.is_dir() {
-        for entry in path.read_dir().unwrap() {
-            inventory(&entry.unwrap().path(), result);
-        }
+fn store_snapshot(root: &Path) -> Vec<(PathBuf, SystemTime, Option<Vec<u8>>)> {
+    let mut pending = vec![root.to_owned()];
+    let mut entries = Vec::new();
+    while let Some(path) = pending.pop() {
+        let meta = path.symlink_metadata().unwrap();
+        let bytes = if meta.is_dir() {
+            pending.extend(path.read_dir().unwrap().map(|entry| entry.unwrap().path()));
+            None
+        } else {
+            assert!(meta.is_file(), "unexpected store entry {path:?}");
+            Some(fs::read(&path).unwrap())
+        };
+        entries.push((path, meta.modified().unwrap(), bytes));
     }
-    result.sort();
+    entries.sort();
+    entries
 }
 
 #[test]
@@ -710,8 +717,7 @@ fn read_only_commands_never_mutate_flight_store_or_record_self_flights() {
     let output = TempDir::new().unwrap();
     let archive = output.path().join("diag.gz");
     let fixture = output.path().join("test");
-    let mut before = vec![];
-    inventory(root.path(), &mut before);
+    let before = store_snapshot(root.path());
     for args in [
         vec!["ls"],
         vec!["summary", "--last"],
@@ -725,10 +731,651 @@ fn read_only_commands_never_mutate_flight_store_or_record_self_flights() {
     ] {
         run(root.path(), &args);
     }
-    let mut after = vec![];
-    inventory(root.path(), &mut after);
-    assert_eq!(before, after);
+    let mut report = fork_terminal::talaria(
+        &["flight", "report", "--last", "--yes", "--output"],
+        output.path(),
+    );
+    report
+        .arg(output.path().join("report.gz"))
+        .env("TALARIA_FLIGHT_DIR", root.path());
+    success(fork_terminal::captured(
+        report,
+        std::time::Duration::from_secs(15),
+    ));
+    assert_eq!(before, store_snapshot(root.path()));
 }
+
+mod report_tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::Duration;
+
+    const SECTIONS: [&str; 6] = [
+        "generated_by",
+        "system",
+        "terminal",
+        "doctor",
+        "config",
+        "flight",
+    ];
+    const REMOTE: &str = "private-report-remote";
+    const NOTICE: &str = "private_setting_0123456789abcdef0123456789abcdef";
+    const TOKEN: &str = "private_token_0123456789abcdef0123456789abcdef";
+    const SETTINGS: &str = "[flight]\nunknown_option = 'private-setting-value'\n";
+    // The control probe has a five-second timeout. Bound the process too, including startup.
+    const LIMIT: Duration = Duration::from_secs(15);
+
+    #[test]
+    fn report_writes_versions_doctor_notices_and_scrubbed_flight() {
+        let f = Fixture::new();
+        let mut doctor =
+            fork_terminal::talaria(&["--no-flight", "doctor", "--json"], f.home.path());
+        doctor.env_remove("HERMES_HOME");
+        let offline = fork_terminal::captured(doctor, LIMIT);
+        assert_eq!(offline.status.code(), Some(1));
+        let reference: Value = serde_json::from_slice(&offline.stdout).unwrap();
+        assert_offline(&reference);
+        let (doc, text) = f.write();
+        assert_eq!(doc["format"], "talaria.flight-report.v1");
+        assert!(!doc["summary"].as_str().unwrap().trim().is_empty());
+        assert_eq!(
+            doc["generated_by"]["talaria_version"],
+            env!("CARGO_PKG_VERSION")
+        );
+        assert_eq!(
+            doc["generated_by"]["build_commit"],
+            env!("TALARIA_BUILD_COMMIT")
+        );
+        assert_eq!(
+            doc["generated_by"]["hermes_tested"],
+            hermes_contract::pinned::TAG
+        );
+        assert_eq!(doc["system"]["os"], std::env::consts::OS);
+        assert_eq!(doc["system"]["arch"], std::env::consts::ARCH);
+        assert_eq!(doc["terminal"]["program"], "example-terminal");
+        for field in ["columns", "rows"] {
+            assert!(doc["terminal"].get(field).is_some());
+        }
+        assert_offline(&doc["doctor"]);
+        for id in ["gateway", "talaria_config", "flight_recorder"] {
+            assert_eq!(check(&doc["doctor"], id), check(&reference, id));
+        }
+        assert_eq!(doc["config"]["source"], "file");
+        assert_eq!(doc["config"]["fail_safe"], false);
+        assert!(!doc["config"]["notices"].as_array().unwrap().is_empty());
+        let flight = &doc["flight"];
+        assert_eq!(flight["id"], ID);
+        assert_eq!(flight["mode"], "full");
+        assert_eq!(flight["recorded_by"]["talaria_version"], "0.9.5");
+        assert_eq!(flight["recorded_by"]["build_commit"], "0123456789ab");
+        assert_eq!(flight["error_kinds"], json!(["unknown"]));
+        let bundle = f.home.path().join("reference.gz");
+        run(
+            &f.store,
+            &[
+                "bundle",
+                ID,
+                "--scrub-content",
+                "--output",
+                bundle.to_str().unwrap(),
+            ],
+        );
+        assert_eq!(flight["bundle"], archive(&bundle));
+        for name in SECTIONS {
+            assert_eq!(
+                doc["sizes"][name],
+                serde_json::to_vec(&doc[name]).unwrap().len()
+            );
+        }
+        assert_eq!(
+            fs::metadata(&f.out).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert!(text.contains(f.out.to_str().unwrap()));
+        assert!(text.contains("https://github.com/infiquetra/talaria/issues/new"));
+    }
+
+    #[test]
+    fn report_archive_contains_no_prompt_reply_or_screen_text() {
+        use sha2::{Digest, Sha256};
+        let f = Fixture::new();
+        let dir = f.store.join(ID);
+        let attachment = b"private-attachment";
+        let digest = hex::encode(Sha256::digest(attachment));
+        fs::create_dir(dir.join("blobs")).unwrap();
+        fs::write(dir.join("blobs").join(&digest), attachment).unwrap();
+        let path = f.home.path().join("private-workspace");
+        let mut events = f.events();
+        events[3]["blob_refs"] = json!([digest]);
+        events[3]["attrs"]["frame"]["params"] = json!({"path": path, "token": TOKEN});
+        f.set_events(&events);
+        // The recovery notice quotes the selected alias, and the unknown key comes from disk.
+        let remote = f.remote();
+        let config = f.home.path().join(".talaria/config.toml");
+        fs::write(
+            config.with_added_extension("last-good"),
+            format!("[flight]\n{NOTICE} = true\n[hermes]\ndefault_remote = '{REMOTE}'\n"),
+        )
+        .unwrap();
+        fs::write(config, "[broken").unwrap();
+        let notices = talaria_app::config::load_user_config(f.home.path())
+            .notices
+            .join(" ");
+        assert!(
+            notices.contains(REMOTE) && notices.contains(NOTICE),
+            "{notices}"
+        );
+        let mut cmd = f.command(&f.out);
+        cmd.arg("--yes")
+            .env("HERMES_HOME", f.home.path().join("override"))
+            .env("TERM_PROGRAM", format!("{} {TOKEN}", path.display()));
+        let (output, counts) = gateways(&f, cmd, false);
+        let text = written(output);
+        assert_eq!(counts, [0, 0, 1]);
+        let doc = archive(&f.out);
+        assert!(!doc["config"]["notices"].as_array().unwrap().is_empty());
+        assert_eq!(doc["doctor"]["format"], "talaria-doctor-v1");
+        assert!(doc["doctor"].to_string().contains("1.2.34"));
+        assert!(
+            check(&doc["doctor"], "profiles")["details"]
+                .to_string()
+                .contains("parked")
+        );
+        assert!(doc["flight"]["bundle"].get("attachments").is_none());
+        let address = remote.local_addr().unwrap().to_string();
+        for marker in [
+            "private-prompt",
+            "private-file",
+            "private-reply",
+            "private-mark",
+            "private-request",
+            "Ready",
+            "private-attachment",
+            "private-workspace",
+            TOKEN,
+            NOTICE,
+            REMOTE,
+            &address,
+            "private-doctor-path",
+            "private_doctor_token",
+        ] {
+            assert!(!doc.to_string().contains(marker), "archive leaked {marker}");
+            assert!(!text.contains(marker), "preview leaked {marker}");
+        }
+    }
+
+    #[test]
+    fn report_preview_lists_sections_and_writes_nothing_without_yes() {
+        let f = Fixture::new();
+        let gateway = fork_gateway::StandaloneGateway::start(f.home.path());
+        gateway.doctor_set_state("starting");
+        let launch = |yes: bool| {
+            let mut args = vec![
+                "flight",
+                "report",
+                "--last",
+                "--output",
+                f.out.to_str().unwrap(),
+            ];
+            if yes {
+                args.push("--yes");
+            }
+            fork_terminal::Launch::new(f.home.path())
+                .args(&args)
+                .env("TALARIA_FLIGHT_DIR", f.store.to_str().unwrap())
+                .env("TERM_PROGRAM", "example-terminal")
+                .size(40, 120)
+                .spawn()
+        };
+        let mut decline = launch(false);
+        let preview = before_answer(&mut decline, &f.out);
+        decline.type_keys("no\r");
+        assert!(!decline.wait_exit(LIMIT).timed_out);
+        assert!(!f.out.exists());
+
+        let mut accept = launch(false);
+        let confirmed = before_answer(&mut accept, &f.out);
+        // A second settings read after confirmation must not change the payload.
+        write_config(f.home.path(), "[flight]\nmode = 'off'\n");
+        accept.type_keys("yes\r");
+        assert_eq!(accept.wait_exit(LIMIT).code, Some(0));
+        let bytes = fs::read(&f.out).unwrap();
+        let doc = archive(&f.out);
+        assert_eq!(doc["terminal"]["columns"], 120);
+        assert_eq!(doc["terminal"]["rows"], 40);
+        assert!(doc["doctor"].to_string().contains("0.22.4"));
+        assert!(!doc["config"]["notices"].as_array().unwrap().is_empty());
+        for shown in [&preview, &confirmed] {
+            check_preview(shown, &doc, bytes.len());
+        }
+        fs::remove_file(&f.out).unwrap();
+        write_config(f.home.path(), SETTINGS);
+        let mut script = launch(true);
+        assert_eq!(script.wait_exit(LIMIT).code, Some(0));
+        script.settle();
+        check_preview(
+            &String::from_utf8(script.raw_output()).unwrap(),
+            &doc,
+            bytes.len(),
+        );
+        assert_eq!(fs::read(&f.out).unwrap(), bytes);
+    }
+
+    #[test]
+    fn report_refuses_without_terminal_or_yes() {
+        let f = Fixture::new();
+        let output = fork_terminal::captured(f.command(&f.out), LIMIT);
+        assert_eq!(output.status.code(), Some(2));
+        let message = transcript(&output);
+        assert!(message.contains("--yes"), "{message}");
+        assert!(!f.out.exists());
+    }
+
+    #[test]
+    fn report_refuses_existing_output_and_paths_inside_the_store() {
+        let f = Fixture::new();
+        fs::write(&f.out, b"keep this file").unwrap();
+        let inside = f.store.join(ID).join("report.gz");
+        for (path, reason) in [(&f.out, "exists"), (&inside, "flight store")] {
+            let mut cmd = f.command(path);
+            cmd.arg("--yes");
+            let out = fork_terminal::captured(cmd, LIMIT);
+            assert!(!out.status.success());
+            assert!(transcript(&out).contains(reason), "{}", transcript(&out));
+            assert_eq!(fs::read(&f.out).unwrap(), b"keep this file");
+            assert!(!inside.exists());
+        }
+    }
+
+    #[test]
+    fn report_says_when_flight_is_metadata_only() {
+        for mode in ["metadata", "full"] {
+            let f = Fixture::new();
+            f.manifest(|m| {
+                m["mode"] = json!(mode);
+                m["exit_code"] = json!(0);
+                m["event_count"] = json!(1);
+                m["first_error_seq"] = Value::Null;
+                m["marks"] = json!([]);
+            });
+            f.set_events(&[row(1, "input.resize", None, json!({"cols":80,"rows":24}))]);
+            let (doc, text) = f.write();
+            assert_eq!(doc["flight"]["mode"], mode);
+            assert_eq!(doc["flight"]["error_kinds"], json!([]));
+            let summary = doc["summary"].as_str().unwrap();
+            let first = text.lines().next().unwrap();
+            assert!(first.contains(summary), "{first}");
+            let summary = summary.to_lowercase();
+            if mode == "metadata" {
+                assert!(summary.contains("metadata"), "{summary}");
+            } else {
+                assert!(summary.contains("no error"), "{summary}");
+            }
+        }
+    }
+
+    #[test]
+    fn report_error_kinds_match_the_failure_card_and_fold_unknown_notices() {
+        use super::report_events::{SESSION, ev};
+        use talaria_core::session::{SessionId, SessionState, failure_card, update};
+        let mut state = SessionState::empty(SessionId::new(SESSION));
+        update(&mut state, ev(1, "message.start", json!({})));
+        update(
+            &mut state,
+            ev(
+                2,
+                "message.complete",
+                json!({
+                    "status": "error", "error": "private-reply",
+                    "error_surface": {"layer":"provider","code":"busy","retryable":true}
+                }),
+            ),
+        );
+        let card = failure_card(&state).unwrap();
+        assert_eq!(card.kind.as_str(), "provider_unavailable");
+        for kind in ["provider_unavailable", "private-unrecognized-kind", "http"] {
+            let f = Fixture::new();
+            let mut events = f.events();
+            events[7]["attrs"]["error_kind"] = json!(kind);
+            f.set_events(&events);
+            let (doc, _) = f.write();
+            let expected = if kind == "provider_unavailable" {
+                card.kind.as_str()
+            } else {
+                "unknown"
+            };
+            assert_eq!(doc["flight"]["error_kinds"], json!([expected]));
+            assert!(!doc.to_string().contains("private-unrecognized-kind"));
+            if kind == "provider_unavailable" {
+                assert_eq!(
+                    doc["flight"]["bundle"]["events"][7]["attrs"]["error_kind"],
+                    expected
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn report_contacts_only_the_configured_home() {
+        let doc = target(Target::Configured, [0, 1, 0]);
+        assert_eq!(check(&doc["doctor"], "gateway")["summary"], "starting");
+    }
+
+    #[test]
+    fn report_explicit_home_overrides_configured_home_and_default_remote() {
+        let doc = target(Target::Override, [0, 0, 1]);
+        assert_eq!(check(&doc["doctor"], "gateway")["summary"], "starting");
+    }
+
+    #[test]
+    fn report_default_remote_contacts_nothing_and_discloses_no_target() {
+        let doc = target(Target::Remote, [0, 0, 0]);
+        assert_eq!(doc["doctor"], json!({"unavailable":"remote_gateway"}));
+    }
+
+    #[test]
+    fn report_silent_gateway_finishes_with_real_doctor_timeout_row() {
+        let doc = target(Target::Silent, [0, 1, 0]);
+        assert_offline(&doc["doctor"]);
+        let gateway = check(&doc["doctor"], "gateway");
+        assert!(
+            gateway.to_string().contains("gateway did not answer"),
+            "{gateway}"
+        );
+    }
+
+    struct Fixture {
+        home: TempDir,
+        store: PathBuf,
+        out: PathBuf,
+    }
+
+    impl Fixture {
+        fn new() -> Self {
+            let home = TempDir::new().unwrap();
+            let store = home.path().join(".talaria/flights");
+            let out = home.path().join("report.json.gz");
+            seed(&store, ID, true);
+            write_config(home.path(), SETTINGS);
+            let f = Self { home, store, out };
+            f.manifest(|m| {
+                m["talaria_version"] = json!("0.9.5");
+                m["git_commit"] = json!("0123456789ab");
+            });
+            let mut events = f.events();
+            events[7]["attrs"]["level"] = json!("error");
+            f.set_events(&events);
+            f
+        }
+
+        fn manifest(&self, edit: impl FnOnce(&mut Value)) {
+            let path = self.store.join(ID).join("manifest.json");
+            let mut m = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            edit(&mut m);
+            fs::write(path, m.to_string()).unwrap();
+        }
+
+        fn events(&self) -> Vec<Value> {
+            fs::read_to_string(self.store.join(ID).join("events.jsonl"))
+                .unwrap()
+                .lines()
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect()
+        }
+
+        fn set_events(&self, rows: &[Value]) {
+            let mut file = File::create(self.store.join(ID).join("events.jsonl")).unwrap();
+            for event in rows {
+                writeln!(file, "{event}").unwrap();
+            }
+        }
+
+        fn command(&self, out: &Path) -> Command {
+            let mut cmd =
+                fork_terminal::talaria(&["flight", "report", ID, "--output"], self.home.path());
+            cmd.arg(out)
+                .env_remove("HERMES_HOME")
+                .env("TERM_PROGRAM", "example-terminal")
+                .env("TALARIA_FLIGHT_DIR", &self.store);
+            cmd
+        }
+
+        fn write(&self) -> (Value, String) {
+            let mut cmd = self.command(&self.out);
+            cmd.arg("--yes");
+            let text = written(fork_terminal::captured(cmd, LIMIT));
+            (archive(&self.out), text)
+        }
+
+        fn remote(&self) -> std::net::TcpListener {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.set_nonblocking(true).unwrap();
+            fs::write(
+                self.home.path().join(".talaria/remotes.toml"),
+                format!(
+                    "[remotes.{REMOTE}]\nurl = 'http://{}'\n",
+                    listener.local_addr().unwrap()
+                ),
+            )
+            .unwrap();
+            listener
+        }
+    }
+
+    fn transcript(output: &Output) -> String {
+        format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        )
+    }
+
+    fn written(output: Output) -> String {
+        let text = transcript(&output);
+        assert!(output.status.success(), "{}: {text}", output.status);
+        text
+    }
+
+    fn archive(path: &Path) -> Value {
+        serde_json::from_reader(GzDecoder::new(File::open(path).unwrap())).unwrap()
+    }
+
+    fn check<'a>(doctor: &'a Value, id: &str) -> &'a Value {
+        assert_eq!(doctor["format"], "talaria-doctor-v1");
+        assert_eq!(doctor["profile"], "default");
+        doctor["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == id)
+            .unwrap_or_else(|| panic!("missing {id}: {doctor}"))
+    }
+
+    fn assert_offline(doctor: &Value) {
+        assert_eq!(doctor["overall"], "fail");
+        assert_eq!(check(doctor, "gateway")["severity"], "fail");
+        for id in ["talaria_config", "flight_recorder"] {
+            assert_ne!(check(doctor, id)["severity"], "skip");
+        }
+    }
+
+    fn before_answer(terminal: &mut fork_terminal::Terminal, path: &Path) -> String {
+        assert!(terminal.wait_first_frame(LIMIT).is_some());
+        terminal.settle();
+        let preview = String::from_utf8(terminal.raw_output()).unwrap();
+        assert!(!terminal.exited(), "{preview}");
+        assert!(!path.exists());
+        preview
+    }
+
+    fn check_preview(text: &str, doc: &Value, compressed: usize) {
+        fn check_strings(text: &str, value: &Value) {
+            match value {
+                Value::String(s) => assert!(text.contains(s), "missing {s:?} from {text}"),
+                Value::Array(a) => a.iter().for_each(|v| check_strings(text, v)),
+                Value::Object(o) => {
+                    for (key, v) in o {
+                        // Structural labels and the embedded archive are not free text.
+                        if !matches!(
+                            key.as_str(),
+                            "bundle"
+                                | "id"
+                                | "format"
+                                | "severity"
+                                | "overall"
+                                | "mode"
+                                | "source"
+                                | "error_kinds"
+                        ) {
+                            check_strings(text, v);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        check_strings(text, doc);
+        let lower = text.to_lowercase();
+        for name in SECTIONS {
+            let size = serde_json::to_vec(&doc[name]).unwrap().len();
+            assert_eq!(doc["sizes"][name], size);
+            assert!(
+                lower
+                    .lines()
+                    .any(|line| line.replace(' ', "_").contains(name)
+                        && line
+                            .split(|c: char| !c.is_ascii_digit())
+                            .any(|n| n == size.to_string())),
+                "missing {name} ({size} bytes) in {text}"
+            );
+        }
+        assert!(
+            lower
+                .lines()
+                .any(|line| (line.contains("compress") || line.contains("gzip"))
+                    && line
+                        .split(|c: char| !c.is_ascii_digit())
+                        .any(|n| n == compressed.to_string())),
+            "missing compressed size {compressed} in {text}"
+        );
+    }
+
+    enum Target {
+        Configured,
+        Override,
+        Remote,
+        Silent,
+    }
+
+    fn target(case: Target, expected: [usize; 3]) -> Value {
+        let f = Fixture::new();
+        let home = f.home.path();
+        let listener = f.remote();
+        let mut settings = String::from("[hermes]\nhome = '~/configured'\n");
+        if matches!(case, Target::Remote | Target::Override) {
+            settings.push_str(&format!("default_remote = '{REMOTE}'\n"));
+        }
+        write_config(home, &settings);
+        let bin = home.join("bin");
+        fs::create_dir(&bin).unwrap();
+        for program in ["talaria", "hermes"] {
+            let path = bin.join(program);
+            fs::write(
+                &path,
+                "#!/bin/sh\necho \"$0\" >> \"$HOME/invoked\"\nexit 99\n",
+            )
+            .unwrap();
+            fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let mut cmd = f.command(&f.out);
+        cmd.arg("--yes")
+            .env("PATH", format!("{}:/usr/bin:/bin", bin.display()));
+        if matches!(case, Target::Override) {
+            cmd.env("HERMES_HOME", home.join("override"));
+        }
+        let before = store_snapshot(&f.store);
+        let (output, counts) = gateways(&f, cmd, matches!(case, Target::Silent));
+        assert_eq!(before, store_snapshot(&f.store));
+        assert!(
+            !home.join("invoked").exists(),
+            "report started a child command"
+        );
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+        let text = written(output);
+        assert_eq!(
+            counts, expected,
+            "connections to default, configured, override"
+        );
+        let doc = archive(&f.out);
+        assert_eq!(doc["flight"]["id"], ID);
+        for marker in [REMOTE, &listener.local_addr().unwrap().to_string()] {
+            assert!(!doc.to_string().contains(marker), "archive leaked {marker}");
+            assert!(!text.contains(marker), "command output leaked {marker}");
+        }
+        doc
+    }
+
+    // Count accepted connections, including a client which disconnects before writing a verb.
+    // A starting gateway gives doctor an identity without requiring a live session service.
+    fn gateways(f: &Fixture, cmd: Command, silent: bool) -> (Output, [usize; 3]) {
+        use std::os::unix::net::UnixListener;
+        let listeners = [".hermes", "configured", "override"].map(|name| {
+            let home = f.home.path().join(name);
+            fs::create_dir(&home).unwrap();
+            fs::set_permissions(&home, fs::Permissions::from_mode(0o700)).unwrap();
+            let path = home.join("gateway.sock");
+            let listener = UnixListener::bind(&path).unwrap();
+            fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+            listener.set_nonblocking(true).unwrap();
+            listener
+        });
+        let reply = json!({"protocol":1,"id":1,"ok":true,"result":{
+            "runtime_protocol":1,"state":"starting","code_version":"1.2.34",
+            "served_profiles":[{"home":f.home.path()}],
+            "parked_profiles":{"fixture":format!("{} private_doctor_token_0123456789abcdef0123456789abcdef",
+                f.home.path().join("private-doctor-path").display())}
+        }});
+        let mut counts = [0; 3];
+        let mut held = Vec::new();
+        let child = std::thread::spawn(move || fork_terminal::captured(cmd, LIMIT));
+        loop {
+            // Drain even after exit, so a forbidden last-moment connection is counted.
+            let finished = child.is_finished();
+            for (index, listener) in listeners.iter().enumerate() {
+                loop {
+                    let (mut socket, _) = match listener.accept() {
+                        Ok(pair) => pair,
+                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                        Err(e) => panic!("accept: {e}"),
+                    };
+                    counts[index] += 1;
+                    if silent {
+                        held.push(socket);
+                        continue;
+                    }
+                    socket
+                        .set_read_timeout(Some(Duration::from_secs(2)))
+                        .unwrap();
+                    let mut line = String::new();
+                    BufReader::new(&socket).read_line(&mut line).unwrap();
+                    let request: Value = serde_json::from_str(&line).unwrap();
+                    assert_eq!(request["verb"], "identify");
+                    writeln!(socket, "{reply}").unwrap();
+                }
+            }
+            if finished {
+                return (child.join().unwrap(), counts);
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+}
+
+#[path = "../../talaria-core/tests/support/events.rs"]
+mod report_events;
 
 #[test]
 fn windows_budgets_and_bookmarks_use_recorded_values() {
