@@ -140,7 +140,27 @@ The list shows the newest 20 flights and reports how many were omitted. Use
 `talaria flight ls --limit 5` for full index details on the newest five or
 `talaria flight ls --all` for the entire store.
 
-Use `talaria flight summary` for the latest error and bookmark, or `talaria flight tail` to watch an active recording. To share a report that omits conversation text, screen contents and raw attachments, write a scrubbed archive outside the store.
+Use `talaria flight summary` for the latest error and bookmark, or `talaria flight tail` to watch an active recording.
+
+To prepare a file for a public bug report, run the following command. Replace
+`--last` with a flight identifier if the problem happened in an earlier session.
+
+```bash
+talaria flight report --last --output report.json.gz
+```
+
+Read the preview before typing `yes`. It shows the current diagnostics, settings
+notices and build information that accompany the scrubbed recording. Check for
+identifying details such as model or server names. Any other answer cancels.
+For scripts, `--yes` skips confirmation and still prints the preview.
+
+Choose a new file outside the flight store. Talaria prints its path and a link
+to open an issue. You decide whether to attach the file. Talaria uploads
+nothing. The [flight report format](formats/flight-report-v1.md) explains the
+privacy limits and which gateway the diagnostics describe.
+
+To save just the recording without conversation text, screen contents or raw
+attachments, write a scrubbed archive outside the store.
 
 ```bash
 talaria flight bundle --last --scrub-content --output diagnostic.json.gz

@@ -19,11 +19,14 @@ use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet},
     env, fmt, fs,
-    io::{self, BufRead, BufReader, Write},
+    io::{self, BufRead, BufReader, IsTerminal, Write},
     path::{Path, PathBuf},
     process::ExitCode,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
+
+#[path = "flight_report.rs"]
+mod report;
 
 #[derive(Debug)]
 pub(crate) enum FlightCmdError {
@@ -206,6 +209,17 @@ enum Command {
         /// New archive path outside the store (defaults to <flight-id>.json.gz).
         #[arg(long)]
         output: Option<PathBuf>,
+    },
+    /// Preview and save a scrubbed bug report locally. Nothing is uploaded.
+    Report {
+        #[command(flatten)]
+        select: Select,
+        /// New file outside the store (defaults to <flight-id>.report.json.gz).
+        #[arg(long, value_name = "PATH", value_parser = crate::args::required_path)]
+        output: Option<PathBuf>,
+        /// Write after showing the preview without asking for confirmation.
+        #[arg(long)]
+        yes: bool,
     },
     /// Stream committed lines from disk until the writer closes or the limit is reached.
     Tail {
@@ -1017,14 +1031,21 @@ fn show_list(
 }
 
 fn execute(cli: Flight) -> Result<ExitCode, FlightCmdError> {
+    if matches!(cli.command, Command::Report { yes: false, .. })
+        && (!io::stdin().is_terminal() || !io::stdout().is_terminal())
+    {
+        eprintln!("talaria flight report needs a terminal to confirm. Use --yes in a script.");
+        return Ok(ExitCode::from(2));
+    }
     let home = env::var_os("HOME").map(PathBuf::from);
-    let settings = load_flight_settings(home.as_deref());
+    let loaded = crate::startup_config::get_or_load(home.as_deref());
+    let settings = &loaded.config.flight;
     let root = store_root(
         cli.flight_dir.as_deref(),
         settings.dir.as_deref(),
         home.as_deref(),
     )?;
-    let policy = ring_policy(&settings);
+    let policy = ring_policy(settings);
     if let Command::Fork {
         select,
         at_turn,
@@ -1056,6 +1077,13 @@ fn execute(cli: Flight) -> Result<ExitCode, FlightCmdError> {
     let mut out = io::stdout().lock();
     let (title, value) = match cli.command {
         Command::Fork { .. } => unreachable!(),
+        Command::Report {
+            select,
+            output,
+            yes,
+        } => {
+            return report::run(&mut out, &root, select, output, yes, &loaded);
+        }
         Command::Ls { limit, all } => {
             show_list(&mut out, &root, limit, all, cli.json)?;
             return Ok(ExitCode::SUCCESS);
@@ -1317,6 +1345,51 @@ mod tests {
             event_count,
             first_error_seq: None,
             marks: vec![],
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn report_short_bound_replaces_only_the_doctor_section() {
+        use std::os::unix::{fs::PermissionsExt, net::UnixListener};
+
+        let home = tempfile::tempdir().unwrap();
+        fs::set_permissions(home.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let path = home.path().join("gateway.sock");
+        let _silent = UnixListener::bind(&path).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+        let recording = Recording {
+            dir: home.path().to_owned(),
+            manifest: test_manifest(0),
+            events: vec![],
+            truncated_tail: false,
+        };
+        let settings = talaria_app::config::parse("[flight]\nunknown = true");
+        let doc = report::gather(
+            recording,
+            &settings,
+            Some(home.path()),
+            Duration::from_millis(1),
+        )
+        .await
+        .unwrap();
+        assert_eq!(doc["doctor"], json!({"unavailable": "timeout"}));
+        assert_eq!(doc["format"], "talaria.flight-report.v1");
+        assert!(doc["summary"].as_str().unwrap().contains("no error"));
+        assert_eq!(
+            doc["generated_by"]["build_commit"],
+            env!("TALARIA_BUILD_COMMIT")
+        );
+        assert_eq!(doc["system"]["os"], env::consts::OS);
+        assert!(doc["terminal"].get("columns").is_some());
+        assert_eq!(doc["config"]["notices"].as_array().unwrap().len(), 1);
+        assert_eq!(doc["flight"]["recorded_by"]["talaria_version"], "0.9.5");
+        assert_eq!(doc["flight"]["mode"], "full");
+        assert_eq!(doc["flight"]["error_kinds"], json!([]));
+        assert_eq!(doc["flight"]["bundle"]["scrub_content"], true);
+        let sizes = doc["sizes"].as_object().unwrap();
+        assert_eq!(sizes.len(), 6);
+        for (section, bytes) in sizes {
+            assert_eq!(*bytes, serde_json::to_vec(&doc[section]).unwrap().len());
         }
     }
 

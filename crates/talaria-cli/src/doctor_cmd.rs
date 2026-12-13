@@ -1,6 +1,7 @@
 //! Read-only diagnostics and the explicitly confirmed gateway restart command.
 
 use std::io::{self, IsTerminal, Write};
+use std::path::Path;
 use std::time::Instant;
 
 use clap::Parser;
@@ -11,7 +12,7 @@ use talaria_core::doctor::{
 };
 
 /// Options for the diagnostics command, separate from interactive launch options.
-#[derive(Clone, Debug, Parser)]
+#[derive(Clone, Debug, Default, Parser)]
 #[command(
     name = "talaria doctor",
     about = "Check the link to the Hermes gateway"
@@ -87,6 +88,15 @@ pub fn doctor_target(
     }
 }
 
+/// Gather local diagnostics without starting a recorder or running the remote or restart flows.
+/// An offline gateway is a finding in the report, alongside the local checks.
+pub(crate) async fn local_doctor_report(home: &Path, profile: &str) -> serde_json::Value {
+    let facts = DoctorService::new(home.to_owned()).gather(profile).await;
+    let text = render_json(&diagnose(&facts), None, &facts.pin, &facts.talaria_version);
+    // render_json serializes a serde_json::Value and adds one trailing newline.
+    serde_json::from_str(&text).expect("the doctor renderer always produces JSON")
+}
+
 /// Print the diagnostics and optionally drive the confirmed restart state machine.
 pub async fn run_doctor(args: DoctorArgs) -> i32 {
     if args.yes && !args.restart {
@@ -104,7 +114,13 @@ pub async fn run_doctor(args: DoctorArgs) -> i32 {
         eprintln!("talaria doctor: invalid arguments. Run talaria doctor --help.");
         return 2;
     }
-    let service = DoctorService::new(hermes_client::default_home());
+    let home = hermes_client::default_home();
+    if args.json && !args.restart {
+        let report = local_doctor_report(&home, profile).await;
+        println!("{report}");
+        return i32::from(report["overall"] == "fail");
+    }
+    let service = DoctorService::new(home);
     let mut facts = service.gather(profile).await;
     let mut report = diagnose(&facts);
     if !args.json {

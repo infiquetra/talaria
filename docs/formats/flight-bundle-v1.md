@@ -114,6 +114,7 @@ fixture directory can be new or empty.
 | `slice` | Events in write order within inclusive sequence, Unix millisecond or turn bounds |
 | `tail` | Newline-delimited events starting at the beginning, followed by new appends while a writer owns the lock |
 | `status` | Counts and bytes by pin state, active writers and configured ring thresholds (`max_bytes`, `max_age_days`, `max_pinned_bytes`) |
+| `report` | Preview a scrubbed recording with current diagnostics and confirm before saving a new local file |
 | `purge` | Inactive flights selected by `--all` or age such as `--older-than 7d`. Preview with `--dry-run`. Pinned flights require `--include-pinned`. |
 
 `ls --json` returns an object with a newest-first `flights` array, the `total`
@@ -149,6 +150,11 @@ recorded content. For external sharing, add `--scrub-content`. This projects
 known event kinds, severity, timing, causal links, geometry and status fields.
 Equal request identifiers receive the same hash. The structural archive omits
 raw blobs, screen rows, terminal output and free-form error messages.
+
+`talaria flight report --last --output report.json.gz` embeds that same
+structural archive as the `flight.bundle` object in a [flight report](flight-report-v1.md).
+The report adds current diagnostics and separates the recording build from
+the build that prepared the file. Review the preview before typing `yes`.
 
 `export --perfetto` writes Chrome Trace JSON to standard output or to a new
 `--output` file. Open it in Perfetto to inspect the timings and causal flows.
