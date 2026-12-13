@@ -316,6 +316,7 @@ async fn execute(
             Effect::Interrupt {
                 session_id,
                 execution_generation,
+                ..
             } => {
                 output.notices(
                     service

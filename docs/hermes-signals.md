@@ -53,7 +53,8 @@ Examples the client really calls:
 | `session.create` | canonical | `crates/talaria-app/src/sessions.rs:299` |
 | `session.resume` | canonical | `crates/talaria-app/src/sessions.rs:270` |
 | `prompt.submit` | canonical | `crates/talaria-app/src/sessions.rs:337` |
-| `session.interrupt` | canonical | `crates/talaria-app/src/sessions.rs:356` |
+| `session.interrupt` | canonical | [Session service](../crates/talaria-app/src/sessions.rs) |
+| `prompt.resume_queue` | canonical | [Queue service](../crates/talaria-app/src/queue.rs) |
 | `approval.respond` | canonical | `crates/talaria-app/src/prompts.rs:244` |
 | `client.capabilities` | older | `crates/hermes-client/src/connect.rs:531` |
 | `slash.exec` | older | `crates/talaria-app/src/commands.rs:245` |
@@ -62,6 +63,16 @@ Examples the client really calls:
 | `process.kill` | older | `crates/talaria-app/src/background.rs:150` |
 
 `session.create` sends `source` `"tui"` unless the caller set another (`crates/talaria-app/src/launch.rs:78`).
+
+When discovery reports Hermes 1.0.0 or newer, stopping the foreground turn with the interrupt key,
+Ctrl+C or `/stop` adds `hold_queue: true` to `session.interrupt`. Send now and fleet stops omit it.
+If Hermes returns error 4001 with reason `invalid_params` and lists `hold_queue` in `data.fields`,
+Talaria retries once with just the same session and turn generation. It omits the field for the
+rest of that session. An older or unknown version also gets the plain interrupt. In either case
+Talaria explains once per session that Stop leaves the queue free to run.
+
+The queue preview follows `queue_held` in the attach snapshot and in `session.info` updates.
+The resume key and `/queue resume` call `prompt.resume_queue` for the open session.
 
 ## 3. The three delivery paths
 

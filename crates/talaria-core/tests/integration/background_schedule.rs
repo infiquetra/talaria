@@ -77,7 +77,7 @@ fn stop_while_idle_does_not_interrupt() {
     );
     assert!(
         idle.iter()
-            .all(|effect| !matches!(effect, BackgroundEffect::Interrupt))
+            .all(|effect| !matches!(effect, BackgroundEffect::Interrupt { .. }))
     );
     assert!(lists(&idle) == 0);
     assert!(
@@ -105,14 +105,17 @@ fn stop_while_idle_does_not_interrupt() {
             now_ms: 2,
         },
     );
-    assert!(matches!(busy.first(), Some(BackgroundEffect::Interrupt)));
-    assert!(
-        busy.iter()
-            .any(|effect| matches!(effect, BackgroundEffect::StopProcesses { .. }))
-    );
+    assert!(matches!(
+        busy.as_slice(),
+        [
+            BackgroundEffect::Interrupt {
+                origin: StopOrigin::Command
+            },
+            BackgroundEffect::StopProcesses { .. }
+        ]
+    ));
     let overlay = update(&mut fresh, BackgroundEvent::StopAllRequested { now_ms: 3 });
     assert!(overlay.is_empty());
-    let _ = StopOrigin::Overlay;
 }
 
 #[test]

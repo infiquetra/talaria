@@ -215,6 +215,101 @@ fn hint_line_shortens() {
 }
 
 #[test]
+fn held_outside_selection_explains_release_with_the_active_keys() {
+    use talaria_tui::keys::KeyMap;
+    use talaria_tui::queue::{QueueKeyLabels, render_preview_with_keys};
+
+    let (rebound, warnings) = KeyMap::from_entries(&std::collections::BTreeMap::from([
+        ("queue_select".into(), vec!["alt+u".into()]),
+        ("queue_resume".into(), vec!["z".into()]),
+    ]));
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let held = view(
+        vec![row("a", "alpha", 1), row("b", "bravo", 2)],
+        None,
+        true,
+        false,
+    );
+    for map in [KeyMap::defaults(), rebound] {
+        let keys = QueueKeyLabels::from_keymap(&map);
+        for width in [60, 80, 120] {
+            let lines = render_preview_with_keys(&held, width, true, &Default::default(), &keys);
+            assert!(lines.iter().all(|line| line.width() <= usize::from(width)));
+            let text = lines_text(&lines)
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            for expected in ["Stop", "/queue resume"] {
+                assert!(
+                    text.contains(expected),
+                    "missing {expected} at {width} columns: {text}"
+                );
+            }
+            for key in [
+                keys.select.as_deref().unwrap(),
+                keys.resume.as_deref().unwrap(),
+            ] {
+                assert!(
+                    text.split(|ch: char| !ch.is_alphanumeric() && ch != '+')
+                        .any(|word| word == key),
+                    "missing shortcut {key} at {width} columns: {text}"
+                );
+            }
+            let lower = text.to_lowercase();
+            assert!(lower.contains("new") && lower.contains("first"), "{text}");
+        }
+    }
+}
+
+#[test]
+fn held_preview_keeps_the_command_when_shortcuts_are_unbound() {
+    use talaria_tui::queue::{QueueKeyLabels, render_preview_with_keys};
+
+    let keys = QueueKeyLabels {
+        select: None,
+        resume: None,
+        send_now: None,
+        steer: None,
+    };
+    let held = view(alpha_bravo(), None, true, false);
+    for width in [0, 1, 30, 60, 80, 120] {
+        let lines = render_preview_with_keys(&held, width, false, &Default::default(), &keys);
+        assert!(lines.len() <= 5, "{lines:?}");
+        assert!(lines.iter().all(|line| line.width() <= usize::from(width)));
+        if width >= 60 {
+            let text = lines_text(&lines);
+            assert!(
+                text.contains("alpha") && text.contains("/queue resume"),
+                "{text}"
+            );
+            assert!(
+                text.contains("releases the hold") && text.contains("run first"),
+                "{text}"
+            );
+            assert!(
+                !text.contains("Alt+Up") && !text.contains("R resume"),
+                "{text}"
+            );
+        }
+    }
+}
+
+#[test]
+fn unknown_head_is_not_a_stop_hold() {
+    let mut rows = alpha_bravo();
+    rows[0].status = RowStatus::Unknown;
+    let lost = view(rows, None, true, false);
+    for width in [60, 80, 120] {
+        let text = lines_text(&render_preview(&lost, width, true));
+        assert!(text.contains("lost in a gateway restart"), "{text}");
+        assert!(
+            !text.contains("Stop") && !text.contains("/queue resume"),
+            "{text}"
+        );
+    }
+}
+
+#[test]
 fn lost_row_label() {
     let mut lost = row("adm-lost", "lost prompt", 1);
     lost.status = RowStatus::Unknown;

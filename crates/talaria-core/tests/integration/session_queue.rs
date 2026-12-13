@@ -96,6 +96,126 @@ fn settlement(seq: u64, admission: &str, outcome: &str) -> Event {
 }
 
 #[test]
+fn only_foreground_stop_requests_a_hold() {
+    use talaria_core::session::Effect;
+
+    for (event, expected) in [(Event::Stop, true), (Event::Interrupt, false)] {
+        assert!(matches!(
+            update(&mut running(), event.clone()).as_slice(),
+            [Effect::Interrupt { hold_queue, execution_generation: 1, .. }] if *hold_queue == expected
+        ));
+        assert!(update(&mut SessionState::empty(SessionId::new(SESSION)), event).is_empty());
+    }
+}
+
+#[test]
+fn send_now_interrupts_without_holding_the_queue() {
+    use talaria_core::queue::{IdSource, QueueIntent, update_queue};
+    use talaria_core::session::Effect;
+
+    struct NoSubmit;
+    impl IdSource for NoSubmit {
+        fn submission_id(&mut self) -> SubmissionId {
+            panic!("the first queued prompt needs no reordering")
+        }
+    }
+    let mut state = running();
+    update(
+        &mut state,
+        ev(
+            3,
+            "session.info",
+            json!({
+                "pending": [row("first", "next prompt", "queued", 1)]
+            }),
+        ),
+    );
+    update_queue(&mut state, QueueIntent::EnterSelection, &mut NoSubmit);
+    assert!(matches!(
+        update_queue(&mut state, QueueIntent::SendNow, &mut NoSubmit).as_slice(),
+        [Effect::Interrupt {
+            hold_queue: false,
+            execution_generation: 1,
+            ..
+        }]
+    ));
+}
+
+#[test]
+fn overlay_stop_all_never_interrupts_and_repeated_stop_waits_for_the_reply() {
+    use talaria_core::background::{BackgroundEffect, BackgroundEvent};
+    use talaria_core::session::Effect;
+
+    for turn_running in [false, true] {
+        let mut state = if turn_running {
+            running()
+        } else {
+            SessionState::empty(SessionId::new(SESSION))
+        };
+        let mut overlay = state.clone();
+        let stop_all = Event::Background(BackgroundEvent::StopAllRequested { now_ms: 1 });
+        assert!(matches!(
+            update(&mut overlay, stop_all).as_slice(),
+            [Effect::Background(BackgroundEffect::StopProcesses { .. })]
+        ));
+
+        let command = |now_ms| {
+            Event::Background(BackgroundEvent::StopCommand {
+                turn_running,
+                now_ms,
+            })
+        };
+        let effects = update(&mut state, command(1));
+        let (last, before) = effects.split_last().expect("process stop");
+        assert!(matches!(
+            last,
+            Effect::Background(BackgroundEffect::StopProcesses { .. })
+        ));
+        if turn_running {
+            assert!(matches!(
+                before,
+                [Effect::Interrupt {
+                    hold_queue: true,
+                    ..
+                }]
+            ));
+        } else {
+            assert!(before.is_empty());
+        }
+        assert!(update(&mut state, command(2)).is_empty());
+    }
+}
+
+#[test]
+fn queue_hold_changes_only_on_an_explicit_flag_even_after_reconnect() {
+    let mut state = running();
+    let mut seq = 2;
+    for generation in [1, 2] {
+        update(&mut state, Event::ConnectionOpened { generation });
+        for (flag, expected) in [
+            (Some(true), true),
+            (None, true),
+            (Some(false), false),
+            (None, false),
+        ] {
+            seq += 1;
+            let mut payload = json!({"pending":[row("waiting", "queued prompt", "queued", 1)]});
+            if let Some(held) = flag {
+                payload["queue_held"] = json!(held);
+            }
+            assert!(update(&mut state, ev(seq, "session.info", payload)).is_empty());
+            assert_eq!(
+                state.queue.held(),
+                expected,
+                "connection {generation}, flag {flag:?}"
+            );
+            assert_eq!(state.queue.view(false).paused, expected);
+            assert_eq!(state.queue.rows.len(), 1);
+        }
+    }
+}
+
+#[test]
 fn cancelled_row_does_not_lend_its_text() {
     let mut state = running();
     update(&mut state, submit("alpha", "sub-a"));

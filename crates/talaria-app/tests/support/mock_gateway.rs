@@ -2534,6 +2534,12 @@ pub enum Behavior {
     DropBeforeReply,
     /// Answer with a refusal carrying this `data.reason`, without doing the work.
     Refuse(String),
+    /// Refuse a parameter by name, preserving the gateway's structured error data.
+    RefuseField {
+        code: i64,
+        reason: String,
+        field: String,
+    },
     /// Answer with a refusal carrying this code and `data.reason`.
     RefuseCode {
         /// The error reason.
@@ -2602,6 +2608,7 @@ pub struct Submission {
 }
 
 struct SessionSide {
+    accepts_hold_queue: bool,
     headless: Option<HeadlessScenario>,
     profile_id: String,
     sources: Vec<String>,
@@ -2722,6 +2729,7 @@ struct SessionSide {
 impl SessionSide {
     fn new() -> Self {
         Self {
+            accepts_hold_queue: false,
             headless: None,
             profile_id: "fixture".to_owned(),
             sources: vec!["tui".to_owned(), "cli".to_owned()],
@@ -3527,6 +3535,10 @@ fn slash_result(method: &str, params: &Value, turn_running: bool) -> Value {
 }
 
 fn refusal_text(id: &Value, reason: &str, fields: Option<&[String]>) -> String {
+    refusal_with_fields(id, REFUSAL_CODE, reason, fields)
+}
+
+fn refusal_with_fields(id: &Value, code: i64, reason: &str, fields: Option<&[String]>) -> String {
     let mut data = json!({"reason": reason});
     if let Some(fields) = fields {
         data["fields"] = json!(fields);
@@ -3534,7 +3546,7 @@ fn refusal_text(id: &Value, reason: &str, fields: Option<&[String]>) -> String {
     json!({
         "jsonrpc": "2.0",
         "id": id,
-        "error": {"code": REFUSAL_CODE, "message": reason, "data": data},
+        "error": {"code": code, "message": reason, "data": data},
     })
     .to_string()
 }
@@ -4010,6 +4022,12 @@ fn plan_session_method(
     outgoing: &mut Vec<(Option<Duration>, String, Meta)>,
 ) {
     let mut fields = check_params(method, params);
+    if method == "session.interrupt"
+        && state.sess.accepts_hold_queue
+        && params["hold_queue"].is_boolean()
+    {
+        fields.retain(|field| field != "hold_queue");
+    }
     if method == "prompt.submit"
         && state.sess.headless.is_some()
         && params.get("finite") != Some(&json!(true))
@@ -4070,6 +4088,18 @@ fn plan_session_method(
                 refusal_text(id, reason, None)
             };
             outgoing.push((None, text, reply_meta(id, method)));
+            return;
+        }
+        Behavior::RefuseField {
+            code,
+            reason,
+            field,
+        } => {
+            outgoing.push((
+                None,
+                refusal_with_fields(id, *code, reason, Some(std::slice::from_ref(field))),
+                reply_meta(id, method),
+            ));
             return;
         }
         Behavior::RefuseCode { reason, code } => {
@@ -5463,6 +5493,11 @@ impl MockGateway {
             .push_back(frames);
     }
 
+    /// Permit an optional Boolean hold request on session.interrupt.
+    pub fn accept_hold_queue(&self) {
+        lock(&self.shared).sess.accepts_hold_queue = true;
+    }
+
     /// Start counting generations for a session that no create or resume attached, so a
     /// `session.interrupt` for it is checked.
     pub fn track_generation(&self, session_id: &str, generation: i64) {
@@ -5665,6 +5700,7 @@ pub struct DoctorHttpSeen {
     pub body: String,
 }
 struct DoctorMockState {
+    code_version: String,
     state: String,
     code_sha: String,
     instance: String,
@@ -5774,6 +5810,7 @@ impl StandaloneGateway {
             profile_registry: Mutex::new(Vec::new()),
             profile_registry_reply: Mutex::new(None),
             doctor: Mutex::new(DoctorMockState {
+                code_version: "0.22.4".into(),
                 state: "ready".into(),
                 code_sha: CODE_SHA.into(),
                 instance: INSTANCE_ID.into(),
@@ -5845,6 +5882,11 @@ impl StandaloneGateway {
     /// True once `gateway.sock` is bound.
     pub fn is_present(&self) -> bool {
         self.info.present.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Override the version returned by identify without changing interrupt support.
+    pub fn set_gateway_version(&self, version: &str) {
+        plain(&self.info.doctor).code_version = version.to_owned();
     }
 
     /// The loopback origin the identify answer names.
@@ -6138,7 +6180,7 @@ fn identify_result(info: &StandaloneInfo, epoch: u64) -> Value {
         "supervisor": "none",
         "launch_supervisor": "manual",
         "code_sha": doctor.code_sha,
-        "code_version": "0.22.4",
+        "code_version": doctor.code_version,
         "instance_id": doctor.instance,
         "runtime_protocol": 1,
         "authority_epoch": epoch,

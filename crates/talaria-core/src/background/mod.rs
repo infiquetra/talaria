@@ -548,7 +548,7 @@ pub enum BackgroundEffect {
     /// `prompt.background`.
     StartBackground { request: RequestId, text: String },
     /// Stop the running turn through the session's interrupt path.
-    Interrupt,
+    Interrupt { origin: StopOrigin },
     /// A transcript notice.
     InsertNotice { level: NoticeLevel, text: String },
     /// A line for the application log. Never drawn.

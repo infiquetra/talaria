@@ -57,6 +57,7 @@ pub fn effect_line(effect: &Effect) -> String {
         Effect::Interrupt {
             session_id,
             execution_generation,
+            ..
         } => format!(
             " Interrupt session={} generation={execution_generation}",
             session_id.as_str()

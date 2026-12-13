@@ -32,7 +32,7 @@ pub(crate) fn running_generation(state: &SessionState) -> Option<i64> {
 
 /// Take the interrupt transition of [`Event::Interrupt`].
 pub(crate) fn interrupt_now(state: &mut SessionState) -> Vec<Effect> {
-    crate::session::reducer::interrupt(state)
+    crate::session::reducer::interrupt(state, false)
 }
 
 /// Submit text exactly as [`Event::Submit`] does.

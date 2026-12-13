@@ -22,12 +22,14 @@ pub enum Effect {
         /// Ready images. Omitted on the wire when empty.
         attachments: Vec<Attachment>,
     },
-    /// `session.interrupt` with exactly `session_id` and `execution_generation`.
+    /// Stop the named turn, optionally asking Hermes to hold queued prompts.
     Interrupt {
         /// Target session.
         session_id: SessionId,
         /// Generation of the running turn.
         execution_generation: i64,
+        /// Only a person's Stop of the foreground turn requests a hold.
+        hold_queue: bool,
     },
     /// `approval.respond` with exactly the four canonical keys.
     RespondApproval {

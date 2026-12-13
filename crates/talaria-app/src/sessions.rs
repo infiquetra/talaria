@@ -132,6 +132,17 @@ pub enum ExecuteOutcome {
     VoiceStopped,
 }
 
+/// What happened to the optional hold, independently of the interrupt's outcome.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum HoldOutcome {
+    Held,
+    NotRequested,
+    NotSupported,
+    Refused,
+    /// The interrupt failed or its reply was lost. Nothing was learned about support.
+    Unconfirmed,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DetachOutcome {
     Detached,
@@ -148,6 +159,7 @@ pub enum DetachOutcome {
 pub struct SessionService {
     launch_id: String,
     client: Option<Client>,
+    supports_hold: bool,
     create_defaults: Option<(String, crate::models::OfferedCreateKeys)>,
     reclaim_fence: ReclaimFence,
 }
@@ -159,6 +171,7 @@ impl SessionService {
         Self {
             launch_id: launch_id.into(),
             client: None,
+            supports_hold: false,
             create_defaults: None,
             reclaim_fence: ReclaimFence::default(),
         }
@@ -170,6 +183,7 @@ impl SessionService {
         Self {
             launch_id: launch_id.into(),
             client: Some(client),
+            supports_hold: false,
             create_defaults: None,
             reclaim_fence: ReclaimFence::default(),
         }
@@ -197,6 +211,14 @@ impl SessionService {
     #[must_use]
     pub fn client(&self) -> Option<&Client> {
         self.client.as_ref()
+    }
+
+    /// Discovery is the only signal for this optional interrupt parameter.
+    #[must_use]
+    pub fn with_gateway_version(mut self, version: Option<&str>) -> Self {
+        self.supports_hold =
+            hermes_contract::pinned::feature_skip_reason(version, "hold_queue", "1.0.0").is_none();
+        self
     }
 
     /// Reuse the launch handshake's profile and offered create fields.
@@ -383,15 +405,8 @@ impl SessionService {
                     Err(error) => Err(error),
                 }
             }
-            Effect::Interrupt {
-                session_id,
-                execution_generation,
-            } => {
-                let params = json!({
-                    "session_id": session_id.as_str(),
-                    "execution_generation": execution_generation,
-                });
-                self.call("session.interrupt", params, None).await.map(drop)
+            Effect::Interrupt { .. } => {
+                return (self.execute_interrupt(effect, false).await.0, None);
             }
             Effect::RespondApproval { .. }
             | Effect::RespondConnection { .. }
@@ -422,22 +437,48 @@ impl SessionService {
                 );
             }
         };
-        let outcome = match result {
-            Ok(()) => ExecuteOutcome::Sent,
-            Err(error) if error.outcome_unknown() => ExecuteOutcome::OutcomeUnknown,
-            Err(CallError::Rpc(error)) => ExecuteOutcome::Refused {
-                reason: error.reason.unwrap_or_else(|| "refused".to_string()),
-            },
-            Err(CallError::NotConnected) => ExecuteOutcome::Refused {
-                reason: "not_connected".to_string(),
-            },
-            // The gateway did the work but its receipt did not decode.
-            Err(CallError::BadResult { .. }) => ExecuteOutcome::Sent,
-            Err(_) => ExecuteOutcome::Refused {
-                reason: "not_sent".to_string(),
-            },
+        (execute_outcome(result), receipt)
+    }
+
+    /// Retry only a definite rejection of the optional field, before reducing
+    /// structured errors to a reason. Keep the original turn on both calls.
+    pub(crate) async fn execute_interrupt(
+        &self,
+        effect: Effect,
+        previously_refused: bool,
+    ) -> (ExecuteOutcome, HoldOutcome) {
+        let Effect::Interrupt {
+            session_id,
+            execution_generation,
+            hold_queue,
+        } = effect
+        else {
+            return (
+                ExecuteOutcome::Refused {
+                    reason: "not_an_interrupt".into(),
+                },
+                HoldOutcome::NotRequested,
+            );
         };
-        (outcome, receipt)
+        let params = json!({
+            "session_id": session_id.as_str(),
+            "execution_generation": execution_generation,
+        });
+        let hold = if !hold_queue {
+            HoldOutcome::NotRequested
+        } else if !self.supports_hold || previously_refused {
+            HoldOutcome::NotSupported
+        } else {
+            let mut with_hold = params.clone();
+            with_hold["hold_queue"] = json!(true);
+            match self.call("session.interrupt", with_hold, None).await {
+                Ok(_) => return (ExecuteOutcome::Sent, HoldOutcome::Held),
+                Err(CallError::Rpc(error)) if refused_hold(&error) => HoldOutcome::Refused,
+                Err(error) => return (execute_outcome(Err(error)), HoldOutcome::Unconfirmed),
+            }
+        };
+        let result = self.call("session.interrupt", params, None).await;
+        (execute_outcome(result.map(drop)), hold)
     }
 
     /// Automatic replay repair never authorizes input after a reclaim.
@@ -473,6 +514,35 @@ impl SessionService {
         let params = json!({"scope": scope, "limit": crate::launch::LIST_ROWS});
         let reply = self.call("session.list", params, None).await?;
         Ok(list_rows(&reply))
+    }
+}
+
+fn refused_hold(error: &hermes_client::rpc::RpcError) -> bool {
+    error.code == 4001
+        && error.reason.as_deref() == Some("invalid_params")
+        && error
+            .data
+            .as_ref()
+            .and_then(|data| data.get("fields"))
+            .and_then(Value::as_array)
+            .is_some_and(|fields| fields.iter().any(|field| field == "hold_queue"))
+}
+
+fn execute_outcome(result: Result<(), CallError>) -> ExecuteOutcome {
+    match result {
+        Ok(()) => ExecuteOutcome::Sent,
+        Err(error) if error.outcome_unknown() => ExecuteOutcome::OutcomeUnknown,
+        Err(CallError::Rpc(error)) => ExecuteOutcome::Refused {
+            reason: error.reason.unwrap_or_else(|| "refused".to_string()),
+        },
+        Err(CallError::NotConnected) => ExecuteOutcome::Refused {
+            reason: "not_connected".to_string(),
+        },
+        // The gateway did the work but its receipt did not decode.
+        Err(CallError::BadResult { .. }) => ExecuteOutcome::Sent,
+        Err(_) => ExecuteOutcome::Refused {
+            reason: "not_sent".to_string(),
+        },
     }
 }
 

@@ -118,9 +118,11 @@ pub async fn switch_foreground(app: &mut AppState, target: RowKey) -> SwitchOutc
         inbound,
         describe,
         profile_name,
+        gateway_version,
         ..
     } = connection;
     let service = SessionService::with_client(&app.launch_id, link.client())
+        .with_gateway_version(gateway_version.as_deref())
         .with_reclaim_fence(link.reclaim_fence())
         .with_create_defaults(&profile_name, &describe.session_create.parameters);
     let opened = match service
@@ -193,9 +195,11 @@ pub async fn start_in_profile(
         inbound,
         describe,
         profile_name,
+        gateway_version,
         ..
     } = connection;
     let service = SessionService::with_client(&app.launch_id, link.client())
+        .with_gateway_version(gateway_version.as_deref())
         .with_reclaim_fence(link.reclaim_fence())
         .with_create_defaults(&profile_name, &describe.session_create.parameters);
     let request = super::launch::NewSession {

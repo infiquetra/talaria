@@ -129,7 +129,7 @@ impl BackgroundService {
                     },
                 })
             }
-            BackgroundEffect::Interrupt
+            BackgroundEffect::Interrupt { .. }
             | BackgroundEffect::InsertNotice { .. }
             | BackgroundEffect::Log { .. }
             | BackgroundEffect::InsertResult { .. }

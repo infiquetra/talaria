@@ -52,7 +52,9 @@ pub enum Event {
         /// Plain error text from the application.
         reason: String,
     },
-    /// Ask Hermes to stop the running turn. Seals nothing.
+    /// A person stopped the foreground turn and wants queued prompts to wait.
+    Stop,
+    /// Interrupt the running turn without holding the queue. Seals nothing.
     Interrupt,
     /// Hermes refused the interrupt. Clears the latch.
     InterruptFailed,

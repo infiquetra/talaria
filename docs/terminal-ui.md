@@ -127,6 +127,9 @@ second press and does interrupt; three or more very fast taps count as a held ke
 twice; and a keyboard repeat rate slower than a tenth of a second is not told apart from taps.
 After the two seconds the hint reads normally again and the next press starts over. Ctrl+C interrupts on one press. Closing a menu, list, selector or
 view with Esc, and the idle double Esc that opens rewind, work as before.
+On Hermes 1.0.0 or newer, stopping the foreground turn with the interrupt key, Ctrl+C or
+`/stop` holds queued prompts until you use Alt+Up then R, type `/queue resume`, or send
+a new message (the held prompts run first).
 A narrow terminal drops the interrupt hint first, then shortens the activity text (an armed hint
 shrinks to `Esc again` before it goes). The hint is
 also left out while the key would do something else (the focused menu bar, an open selector,

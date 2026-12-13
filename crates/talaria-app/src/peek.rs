@@ -760,6 +760,7 @@ impl PeekService {
             Effect::Interrupt {
                 session_id,
                 execution_generation,
+                ..
             } => Some((session_id, execution_generation)),
             _ => None,
         }) else {
