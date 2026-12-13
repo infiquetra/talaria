@@ -19,6 +19,7 @@ fn dir_row(profile: &str, session_id: &str, title: &str, origin: RowOrigin) -> D
         title: title.to_owned(),
         source: Some("tui".to_owned()),
         started_at: Some(NOW - 90.0),
+        details: None,
         message_count: 3,
         running: false,
         model: None,

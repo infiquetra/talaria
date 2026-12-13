@@ -9,7 +9,8 @@ use talaria_core::directory::rows::{
     DirectoryRow, RowKey, RowOrigin, format_age, short_model_text,
 };
 use talaria_core::directory::state::{
-    ExportDialog, LineEditor, PickerMode, PickerState, ProfileFilter, ProfileLoad, WaitingFor,
+    ExportDialog, FolderScope, LineEditor, PickerMode, PickerState, ProfileFilter, ProfileLoad,
+    WaitingFor,
 };
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
@@ -204,7 +205,8 @@ impl SessionPickerView {
         let layout = DirectoryLayout::new(state, area, banner_count, !rows.is_empty());
         let list = layout.list;
         let details = layout.details;
-        let columns = RowColumns::new(&rows, list.width);
+        let rich = state.folder_filter() || rows.iter().any(|row| row.details.is_some());
+        let columns = RowColumns::new(&rows, list.width, rich);
 
         draw_header(state, &rows, area, buf, theme);
         for (offset, banner) in banners.iter().take(2).enumerate() {
@@ -221,12 +223,17 @@ impl SessionPickerView {
 
         if let Some(search_row) = layout.search_row {
             let query = query_text(state);
-            let (label, style) = if matches!(state.mode(), PickerMode::Search) {
-                (format!(" Search  {query}{CARET}"), theme.row)
-            } else if !query.is_empty() {
-                (format!(" Search  {query}"), theme.row)
+            let prompt = if state.server_search() {
+                "Search titles and IDs"
             } else {
-                (" Search  Press / to filter".to_owned(), theme.dim)
+                "Search"
+            };
+            let (label, style) = if matches!(state.mode(), PickerMode::Search) {
+                (format!(" {prompt}  {query}{CARET}"), theme.row)
+            } else if !query.is_empty() {
+                (format!(" {prompt}  {query}"), theme.row)
+            } else {
+                (format!(" {prompt}  Press / to filter"), theme.dim)
             };
             let width = usize::from(area.width);
             buf.set_stringn(area.x, search_row, cut(&label, width), width, style);
@@ -379,6 +386,9 @@ impl DirectoryLayout {
 struct RowColumns {
     /// The profile column, when it is shown.
     profile: Option<usize>,
+    /// Folder and branch share a width so the title still fits in a split view.
+    location: Option<usize>,
+    rich: bool,
     /// The title column, always shown.
     title: usize,
     /// The model column, when it is shown.
@@ -389,7 +399,8 @@ struct RowColumns {
 
 impl RowColumns {
     /// The columns the width allows, and the width the title gets.
-    fn new(rows: &[&DirectoryRow], width: u16) -> Self {
+    fn new(rows: &[&DirectoryRow], width: u16, rich: bool) -> Self {
+        let location = (rich && width >= 64).then(|| usize::from(width / 6).min(18));
         let profile = if width >= PROFILE_MIN_WIDTH && profile_count(rows) > 1 {
             let widest = rows
                 .iter()
@@ -400,7 +411,7 @@ impl RowColumns {
         } else {
             None
         };
-        let model = if width >= MODEL_MIN_WIDTH {
+        let model = if width >= MODEL_MIN_WIDTH && (!rich || width >= 120) {
             let widest = rows
                 .iter()
                 .map(|row| columns(&sanitize(short_model_text(row.model.as_deref()))))
@@ -410,7 +421,8 @@ impl RowColumns {
         } else {
             None
         };
-        let messages = (width >= MESSAGE_MIN_WIDTH).then_some(MESSAGE_WIDTH);
+        let messages =
+            (width >= MESSAGE_MIN_WIDTH && (!rich || width >= 104)).then_some(MESSAGE_WIDTH);
         let others = profile.unwrap_or(0) + model.unwrap_or(0) + AGE_WIDTH + messages.unwrap_or(0);
         let shown = 2
             + usize::from(profile.is_some())
@@ -418,10 +430,12 @@ impl RowColumns {
             + usize::from(messages.is_some());
         let title = usize::from(width)
             .saturating_sub(6)
-            .saturating_sub(others)
+            .saturating_sub(others + 2 * location.map_or(0, |width| width + 2))
             .saturating_sub(2 * (shown - 1));
         Self {
             profile,
+            location,
+            rich,
             title,
             model,
             messages,
@@ -433,10 +447,17 @@ impl RowColumns {
         if let Some(width) = self.profile {
             cells.push(cut("Profile", width));
         }
+        if let Some(width) = self.location {
+            cells.push(cut("Folder", width));
+            cells.push(cut("Branch", width));
+        }
         if let Some(width) = self.model {
             cells.push(cut("Model", width));
         }
-        cells.push(pad_left("Started", AGE_WIDTH));
+        cells.push(pad_left(
+            if self.rich { "Active" } else { "Started" },
+            AGE_WIDTH,
+        ));
         if let Some(width) = self.messages {
             cells.push(pad_left("Messages", width));
         }
@@ -575,6 +596,23 @@ fn row_line(
     if let Some(width) = columns.profile {
         cells.push(Span::styled(cut(&row.key.profile, width), secondary));
     }
+    if let Some(width) = columns.location {
+        let details = row.details.as_deref();
+        let folder = details
+            .and_then(|info| info.cwd.as_deref().or(info.workspace.as_deref()))
+            .and_then(|path| path.rsplit(['/', '\\']).find(|part| !part.is_empty()))
+            .unwrap_or("—");
+        cells.push(Span::styled(cut(folder, width), secondary));
+        cells.push(Span::styled(
+            cut(
+                details
+                    .and_then(|info| info.git_branch.as_deref())
+                    .unwrap_or("—"),
+                width,
+            ),
+            secondary,
+        ));
+    }
     if let Some(width) = columns.model {
         cells.push(Span::styled(
             cut(short_model_text(row.model.as_deref()), width),
@@ -582,7 +620,7 @@ fn row_line(
         ));
     }
     cells.push(Span::styled(
-        pad_left(&format_age(row.started_at, now), AGE_WIDTH),
+        pad_left(&format_age(row.activity(), now), AGE_WIDTH),
         secondary,
     ));
     if let Some(width) = columns.messages {
@@ -603,7 +641,11 @@ fn row_line(
 
 fn session_title(row: &DirectoryRow) -> &str {
     if row.title.is_empty() {
-        UNTITLED
+        row.details
+            .as_deref()
+            .and_then(|info| info.preview.as_deref())
+            .filter(|text| !text.is_empty())
+            .unwrap_or(UNTITLED)
     } else {
         &row.title
     }
@@ -636,6 +678,30 @@ fn draw_details(
         theme.group,
     );
 
+    // Reserve the last lines before wrapping a long title, model or identifier.
+    let details = row.details.as_deref();
+    for (label, text) in [
+        (
+            "Last reply",
+            details.and_then(|info| info.last_reply.as_deref()),
+        ),
+        (
+            "First prompt",
+            details.and_then(|info| info.preview.as_deref()),
+        ),
+    ] {
+        if let Some(text) = text.filter(|text| !text.is_empty()) {
+            let label = format!("{label:<14}");
+            let available = usize::from(area.width).saturating_sub(columns(&label));
+            let line = Line::from(vec![
+                Span::styled(label, theme.dim),
+                Span::styled(cut(text, available), theme.row),
+            ]);
+            draw_detail_line(line, area, area.height - 1, buf);
+            area.height -= 1;
+        }
+    }
+
     let status = if foreground == Some(&row.key) {
         "Current session"
     } else if row.running {
@@ -646,7 +712,12 @@ fn draw_details(
             RowOrigin::Stored => "Earlier",
         }
     };
-    let age = format_age(row.started_at, now);
+    let age = format_age(row.activity(), now);
+    let age_label = if details.is_some_and(|info| info.last_active_at.is_some()) {
+        "Active"
+    } else {
+        "Started"
+    };
     let messages = row.message_count.to_string();
     let source = row
         .source
@@ -669,7 +740,7 @@ fn draw_details(
             ("Status", status),
             ("Model", model),
             ("Profile", row.key.profile.as_str()),
-            ("Started", &age),
+            (age_label, &age),
             ("Messages", &messages),
             ("Session ID", &row.key.session_id),
             ("Source", source),
@@ -712,12 +783,19 @@ fn draw_details(
             y += 1;
         }
         let profile = format!("{} · {status}", sanitize(&row.key.profile));
-        let source = format!("{} · {messages} messages · Started {age}", sanitize(source));
-        let fields = [
+        let source = format!(
+            "{} · {messages} messages · {age_label} {age}",
+            sanitize(source)
+        );
+        let mut fields = [
             ("Profile  ", profile.as_str()),
             ("Source  ", source.as_str()),
             ("Session ID  ", &row.key.session_id),
         ];
+        // Keep the identifier visible when previews leave only two lines.
+        if details.is_some() && area.height.saturating_sub(y) == 2 {
+            fields.swap(1, 2);
+        }
         for (offset, (label, value)) in (y..area.height).zip(fields) {
             let line = Line::from(vec![
                 Span::styled(label, theme.dim),
@@ -752,8 +830,16 @@ fn draw_header(
     theme: &PickerTheme,
 ) {
     let width = usize::from(area.width);
+    let scope = if state.folder_filter() {
+        match state.list_request().scope {
+            FolderScope::ThisFolder => " · this folder (→ all)",
+            FolderScope::AllFolders => " · all folders (← this folder)",
+        }
+    } else {
+        ""
+    };
     let left = format!(
-        " Sessions \u{b7} {} \u{b7} {} shown",
+        " Sessions \u{b7} {}{scope} \u{b7} {} shown",
         filter_text(state),
         rows.len()
     );

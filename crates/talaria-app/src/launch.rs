@@ -206,6 +206,13 @@ pub fn belongs(session_cwd: Option<&str>, workspace: &Path) -> Belongs {
 /// characters and bidirectional marks are removed from both values.
 #[must_use]
 pub fn exit_hint(session_id: &str, profile: &str) -> String {
+    let mut hint = resume_hint(session_id, profile);
+    hint.push_str("  talaria -c opens the newest session in this folder.\n");
+    hint
+}
+
+/// Print and background runs only name the exact session to resume.
+pub(crate) fn resume_hint(session_id: &str, profile: &str) -> String {
     // Printed after the terminal is restored, so nothing from the gateway may carry an escape
     // sequence or a control character into it.
     let session_id = plain(session_id);
@@ -457,14 +464,18 @@ mod tests {
     #[test]
     fn exit_hint_text() {
         let session = "local-session-1";
-        assert_eq!(
-            exit_hint(session, "default"),
-            format!("Resume this session with:\n  talaria --resume {session}\n")
-        );
-        assert_eq!(
-            exit_hint(session, "fixture"),
-            format!("Resume this session with:\n  talaria --resume {session} --profile fixture\n")
-        );
+        for (profile, suffix) in [("default", ""), ("fixture", " --profile fixture")] {
+            let hint = exit_hint(session, profile);
+            let command = format!("  talaria --resume {session}{suffix}");
+            assert_eq!(
+                hint.lines().collect::<Vec<_>>(),
+                [
+                    "Resume this session with:",
+                    &command,
+                    "  talaria -c opens the newest session in this folder.",
+                ]
+            );
+        }
     }
 
     #[test]

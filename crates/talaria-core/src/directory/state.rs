@@ -1,6 +1,6 @@
 //! The picker's state machine: modes, inputs and effects (#231).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use super::export::{ExportFormat, REDACT_BY_DEFAULT};
 use super::rows::{DirectoryRow, RowKey, RowOrigin, matches_folded, order};
@@ -122,6 +122,31 @@ pub enum ProfileFilter {
     One(String),
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FolderScope {
+    ThisFolder,
+    #[default]
+    AllFolders,
+}
+
+/// The filters for a listing and, when paging, the profile that owns the cursor.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ListRequest {
+    pub scope: FolderScope,
+    pub query: Option<String>,
+    pub page: Option<(String, String)>,
+}
+
+impl ListRequest {
+    /// Hermes rejects blank queries and limits a query to 200 characters.
+    pub fn server_query(&self) -> Option<&str> {
+        let text = self.query.as_deref()?;
+        let end = text.char_indices().nth(200).map_or(text.len(), |(i, _)| i);
+        let query = &text[..end];
+        (!query.trim().is_empty()).then_some(query)
+    }
+}
+
 /// The picker's state: the rows, the cursor, the mode and how each profile answered.
 pub struct PickerState {
     /// Every row the gateway has sent, live over stored, ordered.
@@ -132,14 +157,18 @@ pub struct PickerState {
     mode: PickerMode,
     /// The cursor, counted in visible rows.
     cursor: usize,
-    /// The search text.
-    query: String,
+    /// The current listing, including any page in flight.
+    request: ListRequest,
+    /// The side connection's capabilities, unknown until its handshake completes.
+    capabilities: Option<ListCapabilities>,
+    next_cursors: BTreeMap<String, String>,
     /// The profiles the gateway serves, in order.
     profiles: Vec<String>,
     /// The profile filter.
     filter: ProfileFilter,
-    /// The list generation the picker waits for.
+    /// The most recent request and the full listing to which its pages belong.
     generation: u64,
+    list_generation: u64,
     /// The notice line.
     notice: Option<String>,
     list_hint: Option<String>,
@@ -159,6 +188,12 @@ pub struct PickerState {
     save_folder: String,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct ListCapabilities {
+    pub picker: bool,
+    pub cursor: bool,
+}
+
 impl PickerState {
     /// A picker that has not opened yet.
     pub fn new() -> Self {
@@ -167,10 +202,13 @@ impl PickerState {
             visible: Vec::new(),
             mode: PickerMode::List,
             cursor: 0,
-            query: String::new(),
+            request: ListRequest::default(),
+            capabilities: None,
+            next_cursors: BTreeMap::new(),
             profiles: Vec::new(),
             filter: ProfileFilter::All,
             generation: 0,
+            list_generation: 0,
             notice: None,
             list_hint: None,
             unavailable: Vec::new(),
@@ -255,7 +293,24 @@ impl PickerState {
 
     /// The search text.
     pub fn query(&self) -> &str {
-        &self.query
+        self.request.query.as_deref().unwrap_or_default()
+    }
+
+    pub fn capabilities(&self) -> Option<ListCapabilities> {
+        self.capabilities
+    }
+
+    pub fn server_search(&self) -> bool {
+        self.capabilities.is_some_and(|caps| caps.cursor)
+    }
+
+    pub fn folder_filter(&self) -> bool {
+        self.capabilities.is_some_and(|caps| caps.picker)
+    }
+
+    /// The request to send when the picker emits a list effect.
+    pub fn list_request(&self) -> &ListRequest {
+        &self.request
     }
 
     /// How each profile and scope answered.
@@ -299,10 +354,145 @@ impl PickerState {
         }
     }
 
+    // A list reply can announce a newer listing without a separate Opened
+    // input. A page advances only the request generation, not the full list.
+    fn accepts_list_reply(&mut self, generation: u64) -> bool {
+        if generation > self.generation {
+            self.reset_listing(generation);
+        }
+        generation == self.list_generation
+    }
+
+    fn reset_listing(&mut self, generation: u64) {
+        self.generation = generation;
+        self.list_generation = generation;
+        self.request.page = None;
+        self.next_cursors.clear();
+        self.list_hint = None;
+        self.unavailable.clear();
+        self.loads.clear();
+        for profile in &self.profiles {
+            for origin in [RowOrigin::Live, RowOrigin::Stored] {
+                self.loads
+                    .insert((profile.clone(), origin), ProfileLoad::Pending);
+            }
+        }
+    }
+
+    fn begin_listing(&mut self, generation: u64) -> Vec<PickerEffect> {
+        self.reset_listing(generation);
+        vec![PickerEffect::List { generation }]
+    }
+
+    fn change_filter(&mut self) -> Vec<PickerEffect> {
+        self.rows.clear();
+        self.visible.clear();
+        self.cursor = 0;
+        self.begin_listing(self.generation + 1)
+    }
+
+    fn change_query(&mut self, query: String) -> Vec<PickerEffect> {
+        if self.query() == query {
+            return Vec::new();
+        }
+        self.request.query = (!query.is_empty()).then_some(query);
+        if self.server_search() {
+            return self.change_filter();
+        }
+        let held = self.held_key();
+        self.refresh_visible();
+        self.sync_cursor(held);
+        Vec::new()
+    }
+
+    fn change_scope(&mut self, scope: FolderScope) -> Vec<PickerEffect> {
+        if self.folder_filter() && self.request.scope != scope {
+            self.request.scope = scope;
+            return self.change_filter();
+        }
+        Vec::new()
+    }
+
+    fn next_page(&mut self) -> Vec<PickerEffect> {
+        if self.request.page.is_some() || self.next_cursors.is_empty() {
+            return Vec::new();
+        }
+        let Some(profile) = self.profiles.iter().find(|profile| {
+            self.filter_allows(profile) && self.next_cursors.contains_key(*profile)
+        }) else {
+            return Vec::new();
+        };
+        self.request.page = Some((profile.clone(), self.next_cursors[profile].clone()));
+        self.loads
+            .insert((profile.clone(), RowOrigin::Stored), ProfileLoad::Pending);
+        self.generation += 1;
+        vec![PickerEffect::List {
+            generation: self.generation,
+        }]
+    }
+
+    // A first page from another profile or a live list can still arrive
+    // while a later page is in flight. A filter change invalidates both.
+    fn current_page(&self, generation: u64, profile: &str) -> bool {
+        generation == self.generation
+            && self
+                .request
+                .page
+                .as_ref()
+                .is_some_and(|(owner, _)| owner == profile)
+    }
+
+    fn accept_rows(
+        &mut self,
+        profile: String,
+        origin: RowOrigin,
+        rows: Vec<DirectoryRow>,
+        skipped: usize,
+        append: bool,
+    ) {
+        let held = self.held_key();
+        self.loads
+            .insert((profile.clone(), origin), ProfileLoad::Loaded);
+        if !append {
+            self.rows
+                .retain(|row| !(row.key.profile == profile && row.origin == origin));
+        }
+        if skipped > 0 {
+            self.notice = Some(format!(
+                "{skipped} rows from Hermes could not be read and are not shown."
+            ));
+        } else if rows.len() == 100 && (origin == RowOrigin::Live || !self.server_search()) {
+            let scope = match origin {
+                RowOrigin::Live => "live",
+                RowOrigin::Stored => "earlier",
+            };
+            self.list_hint = Some(format!(
+                "{profile}: only the newest 100 {scope} sessions are listed."
+            ));
+        }
+        self.rows.extend(rows);
+        self.order_rows();
+        self.sync_cursor(held);
+    }
+
+    fn order_rows(&mut self) {
+        order(&mut self.rows);
+        // Live comes first in the ordering, regardless of reply order.
+        let mut seen = HashSet::new();
+        self.rows.retain(|row| seen.insert(row.key.clone()));
+        self.refresh_visible();
+    }
+
     /// Rebuild the list of the rows under the filter and query. The query is
     /// folded once, and each field is folded into the same buffer.
     fn refresh_visible(&mut self) {
-        let query = self.query.to_lowercase();
+        let server = self.server_search();
+        let query = if server {
+            self.request.server_query().unwrap_or_default()
+        } else {
+            self.query()
+        }
+        .to_lowercase();
         let mut buffer = String::new();
         let mut visible = std::mem::take(&mut self.visible);
         visible.clear();
@@ -310,7 +500,17 @@ impl PickerState {
             if !self.filter_allows(&row.key.profile) {
                 continue;
             }
-            if query.is_empty() || matches_folded(row, &query, &mut buffer) {
+            // Stored search results already matched on Hermes. The live list
+            // cannot take a query, so apply the same two fields here.
+            let matched = query.is_empty()
+                || if server {
+                    row.origin == RowOrigin::Stored
+                        || row.title.to_lowercase().contains(&query)
+                        || row.key.session_id.to_lowercase().contains(&query)
+                } else {
+                    matches_folded(row, &query, &mut buffer)
+                };
+            if matched {
                 visible.push(index);
             }
         }
@@ -376,6 +576,18 @@ pub enum PickerAction {
 /// One input to the picker.
 #[derive(Clone, Debug, PartialEq)]
 pub enum PickerInput {
+    Capabilities {
+        generation: u64,
+        picker: bool,
+        cursor: bool,
+    },
+    Page {
+        generation: u64,
+        profile: String,
+        rows: Vec<DirectoryRow>,
+        skipped: usize,
+        next_cursor: Option<String>,
+    },
     Opened {
         profiles: Vec<String>,
         foreground: Option<RowKey>,
@@ -448,6 +660,43 @@ pub enum PickerEffect {
 /// Apply one input. No input or output: the effects say what to do.
 pub fn update(state: &mut PickerState, input: PickerInput, page: usize) -> Vec<PickerEffect> {
     match input {
+        PickerInput::Capabilities {
+            generation,
+            picker,
+            cursor,
+        } => {
+            if generation == state.generation {
+                state.capabilities = Some(ListCapabilities { picker, cursor });
+                state.request.scope = if picker {
+                    FolderScope::ThisFolder
+                } else {
+                    FolderScope::AllFolders
+                };
+            }
+            Vec::new()
+        }
+        PickerInput::Page {
+            generation,
+            profile,
+            rows,
+            skipped,
+            next_cursor,
+        } => {
+            let append = state.current_page(generation, &profile);
+            if !state.server_search() || (!append && generation != state.list_generation) {
+                return Vec::new();
+            }
+            if append {
+                state.request.page = None;
+            }
+            if let Some(cursor) = next_cursor.filter(|cursor| !cursor.is_empty()) {
+                state.next_cursors.insert(profile.clone(), cursor);
+            } else {
+                state.next_cursors.remove(&profile);
+            }
+            state.accept_rows(profile, RowOrigin::Stored, rows, skipped, append);
+            Vec::new()
+        }
         PickerInput::Opened {
             profiles,
             foreground,
@@ -455,27 +704,16 @@ pub fn update(state: &mut PickerState, input: PickerInput, page: usize) -> Vec<P
             cached,
             generation,
         } => {
+            if generation < state.generation {
+                return Vec::new();
+            }
             state.profiles = profiles;
             state.foreground = foreground;
             state.scope_note = scope_note;
-            if generation > state.generation {
-                state.list_hint = None;
-            }
-            state.generation = generation;
             state.rows = cached;
-            state.loads.clear();
-            for profile in &state.profiles {
-                for origin in [RowOrigin::Live, RowOrigin::Stored] {
-                    state
-                        .loads
-                        .insert((profile.clone(), origin), ProfileLoad::Pending);
-                }
-            }
-            order(&mut state.rows);
-            // Refresh the rows without taking focus from a search already underway.
-            state.refresh_visible();
+            state.order_rows();
             state.cursor = 0;
-            vec![PickerEffect::List { generation }]
+            state.begin_listing(generation)
         }
         PickerInput::Listed {
             generation,
@@ -484,36 +722,9 @@ pub fn update(state: &mut PickerState, input: PickerInput, page: usize) -> Vec<P
             rows: listed,
             skipped,
         } => {
-            // A reply of an older generation is dropped; a newer one is the
-            // current list.
-            if generation < state.generation {
-                return Vec::new();
+            if state.accepts_list_reply(generation) {
+                state.accept_rows(profile, origin, listed, skipped, false);
             }
-            state.generation = generation;
-            let held = state.held_key();
-            state
-                .loads
-                .insert((profile.clone(), origin), ProfileLoad::Loaded);
-            state
-                .rows
-                .retain(|row| !(row.key.profile == profile && row.origin == origin));
-            state.rows.extend(listed.iter().cloned());
-            order(&mut state.rows);
-            if skipped > 0 {
-                state.notice = Some(format!(
-                    "{skipped} rows from Hermes could not be read and are not shown."
-                ));
-            } else if listed.len() == 100 {
-                let scope = match origin {
-                    RowOrigin::Live => "live",
-                    RowOrigin::Stored => "earlier",
-                };
-                state.list_hint = Some(format!(
-                    "{profile}: only the newest 100 {scope} sessions are listed."
-                ));
-            }
-            state.refresh_visible();
-            state.sync_cursor(held);
             Vec::new()
         }
         PickerInput::ListFailed {
@@ -522,10 +733,11 @@ pub fn update(state: &mut PickerState, input: PickerInput, page: usize) -> Vec<P
             origin,
             reason,
         } => {
-            if generation < state.generation {
+            if origin == RowOrigin::Stored && state.current_page(generation, &profile) {
+                state.request.page = None;
+            } else if !state.accepts_list_reply(generation) {
                 return Vec::new();
             }
-            state.generation = generation;
             state.loads.insert(
                 (profile.clone(), origin),
                 ProfileLoad::Failed {
@@ -568,29 +780,19 @@ pub fn update(state: &mut PickerState, input: PickerInput, page: usize) -> Vec<P
             Vec::new()
         }
         PickerInput::Text(character) => {
-            let held = state.held_key();
-            let mut searched = false;
             match &mut state.mode {
                 PickerMode::Search => {
-                    state.query.push(character);
-                    searched = true;
+                    return state.change_query(format!("{}{character}", state.query()));
                 }
                 PickerMode::Rename(editor) => editor.insert(character),
                 _ => {}
             }
-            if searched {
-                state.refresh_visible();
-                state.sync_cursor(held);
-            }
             Vec::new()
         }
         PickerInput::Paste(text) => {
-            let held = state.held_key();
-            let mut searched = false;
             match &mut state.mode {
                 PickerMode::Search => {
-                    state.query.push_str(&text);
-                    searched = true;
+                    return state.change_query(format!("{}{text}", state.query()));
                 }
                 PickerMode::Rename(editor) => {
                     for character in text.chars() {
@@ -599,53 +801,33 @@ pub fn update(state: &mut PickerState, input: PickerInput, page: usize) -> Vec<P
                 }
                 _ => {}
             }
-            if searched {
-                state.refresh_visible();
-                state.sync_cursor(held);
-            }
             Vec::new()
+        }
+        PickerInput::Backspace | PickerInput::Delete
+            if matches!(state.mode, PickerMode::Search) =>
+        {
+            let mut query = state.query().to_owned();
+            query.pop();
+            state.change_query(query)
         }
         PickerInput::Backspace => {
-            let held = state.held_key();
-            let mut searched = false;
+            if let PickerMode::Rename(editor) = &mut state.mode {
+                editor.backspace();
+            }
+            Vec::new()
+        }
+        PickerInput::Delete => Vec::new(),
+        PickerInput::Left | PickerInput::Right => {
+            let left = matches!(input, PickerInput::Left);
             match &mut state.mode {
-                PickerMode::Search => {
-                    state.query.pop();
-                    searched = true;
+                PickerMode::List | PickerMode::Search => {
+                    return state.change_scope(if left {
+                        FolderScope::ThisFolder
+                    } else {
+                        FolderScope::AllFolders
+                    });
                 }
-                PickerMode::Rename(editor) => editor.backspace(),
-                _ => {}
-            }
-            if searched {
-                state.refresh_visible();
-                state.sync_cursor(held);
-            }
-            Vec::new()
-        }
-        PickerInput::Delete => {
-            let held = state.held_key();
-            let mut searched = false;
-            if matches!(&state.mode, PickerMode::Search) {
-                state.query.pop();
-                searched = true;
-            }
-            if searched {
-                state.refresh_visible();
-                state.sync_cursor(held);
-            }
-            Vec::new()
-        }
-        PickerInput::Left => {
-            match &mut state.mode {
-                PickerMode::Search => {}
-                PickerMode::Rename(editor) => editor.left(),
-                _ => {}
-            }
-            Vec::new()
-        }
-        PickerInput::Right => {
-            match &mut state.mode {
-                PickerMode::Search => {}
+                PickerMode::Rename(editor) if left => editor.left(),
                 PickerMode::Rename(editor) => editor.right(),
                 _ => {}
             }
@@ -719,10 +901,7 @@ pub fn update(state: &mut PickerState, input: PickerInput, page: usize) -> Vec<P
         PickerInput::Escape => match state.mode.clone() {
             PickerMode::Search => {
                 state.mode = PickerMode::List;
-                state.query.clear();
-                state.refresh_visible();
-                state.sync_cursor(None);
-                Vec::new()
+                state.change_query(String::new())
             }
             PickerMode::Rename(_) => {
                 state.mode = PickerMode::List;
@@ -740,6 +919,20 @@ pub fn update(state: &mut PickerState, input: PickerInput, page: usize) -> Vec<P
 
 /// Apply one action to the picker.
 fn action_effect(state: &mut PickerState, action: PickerAction, page: usize) -> Vec<PickerEffect> {
+    if matches!(state.mode, PickerMode::Search | PickerMode::List) {
+        let down = match action {
+            PickerAction::Down => 1,
+            PickerAction::PageDown => page,
+            _ => 0,
+        };
+        if down > 0 && state.cursor.saturating_add(down) >= state.visible.len() {
+            let effects = state.next_page();
+            if !effects.is_empty() {
+                state.cursor = state.visible.len().saturating_sub(1);
+                return effects;
+            }
+        }
+    }
     match state.mode.clone() {
         PickerMode::Waiting(_) => Vec::new(),
         PickerMode::Search => {
@@ -829,9 +1022,7 @@ fn list_action(state: &mut PickerState, action: PickerAction, page: usize) -> Ve
         PickerAction::ProfileNext => cycle_profile(state, true),
         PickerAction::ProfilePrev => cycle_profile(state, false),
         PickerAction::Refresh => {
-            return vec![PickerEffect::List {
-                generation: state.generation,
-            }];
+            return state.begin_listing(state.generation + 1);
         }
         PickerAction::Close => {
             return vec![PickerEffect::Close];

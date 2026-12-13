@@ -1,6 +1,6 @@
 //! The directory service: listing, picker renames and exports (#231).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use hermes_client::CallOptions;
@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use talaria_core::directory::export::{ExportFormat, safe_file_name};
 use talaria_core::directory::fences::{seed_untracked, with_profile};
 use talaria_core::directory::rows::{DirectoryRow, RowKey, RowOrigin};
-use talaria_core::directory::state::PickerInput;
+use talaria_core::directory::state::{FolderScope, ListCapabilities, ListRequest, PickerInput};
 use talaria_core::mutation::{
     MutationLedger, MutationOutcome, MutationRequest, classify_error, classify_result,
 };
@@ -63,6 +63,7 @@ pub struct DirectoryService {
     only: Option<Vec<String>>,
     home: Option<PathBuf>,
     foreground_profile: Option<String>,
+    workspace: Option<(PathBuf, PathBuf)>,
 }
 
 /// The outcome of a rename call, whether the gateway answered or refused. A
@@ -91,6 +92,7 @@ impl DirectoryService {
             only: None,
             home: None,
             foreground_profile: None,
+            workspace: None,
         }
     }
 
@@ -125,14 +127,76 @@ impl DirectoryService {
         Ok(())
     }
 
-    /// List both scopes of every reachable profile. Returns the generation;
-    /// each reply arrives as a message. One task per profile and scope.
+    pub(crate) fn scope(&self) -> Option<&SideScope> {
+        self.connection.as_ref().map(SideConnection::scope)
+    }
+
+    pub(crate) fn list_capabilities(&self) -> ListCapabilities {
+        let supports = |name| {
+            self.connection
+                .as_ref()
+                .is_some_and(|side| side.supports(name))
+        };
+        ListCapabilities {
+            picker: supports("session-list-picker-v1"),
+            cursor: supports("session-list-cursor-v1"),
+        }
+    }
+
+    /// List both scopes of every reachable profile and return the generation.
+    /// Successful replies use `PickerInput::Listed` even when Hermes supports paging.
     pub fn start_list(&mut self, tx: tokio::sync::mpsc::Sender<AppMessage>) -> u64 {
         self.generation += 1;
-        let generation = self.generation;
+        self.start_lists(tx, self.generation, &ListRequest::default(), None, false);
+        self.generation
+    }
+
+    /// List for the picker generation that requested the rows.
+    pub async fn start_list_with(
+        &mut self,
+        tx: tokio::sync::mpsc::Sender<AppMessage>,
+        generation: u64,
+        request: &ListRequest,
+        folder: &Path,
+    ) {
+        // Resolve once per launch folder. A search keystroke must not start another git.
+        let workspace =
+            if self.list_capabilities().picker && request.scope == FolderScope::ThisFolder {
+                if self
+                    .workspace
+                    .as_ref()
+                    .is_none_or(|(path, _)| path != folder)
+                {
+                    let path = folder.to_owned();
+                    let key = tokio::task::spawn_blocking(move || {
+                        let top = crate::connection::find_git_toplevel(&path);
+                        crate::launch::workspace_key(&path, top.as_deref())
+                    })
+                    .await
+                    .unwrap_or_else(|_| folder.to_owned());
+                    self.workspace = Some((folder.to_owned(), key));
+                }
+                self.workspace
+                    .as_ref()
+                    .map(|(_, key)| key.to_string_lossy())
+            } else {
+                None
+            };
+        self.start_lists(tx, generation, request, workspace.as_deref(), true);
+    }
+
+    fn start_lists(
+        &self,
+        tx: tokio::sync::mpsc::Sender<AppMessage>,
+        generation: u64,
+        request: &ListRequest,
+        workspace: Option<&str>,
+        paged_replies: bool,
+    ) {
         let Some(connection) = self.connection.as_ref() else {
-            return generation;
+            return;
         };
+        let caps = self.list_capabilities();
         // A host-scoped connection names the profile on every call; a
         // profile-only one already knows its profile, so it sends no `profile`.
         let (profiles, name_profile) = match connection.scope() {
@@ -147,19 +211,44 @@ impl DirectoryService {
             None => profiles,
         };
         for profile in profiles {
+            if let Some((owner, _)) = &request.page
+                && (owner != &profile || !caps.cursor)
+            {
+                continue;
+            }
             for origin in [RowOrigin::Live, RowOrigin::Stored] {
+                if request.page.is_some() && origin == RowOrigin::Live {
+                    continue;
+                }
+                let scope = match origin {
+                    RowOrigin::Live => "live",
+                    RowOrigin::Stored => "stored",
+                };
+                // CanonicalListParams serializes even a false picker flag.
+                // Older gateways reject the presence of the key itself.
+                let mut params = json!({"scope": scope, "limit": 100});
+                if name_profile {
+                    params["profile"] = json!(profile);
+                }
+                if caps.picker {
+                    params["picker"] = json!(true);
+                    if let Some(workspace) = workspace {
+                        params["workspace"] = json!(workspace);
+                    }
+                }
+                let paged = caps.cursor && origin == RowOrigin::Stored;
+                if paged {
+                    if let Some(query) = request.server_query() {
+                        params["query"] = json!(query);
+                    }
+                    if let Some((_, cursor)) = &request.page {
+                        params["cursor"] = json!(cursor);
+                    }
+                }
                 let client = connection.client().clone();
                 let tx = tx.clone();
                 let profile = profile.clone();
                 tokio::spawn(async move {
-                    let scope = match origin {
-                        RowOrigin::Live => "live",
-                        RowOrigin::Stored => "stored",
-                    };
-                    let mut params = json!({"scope": scope, "limit": 100});
-                    if name_profile {
-                        params["profile"] = json!(profile);
-                    }
                     let input = match client
                         .call_raw(
                             "session.list",
@@ -173,18 +262,28 @@ impl DirectoryService {
                         Ok(value) => {
                             let mut rows = Vec::new();
                             let mut skipped = 0;
-                            for row in value["sessions"].as_array().cloned().unwrap_or_default() {
-                                match DirectoryRow::from_list_row(&profile, origin, &row) {
+                            for row in value["sessions"].as_array().into_iter().flatten() {
+                                match DirectoryRow::from_list_row(&profile, origin, row) {
                                     Some(row) => rows.push(row),
                                     None => skipped += 1,
                                 }
                             }
-                            PickerInput::Listed {
-                                generation,
-                                profile,
-                                origin,
-                                rows,
-                                skipped,
+                            if paged_replies && paged {
+                                PickerInput::Page {
+                                    generation,
+                                    profile,
+                                    rows,
+                                    skipped,
+                                    next_cursor: value["next_cursor"].as_str().map(str::to_owned),
+                                }
+                            } else {
+                                PickerInput::Listed {
+                                    generation,
+                                    profile,
+                                    origin,
+                                    rows,
+                                    skipped,
+                                }
                             }
                         }
                         Err(error) => PickerInput::ListFailed {
@@ -198,7 +297,6 @@ impl DirectoryService {
                 });
             }
         }
-        generation
     }
 
     /// The profile a call names: only a host-scoped connection names one.

@@ -2,6 +2,14 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-12 — The session list must use the capabilities of the connection that sends it
+
+**Evidence.** The session picker tests in `crates/talaria-app/tests/integration/directory_wire.rs` exercise all four capability combinations on both host and profile connections. The screen test `picker_search_reaches_the_next_stored_list` in `crates/talaria-app/tests/integration/session_flow.rs` advertises search only after the foreground connection opens. The generated list parameters in `crates/hermes-contract/src/generated/schemas.rs:2667` serialize the picker flag even when it is false.
+
+**Mechanism.** The picker negotiates its own connection and may fall back to a single profile. Its handshake tells Talaria independently whether to request richer rows and whether to search stored sessions. Building the parameters in `DirectoryService::start_lists` lets Talaria omit unsupported keys entirely. Only the stored list for the profile that returned a cursor can use it, and a filter change invalidates that cursor.
+
+**Generalizable rule.** Check each optional parameter against the connection and operation that will carry it. Test the complete request so an unwanted key cannot pass unnoticed.
+
 ## 2026-12-12 — A paste can still suppress Enter after the text appears
 
 **Evidence.** The [composer tests](../../crates/talaria-tui/tests/integration/composer_paste.rs)

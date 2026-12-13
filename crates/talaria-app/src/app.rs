@@ -10631,8 +10631,10 @@ fn picker_input(state: &mut AppState, input: PickerInput) -> Vec<AppEffect> {
     if let PickerInput::Opened {
         profiles,
         scope_note,
+        generation,
         ..
     } = &input
+        && *generation >= state.picker_generation
     {
         // The scope the side connection reported is kept, so the next opening of the
         // picker knows which profiles it may reach.
@@ -10647,6 +10649,7 @@ fn picker_input(state: &mut AppState, input: PickerInput) -> Vec<AppEffect> {
     for effect in produced {
         match effect {
             PickerEffect::List { generation } => {
+                state.picker_generation = generation;
                 effects.push(AppEffect::ListSessions { generation });
             }
             PickerEffect::Open(key) => {
@@ -17250,7 +17253,7 @@ async fn side_service<'a>(
     profile: &str,
 ) -> Result<MutexGuard<'a, DirectoryService>, String> {
     let mut service = side.lock().await;
-    if !side_open.load(Ordering::SeqCst) {
+    if !side_open.load(Ordering::SeqCst) || service.scope().is_none() {
         service
             .open(home, profile)
             .await
@@ -19847,35 +19850,46 @@ fn apply<S: Screen>(
                 let home = state.hermes_home.clone();
                 let profile = state.profile.clone();
                 let foreground = foreground_row(state);
+                let folder = state.launch_folder.clone();
+                let request = state.picker.as_ref().and_then(|picker| {
+                    picker.capabilities().map(|_| picker.list_request().clone())
+                });
                 // The overlay has to be on screen before the first list frame reaches
                 // the gateway, so the listing waits for the next frame.
                 executor.defer(move || {
                     tokio::spawn(async move {
-                        let mut service = side.lock().await;
-                        if !side_open.load(Ordering::SeqCst) {
-                            // The first listing opens the side connection; its scope tells the
-                            // picker which profiles it may reach.
-                            match service.open(&home, &profile).await {
-                                Ok(scope) => {
-                                    side_open.store(true, Ordering::SeqCst);
-                                    let (profiles, scope_note) = scope_parts(&scope);
-                                    let _ = sender.send(AppMessage::Picker(PickerInput::Opened {
-                                        profiles,
-                                        foreground,
-                                        scope_note,
-                                        cached: Vec::new(),
+                        let mut service = match side_service(&side, &side_open, &home, &profile)
+                            .await
+                        {
+                            Ok(service) => service,
+                            Err(reason) => {
+                                let _ = sender
+                                    .send(AppMessage::Picker(PickerInput::SideFailed { reason }));
+                                return;
+                            }
+                        };
+                        let Some(request) = request else {
+                            // Install the handshake before Opened emits the first list.
+                            // A search typed while connecting is already in the picker.
+                            if let Some(scope) = service.scope() {
+                                let (profiles, scope_note) = scope_parts(scope);
+                                let caps = service.list_capabilities();
+                                let _ =
+                                    sender.send(AppMessage::Picker(PickerInput::Capabilities {
                                         generation,
+                                        picker: caps.picker,
+                                        cursor: caps.cursor,
                                     }));
-                                }
-                                Err(error) => {
-                                    let _ =
-                                        sender.send(AppMessage::Picker(PickerInput::SideFailed {
-                                            reason: error.phrase().to_owned(),
-                                        }));
-                                }
+                                let _ = sender.send(AppMessage::Picker(PickerInput::Opened {
+                                    profiles,
+                                    foreground,
+                                    scope_note,
+                                    cached: Vec::new(),
+                                    generation,
+                                }));
                             }
                             return;
-                        }
+                        };
                         // The listing runs in its own tasks, so a slow profile never holds
                         // the loop.
                         let (tx, mut rx) = mpsc::channel(64);
@@ -19887,7 +19901,9 @@ fn apply<S: Screen>(
                                 }
                             }
                         });
-                        service.start_list(tx);
+                        service
+                            .start_list_with(tx, generation, &request, &folder)
+                            .await;
                     });
                 });
             }

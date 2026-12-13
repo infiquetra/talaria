@@ -2621,6 +2621,8 @@ struct SessionSide {
     replay_epoch: String,
     behaviors: HashMap<String, VecDeque<Behavior>>,
     defaults: HashMap<String, Behavior>,
+    list_capabilities: Vec<String>,
+    list_next_cursor: Option<String>,
     list_rows: HashMap<String, Vec<Value>>,
     list_errors: HashMap<String, String>,
     list_profile_rows: HashMap<(String, String), Vec<Value>>,
@@ -2748,6 +2750,8 @@ impl SessionSide {
             replay_epoch: "id-0002".to_owned(),
             behaviors: HashMap::new(),
             defaults: HashMap::new(),
+            list_capabilities: Vec::new(),
+            list_next_cursor: None,
             list_rows: HashMap::new(),
             list_errors: HashMap::new(),
             list_profile_rows: HashMap::new(),
@@ -2981,7 +2985,18 @@ fn client_shape(method: &str, params: &Value) -> (Vec<&'static str>, Vec<&'stati
             vec!["latest", "workspace", "display_projection"],
         ),
         "session.resume" => (vec!["session_id"], vec!["session_id", "display_projection"]),
-        "session.list" => (vec!["scope", "limit"], vec!["profile", "scope", "limit"]),
+        "session.list" => (
+            vec!["scope", "limit"],
+            vec![
+                "profile",
+                "scope",
+                "limit",
+                "picker",
+                "workspace",
+                "query",
+                "cursor",
+            ],
+        ),
         // Hermes: gateway/session_mutations.py L142-L148. The workspace move always carries a
         // generation; other operations may omit it. A host-scoped connection also names the
         // profile, which the gateway accepts and removes before validation.
@@ -4428,6 +4443,10 @@ fn describe_result(state: &State) -> Value {
             "parameters": parameters,
         },
     });
+    result["capabilities"]
+        .as_array_mut()
+        .unwrap()
+        .extend(state.sess.list_capabilities.iter().map(|name| json!(name)));
     // A skin only when a test registered one, so earlier tests see no change.
     if !state.sess.skin_catalog.is_empty() {
         result["skin"] = state
@@ -4697,7 +4716,17 @@ fn handle_list(state: &State, params: &Value) -> Result<Value, String> {
         .or_else(|| state.sess.list_rows.get(scope))
         .map(|rows| rows.iter().take(limit).cloned().collect())
         .unwrap_or_default();
-    Ok(json!({"sessions": rows, "scope": scope}))
+    let mut result = json!({"sessions": rows, "scope": scope});
+    if scope == "stored"
+        && state
+            .sess
+            .list_capabilities
+            .iter()
+            .any(|cap| cap == "session-list-cursor-v1")
+    {
+        result["next_cursor"] = json!(state.sess.list_next_cursor);
+    }
+    Ok(result)
 }
 
 fn handle_detach(state: &mut State, params: &Value) -> Value {
@@ -5083,6 +5112,16 @@ impl MockGateway {
     /// While on, `session.resume` with `latest` answers `not_found`.
     pub fn set_latest_missing(&self, missing: bool) {
         lock(&self.shared).sess.latest_missing = missing;
+    }
+
+    /// Advertise list extensions at handshake only, independently of discovery.
+    pub fn set_list_capabilities(&self, capabilities: &[&str]) {
+        lock(&self.shared).sess.list_capabilities =
+            capabilities.iter().map(|cap| cap.to_string()).collect();
+    }
+
+    pub fn set_list_next_cursor(&self, cursor: Option<&str>) {
+        lock(&self.shared).sess.list_next_cursor = cursor.map(str::to_owned);
     }
 
     /// The rows `session.list` answers for `live` or `stored`. Build them with [`list_row`].

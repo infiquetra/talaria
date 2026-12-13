@@ -298,12 +298,13 @@ fn quit_restores_terminal_and_prints_resume_hint() {
     );
     assert_restored(&screen);
     let lines = non_empty_lines(&screen.text);
-    assert!(lines.len() >= 2, "{}", screen.text);
+    assert!(lines.len() >= 3, "{}", screen.text);
     assert_eq!(
-        lines[lines.len() - 2..],
+        lines[lines.len() - 3..],
         [
             "Resume this session with:",
-            "  talaria --resume stored-1 --profile fixture"
+            "  talaria --resume stored-1 --profile fixture",
+            "  talaria -c opens the newest session in this folder.",
         ],
         "{}",
         screen.text

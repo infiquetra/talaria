@@ -22,6 +22,7 @@ fn row(profile: &str, id: &str, title: &str, origin: RowOrigin) -> DirectoryRow 
         title: title.to_owned(),
         source: Some("tui".to_owned()),
         started_at: Some(1_792_700_000.0),
+        details: None,
         message_count: 1,
         running: false,
         model: Some("minimax-m3.1-flash".to_owned()),
@@ -52,6 +53,279 @@ fn listed(
         rows,
         skipped: 0,
     }
+}
+
+fn connected(picker: bool, cursor: bool) -> PickerState {
+    let mut state = PickerState::new();
+    update(
+        &mut state,
+        PickerInput::Opened {
+            profiles: vec!["fixture".into()],
+            foreground: None,
+            scope_note: None,
+            cached: vec![],
+            generation: 1,
+        },
+        PAGE,
+    );
+    update(
+        &mut state,
+        PickerInput::Capabilities {
+            generation: 1,
+            picker,
+            cursor,
+        },
+        PAGE,
+    );
+    state
+}
+
+fn stored_page(generation: u64, ids: &[&str], next: Option<&str>) -> PickerInput {
+    PickerInput::Page {
+        generation,
+        profile: "fixture".into(),
+        rows: ids
+            .iter()
+            .map(|id| row("fixture", id, id, RowOrigin::Stored))
+            .collect(),
+        skipped: 0,
+        next_cursor: next.map(str::to_owned),
+    }
+}
+
+#[test]
+fn search_and_folder_changes_replace_rows_and_drop_late_replies() {
+    use talaria_core::directory::state::FolderScope;
+    let mut state = connected(true, true);
+    assert_eq!(state.list_request().scope, FolderScope::ThisFolder);
+    update(&mut state, stored_page(1, &["initial"], Some("old")), PAGE);
+    update(&mut state, PickerInput::Action(PickerAction::Search), PAGE);
+    assert_eq!(
+        update(&mut state, PickerInput::Text('q'), PAGE),
+        [PickerEffect::List { generation: 2 }]
+    );
+    assert_eq!(state.list_request().query.as_deref(), Some("q"));
+    assert!(state.list_request().page.is_none());
+    update(
+        &mut state,
+        stored_page(2, &["query"], Some("filtered")),
+        PAGE,
+    );
+    assert_eq!(state.selected().unwrap().title, "query");
+    assert_eq!(
+        update(&mut state, PickerInput::Right, PAGE),
+        [PickerEffect::List { generation: 3 }]
+    );
+    assert_eq!(state.list_request().scope, FolderScope::AllFolders);
+    assert_eq!(state.list_request().query.as_deref(), Some("q"));
+    update(&mut state, stored_page(3, &["query-wide"], None), PAGE);
+    update(
+        &mut state,
+        stored_page(2, &["query-stale"], Some("stale")),
+        PAGE,
+    );
+    update(
+        &mut state,
+        listed(
+            2,
+            "fixture",
+            RowOrigin::Live,
+            vec![row("fixture", "q", "q", RowOrigin::Live)],
+        ),
+        PAGE,
+    );
+    assert_eq!(state.visible_rows().len(), 1);
+    assert_eq!(state.selected().unwrap().title, "query-wide");
+    assert_eq!(
+        update(&mut state, PickerInput::Escape, PAGE),
+        [PickerEffect::List { generation: 4 }]
+    );
+    assert_eq!(state.list_request().query, None);
+    update(&mut state, stored_page(4, &["initial"], None), PAGE);
+    assert_eq!(state.selected().unwrap().title, "initial");
+    assert_eq!(
+        update(&mut state, PickerInput::Left, PAGE),
+        [PickerEffect::List { generation: 5 }]
+    );
+    assert_eq!(state.list_request().scope, FolderScope::ThisFolder);
+}
+
+#[test]
+fn cursor_pages_append_once_and_stop_after_null() {
+    let mut state = connected(false, true);
+    update(
+        &mut state,
+        listed(1, "fixture", RowOrigin::Live, vec![]),
+        PAGE,
+    );
+    update(&mut state, stored_page(1, &["a"], Some("page two")), PAGE);
+    let down = PickerInput::Action(PickerAction::Down);
+    assert_eq!(
+        update(&mut state, down.clone(), PAGE),
+        [PickerEffect::List { generation: 2 }]
+    );
+    assert_eq!(
+        state.list_request().page,
+        Some(("fixture".into(), "page two".into()))
+    );
+    assert!(update(&mut state, down.clone(), PAGE).is_empty());
+    update(&mut state, stored_page(2, &["a", "b", "b"], None), PAGE);
+    assert_eq!(
+        state
+            .visible_rows()
+            .iter()
+            .map(|row| row.title.as_str())
+            .collect::<Vec<_>>(),
+        ["a", "b"]
+    );
+    assert!(state.list_request().page.is_none());
+    for _ in 0..10 {
+        assert!(update(&mut state, down.clone(), PAGE).is_empty());
+        assert!(
+            update(
+                &mut state,
+                PickerInput::Action(PickerAction::PageDown),
+                PAGE
+            )
+            .is_empty()
+        );
+    }
+}
+
+#[test]
+fn paging_does_not_wait_for_or_discard_a_slow_live_list() {
+    let mut state = connected(false, true);
+    update(&mut state, stored_page(1, &["a"], Some("next")), PAGE);
+    let down = PickerInput::Action(PickerAction::Down);
+    assert_eq!(
+        update(&mut state, down, PAGE),
+        [PickerEffect::List { generation: 2 }]
+    );
+    let live = row("fixture", "live", "Live", RowOrigin::Live);
+    update(
+        &mut state,
+        listed(1, "fixture", RowOrigin::Live, vec![live]),
+        PAGE,
+    );
+    update(&mut state, stored_page(2, &["b"], None), PAGE);
+    assert_eq!(state.visible_rows().len(), 3);
+    assert!(state.pending_profile().is_none());
+}
+
+#[test]
+fn cached_rows_prefer_live_sessions_too() {
+    let mut state = PickerState::new();
+    let cached = [RowOrigin::Stored, RowOrigin::Live]
+        .into_iter()
+        .map(|origin| row("fixture", "same", "Title", origin))
+        .collect();
+    update(&mut state, opened(1, cached), PAGE);
+    assert_eq!(state.visible_rows().len(), 1);
+    assert_eq!(state.selected().unwrap().origin, RowOrigin::Live);
+}
+
+#[test]
+fn local_filter_and_scope_stay_unchanged_without_extensions() {
+    use talaria_core::directory::state::FolderScope;
+    let mut state = connected(false, false);
+    assert_eq!(state.list_request().scope, FolderScope::AllFolders);
+    assert!(update(&mut state, PickerInput::Left, PAGE).is_empty());
+    update(
+        &mut state,
+        listed(
+            1,
+            "fixture",
+            RowOrigin::Live,
+            vec![row("fixture", "a", "Alpha", RowOrigin::Live)],
+        ),
+        PAGE,
+    );
+    update(&mut state, PickerInput::Action(PickerAction::Search), PAGE);
+    assert!(update(&mut state, PickerInput::Text('z'), PAGE).is_empty());
+    assert!(state.visible_rows().is_empty());
+    assert!(update(&mut state, PickerInput::Backspace, PAGE).is_empty());
+    assert_eq!(state.selected().unwrap().title, "Alpha");
+}
+
+#[test]
+fn paging_uses_the_filtered_profiles_cursor_and_preserves_other_profiles() {
+    let mut state = PickerState::new();
+    update(&mut state, opened(1, vec![]), PAGE);
+    update(
+        &mut state,
+        PickerInput::Capabilities {
+            generation: 1,
+            picker: false,
+            cursor: true,
+        },
+        PAGE,
+    );
+    for profile in ["fixture", "default"] {
+        update(
+            &mut state,
+            listed(1, profile, RowOrigin::Live, vec![]),
+            PAGE,
+        );
+        update(
+            &mut state,
+            PickerInput::Page {
+                generation: 1,
+                profile: profile.into(),
+                rows: vec![row(profile, "same", "Same", RowOrigin::Stored)],
+                skipped: 0,
+                next_cursor: Some(format!("{profile}-next")),
+            },
+            PAGE,
+        );
+    }
+    update(
+        &mut state,
+        PickerInput::Action(PickerAction::ProfilePrev),
+        PAGE,
+    );
+    let more = PickerInput::Action(PickerAction::PageDown);
+    assert_eq!(
+        update(&mut state, more.clone(), PAGE),
+        [PickerEffect::List { generation: 2 }]
+    );
+    assert_eq!(
+        state.list_request().page,
+        Some(("fixture".into(), "fixture-next".into()))
+    );
+    update(&mut state, stored_page(2, &["more"], None), PAGE);
+    update(
+        &mut state,
+        PickerInput::Action(PickerAction::ProfileNext),
+        PAGE,
+    );
+    assert_eq!(state.selected().unwrap().key, key("default", "same"));
+    assert_eq!(
+        update(&mut state, more, PAGE),
+        [PickerEffect::List { generation: 3 }]
+    );
+    assert_eq!(
+        state.list_request().page,
+        Some(("default".into(), "default-next".into()))
+    );
+}
+
+#[test]
+fn live_and_stored_duplicates_show_once_per_profile_in_either_order() {
+    let mut state = PickerState::new();
+    update(&mut state, opened(1, vec![]), PAGE);
+    for (profile, origins) in [
+        ("default", [RowOrigin::Live, RowOrigin::Stored]),
+        ("fixture", [RowOrigin::Stored, RowOrigin::Live]),
+    ] {
+        for origin in origins {
+            let session = row(profile, "same", "One session", origin);
+            update(&mut state, listed(1, profile, origin, vec![session]), PAGE);
+        }
+    }
+    let rows = state.visible_rows();
+    assert_eq!(rows.len(), 2);
+    assert_ne!(rows[0].key.profile, rows[1].key.profile);
+    assert!(rows.iter().all(|row| row.origin == RowOrigin::Live));
 }
 
 #[test]

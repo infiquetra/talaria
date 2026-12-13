@@ -178,6 +178,8 @@ Typing `/` in the composer opens the slash command palette under the composer. A
 | Picker refresh | Ctrl+R | Refresh the view. | `picker_refresh` |
 | Picker close | Q | Close this view. | `picker_close` |
 
+When Hermes supports folder filtering, Right shows all folders and Left returns to this folder. These keys are fixed in the list and search views. With paging available, Down or PageDown past the last row loads the next page.
+
 ## Session picker export keys
 
 | Action | Default keys | What it does | Config name |
