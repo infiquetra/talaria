@@ -79,6 +79,219 @@ fn effects_of(state: &mut FleetViewState, input: FleetViewInput) -> Vec<FleetVie
     update(state, input, 4)
 }
 
+mod triage {
+    use super::*;
+    use talaria_core::fleet::{NeedDetail, NeedId, NeedItem, NeedSlot, NeedSummary};
+    use talaria_core::fleet_view::Focus;
+
+    fn need(session: &str, seq: u64) -> NeedItem {
+        NeedItem {
+            id: NeedId {
+                key: key("fixture", session),
+                slot: NeedSlot::Prompt(format!("p-{seq}")),
+            },
+            seq,
+            since: NOW - 60.0,
+            detail: NeedDetail::Known(NeedSummary::Approval {
+                command: "echo ready".into(),
+                description: String::new(),
+            }),
+            choices: vec!["once".into(), "deny".into()],
+            execution_generation: Some(7),
+            timeout_s: None,
+            exact: true,
+            foreground: false,
+            external_options: vec![],
+        }
+    }
+
+    fn pending(queue: &[NeedItem], version: u64) -> FleetViewInput {
+        let mut rows: Vec<FleetRow> = Vec::new();
+        for need in queue.iter().rev() {
+            let key = &need.id.key;
+            if !rows.iter().any(|r| &r.key == key) {
+                let mut r = row(
+                    &key.profile,
+                    &key.session_id,
+                    &key.session_id,
+                    RowState::NeedsYou,
+                );
+                r.foreground = need.foreground;
+                rows.push(r);
+            }
+        }
+        FleetViewInput::Snapshot {
+            version,
+            rows,
+            queue: queue.to_vec(),
+            profiles: vec![("fixture".into(), ProfileStatus::Listed { truncated: false })],
+            scope_note: None,
+            link_note: None,
+        }
+    }
+
+    fn begin(queue: &[NeedItem]) -> FleetViewState {
+        let foreground = queue
+            .iter()
+            .find(|item| item.foreground)
+            .map(|item| item.id.key.clone());
+        let mut state = FleetViewState::new(foreground, NOW);
+        effects_of(&mut state, pending(queue, 1));
+        effects_of(&mut state, FleetViewInput::Action(FleetAction::Answer));
+        state
+    }
+
+    fn ready(item: &NeedItem) -> FleetViewInput {
+        FleetViewInput::Peek {
+            key: item.id.key.clone(),
+            status: PeekStatus::Open {
+                has_open_prompt: true,
+                running: true,
+            },
+        }
+    }
+
+    fn assert_waiting(state: &FleetViewState, item: &NeedItem) {
+        assert_eq!(state.focus(), &Focus::List);
+        assert_eq!(state.peek(), Some((&item.id.key, &PeekStatus::Opening)));
+    }
+
+    #[test]
+    fn same_row_needs_a_new_peek_for_the_second_prompt() {
+        let queue = [need("same", 1), need("same", 2)];
+        let mut state = begin(&queue);
+        effects_of(&mut state, ready(&queue[0]));
+        assert_eq!(state.focus(), &Focus::Answer);
+        let effects = effects_of(&mut state, FleetViewInput::AnswerFocusEnded);
+        assert!(effects.contains(&FleetViewEffect::OpenPeek(queue[1].id.key.clone())));
+        assert_waiting(&state, &queue[1]);
+        effects_of(&mut state, pending(&queue[1..], 2));
+        assert_waiting(&state, &queue[1]);
+        effects_of(&mut state, ready(&queue[1]));
+        assert_eq!(state.focus(), &Focus::Answer);
+        assert_eq!(
+            state.voice_target().unwrap().need.as_ref(),
+            Some(&queue[1].id)
+        );
+    }
+
+    #[test]
+    fn skip_works_while_opening_after_a_failure_and_in_answer_focus() {
+        let queue = [need("a", 1), need("b", 2), need("c", 3), need("d", 4)];
+        let mut state = begin(&queue);
+        let skip = FleetViewInput::Action(FleetAction::PageDown);
+        effects_of(&mut state, skip.clone());
+        assert_waiting(&state, &queue[1]);
+        effects_of(
+            &mut state,
+            FleetViewInput::Peek {
+                key: queue[1].id.key.clone(),
+                status: PeekStatus::Failed {
+                    text: "offline".into(),
+                },
+            },
+        );
+        effects_of(&mut state, skip.clone());
+        assert_waiting(&state, &queue[2]);
+        effects_of(&mut state, ready(&queue[2]));
+        assert_eq!(state.focus(), &Focus::Answer);
+        effects_of(&mut state, skip);
+        effects_of(&mut state, pending(&queue, 2));
+        assert_waiting(&state, &queue[3]);
+        effects_of(&mut state, ready(&queue[3]));
+        effects_of(&mut state, FleetViewInput::AnswerFocusEnded);
+        assert_eq!(state.focus(), &Focus::List);
+        assert!(state.peek().is_none(), "skipped requests stay skipped");
+    }
+
+    #[test]
+    fn escape_exits_the_pass_and_late_peeks_cannot_rearm_it() {
+        let queue = [need("first", 1), need("second", 2)];
+        let mut state = begin(&queue);
+        effects_of(&mut state, ready(&queue[0]));
+        assert_eq!(state.focus(), &Focus::Answer);
+        let effects = effects_of(&mut state, FleetViewInput::Escape);
+        assert!(!effects.contains(&FleetViewEffect::Close));
+        for item in &queue {
+            let late = effects_of(&mut state, ready(item));
+            assert!(!late.contains(&FleetViewEffect::FocusAnswer));
+            assert_eq!(state.focus(), &Focus::List);
+        }
+    }
+
+    #[test]
+    fn foreground_and_inexact_requests_cannot_take_answer_focus() {
+        let mut front = need("front", 1);
+        front.foreground = true;
+        for (exact, generation, slot) in [
+            (false, None, NeedSlot::Waiting),
+            (true, None, NeedSlot::Prompt("p-2".into())),
+            (false, Some(7), NeedSlot::Prompt("p-2".into())),
+        ] {
+            let mut waiting = need("waiting", 2);
+            waiting.id.slot = slot;
+            waiting.execution_generation = generation;
+            waiting.exact = exact;
+            waiting.detail = NeedDetail::Waiting;
+            let queue = [front.clone(), waiting, need("last", 3)];
+            let mut state = begin(&queue);
+            assert_eq!(state.cursor(), Some(&queue[1].id.key));
+            effects_of(&mut state, ready(&queue[1]));
+            assert_eq!(state.focus(), &Focus::List);
+            effects_of(&mut state, FleetViewInput::Action(FleetAction::PageDown));
+            assert_waiting(&state, &queue[2]);
+        }
+    }
+
+    #[test]
+    fn closed_or_replaced_request_disarms_even_when_the_row_still_waits() {
+        let first = need("same", 1);
+        let second = need("next", 2);
+        let mut replacement = first.clone();
+        replacement.execution_generation = Some(8);
+        replacement.seq = 3;
+        let mut state = begin(&[first.clone(), second.clone()]);
+        effects_of(&mut state, ready(&first));
+        let advanced = effects_of(&mut state, pending(&[second.clone(), replacement], 2));
+        assert!(advanced.contains(&FleetViewEffect::OpenPeek(second.id.key.clone())));
+        assert_waiting(&state, &second);
+        assert!(state.notice().is_some());
+        effects_of(&mut state, ready(&first));
+        assert_waiting(&state, &second);
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig { cases:32, failure_persistence:None, ..ProptestConfig::default() })]
+        #[test]
+        fn only_current_need_can_take_answer_focus_once(
+            steps in prop::collection::vec((any::<bool>(), 0..4usize), 2..10)
+        ) {
+            let queue = steps.iter().enumerate().map(|(i, _)| need(&format!("row-{i}"), i as u64 + 1)).collect::<Vec<_>>();
+            let mut state = begin(&queue);
+            let mut armed = std::collections::HashSet::new();
+            for (index, (skip, stale_count)) in steps.into_iter().enumerate() {
+                let current = &queue[index];
+                for _ in 0..stale_count {
+                    let stale = &queue[(index + queue.len() - 1) % queue.len()];
+                    effects_of(&mut state, ready(stale));
+                    prop_assert_eq!(state.focus(), &Focus::List);
+                }
+                let effects = effects_of(&mut state, ready(current));
+                prop_assert_eq!(state.focus(), &Focus::Answer);
+                prop_assert!(effects.contains(&FleetViewEffect::FocusAnswer));
+                let target = state.voice_target().and_then(|target| target.need);
+                prop_assert_eq!(target.as_ref(), Some(&current.id));
+                prop_assert!(armed.insert(current.id.clone()));
+                let repeated = effects_of(&mut state, ready(current));
+                prop_assert!(!repeated.contains(&FleetViewEffect::FocusAnswer));
+                effects_of(&mut state, if skip { FleetViewInput::Action(FleetAction::PageDown) } else { FleetViewInput::AnswerFocusEnded });
+            }
+            prop_assert!(state.peek().is_none());
+            prop_assert_eq!(state.focus(), &Focus::List);
+        }
+    }
+}
+
 #[test]
 fn space_peeks_and_moving_never_does() {
     let (mut state, background, idle) = opened();
