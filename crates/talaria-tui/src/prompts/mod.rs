@@ -34,6 +34,11 @@ pub enum MaskedTarget {
 
 /// What a key press asks the application to do.
 pub enum PromptIntent {
+    Failure {
+        source_epoch: u64,
+        notice_id: talaria_core::session::CellId,
+        key: Option<talaria_core::session::FailureKey>,
+    },
     Connect {
         session_id: String,
         op_id: String,
@@ -68,6 +73,7 @@ pub enum PromptIntent {
 impl fmt::Debug for PromptIntent {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Failure { key, .. } => f.debug_tuple("Failure").field(key).finish(),
             Self::Connect { choice, .. } => f
                 .debug_struct("Connect")
                 .field("choice", choice)

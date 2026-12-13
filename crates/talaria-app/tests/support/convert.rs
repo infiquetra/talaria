@@ -39,6 +39,7 @@ pub fn apply_intent(
         }
         PromptIntent::Masked { .. }
         | PromptIntent::Connect { .. }
+        | PromptIntent::Failure { .. }
         | PromptIntent::UsageLimit { .. } => Vec::new(),
     }
 }

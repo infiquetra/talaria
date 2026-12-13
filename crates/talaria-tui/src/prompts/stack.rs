@@ -16,8 +16,8 @@ use ratatui::{
 use talaria_app::prompts::{CorrectionPhase, CorrectionView};
 use talaria_core::seat_status::{CardKeyInputs, SeatFocus, card_owns_keys};
 use talaria_core::session::{
-    ConnectionCard, ConnectionChoice, PromptCell, PromptKey, PromptKind, PromptState,
-    UsageLimitCard, is_answerable, recovered_limit_seconds,
+    CellId, ConnectionCard, ConnectionChoice, FailureCard, FailureKey, PromptCell, PromptKey,
+    PromptKind, PromptState, UsageLimitCard, is_answerable, recovered_limit_seconds,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -273,6 +273,9 @@ impl Card {
 /// Retained presentation state; protocol state remains in the supplied prompt cells.
 pub struct PromptStack {
     cards: Vec<Card>,
+    // Recovery is passive and always yields to an approval, question or other live prompt.
+    failure: Option<(CellId, FailureCard)>,
+    failure_focused: bool,
     hidden: HashSet<PromptKey>,
     foreground: Option<String>,
     profile: String,
@@ -356,9 +359,31 @@ impl Default for PromptStack {
 }
 
 impl PromptStack {
+    pub fn set_failure(&mut self, failure: Option<(CellId, FailureCard)>) {
+        if self.failure != failure {
+            self.blur_failure();
+            self.failure = failure;
+        }
+    }
+
+    pub fn blur_failure(&mut self) {
+        self.failure_focused = false;
+    }
+
+    pub fn failure_visible(&self) -> bool {
+        self.cards.is_empty() && self.failure.is_some()
+    }
+
+    /// Unlike an approval, showing a recovery card does not move focus.
+    pub fn takes_keys(&self) -> bool {
+        !self.cards.is_empty() || self.failure_focused
+    }
+
     pub fn new() -> Self {
         Self {
             cards: Vec::new(),
+            failure: None,
+            failure_focused: false,
             hidden: HashSet::new(),
             foreground: None,
             profile: String::new(),
@@ -458,6 +483,7 @@ impl PromptStack {
     /// stale second count.
     pub fn follow_source(&mut self, source: u64) {
         if self.source != Some(source) {
+            self.set_failure(None);
             self.source = Some(source);
             self.restoring_source = true;
         }
@@ -839,6 +865,9 @@ impl PromptStack {
             self.cards.push(card);
         }
         self.cards.extend(usage_limit);
+        if !draft_empty || !self.cards.is_empty() || foreground != self.foreground.as_deref() {
+            self.blur_failure();
+        }
         let new_first = self.cards.first().map(|card| card.id.clone());
         let new_top = self.cards.first().map(|card| card.content.clone());
         if old_first != new_first {
@@ -889,6 +918,9 @@ impl PromptStack {
 
     fn route_key(&mut self, key: Key, now: Instant, correction: bool) -> KeyOutcome {
         self.clock = Some(now);
+        if self.draft_empty && self.failure_visible() && correction {
+            return self.failure_key(key, now);
+        }
         if !self.draft_empty || self.cards.is_empty() {
             return KeyOutcome::NotHandled;
         }
@@ -1201,7 +1233,59 @@ impl PromptStack {
         self.route_paste(text, now, false)
     }
 
+    fn failure_key(&mut self, key: Key, now: Instant) -> KeyOutcome {
+        let consumed = |intent| KeyOutcome::Consumed {
+            intent,
+            interrupt_requested: false,
+            interrupt_session: None,
+            notice: None,
+        };
+        if key.kind != KeyKind::Press {
+            return if self.failure_focused {
+                consumed(None)
+            } else {
+                KeyOutcome::NotHandled
+            };
+        }
+        if key.mods != Default::default() {
+            self.blur_failure();
+            return KeyOutcome::NotHandled;
+        }
+        if key.code == KeyCode::Tab {
+            self.failure_focused = true;
+            self.focused_at = Some(now);
+            return consumed(None);
+        }
+        if !self.failure_focused {
+            return KeyOutcome::NotHandled;
+        }
+        let Some((notice_id, card)) = &self.failure else {
+            return KeyOutcome::NotHandled;
+        };
+        let choice = card
+            .keys
+            .iter()
+            .copied()
+            .find(|k| key.code == KeyCode::Char(shortcut(*k).0));
+        if key.code != KeyCode::Esc {
+            if choice.is_none() {
+                self.blur_failure();
+                return KeyOutcome::NotHandled;
+            }
+            if !self.ready(now) {
+                return consumed(None);
+            }
+        }
+        self.failure_focused = false;
+        consumed(Some(PromptIntent::Failure {
+            source_epoch: self.source.unwrap_or_default(),
+            notice_id: *notice_id,
+            key: choice,
+        }))
+    }
+
     fn route_paste(&mut self, text: &str, now: Instant, correction: bool) -> KeyOutcome {
+        self.blur_failure();
         self.clock = Some(now);
         if !self.draft_empty || self.cards.is_empty() {
             return KeyOutcome::NotHandled;
@@ -1229,14 +1313,17 @@ impl PromptStack {
 
     /// Check for a card without starting a new draw, for example when routing keys.
     pub fn has_cards(&self) -> bool {
-        !self.cards.is_empty()
+        !self.cards.is_empty() || self.failure.is_some()
     }
 
     /// Build the card for this frame. Both layouts skip rendering zero-height sections,
     /// so only a render that shows the required rows can enable approval confirmation.
     pub fn section(&self) -> Option<PromptSection<'_>> {
-        let card = self.cards.first()?;
-        if matches!(&card.content, Content::Prompt(cell) if cell.kind == PromptKind::Approval) {
+        if !self.has_cards() {
+            return None;
+        }
+        if matches!(self.cards.first().map(|c| &c.content), Some(Content::Prompt(cell)) if cell.kind == PromptKind::Approval)
+        {
             self.set_approval_confirm_blocked(true);
         }
         Some(PromptSection {
@@ -1308,6 +1395,11 @@ impl PromptStack {
 
     /// The available editing and answer keys for the card that owns the keyboard.
     pub fn focus_help(&self) -> Option<&'static str> {
+        if self.failure_focused {
+            return Some(
+                "Use a key shown on the failure card. Esc dismisses it. Other text goes to the composer.",
+            );
+        }
         let card = self.cards.first()?;
         Some(match &card.content {
             _ if self.stopping.contains(&card.session().map(str::to_owned)) => {
@@ -1414,6 +1506,17 @@ impl PromptStack {
             }
             Identity::UsageLimit => None,
         }
+    }
+}
+
+fn shortcut(key: FailureKey) -> (char, &'static str) {
+    match key {
+        FailureKey::Continue => ('c', "Continue"),
+        FailureKey::Resend => ('r', "Resend prompt"),
+        FailureKey::SwitchModel => ('m', "Switch model"),
+        FailureKey::Compact => ('k', "Compact"),
+        FailureKey::OpenProviders => ('p', "Open providers"),
+        FailureKey::RunDoctor => ('d', "Run doctor"),
     }
 }
 
@@ -1597,11 +1700,49 @@ impl PromptSection<'_> {
 
     fn lines(&self, width: u16) -> Vec<Line<'static>> {
         let stack = self.stack;
-        let card = &stack.cards[0];
         let mut rows = CardLines {
             rows: Vec::new(),
             width,
             views: &self.views,
+        };
+        let Some(card) = stack.cards.first() else {
+            if let Some((_, failure)) = &stack.failure {
+                rows.capped(t::DIALOG_TITLE, &failure.title);
+                rows.capped(t::DIALOG_TEXT, &failure.detail);
+                if let Some(url) = &failure.billing_url {
+                    rows.capped(t::DIALOG_TEXT, url);
+                }
+                if let Some(time) = &failure.resets_at {
+                    rows.add(t::DIALOG_MUTED, &format!("resets at {time}"));
+                }
+                if self.key_hints {
+                    let focus = if stack.failure_focused {
+                        "Esc dismiss"
+                    } else if stack.draft_empty {
+                        "Tab focus"
+                    } else {
+                        "Clear draft to focus"
+                    };
+                    let mut hints = vec![focus.to_owned()];
+                    for &action in &failure.keys {
+                        let (key, label) = shortcut(action);
+                        hints.push(format!("{key} {label}"));
+                    }
+                    let token = if stack.failure_focused {
+                        t::DIALOG_KEY
+                    } else {
+                        t::DIALOG_MUTED
+                    };
+                    rows.append(token, |rows| {
+                        rows.extend(
+                            approval::wrap_hint_segments(&hints.join(" · "), width)
+                                .into_iter()
+                                .map(Line::from),
+                        );
+                    });
+                }
+            }
+            return rows.rows;
         };
         let (title, masked_detail) = match &card.content {
             Content::Connection(_) => {

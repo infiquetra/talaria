@@ -5,9 +5,9 @@ use super::text::{
     remove_whitespace, strip_terminal_escapes, text_after_non_whitespace, trim_leading_breaks,
 };
 use super::{
-    AssistantCell, Cell, Effect, Event, NoticeKind, NoticeRow, PromptCell, PromptKey, PromptKind,
-    PromptState, ReasoningCell, SessionState, Settlement, StatusNote, TodoState,
-    ToolApprovalOrigin, ToolCell, ToolProgress, ToolStatus, TurnOutcome, TurnState,
+    AssistantCell, Cell, Effect, ErrorKind, Event, FailedTurn, NoticeKind, NoticeRow, PromptCell,
+    PromptKey, PromptKind, PromptState, ReasoningCell, SessionState, Settlement, StatusNote,
+    TodoState, ToolApprovalOrigin, ToolCell, ToolProgress, ToolStatus, TurnOutcome, TurnState,
 };
 use hermes_contract::events::Notification;
 use serde_json::Value;
@@ -379,6 +379,13 @@ fn session(
     ) {
         state.drafting = None;
     }
+    // Count even progress, an unmatched completion and events that make no transcript cell.
+    if name.starts_with("tool.") || name == "subagent.tool" {
+        state.tool_events = state.tool_events.saturating_add(1);
+        if let Some((_, failed)) = &mut state.failed_turn {
+            failed.tool_events = state.tool_events;
+        }
+    }
     if name == "tool.generating" {
         if !state.interrupted {
             state.drafting = payload
@@ -408,7 +415,13 @@ fn session(
     match name {
         "btw.complete" => crate::side::reduce::btw_complete(state, payload),
         "message.start" => {
+            // A replayed start for an already open turn cannot erase earlier tool evidence.
+            let observed = state.turn != TurnState::Running
+                || generation
+                    .zip(state.execution_generation)
+                    .is_some_and(|(new, old)| new > old);
             state.begin_turn();
+            state.observed_from_start = observed;
             state.execution_generation = generation;
             state.interrupted = false;
             state.activity = None;
@@ -787,6 +800,12 @@ fn complete(state: &mut SessionState, payload: &Value) {
             let detail = payload["error_surface"]
                 .as_object()
                 .map(|value| Value::Object(value.clone()));
+            let kind = if unknown {
+                ErrorKind::Unknown
+            } else {
+                ErrorKind::for_layer(payload["error_surface"]["layer"].as_str())
+            };
+            state.classify_next_notice(kind);
             if !unknown && safety_refusal(payload) {
                 // The readable text explains the refusal; `error` holds only the provider's code
                 // and detail. A partial text is the answer, already drawn above.
@@ -795,6 +814,23 @@ fn complete(state: &mut SessionState, payload: &Value) {
                     .unwrap_or(super::cell::SAFETY_REFUSAL_NOTICE);
                 state.refusal_notice(text.to_owned(), detail);
             } else {
+                if !unknown {
+                    state.failed_turn = Some((
+                        state.next_id(),
+                        FailedTurn {
+                            kind,
+                            surface: detail.clone(),
+                            billing: payload
+                                .get("billing")
+                                .filter(|value| value.is_object())
+                                .cloned(),
+                            observed_from_start: state.observed_from_start
+                                && !state.resumed_running,
+                            tool_events: state.tool_events,
+                            queued_behind: state.has_waiting_prompt(),
+                        },
+                    ));
+                }
                 let text = if unknown {
                     "Hermes ended the turn with a status this version of Talaria does not recognise."
                 } else {

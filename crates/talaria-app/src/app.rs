@@ -76,9 +76,9 @@ use talaria_core::rewind::{
     text as rewind_text, update as rewind_update,
 };
 use talaria_core::session::{
-    Cell, ConnectionChoice, Effect, Event, NoticeKind, PromptKey, PromptKind, PromptState,
-    SessionId, SessionState, TurnState, UsageLimitCard, usage_limit_card,
-    usage_limit_model_payload,
+    Cell, CellId, ConnectionChoice, Effect, ErrorKind, Event, FailureKey, NoticeKind, PromptKey,
+    PromptKind, PromptState, SessionId, SessionState, TurnState, UsageLimitCard, failure_card,
+    usage_limit_card, usage_limit_model_payload,
 };
 use talaria_core::side::{
     NO_SESSION_NOTICE, SHELL_EMPTY_HINT, SIDE_USAGE, Submission, btw_command, carry_over, classify,
@@ -240,6 +240,12 @@ pub enum UserAction {
     },
     /// Run an existing local command without submitting the composer's draft.
     MenuCommand(String),
+    /// A shortcut or dismissal bound to the failed turn shown on screen.
+    Failure {
+        source_epoch: u64,
+        notice_id: CellId,
+        key: Option<FailureKey>,
+    },
     /// Dismiss only the narrow work-panel overlay.
     DismissWorkPanel,
     Kanban(talaria_core::kanban::BoardKey),
@@ -2426,6 +2432,10 @@ pub enum AppMessage {
         opened: OpenedSession,
         notice: Option<String>,
     },
+    /// No session service was available. No gateway reply can establish this outcome.
+    SubmitNotSent {
+        submission_id: String,
+    },
     SubmitDone {
         submission_id: String,
         outcome: ExecuteOutcome,
@@ -2652,6 +2662,10 @@ pub enum SessionCleared {
 #[derive(strum::IntoStaticStr)]
 #[strum(serialize_all = "snake_case")]
 pub enum AppEffect {
+    FailureNotice {
+        kind: ErrorKind,
+        text: String,
+    },
     FlightMark(String),
     PrepareKanban {
         board: String,
@@ -5454,21 +5468,15 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
         AppMessage::SubmitDone {
             submission_id,
             outcome,
-        } => {
-            let mut effects = Vec::new();
-            if matches!(outcome, ExecuteOutcome::Refused { .. }) {
-                state.planner.refused(&submission_id);
-            }
-            if let Some((_, key)) = state.fleet_fg_reply.take_if(|(id, _)| *id == submission_id) {
-                let outcome = crate::fleet_actions::reply_outcome(&outcome, None);
-                effects.extend(fleet_input(
-                    state,
-                    talaria_core::fleet_view::FleetViewInput::ReplyDone { key, outcome },
-                ));
-            }
-            effects.extend(submit_done(state, submission_id, outcome));
-            effects
-        }
+        } => finish_submission(state, submission_id, outcome, None),
+        AppMessage::SubmitNotSent { submission_id } => finish_submission(
+            state,
+            submission_id,
+            ExecuteOutcome::Refused {
+                reason: "not_connected".into(),
+            },
+            Some(ErrorKind::SubmitNotSent),
+        ),
         AppMessage::CorrectionSteerDone { op, events } => correction_steer_done(state, op, events),
         AppMessage::CorrectionSubmitDone {
             op,
@@ -7835,7 +7843,10 @@ fn local_effect(
             return vec![notice_lines(crate::switch::HELD_PROMPTS_TEXT)];
         }
         if state.link_failed {
-            return vec![notice_lines(LINK_STOPPED_NOTICE)];
+            return vec![AppEffect::FailureNotice {
+                kind: ErrorKind::SubmitNotSent,
+                text: LINK_STOPPED_NOTICE.into(),
+            }];
         }
         state.switching = true;
         state.session_action = true;
@@ -9526,6 +9537,37 @@ fn user_action(state: &mut AppState, action: UserAction) -> Vec<AppEffect> {
             state.layout.menu_dropdown = dropdown;
             state.layout.menu_transient = transient;
             vec![AppEffect::Redraw]
+        }
+        UserAction::Failure {
+            source_epoch,
+            notice_id,
+            key,
+        } => {
+            if source_epoch != state.source_epoch
+                || state.switching
+                || state.session_gone
+                || state.link_failed
+            {
+                return Vec::new();
+            }
+            let Some(opened) = state.opened.as_mut() else {
+                return Vec::new();
+            };
+            if opened.state.failure_notice_id() != Some(notice_id) || opened.state.reclaimed() {
+                return Vec::new();
+            }
+            if let Some(action) = key
+                && (!state.draft.is_empty()
+                    || state.palette.open
+                    || !failure_card(&opened.state).is_some_and(|card| card.keys.contains(&action)))
+            {
+                return Vec::new();
+            }
+            opened.state.dismiss_failure();
+            match key {
+                Some(key) => user_action(state, UserAction::MenuCommand(key.command().into())),
+                None => vec![AppEffect::Redraw],
+            }
         }
         UserAction::MenuCommand(command) => submit(state, command),
         UserAction::DismissWorkPanel => {
@@ -11680,6 +11722,7 @@ fn submit(state: &mut AppState, text: String) -> Vec<AppEffect> {
             !matches!(
                 effect,
                 AppEffect::CommitLines(_)
+                    | AppEffect::FailureNotice { .. }
                     | AppEffect::LoadDraft(_)
                     | AppEffect::LoadLiteralDraft(_)
                     | AppEffect::Redraw
@@ -11853,7 +11896,10 @@ fn submit_line(state: &mut AppState, text: String) -> Vec<AppEffect> {
             {
                 if state.link_failed {
                     return vec![
-                        notice_lines(LINK_STOPPED_NOTICE),
+                        AppEffect::FailureNotice {
+                            kind: ErrorKind::SubmitNotSent,
+                            text: LINK_STOPPED_NOTICE.into(),
+                        },
                         AppEffect::LoadDraft(text),
                     ];
                 }
@@ -12997,12 +13043,15 @@ fn submit_prose(state: &mut AppState, text: String) -> Vec<AppEffect> {
 
 fn submit_prose_with_policy(state: &mut AppState, text: String, literal: bool) -> Vec<AppEffect> {
     if state.session_gone || state.link_failed {
-        let notice = if state.session_gone {
-            SESSION_GONE_NOTICE
+        let (kind, notice) = if state.session_gone {
+            (ErrorKind::SessionGone, SESSION_GONE_NOTICE)
         } else {
-            LINK_STOPPED_NOTICE
+            (ErrorKind::SubmitNotSent, LINK_STOPPED_NOTICE)
         };
-        let mut effects = vec![notice_lines(notice)];
+        let mut effects = vec![AppEffect::FailureNotice {
+            kind,
+            text: notice.into(),
+        }];
         effects.extend(load_returned_draft(state, text, literal));
         return effects;
     }
@@ -14230,9 +14279,10 @@ fn link_event(state: &mut AppState, event: LinkEvent) -> Vec<AppEffect> {
             let mut closing = close_processes(state);
             state.session_gone = true;
             abandon_foreground_turn(state);
-            let mut effects = link_notice(&event)
-                .map(|text| vec![notice_lines(&text)])
-                .unwrap_or_default();
+            let mut effects = vec![AppEffect::FailureNotice {
+                kind: ErrorKind::SessionGone,
+                text: SESSION_GONE_NOTICE.into(),
+            }];
             effects.extend(permissions(state, PermissionsInput::SessionClosed));
             effects.extend(automation_event(state, AutomationEvent::Detached));
             effects.append(&mut closing);
@@ -14649,6 +14699,7 @@ fn opened_session(
             opened.state.queue.carry_waiting_from(&old.state.queue);
             opened.carry_background_from(&old);
         } else {
+            old.state.dismiss_failure();
             let key = RowKey {
                 profile: old_profile,
                 session_id: old.session_id.clone(),
@@ -15053,7 +15104,37 @@ fn restore_failed_attachments(state: &mut AppState) -> Vec<AppEffect> {
     effects
 }
 
+fn finish_submission(
+    state: &mut AppState,
+    submission_id: String,
+    outcome: ExecuteOutcome,
+    kind: Option<ErrorKind>,
+) -> Vec<AppEffect> {
+    let mut effects = Vec::new();
+    if matches!(outcome, ExecuteOutcome::Refused { .. }) {
+        state.planner.refused(&submission_id);
+    }
+    if let Some((_, key)) = state.fleet_fg_reply.take_if(|(id, _)| *id == submission_id) {
+        let outcome = crate::fleet_actions::reply_outcome(&outcome, None);
+        effects.extend(fleet_input(
+            state,
+            talaria_core::fleet_view::FleetViewInput::ReplyDone { key, outcome },
+        ));
+    }
+    effects.extend(submit_done_with_kind(state, submission_id, outcome, kind));
+    effects
+}
+
 fn submit_done(state: &mut AppState, id: String, outcome: ExecuteOutcome) -> Vec<AppEffect> {
+    submit_done_with_kind(state, id, outcome, None)
+}
+
+fn submit_done_with_kind(
+    state: &mut AppState,
+    id: String,
+    outcome: ExecuteOutcome,
+    kind: Option<ErrorKind>,
+) -> Vec<AppEffect> {
     let ticket = state.submissions.remove(&id);
     let retried = state.retry.remove(&id);
     let submitted = state.submitted_attachments.remove(&id);
@@ -15081,7 +15162,7 @@ fn submit_done(state: &mut AppState, id: String, outcome: ExecuteOutcome) -> Vec
     {
         return submit_done_non_foreground(state, owner, id, outcome, retried, submitted);
     }
-    let mut effects = submit_outcome(state, id, outcome.clone(), submitted);
+    let mut effects = submit_outcome(state, id, outcome.clone(), submitted, kind);
     // `/retry` already removed the prompt, so a send that did not go through returns it.
     if let Some((_, text)) = retried {
         match outcome {
@@ -15235,6 +15316,7 @@ fn submit_outcome(
     id: String,
     outcome: ExecuteOutcome,
     submitted: Option<(RowKey, SubmittedAttachments)>,
+    kind: Option<ErrorKind>,
 ) -> Vec<AppEffect> {
     let remembered = match &outcome {
         ExecuteOutcome::Sent => {
@@ -15328,7 +15410,10 @@ fn submit_outcome(
             reason: reason.to_string(),
         },
     );
-    effects.push(notice_lines(&notice));
+    effects.push(match kind {
+        Some(kind) => AppEffect::FailureNotice { kind, text: notice },
+        None => notice_lines(&notice),
+    });
     if let Some(text) = &remembered {
         effects.push(notice_lines(&format!("note not sent: {text}")));
     }
@@ -15873,6 +15958,95 @@ mod attachment_tests {
             },
         });
         state
+    }
+
+    #[test]
+    fn error_kind_for_stopped_link_and_gone_session_precedes_notice_text() {
+        use talaria_core::session::ErrorKind;
+        for (gone, expected) in [
+            (false, ErrorKind::SubmitNotSent),
+            (true, ErrorKind::SessionGone),
+        ] {
+            let mut state = opened();
+            state.link_failed = true;
+            state.session_gone = gone;
+            let effects = update(
+                &mut state,
+                AppMessage::User(UserAction::Submit("keep me".into())),
+            );
+            assert!(effects.iter().any(
+                |effect| matches!(effect, AppEffect::FailureNotice {kind,..} if *kind == expected)
+            ));
+            assert!(
+                effects.iter().any(
+                    |effect| matches!(effect, AppEffect::LoadDraft(text) if text == "keep me")
+                )
+            );
+        }
+        let mut state = opened();
+        let effects = update(
+            &mut state,
+            AppMessage::Link(LinkEvent::SessionGone {
+                session_id: "session".into(),
+            }),
+        );
+        assert!(effects.iter().any(|e| matches!(
+            e,
+            AppEffect::FailureNotice {
+                kind: ErrorKind::SessionGone,
+                ..
+            }
+        )));
+    }
+
+    #[tokio::test]
+    async fn error_kind_for_missing_service_cannot_be_claimed_by_a_peer_refusal() {
+        use talaria_core::session::ErrorKind;
+        let mut state = opened();
+        let messages = apply_without_screen(
+            &mut state,
+            AppMessage::User(UserAction::Submit("keep me".into())),
+        );
+        let effects: Vec<_> = messages
+            .into_iter()
+            .flat_map(|message| update(&mut state, message))
+            .collect();
+        assert!(effects.iter().any(|e| matches!(
+            e,
+            AppEffect::FailureNotice {
+                kind: ErrorKind::SubmitNotSent,
+                ..
+            }
+        )));
+        assert!(effects.iter().any(|e| matches!(e,AppEffect::LoadDraft(text) | AppEffect::OfferDraft(text) if text == "keep me")));
+        let mut state = opened();
+        let sent = update(
+            &mut state,
+            AppMessage::User(UserAction::Submit("another".into())),
+        );
+        let id = sent
+            .iter()
+            .find_map(|e| match e {
+                AppEffect::Send(Effect::SendPrompt { submission_id, .. }) => {
+                    Some(submission_id.clone())
+                }
+                _ => None,
+            })
+            .unwrap();
+        let refused = submit_done(
+            &mut state,
+            id,
+            ExecuteOutcome::Refused {
+                reason: "not_connected".into(),
+            },
+        );
+        assert!(!refused.iter().any(|e| matches!(
+            e,
+            AppEffect::FailureNotice {
+                kind: ErrorKind::SubmitNotSent,
+                ..
+            }
+        )));
     }
 
     #[test]
@@ -17901,6 +18075,7 @@ fn capture_notice(
     cause: Option<u64>,
     level: &'static str,
     text: &str,
+    kind: Option<ErrorKind>,
 ) {
     let message = if hermes_client::record::flight_content_hidden() {
         "[redacted]"
@@ -17908,6 +18083,7 @@ fn capture_notice(
         text
     };
     let mut event = flight_recorder::Event::new("app.notice");
+    event.error_kind = kind.map(ErrorKind::as_str);
     event.cause_seq = cause;
     event.attrs = json!({"level":level, "message":message});
     event.severity = match level {
@@ -17941,7 +18117,13 @@ fn capture_effect_notices<S: Screen>(
                                 NoticeKind::Warning => "warn",
                                 _ => "info",
                             };
-                            capture_notice(writer, seq, level, &notice.text);
+                            capture_notice(
+                                writer,
+                                seq,
+                                level,
+                                &notice.text,
+                                opened.state.notice_error_kind(notice.id),
+                            );
                             screen.flight_milestone(if level == "error" {
                                 "error"
                             } else {
@@ -17951,14 +18133,18 @@ fn capture_effect_notices<S: Screen>(
                     }
                 }
             }
+            AppEffect::FailureNotice { kind, text } => {
+                capture_notice(writer, seq, "error", text, Some(*kind));
+                screen.flight_milestone("error");
+            }
             AppEffect::CommitLines(lines) => {
                 for line in lines.iter().filter_map(|line| line.strip_prefix("· ")) {
-                    capture_notice(writer, seq, "info", line);
+                    capture_notice(writer, seq, "info", line, None);
                     screen.flight_milestone("notice");
                 }
             }
             AppEffect::CronNotice(text) => {
-                capture_notice(writer, seq, "info", text);
+                capture_notice(writer, seq, "info", text, None);
                 screen.flight_milestone("notice");
             }
             AppEffect::CommitUnrecordedLines(_) => {}
@@ -18004,6 +18190,7 @@ fn apply<S: Screen>(
             })
             | AppMessage::AttachmentResult { .. }
             | AppMessage::SideDone { .. }
+            | AppMessage::SubmitNotSent { .. }
             | AppMessage::SubmitDone { .. }
     ) && let Some((text, caret)) = screen.flush_draft()
         && (text != state.draft || caret != state.caret)
@@ -19115,6 +19302,7 @@ fn apply<S: Screen>(
                 }
             },
             AppEffect::FlightMark(note) => screen.flight_mark(note),
+            AppEffect::FailureNotice { text, .. } => screen.commit_lines(vec![format!("· {text}")]),
             AppEffect::CommitLines(lines) => screen.commit_lines(lines),
             AppEffect::CommitUnrecordedLines(lines) => screen.commit_unrecorded_lines(lines),
             AppEffect::CommitContext(block) => screen.commit_context(&block),
@@ -19131,7 +19319,24 @@ fn apply<S: Screen>(
                 if let Some(opened) = &state.opened {
                     let cells = opened.state.cells();
                     let end = range.end.min(cells.len());
-                    screen.commit_cells(&cells[range.start.min(end)..end]);
+                    let ready = &cells[range.start.min(end)..end];
+                    // The notice remains in history and has already been recorded. Draw its
+                    // explanation once, in the card, preserving adjacent partial replies.
+                    if let Some(id) = opened.state.failure_notice_id()
+                        && let Some(index) = ready
+                            .iter()
+                            .position(|cell| matches!(cell,Cell::Notice(n) if n.id == id))
+                        && failure_card(&opened.state).is_some()
+                    {
+                        if index > 0 {
+                            screen.commit_cells(&ready[..index]);
+                        }
+                        if index + 1 < ready.len() {
+                            screen.commit_cells(&ready[index + 1..]);
+                        }
+                    } else {
+                        screen.commit_cells(ready);
+                    }
                 }
             }
             AppEffect::Redraw => redraw = true,
@@ -19238,12 +19443,9 @@ fn apply<S: Screen>(
                     .voice_submissions
                     .insert(submission_id.clone(), session_id.as_str().to_owned());
                 let Some(service) = state.service.clone() else {
-                    let _ = executor.sender.send(AppMessage::SubmitDone {
-                        submission_id,
-                        outcome: ExecuteOutcome::Refused {
-                            reason: "not_connected".into(),
-                        },
-                    });
+                    let _ = executor
+                        .sender
+                        .send(AppMessage::SubmitNotSent { submission_id });
                     continue;
                 };
                 let _ = executor.prompts.send(PromptJob {

@@ -259,6 +259,7 @@ fn committed_lines(effects: &[AppEffect]) -> Vec<String> {
         .iter()
         .filter_map(|effect| match effect {
             AppEffect::CommitLines(lines) => Some(lines.clone()),
+            AppEffect::FailureNotice { text, .. } => Some(vec![format!("· {text}")]),
             _ => None,
         })
         .flatten()
@@ -2305,6 +2306,107 @@ fn opened_on(base: &Value) -> AppState {
         },
     );
     state
+}
+
+fn failed_session(layer: &str, code: &str, retryable: bool) -> AppState {
+    let mut base = snapshot_named("failed-session");
+    base["running"] = json!(false);
+    base["last_sequence"] = json!(1);
+    let mut state = opened_on(&base);
+    play_live(
+        &mut state,
+        &base,
+        vec![
+            ("message.start", json!({})),
+            (
+                "message.complete",
+                json!({
+                    "status":"error", "error":"Try later.",
+                    "error_surface":{"layer":layer,"code":code,"retryable":retryable}
+                }),
+            ),
+        ],
+    );
+    state
+}
+
+fn failure_action(state: &AppState, key: Option<talaria_core::session::FailureKey>) -> UserAction {
+    UserAction::Failure {
+        source_epoch: state.source_epoch,
+        notice_id: state
+            .opened
+            .as_ref()
+            .unwrap()
+            .state
+            .failure_notice_id()
+            .unwrap(),
+        key,
+    }
+}
+
+#[test]
+fn failure_card_keys_dispatch_the_same_actions_as_typed_commands() {
+    use talaria_core::session::FailureKey::*;
+    for (layer, code, retryable, key, command) in [
+        ("provider", "busy", true, Continue, "continue"),
+        ("provider", "busy", true, Resend, "/retry"),
+        ("streaming", "drop", true, SwitchModel, "/model"),
+        ("provider", "context_overflow", false, Compact, "/compact"),
+        ("auth", "auth", false, OpenProviders, "/providers"),
+        ("gateway", "loop_error", false, RunDoctor, "/doctor"),
+    ] {
+        let mut from_card = failed_session(layer, code, retryable);
+        let mut typed = failed_session(layer, code, retryable);
+        let action = failure_action(&from_card, Some(key));
+        let actual = update(&mut from_card, AppMessage::User(action));
+        let expected = submit(&mut typed, command);
+        let names =
+            |effects: &[AppEffect]| effects.iter().map(<&'static str>::from).collect::<Vec<_>>();
+        assert_eq!(names(&actual), names(&expected), "{command}");
+        assert_eq!(sent_prompts(&actual), sent_prompts(&expected), "{command}");
+        assert_eq!(
+            committed_lines(&actual),
+            committed_lines(&expected),
+            "{command}"
+        );
+        assert!(
+            from_card
+                .opened
+                .as_ref()
+                .unwrap()
+                .state
+                .failed_turn()
+                .is_none()
+        );
+        assert_eq!(key.command(), command);
+    }
+}
+
+#[test]
+fn failure_card_rechecks_offered_keys_and_retires_on_switch_or_dismissal() {
+    use talaria_core::session::FailureKey::Resend;
+    let no_action = |effects: Vec<AppEffect>| {
+        assert!(
+            effects.iter().all(|e| matches!(e, AppEffect::Redraw)),
+            "{effects:?}"
+        );
+    };
+    let mut state = failed_session("billing", "billing", true);
+    let forbidden = failure_action(&state, Some(Resend));
+    no_action(update(&mut state, AppMessage::User(forbidden)));
+    assert!(state.opened.as_ref().unwrap().state.failed_turn().is_some());
+    let dismiss = failure_action(&state, None);
+    update(&mut state, AppMessage::User(dismiss));
+    assert!(state.opened.as_ref().unwrap().state.failed_turn().is_none());
+
+    let mut state = failed_session("provider", "busy", true);
+    let stale = failure_action(&state, Some(Resend));
+    let open = |id| OpenedSession::from_snapshot(snapshot_of(&snapshot_named(id)));
+    opened_effects(&mut state, open("other-session"));
+    no_action(update(&mut state, AppMessage::User(stale)));
+    assert!(state.opened.as_ref().unwrap().state.failed_turn().is_none());
+    opened_effects(&mut state, open("failed-session"));
+    assert!(state.opened.as_ref().unwrap().state.failed_turn().is_none());
 }
 
 /// Recovers from `extended` after a gap and returns whether the transcript was shown again,

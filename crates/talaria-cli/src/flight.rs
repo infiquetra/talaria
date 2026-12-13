@@ -1344,8 +1344,149 @@ mod tests {
     }
 
     #[test]
+    fn failure_card_kind_survives_recording_and_scrubbing() {
+        use flight_recorder::{FlightConfig, FlightWriter};
+        use hermes_client::{Generation, Inbound, InboundEvent, liveness::LinkEvent};
+        use hermes_contract::events::EventFrame;
+        use talaria_app::app::{AppMessage, AppState, apply_without_screen};
+        use talaria_app::sessions::OpenedSession;
+        use talaria_core::session::{ErrorKind, failure_card};
+
+        // The transport installs a single process-wide writer. Give each mode its own process.
+        const MODE: &str = "TALARIA_TEST_FAILURE_CARD_MODE";
+        let mode = match env::var(MODE).as_deref() {
+            Ok("full") => FlightMode::Full,
+            Ok("metadata") => FlightMode::Metadata,
+            _ => {
+                for mode in ["full", "metadata"] {
+                    let child = std::process::Command::new(env::current_exe().unwrap())
+                        .args([
+                            "--exact",
+                            "flight::tests::failure_card_kind_survives_recording_and_scrubbing",
+                            "--nocapture",
+                        ])
+                        .env(MODE, mode)
+                        .output()
+                        .unwrap();
+                    assert!(
+                        child.status.success()
+                            && String::from_utf8_lossy(&child.stdout).contains("1 passed"),
+                        "{mode}: {child:?}"
+                    );
+                }
+                return;
+            }
+        };
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _guard = runtime.enter();
+        let dir = tempfile::tempdir().unwrap();
+        let writer = std::sync::Arc::new(FlightWriter::open(
+            dir.path(),
+            FlightConfig {
+                mode,
+                ..FlightConfig::for_app("talaria", "test")
+            },
+        ));
+        hermes_client::record::install_flight(std::sync::Arc::downgrade(&writer));
+        let mut expected = Vec::new();
+        for layer in ["provider", "private-peer-value"] {
+            let mut state = AppState::new("fixture");
+            let opened = OpenedSession::from_snapshot(
+                serde_json::from_str(include_str!(
+                    "../../talaria-app/tests/data/running_turn.json"
+                ))
+                .unwrap(),
+            );
+            let raw = json!({"session_id":opened.session_id,"replay_epoch":"epoch-1","seq":7,
+                "authority_epoch":1,"execution_generation":opened.execution_generation,
+                "type":"message.complete","payload":{"status":"error","error":"private-notice-marker",
+                "error_surface":{"layer":layer,"code":"busy","retryable":true}}});
+            state.opened = Some(opened);
+            apply_without_screen(
+                &mut state,
+                AppMessage::Link(LinkEvent::Inbound {
+                    item: Inbound::Event(InboundEvent {
+                        generation: Generation(1),
+                        frame: EventFrame::from_params(&raw).unwrap(),
+                        raw,
+                    }),
+                    replayed: false,
+                }),
+            );
+            let session = &state.opened.as_ref().unwrap().state;
+            if layer == "provider" {
+                let card = failure_card(session).unwrap();
+                assert_eq!(card.detail, "private-notice-marker");
+                assert_eq!(card.kind, ErrorKind::ProviderUnavailable);
+                expected.push(card.kind.as_str());
+            } else {
+                assert!(failure_card(session).is_none());
+                expected.push(ErrorKind::from_wire(layer).as_str());
+            }
+        }
+        writer.finish(0).unwrap();
+        let (path, manifest) = query::select(dir.path(), writer.id()).unwrap();
+        let recording = Recording::open(path, manifest).unwrap();
+        let notices: Vec<_> = recording
+            .events
+            .iter()
+            .filter(|e| e.event_name == "app.notice")
+            .collect();
+        assert_eq!(
+            notices
+                .iter()
+                .map(|e| e.attrs["error_kind"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            expected
+        );
+        assert_eq!(
+            notices[0]
+                .attrs
+                .to_string()
+                .contains("private-notice-marker"),
+            mode == FlightMode::Full
+        );
+        let mut gz = Vec::new();
+        scrub::write_bundle(
+            &recording.dir,
+            &recording.manifest,
+            &recording.events,
+            false,
+            true,
+            &TALARIA_SCRUB_ALLOWLIST,
+            &mut gz,
+        )
+        .unwrap();
+        let bundle: Value = serde_json::from_reader(GzDecoder::new(gz.as_slice())).unwrap();
+        let kinds: Vec<_> = bundle["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["event_name"] == "app.notice")
+            .map(|e| e["attrs"]["error_kind"].as_str().unwrap())
+            .collect();
+        assert_eq!(kinds, expected);
+        assert!(!bundle.to_string().contains("private-notice-marker"));
+        assert!(!bundle.to_string().contains("private-peer-value"));
+    }
+
+    #[test]
     fn scrubbed_vocabulary_is_subset_of_recorder_scrub() {
         let audit = vocabulary_audit();
+        // Each literal is also exercised through the real export below.
+        for kind in [
+            "submit_not_sent",
+            "submit_outcome_unknown",
+            "provider_unavailable",
+            "session_gone",
+            "unknown",
+        ] {
+            assert!(audit.error_kinds.contains(&kind), "reader missing {kind}");
+        }
+        assert!(audit.effect_kinds.contains(&"failure_notice"));
         let mut events = Vec::new();
         let mut seq = 0u64;
         let mut push = |name: &str, attrs: Value, effects: Vec<Value>, errors: Vec<Value>| {

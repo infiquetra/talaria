@@ -1031,6 +1031,7 @@ fn card_answer(
     Some(match intent {
         // A correction belongs to the main conversation card. The fleet view never starts one.
         PromptIntent::Connect { .. }
+        | PromptIntent::Failure { .. }
         | PromptIntent::UsageLimit { .. }
         | PromptIntent::CorrectApproval { .. } => return None,
         PromptIntent::Approve { key, choice, note } => CardAnswer::Approve { key, choice, note },
@@ -2275,14 +2276,14 @@ impl<W: io::Write> TuiScreen<W> {
             && view.rewind.is_none()
             && self.search.is_none()
             && !self.selector_takes_keys(view)
-            && !self.prompts.has_cards()
+            && !self.prompts.takes_keys()
             && self.composer.is_empty()
     }
 
     fn plan_takes_keys(&self, view: &View<'_>) -> bool {
         view.hivecode_plan.is_some()
             && matches!(self.overlay, Overlay::Live | Overlay::HivecodePlan)
-            && !self.prompts.has_cards()
+            && !self.prompts.takes_keys()
             && view.masked.is_empty()
             && !view.state.is_some_and(|state| {
                 state.open_prompts().any(|prompt| {
@@ -2300,7 +2301,7 @@ impl<W: io::Write> TuiScreen<W> {
     fn selector_takes_keys(&self, view: &View<'_>) -> bool {
         (view.choice.is_some() || view.effort_scale.is_some())
             && self.search.is_none()
-            && !self.prompts.has_cards()
+            && !self.prompts.takes_keys()
     }
 
     /// An open mention list takes completion keys, including Esc, at the active word.
@@ -2339,7 +2340,15 @@ impl<W: io::Write> TuiScreen<W> {
             || view.workflow_progress.is_some()
             || view.pager_open
             || view.rewind.is_some()
-            || self.selector_takes_keys(view);
+            || self.selector_takes_keys(view)
+            || (self.prompts.failure_visible()
+                && (view.palette.open
+                    || self.mention_list_open()
+                    || self.confirmation.is_some()
+                    || view.choice.is_some()
+                    || view.effort_scale.is_some()
+                    || view.hivecode_plan.is_some()
+                    || queue_takes_keys(view)));
         talaria_core::seat_status::CardKeyInputs {
             card_shown: self.prompts.has_cards(),
             draft_present: !self.composer.is_empty(),
@@ -2411,7 +2420,7 @@ impl<W: io::Write> TuiScreen<W> {
             && view.layout.panel != talaria_core::layout::PanelVisibility::OverlayOpen
             && !self.selector_takes_keys(view)
             && self.search.is_none()
-            && (!self.prompts.has_cards() || !self.composer.is_empty())
+            && (!self.prompts.takes_keys() || !self.composer.is_empty())
             && !self.confirmation_takes_keys(view)
             && !queue_takes_keys(view)
             && !view.palette.open
@@ -3075,6 +3084,12 @@ impl<W: io::Write> TuiScreen<W> {
         self.prompts.set_corrections(&view.corrections);
         self.prompts.set_replayed_prompts(view.replayed_prompts);
         self.prompts.follow_source(view.source_epoch);
+        self.prompts.set_failure(view.state.and_then(|state| {
+            Some((
+                state.failure_notice_id()?,
+                talaria_core::session::failure_card(state)?,
+            ))
+        }));
         self.prompts.sync(
             view.session_id,
             &open,
@@ -3082,6 +3097,11 @@ impl<W: io::Write> TuiScreen<W> {
             self.composer.is_empty(),
             now,
         );
+        if self.prompts.failure_visible()
+            && !talaria_core::seat_status::card_owns_keys(self.card_key_inputs(view))
+        {
+            self.prompts.blur_failure();
+        }
     }
 
     fn sync_configure_prompts(&mut self, view: &View<'_>, now: Instant) {
@@ -3132,6 +3152,7 @@ impl<W: io::Write> TuiScreen<W> {
         now: Instant,
     ) -> Option<Vec<UserAction>> {
         if !talaria_core::seat_status::card_owns_keys(card_keys) {
+            prompts.blur_failure();
             return None;
         }
         Self::prompt_actions(prompts.handle_key(key, now), foreground_session)
@@ -3177,6 +3198,17 @@ impl<W: io::Write> TuiScreen<W> {
                 target: app_target(target),
                 value: value.into_inner(),
             }),
+            Some(PromptIntent::Failure {
+                source_epoch,
+                notice_id,
+                key,
+            }) => {
+                actions.push(UserAction::Failure {
+                    source_epoch,
+                    notice_id,
+                    key,
+                });
+            }
             Some(PromptIntent::UsageLimit { confirm }) => {
                 actions.push(UserAction::UsageLimit { confirm });
             }
@@ -3469,7 +3501,7 @@ impl<W: io::Write> TuiScreen<W> {
                 "work_panel"
             }
             _ if self.search.is_some() => "history_search",
-            _ if self.composer.is_empty() && self.prompts.has_cards() => "prompt",
+            _ if self.composer.is_empty() && self.prompts.takes_keys() => "prompt",
             _ if self.confirmation_takes_keys(view) => "confirmation",
             _ if self.selector_takes_keys(view) => "selector",
             _ if view.palette.open => "palette",
@@ -3771,6 +3803,9 @@ impl<W: io::Write> TuiScreen<W> {
         prefix: &mut Vec<UserAction>,
     ) -> Vec<UserAction> {
         use crossterm::event::Event;
+        if matches!(event, Event::FocusLost) {
+            self.prompts.blur_failure();
+        }
         if let Some(rules) = view.permission_rules
             && !matches!(event, Event::Resize(..))
         {
@@ -4352,7 +4387,7 @@ impl<W: io::Write> TuiScreen<W> {
                 }
                 let focus = if self.search.is_some() {
                     talaria_tui::comfort_route::Focus::Search
-                } else if self.composer.is_empty() && self.prompts.has_cards() {
+                } else if self.composer.is_empty() && self.prompts.takes_keys() {
                     talaria_tui::comfort_route::Focus::Card
                 } else {
                     talaria_tui::comfort_route::Focus::Composer
@@ -5922,7 +5957,7 @@ impl<W: io::Write> Screen for TuiScreen<W> {
         self.sync_confirmation_focus(view, now);
         // The `/effort` scale opened while a card was up: the card has the keys, so the scale
         // closes as Esc would before the card takes this input.
-        let yield_scale = view.effort_scale.is_some() && self.prompts.has_cards();
+        let yield_scale = view.effort_scale.is_some() && self.prompts.takes_keys();
         let mut actions = match input {
             ScreenInput::ProfileEdited(_) | ScreenInput::Edited(..) => {
                 let restored = self.take_terminal();
@@ -9495,6 +9530,82 @@ mod tests {
             submitted.as_slice(),
             [UserAction::SubmitLiteral(line)] if line == "!whoami"
         ));
+    }
+
+    #[test]
+    fn failure_card_letters_type_until_tab_and_again_after_escape_or_focus_loss() {
+        use talaria_core::seat_status::CardKeyInputs;
+        use talaria_core::session::{CellId, ErrorKind, FailureCard, FailureKey};
+        let mut stack = talaria_tui::prompts::PromptStack::new();
+        let start = Instant::now();
+        stack.follow_source(4);
+        stack.set_failure(Some((
+            CellId::new(7),
+            FailureCard {
+                kind: ErrorKind::ProviderUnavailable,
+                title: "Provider failure".into(),
+                detail: "Busy".into(),
+                billing_url: None,
+                resets_at: None,
+                keys: vec![FailureKey::Continue, FailureKey::Resend],
+            },
+        )));
+        stack.sync(Some("s"), &[], &[], true, start);
+        let mut composer = Composer::new(KeyMap::defaults());
+        let active = CardKeyInputs {
+            card_shown: true,
+            ..Default::default()
+        };
+        let mut route = |code, inputs, elapsed| {
+            let now = start + Duration::from_millis(elapsed);
+            let key = Key::from(KeyEvent::new(code, KeyModifiers::NONE));
+            let actions = TuiScreen::<std::io::Stdout>::handle_prompt_stack_key(
+                &mut stack,
+                inputs,
+                key,
+                Some("s"),
+                now,
+            )
+            .unwrap_or_else(|| {
+                composer_key_actions(
+                    &mut composer,
+                    key,
+                    ComposerContext {
+                        turn_running: false,
+                    },
+                    now,
+                )
+            });
+            let text = composer.text().to_owned();
+            composer = Composer::new(KeyMap::defaults());
+            (text, actions)
+        };
+        assert_eq!(route(KeyCode::Char('c'), active, 500).0, "c");
+        assert!(route(KeyCode::Tab, active, 600).1.is_empty());
+        assert!(matches!(
+            route(KeyCode::Char('c'), active, 900).1.as_slice(),
+            [UserAction::Failure {
+                key: Some(FailureKey::Continue),
+                source_epoch: 4,
+                ..
+            }]
+        ));
+        route(KeyCode::Tab, active, 1000);
+        assert!(matches!(
+            route(KeyCode::Esc, active, 1300).1.as_slice(),
+            [UserAction::Failure { key: None, .. }]
+        ));
+        assert_eq!(route(KeyCode::Char('r'), active, 1400).0, "r");
+        route(KeyCode::Tab, active, 1500);
+        route(
+            KeyCode::Char('x'),
+            CardKeyInputs {
+                view_open: true,
+                ..active
+            },
+            1800,
+        );
+        assert_eq!(route(KeyCode::Char('r'), active, 2200).0, "r");
     }
 
     #[test]

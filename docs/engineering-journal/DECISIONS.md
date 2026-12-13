@@ -4,6 +4,39 @@
 
 ## 2026-12-12
 
+### The failure card and flight recordings share five error kinds
+
+**Decision.** The [session reducer](../../crates/talaria-core/src/session/failure_card.rs)
+owns the vocabulary. An unsent prompt and a prompt whose outcome is unknown have
+distinct kinds. A lost session has its own kind. Provider, streaming, endpoint,
+authentication and billing failures share `provider_unavailable`. Gateway, disk
+and unrecognized failures map to `unknown`. The flight reader and exporter use
+the same list.
+
+**Why.** A lost reply can hide a completed action. Users need to distinguish it
+from a prompt that never left the client. Shared recordings need that distinction
+without carrying the gateway's words.
+
+**Rejected.** Matching notice text loses the original outcome. Accepting arbitrary
+gateway labels can expose private text in a shared recording.
+
+**Revisit when** a new recovery action needs a distinct cause in shared recordings.
+
+### Recovery keys require explicit focus
+
+**Decision.** Tab on an empty draft focuses the failure card when no completion
+list or palette is open. The card uses the existing quarter-second guard.
+Resend requires an observed turn start, zero tool events and no waiting prompt.
+
+**Why.** A failure can arrive as someone starts typing. Resending a prompt can
+repeat work or start another billable turn.
+
+**Rejected.** Automatic focus would turn ordinary letters into commands. Looking
+for tool rows cannot establish what happened before a client attached.
+
+**Revisit when** Hermes supplies a complete, authoritative record of turn actions
+or the terminal changes how users focus cards.
+
 ### Give queue selection and steering their own composer keys
 
 **Decision.** Up on the first row recalls history. Alt+Up selects a queued prompt
