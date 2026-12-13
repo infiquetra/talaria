@@ -439,16 +439,13 @@ fn live_picker_sibling_routes() {
                 driver.submit("Reply with only the word beta.");
                 driver.turn_done(before + 2).await;
                 driver.submit("/branch");
-                driver.line("Branched into").await;
+                driver.line("for full history").await;
                 driver.quit();
             },
         )
         .await;
         let lines = locked(&log).lines.clone();
-        assert!(
-            lines.iter().any(|line| line.contains("Branched into")),
-            "the branch lands: {lines:?}"
-        );
+        assert_branch_block(&lines);
 
         // Both rows list with their titles.
         let mut service = DirectoryService::new();
@@ -478,6 +475,29 @@ fn live_picker_sibling_routes() {
     passed();
 }
 
+fn assert_branch_block(lines: &[String]) -> usize {
+    let header = lines
+        .iter()
+        .position(|line| {
+            line.contains("Branched \"") && line.contains("messages copied · you are now in \"")
+        })
+        .unwrap_or_else(|| panic!("no branch header: {lines:?}"));
+    let footer = lines
+        .iter()
+        .position(|line| {
+            line.contains("/resume to return") && line.contains("Ctrl+O for full history")
+        })
+        .unwrap_or_else(|| panic!("no branch footer: {lines:?}"));
+    assert!(header < footer, "{lines:?}");
+    assert!(
+        !lines[..=footer]
+            .iter()
+            .any(|line| line.contains("Resumed:")),
+        "{lines:?}"
+    );
+    footer
+}
+
 #[test]
 #[ignore]
 fn live_picker_branch_and_switch_back() {
@@ -496,7 +516,7 @@ fn live_picker_branch_and_switch_back() {
                 driver.submit("Reply with only the word alpha.");
                 driver.turn_done(before + 2).await;
                 driver.submit("/branch");
-                driver.line("Branched into").await;
+                driver.line("for full history").await;
                 // Switch back to the parent through the picker.
                 driver.submit("/resume");
                 tokio::time::sleep(Duration::from_secs(2)).await;
@@ -514,14 +534,16 @@ fn live_picker_branch_and_switch_back() {
         )
         .await;
         let lines = locked(&log).lines.clone();
-        assert!(
-            lines.iter().any(|line| line.contains("Branched into")),
-            "the branch lands: {lines:?}"
-        );
-        assert!(
-            lines.iter().any(|line| line.contains("Now showing")),
-            "the return switch lands: {lines:?}"
-        );
+        let footer = assert_branch_block(&lines);
+        let resumed = lines
+            .iter()
+            .position(|line| line.contains("Resumed:"))
+            .expect("the return separator");
+        let returned = lines
+            .iter()
+            .position(|line| line.contains("Now showing"))
+            .expect("the return switch");
+        assert!(footer < resumed && resumed < returned, "{lines:?}");
         assert!(
             lines.iter().any(|line| line.contains(&title)),
             "the adopted fences commit: {lines:?}"

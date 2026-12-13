@@ -11,6 +11,7 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
+use talaria_app::app::SessionOperation;
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::history::{grapheme_width, sanitize};
@@ -161,6 +162,53 @@ impl ActivityStyle {
             }
             ColorDepth::Ansi16 | ColorDepth::None => band(),
         }
+    }
+}
+
+/// A foreground session change has no elapsed time, animation or interrupt shortcut.
+pub struct SessionActivity<'a> {
+    pub operation: &'a SessionOperation,
+    pub style: &'a ActivityStyle,
+}
+
+impl LiveSection for SessionActivity<'_> {
+    fn height(&self, width: u16) -> u16 {
+        u16::from(width > 0)
+    }
+
+    fn render(&self, area: Rect, buf: &mut Buffer) {
+        if area.is_empty() {
+            return;
+        }
+        let (verb, title, suffix) = match self.operation {
+            SessionOperation::Open(None) => ("Opening a new session", None, "…"),
+            SessionOperation::Open(Some(title)) => ("Opening", Some(title), "…"),
+            SessionOperation::Branch(title) => ("Branching", Some(title), "…"),
+            SessionOperation::Fork(title) => ("Forking", Some(title), " at your earlier prompt…"),
+            SessionOperation::FromFirstPrompt(title) => {
+                ("Starting", Some(title), " again from the first prompt…")
+            }
+            SessionOperation::ChangeProfile(profile) => ("Changing to profile", Some(profile), "…"),
+        };
+        let row = match title {
+            Some(title) => {
+                let fixed = columns(verb) + columns(suffix) + 3; // space and both quotes
+                if area.width < fixed {
+                    ellipsize(&format!("{verb}…"), area.width)
+                } else {
+                    let room = area.width - fixed;
+                    let title = ellipsize(&sanitize(title), room);
+                    format!("{verb} \"{title}\"{suffix}")
+                }
+            }
+            None => format!("{verb}{suffix}"),
+        };
+        buf.set_line(
+            area.x,
+            area.y,
+            &Line::styled(row, self.style.text),
+            area.width,
+        );
     }
 }
 
@@ -326,6 +374,9 @@ fn columns(text: &str) -> u16 {
 }
 
 fn ellipsize(text: &str, width: u16) -> String {
+    if width == 0 {
+        return String::new();
+    }
     if columns(text) <= width {
         return text.to_owned();
     }

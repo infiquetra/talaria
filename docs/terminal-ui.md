@@ -156,6 +156,30 @@ the composer. Starting another turn or switching sessions closes the card.
 Usage limits keep their own card. Safety refusals and failures without a recognized
 cause keep their usual notice.
 
+A session change puts a still line above the composer until it finishes. Full and
+reduced motion look the same. If space is tight, only the quoted name gets shorter.
+
+| Action | Example while waiting |
+| --- | --- |
+| Open a session from the picker or with `/resume` | `Opening "Notes"…` |
+| Run `/branch` | `Branching "Notes"…` |
+| Fork at an earlier prompt in rewind | `Forking "Notes" at your earlier prompt…` |
+| Pick the first prompt in rewind | `Starting "Notes" again from the first prompt…` |
+| Start a session on another profile | `Changing to profile "work"…` |
+| Run `/clear` | `Opening a new session…` |
+
+When the title is unknown, `/resume` shows the session identifier. An ordinary
+switch prints the `Resumed` separator and up to 50 recent cells. A branch or
+rewind fork prints one block in scrollback. Its first line names both sessions
+and gives the number of messages Hermes copied. The last prompt and reply in
+the child follow, when available. A fork leaves the selected prompt in the
+composer for editing. Choosing the first prompt starts a new session.
+
+The footer names the parent to pick with `/resume` and the current shortcut
+for the full transcript (Ctrl+O by default). The workspace keeps the full
+copied history. Hivecode stays on in the child if it was on in the parent.
+If the operation fails, the waiting line disappears and Talaria says why.
+
 While a workflow run of the open session is running, its dock line above the composer shows
 that the run is alive: `⠹ Workflow <name> · running 5m51s · 1/4 agents · Alt+W to open`. The
 spinner moves under full motion and is the still `⚙` under reduced motion, where only the
