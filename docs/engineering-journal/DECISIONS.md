@@ -2,6 +2,42 @@
 
 > Repo-scoped tactical decisions with rationale and revisit conditions.
 
+## 2026-12-13
+
+### Reuse the fleet keys for a pass through waiting requests
+
+**Decision.** Alt+A starts triage with the oldest background request. The fleet
+answer key also starts a pass when no card is ready. The configured fleet page
+down key skips one request, including while it loads. Esc ends the pass.
+
+**Why.** Each card keeps its own controls. The fleet already has list and answer
+focus, and the pass can move between them as requests open and close.
+
+**Rejected.** Adding another set of bindings would require users to learn and
+configure a second way to answer the same cards.
+
+**Revisit when.** Reconsider the skip key if cards need page navigation.
+
+### Require fresh input for each fleet card
+
+**Decision.** Track presses and releases across views. Ignore reported repeats
+of answer keys. When a different request takes focus, a held key can answer
+only after its release or a press of a different key. Apply this to external
+agent cards too. Digits still type into text fields.
+
+**Why.** A press-only terminal reports the same events for a held key and
+repeated taps. To use the same answer twice, press another key in between.
+That also means pressing another key while still holding the first makes its
+next press count as fresh. A dim hint explains the extra step.
+
+**Rejected.** The [terminal tests](../../crates/talaria-cli/src/run.rs) showed
+a held digit answering a second card at 300 milliseconds. A longer timeout
+would have the same problem. The existing 250 millisecond guard remains a
+second check on the prompt stack.
+
+**Revisit when.** Reconsider the extra key press if terminals reliably report
+both repeats and releases.
+
 ## 2026-12-12
 
 ### The failure card and flight recordings share five error kinds

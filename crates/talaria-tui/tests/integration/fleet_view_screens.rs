@@ -959,6 +959,94 @@ fn peek_omits_a_zero_or_unknown_part() {
 }
 
 #[test]
+fn triage_header_keeps_position_and_total_at_eighty_columns() {
+    use talaria_core::fleet::{NeedId, NeedSlot};
+    let rows = vec![
+        row("fixture", "s-peek", "First task", RowState::NeedsYou, None),
+        row("fixture", "s-next", "Next task", RowState::NeedsYou, None),
+    ];
+    let queue = rows
+        .iter()
+        .enumerate()
+        .map(|(i, row)| NeedItem {
+            id: NeedId {
+                key: row.key.clone(),
+                slot: NeedSlot::Prompt(format!("prompt-{}", i + 1)),
+            },
+            seq: i as u64 + 1,
+            since: NOW - 60.0,
+            detail: NeedDetail::Known(NeedSummary::Approval {
+                command: "echo ready".into(),
+                description: String::new(),
+            }),
+            choices: vec!["once".into(), "deny".into()],
+            execution_generation: Some(1),
+            timeout_s: None,
+            exact: true,
+            foreground: false,
+            external_options: vec![],
+        })
+        .collect();
+    let mut state = FleetViewState::new(None, NOW);
+    update(
+        &mut state,
+        FleetViewInput::Snapshot {
+            version: 1,
+            rows: rows.clone(),
+            queue,
+            profiles: listed(&["fixture"]),
+            scope_note: None,
+            link_note: None,
+        },
+        8,
+    );
+    update(&mut state, FleetViewInput::Action(FleetAction::Answer), 8);
+    for (index, row) in rows.iter().enumerate() {
+        update(
+            &mut state,
+            FleetViewInput::Peek {
+                key: row.key.clone(),
+                status: PeekStatus::Open {
+                    has_open_prompt: true,
+                    running: true,
+                },
+            },
+            8,
+        );
+        let (lines, _) = paint(&state, None, 80, 24);
+        let header = lines
+            .iter()
+            .find(|line| line.contains("Triage"))
+            .unwrap_or_else(|| panic!("missing triage header: {}", lines.join("\n")));
+        assert!(header.width() <= 80, "{header}");
+        let compact = header.replace(' ', "");
+        let position = index + 1;
+        assert!(
+            compact.contains(&format!("{position}/2"))
+                || compact.contains(&format!("{position}of2")),
+            "{header}"
+        );
+        assert!(
+            header.contains(&row.title) && header.contains("fixture"),
+            "{header}"
+        );
+        assert!(header.contains("1m"), "{header}");
+        assert!(lines[23].contains("skip") && lines[23].contains("Esc"));
+        let area = Rect::new(0, 0, 80, 24);
+        let mut buf = Buffer::empty(area);
+        let theme = FleetTheme {
+            held_key_hint: true,
+            ..FleetTheme::default()
+        };
+        FleetView::draw(&state, None, area, &mut buf, &theme);
+        let hint = (0..80).map(|x| buf[(x, 22)].symbol()).collect::<String>();
+        assert!(hint.contains("press a different key"), "{hint}");
+        assert!(buf[(0, 22)].modifier.contains(Modifier::DIM));
+        update(&mut state, FleetViewInput::AnswerFocusEnded, 8);
+    }
+}
+
+#[test]
 fn peek_approval_card_clause_follows_focus() {
     let session = finished_session();
     let mut stack = approval_stack();

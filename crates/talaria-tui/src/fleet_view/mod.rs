@@ -17,7 +17,7 @@ use talaria_core::fleet_view::{FleetViewState, Focus, PeekStatus};
 use talaria_core::review::{LabelTone, PrLabel};
 use talaria_core::session::SessionState;
 
-use crate::keys::{Action, KeyMap};
+use crate::keys::{Action, Key, KeyCode, KeyKind, KeyMap};
 use crate::prompts::PromptStack;
 
 use rows::{
@@ -42,6 +42,108 @@ const FOOTER_REPLY: &str = "enter send \u{b7} esc keep draft";
 const FOOTER_FILTER: &str = "type to filter \u{b7} enter keep \u{b7} esc clear";
 /// The footer of the answer focus when no card hint can be read.
 const BACK_TO_LIST: &str = "Esc back to list";
+
+/// The card that actually received the keys, including manual peeks outside triage.
+#[derive(PartialEq, Eq)]
+pub enum FleetCard {
+    Prompt(talaria_core::seat_status::SeatCardId),
+    External {
+        responder: String,
+        tool_call_id: String,
+    },
+}
+
+/// A press carried across a change of card cannot express consent for the next one.
+#[derive(Default)]
+pub struct FleetInputGate {
+    last: Option<KeyCode>,
+    carried: Option<KeyCode>,
+    focused: Option<(RowKey, FleetCard)>,
+    hint: bool,
+}
+
+impl FleetInputGate {
+    fn code(key: Key) -> KeyCode {
+        // Terminals can encode Shift+C as an uppercase character.
+        match key.code {
+            KeyCode::Char('C') => KeyCode::Char('c'),
+            code => code,
+        }
+    }
+
+    /// Observe keys before any view consumes them, including releases outside the fleet.
+    pub fn observe(&mut self, key: Key) {
+        match key.kind {
+            KeyKind::Press => {
+                self.last = Some(Self::code(key));
+                if self.carried != self.last {
+                    self.carried = None;
+                    self.hint = false;
+                }
+            }
+            KeyKind::Release if self.last == Some(Self::code(key)) => {
+                self.last = None;
+                self.carried = None;
+                self.hint = false;
+            }
+            _ => {}
+        }
+    }
+
+    pub fn focus(&mut self, row: &RowKey, card: FleetCard) {
+        if self
+            .focused
+            .as_ref()
+            .is_none_or(|(old, previous)| old != row || previous != &card)
+        {
+            self.focused = Some((row.clone(), card));
+            self.carried = self.last;
+            self.hint = false;
+        }
+    }
+
+    /// Re-entering even the same card must carry the key that reopened it.
+    pub fn clear_focus(&mut self) {
+        self.focused = None;
+        self.carried = None;
+        self.hint = false;
+    }
+
+    /// The external agent's current permission can change between two draws.
+    pub fn shows_permission(&self, need: &talaria_core::fleet::acp::PermissionRequest) -> bool {
+        matches!(&self.focused, Some((_, FleetCard::External { responder, tool_call_id }))
+            if responder == &need.responder && tool_call_id == &need.tool_call_id)
+    }
+
+    fn focused_row(&self) -> Option<&RowKey> {
+        self.focused.as_ref().map(|(row, _)| row)
+    }
+
+    /// Repeats never answer, even after a release or a change of selection.
+    pub fn blocks_answer(&mut self, key: Key, row: &RowKey, taking_text: bool) -> bool {
+        let answer = match key.code {
+            KeyCode::Enter => true,
+            KeyCode::Char('1'..='9') => !taking_text,
+            KeyCode::Char('c' | 'C') => key.mods.ctrl,
+            _ => false,
+        };
+        if !answer {
+            return false;
+        }
+        if key.kind != KeyKind::Press || self.focused_row() != Some(row) {
+            return true;
+        }
+        if self.carried == Some(Self::code(key)) {
+            self.hint = true;
+            return true;
+        }
+        false
+    }
+
+    pub fn show_hint(&self) -> bool {
+        self.hint
+    }
+}
 
 /// The peeked session, when the panel has one to draw.
 pub struct PeekPanel<'a> {
@@ -70,6 +172,7 @@ pub struct FleetKeyLabels {
     pub reply: Option<String>,
     pub stop: Option<String>,
     pub answer: Option<String>,
+    pub skip: Option<String>,
     pub review: Option<String>,
     pub filter: Option<String>,
 }
@@ -84,6 +187,7 @@ impl Default for FleetKeyLabels {
             reply: some("r"),
             stop: some("x"),
             answer: some("a"),
+            skip: some("pagedown"),
             review: some("v"),
             filter: some("/"),
         }
@@ -102,6 +206,7 @@ impl FleetKeyLabels {
             reply: label(Action::FleetReply),
             stop: label(Action::FleetStop),
             answer: label(Action::FleetAnswer),
+            skip: label(Action::FleetPageDown),
             review: label(Action::FleetReview),
             filter: label(Action::FleetFilter),
         }
@@ -137,6 +242,8 @@ pub struct FleetTheme {
     pub accent: Style,
     /// The key names the footer shows.
     pub keys: FleetKeyLabels,
+    /// Show the release instruction in the existing message row.
+    pub held_key_hint: bool,
 }
 
 impl Default for FleetTheme {
@@ -159,6 +266,7 @@ impl Default for FleetTheme {
             muted: Style::default().add_modifier(Modifier::DIM),
             accent: Style::default(),
             keys: FleetKeyLabels::default(),
+            held_key_hint: false,
         }
     }
 }
@@ -470,11 +578,24 @@ fn draw_body(
 ) {
     let width = usize::from(area.width);
     let mut y = area.y;
-    let header = header_text(state, width);
-    draw_text(buf, area.x, y, &header.left, width, theme.header);
-    if let Some((x, note)) = &header.note {
-        let room = width.saturating_sub(usize::from(*x));
-        draw_text(buf, area.x + *x, y, note, room, theme.dim);
+    if let Some(pass) = state.triage_header() {
+        let progress = format!("Triage · {} of {} waiting", pass.position, pass.total);
+        let room = width.saturating_sub(rows::columns_of(&progress) + pass.age.len() + 9);
+        let profile = cut(&crate::history::sanitize(pass.profile), room / 2, false);
+        let title = cut(
+            &crate::history::sanitize(&pass.title),
+            room.saturating_sub(rows::columns_of(&profile)),
+            false,
+        );
+        let line = format!("{progress} · {title} · {profile} · {}", pass.age);
+        draw_text(buf, area.x, y, &line, width, theme.header);
+    } else {
+        let header = header_text(state, width);
+        draw_text(buf, area.x, y, &header.left, width, theme.header);
+        if let Some((x, note)) = &header.note {
+            let room = width.saturating_sub(usize::from(*x));
+            draw_text(buf, area.x + *x, y, note, room, theme.dim);
+        }
     }
     y += 1;
     if let Some(note) = state.scope_note() {
@@ -552,6 +673,17 @@ fn draw_body(
 }
 
 fn draw_notice(state: &FleetViewState, area: Rect, buf: &mut Buffer, theme: &FleetTheme, row: u16) {
+    if theme.held_key_hint && state.focus() == &Focus::Answer {
+        draw_text(
+            buf,
+            area.x,
+            row,
+            "If releases aren't reported, press a different key before using this one again.",
+            usize::from(area.width),
+            theme.dim.add_modifier(Modifier::DIM),
+        );
+        return;
+    }
     let Some(notice) = state.notice() else {
         return;
     };
@@ -583,6 +715,25 @@ fn footer_text(
     has_card: bool,
     panel: Option<&Panel<'_>>,
 ) -> String {
+    if state.triage_request().is_some() && matches!(state.focus(), Focus::List | Focus::Answer) {
+        let skip = theme
+            .keys
+            .skip
+            .as_ref()
+            .map_or_else(String::new, |key| format!(" · {key} skip"));
+        let hint = match (state.focus(), panel) {
+            (Focus::List, _) => Some("Waiting for request details".to_owned()),
+            (_, Some(Panel::External(_))) => Some("Enter select · ↑↓ choose".to_owned()),
+            (_, Some(Panel::Session(panel))) => {
+                panel.stack.and_then(PromptStack::fleet_answer_hint)
+            }
+            _ => None,
+        };
+        return format!(
+            "{BACK_TO_LIST}{skip}{}",
+            hint.map_or_else(String::new, |s| format!(" · {s}"))
+        );
+    }
     match state.focus() {
         Focus::Reply => FOOTER_REPLY.to_owned(),
         Focus::Filter => FOOTER_FILTER.to_owned(),

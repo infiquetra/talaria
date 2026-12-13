@@ -80,7 +80,9 @@ use talaria_tui::context_view::{
     CompactingSection, compact_block, context_block, error_block, notice_block, prebuild_block,
     usage_block,
 };
-use talaria_tui::fleet_view::{ExternalPeekPanel, FleetTheme, FleetView, PeekPanel};
+use talaria_tui::fleet_view::{
+    ExternalPeekPanel, FleetCard, FleetInputGate, FleetTheme, FleetView, PeekPanel,
+};
 use talaria_tui::history::{CellLines, PlainCellLines};
 use talaria_tui::history_search::{HistorySearch, SearchOutcome};
 use talaria_tui::keys::{
@@ -587,6 +589,8 @@ pub struct TuiScreen<W: io::Write = Stdout> {
     connectors_ssh: bool,
     /// The card of the peeked background session, while the fleet overlay shows it.
     peek_prompts: PromptStack,
+    peek_profile: Option<String>,
+    fleet_keys: FleetInputGate,
     acp_option: usize,
     acp_responder: Option<String>,
     agents: Option<AgentsPanel>,
@@ -1703,14 +1707,28 @@ fn masked_method(kind: MaskedKind) -> &'static str {
 fn sync_peek_cards(
     stack: &mut PromptStack,
     frame: &talaria_app::fleet_actions::PeekFrame,
+    fleet: Option<&FleetViewState>,
     now: Instant,
 ) {
-    let open: Vec<&PromptCell> = frame.state.open_prompts().collect();
+    // Only the current request may own the top of the stack during a pass.
+    let triage = fleet.filter(|view| view.triage_request().is_some());
+    let open: Vec<&PromptCell> = frame
+        .state
+        .open_prompts()
+        .filter(|prompt| triage.is_none_or(|view| view.matches_triage_prompt(&prompt.key)))
+        .collect();
+    let mut masked = masked_views(&frame.masked);
+    if let Some(item) = triage.and_then(FleetViewState::triage_request) {
+        masked.retain(|card| frame.masked.iter().any(|request| {
+            request.token == card.request_id
+                && matches!(&item.id.slot, talaria_core::fleet::NeedSlot::Masked(id) if id == &request.id)
+        }));
+    }
     stack.set_gateway(frame.key.profile.as_str(), frame.gateway_host.as_deref());
     stack.sync_restored(
         Some(frame.key.session_id.as_str()),
         &open,
-        &masked_views(&frame.masked),
+        &masked,
         true,
         now,
     );
@@ -2566,6 +2584,28 @@ impl<W: io::Write> TuiScreen<W> {
                 if is_escape(&key) {
                     return input(FleetViewInput::Escape);
                 }
+                if fleet.triage_request().is_some()
+                    && self.keymap.resolve_in(&key, KeyContext::Fleet)
+                        == Some(Action::FleetPageDown)
+                {
+                    return input(FleetViewInput::Action(FleetAction::PageDown));
+                }
+                let Some((row, _)) = fleet.peek() else {
+                    return Vec::new();
+                };
+                let foreground = fleet_peek_is_foreground(row, view.profile, view.session_id);
+                let stack = if foreground {
+                    &self.prompts
+                } else {
+                    &self.peek_prompts
+                };
+                if self.fleet_keys.blocks_answer(
+                    key,
+                    row,
+                    view.acp_peek.is_none() && stack.taking_text(),
+                ) {
+                    return Vec::new();
+                }
                 if let Some(mapping) = view.acp_peek {
                     let Some(need) = mapping.needs.first() else {
                         return input(FleetViewInput::AnswerFocusEnded);
@@ -2595,27 +2635,23 @@ impl<W: io::Write> TuiScreen<W> {
                     let Some(option) = need.options.get(self.acp_option) else {
                         return Vec::new();
                     };
-                    let Some((key, _)) = fleet.peek() else {
+                    if !self.fleet_keys.shows_permission(need) {
                         return Vec::new();
-                    };
+                    }
                     return vec![UserAction::AcpAnswer {
-                        key: key.clone(),
+                        key: row.clone(),
                         responder: need.responder.clone(),
                         tool_call_id: need.tool_call_id.clone(),
                         option_id: option.id.clone(),
                     }];
                 }
-                let foreground = fleet.peek().is_some_and(|(peeked, _)| {
-                    fleet_peek_is_foreground(peeked, view.profile, view.session_id)
-                });
                 let outcome = if foreground {
                     // The borrowed main card answers here. It cannot start a correction.
                     self.prompts.handle_key_without_correction(key, now)
                 } else {
                     self.peek_prompts.handle_key(key, now)
                 };
-                let row = fleet.peek().map(|(key, _)| key.clone());
-                fleet_card_actions(outcome, row.as_ref())
+                fleet_card_actions(outcome, Some(row))
             }
             FleetFocus::Reply | FleetFocus::Filter => {
                 if is_escape(&key) {
@@ -3428,6 +3464,10 @@ impl<W: io::Write> TuiScreen<W> {
     ) -> Vec<UserAction> {
         use crossterm::event::Event;
 
+        let showed_hint = self.fleet_keys.show_hint();
+        if let Event::Key(raw) = &event {
+            self.fleet_keys.observe(Key::from(*raw));
+        }
         let tracking = self.flight.as_ref().map(|flight| {
             let surface = self.flight_surface(view);
             let masked = self.masked_surface(view, surface);
@@ -3452,6 +3492,10 @@ impl<W: io::Write> TuiScreen<W> {
         let mut prefix = Vec::new();
         let mut actions = self.terminal_input_actions(event, view, now, &mut prefix);
         prefix.append(&mut actions);
+        // A blocked press and its release have no other action to request a redraw.
+        if prefix.is_empty() && showed_hint != self.fleet_keys.show_hint() {
+            prefix.push(UserAction::FleetAnswerEdited);
+        }
         if let Some((surface, masked, Some(input), empty_before)) = tracking {
             self.record_flight_input(input, surface, masked, empty_before, &prefix);
         }
@@ -5850,13 +5894,15 @@ impl<W: io::Write> Screen for TuiScreen<W> {
     }
 
     fn sync_fleet(&mut self, view: &View<'_>) {
-        if view.profiles.is_some() {
-            return;
-        }
-        if view.processes_open {
+        if view.profiles.is_some() || view.processes_open {
+            self.fleet_keys.clear_focus();
             return;
         }
         let Some(fleet) = view.fleet else {
+            self.fleet_keys.clear_focus();
+            if self.peek_profile.take().is_some() {
+                self.peek_prompts = PromptStack::new();
+            }
             self.launch_dialog = None;
             self.close_overlay(Overlay::Fleet);
             return;
@@ -5869,7 +5915,15 @@ impl<W: io::Write> Screen for TuiScreen<W> {
             .peek
             .filter(|frame| peeked.as_ref() == Some(&frame.key))
         {
-            sync_peek_cards(&mut self.peek_prompts, frame, now);
+            // Prompt keys omit the profile. Identical ids on a different profile
+            // must not inherit a typed note, sent flag or confirmation deadline.
+            if self.peek_profile.as_ref() != Some(&frame.key.profile) {
+                self.peek_profile = Some(frame.key.profile.clone());
+                self.peek_prompts = PromptStack::new();
+            }
+            sync_peek_cards(&mut self.peek_prompts, frame, Some(fleet), now);
+        } else if fleet.triage_request().is_some() {
+            self.peek_prompts = PromptStack::new();
         }
         let foreground = peeked
             .as_ref()
@@ -5904,6 +5958,7 @@ impl<W: io::Write> Screen for TuiScreen<W> {
         };
         // A review opened from the fleet list draws in its place; Esc returns to the list.
         if let Some(review) = &view.review {
+            self.fleet_keys.clear_focus();
             let theme = &self.tool_theme;
             let _ = self.terminal.draw_overlay(|area, buf| {
                 draw_review_themed(review, theme, area, buf, &self.theme.views);
@@ -5916,7 +5971,27 @@ impl<W: io::Write> Screen for TuiScreen<W> {
             });
             return;
         }
-        let theme = FleetTheme::with_key_map(&self.keymap);
+        let card = if fleet.focus() != &FleetFocus::Answer {
+            None
+        } else if let Some(mapping) = view.acp_peek {
+            mapping.needs.first().map(|need| FleetCard::External {
+                responder: need.responder.clone(),
+                tool_call_id: need.tool_call_id.clone(),
+            })
+        } else {
+            panel
+                .as_ref()
+                .and_then(|panel| panel.stack)
+                .and_then(PromptStack::top_seat_card)
+                .map(FleetCard::Prompt)
+        };
+        if let (Some(row), Some(card)) = (&peeked, card) {
+            self.fleet_keys.focus(row, card);
+        } else {
+            self.fleet_keys.clear_focus();
+        }
+        let mut theme = FleetTheme::with_key_map(&self.keymap);
+        theme.held_key_hint = self.fleet_keys.show_hint();
         let dialog = self.launch_dialog.as_ref();
         let labels = &view.pr_labels;
         let responder = view
@@ -8317,6 +8392,8 @@ fn session(
         connectors_ssh: std::env::var_os("SSH_CONNECTION").is_some()
             || std::env::var_os("SSH_TTY").is_some(),
         peek_prompts: PromptStack::new(),
+        peek_profile: None,
+        fleet_keys: FleetInputGate::default(),
         acp_option: 0,
         acp_responder: None,
         agents: None,
@@ -8479,6 +8556,517 @@ mod tests {
         ColorDepth, DepthSource, Motion, MotionSource, Polarity, PolaritySource, TerminalColors,
         ThemeInputs,
     };
+
+    mod fleet_input {
+        use super::*;
+        use crossterm::event::{Event, KeyEventKind};
+        use talaria_app::app::Screen;
+        use talaria_app::fleet_actions::PeekFrame;
+        use talaria_app::peek::CardAnswer;
+        use talaria_app::sessions::OpenedSession;
+        use talaria_core::directory::rows::RowKey;
+        use talaria_core::fleet::acp::{
+            AcpMapping, AcpSessionKey, PermissionOption, PermissionRequest,
+        };
+        use talaria_core::fleet::{
+            FleetBackend, FleetRow, NeedDetail, NeedId, NeedItem, NeedSlot, NeedSummary, RowState,
+        };
+        use talaria_core::fleet_view::{
+            FleetAction, FleetViewInput, FleetViewState, Focus, PeekStatus,
+        };
+        use talaria_core::session::PromptKey;
+
+        const ONE: KeyCode = KeyCode::Char('1');
+        const TIMES: [u64; 5] = [50, 200, 300, 1000, 5000];
+
+        fn row(n: i64) -> RowKey {
+            RowKey {
+                profile: "fixture".into(),
+                session_id: format!("session-{n}"),
+            }
+        }
+
+        fn prompt(n: i64) -> PromptKey {
+            PromptKey {
+                session_id: row(n).session_id.into(),
+                execution_generation: n,
+                prompt_id: format!("prompt-{n}"),
+            }
+        }
+
+        struct Cards {
+            app: AppState,
+            screen: TuiScreen<Vec<u8>>,
+            at: Instant,
+            _home: tempfile::TempDir,
+        }
+
+        impl Cards {
+            fn new(map: KeyMap) -> Self {
+                let home = tempfile::tempdir().unwrap();
+                let screen = test_screen(Vec::new(), &home, map);
+                let mut app = AppState::new("fleet");
+                app.fleet = Some(FleetViewState::new(None, 10.0));
+                let mut cards = Self {
+                    app,
+                    screen,
+                    at: Instant::now(),
+                    _home: home,
+                };
+                let rows = (1..=2)
+                    .map(|n| FleetRow {
+                        key: row(n),
+                        title: format!("Task {n}"),
+                        model: None,
+                        source: None,
+                        started_at: None,
+                        message_count: 1,
+                        state: RowState::NeedsYou,
+                        state_since: 0.,
+                        outcome: None,
+                        foreground: false,
+                        subscribed: false,
+                        stale: false,
+                        gone: false,
+                        unlisted: false,
+                        activity: None,
+                        cost_usd: None,
+                        backend: FleetBackend::Hermes,
+                        agent: None,
+                        occupancy: None,
+                        cost: None,
+                        terminal_location: None,
+                    })
+                    .collect();
+                let queue = (1..=2)
+                    .map(|n| NeedItem {
+                        id: NeedId {
+                            key: row(n),
+                            slot: NeedSlot::Prompt(prompt(n).prompt_id),
+                        },
+                        seq: n as u64,
+                        since: 0.,
+                        detail: NeedDetail::Known(NeedSummary::Question("Choose".into())),
+                        choices: vec![],
+                        execution_generation: Some(n),
+                        timeout_s: None,
+                        exact: true,
+                        foreground: false,
+                        external_options: vec![],
+                    })
+                    .collect();
+                cards.input(FleetViewInput::Snapshot {
+                    version: 1,
+                    rows,
+                    queue,
+                    profiles: vec![],
+                    scope_note: None,
+                    link_note: None,
+                });
+                cards
+            }
+
+            fn input(&mut self, input: FleetViewInput) {
+                talaria_core::fleet_view::update(self.app.fleet.as_mut().unwrap(), input, 5);
+            }
+
+            fn show(&mut self, n: i64, text: bool) {
+                let mut data: serde_json::Value = serde_json::from_str(include_str!(
+                    "../../talaria-app/tests/data/open_approval.json"
+                ))
+                .unwrap();
+                data["session_id"] = json!(row(n).session_id);
+                data["execution_generation"] = json!(n);
+                data["prompts"][0]["prompt_id"] = json!(prompt(n).prompt_id);
+                data["prompts"][0]["execution_generation"] = json!(n);
+                if text {
+                    data["prompts"][0] = json!({"kind":"clarify", "prompt_id":prompt(n).prompt_id,
+                        "execution_generation":n, "question":"Which parser?", "choices":[], "multi_select":false});
+                }
+                let opened = OpenedSession::from_snapshot(serde_json::from_value(data).unwrap());
+                self.app.peek_frame = Some(PeekFrame {
+                    key: row(n),
+                    state: opened.state,
+                    masked: vec![],
+                    gateway_host: None,
+                });
+                assert_eq!(self.app.fleet.as_ref().unwrap().peek().unwrap().0, &row(n));
+                self.input(FleetViewInput::Peek {
+                    key: row(n),
+                    status: PeekStatus::Open {
+                        has_open_prompt: true,
+                        running: true,
+                    },
+                });
+                assert_eq!(self.app.fleet.as_ref().unwrap().focus(), &Focus::Answer);
+                let frame = self.app.peek_frame.as_ref().unwrap();
+                self.screen.peek_prompts.sync_restored(
+                    Some(&frame.key.session_id),
+                    &frame.state.open_prompts().collect::<Vec<_>>(),
+                    &[],
+                    true,
+                    self.at,
+                );
+                self.screen.sync_fleet(&self.app.view());
+            }
+
+            fn first(code: KeyCode) -> Self {
+                let mut cards = Self::new(KeyMap::defaults());
+                cards.input(FleetViewInput::Action(FleetAction::Answer));
+                cards.show(1, false);
+                assert_approval(&cards.press(code, 400), 1);
+                cards.input(FleetViewInput::AnswerFocusEnded);
+                cards.at += Duration::from_millis(400);
+                cards
+            }
+
+            fn event(&mut self, key: KeyEvent, ms: u64) -> Vec<UserAction> {
+                self.screen.terminal_input(
+                    Event::Key(key),
+                    &self.app.view(),
+                    self.at + Duration::from_millis(ms),
+                )
+            }
+
+            fn press(&mut self, code: KeyCode, ms: u64) -> Vec<UserAction> {
+                self.event(KeyEvent::from(code), ms)
+            }
+
+            fn external(&mut self) {
+                let key = AcpSessionKey {
+                    agent_id: "fixture".into(),
+                    session_id: row(2).session_id,
+                };
+                let external = RowKey {
+                    profile: "acp:fixture".into(),
+                    session_id: key.session_id.clone(),
+                };
+                let mut fleet = FleetViewState::new(None, 10.);
+                talaria_core::fleet_view::update(
+                    &mut fleet,
+                    FleetViewInput::Peek {
+                        key: external,
+                        status: PeekStatus::Open {
+                            has_open_prompt: true,
+                            running: true,
+                        },
+                    },
+                    5,
+                );
+                self.app.fleet = Some(fleet);
+                self.input(FleetViewInput::Action(FleetAction::Answer));
+                let request = PermissionRequest {
+                    key: key.clone(),
+                    responder: "responder".into(),
+                    tool_call_id: "tool".into(),
+                    tool_title: "Read file".into(),
+                    options: vec![PermissionOption {
+                        id: "once".into(),
+                        name: "Once".into(),
+                        kind: "allow_once".into(),
+                    }],
+                };
+                let view = AcpMapping {
+                    needs: vec![request],
+                    ..Default::default()
+                };
+                let _ = update(&mut self.app, AppMessage::AcpChanged { key, view });
+                self.screen.sync_fleet(&self.app.view());
+            }
+        }
+
+        fn answers(actions: &[UserAction]) -> usize {
+            actions
+                .iter()
+                .filter(|a| matches!(a, UserAction::FleetAnswer(_) | UserAction::AcpAnswer { .. }))
+                .count()
+        }
+
+        fn assert_approval(actions: &[UserAction], n: i64) {
+            assert_eq!(answers(actions), 1);
+            assert!(actions.iter().any(|a| matches!(a, UserAction::FleetAnswer(CardAnswer::Approve { key, .. }) if key == &prompt(n))));
+        }
+
+        #[test]
+        fn triage_held_key_plain_presses_need_another_key_even_after_five_seconds() {
+            let mut cards = Cards::first(ONE);
+            cards.show(2, false);
+            let events = TIMES.map(|ms| cards.press(ONE, ms));
+            let sent = events.each_ref().map(|actions| answers(actions));
+            assert_eq!(sent, [0; 5], "answers at {TIMES:?} ms");
+            assert!(matches!(
+                events[0].as_slice(),
+                [UserAction::FleetAnswerEdited]
+            ));
+            assert!(events[1..].iter().all(Vec::is_empty));
+            assert!(cards.screen.fleet_keys.show_hint());
+            cards.screen.sync_fleet(&cards.app.view());
+            assert_eq!(answers(&cards.press(ONE, 5050)), 0);
+            assert_eq!(answers(&cards.press(KeyCode::Down, 5100)), 0);
+            assert!(!cards.screen.fleet_keys.show_hint());
+            assert_approval(&cards.press(ONE, 5200), 2);
+        }
+
+        #[test]
+        fn triage_held_key_release_redraws_the_hint_once() {
+            let mut cards = Cards::first(ONE);
+            cards.show(2, false);
+            cards.press(ONE, 500);
+            assert!(cards.screen.fleet_keys.show_hint());
+            let release = KeyEvent::new_with_kind(ONE, KeyModifiers::NONE, KeyEventKind::Release);
+            assert!(matches!(
+                cards.event(release, 600).as_slice(),
+                [UserAction::FleetAnswerEdited]
+            ));
+            assert!(!cards.screen.fleet_keys.show_hint());
+            assert!(cards.event(release, 610).is_empty());
+            assert_approval(&cards.press(ONE, 700), 2);
+        }
+
+        #[test]
+        fn triage_held_key_reentering_the_same_card_after_escape_cannot_approve_it() {
+            let (map, notices) =
+                KeyMap::from_entries(&BTreeMap::from([("fleet_answer".into(), vec!["1".into()])]));
+            assert!(notices.is_empty());
+            let mut cards = Cards::new(map);
+            cards.input(FleetViewInput::Action(FleetAction::Answer));
+            cards.show(1, false);
+            assert!(matches!(
+                cards.press(KeyCode::Esc, 400).as_slice(),
+                [UserAction::Fleet(FleetViewInput::Escape)]
+            ));
+            cards.input(FleetViewInput::Escape);
+            cards.screen.sync_fleet(&cards.app.view());
+            assert!(matches!(
+                cards.press(ONE, 500).as_slice(),
+                [UserAction::Fleet(FleetViewInput::Action(
+                    FleetAction::Answer
+                ))]
+            ));
+            cards.input(FleetViewInput::Action(FleetAction::Answer));
+            cards.show(1, false);
+            assert_eq!(answers(&cards.press(ONE, 5000)), 0);
+            cards.press(KeyCode::Down, 5100);
+            assert_approval(&cards.press(ONE, 5200), 1);
+        }
+
+        #[test]
+        fn triage_held_key_closing_fleet_forgets_the_drawn_card_before_reopening() {
+            let mut cards = Cards::new(KeyMap::defaults());
+            cards.input(FleetViewInput::Action(FleetAction::Answer));
+            cards.show(1, false);
+            let fleet = cards.app.fleet.take();
+            cards.screen.sync_fleet(&cards.app.view());
+            cards.app.fleet = fleet;
+            assert_eq!(answers(&cards.press(ONE, 500)), 0);
+            cards.screen.sync_fleet(&cards.app.view());
+            assert_eq!(answers(&cards.press(ONE, 5000)), 0);
+        }
+
+        #[test]
+        fn triage_held_key_repeats_and_releases_before_or_after_focus() {
+            for before in [true, false] {
+                let mut cards = Cards::first(ONE);
+                let release =
+                    KeyEvent::new_with_kind(ONE, KeyModifiers::NONE, KeyEventKind::Release);
+                if before {
+                    cards.event(release, 0);
+                }
+                cards.show(2, false);
+                for ms in TIMES {
+                    let repeat =
+                        KeyEvent::new_with_kind(ONE, KeyModifiers::NONE, KeyEventKind::Repeat);
+                    assert_eq!(answers(&cards.event(repeat, ms)), 0);
+                }
+                if !before {
+                    cards.event(release, 5100);
+                }
+                assert_approval(&cards.press(ONE, 5200), 2);
+            }
+        }
+
+        #[test]
+        fn triage_held_key_enter_with_shift_cannot_confirm_the_next_choice() {
+            let mut cards = Cards::first(KeyCode::Enter);
+            cards.show(2, false);
+            assert_eq!(
+                answers(&cards.event(KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT), 1000)),
+                0
+            );
+            cards.press(KeyCode::Down, 1100);
+            assert_approval(&cards.press(KeyCode::Enter, 1200), 2);
+        }
+
+        #[test]
+        fn triage_held_key_that_started_the_pass_cannot_answer_it() {
+            let (map, notices) =
+                KeyMap::from_entries(&BTreeMap::from([("fleet_answer".into(), vec!["1".into()])]));
+            assert!(notices.is_empty(), "{notices:?}");
+            let mut cards = Cards::new(map);
+            assert!(matches!(
+                cards.press(ONE, 0).as_slice(),
+                [UserAction::Fleet(FleetViewInput::Action(
+                    FleetAction::Answer
+                ))]
+            ));
+            cards.input(FleetViewInput::Action(FleetAction::Answer));
+            cards.show(1, false);
+            assert_eq!(answers(&cards.press(ONE, 1000)), 0);
+        }
+
+        #[test]
+        fn triage_held_key_acp_ignores_alt() {
+            for code in [ONE, KeyCode::Enter] {
+                let mut cards = Cards::first(code);
+                cards.external();
+                assert_eq!(
+                    answers(&cards.event(KeyEvent::new(code, KeyModifiers::ALT), 1000)),
+                    0
+                );
+            }
+        }
+
+        #[test]
+        fn triage_held_key_matching_prompt_ids_in_an_undrawn_profile_cannot_answer() {
+            let mut cards = Cards::new(KeyMap::defaults());
+            cards.input(FleetViewInput::Action(FleetAction::Answer));
+            cards.show(1, false);
+            // Both profiles use the same session id, prompt id and generation. A
+            // snapshot replaces the current request before the next screen draw.
+            let fleet = cards.app.fleet.as_ref().unwrap();
+            let mut request = fleet.triage_request().unwrap().clone();
+            let mut other = fleet.find_row(&row(1)).unwrap().clone();
+            other.key.profile = "other".into();
+            request.id.key = other.key.clone();
+            cards.input(FleetViewInput::Snapshot {
+                version: 2,
+                rows: vec![other.clone()],
+                queue: vec![request],
+                profiles: vec![],
+                scope_note: None,
+                link_note: None,
+            });
+            cards.app.peek_frame.as_mut().unwrap().key = other.key.clone();
+            cards.input(FleetViewInput::Peek {
+                key: other.key,
+                status: PeekStatus::Open {
+                    has_open_prompt: true,
+                    running: true,
+                },
+            });
+            assert_eq!(cards.app.fleet.as_ref().unwrap().focus(), &Focus::Answer);
+            assert_eq!(answers(&cards.press(ONE, 400)), 0);
+            cards.screen.sync_fleet(&cards.app.view());
+            assert_eq!(answers(&cards.press(ONE, 5000)), 0);
+            cards.press(KeyCode::Up, 5100);
+            assert_approval(&cards.press(ONE, 5200), 1);
+        }
+
+        #[test]
+        fn triage_held_key_acp_change_before_redraw_cannot_answer_an_unseen_permission() {
+            let mut cards = Cards::first(ONE);
+            cards.external();
+            cards.press(KeyCode::Down, 500);
+            assert_eq!(answers(&cards.press(ONE, 600)), 1);
+            let mut view = cards.app.view().acp_peek.unwrap().clone();
+            view.needs[0].responder = "replacement".into();
+            let key = view.needs[0].key.clone();
+            let _ = update(&mut cards.app, AppMessage::AcpChanged { key, view });
+            assert_eq!(answers(&cards.press(ONE, 700)), 0);
+            cards.screen.sync_fleet(&cards.app.view());
+            assert_eq!(answers(&cards.press(ONE, 800)), 0);
+            let release = KeyEvent::new_with_kind(ONE, KeyModifiers::NONE, KeyEventKind::Release);
+            cards.event(release, 900);
+            assert!(matches!(cards.press(ONE, 1000).as_slice(),
+                [UserAction::AcpAnswer { responder, .. }] if responder == "replacement"));
+        }
+
+        #[test]
+        fn triage_held_key_shifted_control_c_is_still_the_same_letter() {
+            let mut cards = Cards::first(ONE);
+            cards.press(KeyCode::Char('c'), 0);
+            cards.show(2, true);
+            let cancel = KeyEvent::new(
+                KeyCode::Char('C'),
+                KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SHIFT,
+            );
+            assert_eq!(answers(&cards.event(cancel, 500)), 0);
+        }
+
+        #[test]
+        fn triage_held_key_acp_repeats_are_never_answers() {
+            for code in [ONE, KeyCode::Enter] {
+                let mut cards = Cards::first(code);
+                cards.external();
+                cards.press(KeyCode::Up, 1100);
+                let repeat =
+                    KeyEvent::new_with_kind(code, KeyModifiers::NONE, KeyEventKind::Repeat);
+                assert_eq!(answers(&cards.event(repeat, 1200)), 0);
+                assert!(
+                    matches!(cards.press(code, 1300).as_slice(), [UserAction::AcpAnswer { key, responder, .. }] if key.session_id == row(2).session_id && responder == "responder")
+                );
+            }
+        }
+
+        #[test]
+        fn triage_held_key_digits_are_text_but_enter_and_control_c_can_send() {
+            let mut cards = Cards::first(ONE);
+            cards.show(2, true);
+            assert_eq!(answers(&cards.press(ONE, 400)), 0);
+            assert!(cards.press(KeyCode::Enter, 500).iter().any(|a| matches!(a,
+                UserAction::FleetAnswer(CardAnswer::Clarify { key, answer }) if key == &prompt(2) && answer == "1")));
+            let mut cards = Cards::first(KeyCode::Enter);
+            cards.show(2, true);
+            cards.screen.terminal_input(
+                Event::Paste("text".into()),
+                &cards.app.view(),
+                cards.at + Duration::from_millis(350),
+            );
+            assert_eq!(answers(&cards.press(KeyCode::Enter, 500)), 0);
+            let mut cards = Cards::first(ONE);
+            cards.press(KeyCode::Char('c'), 0);
+            cards.show(2, true);
+            let cancel = KeyEvent::new(
+                KeyCode::Char('c'),
+                KeyModifiers::CONTROL | KeyModifiers::ALT,
+            );
+            assert_eq!(answers(&cards.event(cancel, 500)), 0);
+            cards.press(KeyCode::Backspace, 600);
+            assert_eq!(answers(&cards.event(cancel, 700)), 1);
+        }
+
+        #[test]
+        fn triage_held_key_two_rebound_skips_and_escape_are_never_blocked() {
+            let (map, notices) = KeyMap::from_entries(&BTreeMap::from([(
+                "fleet_page_down".into(),
+                vec!["f12".into()],
+            )]));
+            assert!(notices.is_empty(), "{notices:?}");
+            let mut cards = Cards::new(map);
+            cards.input(FleetViewInput::Action(FleetAction::Answer));
+            for n in 1..=2 {
+                cards.show(n, false);
+                let actions = cards.press(KeyCode::F(12), 0);
+                assert!(matches!(
+                    actions.as_slice(),
+                    [UserAction::Fleet(FleetViewInput::Action(
+                        FleetAction::PageDown
+                    ))]
+                ));
+                cards.input(FleetViewInput::Action(FleetAction::PageDown));
+            }
+            assert!(cards.app.fleet.as_ref().unwrap().peek().is_none());
+            cards.press(KeyCode::Esc, 0);
+            cards.input(FleetViewInput::Action(FleetAction::Answer));
+            cards.show(1, false);
+            assert!(matches!(
+                cards.press(KeyCode::Esc, 0).as_slice(),
+                [UserAction::Fleet(FleetViewInput::Escape)]
+            ));
+            cards.input(FleetViewInput::Escape);
+            assert_eq!(cards.app.fleet.as_ref().unwrap().focus(), &Focus::List);
+        }
+    }
 
     #[test]
     fn a_prompt_interrupt_never_falls_through_to_another_session() {
@@ -10928,7 +11516,7 @@ mod tests {
         };
         let mut stack = talaria_tui::prompts::PromptStack::new();
         stack.set_gateway("foreground", Some("foreground.example"));
-        super::sync_peek_cards(&mut stack, &frame, Instant::now());
+        super::sync_peek_cards(&mut stack, &frame, None, Instant::now());
         let section = stack.section().expect("the peeked card");
         let width = 120u16;
         let mut buf = Buffer::empty(Rect::new(0, 0, width, 8));
@@ -11075,6 +11663,8 @@ mod tests {
             connectors_wiring: crate::connectors_wiring::ConnectorsWiring::default(),
             connectors_ssh: false,
             peek_prompts: talaria_tui::prompts::PromptStack::new(),
+            peek_profile: None,
+            fleet_keys: super::FleetInputGate::default(),
             acp_option: 0,
             acp_responder: None,
             agents: None,
@@ -11608,6 +12198,8 @@ mod tests {
             connectors_wiring: crate::connectors_wiring::ConnectorsWiring::default(),
             connectors_ssh: false,
             peek_prompts: talaria_tui::prompts::PromptStack::new(),
+            peek_profile: None,
+            fleet_keys: super::FleetInputGate::default(),
             acp_option: 0,
             acp_responder: None,
             agents: None,

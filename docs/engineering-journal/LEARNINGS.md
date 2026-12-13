@@ -2,6 +2,38 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-13 — Reopening the same approval starts a new period of input
+
+**Evidence.** In the [terminal tests](../../crates/talaria-cli/src/run.rs),
+binding the fleet answer action to 1, pressing Esc and holding 1 to reopen the
+same approval sent an answer. The first ignored press also changed a hint
+without asking the application to draw it.
+
+**Mechanism.** The terminal remembered the last displayed card after it lost
+focus. On re-entry the matching identity hid the change of focus. Clearing the
+displayed card while retaining the last unreleased key makes the opening press
+ineligible to answer. Showing and clearing the hint both request a redraw.
+
+**Generalizable rule.** Treat each return to an approval as a new opportunity for consent, even when the request is unchanged.
+
+## 2026-12-13 — A fleet row can have several open requests
+
+**Evidence.** The [two-session tests](../../crates/talaria-app/tests/integration/fleet_view_flow.rs)
+count responses on each gateway connection. With two approvals in one session,
+the worker could answer the other open prompt when given its valid key.
+The [queue tests](../../crates/talaria-core/tests/integration/fleet_view_keys.rs)
+also exercise requests that gain or lose a generation as the peek changes.
+
+**Mechanism.** A row status reports whether any prompt is open. Triage tracks
+the profile, session and request slot. Prompts require an execution generation.
+Live masked requests have a responder instance, and external permissions have
+a responder and a tool call. Neither has a prompt generation. Each new request
+waits for its own peek, and both keyboard and voice answers are checked again
+at dispatch. A placeholder keeps its place in the queue as its details arrive.
+That order lets a skip survive the change, but cannot authorize a response.
+
+**Generalizable rule.** Bind a response to the exact request shown and verify that identity again before sending.
+
 ## 2026-12-13 — Retrying Stop depends on which field Hermes refused
 
 **Evidence.** The [queue service tests](../../crates/talaria-app/tests/integration/queue_service.rs)

@@ -153,6 +153,37 @@ fn snapshot(
     }
 }
 
+pub(super) fn triage_snapshot(requests: &[(RowKey, &str, i64)]) -> FleetSnapshot {
+    let mut rows: Vec<FleetRow> = Vec::new();
+    let mut profiles: Vec<String> = Vec::new();
+    let mut queue = Vec::new();
+    for (index, (key, prompt, generation)) in requests.iter().enumerate() {
+        if !profiles.contains(&key.profile) {
+            profiles.push(key.profile.clone());
+        }
+        if !rows.iter().any(|row| row.key == *key) {
+            rows.push(row(
+                key.clone(),
+                &key.session_id,
+                RowState::NeedsYou,
+                None,
+                false,
+            ));
+        }
+        let mut need = item(key, prompt, index as u64 + 1, false, approval("echo ready"));
+        need.execution_generation = Some(*generation);
+        need.choices = vec!["once".into(), "deny".into()];
+        queue.push(need);
+    }
+    let statuses = profiles
+        .iter()
+        .map(|name| (name.clone(), ProfileStatus::Listed { truncated: false }))
+        .collect();
+    let mut result = snapshot(FleetLinkState::Connected, statuses, rows, queue);
+    result.scope = SideScope::Host { profiles };
+    result
+}
+
 fn listed() -> Vec<(String, ProfileStatus)> {
     vec![(
         "fixture".to_owned(),
@@ -783,6 +814,118 @@ fn no_new_frame_when_counts_unchanged() {
             .all(|effect| !matches!(effect, AppEffect::Redraw)),
         "an idle-only change draws nothing"
     );
+}
+
+#[test]
+fn alt_a_starts_answering_the_oldest_background_request() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use talaria_core::fleet_view::{FleetViewEffect, FleetViewInput, Focus, PeekStatus};
+    use talaria_tui::keys::{Action, Key, KeyContext, KeyMap};
+
+    let pressed = Key::from(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::ALT));
+    assert_eq!(
+        KeyMap::defaults().resolve(&pressed, KeyContext::Composer),
+        Some(Action::AttentionNext)
+    );
+    let mut app = AppState::new("triage");
+    let mut pending = triage_snapshot(&[
+        (key("front"), "f", 1),
+        (key("oldest"), "a", 2),
+        (key("next"), "b", 3),
+    ]);
+    pending.rows[0].foreground = true;
+    pending.queue[0].foreground = true;
+    pending.counts = counted(&pending.rows, &pending.queue);
+    drive(
+        &mut app,
+        AppMessage::Fleet(FleetNotice::Changed(pending.into())),
+    );
+    let effects = drive(&mut app, AppMessage::AttentionNext);
+    let selected = effects
+        .into_iter()
+        .find_map(|effect| match effect {
+            AppEffect::OpenFleetViewAt(row) => Some(row),
+            _ => None,
+        })
+        .expect("attention key opens a waiting row");
+    assert_eq!(selected, key("oldest"));
+    let effects = drive(&mut app, AppMessage::FleetOpenAt(selected.clone()));
+    assert!(effects.iter().any(|effect| matches!(effect, AppEffect::FleetPeek(FleetViewEffect::OpenPeek(row)) if row == &selected)));
+    drive(
+        &mut app,
+        AppMessage::FleetView(FleetViewInput::Peek {
+            key: selected,
+            status: PeekStatus::Open {
+                has_open_prompt: true,
+                running: true,
+            },
+        }),
+    );
+    assert_eq!(app.fleet.as_ref().unwrap().focus(), &Focus::Answer);
+}
+
+#[test]
+fn fleet_answer_without_a_card_starts_a_pass_and_skip_does_not_alert_again() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use talaria_app::app::UserAction;
+    use talaria_core::fleet_view::{FleetAction, FleetViewEffect, FleetViewInput};
+    use talaria_tui::keys::{Action, Key, KeyContext, KeyMap};
+    let pressed = Key::from(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE));
+    assert_eq!(
+        KeyMap::defaults().resolve(&pressed, KeyContext::Fleet),
+        Some(Action::FleetAnswer)
+    );
+    let mut app = AppState::new("triage");
+    let mut pending = triage_snapshot(&[(key("oldest"), "a", 2), (key("next"), "b", 3)]);
+    pending.rows.reverse();
+    drive(
+        &mut app,
+        AppMessage::Fleet(FleetNotice::Changed(Arc::new(pending.clone()))),
+    );
+    drive(
+        &mut app,
+        AppMessage::User(UserAction::Submit("/fleet".into())),
+    );
+    let action = |action| AppMessage::User(UserAction::Fleet(FleetViewInput::Action(action)));
+    let opened = drive(&mut app, action(FleetAction::Answer));
+    assert!(opened.iter().any(|effect| matches!(effect, AppEffect::FleetPeek(FleetViewEffect::OpenPeek(row)) if row == &key("oldest"))));
+    let skipped = drive(&mut app, action(FleetAction::PageDown));
+    assert!(alerts(&skipped).is_empty());
+    assert!(skipped.iter().any(|effect| matches!(effect, AppEffect::FleetPeek(FleetViewEffect::OpenPeek(row)) if row == &key("next"))));
+    pending.version += 1;
+    let repeated = drive(
+        &mut app,
+        AppMessage::Fleet(FleetNotice::Changed(pending.into())),
+    );
+    assert!(alerts(&repeated).is_empty());
+    assert_eq!(app.fleet.as_ref().unwrap().peek().unwrap().0, &key("next"));
+}
+
+#[test]
+fn delayed_attention_for_a_skipped_request_does_not_ring() {
+    use talaria_core::fleet_view::{FleetAction, FleetViewInput};
+    let mut app = AppState::new("triage");
+    let snapshot = triage_snapshot(&[(key("oldest"), "a", 2), (key("next"), "b", 3)]);
+    let skipped = snapshot.queue[0].id.clone();
+    drive(
+        &mut app,
+        AppMessage::Fleet(FleetNotice::Changed(snapshot.into())),
+    );
+    drive(&mut app, AppMessage::FleetOpenAt(skipped.key.clone()));
+    drive(
+        &mut app,
+        AppMessage::FleetView(FleetViewInput::Action(FleetAction::PageDown)),
+    );
+    let delayed = drive(
+        &mut app,
+        AppMessage::Fleet(FleetNotice::Attention {
+            kind: AlertKind::NeedsYou,
+            key: skipped.key.clone(),
+            need: Some(skipped),
+            foreground: false,
+        }),
+    );
+    assert!(alerts(&delayed).is_empty());
 }
 
 #[test]
