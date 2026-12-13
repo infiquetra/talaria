@@ -10,7 +10,7 @@ use std::fs::{self, File, Permissions};
 use std::io::{self, IsTerminal, Write};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::process::{ExitStatus, Stdio};
 use std::time::Duration;
 
 use clap::Parser;
@@ -23,6 +23,7 @@ use url::Url;
 
 const CURRENT: &str = env!("CARGO_PKG_VERSION");
 const FORMULA: &str = "infiquetra/talaria/talaria";
+const HELPER_TIMEOUT: Duration = Duration::from_secs(10);
 const PATH_ERROR: Failure = Failure::operation(
     "Cannot safely replace this executable.",
     "Install the release archive as a writable file in a writable, unlinked folder.",
@@ -477,21 +478,21 @@ fn checksum(sums: &[u8], name: &str) -> Result<[u8; 32]> {
     Ok(digest)
 }
 
+async fn gh_status(cmd: &mut Command) -> io::Result<ExitStatus> {
+    cmd.env("GH_PROMPT_DISABLED", "1")
+        .kill_on_drop(true)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    tokio::time::timeout(HELPER_TIMEOUT, cmd.status()).await?
+}
+
 async fn attest(gh: &Path, archive: &Path, required: bool) -> Result<&'static str> {
-    let command = || {
-        let mut cmd = Command::new(gh);
-        cmd.env("GH_HOST", "github.com")
-            .env("GH_PROMPT_DISABLED", "1")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        cmd
-    };
-    let signed_in = match command()
-        .args(["auth", "status", "--hostname", "github.com"])
-        .status()
-        .await
-    {
+    // With GH_HOST set, gh 2.45 can report success even when signed out.
+    let mut auth = Command::new(gh);
+    auth.env_remove("GH_HOST")
+        .args(["auth", "status", "--hostname", "github.com"]);
+    let signed_in = match gh_status(&mut auth).await {
         Ok(status) if status.success() => true,
         Ok(status) if status.code() == Some(1) => false,
         Ok(_) => return Err(ATTESTATION),
@@ -505,13 +506,13 @@ async fn attest(gh: &Path, archive: &Path, required: bool) -> Result<&'static st
         eprintln!("GitHub CLI unavailable or signed out. Build provenance was not checked.");
         return Ok("unavailable");
     }
-    let status = command()
+    let mut verify = Command::new(gh);
+    verify
+        .env("GH_HOST", "github.com")
         .args(["attestation", "verify"])
         .arg(archive)
-        .args(["--repo", "infiquetra/talaria"])
-        .status()
-        .await
-        .map_err(|_| ATTESTATION)?;
+        .args(["--repo", "infiquetra/talaria"]);
+    let status = gh_status(&mut verify).await.map_err(|_| ATTESTATION)?;
     if !status.success() {
         return Err(ATTESTATION);
     }
@@ -535,7 +536,7 @@ async fn smoke(path: &Path) -> Result<String> {
     let mut child = cmd.spawn().map_err(|_| SMOKE)?;
     let mut stdout = child.stdout.take().ok_or(SMOKE)?.take(4097);
     let mut text = String::new();
-    tokio::time::timeout(Duration::from_secs(10), async {
+    tokio::time::timeout(HELPER_TIMEOUT, async {
         if stdout.read_to_string(&mut text).await.map_err(|_| SMOKE)? > 4096
             || !child.wait().await.map_err(|_| SMOKE)?.success()
         {

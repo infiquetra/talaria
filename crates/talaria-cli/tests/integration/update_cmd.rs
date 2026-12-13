@@ -395,7 +395,11 @@ echo 'talaria 1.2.3'"#
                 &dir.join("gh"),
                 &format!(
                     r#"echo "gh $*" >> "$HOME/../events"
-if [ "$1" = auth ]; then exit {auth}; fi
+if [ "$1" = auth ]; then
+    if [ "{case}" = signed-out ] && [ -n "${{GH_HOST+x}}" ]; then exit 0; fi
+    exit {auth}
+fi
+[ "${{GH_HOST-}}" = github.com ]
 ls -ld "$(dirname "$3")" | cut -c1-10 >> "$HOME/../events"
 exit {exit}"#
                 ),
@@ -465,6 +469,7 @@ exit {exit}"#
             .env("TMPDIR", self.home.join("tmp"))
             .env("HERMES_HOME", self.home.join(".hermes"))
             .env("TALARIA_FLIGHT_DIR", self.home.join("flights"))
+            .env("GH_HOST", "other.invalid")
             .env("GH_TOKEN", "fixture-token")
             .env("GITHUB_TOKEN", "fixture-token")
             .env("SSL_CERT_FILE", self.home.join("empty-ca"))
@@ -612,6 +617,45 @@ fn authentication_tool_error_cannot_silently_skip_verification() {
     let f = Release::new("auth-error");
     f.run(PIN, 1);
     assert!(!f.events().contains("smoke"));
+}
+
+#[test]
+fn signed_out_status_clears_gh_host_and_continues_without_attestation() {
+    let f = Release::new("signed-out");
+    let text = f.run(&["--yes"], 0);
+    assert!(text.contains("provenance was not checked"), "{text}");
+    let events = f.events();
+    assert!(events.contains("gh auth status --hostname github.com"));
+    assert!(!events.contains("gh attestation"));
+    assert!(events.contains("smoke --version"));
+}
+
+fn hung_gh_fails_closed(subcommand: &str) {
+    let f = Release::new("ok");
+    executable(
+        &f.root.path().join("gh"),
+        &format!(
+            r#"if [ "$1" = "{subcommand}" ]; then
+    echo "hung $1" >> "$HOME/../events"
+    exec sleep 12
+fi"#
+        ),
+    );
+    let text = f.run(PIN, 1);
+    assert!(text.contains("provenance"), "{text}");
+    let events = f.events();
+    assert!(events.contains(&format!("hung {subcommand}")));
+    assert!(!events.contains("smoke"));
+}
+
+#[test]
+fn hung_auth_status_stops_the_update() {
+    hung_gh_fails_closed("auth");
+}
+
+#[test]
+fn hung_attestation_verification_stops_the_update() {
+    hung_gh_fails_closed("attestation");
 }
 
 #[test]
