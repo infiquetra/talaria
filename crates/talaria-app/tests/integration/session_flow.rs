@@ -296,6 +296,7 @@ fn submit(state: &mut AppState, text: &str) -> Vec<AppEffect> {
 struct ScreenLog {
     queue: Option<talaria_core::queue::QueueView>,
     generation: Option<i64>,
+    notice_rows: Vec<ratatui::text::Line<'static>>,
     lines: Vec<String>,
     cells: Vec<String>,
     draws: usize,
@@ -359,13 +360,24 @@ impl Screen for Probe {
     }
 
     fn commit_lines(&mut self, lines: Vec<String>) {
-        locked(&self.log).lines.extend(lines);
+        let mut log = locked(&self.log);
+        log.notice_rows
+            .extend(talaria_tui::history::committed_text_rows(
+                lines.clone(),
+                120,
+            ));
+        log.lines.extend(lines);
     }
 
     fn commit_context(&mut self, _block: &talaria_app::context::ContextBlock) {}
 
     fn commit_cells(&mut self, cells: &[Cell]) {
-        locked(&self.log).cells.extend(cells.iter().map(cell_text));
+        use talaria_tui::history::{CellLines, PlainCellLines};
+        let mut log = locked(&self.log);
+        for cell in cells.iter().filter(|cell| matches!(cell, Cell::Notice(_))) {
+            log.notice_rows.extend(PlainCellLines.lines(cell, 120));
+        }
+        log.cells.extend(cells.iter().map(cell_text));
     }
 
     fn load_draft(&mut self, _text: &str) {}
@@ -522,6 +534,100 @@ impl Rig {
 
 const STOP_SESSION: &str = "local-session-1";
 
+fn stop_app() -> AppState {
+    let mut app = AppState::new(LAUNCH_ID);
+    app.profile = "fixture".into();
+    opened_effects(
+        &mut app,
+        OpenedSession::from_snapshot(snapshot_of(&running_turn("/work/proj"))),
+    );
+    app
+}
+
+fn interrupt_holds(effects: &[AppEffect]) -> Vec<bool> {
+    effects
+        .iter()
+        .filter_map(|effect| match effect {
+            AppEffect::Interrupt(Effect::Interrupt { hold_queue, .. }) => Some(*hold_queue),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn typed_stop_immediate_and_settled_keys_request_one_hold() {
+    use talaria_core::rewind::INTERRUPT_SETTLE_MS;
+
+    let immediate = update(&mut stop_app(), AppMessage::User(UserAction::Interrupt));
+    assert_eq!(interrupt_holds(&immediate), [true]);
+    let mut app = stop_app();
+    for now_ms in [1000, 1300] {
+        update(&mut app, AppMessage::Tick { now_ms });
+        let effects = update(
+            &mut app,
+            AppMessage::ForegroundKey(UserAction::InterruptKey),
+        );
+        assert!(interrupt_holds(&effects).is_empty());
+    }
+    let effects = update(
+        &mut app,
+        AppMessage::Tick {
+            now_ms: 1300 + INTERRUPT_SETTLE_MS,
+        },
+    );
+    assert_eq!(interrupt_holds(&effects), [true]);
+}
+
+#[test]
+fn typed_stop_fleet_key_on_foreground_row_does_not_request_a_hold() {
+    use talaria_core::fleet::{FleetBackend, FleetRow, RowKey, RowState};
+    use talaria_core::fleet_view::{FleetAction, FleetViewInput, FleetViewState};
+
+    let mut app = stop_app();
+    let key = RowKey {
+        profile: app.profile.clone(),
+        session_id: STOP_SESSION.into(),
+    };
+    app.fleet = Some(FleetViewState::new(Some(key.clone()), 0.0));
+    let row = FleetRow {
+        key,
+        title: "working".into(),
+        state: RowState::Working,
+        state_since: 0.0,
+        foreground: true,
+        message_count: 1,
+        backend: FleetBackend::Hermes,
+        subscribed: false,
+        stale: false,
+        gone: false,
+        unlisted: false,
+        source: None,
+        model: None,
+        started_at: None,
+        outcome: None,
+        activity: None,
+        cost_usd: None,
+        agent: None,
+        occupancy: None,
+        cost: None,
+        terminal_location: None,
+    };
+    update(
+        &mut app,
+        AppMessage::FleetView(FleetViewInput::Snapshot {
+            version: 1,
+            rows: vec![row],
+            queue: vec![],
+            profiles: vec![],
+            scope_note: None,
+            link_note: None,
+        }),
+    );
+    let stop = || AppMessage::FleetView(FleetViewInput::Action(FleetAction::Stop));
+    assert!(interrupt_holds(&update(&mut app, stop())).is_empty());
+    assert_eq!(interrupt_holds(&update(&mut app, stop())), [false]);
+}
+
 fn stop_snapshot(rig: &Rig, session: &str) -> Value {
     let mut snapshot = running_turn(&rig.folder.display().to_string());
     snapshot["session_id"] = json!(session);
@@ -589,15 +695,22 @@ fn assert_stops(gateway: &MockGateway, expected: &[(&str, Value)]) {
 fn assert_hold_notes(log: &Log, count: usize) {
     let screen = locked(log);
     let notes = screen
-        .lines
+        .notice_rows
         .iter()
         .filter(|line| {
-            let text = line.to_lowercase();
+            let text = line.to_string().to_lowercase();
             text.contains("queue") && text.contains("not held")
         })
         .collect::<Vec<_>>();
-    assert_eq!(notes.len(), count, "{:?}", screen.lines);
+    assert_eq!(notes.len(), count, "{:?}", screen.notice_rows);
     for line in notes {
+        assert!(
+            line.style
+                .add_modifier
+                .contains(ratatui::style::Modifier::DIM),
+            "expected a dim note: {line:?}"
+        );
+        let line = line.to_string();
         assert!(
             line.starts_with("· ") && line.contains("Stop") && line.contains("connection"),
             "{line}"
@@ -613,6 +726,7 @@ fn assert_hold_notes(log: &Log, count: usize) {
         !screen
             .lines
             .iter()
+            .chain(&screen.cells)
             .any(|line| line.contains("did not stop") || line.contains("invalid_params")),
         "{:?}",
         screen.lines

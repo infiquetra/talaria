@@ -8,6 +8,7 @@ use talaria_core::queue::{QueueView, QueuedRow, RowStatus, WaitingAge};
 
 use crate::history::sanitize;
 use crate::keys::{Action, KeyMap};
+use crate::prompts::approval::wrap_hint_segments;
 use crate::theme::surfaces::{ViewStyles, tokens as t};
 use crate::tool_cell::{cut_to, spaces, text_width};
 
@@ -97,14 +98,26 @@ pub fn render_preview_with_keys(
         columns,
     );
     let selecting = view.selected.is_some() && view.editing.is_none();
+    let held = view.paused
+        && !view
+            .rows
+            .first()
+            .is_some_and(|row| row.status == RowStatus::Unknown);
     let mut hint = String::new();
     if show_select_hint
         && !selecting
+        && !held
         && view.editing.is_none()
         && !label.is_empty()
         && let Some(select) = &keys.select
     {
-        let room = columns.saturating_sub(text_width(&label) + GAP + MIN_PROMPT_WIDTH);
+        // A lost prompt needs enough space to explain why the queue paused.
+        let minimum = if view.paused {
+            text_width("⚠ lost in a gateway restart")
+        } else {
+            MIN_PROMPT_WIDTH
+        };
+        let room = columns.saturating_sub(text_width(&label) + GAP + minimum);
         let full = format!(" · {select} select");
         if text_width(&full) <= room {
             hint = full;
@@ -137,9 +150,22 @@ pub fn render_preview_with_keys(
     }
 
     if selecting {
-        push_selection(&mut lines, view, columns, reserve, &styles, keys);
+        push_selection(&mut lines, view, columns, reserve, &styles, keys, held);
     } else {
-        push_preview(&mut lines, view, columns, reserve, &styles);
+        let mut banner = if held {
+            held_hint(keys, width)
+        } else {
+            Vec::new()
+        };
+        // Keep room for the first prompt even with a steering line on a narrow screen.
+        banner.truncate(PREVIEW_LINES - lines.len() - 1);
+        let room = PREVIEW_LINES - lines.len() - banner.len();
+        push_preview(&mut lines, view, columns, reserve, &styles, room);
+        lines.extend(
+            banner
+                .into_iter()
+                .map(|text| Line::styled(text, styles.action)),
+        );
     }
 
     if let Some(first) = lines.first_mut() {
@@ -207,17 +233,34 @@ fn indicator_text(count: usize, paused: bool, width: u16) -> String {
     }
 }
 
-/// Rows from the head, then `+m more`, in at most five lines with the steering line.
+/// The default shortcuts and the command fit together at 60 columns.
+fn held_hint(keys: &QueueKeyLabels, width: u16) -> Vec<String> {
+    let select = keys.select.as_deref().unwrap_or("/queue");
+    let action = match &keys.resume {
+        Some(resume) => format!("{select} then {resume} to resume"),
+        None => format!("{select} select"),
+    };
+    wrap_hint_segments(
+        &format!(
+            "Held after Stop · {action} · /queue resume · A new message releases the hold · Held prompts run first"
+        ),
+        width,
+    )
+}
+
+/// Rows from the head, then `+m more`, within the space left by steering and the hold notice.
 fn push_preview(
     lines: &mut Vec<Line<'static>>,
     view: &QueueView,
     columns: usize,
     reserve: usize,
     styles: &PreviewStyles,
+    room: usize,
 ) {
-    let room = PREVIEW_LINES.saturating_sub(lines.len());
     let rows = &view.rows;
-    let shown = if rows.len() <= room {
+    let shown = if room == 1 {
+        rows.len().min(1)
+    } else if rows.len() <= room {
         rows.len()
     } else {
         room.saturating_sub(1)
@@ -232,7 +275,7 @@ fn push_preview(
             room,
         ));
     }
-    if shown < rows.len() {
+    if shown < rows.len() && shown < room {
         let rest = rows.len() - shown;
         let room = room_for(lines, columns, reserve);
         lines.push(body_line(
@@ -253,6 +296,7 @@ fn push_selection(
     reserve: usize,
     styles: &PreviewStyles,
     keys: &QueueKeyLabels,
+    held: bool,
 ) {
     let total = view.rows.len();
     let selected = view.selected.unwrap_or(0).min(total.saturating_sub(1));
@@ -281,11 +325,6 @@ fn push_selection(
     } else {
         String::new()
     };
-    let held = view.paused
-        && !view
-            .rows
-            .first()
-            .is_some_and(|row| row.status == RowStatus::Unknown);
     let hint = if columns >= usize::from(FULL_HINT) {
         HINT_FULL
     } else if columns >= usize::from(WIDE) {

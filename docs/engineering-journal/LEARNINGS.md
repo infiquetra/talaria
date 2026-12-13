@@ -2,6 +2,23 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-13 — Retrying Stop depends on which field Hermes refused
+
+**Evidence.** The [queue service tests](../../crates/talaria-app/tests/integration/queue_service.rs)
+record both interrupt requests when the mock gateway rejects `hold_queue`.
+The [session flow tests](../../crates/talaria-app/tests/integration/session_flow.rs)
+check that both requests target the same turn and that `/stop` sends `process.stop` once.
+
+**Mechanism.** The [session service](../../crates/talaria-app/src/sessions.rs)
+normally reduces gateway errors to a reason. Two refusals can both say
+`invalid_params` even though one names the optional hold and the other names
+the turn generation. The service checks the field list before that detail is
+lost. Only a refusal naming the requested hold permits one plain interrupt.
+A lost reply leaves the outcome unknown. The app remembers the refusal and
+shows the note once for that profile and session.
+
+**Generalizable rule.** Check the structured refusal before retrying an operation with fewer parameters.
+
 ## 2026-12-12 — An empty tool list cannot prove a turn was safe to repeat
 
 **Evidence.** The [failure card tests](../../crates/talaria-core/tests/integration/failure_card.rs)

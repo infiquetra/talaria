@@ -741,6 +741,7 @@ fn interrupt_latch_suppresses_late_writes_until_next_start() {
         Effect::Interrupt {
             session_id,
             execution_generation,
+            hold_queue: false,
         } => {
             assert_eq!(session_id.as_str(), SESSION);
             assert_eq!(*execution_generation, 1);

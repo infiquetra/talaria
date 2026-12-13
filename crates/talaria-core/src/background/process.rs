@@ -301,7 +301,7 @@ impl BackgroundWork {
         let request = self.request();
         self.stop_in_flight = Some((request, origin));
         if turn_running {
-            effects.push(BackgroundEffect::Interrupt);
+            effects.push(BackgroundEffect::Interrupt { origin });
         }
         effects.push(BackgroundEffect::StopProcesses { request });
     }

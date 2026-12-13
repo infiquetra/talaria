@@ -128,6 +128,7 @@ async fn named_refusal_retries_the_same_turn_once_and_reports_sent() {
 #[tokio::test]
 async fn second_refusal_ends_the_fallback() {
     let named = Behavior::RefuseField {
+        code: mock_gateway::REFUSAL_CODE,
         reason: "invalid_params".into(),
         field: "hold_queue".into(),
     };
@@ -165,8 +166,31 @@ async fn another_refusal_code_does_not_retry_the_interrupt() {
 }
 
 #[tokio::test]
+async fn named_field_alone_cannot_authorize_a_retry() {
+    for (version, code, hold) in [
+        ("1.0.0", -32601, true),
+        ("0.23.1", mock_gateway::REFUSAL_CODE, false),
+    ] {
+        let refusal = Behavior::RefuseField {
+            code,
+            reason: "invalid_params".into(),
+            field: "hold_queue".into(),
+        };
+        let (outcome, calls) = stop_call(version, true, vec![refusal]).await;
+        assert_eq!(calls, [interrupt_request(hold)]);
+        assert_eq!(
+            outcome,
+            ExecuteOutcome::Refused {
+                reason: "invalid_params".into()
+            }
+        );
+    }
+}
+
+#[tokio::test]
 async fn unrelated_refusal_naming_the_hold_key_is_reported_once() {
     let refusal = Behavior::RefuseField {
+        code: mock_gateway::REFUSAL_CODE,
         reason: "permission_denied".into(),
         field: "hold_queue".into(),
     };
@@ -200,6 +224,7 @@ async fn invalid_params_without_fields_is_reported_without_retry() {
 #[tokio::test]
 async fn invalid_generation_field_is_reported_without_retry() {
     let refusal = Behavior::RefuseField {
+        code: mock_gateway::REFUSAL_CODE,
         reason: "invalid_params".into(),
         field: "execution_generation".into(),
     };
@@ -215,7 +240,7 @@ async fn invalid_generation_field_is_reported_without_retry() {
 
 #[tokio::test]
 async fn supported_versions_send_the_hold_key() {
-    for version in ["1.0.0", "1.1.0"] {
+    for version in ["1.0.0", "1.1.0", "v2.0.0+build"] {
         let (outcome, calls) = stop_call(version, true, vec![]).await;
         assert_eq!(outcome, ExecuteOutcome::Sent);
         assert_eq!(calls, [interrupt_request(true)], "{version}");
@@ -224,7 +249,7 @@ async fn supported_versions_send_the_hold_key() {
 
 #[tokio::test]
 async fn older_and_unparseable_versions_omit_the_key() {
-    for version in ["0.23.1", "unparseable"] {
+    for version in ["0.23.1", "0.99.99", "unparseable", "1.0", "1.0.0-rc1"] {
         let (outcome, calls) = stop_call(version, true, vec![]).await;
         assert_eq!(outcome, ExecuteOutcome::Sent);
         assert_eq!(calls, [interrupt_request(false)], "{version}");

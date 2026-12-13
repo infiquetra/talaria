@@ -138,7 +138,8 @@ pub fn update(state: &mut SessionState, event: Event) -> Vec<Effect> {
             crate::queue::flow::submit_failed(state, submission_id);
             Vec::new()
         }
-        Event::Interrupt => interrupt(state),
+        Event::Stop => interrupt(state, true),
+        Event::Interrupt => interrupt(state, false),
         Event::InterruptFailed => {
             state.interrupted = false;
             Vec::new()
@@ -324,7 +325,7 @@ fn fold_background(
     state: &mut SessionState,
     produced: Vec<crate::background::BackgroundEffect>,
 ) -> Vec<Effect> {
-    use crate::background::{BackgroundEffect, NoticeLevel};
+    use crate::background::{BackgroundEffect, NoticeLevel, StopOrigin};
     let mut out = Vec::new();
     for effect in produced {
         match effect {
@@ -339,7 +340,9 @@ fn fold_background(
             BackgroundEffect::InsertResult { cell } => {
                 state.insert_final(Cell::Background(cell));
             }
-            BackgroundEffect::Interrupt => out.extend(interrupt(state)),
+            BackgroundEffect::Interrupt { origin } => {
+                out.extend(interrupt(state, origin == StopOrigin::Command));
+            }
             other => out.push(Effect::Background(other)),
         }
     }
@@ -348,7 +351,7 @@ fn fold_background(
 
 /// Ask Hermes to stop the running turn. Nothing happens unless a turn runs with a known
 /// generation.
-pub(crate) fn interrupt(state: &mut SessionState) -> Vec<Effect> {
+pub(crate) fn interrupt(state: &mut SessionState, hold_queue: bool) -> Vec<Effect> {
     state.drafting = None;
     if let (TurnState::Running, Some(execution_generation)) =
         (&state.turn, state.execution_generation)
@@ -357,6 +360,7 @@ pub(crate) fn interrupt(state: &mut SessionState) -> Vec<Effect> {
         vec![Effect::Interrupt {
             session_id: state.session_id.clone(),
             execution_generation,
+            hold_queue,
         }]
     } else {
         Vec::new()

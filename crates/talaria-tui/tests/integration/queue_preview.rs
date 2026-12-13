@@ -262,13 +262,46 @@ fn held_outside_selection_explains_release_with_the_active_keys() {
 }
 
 #[test]
+fn held_preview_keeps_the_command_when_shortcuts_are_unbound() {
+    use talaria_tui::queue::{QueueKeyLabels, render_preview_with_keys};
+
+    let keys = QueueKeyLabels {
+        select: None,
+        resume: None,
+        send_now: None,
+        steer: None,
+    };
+    let held = view(alpha_bravo(), None, true, false);
+    for width in [0, 1, 30, 60, 80, 120] {
+        let lines = render_preview_with_keys(&held, width, false, &Default::default(), &keys);
+        assert!(lines.len() <= 5, "{lines:?}");
+        assert!(lines.iter().all(|line| line.width() <= usize::from(width)));
+        if width >= 60 {
+            let text = lines_text(&lines);
+            assert!(
+                text.contains("alpha") && text.contains("/queue resume"),
+                "{text}"
+            );
+            assert!(
+                text.contains("releases the hold") && text.contains("run first"),
+                "{text}"
+            );
+            assert!(
+                !text.contains("Alt+Up") && !text.contains("R resume"),
+                "{text}"
+            );
+        }
+    }
+}
+
+#[test]
 fn unknown_head_is_not_a_stop_hold() {
     let mut rows = alpha_bravo();
     rows[0].status = RowStatus::Unknown;
     let lost = view(rows, None, true, false);
     for width in [60, 80, 120] {
         let text = lines_text(&render_preview(&lost, width, true));
-        assert!(text.contains("lost"), "{text}");
+        assert!(text.contains("lost in a gateway restart"), "{text}");
         assert!(
             !text.contains("Stop") && !text.contains("/queue resume"),
             "{text}"

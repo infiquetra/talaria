@@ -2535,7 +2535,11 @@ pub enum Behavior {
     /// Answer with a refusal carrying this `data.reason`, without doing the work.
     Refuse(String),
     /// Refuse a parameter by name, preserving the gateway's structured error data.
-    RefuseField { reason: String, field: String },
+    RefuseField {
+        code: i64,
+        reason: String,
+        field: String,
+    },
     /// Answer with a refusal carrying this code and `data.reason`.
     RefuseCode {
         /// The error reason.
@@ -3531,6 +3535,10 @@ fn slash_result(method: &str, params: &Value, turn_running: bool) -> Value {
 }
 
 fn refusal_text(id: &Value, reason: &str, fields: Option<&[String]>) -> String {
+    refusal_with_fields(id, REFUSAL_CODE, reason, fields)
+}
+
+fn refusal_with_fields(id: &Value, code: i64, reason: &str, fields: Option<&[String]>) -> String {
     let mut data = json!({"reason": reason});
     if let Some(fields) = fields {
         data["fields"] = json!(fields);
@@ -3538,7 +3546,7 @@ fn refusal_text(id: &Value, reason: &str, fields: Option<&[String]>) -> String {
     json!({
         "jsonrpc": "2.0",
         "id": id,
-        "error": {"code": REFUSAL_CODE, "message": reason, "data": data},
+        "error": {"code": code, "message": reason, "data": data},
     })
     .to_string()
 }
@@ -4082,10 +4090,14 @@ fn plan_session_method(
             outgoing.push((None, text, reply_meta(id, method)));
             return;
         }
-        Behavior::RefuseField { reason, field } => {
+        Behavior::RefuseField {
+            code,
+            reason,
+            field,
+        } => {
             outgoing.push((
                 None,
-                refusal_text(id, reason, Some(std::slice::from_ref(field))),
+                refusal_with_fields(id, *code, reason, Some(std::slice::from_ref(field))),
                 reply_meta(id, method),
             ));
             return;

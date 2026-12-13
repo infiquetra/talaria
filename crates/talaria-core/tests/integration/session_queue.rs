@@ -96,6 +96,52 @@ fn settlement(seq: u64, admission: &str, outcome: &str) -> Event {
 }
 
 #[test]
+fn only_foreground_stop_requests_a_hold() {
+    use talaria_core::session::Effect;
+
+    for (event, expected) in [(Event::Stop, true), (Event::Interrupt, false)] {
+        assert!(matches!(
+            update(&mut running(), event.clone()).as_slice(),
+            [Effect::Interrupt { hold_queue, execution_generation: 1, .. }] if *hold_queue == expected
+        ));
+        assert!(update(&mut SessionState::empty(SessionId::new(SESSION)), event).is_empty());
+    }
+}
+
+#[test]
+fn send_now_interrupts_without_holding_the_queue() {
+    use talaria_core::queue::{IdSource, QueueIntent, update_queue};
+    use talaria_core::session::Effect;
+
+    struct NoSubmit;
+    impl IdSource for NoSubmit {
+        fn submission_id(&mut self) -> SubmissionId {
+            panic!("the first queued prompt needs no reordering")
+        }
+    }
+    let mut state = running();
+    update(
+        &mut state,
+        ev(
+            3,
+            "session.info",
+            json!({
+                "pending": [row("first", "next prompt", "queued", 1)]
+            }),
+        ),
+    );
+    update_queue(&mut state, QueueIntent::EnterSelection, &mut NoSubmit);
+    assert!(matches!(
+        update_queue(&mut state, QueueIntent::SendNow, &mut NoSubmit).as_slice(),
+        [Effect::Interrupt {
+            hold_queue: false,
+            execution_generation: 1,
+            ..
+        }]
+    ));
+}
+
+#[test]
 fn overlay_stop_all_never_interrupts_and_repeated_stop_waits_for_the_reply() {
     use talaria_core::background::{BackgroundEffect, BackgroundEvent};
     use talaria_core::session::Effect;
@@ -126,7 +172,13 @@ fn overlay_stop_all_never_interrupts_and_repeated_stop_waits_for_the_reply() {
             Effect::Background(BackgroundEffect::StopProcesses { .. })
         ));
         if turn_running {
-            assert!(matches!(before, [Effect::Interrupt { .. }]));
+            assert!(matches!(
+                before,
+                [Effect::Interrupt {
+                    hold_queue: true,
+                    ..
+                }]
+            ));
         } else {
             assert!(before.is_empty());
         }

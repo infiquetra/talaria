@@ -158,6 +158,9 @@ Typing `/` in the composer opens the slash command palette under the composer. A
 | Queue leave | Esc | Leave queue selection. | `queue_leave` |
 | Queue resume | R | Resume a held queue. | `queue_resume` |
 
+On Hermes 1.0.0 or newer, Stop holds the queue until you press Alt+Up then R, type
+`/queue resume`, or send a new message (held prompts run first).
+
 ## Session picker keys
 
 | Action | Default keys | What it does | Config name |

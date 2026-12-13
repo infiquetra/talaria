@@ -297,6 +297,7 @@ pub fn queue_command(arg: &str) -> QueueCommand {
         .split_once(char::is_whitespace)
         .map_or((arg, ""), |(first, rest)| (first, rest.trim()));
     match first {
+        "resume" if rest.is_empty() => QueueCommand::Intent(QueueIntent::Resume),
         "list" | "edit" | "rm" | "move" | "clear" => QueueCommand::Notice(QUEUE_EDIT_NOTICE),
         "add" if !rest.is_empty() => QueueCommand::Submit(rest.to_string()),
         _ => QueueCommand::Submit(arg.to_string()),

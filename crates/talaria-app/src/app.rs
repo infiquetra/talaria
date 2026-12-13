@@ -133,8 +133,8 @@ use crate::queue::{QueueCommand, QueueService, queue_command, steer_command};
 pub use crate::rebuild::{RebuildMode, rebuild_foreground};
 use crate::rebuild::{final_prefix, recover_retained, recovered};
 use crate::sessions::{
-    DetachOutcome, ExecuteOutcome, OpenError, OpenedSession, SessionInfoSummary, SessionService,
-    accept_event, bind_approval_cancelled_session, submission_id,
+    DetachOutcome, ExecuteOutcome, HoldOutcome, OpenError, OpenedSession, SessionInfoSummary,
+    SessionService, accept_event, bind_approval_cancelled_session, submission_id,
 };
 use crate::side::{self, SideService};
 use crate::side_connection::SideScope;
@@ -1049,6 +1049,10 @@ pub struct AppState {
     /// Whether the foreground session's process overlay is open.
     pub processes_open: bool,
     pub(crate) retained_sessions: BTreeMap<RowKey, OpenedSession>,
+    /// Sessions where the gateway rejected the optional Stop parameter by name.
+    hold_refusals: BTreeSet<RowKey>,
+    /// A missing discovery version also merits a note, but is not a refusal.
+    hold_noted: BTreeSet<RowKey>,
     /// Monotonic reclaim generation per `(profile, session_id)`, incremented on every reclaim so
     /// pre-reclaim queued submits, replay-gap recoveries, and rewind replies are fenced out.
     reclaim_generations: BTreeMap<RowKey, u64>,
@@ -1493,6 +1497,8 @@ impl AppState {
             opened_profile: None,
             processes_open: false,
             retained_sessions: BTreeMap::new(),
+            hold_refusals: BTreeSet::new(),
+            hold_noted: BTreeSet::new(),
             reclaim_generations: BTreeMap::new(),
             op_counter: 0,
             submissions: BTreeMap::new(),
@@ -2209,6 +2215,12 @@ pub struct ModelOptionsToken {
     pub connection_generation: u64,
 }
 
+/// Feedback from the approval and interrupt calls, in the order they ran.
+pub enum InterruptNotice {
+    Approval(String),
+    QueueNotHeld { owner: RowKey, refused: bool },
+}
+
 /// One input to [`update`].
 #[allow(clippy::large_enum_variant)]
 #[derive(strum::IntoStaticStr)]
@@ -2442,7 +2454,7 @@ pub enum AppMessage {
     },
     InterruptDone {
         outcome: ExecuteOutcome,
-        notices: Vec<String>,
+        notices: Vec<InterruptNotice>,
     },
     PromptDone {
         events: Vec<Event>,
@@ -9251,7 +9263,7 @@ fn user_action(state: &mut AppState, action: UserAction) -> Vec<AppEffect> {
             if state.interrupting || reclaimed_foreground(state).is_some() {
                 return Vec::new();
             }
-            reduce(state, Event::Interrupt)
+            reduce(state, Event::Stop)
         }
         UserAction::InterruptKey => {
             // The voice cutoff and an interrupt already in flight take the key as they always did.
@@ -11941,6 +11953,14 @@ fn submit_literal(state: &mut AppState, text: String) -> Vec<AppEffect> {
 /// Run what `/queue` or `/steer` asked for: an intent, a plain submit, or a notice (#232).
 fn queue_line(state: &mut AppState, command: QueueCommand) -> Vec<AppEffect> {
     match command {
+        QueueCommand::Intent(QueueIntent::Resume)
+            if state
+                .opened
+                .as_ref()
+                .is_none_or(|opened| !opened.state.queue.held()) =>
+        {
+            vec![notice_lines("The queue is not held.")]
+        }
         QueueCommand::Intent(intent) => queue_intent(state, intent),
         QueueCommand::Submit(text) => submit_prose(state, text),
         QueueCommand::Notice(text) => match state.opened {
@@ -15467,10 +15487,26 @@ fn lost_submit(state: &mut AppState, id: String) -> Vec<AppEffect> {
 fn interrupt_done(
     state: &mut AppState,
     outcome: ExecuteOutcome,
-    notices: Vec<String>,
+    notices: Vec<InterruptNotice>,
 ) -> Vec<AppEffect> {
     state.interrupting = false;
-    let mut effects: Vec<AppEffect> = notices.iter().map(|text| notice_lines(text)).collect();
+    let mut effects = Vec::new();
+    for notice in notices {
+        match notice {
+            InterruptNotice::Approval(text) => effects.push(notice_lines(&text)),
+            InterruptNotice::QueueNotHeld { owner, refused } => {
+                if refused {
+                    state.hold_refusals.insert(owner.clone());
+                }
+                if is_open_row(state, &owner) && state.hold_noted.insert(owner) {
+                    effects.extend(notice_effect(
+                        state,
+                        "The queue is not held after Stop on this connection.".into(),
+                    ));
+                }
+            }
+        }
+    }
     let reason = match outcome {
         ExecuteOutcome::Sent => {
             // An accidental interrupt does not end workflow mode; say so.
@@ -15839,7 +15875,9 @@ async fn interrupt_sequence(
     prompts: Option<Arc<Mutex<PromptService>>>,
     snapshot: SessionState,
     effect: Effect,
-) -> (ExecuteOutcome, Vec<String>) {
+    owner: RowKey,
+    previously_refused: bool,
+) -> (ExecuteOutcome, Vec<InterruptNotice>) {
     let mut notices = Vec::new();
     let open_approval = snapshot
         .open_prompts()
@@ -15852,9 +15890,20 @@ async fn interrupt_sequence(
             .await
             .deny_before_interrupt(client, &snapshot, session_id.as_str(), DENY_WAIT)
             .await;
-        notices.extend(denied.into_iter().map(|notice| notice.text));
+        notices.extend(
+            denied
+                .into_iter()
+                .map(|notice| InterruptNotice::Approval(notice.text)),
+        );
     }
-    (service.execute(effect).await, notices)
+    let (outcome, hold) = service.execute_interrupt(effect, previously_refused).await;
+    if matches!(hold, HoldOutcome::NotSupported | HoldOutcome::Refused) {
+        notices.push(InterruptNotice::QueueNotHeld {
+            owner,
+            refused: hold == HoldOutcome::Refused,
+        });
+    }
+    (outcome, notices)
 }
 
 /// Stop the running turn now, waiting for the answer. Without a session, a running turn or a
@@ -15876,7 +15925,18 @@ pub async fn interrupt(state: &mut AppState) -> ExecuteOutcome {
         return refused("no_running_turn");
     };
     let snapshot = opened.state.clone();
-    let (outcome, _) = interrupt_sequence(service, state.prompts.clone(), snapshot, effect).await;
+    let Some(owner) = foreground_row(state) else {
+        return refused("no_session");
+    };
+    let (outcome, _) = interrupt_sequence(
+        service,
+        state.prompts.clone(),
+        snapshot,
+        effect,
+        owner,
+        false,
+    )
+    .await;
     if outcome != ExecuteOutcome::Sent
         && let Some(opened) = state.opened.as_mut()
     {
@@ -16793,6 +16853,7 @@ async fn open_session(
     let request =
         plan(launch, new_request_id(), &connection.describe).map_err(LaunchFailure::from)?;
     let service = SessionService::with_client(launch_id, connection.link.client())
+        .with_gateway_version(connection.gateway_version.as_deref())
         .with_reclaim_fence(connection.link.reclaim_fence())
         .with_create_defaults(
             &connection.profile_name,
@@ -19477,24 +19538,30 @@ fn apply<S: Screen>(
                 });
             }
             AppEffect::Interrupt(effect) => {
-                let snapshot = match &effect {
-                    Effect::Interrupt { session_id, .. } => state
-                        .opened
-                        .as_ref()
-                        .filter(|opened| opened.session_id == session_id.as_str())
-                        .map(|opened| opened.state.clone())
-                        .or_else(|| {
-                            retained_key(state, session_id.as_str())
-                                .and_then(|key| state.retained_sessions.get(&key))
-                                .map(|retained| retained.state.clone())
-                        }),
-                    _ => state.opened.as_ref().map(|opened| opened.state.clone()),
+                let Effect::Interrupt { session_id, .. } = &effect else {
+                    state.interrupting = false;
+                    continue;
                 };
+                let owner = session_owner_row(state, session_id.as_str());
+                let snapshot = state
+                    .opened
+                    .as_ref()
+                    .filter(|opened| opened.session_id == owner.session_id)
+                    .or_else(|| state.retained_sessions.get(&owner))
+                    .map(|opened| opened.state.clone());
                 let (Some(service), Some(snapshot)) = (state.service.clone(), snapshot) else {
                     state.interrupting = false;
                     continue;
                 };
-                let task = interrupt_sequence(service, state.prompts.clone(), snapshot, effect);
+                let previously_refused = state.hold_refusals.contains(&owner);
+                let task = interrupt_sequence(
+                    service,
+                    state.prompts.clone(),
+                    snapshot,
+                    effect,
+                    owner,
+                    previously_refused,
+                );
                 executor.send_later(async move {
                     let (outcome, notices) = task.await;
                     AppMessage::InterruptDone { outcome, notices }

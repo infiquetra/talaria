@@ -44,6 +44,34 @@ fn ids(state: &QueueState) -> Vec<String> {
 }
 
 #[test]
+fn held_queue_follows_live_flags_even_without_pending_rows() {
+    use crate::events::{SESSION, ev};
+    use talaria_core::session::{SessionId, SessionState, update};
+
+    let mut state = SessionState::empty(SessionId::new(SESSION));
+    update(
+        &mut state,
+        ev(
+            1,
+            "session.info",
+            json!({
+                "pending": [admission("a", 1, "queued", false)],
+                "queue_held": true
+            }),
+        ),
+    );
+    assert!(state.queue.view(false).paused);
+    update(&mut state, ev(2, "session.info", json!({"running":false})));
+    assert!(state.queue.held());
+    update(
+        &mut state,
+        ev(3, "session.info", json!({"queue_held":false})),
+    );
+    assert!(!state.queue.view(false).paused);
+    assert_eq!(ids(&state.queue), ["a"]);
+}
+
+#[test]
 fn waiting_clock_wakes_at_each_rows_minute_boundary_then_stops_when_empty() {
     let mut state = QueueState::default();
     state.observe_time(10_000);
