@@ -1724,9 +1724,15 @@ setup. Homebrew and command-line downloads do not add the browser quarantine mar
 
 ## 2026-10-26
 
-### Proposed, awaiting the operator: configuration travels over dashboard REST, not socket config.get and config.set
+### Accepted — configuration travels over the dashboard REST API
 
-**Decision (proposed).** Amend the architecture's configuration section and item 4 of draft ADR-0007: Talaria reads the whole configuration with `GET /api/config?profile=<p>` and writes one setting with `PUT /api/config` (changed keys only), each request with its own fresh `native-http` ticket; it takes the schema and defaults from the public `GET /api/config/schema` and `GET /api/config/defaults`; it keeps socket `config.set` only for the session and display keys Hermes accepts there, and never sends `config.set key=model`. Talaria masks secrets itself. The handoff documents are not edited here; the operator amends them.
+**Decision (accepted 2026-12-12).** Talaria reads the whole configuration with `GET /api/config`
+and writes only changed keys with `PUT /api/config`. Each request uses a fresh `native-http`
+ticket scoped to the profile. The ticket identifies the profile without a query parameter.
+Talaria takes the schema and defaults from `GET /api/config/schema` and `GET /api/config/defaults`.
+It keeps socket `config.set` only for the session and display keys Hermes accepts there and
+never sends `config.set key=model`. Talaria masks secrets itself. The operator approved this
+decision for reviewed removal of saved approvals in issue #842.
 
 **Rationale.** Exploration #249 refuted the handoff's reading "reads values with `config.get`, writes with `config.set`": the socket refuses every schema key (rows C06, C08), while the REST pair covers the whole file and round-trips cleanly (C15, C17, C19). See `docs/analysis/2026-10-26-hermes-configuration-surface.md`.
 

@@ -266,6 +266,7 @@ pub(crate) const OVERLAYS: &[&str] = &[
     "palette",
     "sessions",
     "processes",
+    "permission_rules",
     "focus_help",
     "kanban",
     "WorkflowProgress",
@@ -299,7 +300,7 @@ pub(crate) const ACTIONS: &str =
     effort_scale escape fleet fleet_answer fleet_answer_edited fleet_open focus_menu input
     interrupt interrupt_key kanban launch_dialog layout_panel mark masked mcp memory menu_command
     menu_focus model_confirm model_filter_paste model_picker model_roles move_down move_left
-    move_right move_up newline notice open open_in_pane open_models palette paste picker processes
+    move_right move_up newline notice open open_in_pane open_models palette paste permission_rules picker processes
     profiles profiles_layout providers queue quit review review_paste rewind rewind_viewport
     select_model_row settings subagent subagent_clear_flash subagent_next_session subagent_panel
     submit toggle toggle_agents toggle_menu_bar toggle_tasks usage_limit voice_record workflow

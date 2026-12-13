@@ -174,6 +174,8 @@ mod pager_search;
 mod pager_session_picker_escape;
 #[path = "integration/palette_render.rs"]
 mod palette_render;
+#[path = "integration/permission_rules_view.rs"]
+mod permission_rules_view;
 #[path = "integration/picker_frame_render.rs"]
 mod picker_frame_render;
 #[path = "integration/picker_frame_states.rs"]

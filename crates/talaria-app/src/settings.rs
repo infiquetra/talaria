@@ -1,5 +1,6 @@
 //! Executes settings effects on profile-scoped, single-request HTTP connections.
 
+use std::collections::HashMap;
 use std::fmt;
 use std::sync::{Arc, Mutex};
 
@@ -21,6 +22,7 @@ pub struct SettingsService {
     served_profiles: Vec<String>,
     make_minter: MinterFactory,
     client: Mutex<Option<Arc<RestClient>>>,
+    profile_clients: Mutex<HashMap<String, Arc<RestClient>>>,
 }
 
 impl fmt::Debug for SettingsService {
@@ -43,6 +45,7 @@ impl SettingsService {
             served_profiles,
             make_minter,
             client: Mutex::new(None),
+            profile_clients: Mutex::default(),
         }
     }
 
@@ -154,15 +157,52 @@ impl SettingsService {
     /// The effective configuration of `profile`, read with that profile's own ticket. It never
     /// replaces the connection the settings screens use, so a background check cannot disturb them.
     pub async fn effective_config(&self, profile: &str) -> Result<Value, FailReason> {
+        let rest = self.profile_client(profile)?;
+        config_api::config_read(&rest, true)
+            .await
+            .map_err(read_failure)
+    }
+
+    /// Send only a reviewed allowed list, using the same profile client as the reads.
+    pub async fn write_profile_config(
+        &self,
+        profile: &str,
+        patch: &Value,
+    ) -> Result<(), FailReason> {
+        let rest = self.profile_client(profile)?;
+        if !patch.as_object().is_some_and(|map| map.len() == 1)
+            || !patch
+                .get("command_allowlist")
+                .and_then(Value::as_array)
+                .is_some_and(|rules| rules.iter().all(Value::is_string))
+        {
+            return Err(FailReason::BadData);
+        }
+        config_api::config_write(&rest, patch)
+            .await
+            .map_err(read_failure)
+    }
+
+    // Each request still mints a fresh ticket. Loading another profile in /config cannot
+    // replace this client or change which ticket a pending review will use.
+    fn profile_client(&self, profile: &str) -> Result<Arc<RestClient>, FailReason> {
         let origin = self.api_origin.as_deref().ok_or(FailReason::NotConnected)?;
         if !self.served_profiles.iter().any(|name| name == profile) {
             return Err(FailReason::ProfileNotServed);
         }
+        let mut clients = self
+            .profile_clients
+            .lock()
+            .map_err(|_| FailReason::NotConnected)?;
+        if let Some(rest) = clients.get(profile) {
+            return Ok(rest.clone());
+        }
         let rest = RestClient::new(origin, (self.make_minter)(profile), RestOptions::default())
-            .map_err(read_failure)?;
-        config_api::config_read(&rest, true)
-            .await
-            .map_err(read_failure)
+            .map_err(read_failure)?
+            .without_put_retry();
+        let rest = Arc::new(rest);
+        clients.insert(profile.to_owned(), rest.clone());
+        Ok(rest)
     }
 
     fn active(&self) -> Result<Arc<RestClient>, FailReason> {

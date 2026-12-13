@@ -370,3 +370,653 @@ async fn classify_every_call_error() {
     quiet.assert_no_violations();
     mixed.assert_no_violations();
 }
+
+mod permission_rules {
+    use super::*;
+    use crate::settings_service::rules_dashboard::{ALLOWED, BLOCKED, Dashboard, KEPT, ROUTE};
+    use hermes_client::liveness::{LinkEvent, LinkState};
+    use ratatui::{buffer::Buffer, layout::Rect};
+    use talaria_app::app::{AppEffect, AppMessage, AppState, UserAction, update};
+    use talaria_app::launch::SessionRequest;
+    use talaria_app::sessions::SessionService;
+    use talaria_tui::{
+        keys::{Key, KeyCode, KeyKind, Mods},
+        permission_rules_view,
+    };
+
+    // Include directory timestamps to catch temporary files created and removed during a write.
+    fn home_snapshot(
+        home: &std::path::Path,
+    ) -> Vec<(std::path::PathBuf, std::time::SystemTime, Vec<u8>)> {
+        let mut files = vec![];
+        let mut pending = vec![home.to_owned()];
+        while let Some(path) = pending.pop() {
+            let meta = std::fs::symlink_metadata(&path).unwrap();
+            let bytes = if meta.is_dir() {
+                pending.extend(std::fs::read_dir(&path).unwrap().map(|e| e.unwrap().path()));
+                Vec::new()
+            } else {
+                assert!(meta.is_file());
+                std::fs::read(&path).unwrap()
+            };
+            files.push((path, meta.modified().unwrap(), bytes));
+        }
+        files.sort();
+        files
+    }
+
+    struct Session {
+        app: AppState,
+        dashboard: Dashboard,
+        service: PermissionsService,
+        socket: MockGateway,
+        _inbound: hermes_client::InboundStream,
+        home: tempfile::TempDir,
+    }
+
+    impl Session {
+        async fn new() -> Self {
+            let home = tempfile::tempdir().unwrap();
+            let mut app = AppState::new("0123456789abcdef");
+            app.profile = "fixture".into();
+            app.hermes_home = home.path().join(".hermes");
+            let profile = app.hermes_home.join("profiles/fixture");
+            std::fs::create_dir_all(&profile).unwrap();
+            std::fs::write(profile.join("config.yaml"), "# unchanged\n").unwrap();
+            let dashboard = Dashboard::new().await;
+            let (socket, client, inbound) = MockGateway::start().await;
+            let snapshot = mock_gateway::recorded_resume_snapshot();
+            let session_id = snapshot["session_id"].as_str().unwrap().to_owned();
+            socket.set_resume_snapshot(snapshot);
+            let opened = SessionService::with_client("0123456789abcdef", client.clone())
+                .open(SessionRequest::ById { session_id })
+                .await
+                .unwrap();
+            update(
+                &mut app,
+                AppMessage::Opened {
+                    opened,
+                    notice: None,
+                },
+            );
+            let service =
+                PermissionsService::new(Arc::new(client)).with_settings(dashboard.settings.clone());
+            Self {
+                app,
+                dashboard,
+                service,
+                socket,
+                _inbound: inbound,
+                home,
+            }
+        }
+
+        async fn send(&mut self, message: AppMessage) {
+            let before = home_snapshot(self.home.path());
+            let mut pending = std::collections::VecDeque::from([message]);
+            let mut replies = 0;
+            while let Some(message) = pending.pop_front() {
+                for effect in update(&mut self.app, message) {
+                    match effect {
+                        AppEffect::Permissions(effect) => {
+                            replies += 1;
+                            assert!(replies <= 8, "unexpected permissions retry loop");
+                            assert!(!format!("{effect:?}").contains("configuration-canary"));
+                            if let Some(reply) = self.service.execute(effect).await {
+                                pending.push_back(AppMessage::Permissions(reply));
+                            }
+                        }
+                        AppEffect::Settings {
+                            effect: talaria_core::settings::SettingsEffect::Write { .. },
+                            ..
+                        }
+                        | AppEffect::SetSessionOff { .. } => {
+                            panic!("unexpected write outside the permissions service")
+                        }
+                        AppEffect::CommitLines(lines) | AppEffect::CommitUnrecordedLines(lines) => {
+                            for line in lines {
+                                assert!(!line.contains("canary"), "rule leaked into transcript");
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            assert!(self.socket.requests("config.set").is_empty());
+            assert_eq!(
+                before,
+                home_snapshot(self.home.path()),
+                "Hermes home changed"
+            );
+        }
+
+        async fn open(&mut self) {
+            self.send(AppMessage::User(UserAction::Submit(
+                "/permissions rules".into(),
+            )))
+            .await;
+        }
+    }
+
+    #[tokio::test]
+    async fn opening_rules_reads_the_dashboard_without_writing() {
+        let mut session = Session::new().await;
+        session.open().await;
+        session.dashboard.assert_sequence(0, &["GET"]).await;
+        session.dashboard.assert_saved(&ALLOWED).await;
+    }
+
+    impl Session {
+        fn is_open(&self) -> bool {
+            self.app.view().permission_rules.is_some()
+        }
+
+        fn screen(&self) -> String {
+            let view = self.app.view();
+            let rules = view.permission_rules.expect("permission rules view");
+            assert!(!format!("{rules:?}").contains("configuration-canary"));
+            let area = Rect::new(0, 0, 80, 30);
+            let mut buffer = Buffer::empty(area);
+            permission_rules_view::render(rules, area, &mut buffer);
+            let text = buffer
+                .content
+                .chunks(80)
+                .map(|row| {
+                    row.iter()
+                        .map(|cell| cell.symbol())
+                        .collect::<String>()
+                        .trim_end()
+                        .to_owned()
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            assert!(!text.contains("configuration-canary"));
+            text
+        }
+
+        async fn press(&mut self, code: KeyCode) {
+            let key = Key {
+                code,
+                mods: Mods::default(),
+                kind: KeyKind::Press,
+            };
+            if let Some(input) = permission_rules_view::handle_key(key) {
+                self.send(AppMessage::User(UserAction::PermissionRules(input)))
+                    .await;
+            }
+        }
+
+        async fn review(&mut self) {
+            self.open().await;
+            let list = self.screen();
+            for expected in [
+                "fixture",
+                "first",
+                "rule-canary",
+                "blocked-canary",
+                "/config",
+            ] {
+                assert!(list.contains(expected), "{list}");
+            }
+            assert!(list.to_lowercase().contains("session"), "{list}");
+            self.press(KeyCode::Down).await;
+            self.press(KeyCode::Char('x')).await;
+            let review = self.screen().to_lowercase();
+            for expected in ["rule-canary", "before", "after", "enter"] {
+                assert!(review.contains(expected), "{review}");
+            }
+            assert!(review.contains('2') || review.contains("two"), "{review}");
+            self.dashboard.assert_sequence(0, &["GET"]).await;
+        }
+
+        async fn confirm_once(&mut self) -> String {
+            let start = self.dashboard.mock.requests().await.len();
+            self.press(KeyCode::Enter).await;
+            let result = self.screen().to_lowercase();
+            self.press(KeyCode::Enter).await;
+            self.press(KeyCode::Enter).await;
+            self.dashboard
+                .assert_sequence(start, &["GET", "PUT", "GET"])
+                .await;
+            result
+        }
+    }
+
+    #[tokio::test]
+    async fn escape_then_enter_twice_and_reopen_never_writes() {
+        let mut session = Session::new().await;
+        session.review().await;
+        for code in [KeyCode::Esc, KeyCode::Enter, KeyCode::Enter] {
+            session.press(code).await;
+        }
+        let list = session.screen();
+        assert!(
+            list.contains("blocked-canary") && list.contains("rule-canary"),
+            "{list}"
+        );
+        session.dashboard.assert_sequence(0, &["GET"]).await;
+        session.press(KeyCode::Esc).await;
+        assert!(!session.is_open());
+        session.open().await;
+        session.press(KeyCode::Enter).await;
+        assert!(session.screen().contains("rule-canary"));
+        session.dashboard.assert_sequence(0, &["GET", "GET"]).await;
+        session.dashboard.assert_saved(&ALLOWED).await;
+    }
+
+    #[tokio::test]
+    async fn removal_keeps_the_reviewed_profile_and_only_removes_exact_duplicates() {
+        let mut session = Session::new().await;
+        session.review().await;
+        session.dashboard.load_other_profile().await;
+        let result = session.confirm_once().await;
+        assert!(result.contains("removed"), "{result}");
+        session.dashboard.assert_other_profile_still_active().await;
+        session.dashboard.assert_saved(&KEPT).await;
+    }
+
+    #[tokio::test]
+    async fn outside_change_before_confirmation_refuses_the_write() {
+        let mut session = Session::new().await;
+        session
+            .dashboard
+            .outside_edit("GET", "GET", &["newly-added", "rule-canary"])
+            .await;
+        session.review().await;
+        session.press(KeyCode::Enter).await;
+        let result = session.screen().to_lowercase();
+        assert!(
+            result.contains("changed") && result.contains("newly-added"),
+            "{result}"
+        );
+        session.dashboard.assert_sequence(0, &["GET", "GET"]).await;
+        session
+            .dashboard
+            .assert_saved(&["newly-added", "rule-canary"])
+            .await;
+    }
+
+    #[tokio::test]
+    async fn managed_rule_still_present_is_reported_without_retry() {
+        let mut session = Session::new().await;
+        session
+            .dashboard
+            .mock
+            .managed_keys(["command_allowlist".into()])
+            .await;
+        session.review().await;
+        let result = session.confirm_once().await;
+        assert!(
+            result.contains("still") && result.contains("report"),
+            "{result}"
+        );
+        session.dashboard.assert_saved(&ALLOWED).await;
+    }
+
+    #[tokio::test]
+    async fn outside_change_after_write_is_shown_without_retry() {
+        let mut session = Session::new().await;
+        session
+            .dashboard
+            .outside_edit("PUT", "GET", &["later-edit"])
+            .await;
+        session.review().await;
+        let result = session.confirm_once().await;
+        assert!(
+            result.contains("changed") && result.contains("later-edit"),
+            "{result}"
+        );
+        session.dashboard.assert_saved(&["later-edit"]).await;
+    }
+
+    #[tokio::test]
+    async fn intervening_edit_overwritten_by_put_is_invisible_to_read_back() {
+        let mut session = Session::new().await;
+        session.review().await;
+        session
+            .dashboard
+            .outside_edit("GET", "PUT", &["lost-addition"])
+            .await;
+        let result = session.confirm_once().await;
+        assert!(result.contains("removed"), "{result}");
+        session.dashboard.assert_saved(&KEPT).await;
+    }
+
+    #[tokio::test]
+    async fn refused_write_is_read_back_without_retry() {
+        let mut session = Session::new().await;
+        session
+            .dashboard
+            .mock
+            .fail_status("PUT", ROUTE, 403, Some("forbidden"))
+            .await;
+        session.review().await;
+        let result = session.confirm_once().await;
+        assert!(
+            result.contains("refused") && result.contains("rule-canary"),
+            "{result}"
+        );
+        session.dashboard.assert_saved(&ALLOWED).await;
+    }
+
+    #[tokio::test]
+    async fn unauthorized_write_is_not_replayed_with_a_fresh_ticket() {
+        let mut session = Session::new().await;
+        session
+            .dashboard
+            .mock
+            .fail_status("PUT", ROUTE, 401, None)
+            .await;
+        session.review().await;
+        let result = session.confirm_once().await;
+        assert!(
+            result.contains("refused") && result.contains("unauthorized"),
+            "{result}"
+        );
+        session.dashboard.assert_saved(&ALLOWED).await;
+    }
+
+    #[tokio::test]
+    async fn reconnect_during_comparison_discards_the_pending_write() {
+        let mut session = Session::new().await;
+        session.review().await;
+        let check = session.next_request().await;
+        disconnect(&mut session.app);
+        session.send(AppMessage::Permissions(check)).await;
+        assert!(!session.is_open());
+        session.dashboard.assert_sequence(0, &["GET", "GET"]).await;
+    }
+
+    impl Session {
+        async fn next_request(&mut self) -> PermissionsInput {
+            use talaria_core::permissions::permission_rules::RulesKey;
+            let request = self.request(AppMessage::User(UserAction::PermissionRules(
+                RulesKey::Enter,
+            )));
+            self.service.execute(request).await.unwrap()
+        }
+
+        fn request(&mut self, message: AppMessage) -> PermissionsEffect {
+            update(&mut self.app, message)
+                .into_iter()
+                .find_map(|effect| match effect {
+                    AppEffect::Permissions(request) => Some(request),
+                    _ => None,
+                })
+                .unwrap()
+        }
+    }
+
+    fn disconnect(app: &mut AppState) -> Vec<String> {
+        let effects = update(
+            app,
+            AppMessage::Link(LinkEvent::State(LinkState::Reconnecting {
+                attempt: 1,
+                retry_in: Duration::from_secs(1),
+                reason: "fixture".into(),
+            })),
+        );
+        effects
+            .into_iter()
+            .flat_map(|effect| match effect {
+                AppEffect::CommitLines(lines) => lines,
+                _ => vec![],
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn reconnect_before_write_reply_reports_uncertainty_without_rule_text() {
+        let mut session = Session::new().await;
+        session.review().await;
+        let check = session.next_request().await;
+        let request = session.request(AppMessage::Permissions(check));
+        let read_back = Arc::new(tokio::sync::Notify::new());
+        let signal = read_back.clone();
+        session.dashboard.mock.set_route("GET", ROUTE, move |_| {
+            signal.notify_one();
+            (
+                200,
+                json!({"command_allowlist": KEPT, "approvals": {"deny": BLOCKED}}),
+            )
+        });
+        let (text, late) = {
+            let write = session.service.execute(request);
+            tokio::pin!(write);
+            // Interrupt as the mock receives the read-back, before consuming its reply.
+            let text = tokio::select! {
+                biased;
+                _ = read_back.notified() => disconnect(&mut session.app).join(" "),
+                _ = &mut write => panic!("write finished without reading back"),
+            };
+            (text, write.await.unwrap())
+        };
+        assert!(
+            text.contains("sent")
+                && text.contains("could not be confirmed")
+                && text.contains("/permissions rules")
+                && !text.contains("canary"),
+            "{text}"
+        );
+        session.send(AppMessage::Permissions(late)).await;
+        assert!(!session.is_open());
+        session
+            .dashboard
+            .assert_sequence(0, &["GET", "GET", "PUT", "GET"])
+            .await;
+    }
+
+    #[tokio::test]
+    async fn lost_reply_is_unconfirmed_even_when_the_write_took_effect() {
+        let mut session = Session::new().await;
+        session
+            .dashboard
+            .mock
+            .drop_after_request("PUT", ROUTE)
+            .await;
+        session.review().await;
+        let result = session.confirm_once().await;
+        assert!(
+            result.contains("not confirmed") || result.contains("unconfirmed"),
+            "{result}"
+        );
+        session.dashboard.assert_saved(&KEPT).await;
+    }
+
+    #[tokio::test]
+    async fn failed_read_back_never_reports_success_or_retries() {
+        let mut session = Session::new().await;
+        session.review().await;
+        let reads = std::sync::atomic::AtomicUsize::new(0);
+        session.dashboard.mock.set_route("GET", ROUTE, move |_| {
+            if reads.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 0 {
+                (
+                    200,
+                    json!({"command_allowlist": ALLOWED, "approvals": {"deny": BLOCKED}}),
+                )
+            } else {
+                (503, json!({}))
+            }
+        });
+        let result = session.confirm_once().await;
+        assert!(
+            result.contains("sent") && result.contains("read back"),
+            "{result}"
+        );
+    }
+
+    #[tokio::test]
+    async fn missing_route_and_malformed_lists_expose_no_rules_and_cannot_write() {
+        for response in [
+            None,
+            Some(json!({"command_allowlist": ["rule-canary", 3]})),
+            Some(json!({"approvals": {"deny": ["blocked-canary", false]}})),
+        ] {
+            let mut session = Session::new().await;
+            if let Some(patch) = response {
+                session.dashboard.mock.merge_raw(&patch);
+            } else {
+                session
+                    .dashboard
+                    .mock
+                    .fail_status("GET", ROUTE, 404, None)
+                    .await;
+            }
+            session.open().await;
+            let text = session.screen();
+            assert!(
+                !text.trim().is_empty() && !text.contains("canary"),
+                "{text}"
+            );
+            session.press(KeyCode::Char('x')).await;
+            session.press(KeyCode::Enter).await;
+            session.dashboard.assert_sequence(0, &["GET"]).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn remote_or_no_open_session_never_contacts_the_dashboard() {
+        for remote in [true, false] {
+            let mut session = Session::new().await;
+            if remote {
+                session.app.attached_to_remote_gateway();
+            } else {
+                session.app = AppState::new("0123456789abcdef");
+            }
+            session.open().await;
+            let text = session.screen().to_lowercase();
+            assert!(
+                text.contains(if remote { "remote" } else { "session" }),
+                "{text}"
+            );
+            assert!(!text.contains("canary"));
+            session.press(KeyCode::Char('x')).await;
+            session.press(KeyCode::Enter).await;
+            session.dashboard.assert_sequence(0, &[]).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn stale_reply_after_reopen_cannot_replace_the_current_list() {
+        let mut session = Session::new().await;
+        let effects = update(
+            &mut session.app,
+            AppMessage::User(UserAction::Submit("/permissions rules".into())),
+        );
+        let read = effects
+            .into_iter()
+            .find_map(|effect| match effect {
+                AppEffect::Permissions(read) => Some(read),
+                _ => None,
+            })
+            .expect("initial rules read");
+        let stale = session.service.execute(read).await.expect("first reply");
+        session.press(KeyCode::Esc).await;
+        assert!(!session.is_open());
+        session
+            .dashboard
+            .mock
+            .merge_raw(&json!({"command_allowlist": ["new-list"]}));
+        session.open().await;
+        session.send(AppMessage::Permissions(stale)).await;
+        let list = session.screen();
+        assert!(
+            list.contains("new-list") && !list.contains("rule-canary"),
+            "{list}"
+        );
+        session.dashboard.assert_sequence(0, &["GET", "GET"]).await;
+    }
+
+    #[tokio::test]
+    async fn connection_changes_discard_a_pending_review() {
+        for state in [
+            LinkState::Reconnecting {
+                attempt: 1,
+                retry_in: Duration::from_secs(1),
+                reason: "fixture".into(),
+            },
+            LinkState::Closed,
+        ] {
+            let mut session = Session::new().await;
+            session.review().await;
+            session
+                .send(AppMessage::Link(LinkEvent::State(state)))
+                .await;
+            assert!(!session.is_open());
+            session.dashboard.assert_sequence(0, &["GET"]).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn switching_session_or_profile_discards_the_review() {
+        for change_profile in [false, true] {
+            let mut session = Session::new().await;
+            session.review().await;
+            let mut opened = session.app.opened.clone().unwrap();
+            if change_profile {
+                session.app.profile = "other".into();
+            } else {
+                opened.session_id = "second-session".into();
+                opened.stored_session_id.clone_from(&opened.session_id);
+                opened.state = talaria_core::session::SessionState::empty(
+                    talaria_core::session::SessionId::new(&opened.session_id),
+                );
+            }
+            session
+                .send(AppMessage::Opened {
+                    opened,
+                    notice: None,
+                })
+                .await;
+            assert!(!session.is_open());
+            session.dashboard.assert_sequence(0, &["GET"]).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn sanitized_rule_is_rendered_in_full_only_during_review() {
+        let mut session = Session::new().await;
+        let rule = format!("prefix\u{1b}[31m{}-tail", "long".repeat(32));
+        session
+            .dashboard
+            .mock
+            .merge_raw(&json!({"command_allowlist": [rule]}));
+        session.open().await;
+        let list = session.screen();
+        assert!(
+            !list.contains('\u{1b}') && !list.contains("-tail"),
+            "{list}"
+        );
+        assert!(list.contains('…') || list.contains("..."), "{list}");
+        session.press(KeyCode::Delete).await;
+        let review = session.screen();
+        assert!(
+            review.contains("prefix") && review.contains("-tail"),
+            "{review}"
+        );
+        assert!(!review.contains('\u{1b}'));
+        session.dashboard.assert_sequence(0, &["GET"]).await;
+    }
+
+    #[tokio::test]
+    async fn empty_lists_have_no_removable_selection() {
+        let mut session = Session::new().await;
+        session
+            .dashboard
+            .mock
+            .merge_raw(&json!({"command_allowlist": [], "approvals": {"deny": []}}));
+        session.open().await;
+        let list = session.screen().to_lowercase();
+        assert!(
+            list.contains("allowed") && list.contains("blocked"),
+            "{list}"
+        );
+        assert!(
+            list.contains("empty") || list.contains("none") || list.contains("no "),
+            "{list}"
+        );
+        session.press(KeyCode::Delete).await;
+        session.press(KeyCode::Enter).await;
+        session.dashboard.assert_sequence(0, &["GET"]).await;
+    }
+}

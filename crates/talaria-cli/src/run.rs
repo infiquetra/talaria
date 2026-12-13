@@ -191,6 +191,8 @@ enum Overlay {
     Agents,
     /// The foreground session's background processes.
     Processes,
+    /// The private saved approval rules and removal review.
+    PermissionRules,
     /// A review opened with `/changes`.
     Review,
     /// Profile settings.
@@ -225,6 +227,7 @@ impl Overlay {
             Self::Fleet => "fleet",
             Self::Agents => "agents",
             Self::Processes => "processes",
+            Self::PermissionRules => "permission_rules",
             Self::Review => "review",
             Self::Settings => "settings",
             Self::Doctor => "doctor",
@@ -2315,6 +2318,7 @@ impl<W: io::Write> TuiScreen<W> {
     /// receives Enter, Esc, and digit keys. Used by both key routing and seat sidecar focus.
     fn card_key_inputs(&self, view: &View<'_>) -> talaria_core::seat_status::CardKeyInputs {
         let view_open = self.overlay != Overlay::Live
+            || view.permission_rules.is_some()
             || self.cron.is_some()
             || self.providers_view.is_some()
             || self.mcp_view.is_some()
@@ -2402,7 +2406,8 @@ impl<W: io::Write> TuiScreen<W> {
     /// No menu, panel, selector, search, card, confirmation, queue selection, list or overlay
     /// takes the next key before the composer does.
     fn composer_gets_keys(&self, view: &View<'_>) -> bool {
-        !Self::menu_takes_keys(view)
+        view.permission_rules.is_none()
+            && !Self::menu_takes_keys(view)
             && view.layout.panel != talaria_core::layout::PanelVisibility::OverlayOpen
             && !self.selector_takes_keys(view)
             && self.search.is_none()
@@ -3396,6 +3401,7 @@ impl<W: io::Write> TuiScreen<W> {
             let masked = self.masked_surface(view, surface);
             let input = match &event {
                 Event::Key(key) => Some(FlightInput::Key(Key::from(*key))),
+                Event::Paste(_) if view.permission_rules.is_some() => None,
                 Event::Paste(text) => Some(flight_paste_input(
                     text,
                     self.composer.is_empty(),
@@ -3422,6 +3428,7 @@ impl<W: io::Write> TuiScreen<W> {
 
     fn flight_surface(&self, view: &View<'_>) -> &'static str {
         match () {
+            _ if view.permission_rules.is_some() => Overlay::PermissionRules.flight_name(),
             _ if self.overlay == Overlay::FocusHelp => "focus_help",
             _ if self.plan_takes_keys(view) => "hivecode_plan",
             _ if view.kanban.is_some() => "kanban",
@@ -3764,6 +3771,24 @@ impl<W: io::Write> TuiScreen<W> {
         prefix: &mut Vec<UserAction>,
     ) -> Vec<UserAction> {
         use crossterm::event::Event;
+        if let Some(rules) = view.permission_rules
+            && !matches!(event, Event::Resize(..))
+        {
+            use talaria_core::permissions::permission_rules::{Phase, RulesKey};
+            use talaria_tui::permission_rules_view::{handle_key, review_fits};
+            let Event::Key(raw) = event else {
+                return Vec::new();
+            };
+            return handle_key(Key::from(raw))
+                .filter(|key| {
+                    *key != RulesKey::Enter
+                        || rules.phase != Phase::Review
+                        || review_fits(rules, self.terminal.screen_area())
+                })
+                .map(UserAction::PermissionRules)
+                .into_iter()
+                .collect();
+        }
         if self.plan_takes_keys(view) && !matches!(event, Event::Resize(..)) {
             use talaria_app::hivecode_plan::Input;
             let fits = talaria_tui::hivecode_plan::fits(self.terminal.screen_area());
@@ -5440,6 +5465,7 @@ impl<W: io::Write> Screen for TuiScreen<W> {
         // workspace frame that currently draws unrecorded local output (such as `/permissions log`)
         // must never be captured into cast frames or screen snapshots.
         flight.private_frame = masked
+            || view.permission_rules.is_some()
             || view.settings.is_some()
             || flight.incognito
             || flight.private_submission
@@ -5977,6 +6003,19 @@ impl<W: io::Write> Screen for TuiScreen<W> {
         } else {
             let _ = self.terminal.leave_workspace();
         }
+        if let Some(rules) = view.permission_rules {
+            self.open_overlay(Overlay::PermissionRules);
+            let _ = self.terminal.draw_overlay(|area, buf| {
+                talaria_tui::permission_rules_view::render_themed(
+                    rules,
+                    area,
+                    buf,
+                    &self.theme.views,
+                );
+            });
+            return;
+        }
+        self.close_overlay(Overlay::PermissionRules);
         if self.overlay == Overlay::FocusHelp
             && let Some(help) = &self.focus_help
         {
@@ -10952,6 +10991,94 @@ mod tests {
 
     #[test]
     fn permissions_log_stays_out_of_flight_events_cast_and_workspace_redraw() {
+        check_permission_recording(false);
+    }
+
+    #[test]
+    fn permission_rules_modal_preserves_draft_and_scrubs_rule_text() {
+        check_permission_recording(true);
+    }
+
+    fn exercise_permission_rules<W: std::io::Write>(
+        screen: &mut TuiScreen<W>,
+        state: &mut AppState,
+    ) {
+        use talaria_app::app::{AppEffect, Screen};
+        use talaria_core::permissions::permission_rules::{
+            Lists, RulesEffect, RulesReply, WriteOutcome,
+        };
+        use talaria_core::permissions::{PermissionsEffect, PermissionsInput};
+        let request = |effects: Vec<AppEffect>| {
+            effects.into_iter().find_map(|e| match e {
+                AppEffect::Permissions(PermissionsEffect::Rules(request)) => Some(request),
+                _ => None,
+            })
+        };
+        let reply = |input| AppMessage::Permissions(PermissionsInput::Rules(input));
+        let listed = Lists::parse(&json!({"command_allowlist": ["private-rule-canary"]})).unwrap();
+        let Some(RulesEffect::Read(scope)) = request(update(
+            state,
+            AppMessage::User(UserAction::Submit("/permissions rules".into())),
+        )) else {
+            panic!()
+        };
+        update(state, reply(RulesReply::Read(scope, Ok(listed.clone()))));
+        screen.load_draft("preserve my draft");
+        let mut press = |state: &mut AppState, event| {
+            let actions = screen.input(
+                super::ScreenInput::Terminal(event),
+                &state.view(),
+                Instant::now(),
+            );
+            assert!(screen.flight.as_ref().unwrap().private_frame);
+            assert_eq!(screen.composer.text(), "preserve my draft");
+            actions
+                .into_iter()
+                .flat_map(|action| {
+                    assert!(matches!(action, UserAction::PermissionRules(_)));
+                    update(state, AppMessage::ForegroundKey(action))
+                })
+                .collect::<Vec<_>>()
+        };
+        let key = |code| crossterm::event::Event::Key(KeyEvent::new(code, KeyModifiers::NONE));
+        assert!(request(press(state, key(KeyCode::Char('x')))).is_none());
+        assert!(press(state, key(KeyCode::Char('a'))).is_empty());
+        assert!(
+            press(
+                state,
+                crossterm::event::Event::Paste("private-paste-canary".into())
+            )
+            .is_empty()
+        );
+        let Some(RulesEffect::Read(scope)) = request(press(state, key(KeyCode::Enter))) else {
+            panic!()
+        };
+        let Some(RulesEffect::Write(write, kept)) =
+            request(update(state, reply(RulesReply::Read(scope, Ok(listed)))))
+        else {
+            panic!()
+        };
+        assert!(kept.is_empty());
+        update(
+            state,
+            reply(RulesReply::Written(
+                write,
+                WriteOutcome::Accepted,
+                Some(Lists::default()),
+            )),
+        );
+        press(state, key(KeyCode::Enter));
+        press(
+            state,
+            crossterm::event::Event::Key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL)),
+        );
+        assert!(state.view().permission_rules.is_none());
+        screen.draw(&state.view());
+        screen.flight_after_draw(&state.view());
+        assert!(!screen.flight.as_ref().unwrap().private_frame);
+    }
+
+    fn check_permission_recording(rules: bool) {
         use std::sync::Mutex;
         use talaria_app::app::{AppEffect, Screen};
         use talaria_app::config::FlightSettings;
@@ -11062,6 +11189,48 @@ mod tests {
             let view = state.view();
             screen.draw(&view);
             screen.flight_after_draw(&view);
+        }
+
+        if rules {
+            exercise_permission_rules(&mut screen, &mut state);
+            assert!(
+                String::from_utf8_lossy(&buf.0.lock().unwrap()).contains("private-rule-canary")
+            );
+            screen.flight = None;
+            std::sync::Arc::try_unwrap(writer)
+                .ok()
+                .unwrap()
+                .finish(0)
+                .unwrap();
+            let (dir, manifest) = flight_recorder::query::select(flight_dir.path(), None).unwrap();
+            let recording = flight_recorder::query::Recording::open(dir, manifest).unwrap();
+            for file in ["terminal.cast", "events.jsonl"] {
+                let contents = std::fs::read_to_string(recording.dir.join(file)).unwrap();
+                assert!(!contents.contains("canary"), "{file}");
+            }
+            let mut gz = Vec::new();
+            flight_recorder::scrub::write_bundle(
+                &recording.dir,
+                &recording.manifest,
+                &recording.events,
+                recording.truncated_tail,
+                true,
+                &crate::flight_allowlist::TALARIA_SCRUB_ALLOWLIST,
+                &mut gz,
+            )
+            .unwrap();
+            let bundle: serde_json::Value =
+                serde_json::from_reader(flate2::read::GzDecoder::new(gz.as_slice())).unwrap();
+            assert!(!bundle.to_string().contains("canary"));
+            assert!(
+                bundle["events"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|event| event["attrs"]["overlay"] == "permission_rules"
+                        && event["attrs"]["action"] == "permission_rules")
+            );
+            return;
         }
 
         // Dispatch `/permissions log` and route its display-only effect through the screen boundary.

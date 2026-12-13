@@ -204,6 +204,31 @@ memory, and is never persisted to disk or carried across a session switch. Its h
 that only Hermes-reported provenance and client-visible approval modes are shown, and that a
 gateway launched with process-wide `--yolo` is not visible to Talaria.
 
+## Saved approval rules
+
+Open `/permissions rules` in a local session to see the current profile's always allowed
+and always blocked commands. The profile name appears at the top. Allowed rules can come
+from an **always** answer or a manual edit. Edit blocked rules in `/config`. If Hermes
+does not offer the dashboard configuration routes, Talaria cannot list or remove rules.
+
+Use Up and Down or `k` and `j` to select an allowed rule. Press `x` or Delete to review
+its full text, the number of exact matches, and the allowed list before and after removal.
+The review removes every exact copy, preserving case, spacing and order in the remaining
+entries. Only Enter in the review confirms. Esc cancels without writing. Ctrl+C closes
+the view. While the view is open, typing and pasting leave the draft alone.
+
+On confirmation Talaria reads the allowed list again. If it changed, Talaria shows the
+new list and writes nothing. Otherwise it sends only the revised allowed list once and
+reads it back, even if the gateway refused the write or the reply was lost. If an accepted
+write leaves the rule in place, stop and report it. Esc or Enter returns from the result
+to the list. Use `r` to reload and Esc, `q` or Ctrl+C to close the list.
+
+Removal applies immediately to new approval checks in every session of this profile.
+A session that already approved that class of command keeps its grant until it ends.
+Another client can add an entry between the final check and the write. The write replaces
+the whole allowed list, so that entry is lost and the read-back cannot show it. Hermes
+asks again the next time the command needs approval.
+
 ## Subagent activity
 
 When Hermes delegates work, each child has a row above the composer or in the work panel.

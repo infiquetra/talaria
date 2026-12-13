@@ -2,6 +2,23 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-12 — Reading a saved approval list back cannot reveal an overwritten addition
+
+**Evidence.** The dashboard tests in `crates/talaria-app/tests/integration/permissions_service.rs`
+cover an edit before confirmation, an addition between the comparison and the write, and an
+edit after the write. The settings tests in `crates/talaria-app/tests/integration/settings_service.rs`
+check the profile ticket and the complete request body.
+
+**Mechanism.** The dashboard ticket selects the profile. A review keeps its own profile client
+even if the settings screen loads a different profile. The final comparison catches earlier
+changes, but the write replaces the whole allowed list. An addition made in the gap can
+disappear before the next read. A matching result proves only what the gateway returned
+at that moment. Even a retry with a new ticket after an authentication refusal would reuse
+the old comparison.
+
+**Generalizable rule.** Bind the review to its destination, compare again before replacing
+a list, and require a new review for each write. Report only what the reply and next read show.
+
 ## 2026-12-12 — The session list must use the capabilities of the connection that sends it
 
 **Evidence.** The session picker tests in `crates/talaria-app/tests/integration/directory_wire.rs` exercise all four capability combinations on both host and profile connections. The screen test `picker_search_reaches_the_next_stored_list` in `crates/talaria-app/tests/integration/session_flow.rs` advertises search only after the foreground connection opens. The generated list parameters in `crates/hermes-contract/src/generated/schemas.rs:2667` serialize the picker flag even when it is false.

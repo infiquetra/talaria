@@ -8,6 +8,151 @@ use talaria_core::permissions::{
 };
 
 #[test]
+fn permission_rules_is_a_view_not_a_typed_removal() {
+    let rules = parse_permissions_command("rules").expect("open the saved rules view");
+    assert_eq!(parse_permissions_command("  RuLeS  "), Ok(rules.clone()));
+    assert_ne!(rules, PermissionsCommand::Show);
+    assert_ne!(rules, PermissionsCommand::Log);
+    for args in [
+        "rules remove",
+        "rules remove 1",
+        "rules confirm",
+        "rules yes",
+    ] {
+        let usage = parse_permissions_command(args).unwrap_err();
+        assert!(
+            usage.starts_with("Usage: /permissions ") && usage.contains("rules"),
+            "{usage}"
+        );
+    }
+}
+
+mod permission_rules {
+    use serde_json::json;
+    use talaria_core::permissions::permission_rules::{
+        Lists, Phase, RulesEffect, RulesKey, RulesReply, RulesState, WriteOutcome,
+    };
+
+    fn listed() -> RulesState {
+        let mut state = RulesState::default();
+        let Some(RulesEffect::Read(scope)) = state.open("main", Some("session"), false) else {
+            panic!("missing list request")
+        };
+        let lists = Lists::parse(&json!({
+            "command_allowlist": ["one\u{1b}", "two", "one\u{1b}", "two "],
+            "approvals": {"deny": ["blocked\u{202e}"]},
+            "unrelated": "private",
+        }))
+        .unwrap();
+        assert!(state.reply(RulesReply::Read(scope, Ok(lists))).is_none());
+        state
+    }
+
+    #[test]
+    fn lists_are_sanitized_and_debug_is_private() {
+        let state = listed();
+        let view = state.view().unwrap();
+        assert_eq!(view.lists.allowed[0].display(), "one␛");
+        assert!(!view.lists.blocked[0].display().contains('\u{202e}'));
+        for word in ["one␛", "two ", "blocked", "private"] {
+            assert!(!format!("{view:?}").contains(word));
+        }
+        assert!(Lists::parse(&json!({"command_allowlist": ["ok", null]})).is_err());
+        assert!(Lists::parse(&json!({"approvals": {"deny": [true]}})).is_err());
+        assert_eq!(Lists::parse(&json!({})).unwrap(), Lists::default());
+    }
+
+    #[test]
+    fn review_counts_exact_matches_and_escape_disarms_enter() {
+        let mut state = listed();
+        assert!(state.key(RulesKey::Remove).is_none());
+        let view = state.view().unwrap();
+        assert_eq!(view.phase, Phase::Review);
+        assert_eq!(view.removal_count(), 2);
+        assert_eq!(
+            view.after().map(|r| r.display()).collect::<Vec<_>>(),
+            ["two", "two "]
+        );
+        for key in [RulesKey::Escape, RulesKey::Enter, RulesKey::Enter] {
+            assert!(state.key(key).is_none());
+        }
+        assert_eq!(state.view().unwrap().phase, Phase::List);
+    }
+
+    #[test]
+    fn changed_order_or_another_profile_cannot_authorize_a_write() {
+        let mut state = listed();
+        state.key(RulesKey::Remove);
+        let Some(RulesEffect::Read(scope)) = state.key(RulesKey::Enter) else {
+            panic!()
+        };
+        let mut other = scope.clone();
+        other.profile = "elsewhere".into();
+        let mut lists = state.view().unwrap().lists.clone();
+        assert!(
+            state
+                .reply(RulesReply::Read(other, Ok(lists.clone())))
+                .is_none()
+        );
+        lists.allowed.swap(0, 1);
+        assert!(
+            state
+                .reply(RulesReply::Read(scope, Ok(lists.clone())))
+                .is_none()
+        );
+        let view = state.view().unwrap();
+        assert_eq!(view.lists, lists);
+        assert!(matches!(&view.phase, Phase::Result(text) if text.contains("changed outside")));
+    }
+
+    #[test]
+    fn writing_ignores_keys_and_mismatched_read_back_never_retries() {
+        let mut state = listed();
+        state.key(RulesKey::Remove);
+        let Some(RulesEffect::Read(scope)) = state.key(RulesKey::Enter) else {
+            panic!()
+        };
+        let lists = state.view().unwrap().lists.clone();
+        let Some(RulesEffect::Write(write, kept)) =
+            state.reply(RulesReply::Read(scope.clone(), Ok(lists.clone())))
+        else {
+            panic!()
+        };
+        assert_eq!(
+            kept.iter().map(|r| r.raw()).collect::<Vec<_>>(),
+            ["two", "two "]
+        );
+        for key in [
+            RulesKey::Enter,
+            RulesKey::Escape,
+            RulesKey::Interrupt,
+            RulesKey::Reload,
+        ] {
+            assert!(state.key(key).is_none());
+        }
+        assert!(
+            state
+                .reply(RulesReply::Read(scope, Ok(lists.clone())))
+                .is_none()
+        );
+        assert!(
+            state
+                .reply(RulesReply::Written(
+                    write,
+                    WriteOutcome::Accepted,
+                    Some(lists)
+                ))
+                .is_none()
+        );
+        assert!(
+            matches!(&state.view().unwrap().phase, Phase::Result(text) if text.contains("still") && text.contains("report"))
+        );
+        assert!(state.key(RulesKey::Enter).is_none());
+        assert_eq!(state.view().unwrap().phase, Phase::List);
+    }
+}
+
+#[test]
 fn parse_every_form_and_usage() {
     assert_eq!(parse_permissions_command(""), Ok(PermissionsCommand::Show));
     assert_eq!(

@@ -525,3 +525,203 @@ fn secret_config_line_is_never_saved() {
     assert!(!stored.contains(secret));
     assert!(!stored.contains("example-secret"));
 }
+
+pub(super) mod rules_dashboard {
+    use super::*;
+    use mock_rest::RecordedRequest;
+    use serde_json::Value;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    pub const ROUTE: &str = "/api/config";
+    pub const ALLOWED: [&str; 6] = [
+        "first",
+        "rule-canary",
+        "Rule-canary",
+        "rule-canary ",
+        "rule-canary",
+        "last",
+    ];
+    pub const KEPT: [&str; 4] = ["first", "Rule-canary", "rule-canary ", "last"];
+    pub const BLOCKED: [&str; 1] = ["blocked-canary"];
+
+    // A ticket identifies the profile. A fresh nonce is required even for another read.
+    struct ProfileTickets {
+        profile: String,
+        next: Arc<AtomicUsize>,
+    }
+
+    impl TicketMinter for ProfileTickets {
+        fn mint(
+            &self,
+        ) -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = Result<Ticket, TicketError>> + Send + '_>,
+        > {
+            Box::pin(async {
+                let nonce = self.next.fetch_add(1, Ordering::Relaxed);
+                Ticket::parse(format!("fixture-{}-{nonce}", self.profile))
+            })
+        }
+    }
+
+    pub struct Dashboard {
+        pub mock: MockRest,
+        pub settings: Arc<SettingsService>,
+    }
+
+    impl Dashboard {
+        pub async fn new() -> Self {
+            let mock = MockRest::start().await;
+            mock.merge_raw(&json!({
+                "command_allowlist": ALLOWED,
+                "approvals": {"deny": BLOCKED, "mode": "manual"},
+                "unrelated": "configuration-canary"
+            }));
+            let next = Arc::new(AtomicUsize::new(0));
+            let factory: MinterFactory = Arc::new(move |profile| {
+                Arc::new(ProfileTickets {
+                    profile: profile.into(),
+                    next: next.clone(),
+                })
+            });
+            let settings = SettingsService::new(
+                Some(mock.origin()),
+                vec!["fixture".into(), "other".into()],
+                factory,
+            );
+            Self {
+                mock,
+                settings: Arc::new(settings),
+            }
+        }
+
+        pub async fn outside_edit(&self, after: &str, before: &str, allowed: &[&str]) {
+            self.mock
+                .external_write(
+                    after,
+                    ROUTE,
+                    before,
+                    ROUTE,
+                    json!({"command_allowlist": allowed}),
+                )
+                .await;
+        }
+
+        pub async fn load_other_profile(&self) {
+            let start = self.mock.requests().await.len();
+            let replies = self.settings.execute(load("other")).await;
+            assert!(
+                matches!(replies.as_slice(), [SettingsInput::Loaded(snapshot)] if snapshot.profile == "other")
+            );
+            let requests = self.mock.requests().await;
+            assert_eq!(requests.len(), start + 4);
+            for request in &requests[start..] {
+                assert_eq!(request.method, "GET");
+                assert_ticket(request, "other");
+            }
+        }
+
+        pub async fn assert_other_profile_still_active(&self) {
+            let replies = self.settings.execute(SettingsEffect::FetchFresh).await;
+            assert!(matches!(replies.as_slice(), [SettingsInput::Fresh(_)]));
+            assert_ticket(self.mock.requests().await.last().unwrap(), "other");
+        }
+
+        pub async fn assert_sequence(&self, start: usize, methods: &[&str]) {
+            let all = self.mock.requests().await;
+            let requests = &all[start..];
+            assert_eq!(
+                requests
+                    .iter()
+                    .map(|r| r.method.as_str())
+                    .collect::<Vec<_>>(),
+                methods
+            );
+            for request in requests {
+                assert_eq!(request.path, ROUTE);
+                assert_ticket(request, "fixture");
+                if request.method == "PUT" {
+                    let body: Value = serde_json::from_slice(&request.body).unwrap();
+                    assert_eq!(body, json!({"config": {"command_allowlist": KEPT}}));
+                }
+            }
+        }
+
+        pub async fn assert_saved(&self, expected: &[&str]) {
+            let config = self.settings.effective_config("fixture").await.unwrap();
+            assert_eq!(config["command_allowlist"], json!(expected));
+            assert_eq!(config["approvals"]["deny"], json!(BLOCKED));
+            assert_eq!(config["approvals"]["mode"], "manual");
+            assert_eq!(config["unrelated"], "configuration-canary");
+        }
+    }
+
+    fn assert_ticket(request: &RecordedRequest, profile: &str) {
+        let mut headers = request
+            .headers
+            .iter()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("x-hermes-gateway-ticket"));
+        let (_, ticket) = headers.next().expect("profile ticket");
+        assert!(
+            ticket.starts_with(&format!("fixture-{profile}-")),
+            "wrong profile for {}",
+            request.method
+        );
+        assert!(headers.next().is_none());
+    }
+}
+
+#[tokio::test]
+async fn permission_rules_reads_leave_the_other_settings_profile_active() {
+    use rules_dashboard::{ALLOWED, Dashboard};
+
+    let dashboard = Dashboard::new().await;
+    dashboard.load_other_profile().await;
+    dashboard.assert_saved(&ALLOWED).await;
+    dashboard.assert_sequence(4, &["GET"]).await;
+    dashboard.assert_other_profile_still_active().await;
+}
+
+#[tokio::test]
+async fn permission_rules_refuse_extra_keys_or_non_string_writes() {
+    use rules_dashboard::{Dashboard, KEPT};
+
+    let dashboard = Dashboard::new().await;
+    for patch in [
+        json!({"command_allowlist": KEPT, "approvals": {"deny": []}}),
+        json!({"command_allowlist": [false]}),
+        json!({"approvals": {"deny": []}}),
+    ] {
+        assert_eq!(
+            dashboard
+                .settings
+                .write_profile_config("fixture", &patch)
+                .await,
+            Err(FailReason::BadData)
+        );
+    }
+    dashboard.assert_sequence(0, &[]).await;
+}
+
+#[tokio::test]
+async fn permission_rules_write_uses_its_own_ticket_and_only_the_allowlist() {
+    use rules_dashboard::{Dashboard, KEPT};
+
+    let dashboard = Dashboard::new().await;
+    dashboard.load_other_profile().await;
+    let patch = json!({"command_allowlist": KEPT});
+    assert_eq!(
+        dashboard
+            .settings
+            .write_profile_config("unserved", &patch)
+            .await,
+        Err(FailReason::ProfileNotServed)
+    );
+    dashboard
+        .settings
+        .write_profile_config("fixture", &patch)
+        .await
+        .unwrap();
+    dashboard.assert_sequence(4, &["PUT"]).await;
+    dashboard.assert_other_profile_still_active().await;
+    dashboard.assert_saved(&KEPT).await;
+}

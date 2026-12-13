@@ -1,8 +1,9 @@
-//! The permissions service for #237: the typed calls behind the reducer.
+//! Calls behind the approval mode and saved rules reducers.
 //!
 //! Reads and writes the profile's approval mode and a session's bypass through
 //! the config read and write verbs. Every call carries an explicit word, never
-//! asks Hermes to toggle, and never names a profile.
+//! asks Hermes to toggle, and never names a profile. Saved rules use the local
+//! dashboard with a ticket scoped to the reviewed profile.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -12,7 +13,14 @@ use hermes_client::{CallError, CallOptions};
 use hermes_contract::methods::canonical::{config_get, config_set};
 use hermes_contract::schemas::{CanonicalConfigSetParams, ConfigGetParams, ConfigSetResult, Value};
 use serde_json::Value as Json;
+use talaria_core::permissions::permission_rules::{
+    Lists, RulesEffect, RulesReply, Unavailable, WriteOutcome,
+};
 use talaria_core::permissions::{ApprovalMode, CallFailure, PermissionsEffect, PermissionsInput};
+use talaria_core::settings::FailReason;
+use tokio::sync::OnceCell;
+
+use crate::settings::SettingsService;
 
 /// How long one permissions call waits for Hermes.
 const CALL_TIMEOUT: Duration = Duration::from_secs(10);
@@ -26,17 +34,37 @@ const BYPASS_KEY: &str = "yolo";
 /// Runs the permissions reducer's read and write effects.
 pub struct PermissionsService {
     client: Arc<Client>,
+    home: Option<std::path::PathBuf>,
+    settings: OnceCell<Arc<SettingsService>>,
 }
 
 impl PermissionsService {
     /// A service that calls through the given connection.
     pub fn new(client: Arc<Client>) -> PermissionsService {
-        PermissionsService { client }
+        PermissionsService {
+            client,
+            home: None,
+            settings: OnceCell::new(),
+        }
+    }
+
+    pub(crate) fn with_home(mut self, home: std::path::PathBuf) -> Self {
+        self.home = Some(home);
+        self
+    }
+
+    #[must_use]
+    pub fn with_settings(mut self, settings: Arc<SettingsService>) -> Self {
+        self.settings = OnceCell::from(settings);
+        self
     }
 
     /// Performs one effect and returns the input its reply feeds back, if any.
     pub async fn execute(&self, effect: PermissionsEffect) -> Option<PermissionsInput> {
         match effect {
+            PermissionsEffect::Rules(request) => {
+                Some(PermissionsInput::Rules(self.rules(request).await))
+            }
             PermissionsEffect::ReadProfileMode { generation } => {
                 let result = self.read_mode().await;
                 Some(PermissionsInput::ProfileModeRead { generation, result })
@@ -74,6 +102,47 @@ impl PermissionsService {
                 })
             }
             PermissionsEffect::Notice { .. } | PermissionsEffect::Redraw => None,
+        }
+    }
+
+    async fn rules(&self, request: RulesEffect) -> RulesReply {
+        // Discover once per local connection, only when the person opens the view.
+        let settings = self
+            .settings
+            .get_or_try_init(|| async {
+                let home = self.home.clone().ok_or(())?;
+                crate::settings::discover_service(home).await.ok_or(())
+            })
+            .await;
+        let Ok(settings) = settings else {
+            return request.unavailable();
+        };
+        match request {
+            RulesEffect::Read(scope) => {
+                let result = read_rules(settings, &scope.profile).await;
+                RulesReply::Read(scope, result)
+            }
+            RulesEffect::Write(scope, kept) => {
+                let raw: Vec<_> = kept.iter().map(|rule| rule.raw()).collect();
+                let patch = serde_json::json!({"command_allowlist": raw});
+                let outcome = match settings.write_profile_config(&scope.profile, &patch).await {
+                    Ok(()) => WriteOutcome::Accepted,
+                    Err(FailReason::Unauthorized) => WriteOutcome::Refused("unauthorized"),
+                    Err(FailReason::Http { status: 403 }) => WriteOutcome::Refused("forbidden"),
+                    Err(FailReason::NotFound { .. }) => WriteOutcome::Refused("route missing"),
+                    Err(FailReason::Http { status: 400..=499 }) => {
+                        WriteOutcome::Refused("invalid request")
+                    }
+                    Err(FailReason::Http { .. }) => WriteOutcome::Refused("server error"),
+                    Err(FailReason::Timeout { .. } | FailReason::Dropped | FailReason::BadData) => {
+                        WriteOutcome::Unconfirmed
+                    }
+                    Err(_) => WriteOutcome::NotSent,
+                };
+                // Even a missing reply can follow a successful write. Observe once, never retry.
+                let current = read_rules(settings, &scope.profile).await.ok();
+                RulesReply::Written(scope, outcome, current)
+            }
         }
     }
 
@@ -148,6 +217,14 @@ impl PermissionsService {
             .call_with::<config_set::Marker>(params, options())
             .await
             .map_err(|error| self.classify(&error))
+    }
+}
+
+async fn read_rules(settings: &SettingsService, profile: &str) -> Result<Lists, Unavailable> {
+    match settings.effective_config(profile).await {
+        Ok(config) => Lists::parse(&config),
+        Err(FailReason::NotFound { .. }) => Err(Unavailable::Routes),
+        Err(_) => Err(Unavailable::Read),
     }
 }
 
