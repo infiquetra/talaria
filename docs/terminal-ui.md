@@ -230,6 +230,20 @@ The panel counts omitted items as `+N more`. Ctrl+T expands or collapses the che
 
 ## Tool receipts and permissions log
 
+The inline view and the workspace show the same compact tool receipt, such as
+`✓ Read(src/notes.txt)  2 lines`. The pager still shows the full arguments
+and output in its expanded view.
+
+Talaria shows a file inside the project relative to the session folder at the start of the call.
+Other absolute paths use `~` for your home folder. A relative argument stays as written.
+A restored call or a completion without a recorded start keeps its original path apart
+from the home abbreviation. Changing folders leaves earlier receipts alone.
+
+The receipt shows at most one result fact, such as a line or entry count, `no matches`,
+a nonzero exit code or edit counts like `+3 -1`. In a narrow pane the fact goes first
+so the file name stays visible. A refusal takes one line with Hermes's explanation
+and no exit code. A negative code from a process that actually ran still appears.
+
 When Hermes reports why a flagged command ran on `tool.complete`, Talaria draws a provenance
 line directly beneath the committed tool receipt using the `tool.provenance` theme element
 (see [theme tokens](theme-tokens.md)) and wraps it cleanly at narrow widths. Known Hermes

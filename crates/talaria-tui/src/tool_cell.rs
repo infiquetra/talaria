@@ -2,6 +2,7 @@
 
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use ratatui::buffer::Buffer;
@@ -11,7 +12,7 @@ use ratatui::text::{Line, Span};
 use serde_json::{Map, Value};
 use talaria_core::session::{
     AskedQuestion, Cell, CellId, OutcomeView, ToolCell, ToolStatus, ToolView, shorten_middle,
-    tool_view,
+    tool_view, tool_view::tool_receipt,
 };
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
@@ -423,6 +424,12 @@ impl Header<'_> {
         if self.width() > width {
             self.separator = 1;
         }
+        if self.path && self.width() > width {
+            self.stat = None;
+            if self.width() > width {
+                self.tail.clear();
+            }
+        }
         if self.width() > width
             && let Some(columns) = self.subject.as_deref().map(text_width)
             && columns > 8
@@ -563,20 +570,14 @@ fn header<'a>(
                 false,
             )
         }
-        OutcomeView::Succeeded { headline } => {
-            let label = match (&stat, headline) {
-                (None, Some(headline)) => Some((limit(headline), theme.meta)),
-                _ => None,
-            };
-            (
-                theme.glyph_ok,
-                Some(('\u{2713}', theme.glyph_ok)),
-                label,
-                stat,
-                duration.into_iter().collect(),
-                false,
-            )
-        }
+        OutcomeView::Succeeded { headline } => (
+            theme.glyph_ok,
+            Some(('\u{2713}', theme.glyph_ok)),
+            None,
+            stat.or_else(|| headline.as_deref().map(limit)),
+            duration.into_iter().collect(),
+            false,
+        ),
         OutcomeView::Failed { headline, .. } => (
             theme.glyph_failed,
             Some(('\u{2717}', theme.glyph_failed)),
@@ -1111,17 +1112,21 @@ fn full_lines(
 /// Rows for one tool cell. Issue 221.
 #[must_use]
 pub fn tool_lines(cell: &ToolCell, options: &ToolRenderOptions) -> Vec<Line<'static>> {
-    tool_lines_with_layout(cell, options, false)
+    tool_lines_with_layout(cell, options, false, None)
 }
 
 fn tool_lines_with_layout(
     cell: &ToolCell,
     options: &ToolRenderOptions,
     conversation: bool,
+    home: Option<&Path>,
 ) -> Vec<Line<'static>> {
     let indent = usize::from(conversation && options.width >= 12);
     let width = usize::from(options.width).saturating_sub(indent).max(1);
-    let view = tool_view(cell);
+    let view = match options.detail {
+        Detail::Compact => tool_receipt(cell, home),
+        Detail::Full => tool_view(cell),
+    };
     let ctx = Ctx {
         theme: &options.theme,
         shell_operator: if cell.name == "terminal" {
@@ -1159,17 +1164,26 @@ fn tool_lines_with_layout(
 pub struct ToolCellLines {
     inner: Box<dyn CellLines>,
     options: ToolRenderOptions,
+    home: Option<PathBuf>,
     elapsed: HashMap<CellId, Duration>,
     conversation: bool,
 }
 
 impl ToolCellLines {
+    /// Use the terminal's home folder for paths outside the session folder.
+    #[must_use]
+    pub fn with_home(mut self, home: Option<PathBuf>) -> Self {
+        self.home = home;
+        self
+    }
+
     /// Wrap the renderer the application already uses for other cells.
     #[must_use]
     pub fn new(inner: Box<dyn CellLines>, options: ToolRenderOptions) -> Self {
         Self {
             inner,
             options,
+            home: None,
             elapsed: HashMap::new(),
             conversation: false,
         }
@@ -1209,7 +1223,7 @@ impl CellLines for ToolCellLines {
             expand_hint: self.options.expand_hint.clone(),
             elapsed: self.elapsed.get(&tool.id).copied(),
         };
-        tool_lines_with_layout(tool, &options, self.conversation)
+        tool_lines_with_layout(tool, &options, self.conversation, self.home.as_deref())
     }
 }
 
@@ -1300,6 +1314,7 @@ impl LiveSection for DraftingLine<'_> {
             result: None,
             diff: None,
             duration_s: None,
+            folder: None,
             approval_origin: None,
         };
         let title = clean(&tool_view(&cell).title);

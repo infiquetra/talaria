@@ -224,6 +224,68 @@ fn pager_and_workspace_share_identical_body_rows() {
 }
 
 #[test]
+fn workspace_compacts_tools_but_keeps_replies_and_the_expanded_pager() {
+    use talaria_core::session::{Cell, ToolStatus};
+    use talaria_tui::tool_cell::{Detail, ToolCellLines, ToolRenderOptions, ToolTheme};
+    let mut read = support::tool(1, "read_file", ToolStatus::Succeeded);
+    read.args = Some(json!({"path":"notes.txt","offset":42}));
+    read.result = Some(json!({"content":"first\nsecond\n"}).to_string());
+    let cells = [
+        Cell::Tool(read),
+        support::assistant(2, "A **reply** here.", true),
+    ];
+    let entries = cells.iter().map(TranscriptEntry::Cell).collect::<Vec<_>>();
+    let renderer = |detail| {
+        ToolCellLines::new(
+            Box::new(PlainCellLines),
+            ToolRenderOptions {
+                width: 80,
+                theme: ToolTheme::default(),
+                color: false,
+                detail,
+                expand_hint: None,
+                elapsed: None,
+            },
+        )
+        .in_conversation()
+    };
+    let mut workspace = Buffer::empty(Rect::new(0, 0, 80, 18));
+    workspace::draw_body(
+        &entries,
+        Details::Expanded,
+        workspace.area,
+        &mut workspace,
+        &renderer(Detail::Compact),
+    );
+    let body = text(&workspace);
+    assert!(
+        body.contains("Read(notes.txt)") && body.contains("2 lines"),
+        "{body}"
+    );
+    assert!(
+        !body.contains("Arguments") && !body.contains("offset"),
+        "{body}"
+    );
+    let mut index = SearchIndex::new();
+    let context = support::context(&cells);
+    let mut pager = Pager::open(&context, 80, 20, &mut index);
+    let mut full = Buffer::empty(Rect::new(0, 0, 80, 20));
+    pager.draw(full.area, &mut full, &context, &renderer(Detail::Full));
+    let expanded = text(&full);
+    assert!(
+        expanded.contains("Arguments") && expanded.contains("offset"),
+        "{expanded}"
+    );
+    for buffer in [&workspace, &full] {
+        let reply = (0..buffer.area.height)
+            .map(|y| support::row_text(buffer, y))
+            .find(|row| row.contains("A reply here."))
+            .expect("rendered reply");
+        assert!(!reply.contains("**"));
+    }
+}
+
+#[test]
 fn command_output_is_visible_in_the_workspace() {
     let before = support::user(1, "before cell");
     let after = support::assistant(2, "after cell", true);

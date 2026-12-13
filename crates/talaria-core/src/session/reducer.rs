@@ -84,6 +84,9 @@ pub fn update(state: &mut SessionState, event: Event) -> Vec<Effect> {
                 return Vec::new();
             }
             if name == "session.info" {
+                if let Some(cwd) = raw["payload"]["cwd"].as_str() {
+                    state.tool_folder = Some(cwd.to_owned());
+                }
                 let effects = crate::queue::flow::session_info(
                     state,
                     &raw["payload"],
@@ -965,11 +968,12 @@ fn tool(state: &mut SessionState, name: &str, payload: &Value) {
         {
             cell.status = ToolStatus::Unfinished;
         }
-        push_tool_cell(state, id, payload)
+        let folder = state.tool_folder.clone();
+        push_tool_cell(state, id, payload, folder)
     } else if let Some(index) = state.tools.get(id).copied() {
         index
     } else {
-        push_tool_cell(state, id, payload)
+        push_tool_cell(state, id, payload, None)
     };
     if name != "tool.complete" {
         return;
@@ -1037,7 +1041,12 @@ fn tool(state: &mut SessionState, name: &str, payload: &Value) {
     }
 }
 
-fn push_tool_cell(state: &mut SessionState, id: &str, payload: &Value) -> usize {
+fn push_tool_cell(
+    state: &mut SessionState,
+    id: &str,
+    payload: &Value,
+    folder: Option<String>,
+) -> usize {
     let index = state.cells.len();
     state.tools.insert(id.to_owned(), index);
     state.cells.push(Cell::Tool(ToolCell {
@@ -1056,6 +1065,7 @@ fn push_tool_cell(state: &mut SessionState, id: &str, payload: &Value) -> usize 
         result: None,
         diff: None,
         duration_s: None,
+        folder,
         approval_origin: None,
     }));
     index

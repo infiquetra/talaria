@@ -4,6 +4,7 @@
 //! judges a result again. It only words what the cell holds.
 
 use serde_json::{Map, Value};
+use std::path::{Component, Path};
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::text::strip_terminal_escapes;
@@ -519,14 +520,144 @@ fn provenance_of(cell: &ToolCell, parsed: Option<&Parsed>) -> Option<String> {
     None
 }
 
+fn receipt_path(path: &str, folder: Option<&str>, home: Option<&Path>) -> String {
+    let path = Path::new(path);
+    if !path.is_absolute() {
+        return path.display().to_string();
+    }
+    if let Some(base) = folder.map(Path::new).filter(|base| base.is_absolute())
+        && let Ok(rest) = path.strip_prefix(base)
+        && !rest.components().any(|part| part == Component::ParentDir)
+    {
+        return if rest.as_os_str().is_empty() {
+            ".".to_owned()
+        } else {
+            rest.display().to_string()
+        };
+    }
+    crate::workspace::display_path(path, home)
+}
+
+/// Hermes can refuse a command before a process exists. Never infer that from a
+/// negative exit code alone, or from the language of the explanation.
+fn refusal(parsed: &Parsed) -> Option<String> {
+    let map = parsed.object.as_ref()?;
+    let status = map.get("status").and_then(Value::as_str);
+    let summary = map
+        .get("user_summary")
+        .and_then(Value::as_str)
+        .and_then(one_line);
+    if status == Some("blocked") {
+        return Some(
+            summary
+                .or_else(|| {
+                    string_field(map, &["error", "message", "reason"])
+                        .and_then(|line| one_line(&line))
+                })
+                .unwrap_or_else(|| "blocked".to_owned()),
+        );
+    }
+    if parsed.exit_code == Some(-1)
+        || (status == Some("error") && map.get("exit_code").is_none_or(Value::is_null))
+    {
+        return summary;
+    }
+    None
+}
+
+fn result_fact(cell: &ToolCell, parsed: &Parsed, output: &OutputView) -> Option<String> {
+    if let Some(code) = parsed.exit_code.filter(|code| *code != 0) {
+        return Some(format!("exit {code}"));
+    }
+    let entries = |count| format!("{count} {}", if count == 1 { "entry" } else { "entries" });
+    let map = parsed.object.as_ref()?;
+    match cell.name.as_str() {
+        "read_file" => {
+            if let Some(items) = map.get("entries").and_then(Value::as_array) {
+                return Some(entries(items.len() as u64));
+            }
+            // A read can return just a window of a much larger file.
+            let count = if parsed.output.is_some() {
+                output.lines as u64
+            } else {
+                map.get("total_lines")?.as_u64()?
+            };
+            Some(format!(
+                "{count} {}",
+                if count == 1 { "line" } else { "lines" }
+            ))
+        }
+        "search_files" => {
+            let total = map.get("total_count").and_then(Value::as_u64);
+            if total == Some(0)
+                || (total.is_none()
+                    && map
+                        .get("matches")
+                        .and_then(Value::as_array)
+                        .is_some_and(Vec::is_empty))
+            {
+                return Some("no matches".into());
+            }
+            if cell.args.as_ref()?["target"] == "files" {
+                return Some(entries(
+                    total.or_else(|| map.get("files")?.as_array().map(|v| v.len() as u64))?,
+                ));
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+/// The compact receipt is for display only. Replay compares the original
+/// subjects from [`tool_view`], even for rows restored without a known folder.
+#[must_use]
+pub fn tool_receipt(cell: &ToolCell, home: Option<&Path>) -> ToolView {
+    let parsed = cell.result.as_deref().map(parse_result);
+    let mut view = view_from_result(cell, parsed.as_ref());
+    if FILE_TOOLS.contains(&cell.name.as_str()) && view.subject.is_some() {
+        // Start from the argument. The ordinary subject may have lost its middle already.
+        if let Some(path) = cell
+            .args
+            .as_ref()
+            .and_then(|args| args["path"].as_str())
+            .and_then(one_line)
+        {
+            view.subject = Some(receipt_path(&path, cell.folder.as_deref(), home));
+        }
+    }
+    if let Some(parsed) = parsed.as_ref()
+        && matches!(cell.status, ToolStatus::Succeeded | ToolStatus::Failed)
+    {
+        if let Some(headline) = refusal(parsed) {
+            view.outcome = OutcomeView::Failed {
+                headline,
+                detail: None,
+            };
+            view.quiet = true;
+        } else if let OutcomeView::Succeeded { headline } = &mut view.outcome
+            && view.diff.is_none()
+            && let Some(output) = &view.output
+            && let Some(fact) = result_fact(cell, parsed, output)
+        {
+            *headline = Some(fact);
+        }
+    }
+    view
+}
+
 /// Derive the view. Issue 221.
 #[must_use]
 pub fn tool_view(cell: &ToolCell) -> ToolView {
     let parsed = cell.result.as_deref().map(parse_result);
+    view_from_result(cell, parsed.as_ref())
+}
+
+fn view_from_result(cell: &ToolCell, parsed: Option<&Parsed>) -> ToolView {
     let quiet = QUIET.contains(&cell.name.as_str());
     let labelled = label_title(&cell.labels);
     let title = labelled.clone().unwrap_or_else(|| title_of(&cell.name));
-    let diff = diff_of(cell, parsed.as_ref());
+    let diff = diff_of(cell, parsed);
     let mut subject = if labelled.is_some() || quiet {
         None
     } else {
@@ -538,7 +669,7 @@ pub fn tool_view(cell: &ToolCell) -> ToolView {
             .and_then(DiffModel::display_path)
             .and_then(one_line);
     }
-    let output = parsed.as_ref().map(|parsed| {
+    let output = parsed.map(|parsed| {
         let text = clean_output(parsed.output.as_deref().unwrap_or_default());
         OutputView {
             lines: count_lines(&text),
@@ -555,16 +686,15 @@ pub fn tool_view(cell: &ToolCell) -> ToolView {
         ToolStatus::Succeeded => OutcomeView::Succeeded {
             headline: cell.summary.as_deref().and_then(one_line).or_else(|| {
                 parsed
-                    .as_ref()
                     .and_then(|parsed| parsed.exit_code)
                     .filter(|code| *code != 0)
                     .map(|code| format!("exit {code}"))
             }),
         },
-        ToolStatus::Failed => failed_outcome(parsed.as_ref().unwrap_or(&Parsed::default())),
+        ToolStatus::Failed => failed_outcome(parsed.unwrap_or(&Parsed::default())),
     };
-    let questions = asked_questions(cell, parsed.as_ref());
-    let provenance = provenance_of(cell, parsed.as_ref());
+    let questions = asked_questions(cell, parsed);
+    let provenance = provenance_of(cell, parsed);
     ToolView {
         title,
         subject,

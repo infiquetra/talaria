@@ -317,6 +317,8 @@ pub enum ToolApprovalOrigin {
 /// One tool call. `diff` has terminal escapes removed.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ToolCell {
+    /// The session folder at tool.start, if this client observed it.
+    pub folder: Option<String>,
     /// Stable id.
     pub id: CellId,
     /// Hermes `tool_id`, looked up among the current turn's cells only.

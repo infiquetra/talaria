@@ -151,6 +151,8 @@ pub struct SessionState {
     pub(crate) assistant: Option<usize>,
     pub(crate) reasoning: Option<usize>,
     pub(crate) had_reasoning: bool,
+    /// Folder reported by the snapshot or session.info for subsequent tool starts.
+    pub(crate) tool_folder: Option<String>,
     pub(crate) tools: HashMap<String, usize>,
     pub(crate) prompts: HashMap<PromptKey, usize>,
     /// Prompts currently `Open` or `Answering`. Admission stops at 64.
@@ -242,6 +244,7 @@ impl SessionState {
             assistant: None,
             reasoning: None,
             had_reasoning: false,
+            tool_folder: None,
             tools: HashMap::new(),
             prompts: HashMap::new(),
             open_prompt_count: 0,
