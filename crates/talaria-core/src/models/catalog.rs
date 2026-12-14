@@ -1,7 +1,11 @@
 //! Provider and model rows in Hermes's order.
 
-use hermes_contract::schemas::{ModelOptionProvider, ModelOptionsResult, ProviderLimitScope};
+use hermes_contract::schemas::{
+    ModelCapabilities, ModelOptionProvider, ModelOptionsResult, ModelPricing, ProviderLimitScope,
+};
 use std::collections::HashSet;
+
+use super::effort::Effort;
 
 /// The badge for a model whose catalogue entry advertises no reasoning effort. The details
 /// line ("Reasoning effort: not offered") and the effort footer ("effort: not offered") say
@@ -26,7 +30,15 @@ pub struct CatalogRow {
     pub current: bool,
     pub favourite: bool,
     pub badges: Vec<String>,
+    /// Price per million tokens as `input/output`, each as Hermes formats it. Absent when
+    /// either is unknown, and for a free model, which carries the `free` tag instead.
     pub price: Option<String>,
+    /// `effort low–high` from the levels Hermes lists, `effort` when reasoning is offered
+    /// without a list, `no effort` when it is not. Absent when Hermes sent no capabilities.
+    pub effort: Option<String>,
+    /// `fast`, `free`, then what the model costs a usage-window plan: a multiplier such as
+    /// `2×`, or `no plan usage`.
+    pub tags: Vec<String>,
     pub segments: Vec<String>,
     /// Number of loaded models on a provider heading.
     pub model_count: usize,
@@ -221,6 +233,36 @@ impl Catalog {
         rows
     }
 
+    /// The row for a route, when a signed-in provider still lists it.
+    pub(super) fn listed_row(
+        &self,
+        slug: &str,
+        model: &str,
+        favourites: &[String],
+        zone: DisplayZone,
+    ) -> Option<CatalogRow> {
+        let p = self
+            .result
+            .providers
+            .iter()
+            .find(|p| p.slug == slug && p.authenticated == Some(true))?;
+        p.models
+            .iter()
+            .any(|m| m == model)
+            .then(|| self.model_row(p, model, favourites, zone))
+    }
+
+    /// The capabilities Hermes sent for one route.
+    pub(super) fn capabilities(&self, slug: &str, model: &str) -> Option<&ModelCapabilities> {
+        self.result
+            .providers
+            .iter()
+            .find(|p| p.slug == slug)?
+            .capabilities
+            .as_ref()?
+            .get(model)
+    }
+
     fn model_row(
         &self,
         p: &ModelOptionProvider,
@@ -242,11 +284,12 @@ impl Catalog {
         );
         if let Some(caps) = p.capabilities.as_ref().and_then(|caps| caps.get(model)) {
             if caps.fast {
-                row.badges.push("fast".into());
+                row.tags.push("fast".into());
             }
             if !caps.reasoning {
                 row.badges.push(EFFORT_NOT_OFFERED.into());
             }
+            row.effort = Some(effort_summary(caps));
         }
         if p.unavailable_models
             .as_ref()
@@ -262,20 +305,78 @@ impl Catalog {
             row.badges.push(limit_text(Some(reset), zone));
         }
         if let Some(price) = p.pricing.as_ref().and_then(|prices| prices.get(model)) {
-            row.price = if price.free {
-                Some("free".into())
-            } else if !price.input.is_empty()
-                && !price.output.is_empty()
-                && price.input != "?"
-                && price.output != "?"
-            {
-                Some(format!("{} in · {} out", price.input, price.output))
-            } else {
-                None
-            };
+            if price.free {
+                row.tags.push("free".into());
+            } else if let Some((input, output)) = known_price(price) {
+                row.price = Some(format!("{input}/{output}"));
+            }
+        }
+        // On a usage-window plan a model that draws nothing says so, and needs no multiplier.
+        if p.usage_free_models
+            .as_ref()
+            .is_some_and(|models| models.iter().any(|m| m == model))
+        {
+            row.tags.push("no plan usage".into());
+        } else if let Some(tag) = p
+            .usage_multipliers
+            .as_ref()
+            .and_then(|multipliers| multipliers.get(model))
+            .and_then(|value| multiplier_tag(*value))
+        {
+            row.tags.push(tag);
         }
         row
     }
+}
+
+/// The input and output price when Hermes knows both. It sends an empty string or `?` for
+/// a price it does not know, and that is never shown as a number.
+pub(super) fn known_price(price: &ModelPricing) -> Option<(&str, &str)> {
+    let known = |text: &str| !text.is_empty() && text != "?";
+    (known(&price.input) && known(&price.output))
+        .then_some((price.input.as_str(), price.output.as_str()))
+}
+
+/// The effort cell of a model row. A range runs between the lowest and highest level on
+/// Hermes's ladder; a level Talaria does not know keeps the order Hermes sent.
+fn effort_summary(caps: &ModelCapabilities) -> String {
+    if !caps.reasoning {
+        return "no effort".into();
+    }
+    let levels = caps.reasoning_efforts.as_deref().unwrap_or_default();
+    let known: Option<Vec<Effort>> = levels.iter().map(|level| Effort::parse(level)).collect();
+    let ends = match &known {
+        Some(known) => known
+            .iter()
+            .min()
+            .zip(known.iter().max())
+            .map(|(low, high)| (low.as_wire(), high.as_wire())),
+        None => levels
+            .first()
+            .zip(levels.last())
+            .map(|(low, high)| (low.as_str(), high.as_str())),
+    };
+    match ends {
+        None => "effort".into(),
+        Some((low, high)) if low == high => format!("effort {low}"),
+        Some((low, high)) => format!("effort {low}–{high}"),
+    }
+}
+
+/// A usage-window multiplier as Hermes prints it: `<0.1×` below a tenth, a whole number as
+/// sent, otherwise one decimal with halves rounded up. Hermes sends only finite values above
+/// zero; anything else is no tag.
+pub(super) fn multiplier_tag(value: f64) -> Option<String> {
+    if !value.is_finite() || value <= 0.0 {
+        return None;
+    }
+    Some(if value < 0.1 {
+        "<0.1×".into()
+    } else if value.fract() == 0.0 {
+        format!("{value:.0}×")
+    } else {
+        format!("{}×", (value * 10.0 + 0.5).floor() / 10.0)
+    })
 }
 
 fn provider_name(p: &ModelOptionProvider) -> &str {
@@ -298,6 +399,8 @@ fn bare_row(kind: CatalogKind, slug: &str, name: &str, model: &str) -> CatalogRo
         favourite: false,
         badges: Vec::new(),
         price: None,
+        effort: None,
+        tags: Vec::new(),
         segments: Vec::new(),
         model_count: 0,
     }
@@ -389,6 +492,24 @@ pub fn filter_row_indexes(rows: &[FilterRow], filter: &str) -> Vec<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn multipliers_print_as_hermes_prints_them() {
+        for (value, tag) in [
+            (2.0, Some("2×")),
+            (15.0, Some("15×")),
+            (0.4, Some("0.4×")),
+            (0.25, Some("0.3×")),
+            (1.96, Some("2×")),
+            (0.05, Some("<0.1×")),
+            (0.0, None),
+            (-1.0, None),
+            (f64::NAN, None),
+            (f64::INFINITY, None),
+        ] {
+            assert_eq!(multiplier_tag(value).as_deref(), tag, "{value}");
+        }
+    }
 
     #[test]
     fn reset_times_honor_both_offsets_and_reject_invalid_dates() {

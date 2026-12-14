@@ -21,11 +21,95 @@ pub struct SavedDefault {
 pub struct SavedModels {
     pub favourites: Vec<String>,
     pub defaults: BTreeMap<String, SavedDefault>,
+    /// Per profile, the routes last switched to as `provider::model` keys, newest first.
+    recent: BTreeMap<String, Vec<String>>,
+}
+
+/// How many recent routes each profile keeps.
+pub const RECENT_LIMIT: usize = 5;
+
+/// One change to the saved choices. The file writer replays changes onto the file's latest
+/// contents, so a write never carries this client's older copy of the rest of the file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SavedChange {
+    /// Star or unstar a `provider::model` route.
+    Favourite { route: String, starred: bool },
+    /// Set part of a profile's default. A field left as `None` keeps its saved value.
+    Default {
+        profile: String,
+        /// The model and its provider, which are saved together.
+        route: Option<(String, String)>,
+        /// The effort, where `Some(None)` removes the saved one.
+        effort: Option<Option<Effort>>,
+    },
+    /// Move a route to the front of a profile's recent list.
+    Recent {
+        profile: String,
+        provider: String,
+        model: String,
+    },
 }
 
 impl SavedModels {
     pub fn empty() -> Self {
         Self::default()
+    }
+
+    /// A profile's recent routes as `provider::model` keys, newest first.
+    pub fn recent(&self, profile: &str) -> &[String] {
+        self.recent.get(profile).map_or(&[], Vec::as_slice)
+    }
+
+    /// Make one change. Returns whether anything changed.
+    pub fn apply(&mut self, change: &SavedChange) -> bool {
+        match change {
+            SavedChange::Favourite { route, starred } => {
+                let held = self.favourites.iter().any(|favourite| favourite == route);
+                if *starred && !held {
+                    self.favourites.push(route.clone());
+                } else if !*starred && held {
+                    self.favourites.retain(|favourite| favourite != route);
+                }
+                held != *starred
+            }
+            SavedChange::Default {
+                profile,
+                route,
+                effort,
+            } => {
+                let before = self.defaults.get(profile).cloned();
+                let default = self.defaults.entry(profile.clone()).or_default();
+                if let Some((model, provider)) = route {
+                    default.model = Some(model.clone());
+                    default.provider = Some(provider.clone());
+                }
+                if let Some(effort) = effort {
+                    default.effort = *effort;
+                }
+                before.as_ref() != Some(&*default)
+            }
+            SavedChange::Recent {
+                profile,
+                provider,
+                model,
+            } => self.record_recent(profile, provider, model),
+        }
+    }
+
+    /// Move a route to the front of a profile's recent list. Returns whether the list changed.
+    pub fn record_recent(&mut self, profile: &str, provider: &str, model: &str) -> bool {
+        if provider.trim().is_empty() || model.trim().is_empty() {
+            return false;
+        }
+        let key = format!("{provider}::{model}");
+        let list = self.recent.entry(profile.into()).or_default();
+        if list.first() == Some(&key) {
+            return false;
+        }
+        list.retain(|route| *route != key);
+        list.insert(0, key);
+        list.truncate(RECENT_LIMIT);
+        true
     }
 
     /// Decode saved choices without reading or changing a file.
@@ -69,6 +153,25 @@ impl SavedModels {
                     );
                 }
             }
+            // The recent list is a convenience, so a damaged one is skipped rather than
+            // turning favourites and saved defaults off with it.
+            if let Some(recent) = object.get("recent").and_then(Value::as_object) {
+                for (profile, routes) in recent {
+                    let mut kept: Vec<String> = Vec::new();
+                    for route in routes.as_array().into_iter().flatten() {
+                        if let Some(route) = route.as_str()
+                            && route.split_once("::").is_some()
+                            && !kept.iter().any(|seen| seen == route)
+                            && kept.len() < RECENT_LIMIT
+                        {
+                            kept.push(route.into());
+                        }
+                    }
+                    if !kept.is_empty() {
+                        saved.recent.insert(profile.clone(), kept);
+                    }
+                }
+            }
             Ok(saved)
         }
         decode(text).map_err(|error| super::text::notice_t21(&error))
@@ -93,10 +196,12 @@ impl SavedModels {
                 (profile.clone(), Value::Object(fields))
             })
             .collect();
-        serde_json::to_string(
-            &json!({"version": 1, "favourites": self.favourites, "defaults": defaults}),
-        )
-        .map_err(|e| e.to_string())
+        let mut file = json!({"version": 1, "favourites": self.favourites, "defaults": defaults});
+        // Left out while empty, so a file with no recent routes is written as it always was.
+        if !self.recent.is_empty() {
+            file["recent"] = json!(self.recent);
+        }
+        serde_json::to_string(&file).map_err(|e| e.to_string())
     }
 }
 

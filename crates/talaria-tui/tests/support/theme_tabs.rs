@@ -48,6 +48,8 @@ fn composer_and_picker(out: &mut Vec<Fixture>, resolved: &ThemeFileResolution) {
         text: "No models match this filter".into(),
         badges: vec![],
         price: None,
+        effort: None,
+        tags: Vec::new(),
         dim: true,
         header: false,
     }];

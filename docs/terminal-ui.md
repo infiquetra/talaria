@@ -356,16 +356,55 @@ headings, or between groups of matches during search. Home and End reach the end
 Search and reload preserve the selected route when it remains visible. The `>` selection pointer,
 `★` star and `●` current-route marker have separate meanings, including in monochrome.
 
-An ordinary row has no badge. A row shows at most one, in this priority: not listed, unavailable,
-rate limited, needs setup, effort not offered, current. Long identifiers end in an ellipsis without
-splitting a visible character or losing the badge. The count line names the current route and its
-effort. `effort not offered` means the catalogue does not advertise reasoning; the details line
-then reads `Reasoning effort: not offered` and the effort line `effort: not offered`. It does not prove how a provider
-handled a previous request. Details wrap and show only what Hermes reported. For the current route
-they show the effort Hermes actually sends, from `session.info`, and the context window, from
-`session.info`, `session.usage` or `message.complete`; for any other route they say Hermes limits
-the requested effort to what that route accepts, and leave out context, because `model.options`
-carries neither. Prices appear only when Hermes supplies them. A configured provider's warning
+A model row has at most one badge, in this priority: not listed, unavailable, rate limited, needs
+setup, effort not offered, current. An ordinary row has none. Long identifiers end in an ellipsis
+without splitting a visible character or losing the badge. The count line names the current route
+and its effort. `effort not offered` means the catalogue does not advertise reasoning; the details
+line then reads `Reasoning effort: not offered` and the effort line `effort: not offered`. It does
+not prove how a provider handled a previous request.
+
+To the right of its name, a model row shows what Hermes sent for comparing models:
+
+- the price as input/output per million tokens, in Hermes's own figures, such as `$3.00/$15.00`;
+- an effort summary: `effort low–high` when Hermes lists the levels the model accepts, `effort`
+  when it offers reasoning without a list, and `no effort` when it offers none;
+- the badge, then the tags `fast`, `free`, a plan multiplier such as `2×`, and `no plan usage`.
+
+A multiplier is what the model costs a usage-window plan against that plan's base model, and
+`no plan usage` marks a model that draws nothing from the plan. A price Hermes does not know stays
+blank, and so does every cell an older gateway does not send; nothing is shown as zero. The list
+never sorts by price.
+
+The name always wins. Each row shows as many of these cells as fit beside its full name, and gives
+them up from the right: the extra tags go first, then the effort summary, then the price. Rows
+that show the same cells line up in columns against the right edge. When the list is narrower than
+60 columns, which includes a terminal of 60 columns, a row keeps only the name and one badge or tag.
+A tag is dropped before a name is shortened: it shows only beside the whole name. Only a badge,
+which says what Enter will do, shortens a name that leaves it no room.
+With details beside the list the list has 60% of the width, so a long name gives up cells sooner
+there than at 100 columns.
+
+A `Recent` group leads the All view. It lists
+the last five models you switched to on this profile, newest first, each with its provider, and
+Enter switches to one like any other row. A switch counts once Hermes applies it. One that Hermes
+holds until the turn ends is listed when the turn ends, and one it refuses or you replace with a
+newer choice is never listed. Talaria keeps the list in `~/.talaria/models.json` beside
+favourites and saved defaults. The group is hidden while it is
+empty and while you search, and it leaves out a model its provider no longer lists. Each model
+still has its own row under its provider, and the picker still opens on the current one there.
+Searching from a `Recent` row keeps the same model selected on its provider's row.
+
+Each change to `~/.talaria/models.json` is applied to the file's latest contents, so two Talaria
+windows keep each other's favourites, defaults and recent models. A window shows what another
+window saved after it restarts.
+
+Details wrap and show only what Hermes reported. For the current route they show the effort Hermes
+actually sends, from `session.info`, and the context window, from `session.info`, `session.usage`
+or `message.complete`; for any other route they say Hermes limits the requested effort to what that
+route accepts. They list a model's effort levels, and the context window of a route that is not in
+use, only when `model.options` carries them for that model, which Hermes does for few models. They
+never promise a context size Hermes did not send. They spell the price out as input and output,
+and give a plan multiplier with the model it is measured against. A configured provider's warning
 appears as a Warning line in the details of that provider's own rows; an unconfigured provider's
 setup hint appears as a Setup line on its Needs setup row.
 Deferred changes say pending turn end; lost write replies say outcome unknown and are not resent.
@@ -403,7 +442,7 @@ The diamond, line weights and text labels also work in monochrome.
 
 | State | Message and recovery |
 | --- | --- |
-| Initial loading | Loading models; Escape closes; no selectable placeholder. |
+| Initial loading | Loading models from Hermes; no counts until the list arrives; Escape closes; no selectable placeholder. |
 | Refresh | Cached rows and selection remain; refreshing is shown; a failed read marks them stale. |
 | No matches | Query and view scope remain visible; Ctrl+U clears, Tab changes view, Escape clears then closes. |
 | No stars | No starred models; Tab for All and Ctrl+F to star a model. |

@@ -121,6 +121,27 @@ fn corrected_records_match_the_code() {
         (&terminal, "at most one result fact"),
         (&terminal, "A refusal takes one line"),
         (&terminal, "The pager still shows the full arguments"),
+        (&terminal, "the price as input/output per million tokens"),
+        (&terminal, "`effort low–high`"),
+        (&terminal, "`fast`, `free`, a plan multiplier such as `2×`"),
+        (&terminal, "`no plan usage`"),
+        (
+            &terminal,
+            "the extra tags go first, then the effort summary, then the price",
+        ),
+        (&terminal, "a row keeps only the name and one badge or tag"),
+        (&terminal, "A tag is dropped before a name is shortened"),
+        (&terminal, "A switch counts once Hermes applies it"),
+        (
+            &terminal,
+            "is applied to the file's latest contents, so two Talaria\nwindows keep each other's",
+        ),
+        (&terminal, "A `Recent` group leads the All view"),
+        (
+            &terminal,
+            "the last five models you switched to on this profile, newest first",
+        ),
+        (&terminal, "Loading models from Hermes"),
         (&themes, "This client does not provide"),
         (&themes, "## Input and resolution rules"),
         (
@@ -173,6 +194,8 @@ fn corrected_records_match_the_code() {
             "Nothing that finishes while the workspace is on is lost.",
         ),
         (&terminal, "separate planned work"),
+        (&terminal, "A row shows at most one"),
+        (&terminal, "carries neither"),
         (&themes, "talaria theme import FILE"),
         (&themes, "talaria theme fetch REF"),
         (&themes, "talaria theme search QUERY"),
@@ -182,6 +205,7 @@ fn corrected_records_match_the_code() {
         (&queued, "currently holds only"),
         (&queued, "`working`, `blocked`, `done`, `idle`"),
         (&queued, "### ~~Add Zellij"),
+        (&terminal, "A switch counts once Hermes accepts it"),
     ];
     for (text, needle) in absent {
         assert!(!text.contains(needle), "{needle}");

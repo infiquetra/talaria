@@ -11,6 +11,8 @@ fn screen(message: &str, details: &[String], refreshing: bool, scope: ListScope)
         text: "● reasoner-large".into(),
         badges: vec!["current".into()],
         price: None,
+        effort: None,
+        tags: Vec::new(),
         dim: false,
         header: false,
     }];
@@ -162,6 +164,8 @@ fn unavailable_badge_and_reason_remain_visible() {
         text: "unavailable-route".into(),
         badges: vec!["unavailable".into()],
         price: None,
+        effort: None,
+        tags: Vec::new(),
         dim: true,
         header: false,
     }];
@@ -231,6 +235,8 @@ mod independent {
                     text: "reasoner-large".into(),
                     badges: vec!["current".into()],
                     price: None,
+                    effort: None,
+                    tags: Vec::new(),
                     dim: false,
                     header: false,
                 }];

@@ -19,7 +19,7 @@ const FILTER: &str = "glm";
 const EFFORT: &str = "effort: high → xhigh";
 const HINTS: &str = "enter switch · ctrl+g scope · ctrl+f ★ · ctrl+r refresh · esc";
 const HEADER: &str = "Ollama Cloud · current · session 42% · weekly 12%";
-const PRICE: &str = "$0.60 in · $2.20 out";
+const PRICE: &str = "$0.60/$2.20";
 const ANTHROPIC: &str = "Anthropic · needs ANTHROPIC_API_KEY · set up with hermes model";
 const LONG_MODEL: &str = "  glm-5-extra-long-name-that-overflows-the-narrow-overlay";
 const T16: &str = "Could not load models: timed out. Press ctrl+r to try again.";
@@ -27,22 +27,128 @@ const T17: &str = "No models found. Set up a provider with hermes model, then pr
 const T18: &str = "No model matches \"zzz\".";
 const T30: &str =
     "refreshing all providers can take a few seconds; other actions wait until it finishes";
-const LOADING: &str = "Loading models…";
+const LOADING: &str = "Loading models from Hermes…";
 
 fn row(
     text: &str,
     key: Option<RowKey>,
-    badges: &[&str],
+    tags: &[&str],
     price: Option<&str>,
     header: bool,
 ) -> PickerRow {
     PickerRow {
         key,
         text: text.to_string(),
-        badges: badges.iter().map(|badge| (*badge).to_string()).collect(),
+        badges: Vec::new(),
         price: price.map(str::to_string),
+        effort: None,
+        tags: tags.iter().map(|tag| (*tag).to_string()).collect(),
         dim: false,
         header,
+    }
+}
+
+/// A model row as the catalogue builds it: two marker columns, then the model name.
+fn route(
+    model: &str,
+    badge: Option<&str>,
+    price: Option<&str>,
+    effort: Option<&str>,
+    tags: &[&str],
+) -> PickerRow {
+    PickerRow {
+        key: Some(RowKey::Model {
+            provider: "example".to_string(),
+            model: model.to_string(),
+        }),
+        text: format!("   {model}"),
+        badges: badge.iter().map(|badge| (*badge).to_string()).collect(),
+        price: price.map(str::to_string),
+        effort: effort.map(str::to_string),
+        tags: tags.iter().map(|tag| (*tag).to_string()).collect(),
+        dim: false,
+        header: false,
+    }
+}
+
+const WIDE_NAME: &str = "atlas-large-preview-2026";
+const WIDE_PRICE: &str = "$3.00/$15.00";
+const MINI_PRICE: &str = "$0.25/$1.25";
+const RANGE: &str = "effort low–high";
+
+fn column_rows() -> Vec<PickerRow> {
+    vec![
+        row("Example · current", None, &[], None, true),
+        route(
+            WIDE_NAME,
+            Some("current"),
+            Some(WIDE_PRICE),
+            Some(RANGE),
+            &["fast", "2×"],
+        ),
+        route(
+            "atlas-mini",
+            None,
+            Some(MINI_PRICE),
+            Some("effort"),
+            &["fast", "no plan usage"],
+        ),
+        route(
+            "atlas-open",
+            Some("effort not offered"),
+            None,
+            Some("no effort"),
+            &["free"],
+        ),
+        route("atlas-raw", None, None, None, &[]),
+    ]
+}
+
+/// Paint the picker into a plain buffer and return its rows without trailing blanks.
+fn screen(view: &PickerView, width: u16, height: u16) -> Vec<String> {
+    let area = Rect::new(0, 0, width, height);
+    let mut buffer = Buffer::empty(area);
+    draw_model_picker(view, area, &mut buffer);
+    (0..height)
+        .map(|y| {
+            (0..width)
+                .map(|x| buffer[(x, y)].symbol())
+                .collect::<String>()
+                .trim_end()
+                .to_string()
+        })
+        .collect()
+}
+
+/// The list row for a model: the text between the frame's left border and the next divider.
+fn line<'a>(screen: &'a [String], model: &str) -> &'a str {
+    screen
+        .iter()
+        .filter_map(|row| row.split('│').nth(1))
+        .find(|row| row.contains(model))
+        .unwrap_or_else(|| panic!("no row for {model}: {screen:?}"))
+        .trim_end()
+}
+
+/// The screen column a phrase starts at.
+fn column(row: &str, phrase: &str) -> usize {
+    let byte = row
+        .find(phrase)
+        .unwrap_or_else(|| panic!("missing {phrase} in {row}"));
+    row[..byte].chars().count()
+}
+
+fn column_view(rows: &[PickerRow]) -> PickerView<'_> {
+    PickerView {
+        title: TITLE,
+        filter: "",
+        effort: "effort: high",
+        hints: HINTS,
+        refreshing: false,
+        rows,
+        selected: Some(4),
+        banner: None,
+        browse: None,
     }
 }
 
@@ -55,8 +161,8 @@ fn picture_rows() -> Vec<PickerRow> {
                 provider: "ollama-cloud".to_string(),
                 model: "minimax-m3.1-flash".to_string(),
             }),
-            &[],
-            Some("free"),
+            &["free"],
+            None,
             false,
         ),
         row(HEADER, None, &[], None, true),
@@ -66,8 +172,8 @@ fn picture_rows() -> Vec<PickerRow> {
                 provider: "ollama-cloud".to_string(),
                 model: "minimax-m3.1-flash".to_string(),
             }),
-            &[],
-            Some("free"),
+            &["free"],
+            None,
             false,
         ),
         row(
@@ -184,10 +290,14 @@ fn layout_at_100_columns() {
         .iter()
         .find(|row| row.contains("glm-5"))
         .expect("glm row");
-    assert!(glm.contains("fast"), "badges stay at 100 columns: {glm}");
+    assert!(glm.contains("fast"), "tags stay at 100 columns: {glm}");
     assert!(
-        !glm.contains(PRICE),
-        "the price belongs in details rather than the row: {glm}"
+        glm.contains(PRICE),
+        "the price is on the row when the name leaves room: {glm}"
+    );
+    assert!(
+        glm.contains(LONG_MODEL.trim_start()),
+        "the name is whole: {glm}"
     );
     assert!(
         screen.iter().any(|row| row.contains(EFFORT)),
@@ -255,7 +365,11 @@ fn narrow_widths() {
     paint(&mut term, &sink, &mut vt, &view);
     let screen = joined(&vt.rows());
     assert!(!screen.contains(PRICE), "60 columns drop prices: {screen}");
-    assert!(screen.contains("fast"), "60 columns keep badges: {screen}");
+    assert!(screen.contains("free"), "60 columns keep one tag: {screen}");
+    assert!(
+        !screen.contains("fast"),
+        "a name that fills the row gives up its tag: {screen}"
+    );
     assert!(screen.contains("F2"), "details remain reachable: {screen}");
 
     let (mut term, sink, mut vt) = open(40, 30);
@@ -264,8 +378,8 @@ fn narrow_widths() {
     paint(&mut term, &sink, &mut vt, &view);
     let screen = joined(&vt.rows());
     assert!(
-        screen.contains("fast"),
-        "40 columns reserve badge width: {screen}"
+        screen.contains("free") && !screen.contains("fast"),
+        "40 columns keep a tag only beside a whole name: {screen}"
     );
     assert!(!screen.contains(PRICE), "40 columns drop prices: {screen}");
     assert!(screen.contains("F2"), "details remain reachable: {screen}");
@@ -273,6 +387,258 @@ fn narrow_widths() {
         screen.contains('…'),
         "narrow text is cut with an ellipsis: {screen}"
     );
+}
+
+#[test]
+fn every_column_shows_at_120_columns() {
+    let rows = column_rows();
+    // A terminal too short for side details gives the list the full width.
+    let screen = screen(&column_view(&rows), 120, 20);
+    let wide = line(&screen, WIDE_NAME);
+    for cell in [WIDE_PRICE, RANGE, "current · fast · 2×"] {
+        assert!(wide.contains(cell), "missing {cell}: {wide}");
+    }
+    let mini = line(&screen, "atlas-mini");
+    for cell in [MINI_PRICE, "effort", "fast · no plan usage"] {
+        assert!(mini.contains(cell), "missing {cell}: {mini}");
+    }
+    assert_eq!(
+        column(wide, WIDE_PRICE),
+        column(mini, MINI_PRICE),
+        "prices share a column"
+    );
+    assert_eq!(
+        column(wide, RANGE),
+        column(mini, "effort"),
+        "effort summaries share a column"
+    );
+    assert_eq!(
+        wide.chars().count(),
+        mini.chars().count(),
+        "tags end at the same edge"
+    );
+
+    // The effort column already says a model takes no effort, so the badge is not repeated.
+    let open = line(&screen, "atlas-open");
+    assert!(
+        open.contains("no effort") && open.ends_with("free"),
+        "{open}"
+    );
+    assert!(!open.contains("effort not offered"), "{open}");
+    assert_eq!(column(open, "no effort"), column(wide, RANGE));
+    assert_eq!(line(&screen, "atlas-raw").trim(), ">    atlas-raw");
+}
+
+#[test]
+fn tags_drop_first_at_80_columns() {
+    let rows = column_rows();
+    let screen = screen(&column_view(&rows), 80, 24);
+    let wide = line(&screen, WIDE_NAME);
+    assert!(wide.contains(WIDE_NAME), "the name is whole: {wide}");
+    assert!(
+        wide.contains(WIDE_PRICE) && wide.contains(RANGE),
+        "price and effort stay: {wide}"
+    );
+    assert!(wide.ends_with("current"), "one badge stays: {wide}");
+    assert!(
+        !wide.contains("fast") && !wide.contains("2×"),
+        "the other tags go first: {wide}"
+    );
+    // A shorter name on the same screen still has room for every tag.
+    let mini = line(&screen, "atlas-mini");
+    assert!(mini.ends_with("fast · no plan usage"), "{mini}");
+}
+
+#[test]
+fn the_name_is_never_cut_for_a_column_at_60_columns() {
+    let mut rows = column_rows();
+    let long = "atlas-long-name-that-fills-a-narrow-list";
+    rows.push(route(long, None, Some(WIDE_PRICE), Some(RANGE), &["fast"]));
+    for (width, height) in [(60, 24), (80, 24), (120, 20), (120, 30)] {
+        let screen = screen(&column_view(&rows), width, height);
+        for model in [WIDE_NAME, "atlas-mini", "atlas-open", "atlas-raw", long] {
+            let row = line(&screen, model);
+            assert!(!row.contains('…'), "{width}: {row}");
+        }
+        assert!(
+            line(&screen, long).ends_with("fast"),
+            "{width}: a long name keeps one tag"
+        );
+    }
+
+    let narrow = screen(&column_view(&rows), 60, 24);
+    let wide = line(&narrow, WIDE_NAME);
+    assert_eq!(wide.trim(), format!("{WIDE_NAME}{}current", " ".repeat(22)));
+    assert!(line(&narrow, "atlas-mini").ends_with("fast"));
+    assert!(line(&narrow, "atlas-open").ends_with("effort not offered"));
+    for cell in [WIDE_PRICE, MINI_PRICE, RANGE, "no plan usage", "2×"] {
+        assert!(
+            !narrow.iter().any(|row| row.contains(cell)),
+            "60 columns keep only the name and one tag, not {cell}: {narrow:?}"
+        );
+    }
+}
+
+/// The width of the list, measured on a model's row between the frame's left border and the
+/// next divider.
+fn list_width(screen: &[String], model: &str) -> usize {
+    screen
+        .iter()
+        .filter_map(|row| row.split('│').nth(1))
+        .find(|list| list.contains(model))
+        .map(|list| list.chars().count())
+        .expect("a framed list row")
+}
+
+#[test]
+fn a_tag_is_dropped_before_a_name_is_shortened() {
+    const TAG: &str = "no plan usage";
+    // The selection mark, then the catalogue's marker columns, come before the name.
+    const LEAD: usize = 5;
+    let rows_for = |name: &str, columns: bool| {
+        let mut rows = vec![row("Example", None, &[], None, true)];
+        if columns {
+            rows.push(route(
+                "atlas-mini",
+                None,
+                Some(MINI_PRICE),
+                Some(RANGE),
+                &[],
+            ));
+            rows.push(route(name, None, Some(WIDE_PRICE), Some("effort"), &[TAG]));
+        } else {
+            rows.push(route(name, None, None, None, &[TAG]));
+        }
+        rows
+    };
+    for (width, height, reported) in [(60, 24, 44), (80, 24, 64), (120, 30, 57)] {
+        let probe = rows_for("probe", false);
+        let list = list_width(&screen(&column_view(&probe), width, height), "probe");
+        assert!(LEAD + reported <= list, "{width}: {reported} fits alone");
+        for length in [20, reported, list - LEAD - TAG.len() - 2, list - LEAD] {
+            let name = "m".repeat(length);
+            let fits_with_tag = LEAD + length + 2 + TAG.len() <= list;
+
+            let rows = rows_for(&name, false);
+            let drawn = screen(&column_view(&rows), width, height);
+            let shown = line(&drawn, &name[..10]);
+            assert!(
+                shown.contains(&name) && !shown.contains('…'),
+                "{width}: a {length}-column name that fits alone is whole: {shown}"
+            );
+            assert_eq!(
+                shown.contains(TAG),
+                fits_with_tag,
+                "{width}: the tag shows only beside the whole {length}-column name: {shown}"
+            );
+
+            // The same holds on a screen whose other rows have price and effort columns.
+            let rows = rows_for(&name, true);
+            let drawn = screen(&column_view(&rows), width, height);
+            let shown = line(&drawn, &name[..10]);
+            assert!(
+                shown.contains(&name) && !shown.contains('…'),
+                "{width}: beside columns, a {length}-column name is whole: {shown}"
+            );
+        }
+        // One column past the boundary, the tag goes and the name stays.
+        let name = "m".repeat(list - LEAD - TAG.len() - 1);
+        let rows = rows_for(&name, false);
+        let drawn = screen(&column_view(&rows), width, height);
+        let shown = line(&drawn, &name[..10]);
+        assert!(
+            shown.contains(&name) && !shown.contains(TAG),
+            "{width}: {shown}"
+        );
+    }
+}
+
+#[test]
+fn a_badge_still_shortens_a_name_that_leaves_it_no_room() {
+    let name = "m".repeat(70);
+    let rows = vec![
+        row("Example", None, &[], None, true),
+        route(&name, Some("unavailable"), None, None, &["fast"]),
+    ];
+    let drawn = screen(&column_view(&rows), 60, 24);
+    let shown = line(&drawn, "mmmmmmmmmm");
+    assert!(
+        shown.contains('…') && shown.ends_with("unavailable"),
+        "{shown}"
+    );
+    assert!(!shown.contains("fast"), "{shown}");
+}
+
+#[test]
+fn the_details_pane_has_no_trailing_empty_rows_at_80_columns() {
+    let rows = (0..30)
+        .map(|i| route(&format!("model-{i:02}"), None, Some(MINI_PRICE), None, &[]))
+        .collect::<Vec<_>>();
+    for count in 1..=5 {
+        let details = (0..count)
+            .map(|i| format!("Fact {i}: value"))
+            .collect::<Vec<_>>();
+        let mut picker = column_view(&rows);
+        picker.browse = Some(BrowseView {
+            scope: ListScope::All,
+            counts: BrowseCounts {
+                models: rows.len(),
+                providers: 1,
+                ..BrowseCounts::default()
+            },
+            details: &details,
+            details_open: false,
+            details_scroll: 0,
+            current: None,
+        });
+        let screen = screen(&picker, 80, 24);
+        let heading = screen
+            .iter()
+            .position(|row| row.contains("Details ·"))
+            .expect("details heading");
+        assert!(
+            screen[heading - 1].contains("Rows "),
+            "{count}: the list reaches the pane: {screen:?}"
+        );
+        for (offset, fact) in details.iter().enumerate() {
+            assert!(screen[heading + 1 + offset].contains(fact), "{count}");
+        }
+        assert!(
+            screen[heading + 1 + count].contains("enter switch"),
+            "{count}: the footer follows the last detail: {screen:?}"
+        );
+    }
+}
+
+#[test]
+fn loading_names_hermes_and_shows_no_counts() {
+    let mut picker = column_view(&[]);
+    picker.selected = None;
+    picker.banner = Some(LOADING);
+    picker.browse = Some(BrowseView {
+        scope: ListScope::All,
+        counts: BrowseCounts::default(),
+        details: &[],
+        details_open: false,
+        details_scroll: 0,
+        current: None,
+    });
+    let loading = joined(&screen(&picker, 80, 24));
+    assert!(loading.contains("Loading models from Hermes…"), "{loading}");
+    assert!(
+        !loading.contains("0 model") && !loading.contains("0 provider"),
+        "nothing is counted before the list loads: {loading}"
+    );
+
+    // A search that matches nothing still reports its counts beside the current route.
+    picker.banner = Some(T18);
+    picker.filter = "zzz";
+    picker.browse = picker.browse.map(|browse| BrowseView {
+        current: Some("Example / atlas-mini"),
+        ..browse
+    });
+    let missed = joined(&screen(&picker, 80, 24));
+    assert!(missed.contains("0 models · 0 providers"), "{missed}");
 }
 
 /// Issue 230, scenario "states: loading, failed, empty, refreshing".
@@ -351,6 +717,33 @@ fn hostile_strings_are_sanitised() {
             .chars()
             .any(|ch| ch == '\u{1b}' || ch == '\u{202e}' || ch == '\u{7}'),
         "the screen rows do not contain the raw controls: {screen:?}"
+    );
+}
+
+#[test]
+fn hostile_cells_are_sanitised() {
+    let rows = vec![route(
+        "atlas-mini",
+        Some("cur\u{1b}rent"),
+        Some("$1\u{7}/$2"),
+        Some("effort \u{202e}low"),
+        &["fa\u{1b}st"],
+    )];
+    let mut picker = column_view(&rows);
+    picker.selected = Some(0);
+    let painted = joined(&screen(&picker, 120, 20));
+    for cell in [
+        "$1\u{2407}/$2",
+        "effort \u{2039}U+202E\u{203a}low",
+        "cur\u{241b}rent · fa\u{241b}st",
+    ] {
+        assert!(painted.contains(cell), "missing {cell:?}: {painted:?}");
+    }
+    assert!(
+        !painted
+            .chars()
+            .any(|ch| ch == '\u{1b}' || ch == '\u{202e}' || ch == '\u{7}'),
+        "no raw control reaches the screen: {painted:?}"
     );
 }
 

@@ -18,8 +18,8 @@ pub use picker::{
     ModelsInput, NoticeLevel, PickerKey, PickerRow, PickerView, RowKey, Scope,
 };
 pub use saved::{
-    SavedCheck, SavedDefault, SavedModels, StaleReason, check_saved_default, parse_effort_command,
-    parse_model_command,
+    SavedChange, SavedCheck, SavedDefault, SavedModels, StaleReason, check_saved_default,
+    parse_effort_command, parse_model_command,
 };
 pub use scale::{EffortScale, ScaleEffect, ScaleFacts, ScaleKey};
 pub use text::{

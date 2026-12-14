@@ -14,7 +14,7 @@ fn catalogue(ready: bool) -> hermes_contract::schemas::ModelOptionsResult {
 fn no_mutation(effects: &[ModelsEffect]) {
     assert!(!effects.iter().any(|e| matches!(
         e,
-        ModelsEffect::Mutate(_) | ModelsEffect::SetEffort { .. } | ModelsEffect::SaveFile(_)
+        ModelsEffect::Mutate(_) | ModelsEffect::SetEffort { .. } | ModelsEffect::SaveFile(..)
     )));
 }
 

@@ -2,6 +2,7 @@
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use hermes_client::{CallError, Client};
 use hermes_contract::{
@@ -12,8 +13,8 @@ use hermes_contract::{
     schemas::{CanonicalConfigSetParams, ConfigGetParams, ModelOptionsParams, ModelOptionsResult},
 };
 use talaria_core::models::{
-    ModelsEffect, ModelsInput, SavedCheck, SavedDefault, StaleReason, check_saved_default,
-    notice_not_offered, notice_stale, notice_t20,
+    ModelsEffect, ModelsInput, SavedChange, SavedCheck, SavedDefault, SavedModels, StaleReason,
+    check_saved_default, notice_not_offered, notice_stale, notice_t20,
 };
 
 use crate::launch::{NewSession, SessionRequest, StartMode, new_request_id, plain};
@@ -26,6 +27,8 @@ pub struct ModelService {
     client: Client,
     mutation: MutationClient,
     models_path: PathBuf,
+    /// Changes a failed write left behind. The next write replays them first.
+    unsaved: Arc<Mutex<Vec<SavedChange>>>,
 }
 
 impl ModelService {
@@ -35,6 +38,7 @@ impl ModelService {
             client,
             mutation,
             models_path: models_path.into(),
+            unsaved: Arc::default(),
         }
     }
 
@@ -99,9 +103,17 @@ impl ModelService {
                     outcome,
                 }
             }
-            ModelsEffect::SaveFile(saved) => {
+            // The file gets the changes, never this client's copy of the whole file: another
+            // client may have saved choices since this one read it.
+            ModelsEffect::SaveFile(_, changes) => {
                 let path = self.models_path.clone();
-                match tokio::task::spawn_blocking(move || saved.write(&path)).await {
+                let unsaved = Arc::clone(&self.unsaved);
+                let write = move || {
+                    let mut waiting = unsaved.lock().unwrap_or_else(PoisonError::into_inner);
+                    waiting.extend(changes);
+                    SavedModels::update(&path, &waiting).map(|_| waiting.clear())
+                };
+                match tokio::task::spawn_blocking(write).await {
                     Ok(Ok(())) => ModelsInput::FileSaved,
                     Ok(Err(reason)) => ModelsInput::FileFailed { reason },
                     Err(_) => ModelsInput::FileFailed {
