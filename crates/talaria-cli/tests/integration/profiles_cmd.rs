@@ -84,6 +84,13 @@ fn profiles_command_output() {
          default  served  minimax-m3.1-flash · ollama-cloud  talaria --profile default\n"
     );
 
+    let value: serde_json::Value =
+        serde_json::from_str(&render_json(&rows, &["example warning".into()])).unwrap();
+    assert_eq!(value["format"], "talaria.profiles.v1");
+    assert_eq!(value["warnings"], json!(["example warning"]));
+    assert_eq!(value["profiles"][1]["model"], "minimax-m3.1-flash");
+    assert_eq!(value["profiles"][1]["provider"], "ollama-cloud");
+
     // The JSON document, byte for byte: reasons only where they exist, models
     // only when known, one line without a trailing newline.
     let rows = vec![
@@ -119,7 +126,7 @@ fn profiles_command_output() {
     ];
     assert_eq!(
         render_json(&rows, &[]),
-        "{\"profiles\":[{\"name\":\"fixture-b\",\"state\":\"parked\",\"reason\":\"session store unusable: <home>/profiles/fixture-b/state.db\",\"next_step\":\"fix the reason, then rescan with R in /profiles\"},{\"name\":\"fixture-c\",\"state\":\"stopped\",\"next_step\":\"hermes -p fixture-c gateway start\"},{\"name\":\"fixture-d\",\"state\":\"not_discovered\",\"next_step\":\"rescan with R in /profiles\"}],\"warnings\":[]}"
+        "{\"format\":\"talaria.profiles.v1\",\"profiles\":[{\"name\":\"fixture-b\",\"state\":\"parked\",\"reason\":\"session store unusable: <home>/profiles/fixture-b/state.db\",\"next_step\":\"fix the reason, then rescan with R in /profiles\"},{\"name\":\"fixture-c\",\"state\":\"stopped\",\"next_step\":\"hermes -p fixture-c gateway start\"},{\"name\":\"fixture-d\",\"state\":\"not_discovered\",\"next_step\":\"rescan with R in /profiles\"}],\"warnings\":[]}"
     );
 
     // Against a gateway the table prints and the exit is 0.

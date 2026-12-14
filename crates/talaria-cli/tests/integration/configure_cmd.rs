@@ -49,7 +49,9 @@ fn object(output: &Output, expected: i32) -> Value {
         String::from_utf8_lossy(&output.stderr)
     );
     assert!(output.stderr.is_empty());
-    serde_json::from_slice(&output.stdout).expect("JSON result")
+    let result: Value = serde_json::from_slice(&output.stdout).expect("JSON result");
+    assert_eq!(result["format"], "talaria.configure-plan.v1");
+    result
 }
 
 #[test]
@@ -272,7 +274,7 @@ fn dry_run_args_exit_codes_and_json() {
         .expect("output");
     assert_eq!(
         object(&output, 130),
-        json!({"version": 1, "error": "interrupted", "exit": 130})
+        json!({"format": "talaria.configure-plan.v1", "version": 1, "error": "interrupted", "exit": 130})
     );
     assert_eq!(server.requests("session.interrupt").len(), 1);
     assert_eq!(server.requests("session.detach").len(), 1);

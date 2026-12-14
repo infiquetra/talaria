@@ -122,6 +122,7 @@ pub fn render_text(rows: &[ProfileRow]) -> String {
 /// Render the scrubbed domain values without truncating or sanitizing JSON reasons.
 #[must_use]
 pub fn render_json(rows: &[ProfileRow], warnings: &[String]) -> String {
+    const FORMAT: &str = "talaria.profiles.v1";
     let profiles: Vec<_> = rows
         .iter()
         .map(|row| {
@@ -156,7 +157,7 @@ pub fn render_json(rows: &[ProfileRow], warnings: &[String]) -> String {
         })
         .collect();
     format!(
-        "{{\"profiles\":[{}],\"warnings\":{}}}",
+        "{{\"format\":\"{FORMAT}\",\"profiles\":[{}],\"warnings\":{}}}",
         profiles.join(","),
         json!(warnings)
     )
