@@ -590,6 +590,7 @@ fn typed_stop_fleet_key_on_foreground_row_does_not_request_a_hold() {
     };
     app.fleet = Some(FleetViewState::new(Some(key.clone()), 0.0));
     let row = FleetRow {
+        context: Default::default(),
         key,
         title: "working".into(),
         state: RowState::Working,

@@ -8638,6 +8638,7 @@ mod tests {
                 };
                 let rows = (1..=2)
                     .map(|n| FleetRow {
+                        context: Default::default(),
                         key: row(n),
                         title: format!("Task {n}"),
                         model: None,

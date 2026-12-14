@@ -462,6 +462,7 @@ mod tests {
             ProfileStatus::Listed { truncated: false },
         )];
         snap.rows = vec![FleetRow {
+            context: Default::default(),
             terminal_location: None,
             key: key.clone(),
             title: "probe".to_owned(),

@@ -1,4 +1,13 @@
 //! The list part of the fleet overlay: header text, columns, group headers and rows.
+//!
+//! Column priority, highest first: the session title, the activity, the age, the folder and
+//! branch, the profile, the model, the cost, the pull-request label, and the time since the
+//! last activity. A column shows from its own least width. Once a folder or the time since
+//! the last activity is on the screen, the lowest-priority columns give way one at a time
+//! until the title has its full width and the activity its least width; the profile and the
+//! folder stay, and only then does the title shrink. Below 100 columns the folder and branch
+//! take the model's place. A list in which no row has a folder or a last activity keeps the
+//! columns it had before those two existed.
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
@@ -7,7 +16,9 @@ use std::collections::BTreeMap;
 use ratatui::style::Style;
 use talaria_core::directory::rows::{RowKey, format_age};
 use talaria_core::fleet::{FleetRow, ProfileStatus, RowState};
-use talaria_core::fleet_view::detail::short_model;
+use talaria_core::fleet_view::detail::{
+    IDLE, WORKING, last_active_age, quiet_mark, running_children, short_model,
+};
 use talaria_core::fleet_view::{
     FleetViewState, ProfileFilter, VisibleGroup, glyph, title_or_untitled,
 };
@@ -43,6 +54,22 @@ const MODEL_MIN_WIDTH: u16 = 72;
 const PR_MIN_WIDTH: u16 = 110;
 /// The cost column needs this many columns.
 const COST_MIN_WIDTH: u16 = 100;
+/// The widest the folder and branch column gets.
+const FOLDER_WIDTH: usize = 22;
+/// The narrowest the folder and branch column gets: its heading.
+const FOLDER_FLOOR: usize = 6;
+/// The folder and branch column needs this many columns.
+const FOLDER_MIN_WIDTH: u16 = 72;
+/// Beside the folder and branch, the model column needs this many columns.
+const MODEL_BESIDE_FOLDER_MIN_WIDTH: u16 = 100;
+/// Width of the column for the time since the last activity.
+const QUIET_WIDTH: usize = 5;
+/// The column for the time since the last activity needs this many columns.
+const QUIET_MIN_WIDTH: u16 = 120;
+/// What cuts the front of a folder.
+const FOLDER_CUT: &str = "\u{2026}/";
+/// Between two parts of the activity cell.
+const PART: &str = " \u{b7} ";
 /// Between two columns.
 const GAP: &str = "  ";
 /// The fewest columns a shrunk title keeps.
@@ -134,34 +161,62 @@ pub(super) struct Header {
     pub(super) note: Option<(u16, String)>,
 }
 
+/// How many rows are in each state that has any, in list order. Idle rows are not counted:
+/// they are what is left.
+fn state_counts(state: &FleetViewState) -> String {
+    [
+        (RowState::NeedsYou, "needs you"),
+        (RowState::Working, "working"),
+        (RowState::Failed, "failed"),
+        (RowState::Done, "done"),
+    ]
+    .into_iter()
+    .filter_map(|(group, word)| match state.state_count(group) {
+        0 => None,
+        count => Some(format!(" \u{b7} {count} {word}")),
+    })
+    .collect()
+}
+
+/// The header. The counts by state are the first thing to go: they leave when the line does
+/// not fit with them, before the link note or the warning count does.
 pub(super) fn header_text(state: &FleetViewState, width: usize) -> Header {
-    let mut left = format!("Fleet \u{b7} {} sessions", state.row_count());
+    let sessions = format!("Fleet \u{b7} {} sessions", state.row_count());
+    let mut filters = String::new();
     if let ProfileFilter::One(profile) = state.profile_filter() {
-        left.push_str(&format!(" \u{b7} profile {}", sanitize(profile)));
+        filters.push_str(&format!(" \u{b7} profile {}", sanitize(profile)));
     }
     if !state.filter_text().is_empty() {
-        left.push_str(&format!(
+        filters.push_str(&format!(
             " \u{b7} filter \"{}\"",
             sanitize(state.filter_text())
         ));
     }
+    let counted = format!("{sessions}{}{filters}", state_counts(state));
+    let plain = format!("{sessions}{filters}");
     let note = match state.warning_count() {
         0 => state.link_note().map(|note| sanitize(note).into_owned()),
         1 => Some("1 warning".to_owned()),
         count => Some(format!("{count} warnings")),
     };
-    match note {
-        Some(note) if columns_of(&left) + columns_of(&note) < width => {
+    if let Some(note) = note {
+        let beside = |left: &String| columns_of(left) + columns_of(&note) < width;
+        if let Some(left) = [&counted, &plain].into_iter().find(|left| beside(left)) {
             let at = u16::try_from(width - columns_of(&note)).unwrap_or(0);
-            Header {
-                left,
+            return Header {
+                left: left.clone(),
                 note: Some((at, note)),
-            }
+            };
         }
-        _ => Header {
-            left: cut(&left, width, false),
-            note: None,
-        },
+    }
+    let left = if columns_of(&counted) <= width {
+        counted
+    } else {
+        plain
+    };
+    Header {
+        left: cut(&left, width, false),
+        note: None,
     }
 }
 
@@ -192,9 +247,13 @@ pub(super) fn not_listed_lines(profiles: &[(String, ProfileStatus)]) -> Vec<Stri
 pub(super) struct Columns {
     width: u16,
     profile: bool,
+    /// The folder and branch column and its width.
+    folder: Option<usize>,
     model: Option<usize>,
     pr: bool,
     cost: bool,
+    /// The time since the last activity.
+    quiet: bool,
     title: usize,
     detail: usize,
 }
@@ -212,24 +271,65 @@ impl Columns {
         profiles.sort_unstable();
         profiles.dedup();
         let profile = width >= PROFILE_MIN_WIDTH && profiles.len() > 1;
-        let model = width >= MODEL_MIN_WIDTH && (!profile || width >= 90);
-        let pr = width >= PR_MIN_WIDTH
-            && groups
-                .iter()
-                .flat_map(|group| group.rows.iter())
-                .any(|(row, _)| labels.contains_key(&row.key));
-        let cost = width >= COST_MIN_WIDTH;
-        let count =
-            5 + usize::from(profile) + usize::from(model) + usize::from(pr) + usize::from(cost);
-        let others = 2 * MARK_WIDTH
-            + AGE_WIDTH
-            + if profile { PROFILE_WIDTH } else { 0 }
-            + if model { MODEL_WIDTH } else { 0 }
-            + if pr { PR_WIDTH } else { 0 }
-            + if cost { COST_WIDTH } else { 0 }
-            + (count - 1) * GAP.len();
-        let room = usize::from(width).saturating_sub(others);
-        let title = TITLE_WIDTH.min(room.max(TITLE_FLOOR));
+        let rows = || groups.iter().flat_map(|group| group.rows.iter());
+        let folder = (width >= FOLDER_MIN_WIDTH)
+            .then(|| {
+                rows()
+                    .map(|(row, _)| columns_of(&folder_text(row)))
+                    .max()
+                    .filter(|widest| *widest > 0)
+            })
+            .flatten()
+            .map(|widest| widest.clamp(FOLDER_FLOOR, FOLDER_WIDTH));
+        let mut model = width >= MODEL_MIN_WIDTH
+            && (!profile || width >= 90)
+            && (folder.is_none() || width >= MODEL_BESIDE_FOLDER_MIN_WIDTH);
+        let mut pr = width >= PR_MIN_WIDTH && rows().any(|(row, _)| labels.contains_key(&row.key));
+        let mut cost = width >= COST_MIN_WIDTH;
+        let mut quiet =
+            width >= QUIET_MIN_WIDTH && rows().any(|(row, _)| row.context.last_active_at.is_some());
+        let room_for = |model: bool, pr: bool, cost: bool, quiet: bool| {
+            let count = 5
+                + usize::from(profile)
+                + usize::from(folder.is_some())
+                + usize::from(model)
+                + usize::from(pr)
+                + usize::from(cost)
+                + usize::from(quiet);
+            let others = 2 * MARK_WIDTH
+                + AGE_WIDTH
+                + if profile { PROFILE_WIDTH } else { 0 }
+                + folder.unwrap_or(0)
+                + if model { MODEL_WIDTH } else { 0 }
+                + if pr { PR_WIDTH } else { 0 }
+                + if cost { COST_WIDTH } else { 0 }
+                + if quiet { QUIET_WIDTH } else { 0 }
+                + (count - 1) * GAP.len();
+            usize::from(width).saturating_sub(others)
+        };
+        // A list without a folder or a last activity keeps the split it always had.
+        let placed = folder.is_some() || quiet;
+        if placed {
+            // Lowest priority first: what gives way before the title shrinks.
+            for drop in 0..4 {
+                if room_for(model, pr, cost, quiet) >= TITLE_WIDTH + MIN_ACTIVITY_WIDTH {
+                    break;
+                }
+                match drop {
+                    0 => quiet = false,
+                    1 => pr = false,
+                    2 => cost = false,
+                    _ => model = false,
+                }
+            }
+        }
+        let room = room_for(model, pr, cost, quiet);
+        let title = if placed {
+            room.saturating_sub(MIN_ACTIVITY_WIDTH)
+                .clamp(TITLE_FLOOR.min(room), TITLE_WIDTH)
+        } else {
+            TITLE_WIDTH.min(room.max(TITLE_FLOOR))
+        };
         let detail = room.saturating_sub(title);
         let extra_model = if model && detail > MIN_ACTIVITY_WIDTH {
             groups
@@ -248,9 +348,11 @@ impl Columns {
         Self {
             width,
             profile,
+            folder,
             model: model.then_some(MODEL_WIDTH + extra_model),
             pr,
             cost,
+            quiet,
             title,
             detail: detail - extra_model,
         }
@@ -265,6 +367,9 @@ impl Columns {
         if self.profile {
             parts.push(cut("Profile", PROFILE_WIDTH, true));
         }
+        if let Some(width) = self.folder {
+            parts.push(cut("Folder", width, true));
+        }
         if let Some(width) = self.model {
             parts.push(cut("Model", width, true));
         }
@@ -276,6 +381,9 @@ impl Columns {
             self.detail,
             true,
         ));
+        if self.quiet {
+            parts.push(cut("Quiet", QUIET_WIDTH, true));
+        }
         parts.push(cut("Age", AGE_WIDTH, true));
         if self.cost {
             parts.push(cut("Cost", COST_WIDTH, true));
@@ -376,8 +484,20 @@ pub(super) fn draw_body_line(
                 buf.set_style(Rect::new(x, y, columns.width, 1), style);
             }
             let label = labels.get(&row.key);
-            let (text, pr_at) = row_text(row, detail, columns, on_cursor, state, label);
+            let RowText {
+                text,
+                pr_at,
+                quiet_mark,
+            } = row_text(row, detail, columns, on_cursor, state, label);
             draw_text(buf, x, y, &text, width, style);
+            // The quiet mark keeps its text and takes the muted tone, unless the cursor is on it.
+            if let (Some((at, cells)), false) = (quiet_mark, on_cursor) {
+                let at = x.saturating_add(u16::try_from(at).unwrap_or(u16::MAX));
+                let cells = u16::try_from(cells).unwrap_or(0);
+                let mark =
+                    Rect::new(at, y, cells, 1).intersection(Rect::new(x, y, columns.width, 1));
+                buf.set_style(mark, style.patch(theme.muted));
+            }
             // The label is drawn over its blank cell so that its tone can differ from the row's.
             if let (Some(at), Some(label)) = (pr_at, label) {
                 let at = u16::try_from(at).unwrap_or(u16::MAX);
@@ -393,7 +513,108 @@ pub(super) fn draw_body_line(
     }
 }
 
-/// The row's text, and the column its pull-request cell starts at when the column is shown.
+/// One row before it is drawn.
+struct RowText {
+    text: String,
+    /// The column the pull-request cell starts at, when that column is shown.
+    pr_at: Option<usize>,
+    /// The column the quiet mark starts at and the columns it takes, when the row has one.
+    quiet_mark: Option<(usize, usize)>,
+}
+
+/// The folder, then the branch in brackets, as the status line writes them. Either may be
+/// missing; the text is empty when both are. Not cut.
+fn folder_text(row: &FleetRow) -> String {
+    let folder = row.context.folder.as_deref().map(sanitize);
+    let branch = row.context.git_branch.as_deref().map(sanitize);
+    match (folder, branch) {
+        (Some(folder), Some(branch)) => format!("{folder} ({branch})"),
+        (Some(folder), None) => folder.into_owned(),
+        (None, Some(branch)) => format!("({branch})"),
+        (None, None) => String::new(),
+    }
+}
+
+/// The folder cut to `width` columns by keeping its last whole parts behind `…/`.
+fn short_folder(folder: &str, width: usize) -> String {
+    if columns_of(folder) <= width {
+        return folder.to_owned();
+    }
+    let budget = width.saturating_sub(columns_of(FOLDER_CUT));
+    let parts: Vec<&str> = folder.split('/').filter(|part| !part.is_empty()).collect();
+    let Some((last, rest)) = parts.split_last() else {
+        return cut(folder, width, false);
+    };
+    if columns_of(last) > budget {
+        return cut(
+            &format!("{FOLDER_CUT}{}", cut(last, budget, false)),
+            width,
+            false,
+        );
+    }
+    let mut kept = vec![*last];
+    let mut used = columns_of(last);
+    for part in rest.iter().rev() {
+        let next = used + 1 + columns_of(part);
+        if next > budget {
+            break;
+        }
+        used = next;
+        kept.push(part);
+    }
+    kept.reverse();
+    format!("{FOLDER_CUT}{}", kept.join("/"))
+}
+
+/// The folder and branch cell. When both do not fit, the branch keeps at most half of the
+/// cell and the folder keeps its last parts in the rest.
+fn folder_cell(row: &FleetRow, width: usize) -> String {
+    let whole = folder_text(row);
+    if columns_of(&whole) <= width {
+        return cut(&whole, width, true);
+    }
+    let folder = row.context.folder.as_deref().map(sanitize);
+    let branch = row.context.git_branch.as_deref().map(sanitize);
+    let text = match (folder, branch) {
+        (Some(folder), Some(branch)) => {
+            // Three columns go to the space and the two brackets.
+            let branch = cut(&branch, width.saturating_sub(3) / 2, false);
+            let room = width.saturating_sub(3 + columns_of(&branch));
+            format!("{} ({branch})", short_folder(&folder, room))
+        }
+        (Some(folder), None) => short_folder(&folder, width),
+        _ => whole,
+    };
+    cut(&text, width, true)
+}
+
+/// The activity cell: the quiet mark, the row's detail, what it still has running and its last
+/// reply, and the columns the quiet mark takes at the front. The plain words `working` and
+/// `idle` leave when there is something more to say; a row that needs an answer shows no reply.
+fn activity_text(row: &FleetRow, detail: &str, now: f64) -> (String, usize) {
+    let mark = quiet_mark(row, now);
+    let mut more = running_children(row);
+    if row.state != RowState::NeedsYou
+        && let Some(reply) = row
+            .context
+            .last_reply
+            .as_deref()
+            .filter(|reply| !reply.is_empty())
+    {
+        more.push(reply.to_owned());
+    }
+    let plain = detail == WORKING || detail == IDLE;
+    let mut parts: Vec<String> = Vec::new();
+    let mark_columns = mark.as_deref().map_or(0, columns_of);
+    parts.extend(mark);
+    if !plain || (parts.is_empty() && more.is_empty()) {
+        parts.push(detail.to_owned());
+    }
+    parts.extend(more);
+    (parts.join(PART), mark_columns)
+}
+
+/// The row's text, and where its pull-request cell and its quiet mark are.
 fn row_text(
     row: &FleetRow,
     detail: &str,
@@ -401,7 +622,7 @@ fn row_text(
     on_cursor: bool,
     state: &FleetViewState,
     label: Option<&PrLabel>,
-) -> (String, Option<usize>) {
+) -> RowText {
     let mut parts = vec![
         if on_cursor { "\u{203a}" } else { " " }.to_owned(),
         glyph(row.state).to_string(),
@@ -409,6 +630,9 @@ fn row_text(
     ];
     if columns.profile {
         parts.push(cut(&row.key.profile, PROFILE_WIDTH, true));
+    }
+    if let Some(width) = columns.folder {
+        parts.push(folder_cell(row, width));
     }
     if let Some(width) = columns.model {
         let model = row
@@ -427,7 +651,18 @@ fn row_text(
             true,
         ));
     }
-    parts.push(cut(detail, columns.detail, true));
+    let (activity, mark_columns) = activity_text(row, detail, state.now());
+    let quiet_mark = (mark_columns > 0).then(|| {
+        (
+            columns_of(&parts.join(GAP)) + GAP.len(),
+            mark_columns.min(columns.detail),
+        )
+    });
+    parts.push(cut(&activity, columns.detail, true));
+    if columns.quiet {
+        let quiet = last_active_age(row, state.now()).unwrap_or_default();
+        parts.push(cut(&quiet, QUIET_WIDTH, true));
+    }
     parts.push(cut(
         &format_age(Some(row.state_since), state.now()),
         AGE_WIDTH,
@@ -440,7 +675,11 @@ fn row_text(
             .unwrap_or_default();
         parts.push(cut(&cost, COST_WIDTH, true));
     }
-    (parts.join(GAP), pr_at)
+    RowText {
+        text: parts.join(GAP),
+        pr_at,
+        quiet_mark,
+    }
 }
 
 fn model_cell(model: &str, width: usize) -> String {

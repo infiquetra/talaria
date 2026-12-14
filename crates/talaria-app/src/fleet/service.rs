@@ -18,7 +18,8 @@ use serde_json::{Value, json};
 use talaria_core::attention::AlertKind;
 use talaria_core::fleet::{
     CallError, FleetCounts, FleetEffect, FleetInput, FleetRegistry, FleetRow, LiveItem, NeedId,
-    NeedItem, Outcome, PolledApproval, ProfileStatus, RosterRow, RowKey, SubscribedView, update,
+    NeedItem, Outcome, PolledApproval, ProfileStatus, REDACTED, RosterRow, RowKey, SubagentRoster,
+    SubscribedView, update,
 };
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
@@ -41,6 +42,10 @@ const FIRST_DIAL_FLOOR: Duration = Duration::from_secs(1);
 const FIRST_DIAL_CAP: Duration = Duration::from_secs(30);
 /// The reason shown while a profile-only link is dropped to try host scope again.
 const RETRY_HOST: &str = "retrying host scope";
+/// The code a legacy Hermes method answers for a parameter it does not know.
+const UNKNOWN_PARAMETER_CODE: i64 = 4000;
+/// The reason a canonical Hermes method gives for a parameter it does not know.
+const INVALID_PARAMS: &str = "invalid_params";
 
 /// What the link is doing.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -293,12 +298,16 @@ impl FleetService {
     ) -> FleetHandle {
         let (commands, receiver) = mpsc::unbounded_channel();
         let scope = HostDial::new(home.clone(), foreground_profile.clone()).scope();
+        let user_home = cfg.user_home.clone().or_else(|| std::env::var("HOME").ok());
+        let registry = FleetRegistry::new()
+            .with_quiet_after(Some(cfg.quiet_after.as_secs_f64()))
+            .with_user_home(user_home);
         let hub = Arc::new(Hub {
             state: Mutex::new(Published {
                 registry: if cfg.first_sight_outcomes {
-                    FleetRegistry::new().with_first_sight_outcomes()
+                    registry.with_first_sight_outcomes()
                 } else {
-                    FleetRegistry::new()
+                    registry
                 },
                 link: FleetLinkState::Connecting,
                 scope: scope.clone(),
@@ -521,6 +530,10 @@ enum Done {
         tag: Tag,
         request: u64,
         outcome: Result<Value, CallError>,
+        /// The gateway refused the call for a parameter it does not know.
+        unknown_parameter: bool,
+        /// The call was a listing that carried `picker`.
+        asked_picker: bool,
     },
     Discovery(Result<Discovered, String>),
 }
@@ -568,6 +581,13 @@ struct FleetTask {
     next_backstop: Instant,
     discovering: bool,
     closing: bool,
+    /// This connection's gateway listed a profile only once `picker` was left out, so the
+    /// listing calls of this connection no longer carry it.
+    picker_refused: bool,
+    /// Profiles whose listing was refused with `picker` and is being asked again without it.
+    picker_retry: HashSet<String>,
+    /// This connection's gateway has no `subagent.roster`, so it is not called again.
+    no_subagent_roster: bool,
 }
 
 impl FleetTask {
@@ -609,6 +629,9 @@ impl FleetTask {
             next_backstop: now + cfg.backstop,
             discovering: false,
             closing: false,
+            picker_refused: false,
+            picker_retry: HashSet::new(),
+            no_subagent_roster: false,
             cfg,
         }
     }
@@ -798,6 +821,10 @@ impl FleetTask {
         self.live.clear();
         self.probes.clear();
         self.deferred.clear();
+        // The next connection may reach a newer gateway, so each is asked afresh.
+        self.picker_refused = false;
+        self.picker_retry.clear();
+        self.no_subagent_roster = false;
         self.schedule.forget(|_| false);
         let _ = self
             .hub
@@ -1028,6 +1055,7 @@ impl FleetTask {
             self.request += 1;
             let request = self.request;
             let (method, params) = self.call_for(&work);
+            let asked_picker = params.get("picker").is_some();
             let timeout = match &work {
                 Work::ProbeHead { .. } | Work::ProbeTail { .. } => {
                     self.cfg.probe_deadline.min(self.cfg.call_timeout)
@@ -1044,13 +1072,15 @@ impl FleetTask {
                             timeout: Some(timeout),
                         },
                     )
-                    .await
-                    .map_err(call_error);
+                    .await;
+                let unknown_parameter = outcome.as_ref().is_err_and(refuses_a_parameter);
                 Done::Call {
                     work,
                     tag,
                     request,
-                    outcome,
+                    outcome: outcome.map_err(call_error),
+                    unknown_parameter,
+                    asked_picker,
                 }
             });
         }
@@ -1058,11 +1088,16 @@ impl FleetTask {
 
     fn call_for(&self, work: &Work) -> (&'static str, Value) {
         match work {
+            Work::Roster(profile) if self.asks_picker(profile) => (
+                "session.list",
+                json!({"profile": profile, "scope": "live", "limit": 200, "picker": true}),
+            ),
             Work::Roster(profile) => (
                 "session.list",
                 json!({"profile": profile, "scope": "live", "limit": 200}),
             ),
             Work::Liveness(profile) => ("session.active_list", json!({"profile": profile})),
+            Work::Subagents(profile) => ("subagent.roster", json!({"profile": profile})),
             Work::Approvals(key) => (
                 "approval.pending",
                 json!({"session_id": key.session_id, "profile": key.profile}),
@@ -1113,6 +1148,8 @@ impl FleetTask {
                 tag,
                 request,
                 outcome,
+                unknown_parameter,
+                asked_picker,
             } => {
                 self.schedule.finish(&work, now);
                 if Some(tag) != self.tag {
@@ -1125,13 +1162,64 @@ impl FleetTask {
                     Err(_) => {}
                     Ok(_) => self.schedule.set_suspect(&profile, false),
                 }
-                self.reply(work.clone(), tag, request, outcome, now);
+                // This flight is over before its reply is read, so a read the reply asks for,
+                // such as the listing repeated without `picker`, is waited for in its place.
                 if let Some(gate) = &mut self.gate {
                     gate.waiting.remove(&work);
+                }
+                let refused_picker = asked_picker && unknown_parameter;
+                if !self.relist_without_picker(&work, &outcome, asked_picker, refused_picker, now) {
+                    self.reply(work, tag, request, outcome, now);
                 }
                 self.open_gate_if_done(now);
             }
         }
+    }
+
+    /// Whether this profile's next listing call carries `picker`.
+    fn asks_picker(&self, profile: &str) -> bool {
+        !self.picker_refused && !self.picker_retry.contains(profile)
+    }
+
+    /// Wait for `work` in the first round of a connection, and ask for it.
+    fn trigger_round(&mut self, work: Work, now: Instant) {
+        if let Some(gate) = &mut self.gate {
+            gate.waiting.insert(work.clone());
+        }
+        self.schedule.trigger(work, CLASS_ROUND, now);
+    }
+
+    /// A gateway older than Hermes v0.23.1 refuses a listing that carries `picker`, and the
+    /// fleet connection does not ask what the gateway supports first. So a listing refused for
+    /// a parameter is asked once more without `picker` instead of failing the profile, and the
+    /// refusal is not reported. True when this reply was such a refusal.
+    ///
+    /// The refusal is recognised by the reply to the call that carried `picker`, not by what
+    /// the connection has learned since: listings for several profiles are in flight together,
+    /// and each of their refusals is repeated without `picker`.
+    fn relist_without_picker(
+        &mut self,
+        work: &Work,
+        outcome: &Result<Value, CallError>,
+        asked_picker: bool,
+        refused_picker: bool,
+        now: Instant,
+    ) -> bool {
+        let Work::Roster(profile) = work else {
+            return false;
+        };
+        if refused_picker {
+            self.picker_retry.insert(profile.clone());
+            self.trigger_round(work.clone(), now);
+            return true;
+        }
+        if !asked_picker && self.picker_retry.remove(profile) {
+            // The same call without `picker` answered: the parameter was the reason, for
+            // every profile of this gateway. A second refusal is reported as it stands, and
+            // the next round asks with `picker` again.
+            self.picker_refused |= outcome.is_ok();
+        }
+        false
     }
 
     fn reply(
@@ -1146,8 +1234,11 @@ impl FleetTask {
         let input = match (work, outcome) {
             (Work::Roster(profile), Ok(result)) => match result["sessions"].as_array() {
                 Some(rows) => {
-                    let decoded: Vec<RosterRow> =
-                        rows.iter().filter_map(RosterRow::from_value).collect();
+                    let decoded: Vec<RosterRow> = rows.iter().filter_map(listed_row).collect();
+                    // One roster of running children rides each listing, never more often.
+                    if !self.no_subagent_roster {
+                        self.trigger_round(Work::Subagents(profile.clone()), now);
+                    }
                     FleetInput::Roster {
                         profile,
                         request,
@@ -1196,6 +1287,29 @@ impl FleetTask {
                 error,
                 at,
             },
+            (Work::Subagents(profile), Ok(result)) => match result["sessions"].as_array() {
+                Some(entries) => FleetInput::Subagents {
+                    profile,
+                    request,
+                    roster: SubagentRoster::from_entries(entries),
+                    at,
+                },
+                None => FleetInput::SubagentsUnavailable {
+                    profile,
+                    request,
+                    at,
+                },
+            },
+            (Work::Subagents(profile), Err(error)) => {
+                // An older gateway has no such method. Its rows show no counts, nothing
+                // warns, and this connection does not ask again.
+                self.no_subagent_roster |= error == CallError::UnknownMethod;
+                FleetInput::SubagentsUnavailable {
+                    profile,
+                    request,
+                    at,
+                }
+            }
             (Work::Approvals(key), Ok(result)) => FleetInput::Approvals {
                 key,
                 request,
@@ -1438,6 +1552,34 @@ impl FleetTask {
             self.schedule.trigger(work, class, now);
         }
     }
+}
+
+/// One listed row. Its last reply is model output and may quote a credential of any length.
+/// The whole reply as the gateway sent it is checked before any of it is kept, and a reply
+/// that holds one is kept as the withheld mark alone.
+fn listed_row(listed: &Value) -> Option<RosterRow> {
+    let mut row = RosterRow::from_value(listed)?;
+    if listed
+        .get("last_reply")
+        .and_then(Value::as_str)
+        .is_some_and(crate::acp::holds_credential)
+    {
+        row.picker.last_reply = Some(REDACTED.to_owned());
+    }
+    Some(row)
+}
+
+/// Whether the gateway refused a call because of a parameter it does not know. A canonical
+/// method such as `session.list` answers `invalid_params`, as the reason or as the message; a
+/// method outside the canonical set answers code 4000.
+fn refuses_a_parameter(error: &WireError) -> bool {
+    matches!(
+        error,
+        WireError::Rpc(rpc)
+            if rpc.code == UNKNOWN_PARAMETER_CODE
+                || rpc.reason.as_deref() == Some(INVALID_PARAMS)
+                || rpc.message == INVALID_PARAMS
+    )
 }
 
 /// Map a failed call. A timeout or a dropped connection is an unknown outcome, never success.

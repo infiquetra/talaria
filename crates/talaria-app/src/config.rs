@@ -1262,6 +1262,19 @@ fn read_fleet(section: &Table, notices: &mut Vec<String>) -> crate::fleet::Fleet
                         .unwrap_or(30),
                 );
             }
+            "quiet_after_s" => {
+                fleet.quiet_after = std::time::Duration::from_secs(
+                    u64::try_from(read_fleet_whole(
+                        value,
+                        0,
+                        86_400,
+                        600,
+                        "quiet_after_s",
+                        notices,
+                    ))
+                    .unwrap_or(600),
+                );
+            }
             _ => notices.push(unknown_setting("fleet", name)),
         }
     }

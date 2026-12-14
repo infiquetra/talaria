@@ -278,6 +278,7 @@ pub fn fixtures(resolved: &ThemeFileResolution) -> Vec<Fixture> {
         .into_iter()
         .enumerate()
         .map(|(i, state)| FleetRow {
+            context: Default::default(),
             terminal_location: None,
             key: RowKey {
                 profile: "fixture".into(),

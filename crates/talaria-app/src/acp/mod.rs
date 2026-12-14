@@ -8,6 +8,7 @@ mod powers;
 pub mod server;
 mod service;
 
+pub(crate) use client::holds_credential;
 pub(crate) use config::parse_section;
 
 pub use client::replay_recording;

@@ -28,6 +28,7 @@ fn key(profile: &str, id: &str) -> RowKey {
 
 fn row(profile: &str, id: &str, title: &str, state: RowState) -> FleetRow {
     FleetRow {
+        context: Default::default(),
         terminal_location: None,
         key: key(profile, id),
         title: title.to_owned(),
@@ -220,7 +221,7 @@ fn expect_screen(
     height: usize,
 ) -> Vec<String> {
     let mut body = Vec::new();
-    body.push(format!("Fleet \u{b7} {} sessions", rows.len()));
+    body.push(super::fleet_view_screens::header_start(rows, true));
     let visible = ordered(rows);
     let show_profile = visible
         .iter()

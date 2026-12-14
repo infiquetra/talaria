@@ -5,6 +5,12 @@
 line for each change. Every object carries `"format": "talaria.fleet.v1"` and a `kind`. Errors
 are plain text on standard error; standard output then holds nothing.
 
+Every line is safe to show in a terminal as it stands. A character the terminal views replace
+with a stand-in, such as an escape, a direction override or a one-byte control sequence
+introducer, is written as a `\uXXXX` escape (two of them for a character outside the basic
+plane). A JSON reader decodes each string to the exact text Talaria holds, so a program that
+prints a decoded title, folder or branch must make it printable itself.
+
 ## The snapshot
 
 ```json
@@ -13,7 +19,10 @@ are plain text on standard error; standard output then holds nothing.
  "profiles":[{"name":"fixture","status":"listed","truncated":false,"reason":null}],
  "rows":[{"profile":"fixture","session_id":"local-3f2a","backend":"hermes","agent":null,"title":"","model":"minimax-m3.1-flash",
           "source":"tui","state":"needs_you","state_since":1792690010.0,"outcome":null,
-          "message_count":4,"foreground":false,"stale":false,"gone":false,"unlisted":false}],
+          "message_count":4,"foreground":false,"stale":false,"gone":false,"unlisted":false,
+          "cwd":"/srv/work/talaria","git_branch":"main","last_active_at":1792690008.0,
+          "last_reply":"Deleting the probe folder needs your approval.",
+          "subagents":2,"background":0}],
  "needs_you":[{"profile":"fixture","session_id":"local-3f2a","slot":"prompt","prompt_id":"a1b2",
                "kind":"approval","summary":"rm -rf ./talaria-fleet-probe",
                "choices":["once","deny","session","always"],
@@ -42,10 +51,45 @@ Field values:
 | row `stale` | The last read of the row's profile failed, or the link dropped; the state is the last one known. |
 | row `gone` | The session left the list while its finished turn was not acknowledged. |
 | row `unlisted` | A waiting session the list does not show (hidden, or past the 200-row limit). |
+| row `cwd` | The session's working folder as Hermes sent it, or `null`. |
+| row `git_branch` | The branch of that folder as Hermes sent it, or `null`. |
+| row `last_active_at` | Seconds since 1970 of the last activity Hermes recorded for the session, or `null`. |
+| row `last_reply` | The session's last reply as one cleaned line (see below), or `null`. |
+| row `subagents` | How many sub-agents the session has running. `0` when the gateway answered and named none; `null` when the count could not be read. |
+| row `background` | How many background processes the session has running, under the same rule as `subagents`. |
 | need `slot` | `prompt`, `masked`, `external`, `waiting`. `prompt_id` is the prompt id for `prompt`, the request id for `masked`, the responder key for `external`, and `null` for `waiting`. |
 | need `kind` | `approval`, `question`, `sudo`, `secret`, `vault_code`, `vault_unlock`, `waiting`. |
 | need `summary` | The command (approval) or the question (question), raw text; `null` otherwise. |
 | need `exact` | True only while a Talaria view attached to the session reports the need; such a need has its `execution_generation`. A need with `exact: false` is never answered as it stands. |
+
+The six keys from `cwd` to `background` were added to version 1 after its first release. Each
+is always present, and is `null` when Talaria does not know the value; a reader written for
+the earlier rows needs no change.
+
+`cwd`, `git_branch`, `last_active_at` and `last_reply` come from listing sessions with the
+`picker` parameter, which Hermes accepts from v0.23.1. An older gateway refuses the parameter.
+Talaria then lists that profile once more without it: the four keys are `null`, the profile
+stays `listed`, and nothing is added to `diagnostics`.
+
+`last_reply` is model output, so it is checked and cleaned before it is stored or written.
+First the whole reply is checked for a credential of any length: a name such as `password`,
+`secret`, `token`, `api_key` or `Authorization` followed by `=` or `:`, or the shape of a
+known kind of token. A reply that holds one is replaced by `<redacted>` and none of it is
+kept. Otherwise line breaks and runs of blank space become one space, a run of 40 or more
+letters, digits, `_` or `-` becomes `<redacted>`, the text is cut to 240 characters and ends
+in `…` when it was longer, and each control or direction-override character becomes a visible
+stand-in, as in the terminal views. These are checks of names and shapes: a credential quoted
+with no such name and no known shape is not caught, and a harmless reply that uses one of the
+names before `=` or `:` is withheld.
+
+`subagents` and `background` come from one `subagent.roster` call per profile for each listing.
+That reply names only the sessions with something running, so a session it leaves out has `0`
+for both. Zero is kept for that case alone. A session named by an entry that cannot be read
+has `null` for both keys. When an unreadable entry names no session, every session the reply
+leaves out has `null` too, because the entry may be about any of them. When the gateway has no
+such method, refuses the call or does not answer, both keys are `null` for the profile's rows.
+In each of these cases the profile stays `listed` and nothing is added to `diagnostics`. A row
+with `backend` `acp` has `null` for all six keys.
 
 A one-shot Hermes listing asks each live session that is at rest how its last turn ended. When the gateway still holds that turn's completion, the row is `done` or `failed` and `outcome` is `completed`, `interrupted`, `failed`, or `unknown`. When the completion is not available (including an evicted or rejected replay window), or the check gets no reply in time, the row stays `idle` with `outcome` `null`. Initial profile roster and liveness reads run ahead of these checks, and the listing waits for them at most as long as one call. `--watch` does not check sessions it first sees at rest. An external owner can report an already completed row.
 

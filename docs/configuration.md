@@ -389,6 +389,7 @@ enabled = true
 hot_poll_ms = 2000
 cold_poll_ms = 4000
 backstop_s = 30
+quiet_after_s = 600
 [subagents]
 poll_s = 5
 tail_poll_ms = 2000
@@ -476,6 +477,9 @@ off. See [themes](themes.md).
 turns it off. It polls the liveness of profiles with a waiting or working session every `hot_poll_ms` (1000 to 10000), every other profile every `cold_poll_ms` (2000 to
 30000, spread evenly), and rediscovers profiles every `backstop_s` (10 to 300); out-of-range values are clamped with one notice. `talaria fleet list` uses the same
 timings and ignores `enabled`; its JSON is [`talaria.fleet.v1`](formats/fleet-list-v1.md).
+In the fleet view, a working session whose last activity is older than `quiet_after_s` seconds
+(0 to 86400) shows a muted mark such as `quiet 12m`; 0 turns the mark off. The mark is display
+only: it changes no session state, no order and no notification.
 Check the [fleet exit codes](formats/exit-codes.md) to distinguish a missing
 gateway from a profile that the gateway does not serve.
 
@@ -1188,6 +1192,7 @@ For `talaria fleet list`, see [exit codes](formats/exit-codes.md).
 | `hot_poll_ms` | integer | 2000 | 1000–10000 ms | 2000 |
 | `cold_poll_ms` | integer | 4000 | 2000–30000 ms | 4000 |
 | `backstop_s` | integer | 30 | 10–300 seconds | 30 |
+| `quiet_after_s` | integer | 600 | 0–86400 seconds; 0 turns the quiet mark off | 600 |
 
 ### `subagents`
 

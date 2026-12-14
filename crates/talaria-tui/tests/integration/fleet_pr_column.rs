@@ -16,6 +16,7 @@ use talaria_tui::fleet_view::{FleetTheme, FleetView};
 
 fn row(session_id: &str, state: RowState) -> FleetRow {
     FleetRow {
+        context: Default::default(),
         terminal_location: None,
         key: RowKey {
             profile: "fixture".to_owned(),

@@ -18,5 +18,8 @@ pub use registry::{
     CallError, FleetCounts, FleetEffect, FleetInput, FleetRegistry, PolledApproval, ProfileStatus,
     update,
 };
-pub use row::{FleetRow, LiveItem, LiveStatus, Outcome, RosterRow, RowState};
+pub use row::{
+    FleetRow, LiveItem, LiveStatus, Outcome, PickerFields, REDACTED, RosterRow, RowContext,
+    RowState, SubagentCounts, SubagentRoster, home_relative, reply_excerpt,
+};
 pub use subscribed::{SubscribedNeed, SubscribedTurn, SubscribedView};

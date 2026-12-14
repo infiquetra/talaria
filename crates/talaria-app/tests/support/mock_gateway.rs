@@ -953,6 +953,8 @@ impl MockGateway {
     /// Add or replace one session in a profile's table. `session` holds the live-list fields
     /// (`id`, `title`, `source`, `started_at`, `message_count`, `model`) plus `status` (any
     /// string, as the liveness list sends it) and `hidden`. A session in the table is live.
+    /// `cwd`, `git_branch`, `last_active_at` and `last_reply` are sent only to a listing asked
+    /// with `picker: true`; `subagents` and `background` are what `subagent.roster` reports.
     pub fn set_fleet_session(&self, profile: &str, session: Value) {
         let mut state = lock(&self.shared);
         let table = state.fleet.profiles.entry(profile.to_owned()).or_default();
@@ -2177,11 +2179,12 @@ fn plan_request(
     }
     if matches!(
         method,
-        "session.active_list" | "approval.pending" | "session.events.since"
+        "session.active_list" | "approval.pending" | "session.events.since" | "subagent.roster"
     ) {
         let reply = match method {
             "session.active_list" => fleet_active_list(state, params),
             "approval.pending" => fleet_approvals(state, params),
+            "subagent.roster" => fleet_subagent_roster(state, params),
             _ => fleet_events_since(state, params),
         };
         let text = match reply {
@@ -4737,7 +4740,8 @@ fn handle_list(state: &State, params: &Value) -> Result<Value, String> {
     if scope == "live"
         && let Some(table) = state.fleet.profiles.get(&profile)
     {
-        return Ok(json!({"sessions": fleet_live_rows(table, limit), "scope": scope}));
+        let picker = params["picker"].as_bool().unwrap_or(false);
+        return Ok(json!({"sessions": fleet_live_rows(table, limit, picker), "scope": scope}));
     }
     let rows: Vec<Value> = state
         .sess
@@ -6750,7 +6754,10 @@ fn fleet_keys(params: &Value, allowed: &[&str]) -> Result<(), String> {
 // Hermes: gateway/session_controls.py L541-L557. Live rows are
 // {session_id, id, title, source, started_at, message_count, model, running}; `running` is a
 // running execution state; hidden rows are skipped; newest `started_at` first; cut to `limit`.
-fn fleet_live_rows(table: &[FleetSession], limit: usize) -> Vec<Value> {
+// Hermes: gateway/session_picker_fields.py L24-L44. With `picker: true` each row also carries
+// `cwd`, `git_branch`, `last_active_at` and `last_reply`, null when the session has none; a
+// listing asked without it carries none of the four.
+fn fleet_live_rows(table: &[FleetSession], limit: usize, picker: bool) -> Vec<Value> {
     let mut rows: Vec<&FleetSession> = table
         .iter()
         .filter(|held| !held.fields["hidden"].as_bool().unwrap_or(false))
@@ -6763,7 +6770,7 @@ fn fleet_live_rows(table: &[FleetSession], limit: usize) -> Vec<Value> {
         .take(limit)
         .map(|held| {
             let status = held.fields["status"].as_str().unwrap_or("idle");
-            json!({
+            let mut row = json!({
                 "session_id": held.id,
                 "id": held.id,
                 "title": held.fields["title"].as_str().unwrap_or(""),
@@ -6772,7 +6779,13 @@ fn fleet_live_rows(table: &[FleetSession], limit: usize) -> Vec<Value> {
                 "message_count": held.fields["message_count"].as_u64().unwrap_or(0),
                 "model": held.fields["model"].as_str().unwrap_or(""),
                 "running": status != "idle",
-            })
+            });
+            if picker {
+                for field in ["cwd", "git_branch", "last_active_at", "last_reply"] {
+                    row[field] = held.fields[field].clone();
+                }
+            }
+            row
         })
         .collect()
 }
@@ -6814,6 +6827,36 @@ fn fleet_active_list(state: &State, params: &Value) -> Result<Value, String> {
     if let Some(extra) = state.fleet.extra_items.get(&profile) {
         sessions.extend(extra.iter().cloned());
     }
+    Ok(json!({"sessions": sessions}))
+}
+
+// Hermes: tui_gateway/methods_subagents.py L133-L156. Key `profile` only; the reply names only
+// the conversations with a running child or background process, taken here from each session's
+// scripted `subagents` and `background` counts.
+fn fleet_subagent_roster(state: &State, params: &Value) -> Result<Value, String> {
+    fleet_keys(params, &["profile"])?;
+    let profile = fleet_profile(state, params);
+    let sessions: Vec<Value> = state
+        .fleet
+        .profiles
+        .get(&profile)
+        .map(|table| {
+            table
+                .iter()
+                .filter_map(|held| {
+                    let subagents = held.fields["subagents"].as_u64().unwrap_or(0);
+                    let background = held.fields["background"].as_u64().unwrap_or(0);
+                    (subagents + background > 0).then(|| {
+                        json!({
+                            "session_id": held.id,
+                            "subagents": subagents,
+                            "background": background,
+                        })
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
     Ok(json!({"sessions": sessions}))
 }
 
