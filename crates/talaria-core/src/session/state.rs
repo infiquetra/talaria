@@ -7,7 +7,7 @@ use std::collections::{HashMap, VecDeque};
 
 use super::{
     Cell, CellId, ErrorKind, FailedTurn, NoticeCell, NoticeKind, NoticeStore, PromptCell,
-    PromptKey, PromptState, SessionId, Settlement, ToolStatus, UserCell,
+    PromptKey, PromptState, SessionId, Settlement, ToolCell, ToolStatus, UserCell,
 };
 use crate::automation::HermesCommandCell;
 use crate::background::BackgroundWork;
@@ -127,6 +127,25 @@ pub struct Usage {
     pub cost_usd: Option<f64>,
     /// Nested `cost_status`.
     pub cost_status: Option<String>,
+    /// Top-level `last_turn_tokens` of `session.usage`: the output tokens of the current turn.
+    /// Each frame that carries it replaces it, and `message.start` clears it. Hermes also sends
+    /// zero when it has no start-of-turn baseline.
+    pub last_turn_tokens: Option<i64>,
+}
+
+/// What the running turn is doing now, for the working row.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum TurnStep {
+    /// A `lifecycle` or `fallback` status line, cut to its first line.
+    Status(String),
+    /// Hermes's activity text from `thinking.delta`.
+    Activity(String),
+    /// A tool runs; its display title.
+    RunningTool(String),
+    /// A tool finished and nothing has streamed since.
+    WaitingForModel,
+    /// Reply text is streaming.
+    WritingReply,
 }
 
 /// The whole transcript model for one session.
@@ -165,12 +184,21 @@ pub struct SessionState {
     pub(crate) interrupted: bool,
     pub(crate) interrupt_notice: bool,
     pub(crate) activity: Option<String>,
+    /// The latest `lifecycle` or `fallback` status line of the running turn, until a later step
+    /// or the turn's end replaces it.
+    pub(crate) status_step: Option<String>,
+    /// A tool finished and nothing has streamed since.
+    pub(crate) after_tool: bool,
+    /// The tool an open approval names, by prompt. An approval carries no tool call id.
+    pub(crate) prompt_tools: HashMap<PromptKey, String>,
     pub(crate) status: Option<StatusNote>,
     pub(crate) status_log: Vec<StatusNote>,
     pub(crate) notices: NoticeStore,
     pub(crate) usage: Usage,
     pub(crate) todo: Option<TodoState>,
     pub(crate) cursor: ReplayCursor,
+    /// Session events applied, with or without a `seq`. Wraps rather than overflows.
+    pub(crate) events_applied: u64,
     pub(crate) execution_generation: Option<i64>,
     pub(crate) subscription_id: Option<String>,
     pub(crate) stored_session_id: Option<String>,
@@ -254,6 +282,9 @@ impl SessionState {
             interrupted: false,
             interrupt_notice: false,
             activity: None,
+            status_step: None,
+            after_tool: false,
+            prompt_tools: HashMap::new(),
             status: None,
             status_log: Vec::new(),
             notices: NoticeStore::default(),
@@ -263,6 +294,7 @@ impl SessionState {
                 replay_epoch: None,
                 last_seq: 0,
             },
+            events_applied: 0,
             execution_generation: None,
             subscription_id: None,
             stored_session_id: None,
@@ -444,12 +476,101 @@ impl SessionState {
         self.seal_all();
         self.advance_prefix();
         self.turn = TurnState::Idle;
-        self.activity = None;
+        self.end_step();
     }
 
     /// Latest `thinking.delta` text. Empty text clears it.
     pub fn activity(&self) -> Option<&str> {
         self.activity.as_deref()
+    }
+
+    /// What the running turn is doing now, or nothing when no turn runs or no step is known.
+    ///
+    /// The newest status line wins, then Hermes's activity text, then the latest running tool.
+    /// After a tool completes the turn waits for the model until something streams; while a
+    /// reply streams it is writing that reply.
+    pub fn step(&self) -> Option<TurnStep> {
+        if self.turn != TurnState::Running {
+            return None;
+        }
+        if let Some(line) = &self.status_step {
+            return Some(TurnStep::Status(line.clone()));
+        }
+        if let Some(text) = &self.activity {
+            return Some(TurnStep::Activity(text.clone()));
+        }
+        if let Some(tool) = self.running_tools().last() {
+            return Some(TurnStep::RunningTool(
+                super::tool_view::tool_view(tool).title,
+            ));
+        }
+        if self.after_tool {
+            return Some(TurnStep::WaitingForModel);
+        }
+        self.assistant.is_some().then_some(TurnStep::WritingReply)
+    }
+
+    /// Running tool cells held by a question for the user, oldest first.
+    ///
+    /// A question is an open approval or clarify prompt of this session, or, when
+    /// `masked_prompt_open`, a sudo, secret or vault prompt the application holds for it. Hermes
+    /// names no tool call, so a clarify prompt, a masked prompt or an approval without a tool
+    /// name holds every running tool. An approval that names a tool holds only running tools of
+    /// that name, which may be none.
+    pub fn tools_waiting_for_you(&self, masked_prompt_open: bool) -> Vec<CellId> {
+        let mut every = masked_prompt_open;
+        let mut named: Vec<&str> = Vec::new();
+        for prompt in self
+            .open_prompts()
+            .filter(|prompt| prompt.state == PromptState::Open)
+        {
+            match self.prompt_tools.get(&prompt.key) {
+                Some(name) => named.push(name),
+                None => every = true,
+            }
+        }
+        self.running_tools()
+            .filter(|tool| every || named.contains(&tool.name.as_str()))
+            .map(|tool| tool.id)
+            .collect()
+    }
+
+    /// Running tool cells, oldest first. A running cell is never final.
+    fn running_tools(&self) -> impl Iterator<Item = &ToolCell> {
+        self.cells[self.final_prefix.min(self.cells.len())..]
+            .iter()
+            .filter_map(|cell| match cell {
+                Cell::Tool(tool) if tool.status == ToolStatus::Running => Some(tool),
+                _ => None,
+            })
+    }
+
+    /// Remember the tool an open approval names, and forget prompts that are no longer open.
+    pub(crate) fn note_prompt_tool(&mut self, key: PromptKey, name: &str) {
+        self.prompt_tools.insert(key, name.to_owned());
+        self.forget_settled_prompt_tools();
+    }
+
+    fn forget_settled_prompt_tools(&mut self) {
+        let open: Vec<PromptKey> = self
+            .open_prompts()
+            .map(|prompt| prompt.key.clone())
+            .collect();
+        self.prompt_tools.retain(|key, _| open.contains(key));
+    }
+
+    /// Something streamed from the model: the turn no longer waits for it, and a status line
+    /// no longer describes it.
+    pub(crate) fn streamed(&mut self) {
+        self.after_tool = false;
+        self.status_step = None;
+    }
+
+    /// The turn ended or was given up: nothing names its step any more.
+    pub(crate) fn end_step(&mut self) {
+        self.activity = None;
+        self.status_step = None;
+        self.after_tool = false;
     }
 
     /// Latest status note, if one is set.
@@ -504,6 +625,13 @@ impl SessionState {
         self.cursor.clone()
     }
 
+    /// How many session events this state has applied. It moves for every event the reducer
+    /// takes, with or without a `seq`, and stays put for a repeat, a replay gap or another
+    /// session's event. Only change is meaningful: the count wraps.
+    pub fn events_applied(&self) -> u64 {
+        self.events_applied
+    }
+
     /// Generation of the current or latest turn, from `message.start` or the snapshot.
     pub fn execution_generation(&self) -> Option<i64> {
         self.execution_generation
@@ -546,7 +674,7 @@ impl SessionState {
         if self.turn == TurnState::Running {
             self.turn = TurnState::Idle;
         }
-        self.activity = None;
+        self.end_step();
         self.drafting = None;
         self.interrupted = false;
         self.connection_card = None;
@@ -712,5 +840,8 @@ impl SessionState {
         self.tools.clear();
         self.had_reasoning = false;
         self.interrupt_notice = false;
+        self.status_step = None;
+        self.after_tool = false;
+        self.forget_settled_prompt_tools();
     }
 }

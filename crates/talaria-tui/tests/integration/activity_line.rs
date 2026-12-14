@@ -7,15 +7,17 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier};
 use talaria_app::app::SessionOperation;
+use talaria_core::session::state::TurnStep;
 use talaria_tui::activity::{
     ActivityClock, ActivityLine, ActivityStyle, FRAME_MS, SWEEP_PERIOD_MS, SessionActivity,
-    glow_weight, sweep_head, sweep_radius, trailing_radius,
+    glow_weight, step_label, sweep_head, sweep_radius, trailing_radius,
 };
 use talaria_tui::live::LiveSection;
 use talaria_tui::theme::{
     ColorDepth, DepthSource, Motion, MotionSource, Polarity, PolaritySource, Rgb, TerminalColors,
     ThemeInputs, resolve,
 };
+use unicode_width::UnicodeWidthStr;
 
 const TERMINAL: TerminalColors = TerminalColors {
     background: Some(Rgb(0, 0, 0)),
@@ -43,6 +45,26 @@ fn line<'a>(
     ActivityLine {
         activity,
         elapsed_ms,
+        tokens: None,
+        quiet_ms: None,
+        interrupt: Some("Esc"),
+        interrupt_armed: false,
+        style,
+    }
+}
+
+fn working<'a>(
+    step: &'a str,
+    elapsed_ms: u64,
+    tokens: Option<u64>,
+    quiet_ms: Option<u64>,
+    style: &'a ActivityStyle,
+) -> ActivityLine<'a> {
+    ActivityLine {
+        activity: Some(step),
+        elapsed_ms,
+        tokens,
+        quiet_ms,
         interrupt: Some("Esc"),
         interrupt_armed: false,
         style,
@@ -500,4 +522,172 @@ fn clock_animates_only_while_the_row_shows() {
     assert_eq!(clock.next_wake(Motion::Full, later), None);
     clock.begin_frame();
     assert_eq!(clock.turn(true, 20_000, later), Some(0));
+}
+
+#[test]
+fn each_step_has_its_own_words() {
+    for (step, words) in [
+        (TurnStep::RunningTool("Shell".to_owned()), "Running Shell"),
+        (TurnStep::WaitingForModel, "Waiting for the model"),
+        (TurnStep::WritingReply, "Writing reply"),
+        (
+            TurnStep::Status("Retrying in 2s (attempt 1/3)".to_owned()),
+            "Retrying in 2s (attempt 1/3)",
+        ),
+        (
+            TurnStep::Activity("waiting on the provider".to_owned()),
+            "waiting on the provider",
+        ),
+    ] {
+        assert_eq!(step_label(&step), words);
+    }
+}
+
+#[test]
+fn the_row_names_the_step_the_tokens_and_a_quiet_spell() {
+    let style = style(ColorDepth::TrueColor, Motion::Full);
+    assert_eq!(
+        working("Running Shell", 43_000, Some(3_200), Some(30_000), &style).row(120),
+        "✻ Running Shell · 43s · ↓ 3.2k tokens · quiet 30s · Esc twice to interrupt"
+    );
+    assert_eq!(
+        working("Running Shell", 43_000, Some(3_200), Some(29_999), &style).row(120),
+        "✻ Running Shell · 43s · ↓ 3.2k tokens · Esc twice to interrupt",
+        "under 30 seconds without an event the row says nothing about it"
+    );
+    assert_eq!(
+        working(
+            "Waiting for the model",
+            125_000,
+            Some(950),
+            Some(95_000),
+            &style
+        )
+        .row(120),
+        "✻ Waiting for the model · 2m 05s · ↓ 950 tokens · quiet 1m 35s · Esc twice to interrupt"
+    );
+}
+
+#[test]
+fn token_counts_read_in_thousands_and_millions() {
+    let style = style(ColorDepth::TrueColor, Motion::Full);
+    for (tokens, label) in [
+        (1, "↓ 1 token"),
+        (999, "↓ 999 tokens"),
+        (1_000, "↓ 1k tokens"),
+        (3_250, "↓ 3.2k tokens"),
+        (12_500, "↓ 12.5k tokens"),
+        (999_999, "↓ 999k tokens"),
+        (1_234_567, "↓ 1.2M tokens"),
+        (250_000_000, "↓ 250M tokens"),
+    ] {
+        let row = working("Writing reply", 1_000, Some(tokens), None, &style).row(120);
+        assert!(row.contains(&format!(" · {label} · ")), "{tokens}: {row}");
+    }
+}
+
+#[test]
+fn no_token_figure_is_drawn_when_none_or_zero_was_reported() {
+    let style = style(ColorDepth::TrueColor, Motion::Full);
+    for tokens in [None, Some(0)] {
+        let row = working("Writing reply", 4_000, tokens, None, &style);
+        assert_eq!(
+            text(&render(&row, 80)),
+            "✻ Writing reply · 4s · Esc twice to interrupt",
+            "{tokens:?}"
+        );
+    }
+}
+
+#[test]
+fn reduced_motion_still_updates_the_step_and_the_tokens() {
+    let style = style(ColorDepth::TrueColor, Motion::Reduced);
+    let before = render(
+        &working("Running Shell", 5_000, Some(800), None, &style),
+        80,
+    );
+    let after = render(
+        &working("Waiting for the model", 5_000, Some(1_400), None, &style),
+        80,
+    );
+    assert_eq!(
+        text(&before),
+        "✻ Running Shell · 5s · ↓ 800 tokens · Esc twice to interrupt"
+    );
+    assert_eq!(
+        text(&after),
+        "✻ Waiting for the model · 5s · ↓ 1.4k tokens · Esc twice to interrupt"
+    );
+    // Still the static row: one style across the words, no glow.
+    let words = after[(2, 0)].style();
+    assert!((2..60).all(|x| after[(x, 0)].style() == words));
+}
+
+#[test]
+fn at_80_columns_the_hint_drops_then_the_tokens_then_the_step_is_cut() {
+    let style = style(ColorDepth::TrueColor, Motion::Full);
+    let rows = [
+        (
+            "Running Shell",
+            "✻ Running Shell · 1m 05s · ↓ 12.5k tokens · quiet 45s · Esc twice to interrupt",
+        ),
+        (
+            "Waiting for the model",
+            "✻ Waiting for the model · 1m 05s · ↓ 12.5k tokens · quiet 45s",
+        ),
+        (
+            "Compressing the conversation to fit the window",
+            "✻ Compressing the conversation to fit the window · 1m 05s · quiet 45s",
+        ),
+        (
+            "Retrying in 2s after the provider said it was overloaded (attempt 2 of 3)",
+            "✻ Retrying in 2s after the provider said it was overloaded… · 1m 05s · quiet 45s",
+        ),
+    ];
+    for (step, expected) in rows {
+        let row = working(step, 65_000, Some(12_500), Some(45_000), &style).row(80);
+        assert_eq!(row, expected);
+        assert!(UnicodeWidthStr::width(row.as_str()) <= 80, "{row}");
+    }
+    // Narrower still, the elapsed time and the quiet spell are what is left.
+    let long = working(rows[3].0, 65_000, Some(12_500), Some(45_000), &style);
+    assert_eq!(long.row(20), "✻ 1m 05s · quiet 45s");
+    assert_eq!(long.row(12), "✻ 1m 05s");
+}
+
+#[test]
+fn the_armed_interrupt_hint_outlasts_the_token_count() {
+    let style = style(ColorDepth::TrueColor, Motion::Full);
+    let mut row = working("Running Shell", 5_000, Some(800), None, &style);
+    row.interrupt_armed = true;
+    assert_eq!(
+        row.row(80),
+        "✻ Running Shell · 5s · ↓ 800 tokens · Esc again to interrupt"
+    );
+    assert_eq!(
+        row.row(50),
+        "✻ Running Shell · 5s · ↓ 800 tokens · Esc again"
+    );
+    assert_eq!(row.row(40), "✻ Running Shell · 5s · Esc again");
+}
+
+#[test]
+fn quiet_counts_from_the_last_session_event() {
+    let start = Instant::now();
+    let mut clock = ActivityClock::default();
+    assert_eq!(clock.quiet(7, 1_000), None, "no turn runs");
+    clock.begin_frame();
+    clock.turn(true, 1_000, start);
+    assert_eq!(clock.quiet(7, 1_000), Some(0));
+    assert_eq!(clock.quiet(7, 31_000), Some(30_000));
+    assert_eq!(clock.quiet(8, 32_000), Some(0), "a new event arrived");
+    assert_eq!(clock.quiet(8, 40_000), Some(8_000));
+    clock.turn(false, 41_000, start);
+    assert_eq!(clock.quiet(8, 41_000), None);
+    clock.turn(true, 50_000, start);
+    assert_eq!(
+        clock.quiet(8, 50_000),
+        Some(0),
+        "a new turn counts from its own start"
+    );
 }

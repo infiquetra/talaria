@@ -11,6 +11,7 @@ use std::path::PathBuf;
 
 use hermes_contract::events::{EventFrame, Notification};
 use serde_json::{Value, json};
+use talaria_core::session::state::TurnStep;
 use talaria_core::session::{
     AnswerRefusal, Cell, Effect, Event, NoticeKind, PromptKind, PromptState, SessionState,
     Settlement, ToolStatus, TurnOutcome, TurnState, update, usage_limit_card,
@@ -3210,4 +3211,383 @@ fn connection_request_opens_one_card_keyed_by_op_id() {
         .expect("unsettled update opens op-3");
     assert_eq!(card.op_id, "op-3");
     assert_eq!(card.seq, 4);
+}
+
+// The working row: what the running turn is doing, the turn's tokens, and the status lines
+// Hermes sends while it retries or falls back.
+
+fn tool_start(seq: u64, id: &str, name: &str) -> Event {
+    ev(
+        seq,
+        "tool.start",
+        json!({"tool_id": id, "name": name, "args": {"command": "cargo test"}}),
+    )
+}
+
+fn tool_done(seq: u64, id: &str, name: &str) -> Event {
+    ev(
+        seq,
+        "tool.complete",
+        json!({"tool_id": id, "name": name, "result": "ok"}),
+    )
+}
+
+fn status(seq: u64, kind: &str, text: &str) -> Event {
+    ev(seq, "status.update", json!({"kind": kind, "text": text}))
+}
+
+#[test]
+fn a_warn_status_line_becomes_one_muted_notice() {
+    let (state, _) = run(vec![
+        ev(1, "message.start", json!({})),
+        status(2, "warn", "Provider rate limited the request; retrying."),
+        status(
+            3,
+            "fallback",
+            "Switched to the fallback model backup-model.",
+        ),
+        status(4, "lifecycle", "Retrying in 2s (attempt 1/3)"),
+    ]);
+    let committed: Vec<(NoticeKind, &str)> = notices(&state)
+        .into_iter()
+        .map(|notice| (notice.kind, notice.text.as_str()))
+        .collect();
+    assert_eq!(
+        committed,
+        [
+            (
+                NoticeKind::Warning,
+                "Provider rate limited the request; retrying."
+            ),
+            (
+                NoticeKind::System,
+                "Switched to the fallback model backup-model."
+            ),
+        ],
+        "a lifecycle line is never committed"
+    );
+}
+
+#[test]
+fn a_repeated_warn_line_is_committed_once() {
+    let line = "Provider rate limited the request; retrying.";
+    let (state, _) = run(vec![
+        ev(1, "message.start", json!({})),
+        status(2, "warn", line),
+        status(3, "warn", line),
+        // A lifecycle line is not drawn in the conversation, so the next warning still follows
+        // the first one there.
+        status(4, "lifecycle", "Retrying in 2s (attempt 1/3)"),
+        status(5, "warn", line),
+    ]);
+    assert_eq!(notices(&state).len(), 1);
+
+    // Once something else is drawn after it, the same line is news again.
+    let (state, _) = run(vec![
+        ev(1, "message.start", json!({})),
+        status(2, "warn", line),
+        tool_start(3, "t1", "terminal"),
+        status(4, "warn", line),
+    ]);
+    assert_eq!(notices(&state).len(), 2);
+}
+
+#[test]
+fn a_lifecycle_line_sets_the_step_and_clears_at_message_complete() {
+    let (mut state, _) = run(vec![
+        ev(1, "message.start", json!({})),
+        status(
+            2,
+            "lifecycle",
+            "\n  Retrying in 2s   (attempt 1/3)\nprovider said: overloaded",
+        ),
+    ]);
+    assert_eq!(
+        state.step(),
+        Some(TurnStep::Status("Retrying in 2s (attempt 1/3)".to_owned())),
+        "cut to its first line with the spaces collapsed"
+    );
+    update(&mut state, ev(3, "message.complete", json!({"text": ""})));
+    assert_eq!(state.step(), None);
+
+    // A fallback line names the step too, and an empty status line clears it.
+    let (state, _) = run(vec![
+        ev(1, "message.start", json!({})),
+        status(
+            2,
+            "fallback",
+            "Switched to the fallback model backup-model.",
+        ),
+    ]);
+    assert_eq!(
+        state.step(),
+        Some(TurnStep::Status(
+            "Switched to the fallback model backup-model.".to_owned()
+        ))
+    );
+    let (state, _) = run(vec![
+        ev(1, "message.start", json!({})),
+        status(2, "lifecycle", "Compressing context"),
+        status(3, "lifecycle", ""),
+    ]);
+    assert_eq!(state.step(), None);
+}
+
+#[test]
+fn a_status_line_gives_way_to_the_next_step() {
+    let (state, _) = run(vec![
+        ev(1, "message.start", json!({})),
+        status(2, "lifecycle", "Retrying in 2s (attempt 1/3)"),
+        ev(3, "message.delta", json!({"text": "Here is"})),
+    ]);
+    assert_eq!(state.step(), Some(TurnStep::WritingReply));
+
+    // Outside a turn a status line names no step.
+    let (state, _) = run(vec![status(1, "lifecycle", "Retrying in 2s")]);
+    assert_eq!(state.step(), None);
+}
+
+#[test]
+fn a_completed_tool_followed_by_silence_waits_for_the_model() {
+    let (mut state, _) = run(vec![
+        ev(1, "message.start", json!({})),
+        tool_start(2, "t1", "terminal"),
+    ]);
+    assert_eq!(
+        state.step(),
+        Some(TurnStep::RunningTool("Shell".to_owned()))
+    );
+    update(&mut state, tool_done(3, "t1", "terminal"));
+    assert_eq!(state.step(), Some(TurnStep::WaitingForModel));
+    update(
+        &mut state,
+        ev(4, "message.delta", json!({"text": "All tests pass."})),
+    );
+    assert_eq!(state.step(), Some(TurnStep::WritingReply));
+    update(&mut state, ev(5, "message.delta", json!({"text": null})));
+    assert_eq!(state.step(), None, "a sealed reply names no step");
+}
+
+#[test]
+fn a_parallel_tool_still_running_names_the_step() {
+    let (state, _) = run(vec![
+        ev(1, "message.start", json!({})),
+        tool_start(2, "t1", "terminal"),
+        tool_start(3, "t2", "read_file"),
+        tool_done(4, "t2", "read_file"),
+    ]);
+    assert_eq!(
+        state.step(),
+        Some(TurnStep::RunningTool("Shell".to_owned()))
+    );
+}
+
+#[test]
+fn hermes_activity_text_outranks_the_derived_step() {
+    let (state, _) = run(vec![
+        ev(1, "message.start", json!({})),
+        tool_start(2, "t1", "terminal"),
+        tool_done(3, "t1", "terminal"),
+        ev(
+            4,
+            "thinking.delta",
+            json!({"text": "waiting on the provider"}),
+        ),
+    ]);
+    assert_eq!(
+        state.step(),
+        Some(TurnStep::Activity("waiting on the provider".to_owned()))
+    );
+    // A later status line replaces it: the newest word from Hermes wins.
+    let (state, _) = run(vec![
+        ev(1, "message.start", json!({})),
+        ev(
+            2,
+            "thinking.delta",
+            json!({"text": "waiting on the provider"}),
+        ),
+        status(3, "lifecycle", "Retrying in 2s"),
+    ]);
+    assert_eq!(
+        state.step(),
+        Some(TurnStep::Status("Retrying in 2s".to_owned()))
+    );
+}
+
+#[test]
+fn last_turn_tokens_is_stored_and_reset_at_message_start() {
+    let (mut state, _) = run(vec![
+        ev(1, "message.start", json!({})),
+        ev(
+            2,
+            "session.usage",
+            json!({"usage": {"model": "m", "output": 900}, "last_turn_tokens": 3_200}),
+        ),
+    ]);
+    assert_eq!(state.usage().last_turn_tokens, Some(3_200));
+    update(
+        &mut state,
+        ev(3, "session.usage", json!({"usage": {"output": 950}})),
+    );
+    assert_eq!(
+        state.usage().last_turn_tokens,
+        Some(3_200),
+        "an absent figure keeps the last reading"
+    );
+    update(
+        &mut state,
+        ev(4, "session.usage", json!({"last_turn_tokens": 0})),
+    );
+    assert_eq!(
+        state.usage().last_turn_tokens,
+        Some(0),
+        "zero is a reading; the row decides not to draw it"
+    );
+    update(&mut state, ev(5, "message.complete", json!({"text": ""})));
+    update(&mut state, ev_gen(6, 2, "message.start", json!({})));
+    assert_eq!(state.usage().last_turn_tokens, None);
+}
+
+#[test]
+fn running_tools_wait_for_you_while_a_prompt_is_open() {
+    let mut request = approval_request("p1", 1, &["once", "deny"]);
+    request["tool_name"] = json!("terminal");
+    let (state, _) = run(vec![
+        ev(1, "message.start", json!({})),
+        tool_start(2, "t1", "terminal"),
+        tool_start(3, "t2", "read_file"),
+        ev(4, "approval.request", request),
+    ]);
+    let ids: Vec<_> = tools(&state).iter().map(|tool| tool.id).collect();
+    assert_eq!(
+        state.tools_waiting_for_you(false),
+        [ids[0]],
+        "the named tool is the one waiting"
+    );
+    assert_eq!(
+        state.tools_waiting_for_you(true),
+        ids,
+        "a sudo or secret prompt for the session holds every running tool"
+    );
+
+    // Without a tool name every running tool waits.
+    let (mut state, _) = run(vec![
+        ev(1, "message.start", json!({})),
+        tool_start(2, "t1", "terminal"),
+        tool_start(3, "t2", "read_file"),
+        ev(
+            4,
+            "clarify.request",
+            clarify_request("p2", 1, "Which branch?"),
+        ),
+    ]);
+    let ids: Vec<_> = tools(&state).iter().map(|tool| tool.id).collect();
+    assert_eq!(state.tools_waiting_for_you(false), ids);
+    update(
+        &mut state,
+        ev(
+            5,
+            "clarify.settled",
+            json!({"prompt_id": "p2", "execution_generation": 1}),
+        ),
+    );
+    assert!(state.tools_waiting_for_you(false).is_empty());
+
+    // With no prompt open nothing waits.
+    let (state, _) = run(vec![
+        ev(1, "message.start", json!({})),
+        tool_start(2, "t1", "terminal"),
+    ]);
+    assert!(state.tools_waiting_for_you(false).is_empty());
+}
+
+#[test]
+fn an_approval_naming_no_running_tool_holds_none_of_them() {
+    let mut request = approval_request("p1", 1, &["once", "deny"]);
+    request["tool_name"] = json!("write_file");
+    let (state, _) = run(vec![
+        ev(1, "message.start", json!({})),
+        tool_start(2, "t1", "terminal"),
+        tool_start(3, "t2", "read_file"),
+        ev(4, "approval.request", request),
+    ]);
+    assert!(
+        state.tools_waiting_for_you(false).is_empty(),
+        "the approval is for a tool that is not running, so the running ones keep their timers"
+    );
+    let ids: Vec<_> = tools(&state).iter().map(|tool| tool.id).collect();
+    assert_eq!(
+        state.tools_waiting_for_you(true),
+        ids,
+        "a sudo or secret prompt for the session still holds every running tool"
+    );
+
+    // An approval that names no tool still holds every running tool.
+    let (state, _) = run(vec![
+        ev(1, "message.start", json!({})),
+        tool_start(2, "t1", "terminal"),
+        tool_start(3, "t2", "read_file"),
+        ev(
+            4,
+            "approval.request",
+            approval_request("p1", 1, &["once", "deny"]),
+        ),
+    ]);
+    assert_eq!(state.tools_waiting_for_you(false), ids);
+}
+
+#[test]
+fn every_applied_event_moves_the_event_count_and_a_dropped_one_does_not() {
+    let (mut state, _) = run(vec![
+        ev(1, "message.start", json!({})),
+        ev(2, "message.delta", json!({"text": "Here"})),
+    ]);
+    let before = state.events_applied();
+    update(
+        &mut state,
+        events::ev_noseq("message.delta", json!({"text": " is"})),
+    );
+    assert_eq!(assistant_text(&state), vec!["Here is".to_string()]);
+    assert_eq!(state.cursor().last_seq, 2, "no seq leaves the cursor");
+    assert_ne!(
+        state.events_applied(),
+        before,
+        "an applied event without a seq still counts"
+    );
+
+    let after = state.events_applied();
+    update(&mut state, ev(2, "message.delta", json!({"text": "NO"})));
+    update(
+        &mut state,
+        ev_session("other-session", 3, "message.delta", json!({"text": "NO"})),
+    );
+    assert_eq!(
+        state.events_applied(),
+        after,
+        "a repeat and another session's event are dropped and do not count"
+    );
+    update(&mut state, ev(3, "message.delta", json!({"text": "."})));
+    assert_ne!(state.events_applied(), after);
+}
+
+#[test]
+fn a_fallback_line_repeating_the_warning_before_it_is_committed_once() {
+    let line = "Provider unavailable; switching to backup-model.";
+    for (first, second) in [("warn", "fallback"), ("fallback", "warn")] {
+        let (state, _) = run(vec![
+            ev(1, "message.start", json!({})),
+            status(2, first, line),
+            status(3, second, line),
+        ]);
+        assert_eq!(
+            notices(&state).len(),
+            1,
+            "{first} then {second} with the same text draws one line"
+        );
+        assert_eq!(
+            state.step(),
+            Some(TurnStep::Status(line.to_owned())),
+            "the fallback line still names the step"
+        );
+    }
 }

@@ -1,7 +1,8 @@
 //! Field-by-field usage merge. Absent and null leave the stored value. Zero is a reading.
 //! A top-level counter fills a field only while that field is still empty, and only for the
 //! four names the nested view does not always carry: `cache_read`, `cache_write`,
-//! `compressions` and `context_max`.
+//! `compressions` and `context_max`. The top-level `last_turn_tokens` is the one per-turn
+//! figure: the nested view has none, so each frame that carries it replaces it.
 
 use serde_json::Value;
 
@@ -64,6 +65,9 @@ pub fn merge_usage(usage: &mut Usage, payload: &Value, include_top_level: bool) 
     alias!(cache_read, "cache_read_tokens");
     alias!(cache_write, "cache_write_tokens");
     alias!(compressions, "compression_count");
+    if include_top_level && let Some(value) = payload["last_turn_tokens"].as_i64() {
+        usage.last_turn_tokens = Some(value);
+    }
     if include_top_level && usage.model.is_none() {
         usage.model = payload["model"]
             .as_str()

@@ -297,6 +297,8 @@ struct Ctx<'a> {
     width: usize,
     hint: Option<String>,
     conversation: bool,
+    /// The call waits for an answer from the user: the attention style for its label.
+    waiting: Option<Style>,
 }
 
 impl Ctx<'_> {
@@ -555,16 +557,16 @@ fn header<'a>(
     let (glyph, mark, label, stat, tail, dim) = match &view.outcome {
         OutcomeView::Running => {
             let seconds = elapsed.map_or(0, |elapsed| elapsed.as_secs());
-            let label = if seconds >= 1 {
-                format!("running {seconds}s")
-            } else {
-                "running".to_owned()
+            let label = match ctx.waiting {
+                Some(attention) => ("waiting for you".to_owned(), attention),
+                None if seconds >= 1 => (format!("running {seconds}s"), theme.meta),
+                None => ("running".to_owned(), theme.meta),
             };
             let tail = view.progress.as_deref().map(limit).into_iter().collect();
             (
                 theme.glyph_running,
                 Some(('\u{2026}', theme.glyph_running)),
-                Some((label, theme.meta)),
+                Some(label),
                 None,
                 tail,
                 false,
@@ -1112,7 +1114,7 @@ fn full_lines(
 /// Rows for one tool cell. Issue 221.
 #[must_use]
 pub fn tool_lines(cell: &ToolCell, options: &ToolRenderOptions) -> Vec<Line<'static>> {
-    tool_lines_with_layout(cell, options, false, None)
+    tool_lines_with_layout(cell, options, false, None, None)
 }
 
 fn tool_lines_with_layout(
@@ -1120,6 +1122,7 @@ fn tool_lines_with_layout(
     options: &ToolRenderOptions,
     conversation: bool,
     home: Option<&Path>,
+    waiting: Option<Style>,
 ) -> Vec<Line<'static>> {
     let indent = usize::from(conversation && options.width >= 12);
     let width = usize::from(options.width).saturating_sub(indent).max(1);
@@ -1137,6 +1140,7 @@ fn tool_lines_with_layout(
         width,
         hint: options.expand_hint.clone(),
         conversation,
+        waiting,
     };
     let mut lines = match options.detail {
         Detail::Compact => {
@@ -1167,6 +1171,9 @@ pub struct ToolCellLines {
     home: Option<PathBuf>,
     elapsed: HashMap<CellId, Duration>,
     conversation: bool,
+    /// Running cells that wait for an answer from the user, and the style of their label.
+    waiting: Vec<CellId>,
+    waiting_style: Style,
 }
 
 impl ToolCellLines {
@@ -1186,6 +1193,8 @@ impl ToolCellLines {
             home: None,
             elapsed: HashMap::new(),
             conversation: false,
+            waiting: Vec::new(),
+            waiting_style: Style::new(),
         }
     }
 
@@ -1198,10 +1207,17 @@ impl ToolCellLines {
     /// Copy elapsed times of running cells.
     pub fn set_clock(&mut self, clock: &ToolClock, now: Instant) {
         self.elapsed = clock
-            .first_seen
+            .timers
             .keys()
             .filter_map(|id| clock.elapsed(*id, now).map(|elapsed| (*id, elapsed)))
             .collect();
+    }
+
+    /// Mark the running cells that wait for an answer from the user. Their row reads `waiting
+    /// for you` in `style`, the attention colour, in place of their running time.
+    pub fn set_waiting(&mut self, waiting: &[CellId], style: Style) {
+        self.waiting = waiting.to_vec();
+        self.waiting_style = style;
     }
 
     /// Replace the more-lines phrase.
@@ -1223,13 +1239,42 @@ impl CellLines for ToolCellLines {
             expand_hint: self.options.expand_hint.clone(),
             elapsed: self.elapsed.get(&tool.id).copied(),
         };
-        tool_lines_with_layout(tool, &options, self.conversation, self.home.as_deref())
+        let waiting = self
+            .waiting
+            .contains(&tool.id)
+            .then_some(self.waiting_style);
+        tool_lines_with_layout(
+            tool,
+            &options,
+            self.conversation,
+            self.home.as_deref(),
+            waiting,
+        )
     }
 }
 
-/// When each running tool cell was first seen.
+/// When each running tool cell was first seen, and how long it has waited for the user.
 pub struct ToolClock {
-    first_seen: HashMap<CellId, Instant>,
+    timers: HashMap<CellId, Timer>,
+}
+
+/// One running cell's timer. Time spent waiting for an answer does not count.
+#[derive(Clone, Copy, Debug)]
+struct Timer {
+    first_seen: Instant,
+    /// Finished waits.
+    held: Duration,
+    /// The wait in progress, if the cell waits now.
+    waiting_since: Option<Instant>,
+}
+
+impl Timer {
+    fn running(&self, now: Instant) -> Duration {
+        self.waiting_since
+            .unwrap_or(now)
+            .saturating_duration_since(self.first_seen)
+            .saturating_sub(self.held)
+    }
 }
 
 impl ToolClock {
@@ -1237,7 +1282,7 @@ impl ToolClock {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            first_seen: HashMap::new(),
+            timers: HashMap::new(),
         }
     }
 
@@ -1250,28 +1295,46 @@ impl ToolClock {
                 _ => None,
             })
             .collect();
-        self.first_seen.retain(|id, _| running.contains(id));
+        self.timers.retain(|id, _| running.contains(id));
         for id in running {
-            self.first_seen.entry(id).or_insert(now);
+            self.timers.entry(id).or_insert(Timer {
+                first_seen: now,
+                held: Duration::ZERO,
+                waiting_since: None,
+            });
         }
     }
 
-    /// How long one running cell has been on screen.
-    #[must_use]
-    pub fn elapsed(&self, id: CellId, now: Instant) -> Option<Duration> {
-        self.first_seen
-            .get(&id)
-            .map(|first| now.saturating_duration_since(*first))
+    /// Stop the timers of the cells waiting for an answer, and restart the others where they
+    /// stopped.
+    pub fn set_waiting(&mut self, waiting: &[CellId], now: Instant) {
+        for (id, timer) in &mut self.timers {
+            match (waiting.contains(id), timer.waiting_since) {
+                (true, None) => timer.waiting_since = Some(now),
+                (false, Some(since)) => {
+                    timer.held += now.saturating_duration_since(since);
+                    timer.waiting_since = None;
+                }
+                _ => {}
+            }
+        }
     }
 
-    /// The next whole second of any running cell, or nothing when none run.
+    /// How long one running cell has been on screen, less its waits for an answer.
+    #[must_use]
+    pub fn elapsed(&self, id: CellId, now: Instant) -> Option<Duration> {
+        self.timers.get(&id).map(|timer| timer.running(now))
+    }
+
+    /// The next whole second of any running cell that is not waiting, or nothing when none.
     #[must_use]
     pub fn next_tick(&self, now: Instant) -> Option<Instant> {
-        self.first_seen
+        self.timers
             .values()
-            .map(|first| {
-                let seconds = now.saturating_duration_since(*first).as_secs();
-                *first + Duration::from_secs(seconds + 1)
+            .filter(|timer| timer.waiting_since.is_none())
+            .map(|timer| {
+                let running = timer.running(now);
+                now + Duration::from_secs(running.as_secs() + 1).saturating_sub(running)
             })
             .min()
     }

@@ -6112,6 +6112,11 @@ impl<W: io::Write> Screen for TuiScreen<W> {
         let turn_elapsed = self
             .activity
             .turn(turn_running, view.now_ms, Instant::now());
+        // The count of applied session events moves for each one, including events without a
+        // seq, which leave the replay cursor where it was.
+        let quiet_ms = view
+            .state
+            .and_then(|state| self.activity.quiet(state.events_applied(), view.now_ms));
         // Record turn completion before workspace transitions or overlay early returns so
         // queued scrollback chunks preserve each turn's real exit code.
         if let Some(state) = view.state {
@@ -6515,6 +6520,22 @@ impl<W: io::Write> Screen for TuiScreen<W> {
             view.state.map(|state| state.cells()).unwrap_or_default(),
             now,
         );
+        // A running tool blocked on a question for the user stops its timer and says so. A sudo,
+        // secret or vault request lives in the application, not in the session's cells.
+        let masked_prompt_open = view.masked.iter().any(|request| {
+            request
+                .session_id
+                .as_deref()
+                .is_none_or(|id| Some(id) == view.session_id)
+        });
+        let waiting = view
+            .state
+            .map(|state| state.tools_waiting_for_you(masked_prompt_open))
+            .unwrap_or_default();
+        let attention = self.theme.status.style(Tone::Attention);
+        self.clock.set_waiting(&waiting, now);
+        self.cells.set_waiting(&waiting, attention);
+        self.in_force.cells.set_waiting(&waiting, attention);
         self.cells.set_clock(&self.clock, now);
         self.in_force.cells.set_clock(&self.clock, now);
         self.reasoning_clock.observe(
@@ -6851,12 +6872,20 @@ impl<W: io::Write> Screen for TuiScreen<W> {
             operation,
             style: &activity_style,
         });
+        let step = view.state.and_then(|state| state.step());
+        let step_text = step.as_ref().map(talaria_tui::activity::step_label);
+        let turn_tokens = view
+            .state
+            .and_then(|state| state.usage().last_turn_tokens)
+            .and_then(|tokens| u64::try_from(tokens).ok());
         let activity = turn_elapsed
             .filter(|_| session_activity.is_none())
             .filter(|_| prompts.is_none() && view.compacting_line.is_none())
             .map(|elapsed_ms| ActivityLine {
-                activity: view.state.and_then(|state| state.activity()),
+                activity: step_text.as_deref(),
                 elapsed_ms,
+                tokens: turn_tokens,
+                quiet_ms,
                 interrupt: interrupt_key.as_deref(),
                 interrupt_armed: view.interrupt_armed,
                 style: &activity_style,
@@ -11233,6 +11262,53 @@ mod tests {
             .chunks(usize::from(buffer.area.width))
             .map(|row| row.iter().map(|cell| cell.symbol()).collect())
             .collect()
+    }
+
+    #[test]
+    fn the_quiet_cue_clears_for_an_event_without_a_seq_but_not_for_a_repeat() {
+        use talaria_core::session::{Event, SessionId, update as reduce_session};
+        // The running-turn fixture is at seq 6, generation 2.
+        let delta = |seq: Option<u64>, text: &str| {
+            let mut raw = json!({
+                "session_id": "local-session-1",
+                "replay_epoch": "epoch-1",
+                "execution_generation": 2,
+                "type": "message.delta",
+                "payload": {"text": text},
+            });
+            if let Some(seq) = seq {
+                raw["seq"] = json!(seq);
+            }
+            Event::Session {
+                session_id: SessionId::new("local-session-1"),
+                frame: hermes_contract::events::EventFrame::from_params(&raw).expect("frame"),
+                raw,
+            }
+        };
+        let mut state = running_with_queue();
+        let home = tempfile::tempdir().unwrap();
+        let mut screen = test_screen(Vec::new(), &home, KeyMap::defaults());
+        state.now_ms = 1_000;
+        let _ = draw_rows(&mut screen, &state);
+        state.now_ms = 32_000;
+
+        let session = &mut state.opened.as_mut().unwrap().state;
+        reduce_session(session, delta(Some(3), "a repeat"));
+        let text = draw_rows(&mut screen, &state).join("\n");
+        assert!(
+            text.contains("quiet 31s"),
+            "a repeat the cursor drops is not news: {text}"
+        );
+
+        let session = &mut state.opened.as_mut().unwrap().state;
+        reduce_session(session, delta(None, "Here is"));
+        assert_eq!(session.cursor().last_seq, 6, "no seq leaves the cursor");
+        let text = draw_rows(&mut screen, &state).join("\n");
+        assert!(text.contains("Here is"), "{text}");
+        assert!(
+            !text.contains("quiet"),
+            "applied reply text is news: {text}"
+        );
     }
 
     #[test]

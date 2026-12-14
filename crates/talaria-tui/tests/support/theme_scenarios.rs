@@ -491,6 +491,8 @@ fn inline_scenarios(result: &mut Vec<Fixture>, resolved: &ThemeFileResolution) {
     let activity = talaria_tui::activity::ActivityLine {
         activity: Some("Reviewing the changes"),
         elapsed_ms: 1200,
+        tokens: None,
+        quiet_ms: None,
         interrupt: Some("Esc"),
         interrupt_armed: false,
         style: &activity_style,

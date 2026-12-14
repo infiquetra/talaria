@@ -1037,3 +1037,73 @@ fn full_detail_and_no_color_render_provenance_cleanly() {
         "NO_COLOR strips all color fields"
     );
 }
+
+#[test]
+fn a_running_tool_with_an_open_prompt_waits_for_you_and_its_timer_stops() {
+    let start = Instant::now();
+    let at = |seconds| start + Duration::from_secs(seconds);
+    let tool = cell("terminal", ToolStatus::Running);
+    let shown = Cell::Tool(tool.clone());
+    let attention = ratatui::style::Style::new()
+        .fg(Color::Yellow)
+        .add_modifier(Modifier::BOLD);
+    let mut clock = ToolClock::new();
+    let mut render = ToolCellLines::new(Box::new(PlainCellLines), options(80)).in_conversation();
+    clock.observe(std::slice::from_ref(&shown), start);
+    render.set_clock(&clock, at(5));
+    assert!(row(&render.lines(&shown, 80)[0]).contains("running 5s"));
+
+    // An approval opens at 5 seconds and waits 20 seconds for an answer.
+    clock.set_waiting(&[tool.id], at(5));
+    render.set_waiting(&[tool.id], attention);
+    render.set_clock(&clock, at(25));
+    let lines = render.lines(&shown, 80);
+    let header = row(&lines[0]);
+    assert!(header.contains("waiting for you"), "{header}");
+    assert!(!header.contains("running"), "{header}");
+    let label = lines[0]
+        .spans
+        .iter()
+        .find(|span| span.content.contains("waiting for you"))
+        .expect("the waiting label is one span");
+    assert_eq!(label.style.fg, Some(Color::Yellow), "the attention colour");
+    assert_eq!(
+        clock.next_tick(at(25)),
+        None,
+        "a stopped timer wakes nothing"
+    );
+
+    // Answered: the timer goes on from where it stopped.
+    clock.set_waiting(&[], at(25));
+    render.set_waiting(&[], attention);
+    render.set_clock(&clock, at(27));
+    let header = row(&render.lines(&shown, 80)[0]);
+    assert!(header.contains("running 7s"), "{header}");
+    assert_eq!(
+        clock.next_tick(at(27) + Duration::from_millis(200)),
+        Some(at(28))
+    );
+}
+
+#[test]
+fn only_the_named_running_tool_waits() {
+    let start = Instant::now();
+    let mut first = cell("terminal", ToolStatus::Running);
+    first.id = CellId::new(1);
+    let mut second = cell("read_file", ToolStatus::Running);
+    second.id = CellId::new(2);
+    let cells = [Cell::Tool(first.clone()), Cell::Tool(second.clone())];
+    let mut clock = ToolClock::new();
+    let mut render = ToolCellLines::new(Box::new(PlainCellLines), options(80));
+    clock.observe(&cells, start);
+    clock.set_waiting(&[first.id], start + Duration::from_secs(1));
+    render.set_waiting(&[first.id], ratatui::style::Style::new().fg(Color::Yellow));
+    render.set_clock(&clock, start + Duration::from_secs(4));
+    assert!(row(&render.lines(&cells[0], 80)[0]).contains("waiting for you"));
+    assert!(row(&render.lines(&cells[1], 80)[0]).contains("running 4s"));
+    assert_eq!(
+        clock.next_tick(start + Duration::from_millis(4_200)),
+        Some(start + Duration::from_secs(5)),
+        "the other tool still ticks"
+    );
+}
