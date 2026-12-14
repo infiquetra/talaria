@@ -382,8 +382,8 @@ impl ActivityClock {
 
     /// How long no session event has arrived while the turn runs, at `now_ms`.
     ///
-    /// `marker` is any value that changes when a session event is applied, such as the replay
-    /// cursor's last sequence number. A new turn counts from its first frame. Call it after
+    /// `marker` is any value that changes when a session event is applied, such as the session's
+    /// count of applied events. A new turn counts from its first frame. Call it after
     /// [`Self::turn`] in each frame.
     pub fn quiet(&mut self, marker: u64, now_ms: u64) -> Option<u64> {
         self.started?;

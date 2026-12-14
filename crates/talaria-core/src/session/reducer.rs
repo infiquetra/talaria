@@ -44,6 +44,7 @@ pub fn update(state: &mut SessionState, event: Event) -> Vec<Effect> {
                 }
                 state.cursor.last_seq = seq;
             }
+            state.events_applied = state.events_applied.wrapping_add(1);
             match &frame.notification {
                 Notification::ConnectionRequest(payload) => {
                     connection_card(state, payload.clone().into(), false);
@@ -736,7 +737,8 @@ fn session(
 const STEP_MAX_CHARS: usize = 200;
 
 /// A `lifecycle` or `fallback` line names the running turn's step. A `warn` or `fallback` line is
-/// also drawn in the conversation as one notice, unless the notice just before it says the same.
+/// also drawn in the conversation as one notice, unless the status notice just before it has the
+/// same text: a warning and a fallback line saying the same thing read as one line.
 fn status_line(state: &mut SessionState, note: &StatusNote) {
     if matches!(note.kind.as_str(), "lifecycle" | "fallback")
         && state.turn == TurnState::Running
@@ -751,7 +753,8 @@ fn status_line(state: &mut SessionState, note: &StatusNote) {
     };
     let text = note.text.trim();
     let repeat = matches!(state.cells.last(),
-        Some(Cell::Notice(last)) if last.kind == kind && last.text == text);
+        Some(Cell::Notice(last))
+            if matches!(last.kind, NoticeKind::Warning | NoticeKind::System) && last.text == text);
     if !text.is_empty() && !repeat {
         state.notice(kind, text.to_owned(), None);
     }

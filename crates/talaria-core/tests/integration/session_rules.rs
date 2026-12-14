@@ -3500,3 +3500,94 @@ fn running_tools_wait_for_you_while_a_prompt_is_open() {
     ]);
     assert!(state.tools_waiting_for_you(false).is_empty());
 }
+
+#[test]
+fn an_approval_naming_no_running_tool_holds_none_of_them() {
+    let mut request = approval_request("p1", 1, &["once", "deny"]);
+    request["tool_name"] = json!("write_file");
+    let (state, _) = run(vec![
+        ev(1, "message.start", json!({})),
+        tool_start(2, "t1", "terminal"),
+        tool_start(3, "t2", "read_file"),
+        ev(4, "approval.request", request),
+    ]);
+    assert!(
+        state.tools_waiting_for_you(false).is_empty(),
+        "the approval is for a tool that is not running, so the running ones keep their timers"
+    );
+    let ids: Vec<_> = tools(&state).iter().map(|tool| tool.id).collect();
+    assert_eq!(
+        state.tools_waiting_for_you(true),
+        ids,
+        "a sudo or secret prompt for the session still holds every running tool"
+    );
+
+    // An approval that names no tool still holds every running tool.
+    let (state, _) = run(vec![
+        ev(1, "message.start", json!({})),
+        tool_start(2, "t1", "terminal"),
+        tool_start(3, "t2", "read_file"),
+        ev(
+            4,
+            "approval.request",
+            approval_request("p1", 1, &["once", "deny"]),
+        ),
+    ]);
+    assert_eq!(state.tools_waiting_for_you(false), ids);
+}
+
+#[test]
+fn every_applied_event_moves_the_event_count_and_a_dropped_one_does_not() {
+    let (mut state, _) = run(vec![
+        ev(1, "message.start", json!({})),
+        ev(2, "message.delta", json!({"text": "Here"})),
+    ]);
+    let before = state.events_applied();
+    update(
+        &mut state,
+        events::ev_noseq("message.delta", json!({"text": " is"})),
+    );
+    assert_eq!(assistant_text(&state), vec!["Here is".to_string()]);
+    assert_eq!(state.cursor().last_seq, 2, "no seq leaves the cursor");
+    assert_ne!(
+        state.events_applied(),
+        before,
+        "an applied event without a seq still counts"
+    );
+
+    let after = state.events_applied();
+    update(&mut state, ev(2, "message.delta", json!({"text": "NO"})));
+    update(
+        &mut state,
+        ev_session("other-session", 3, "message.delta", json!({"text": "NO"})),
+    );
+    assert_eq!(
+        state.events_applied(),
+        after,
+        "a repeat and another session's event are dropped and do not count"
+    );
+    update(&mut state, ev(3, "message.delta", json!({"text": "."})));
+    assert_ne!(state.events_applied(), after);
+}
+
+#[test]
+fn a_fallback_line_repeating_the_warning_before_it_is_committed_once() {
+    let line = "Provider unavailable; switching to backup-model.";
+    for (first, second) in [("warn", "fallback"), ("fallback", "warn")] {
+        let (state, _) = run(vec![
+            ev(1, "message.start", json!({})),
+            status(2, first, line),
+            status(3, second, line),
+        ]);
+        assert_eq!(
+            notices(&state).len(),
+            1,
+            "{first} then {second} with the same text draws one line"
+        );
+        assert_eq!(
+            state.step(),
+            Some(TurnStep::Status(line.to_owned())),
+            "the fallback line still names the step"
+        );
+    }
+}

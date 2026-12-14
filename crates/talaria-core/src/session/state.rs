@@ -197,6 +197,8 @@ pub struct SessionState {
     pub(crate) usage: Usage,
     pub(crate) todo: Option<TodoState>,
     pub(crate) cursor: ReplayCursor,
+    /// Session events applied, with or without a `seq`. Wraps rather than overflows.
+    pub(crate) events_applied: u64,
     pub(crate) execution_generation: Option<i64>,
     pub(crate) subscription_id: Option<String>,
     pub(crate) stored_session_id: Option<String>,
@@ -292,6 +294,7 @@ impl SessionState {
                 replay_epoch: None,
                 last_seq: 0,
             },
+            events_applied: 0,
             execution_generation: None,
             subscription_id: None,
             stored_session_id: None,
@@ -511,8 +514,9 @@ impl SessionState {
     ///
     /// A question is an open approval or clarify prompt of this session, or, when
     /// `masked_prompt_open`, a sudo, secret or vault prompt the application holds for it. Hermes
-    /// names no tool call, so every running tool waits, narrowed to the tool an approval names
-    /// when one of the running tools has that name.
+    /// names no tool call, so a clarify prompt, a masked prompt or an approval without a tool
+    /// name holds every running tool. An approval that names a tool holds only running tools of
+    /// that name, which may be none.
     pub fn tools_waiting_for_you(&self, masked_prompt_open: bool) -> Vec<CellId> {
         let mut every = masked_prompt_open;
         let mut named: Vec<&str> = Vec::new();
@@ -525,16 +529,7 @@ impl SessionState {
                 None => every = true,
             }
         }
-        let running: Vec<&ToolCell> = self.running_tools().collect();
-        if !named.is_empty()
-            && !running
-                .iter()
-                .any(|tool| named.contains(&tool.name.as_str()))
-        {
-            every = true;
-        }
-        running
-            .into_iter()
+        self.running_tools()
             .filter(|tool| every || named.contains(&tool.name.as_str()))
             .map(|tool| tool.id)
             .collect()
@@ -628,6 +623,13 @@ impl SessionState {
     /// Epoch and last applied seq.
     pub fn cursor(&self) -> ReplayCursor {
         self.cursor.clone()
+    }
+
+    /// How many session events this state has applied. It moves for every event the reducer
+    /// takes, with or without a `seq`, and stays put for a repeat, a replay gap or another
+    /// session's event. Only change is meaningful: the count wraps.
+    pub fn events_applied(&self) -> u64 {
+        self.events_applied
     }
 
     /// Generation of the current or latest turn, from `message.start` or the snapshot.

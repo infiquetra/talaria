@@ -6112,11 +6112,11 @@ impl<W: io::Write> Screen for TuiScreen<W> {
         let turn_elapsed = self
             .activity
             .turn(turn_running, view.now_ms, Instant::now());
-        // Every applied session event moves the replay cursor, so its sequence number marks the
-        // latest one for the working row's quiet time.
+        // The count of applied session events moves for each one, including events without a
+        // seq, which leave the replay cursor where it was.
         let quiet_ms = view
             .state
-            .and_then(|state| self.activity.quiet(state.cursor().last_seq, view.now_ms));
+            .and_then(|state| self.activity.quiet(state.events_applied(), view.now_ms));
         // Record turn completion before workspace transitions or overlay early returns so
         // queued scrollback chunks preserve each turn's real exit code.
         if let Some(state) = view.state {
@@ -11261,6 +11261,53 @@ mod tests {
             .chunks(usize::from(buffer.area.width))
             .map(|row| row.iter().map(|cell| cell.symbol()).collect())
             .collect()
+    }
+
+    #[test]
+    fn the_quiet_cue_clears_for_an_event_without_a_seq_but_not_for_a_repeat() {
+        use talaria_core::session::{Event, SessionId, update as reduce_session};
+        // The running-turn fixture is at seq 6, generation 2.
+        let delta = |seq: Option<u64>, text: &str| {
+            let mut raw = json!({
+                "session_id": "local-session-1",
+                "replay_epoch": "epoch-1",
+                "execution_generation": 2,
+                "type": "message.delta",
+                "payload": {"text": text},
+            });
+            if let Some(seq) = seq {
+                raw["seq"] = json!(seq);
+            }
+            Event::Session {
+                session_id: SessionId::new("local-session-1"),
+                frame: hermes_contract::events::EventFrame::from_params(&raw).expect("frame"),
+                raw,
+            }
+        };
+        let mut state = running_with_queue();
+        let home = tempfile::tempdir().unwrap();
+        let mut screen = test_screen(Vec::new(), &home, KeyMap::defaults());
+        state.now_ms = 1_000;
+        let _ = draw_rows(&mut screen, &state);
+        state.now_ms = 32_000;
+
+        let session = &mut state.opened.as_mut().unwrap().state;
+        reduce_session(session, delta(Some(3), "a repeat"));
+        let text = draw_rows(&mut screen, &state).join("\n");
+        assert!(
+            text.contains("quiet 31s"),
+            "a repeat the cursor drops is not news: {text}"
+        );
+
+        let session = &mut state.opened.as_mut().unwrap().state;
+        reduce_session(session, delta(None, "Here is"));
+        assert_eq!(session.cursor().last_seq, 6, "no seq leaves the cursor");
+        let text = draw_rows(&mut screen, &state).join("\n");
+        assert!(text.contains("Here is"), "{text}");
+        assert!(
+            !text.contains("quiet"),
+            "applied reply text is news: {text}"
+        );
     }
 
     #[test]
