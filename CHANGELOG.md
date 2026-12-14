@@ -10,6 +10,36 @@ with the usual caveat that a `0.x` line may break anything between releases.
 
 ## [Unreleased]
 
+## [0.9.8] - 2026-12-14
+
+See the [release notes](https://github.com/infiquetra/talaria/blob/v0.9.8/docs/release-notes/v0.9.8.md).
+
+### Added
+
+- Run `talaria update` to check for new releases and install verified archives with checksum, attestation and staged version verification, or delegate Homebrew upgrades cleanly (#935, #946).
+- Run `talaria config check` for a read-only local settings check. Broken configuration files fail safely with recovery guidance instead of aborting startup (#844, #937).
+- Review and remove saved approval rules from `/permissions rules` with recheck-before-write protection and read-back verification (#842, #941).
+- Run `talaria flight report` to preview and save a scrubbed local bug report bundle (#879, #947).
+- Search and page Hermes sessions directly in the session picker (#861, #940).
+- Triage waiting background fleet requests oldest first with fresh-input guards (#881, #945) and open the fleet list with `Alt+L` showing the attention key (#858, #950).
+- Identify CLI JSON report formats consistently and document command exit codes (#877, #951).
+- Document the Hermes v1.0.0 remote listener study (#900, #936).
+
+### Changed
+
+- Keep `Up` reserved for composer history and move queue selection to `Alt+Up` and steering to `Alt+K`, with visible active keys, history position and Enter feedback (#872, #939).
+- Stopping the foreground turn holds queued prompts safely across compatible gateways and shows how to resume held prompts (#873, #944).
+- Fit prompt hints, slash commands and model details to narrow panes at grapheme boundaries (#874, #938).
+- Expand `talaria doctor` to check model readiness, MCP servers and local settings, including offline recovery and flight mode status (#876, #942).
+- Offer focused recovery keys for failed turns and record five distinct error kinds (#848, #943).
+- Show switch progress and summarize branch history when branching or forking sessions (#865, #948).
+- Show compact tool receipts with call-time relative paths and one-line refusal reasons (#850, #949).
+- Align live smoke queue and doctor checks and wait for process readiness (#952).
+
+### Removed
+
+- None.
+
 ## [0.9.7] - 2026-12-12
 
 See the [release notes](https://github.com/infiquetra/talaria/blob/v0.9.7/docs/release-notes/v0.9.7.md).
@@ -969,7 +999,8 @@ Install from a release tag. The name `talaria` on PyPI belongs to an unrelated
 content management system whose last upload was 2010-06-19, so
 `uv tool install talaria` gets you that project rather than this one.
 
-[Unreleased]: https://github.com/infiquetra/talaria/compare/v0.9.7...HEAD
+[Unreleased]: https://github.com/infiquetra/talaria/compare/v0.9.8...HEAD
+[0.9.8]: https://github.com/infiquetra/talaria/releases/tag/v0.9.8
 [0.9.7]: https://github.com/infiquetra/talaria/releases/tag/v0.9.7
 [0.9.5]: https://github.com/infiquetra/talaria/releases/tag/v0.9.5
 [0.9.4]: https://github.com/infiquetra/talaria/releases/tag/v0.9.4
