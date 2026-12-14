@@ -17216,7 +17216,11 @@ struct Executor {
 }
 
 enum ModelFileJob {
-    Save(Arc<crate::models::ModelService>, SavedModels),
+    Save(
+        Arc<crate::models::ModelService>,
+        SavedModels,
+        Vec<talaria_core::models::SavedChange>,
+    ),
     Flush(tokio::sync::oneshot::Sender<bool>),
 }
 
@@ -17315,8 +17319,10 @@ impl Executor {
             let mut failed = false;
             while let Some(job) = files.recv().await {
                 match job {
-                    ModelFileJob::Save(service, saved) => {
-                        let inputs = service.execute(ModelsEffect::SaveFile(saved)).await;
+                    ModelFileJob::Save(service, saved, changes) => {
+                        let inputs = service
+                            .execute(ModelsEffect::SaveFile(saved, changes))
+                            .await;
                         failed = inputs
                             .iter()
                             .any(|input| matches!(input, ModelsInput::FileFailed { .. }));
@@ -19516,11 +19522,11 @@ fn apply<S: Screen>(
                         refusal: false,
                     })]);
                 }
-                ModelsEffect::SaveFile(saved) => {
+                ModelsEffect::SaveFile(saved, changes) => {
                     if let Some(service) = state.model_service.clone() {
                         let _ = executor
                             .model_files
-                            .send(ModelFileJob::Save(service, saved));
+                            .send(ModelFileJob::Save(service, saved, changes));
                     }
                 }
                 ModelsEffect::LoadOptions {

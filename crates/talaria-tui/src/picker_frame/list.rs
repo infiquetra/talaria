@@ -59,6 +59,8 @@ struct Cells {
     effort: String,
     /// The badge when the row has one, then its tags.
     tags: Vec<String>,
+    /// Whether the first of `tags` is the row's badge.
+    badge: bool,
 }
 
 impl Cells {
@@ -75,6 +77,7 @@ impl Cells {
                 .filter(|tag| !tag.is_empty())
                 .map(clean)
                 .collect(),
+            badge: row.badges.first().is_some_and(|badge| !badge.is_empty()),
         }
     }
 
@@ -283,7 +286,13 @@ pub(super) fn draw(
                 }
                 place(area.width.saturating_sub(tags_width(fitted.tags)), tags);
             }
-        } else if let Some(badge) = cells.tags.first() {
+        } else if let Some(badge) = cells
+            .tags
+            .first()
+            .filter(|tag| cells.badge || name_end + GAP + width(tag) <= area.width)
+        {
+            // A badge says what Enter will do, so a long name is shortened to keep it. A tag
+            // is extra, so it shows only beside the whole name.
             let badge_text = cut(badge, area.width / 2);
             let badge_width = width(&badge_text);
             let label = cut(

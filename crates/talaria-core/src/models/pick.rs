@@ -2,7 +2,7 @@
 
 use super::browse::{self, RouteFacts, RowFacts};
 use super::picker::*;
-use super::saved::SavedModels;
+use super::saved::{SavedChange, SavedModels};
 use super::text::*;
 use super::{BrowseCounts, BrowseView, Catalog, CatalogKind, DisplayZone, Effort, ListScope};
 use crate::mutation::{Confirmation, Fences, MutationLedger, MutationOutcome, MutationRequest};
@@ -52,6 +52,9 @@ struct Session {
     confirmation: Option<PendingConfirmation>,
     deferred: Option<Option<String>>,
     pending_save: Option<Pick>,
+    /// A model switch Hermes accepted whose route is not settled yet: one held until the turn
+    /// ends, or one whose provider no reply has named.
+    pending_recent: Option<Pick>,
     uncertain: bool,
     readback_model: bool,
     readback_effort: bool,
@@ -703,18 +706,18 @@ impl ModelsState {
             picker.counts = result.counts;
         }
         let selection = if let Some(key) = previous {
-            let same = picker.rows.iter().position(|row| {
-                row.key
-                    .as_ref()
-                    .is_some_and(|other| browse::same_route(&key, other))
-            });
-            same.or_else(|| {
-                picker.rows.iter().position(|row| {
-                    row.key
-                        .as_ref()
-                        .is_some_and(|other| key.heading_and_child(other))
-                })
-            })
+            let find = |matches: &dyn Fn(&RowKey) -> bool| {
+                picker
+                    .rows
+                    .iter()
+                    .position(|row| row.key.as_ref().is_some_and(matches))
+            };
+            // The same row first, then the same model in another group: a search hides the
+            // Recent group, and the selection follows the model to its provider.
+            find(&|other| *other == key)
+                .or_else(|| find(&|other| browse::same_route(&key, other)))
+                .or_else(|| find(&|other| key.route().is_some() && key.route() == other.route()))
+                .or_else(|| find(&|other| key.heading_and_child(other)))
         } else {
             picker
                 .facts
@@ -994,20 +997,18 @@ impl ModelsState {
                         | RowKey::Favourite { provider, model }
                         | RowKey::Recent { provider, model },
                     ) = picker.rows[index].key.as_ref()
-                    && let Ok(saved) = &mut self.saved
+                    && let Ok(saved) = &self.saved
                 {
-                    let key = format!("{provider}::{model}");
-                    let count = saved.favourites.len();
-                    saved.favourites.retain(|favourite| *favourite != key);
-                    if saved.favourites.len() == count {
-                        saved.favourites.push(key);
-                    } else if picker.list_scope == ListScope::Starred {
+                    let route = format!("{provider}::{model}");
+                    let starred = !saved.favourites.contains(&route);
+                    if !starred && picker.list_scope == ListScope::Starred {
                         picker.move_selection(PickerKey::Down, self.list_height);
                         if picker.selected == Some(index) {
                             picker.move_selection(PickerKey::Up, self.list_height);
                         }
                     }
-                    effects.push(ModelsEffect::SaveFile(saved.clone()));
+                    let from = effects.len();
+                    self.save_change(SavedChange::Favourite { route, starred }, from, effects);
                 }
             }
             PickerKey::Enter => {
@@ -1151,6 +1152,8 @@ impl ModelsState {
         session.confirmation = None;
         session.deferred = None;
         session.pending_save = None;
+        // A newer choice replaces one that was still waiting to be settled.
+        session.pending_recent = None;
         match self
             .ledger
             .build(sid, &pick.operation, pick.payload.clone(), true)
@@ -1248,18 +1251,22 @@ impl ModelsState {
                     ));
                     self.sessions.entry(sid.clone()).or_default().effort = level;
                 }
-                let recorded = self.remember_switch(&active.pick, receipt);
                 let before = effects.len();
                 self.save_pick(&sid, &active.pick, Some(receipt), effects);
-                if recorded {
-                    self.save_recent(before, effects);
+                if active.pick.operation == "model"
+                    && !self.remember_switch(&active.pick, receipt, before, effects)
+                {
+                    // No reply has named the provider yet; `session.updated` will.
+                    self.sessions.entry(sid.clone()).or_default().pending_recent =
+                        Some(active.pick.clone());
                 }
             }
             MutationOutcome::Deferred(receipt) => {
-                // The person chose this route now, even though Hermes applies it at turn end.
-                let recorded = self.remember_switch(&active.pick, receipt);
-                let before = effects.len();
                 let session = self.sessions.entry(sid.clone()).or_default();
+                // Hermes can still refuse the switch at turn end, so it is recorded as recent
+                // only once `session.updated` reports it applied.
+                session.pending_recent =
+                    (active.pick.operation == "model").then(|| active.pick.clone());
                 session.deferred = Some(
                     session
                         .catalog
@@ -1284,9 +1291,6 @@ impl ModelsState {
                     session.pending_save = Some(active.pick.clone());
                 } else {
                     self.save_pick(&sid, &active.pick, Some(receipt), effects);
-                }
-                if recorded {
-                    self.save_recent(before, effects);
                 }
             }
             MutationOutcome::NeedsConfirmation(confirmation) => {
@@ -1426,29 +1430,55 @@ impl ModelsState {
         };
         effects.push(notice(sid, level, text));
     }
-    /// Put a model switch Hermes accepted at the front of the profile's recent list. A switch
-    /// whose provider neither the request nor the receipt names is left out.
-    fn remember_switch(&mut self, pick: &Pick, receipt: &Value) -> bool {
+    /// Put a model switch Hermes applied at the front of the profile's recent list. Returns
+    /// false when neither the reply nor the request names both the model and its provider.
+    fn remember_switch(
+        &mut self,
+        pick: &Pick,
+        reply: &Value,
+        from: usize,
+        effects: &mut Vec<ModelsEffect>,
+    ) -> bool {
         let field = |key: &str| {
-            receipt
+            reply
                 .get(key)
                 .and_then(Value::as_str)
                 .or_else(|| pick.payload.get(key).and_then(Value::as_str))
+                .filter(|text| !text.trim().is_empty())
         };
-        match (&mut self.saved, field("provider"), field("model")) {
-            (Ok(saved), Some(provider), Some(model)) if pick.operation == "model" => {
-                saved.record_recent(&pick.profile, provider, model)
-            }
-            _ => false,
-        }
+        let (Some(provider), Some(model)) = (field("provider"), field("model")) else {
+            return false;
+        };
+        // Sent even when this client already lists the route first: another client may have
+        // put a different route ahead of it in the file.
+        self.save_change(
+            SavedChange::Recent {
+                profile: pick.profile.clone(),
+                provider: provider.into(),
+                model: model.into(),
+            },
+            from,
+            effects,
+        );
+        true
     }
-    /// Write the recent list, unless a saved default wrote the same file after `from`.
-    fn save_recent(&self, from: usize, effects: &mut Vec<ModelsEffect>) {
-        let written = effects[from..]
-            .iter()
-            .any(|effect| matches!(effect, ModelsEffect::SaveFile(_)));
-        if !written && let Ok(saved) = &self.saved {
-            effects.push(ModelsEffect::SaveFile(saved.clone()));
+    /// Make a change to the saved choices and send it to the file, joining a write already
+    /// queued at or after `from` so one action writes once.
+    fn save_change(&mut self, change: SavedChange, from: usize, effects: &mut Vec<ModelsEffect>) {
+        let Ok(saved) = &mut self.saved else {
+            return;
+        };
+        saved.apply(&change);
+        let queued = effects[from..].iter_mut().find_map(|effect| match effect {
+            ModelsEffect::SaveFile(snapshot, changes) => Some((snapshot, changes)),
+            _ => None,
+        });
+        match queued {
+            Some((snapshot, changes)) => {
+                *snapshot = saved.clone();
+                changes.push(change);
+            }
+            None => effects.push(ModelsEffect::SaveFile(saved.clone(), vec![change])),
         }
     }
     fn save_pick(
@@ -1492,16 +1522,17 @@ impl ModelsState {
         if what.is_empty() {
             return;
         }
-        if let Ok(saved) = &mut self.saved {
-            let default = saved.defaults.entry(pick.profile.clone()).or_default();
-            if let Some((model, provider)) = model_pair {
-                default.model = Some(model);
-                default.provider = Some(provider);
-            }
-            if let Some(effort) = effort {
-                default.effort = effort;
-            }
-            effects.push(ModelsEffect::SaveFile(saved.clone()));
+        if self.saved.is_ok() {
+            let from = effects.len();
+            self.save_change(
+                SavedChange::Default {
+                    profile: pick.profile.clone(),
+                    route: model_pair,
+                    effort,
+                },
+                from,
+                effects,
+            );
             effects.push(notice(
                 sid,
                 NoticeLevel::Info,
@@ -1634,8 +1665,13 @@ impl ModelsState {
                 let session = self.sessions.entry(sid.into()).or_default();
                 session.deferred = None;
                 let pending = session.pending_save.take();
+                let chosen = session.pending_recent.take();
+                let from = effects.len();
                 if let Some(pick) = pending {
                     self.save_pick(sid, &pick, Some(body), effects);
+                }
+                if let Some(pick) = chosen {
+                    self.remember_switch(&pick, body, from, effects);
                 }
                 self.adopt_model(sid, body);
             }
@@ -1644,6 +1680,7 @@ impl ModelsState {
                 session.deferred = None;
                 session.confirmation = None;
                 session.pending_save = None;
+                session.pending_recent = None;
                 effects.push(notice(
                     sid,
                     NoticeLevel::Error,
@@ -1665,6 +1702,7 @@ impl ModelsState {
                 let session = self.sessions.entry(sid.into()).or_default();
                 session.deferred = None;
                 session.pending_save = None;
+                session.pending_recent = None;
                 if session.active.is_some() {
                     return;
                 }
@@ -1931,7 +1969,7 @@ mod tests {
         });
         assert!(second.iter().all(|effect| !matches!(
             effect,
-            ModelsEffect::Notice { .. } | ModelsEffect::SaveFile(_)
+            ModelsEffect::Notice { .. } | ModelsEffect::SaveFile(..)
         )));
     }
 

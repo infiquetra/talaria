@@ -130,6 +130,12 @@ fn corrected_records_match_the_code() {
             "the extra tags go first, then the effort summary, then the price",
         ),
         (&terminal, "a row keeps only the name and one badge or tag"),
+        (&terminal, "A tag is dropped before a name is shortened"),
+        (&terminal, "A switch counts once Hermes applies it"),
+        (
+            &terminal,
+            "is applied to the file's latest contents, so two Talaria\nwindows keep each other's",
+        ),
         (&terminal, "A `Recent` group leads the All view"),
         (
             &terminal,
@@ -199,6 +205,7 @@ fn corrected_records_match_the_code() {
         (&queued, "currently holds only"),
         (&queued, "`working`, `blocked`, `done`, `idle`"),
         (&queued, "### ~~Add Zellij"),
+        (&terminal, "A switch counts once Hermes accepts it"),
     ];
     for (text, needle) in absent {
         assert!(!text.contains(needle), "{needle}");

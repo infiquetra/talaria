@@ -1107,7 +1107,7 @@ mod independent {
                 e,
                 ModelsEffect::Mutate(_)
                     | ModelsEffect::SetEffort { .. }
-                    | ModelsEffect::SaveFile(_)
+                    | ModelsEffect::SaveFile(..)
                     | ModelsEffect::OpenProviders { .. }
             )));
             assert_eq!(drive::selected_key(&state), before);

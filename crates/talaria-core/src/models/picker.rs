@@ -4,7 +4,7 @@ use hermes_contract::schemas::ModelOptionsResult;
 use serde_json::Value;
 
 use super::effort::Effort;
-use super::saved::SavedModels;
+use super::saved::{SavedChange, SavedModels};
 use crate::mutation::{MutationOutcome, MutationRequest};
 
 /// Whether the change applies only here, or also to later Talaria sessions on this profile.
@@ -40,6 +40,16 @@ pub enum RowKey {
 }
 
 impl RowKey {
+    /// The provider and model of a row that switches to a model, whichever group it is in.
+    pub(super) fn route(&self) -> Option<(&str, &str)> {
+        match self {
+            Self::Model { provider, model }
+            | Self::Favourite { provider, model }
+            | Self::Recent { provider, model } => Some((provider, model)),
+            Self::Provider { .. } | Self::NotSetUp { .. } => None,
+        }
+    }
+
     /// A search can replace a provider heading with its matching model rows, or vice versa.
     pub(super) fn heading_and_child(&self, other: &Self) -> bool {
         use RowKey::{Favourite, Model, Provider};
@@ -185,7 +195,9 @@ pub enum ModelsEffect {
         session_id: String,
         level: Option<Effort>,
     },
-    SaveFile(SavedModels),
+    /// Write saved choices: the choices as this client now holds them, then the changes to
+    /// replay onto the file's latest contents.
+    SaveFile(SavedModels, Vec<SavedChange>),
     Notice {
         session_id: String,
         level: NoticeLevel,

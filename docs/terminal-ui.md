@@ -379,16 +379,24 @@ The name always wins. Each row shows as many of these cells as fit beside its fu
 them up from the right: the extra tags go first, then the effort summary, then the price. Rows
 that show the same cells line up in columns against the right edge. When the list is narrower than
 60 columns, which includes a terminal of 60 columns, a row keeps only the name and one badge or tag.
+A tag is dropped before a name is shortened: it shows only beside the whole name. Only a badge,
+which says what Enter will do, shortens a name that leaves it no room.
 With details beside the list the list has 60% of the width, so a long name gives up cells sooner
 there than at 100 columns.
 
 A `Recent` group leads the All view. It lists
 the last five models you switched to on this profile, newest first, each with its provider, and
-Enter switches to one like any other row. A switch counts once Hermes accepts it, including one
-it holds until the turn ends. Talaria keeps the list in `~/.talaria/models.json` beside
+Enter switches to one like any other row. A switch counts once Hermes applies it. One that Hermes
+holds until the turn ends is listed when the turn ends, and one it refuses or you replace with a
+newer choice is never listed. Talaria keeps the list in `~/.talaria/models.json` beside
 favourites and saved defaults. The group is hidden while it is
 empty and while you search, and it leaves out a model its provider no longer lists. Each model
 still has its own row under its provider, and the picker still opens on the current one there.
+Searching from a `Recent` row keeps the same model selected on its provider's row.
+
+Each change to `~/.talaria/models.json` is applied to the file's latest contents, so two Talaria
+windows keep each other's favourites, defaults and recent models. A window shows what another
+window saved after it restarts.
 
 Details wrap and show only what Hermes reported. For the current route they show the effort Hermes
 actually sends, from `session.info`, and the context window, from `session.info`, `session.usage`

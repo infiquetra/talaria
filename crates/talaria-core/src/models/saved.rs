@@ -28,6 +28,28 @@ pub struct SavedModels {
 /// How many recent routes each profile keeps.
 pub const RECENT_LIMIT: usize = 5;
 
+/// One change to the saved choices. The file writer replays changes onto the file's latest
+/// contents, so a write never carries this client's older copy of the rest of the file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SavedChange {
+    /// Star or unstar a `provider::model` route.
+    Favourite { route: String, starred: bool },
+    /// Set part of a profile's default. A field left as `None` keeps its saved value.
+    Default {
+        profile: String,
+        /// The model and its provider, which are saved together.
+        route: Option<(String, String)>,
+        /// The effort, where `Some(None)` removes the saved one.
+        effort: Option<Option<Effort>>,
+    },
+    /// Move a route to the front of a profile's recent list.
+    Recent {
+        profile: String,
+        provider: String,
+        model: String,
+    },
+}
+
 impl SavedModels {
     pub fn empty() -> Self {
         Self::default()
@@ -36,6 +58,42 @@ impl SavedModels {
     /// A profile's recent routes as `provider::model` keys, newest first.
     pub fn recent(&self, profile: &str) -> &[String] {
         self.recent.get(profile).map_or(&[], Vec::as_slice)
+    }
+
+    /// Make one change. Returns whether anything changed.
+    pub fn apply(&mut self, change: &SavedChange) -> bool {
+        match change {
+            SavedChange::Favourite { route, starred } => {
+                let held = self.favourites.iter().any(|favourite| favourite == route);
+                if *starred && !held {
+                    self.favourites.push(route.clone());
+                } else if !*starred && held {
+                    self.favourites.retain(|favourite| favourite != route);
+                }
+                held != *starred
+            }
+            SavedChange::Default {
+                profile,
+                route,
+                effort,
+            } => {
+                let before = self.defaults.get(profile).cloned();
+                let default = self.defaults.entry(profile.clone()).or_default();
+                if let Some((model, provider)) = route {
+                    default.model = Some(model.clone());
+                    default.provider = Some(provider.clone());
+                }
+                if let Some(effort) = effort {
+                    default.effort = *effort;
+                }
+                before.as_ref() != Some(&*default)
+            }
+            SavedChange::Recent {
+                profile,
+                provider,
+                model,
+            } => self.record_recent(profile, provider, model),
+        }
     }
 
     /// Move a route to the front of a profile's recent list. Returns whether the list changed.

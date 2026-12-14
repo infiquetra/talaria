@@ -45,7 +45,7 @@ pub fn saved_files(effects: &[ModelsEffect]) -> Vec<SavedModels> {
     effects
         .iter()
         .filter_map(|effect| match effect {
-            ModelsEffect::SaveFile(saved) => Some(saved.clone()),
+            ModelsEffect::SaveFile(saved, _) => Some(saved.clone()),
             _ => None,
         })
         .collect()

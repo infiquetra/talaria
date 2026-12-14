@@ -365,7 +365,11 @@ fn narrow_widths() {
     paint(&mut term, &sink, &mut vt, &view);
     let screen = joined(&vt.rows());
     assert!(!screen.contains(PRICE), "60 columns drop prices: {screen}");
-    assert!(screen.contains("fast"), "60 columns keep one tag: {screen}");
+    assert!(screen.contains("free"), "60 columns keep one tag: {screen}");
+    assert!(
+        !screen.contains("fast"),
+        "a name that fills the row gives up its tag: {screen}"
+    );
     assert!(screen.contains("F2"), "details remain reachable: {screen}");
 
     let (mut term, sink, mut vt) = open(40, 30);
@@ -374,8 +378,8 @@ fn narrow_widths() {
     paint(&mut term, &sink, &mut vt, &view);
     let screen = joined(&vt.rows());
     assert!(
-        screen.contains("fast"),
-        "40 columns reserve the width of one tag: {screen}"
+        screen.contains("free") && !screen.contains("fast"),
+        "40 columns keep a tag only beside a whole name: {screen}"
     );
     assert!(!screen.contains(PRICE), "40 columns drop prices: {screen}");
     assert!(screen.contains("F2"), "details remain reachable: {screen}");
@@ -473,6 +477,96 @@ fn the_name_is_never_cut_for_a_column_at_60_columns() {
             "60 columns keep only the name and one tag, not {cell}: {narrow:?}"
         );
     }
+}
+
+/// The width of the list, measured on a model's row between the frame's left border and the
+/// next divider.
+fn list_width(screen: &[String], model: &str) -> usize {
+    screen
+        .iter()
+        .filter_map(|row| row.split('│').nth(1))
+        .find(|list| list.contains(model))
+        .map(|list| list.chars().count())
+        .expect("a framed list row")
+}
+
+#[test]
+fn a_tag_is_dropped_before_a_name_is_shortened() {
+    const TAG: &str = "no plan usage";
+    // The selection mark, then the catalogue's marker columns, come before the name.
+    const LEAD: usize = 5;
+    let rows_for = |name: &str, columns: bool| {
+        let mut rows = vec![row("Example", None, &[], None, true)];
+        if columns {
+            rows.push(route(
+                "atlas-mini",
+                None,
+                Some(MINI_PRICE),
+                Some(RANGE),
+                &[],
+            ));
+            rows.push(route(name, None, Some(WIDE_PRICE), Some("effort"), &[TAG]));
+        } else {
+            rows.push(route(name, None, None, None, &[TAG]));
+        }
+        rows
+    };
+    for (width, height, reported) in [(60, 24, 44), (80, 24, 64), (120, 30, 57)] {
+        let probe = rows_for("probe", false);
+        let list = list_width(&screen(&column_view(&probe), width, height), "probe");
+        assert!(LEAD + reported <= list, "{width}: {reported} fits alone");
+        for length in [20, reported, list - LEAD - TAG.len() - 2, list - LEAD] {
+            let name = "m".repeat(length);
+            let fits_with_tag = LEAD + length + 2 + TAG.len() <= list;
+
+            let rows = rows_for(&name, false);
+            let drawn = screen(&column_view(&rows), width, height);
+            let shown = line(&drawn, &name[..10]);
+            assert!(
+                shown.contains(&name) && !shown.contains('…'),
+                "{width}: a {length}-column name that fits alone is whole: {shown}"
+            );
+            assert_eq!(
+                shown.contains(TAG),
+                fits_with_tag,
+                "{width}: the tag shows only beside the whole {length}-column name: {shown}"
+            );
+
+            // The same holds on a screen whose other rows have price and effort columns.
+            let rows = rows_for(&name, true);
+            let drawn = screen(&column_view(&rows), width, height);
+            let shown = line(&drawn, &name[..10]);
+            assert!(
+                shown.contains(&name) && !shown.contains('…'),
+                "{width}: beside columns, a {length}-column name is whole: {shown}"
+            );
+        }
+        // One column past the boundary, the tag goes and the name stays.
+        let name = "m".repeat(list - LEAD - TAG.len() - 1);
+        let rows = rows_for(&name, false);
+        let drawn = screen(&column_view(&rows), width, height);
+        let shown = line(&drawn, &name[..10]);
+        assert!(
+            shown.contains(&name) && !shown.contains(TAG),
+            "{width}: {shown}"
+        );
+    }
+}
+
+#[test]
+fn a_badge_still_shortens_a_name_that_leaves_it_no_room() {
+    let name = "m".repeat(70);
+    let rows = vec![
+        row("Example", None, &[], None, true),
+        route(&name, Some("unavailable"), None, None, &["fast"]),
+    ];
+    let drawn = screen(&column_view(&rows), 60, 24);
+    let shown = line(&drawn, "mmmmmmmmmm");
+    assert!(
+        shown.contains('…') && shown.ends_with("unavailable"),
+        "{shown}"
+    );
+    assert!(!shown.contains("fast"), "{shown}");
 }
 
 #[test]
