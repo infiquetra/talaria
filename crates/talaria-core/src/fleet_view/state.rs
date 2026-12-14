@@ -573,6 +573,12 @@ impl FleetViewState {
         self.rows.len()
     }
 
+    /// How many rows the snapshot holds in `state`, before any filter.
+    #[must_use]
+    pub fn state_count(&self, state: RowState) -> usize {
+        self.rows.iter().filter(|row| row.state == state).count()
+    }
+
     /// The time the last tick or snapshot carried, for ages.
     #[must_use]
     pub fn now(&self) -> f64 {

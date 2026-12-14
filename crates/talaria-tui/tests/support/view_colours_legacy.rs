@@ -1113,6 +1113,7 @@ fn fleet_peek(fixtures: &mut Vec<Fixture>, resolved: &ThemeFileResolution) {
         session_id: "fixture-session".into(),
     };
     let row = FleetRow {
+        context: Default::default(),
         terminal_location: None,
         key: key.clone(),
         title: "Inspect fixture".into(),

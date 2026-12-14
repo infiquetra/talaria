@@ -41,6 +41,7 @@ struct Marks {
 
 fn row(profile: &str, id: &str, title: &str, state: RowState, model: Option<&str>) -> FleetRow {
     FleetRow {
+        context: Default::default(),
         terminal_location: None,
         key: RowKey {
             profile: profile.to_owned(),
@@ -205,18 +206,47 @@ fn ordered(rows: &[FleetRow]) -> Vec<&FleetRow> {
     out
 }
 
-fn header_line(count: usize, link: Option<&str>, width: usize) -> String {
-    let left = format!("Fleet \u{b7} {count} sessions");
+/// The session count, then how many rows are in each state that has any, in list order.
+pub(super) fn header_start(rows: &[FleetRow], counts: bool) -> String {
+    let mut text = format!("Fleet \u{b7} {} sessions", rows.len());
+    if !counts {
+        return text;
+    }
+    for (state, word) in [
+        (RowState::NeedsYou, "needs you"),
+        (RowState::Working, "working"),
+        (RowState::Failed, "failed"),
+        (RowState::Done, "done"),
+    ] {
+        let count = rows.iter().filter(|row| row.state == state).count();
+        if count > 0 {
+            text.push_str(&format!(" \u{b7} {count} {word}"));
+        }
+    }
+    text
+}
+
+/// The header: the counts by state give way before the link note does.
+fn header_line(rows: &[FleetRow], link: Option<&str>, width: usize) -> String {
+    let full = header_start(rows, true);
+    let short = header_start(rows, false);
+    let columns = |text: &str| UnicodeWidthStr::width(text);
+    let alone = if columns(&full) <= width {
+        &full
+    } else {
+        &short
+    };
     let Some(link) = link else {
-        return left;
+        return fit(alone, width).trim_end().to_owned();
     };
     let note = sanitize(link).into_owned();
-    let left_w = UnicodeWidthStr::width(left.as_str());
-    let note_w = UnicodeWidthStr::width(note.as_str());
-    if left_w + note_w >= width {
-        return fit(&left, width).trim_end().to_owned();
-    }
-    let gap = width - left_w - note_w;
+    let Some(left) = [&full, &short]
+        .into_iter()
+        .find(|left| columns(left) + columns(&note) < width)
+    else {
+        return fit(alone, width).trim_end().to_owned();
+    };
+    let gap = width - columns(left) - columns(&note);
     format!("{left}{}{note}", " ".repeat(gap))
 }
 
@@ -271,7 +301,7 @@ fn expect_screen(spec: Expect<'_>) -> (Vec<String>, Marks) {
     if !spec.snapshot {
         body.push("Looking for sessions\u{2026}".to_owned());
     } else {
-        body.push(header_line(spec.rows.len(), spec.link_note, spec.width));
+        body.push(header_line(spec.rows, spec.link_note, spec.width));
         if let Some(note) = spec.scope_note {
             body.push(note.trim_end().to_owned());
         }
@@ -2541,4 +2571,350 @@ fn fleet_too_small_or_unready_gates_approval_confirmation_until_redrawn() {
         } => assert_eq!(choice, "once"),
         _ => panic!("expected Enter to confirm after redrawing at 40x10"),
     }
+}
+
+/// A row whose session list carried the folder, the branch, the last activity and the last reply.
+fn placed(
+    mut sample: FleetRow,
+    folder: &str,
+    branch: &str,
+    active_ago: f64,
+    reply: Option<&str>,
+) -> FleetRow {
+    sample.context.cwd = Some(folder.replace('~', "/home/fixture"));
+    sample.context.folder = Some(folder.to_owned());
+    sample.context.git_branch = Some(branch.to_owned());
+    sample.context.last_active_at = Some(NOW - active_ago);
+    // The registry sets this from the configured wait; ten minutes here.
+    sample.context.quiet_at = Some(NOW - active_ago + 600.0);
+    sample.context.last_reply = reply.map(str::to_owned);
+    sample
+}
+
+fn placed_rows() -> Vec<FleetRow> {
+    let model = Some("ollama-cloud/minimax-m3.1-flash");
+    let mut working = placed(
+        row("fixture", "s-work", "compile", RowState::Working, model),
+        "~/work/talaria",
+        "main",
+        720.0,
+        Some("Running the test suite"),
+    );
+    working.context.subagents = Some(2);
+    working.context.background = Some(1);
+    let idle = placed(
+        row("fixture", "s-idle", "rest", RowState::Idle, model),
+        "~/work/hermes-agent-extensions/plugins",
+        "feat/long-branch-name-here",
+        3600.0,
+        Some("Done."),
+    );
+    vec![working, idle]
+}
+
+/// One line built from cells and their widths, joined as the list joins its columns.
+fn line_of(cells: &[(&str, usize)]) -> String {
+    cells
+        .iter()
+        .map(|(text, width)| fit(text, *width))
+        .collect::<Vec<_>>()
+        .join("  ")
+        .trim_end()
+        .to_owned()
+}
+
+const WORKING_CELL: &str =
+    "quiet 12m \u{b7} 2 sub-agents \u{b7} 1 bg \u{b7} Running the test suite";
+const LONG_FOLDER_CELL: &str = "\u{2026}/plugins (feat/lon\u{2026})";
+
+#[test]
+fn folder_and_branch_replace_the_model_below_100_columns() {
+    let rows = placed_rows();
+    let state = hold(rows, listed(&["fixture"]), None, None);
+    let (screen, _) = paint(&state, None, 80, 12);
+    assert_eq!(screen[0], "Fleet \u{b7} 2 sessions \u{b7} 1 working");
+    assert_eq!(
+        screen[1],
+        line_of(&[
+            ("", 1),
+            ("", 1),
+            ("Session", 28),
+            ("Folder", 22),
+            ("Activity", 14),
+            ("Age", 4),
+        ])
+    );
+    assert_eq!(screen[2], "WORKING (1)");
+    assert_eq!(
+        screen[3],
+        line_of(&[
+            ("\u{203a}", 1),
+            ("\u{25d0}", 1),
+            ("compile", 28),
+            ("~/work/talaria (main)", 22),
+            (WORKING_CELL, 14),
+            ("now", 4),
+        ])
+    );
+    assert_eq!(screen[4], "IDLE (1)");
+    assert_eq!(
+        screen[5],
+        line_of(&[
+            ("", 1),
+            ("\u{b7}", 1),
+            ("rest", 28),
+            (LONG_FOLDER_CELL, 22),
+            ("Done.", 14),
+            ("now", 4),
+        ])
+    );
+}
+
+#[test]
+fn model_returns_beside_the_folder_at_100_columns_and_cost_gives_way() {
+    let state = hold(placed_rows(), listed(&["fixture"]), None, None);
+    let (screen, _) = paint(&state, None, 100, 12);
+    assert_eq!(
+        screen[1],
+        line_of(&[
+            ("", 1),
+            ("", 1),
+            ("Session", 28),
+            ("Folder", 22),
+            ("Model", 18),
+            ("Activity", 14),
+            ("Age", 4),
+        ])
+    );
+    assert_eq!(
+        screen[3],
+        line_of(&[
+            ("\u{203a}", 1),
+            ("\u{25d0}", 1),
+            ("compile", 28),
+            ("~/work/talaria (main)", 22),
+            ("minimax-m3.1-flash", 18),
+            (WORKING_CELL, 14),
+            ("now", 4),
+        ])
+    );
+}
+
+#[test]
+fn every_column_shows_at_140_columns_with_the_time_since_last_activity() {
+    let state = hold(placed_rows(), listed(&["fixture"]), None, None);
+    let (screen, _) = paint(&state, None, 140, 12);
+    assert_eq!(
+        screen[1],
+        line_of(&[
+            ("", 1),
+            ("", 1),
+            ("Session", 28),
+            ("Folder", 22),
+            ("Model", 18),
+            ("Activity", 38),
+            ("Quiet", 5),
+            ("Age", 4),
+            ("Cost", 7),
+        ])
+    );
+    assert_eq!(
+        screen[3],
+        line_of(&[
+            ("\u{203a}", 1),
+            ("\u{25d0}", 1),
+            ("compile", 28),
+            ("~/work/talaria (main)", 22),
+            ("minimax-m3.1-flash", 18),
+            (WORKING_CELL, 38),
+            ("12m", 5),
+            ("now", 4),
+            ("$1.25", 7),
+        ])
+    );
+    assert_eq!(
+        screen[5],
+        line_of(&[
+            ("", 1),
+            ("\u{b7}", 1),
+            ("rest", 28),
+            (LONG_FOLDER_CELL, 22),
+            ("minimax-m3.1-flash", 18),
+            ("Done.", 38),
+            ("1h", 5),
+            ("now", 4),
+            ("$1.25", 7),
+        ])
+    );
+}
+
+#[test]
+fn the_title_shrinks_only_after_the_model_gave_way() {
+    let mut rows = placed_rows();
+    rows[1].key.profile = "default".to_owned();
+    let state = hold(rows, listed(&["fixture", "default"]), None, None);
+    let (screen, _) = paint(&state, None, 80, 12);
+    assert_eq!(
+        screen[1],
+        line_of(&[
+            ("", 1),
+            ("", 1),
+            ("Session", 14),
+            ("Profile", 12),
+            ("Folder", 22),
+            ("Activity", 14),
+            ("Age", 4),
+        ])
+    );
+}
+
+#[test]
+fn rows_without_a_folder_keep_the_columns_they_had() {
+    let model = Some("ollama-cloud/minimax-m3.1-flash");
+    let rows = vec![row("fixture", "s-idle", "rest", RowState::Idle, model)];
+    let state = hold(rows, listed(&["fixture"]), None, None);
+    let (screen, _) = paint(&state, None, 80, 12);
+    assert_eq!(screen[1], table_headings(80, false, true, false));
+    assert_eq!(
+        screen[3],
+        line_of(&[
+            ("\u{203a}", 1),
+            ("\u{b7}", 1),
+            ("rest", 28),
+            ("minimax-m3.1-flash", 18),
+            ("idle", 18),
+            ("now", 4),
+        ])
+    );
+}
+
+#[test]
+fn the_quiet_mark_is_muted_and_only_on_working_rows_past_the_wait() {
+    let model = Some("ollama-cloud/minimax-m3.1-flash");
+    let quiet = placed_rows().remove(0);
+    let mut busy = placed(
+        row("fixture", "s-busy", "lint", RowState::Working, model),
+        "~/work/talaria",
+        "main",
+        599.0,
+        None,
+    );
+    busy.state_since = NOW - 20.0;
+    // An idle session is quiet by definition: its last activity is old and it shows no mark.
+    let idle = placed(
+        row("fixture", "s-idle", "rest", RowState::Idle, model),
+        "~/work/talaria",
+        "main",
+        7200.0,
+        None,
+    );
+    // The cursor sits on the first row and paints its own tone, so the quiet row is second.
+    let state = hold(vec![busy, quiet, idle], listed(&["fixture"]), None, None);
+    let (screen, buffer) = paint(&state, None, 80, 12);
+    assert!(screen[3].contains("working"), "{}", screen[3]);
+    assert!(!screen[3].contains("quiet"), "{}", screen[3]);
+    // The folder column is 21 wide here, so the activity cell starts at column 59 and the
+    // nine columns of `quiet 12m` end at column 67.
+    assert!(screen[4].contains("quiet 12m \u{b7} 2"), "{}", screen[4]);
+    for x in 59..=67 {
+        assert!(
+            buffer[(x, 4)].modifier.contains(Modifier::DIM),
+            "column {x} of the quiet mark is muted"
+        );
+    }
+    for x in [6, 58, 68] {
+        assert!(
+            !buffer[(x, 4)].modifier.contains(Modifier::DIM),
+            "column {x} is outside the mark and keeps the row's tone"
+        );
+    }
+    assert!(!buffer[(59, 3)].modifier.contains(Modifier::DIM));
+    assert_eq!(screen[5], "IDLE (1)");
+    assert!(!screen[6].contains("quiet"), "{}", screen[6]);
+}
+
+#[test]
+fn a_wait_shorter_than_a_minute_is_counted_in_seconds() {
+    let model = Some("ollama-cloud/minimax-m3.1-flash");
+    let mut sample = placed(
+        row("fixture", "s-work", "compile", RowState::Working, model),
+        "~/work/talaria",
+        "main",
+        45.0,
+        None,
+    );
+    sample.context.quiet_at = Some(NOW - 15.0);
+    let state = hold(vec![sample], listed(&["fixture"]), None, None);
+    let (screen, _) = paint(&state, None, 80, 12);
+    assert!(screen[3].contains("quiet 45s"), "{}", screen[3]);
+}
+
+#[test]
+fn untrusted_folder_branch_and_reply_are_drawn_as_visible_text() {
+    let model = Some("ollama-cloud/minimax-m3.1-flash");
+    let mut sample = placed(
+        row("fixture", "s-idle", "rest", RowState::Idle, model),
+        "~/a\u{1b}[31m",
+        "m\u{202e}",
+        3600.0,
+        None,
+    );
+    // The registry keeps a cleaned line; a row built by hand is cleaned again when drawn.
+    sample.context.last_reply = Some("ok\u{7}\u{1b}]0;x\u{7} \u{202e}done".to_owned());
+    let state = hold(vec![sample], listed(&["fixture"]), None, None);
+    let (screen, buffer) = paint(&state, None, 140, 12);
+    for y in 0..12 {
+        for x in 0..140 {
+            let symbol = buffer[(x, y)].symbol();
+            assert!(
+                !symbol.chars().any(|c| c.is_control() || c == '\u{202e}'),
+                "a raw control reached the screen at {x},{y}: {symbol:?}"
+            );
+        }
+    }
+    assert!(
+        screen[3].contains("~/a\u{241b}[31m (m\u{2039}U+202E\u{203a})"),
+        "{}",
+        screen[3]
+    );
+    assert!(
+        screen[3].contains("ok\u{2407}\u{241b}]0;x\u{2407}"),
+        "{}",
+        screen[3]
+    );
+}
+
+#[test]
+fn the_header_counts_rows_by_state_and_yields_to_the_link_note() {
+    let rows = wide_rows();
+    let full = "Fleet \u{b7} 4 sessions \u{b7} 1 needs you \u{b7} 1 working \u{b7} 1 done";
+    let state = hold(rows.clone(), listed(&["fixture", "default"]), None, None);
+    let (screen, _) = paint(&state, None, 100, 14);
+    assert_eq!(screen[0], full);
+
+    let note = "reconnecting: the link ended";
+    let state = hold(
+        rows.clone(),
+        listed(&["fixture", "default"]),
+        None,
+        Some(note.to_owned()),
+    );
+    let (screen, _) = paint(&state, None, 100, 14);
+    assert_eq!(
+        screen[0],
+        format!(
+            "{full}{}{note}",
+            " ".repeat(100 - full.chars().count() - note.len())
+        )
+    );
+    // At 60 columns the counts and the note cannot both fit, so the counts give way.
+    let (screen, _) = paint(&state, None, 60, 14);
+    let short = "Fleet \u{b7} 4 sessions";
+    assert_eq!(
+        screen[0],
+        format!(
+            "{short}{}{note}",
+            " ".repeat(60 - short.chars().count() - note.len())
+        )
+    );
 }

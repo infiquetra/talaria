@@ -13,7 +13,10 @@ are plain text on standard error; standard output then holds nothing.
  "profiles":[{"name":"fixture","status":"listed","truncated":false,"reason":null}],
  "rows":[{"profile":"fixture","session_id":"local-3f2a","backend":"hermes","agent":null,"title":"","model":"minimax-m3.1-flash",
           "source":"tui","state":"needs_you","state_since":1792690010.0,"outcome":null,
-          "message_count":4,"foreground":false,"stale":false,"gone":false,"unlisted":false}],
+          "message_count":4,"foreground":false,"stale":false,"gone":false,"unlisted":false,
+          "cwd":"/srv/work/talaria","git_branch":"main","last_active_at":1792690008.0,
+          "last_reply":"Deleting the probe folder needs your approval.",
+          "subagents":2,"background":0}],
  "needs_you":[{"profile":"fixture","session_id":"local-3f2a","slot":"prompt","prompt_id":"a1b2",
                "kind":"approval","summary":"rm -rf ./talaria-fleet-probe",
                "choices":["once","deny","session","always"],
@@ -42,10 +45,38 @@ Field values:
 | row `stale` | The last read of the row's profile failed, or the link dropped; the state is the last one known. |
 | row `gone` | The session left the list while its finished turn was not acknowledged. |
 | row `unlisted` | A waiting session the list does not show (hidden, or past the 200-row limit). |
+| row `cwd` | The session's working folder as Hermes sent it, or `null`. |
+| row `git_branch` | The branch of that folder as Hermes sent it, or `null`. |
+| row `last_active_at` | Seconds since 1970 of the last activity Hermes recorded for the session, or `null`. |
+| row `last_reply` | The session's last reply as one cleaned line (see below), or `null`. |
+| row `subagents` | How many sub-agents the session has running. `0` when the gateway answered and named none; `null` when the count could not be read. |
+| row `background` | How many background processes the session has running, under the same rule as `subagents`. |
 | need `slot` | `prompt`, `masked`, `external`, `waiting`. `prompt_id` is the prompt id for `prompt`, the request id for `masked`, the responder key for `external`, and `null` for `waiting`. |
 | need `kind` | `approval`, `question`, `sudo`, `secret`, `vault_code`, `vault_unlock`, `waiting`. |
 | need `summary` | The command (approval) or the question (question), raw text; `null` otherwise. |
 | need `exact` | True only while a Talaria view attached to the session reports the need; such a need has its `execution_generation`. A need with `exact: false` is never answered as it stands. |
+
+The six keys from `cwd` to `background` were added to version 1 after its first release. Each
+is always present, and is `null` when Talaria does not know the value; a reader written for
+the earlier rows needs no change.
+
+`cwd`, `git_branch`, `last_active_at` and `last_reply` come from listing sessions with the
+`picker` parameter, which Hermes accepts from v0.23.1. An older gateway refuses the parameter.
+Talaria then lists that profile once more without it: the four keys are `null`, the profile
+stays `listed`, and nothing is added to `diagnostics`.
+
+`last_reply` is model output, so it is cleaned before it is stored or written. Line breaks and
+runs of blank space become one space. A run of 40 or more letters, digits, `_` or `-`, the
+shape of a key or token, becomes `<redacted>`. The text is cut to 240 characters and ends in
+`…` when it was longer. Each control or direction-override character becomes a visible
+stand-in, as in the terminal views. This masking is a shape check, not a secret scanner: a
+shorter secret, or one broken up by other characters, is not caught.
+
+`subagents` and `background` come from one `subagent.roster` call per profile for each listing.
+That reply names only the sessions with something running, so a session it leaves out has `0`
+for both. When the gateway has no such method, refuses the call or does not answer, both keys
+are `null` for the profile's rows, the profile stays `listed`, and nothing is added to
+`diagnostics`. A row with `backend` `acp` has `null` for all six keys.
 
 A one-shot Hermes listing asks each live session that is at rest how its last turn ended. When the gateway still holds that turn's completion, the row is `done` or `failed` and `outcome` is `completed`, `interrupted`, `failed`, or `unknown`. When the completion is not available (including an evicted or rejected replay window), or the check gets no reply in time, the row stays `idle` with `outcome` `null`. Initial profile roster and liveness reads run ahead of these checks, and the listing waits for them at most as long as one call. `--watch` does not check sessions it first sees at rest. An external owner can report an already completed row.
 

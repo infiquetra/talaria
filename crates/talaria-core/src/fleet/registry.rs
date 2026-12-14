@@ -4,8 +4,8 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 use super::{
     AlertKind, ExternalSession, FleetBackend, FleetRow, LiveItem, LiveStatus, NeedDetail, NeedId,
-    NeedItem, NeedSlot, NeedSummary, Outcome, RosterRow, RowKey, RowState, SubscribedNeed,
-    SubscribedTurn, SubscribedView,
+    NeedItem, NeedSlot, NeedSummary, Outcome, RosterRow, RowContext, RowKey, RowState,
+    SubagentCounts, SubscribedNeed, SubscribedTurn, SubscribedView, home_relative,
 };
 
 /// `session.list` returns at most this many rows; a full page may hide more.
@@ -138,6 +138,27 @@ pub enum FleetInput {
         request: u64,
         /// Why it failed.
         error: CallError,
+        /// Seconds since 1970.
+        at: f64,
+    },
+    /// A successful `subagent.roster` reply. It names only sessions with something running.
+    Subagents {
+        /// Profile the call named.
+        profile: String,
+        /// Request number.
+        request: u64,
+        /// Decoded entries.
+        counts: Vec<SubagentCounts>,
+        /// Seconds since 1970.
+        at: f64,
+    },
+    /// `subagent.roster` failed, was refused, or is not a method of this gateway. The counts
+    /// become absent and nothing is noted: an older gateway simply has no counts.
+    SubagentsUnavailable {
+        /// Profile the call named.
+        profile: String,
+        /// Request number.
+        request: u64,
         /// Seconds since 1970.
         at: f64,
     },
@@ -299,6 +320,7 @@ impl RowEntry {
                 agent: None,
                 occupancy: None,
                 cost: None,
+                context: RowContext::default(),
             },
             turn_seen: false,
             last_live_count: None,
@@ -335,8 +357,12 @@ fn running(state: RowState) -> bool {
 struct ProfileMemo {
     roster_request: u64,
     liveness_request: u64,
+    subagents_request: u64,
     /// Latest successful liveness items, for rows a later roster creates.
     live: HashMap<String, LiveItem>,
+    /// Sub-agent and background counts of the latest `subagent.roster` reply, by session id.
+    /// `None` until one answers, and again after one fails.
+    subagents: Option<HashMap<String, (u64, u64)>>,
     listed_once: bool,
     no_liveness: bool,
     no_approvals: bool,
@@ -492,6 +518,10 @@ pub struct FleetRegistry {
     version: u64,
     /// Probe a session first seen at rest for its last turn's outcome.
     first_sight_outcomes: bool,
+    /// Seconds a working row may go without activity before it counts as quiet.
+    quiet_after: Option<f64>,
+    /// The home folder shown as `~` in a row's folder.
+    user_home: Option<String>,
 }
 
 impl FleetRegistry {
@@ -506,6 +536,19 @@ impl FleetRegistry {
     /// finished before it attached.
     pub fn with_first_sight_outcomes(mut self) -> FleetRegistry {
         self.first_sight_outcomes = true;
+        self
+    }
+
+    /// Mark a working row as quiet once its last activity is `seconds` old. `None`, zero or a
+    /// number that is not finite turns the mark off, which is how a registry starts.
+    pub fn with_quiet_after(mut self, seconds: Option<f64>) -> FleetRegistry {
+        self.quiet_after = seconds.filter(|seconds| seconds.is_finite() && *seconds > 0.0);
+        self
+    }
+
+    /// Show this home folder as `~` in each row's folder.
+    pub fn with_user_home(mut self, home: Option<String>) -> FleetRegistry {
+        self.user_home = home.filter(|home| !home.trim().is_empty());
         self
     }
 
@@ -1024,6 +1067,17 @@ pub fn update(reg: &mut FleetRegistry, input: FleetInput) -> Vec<FleetEffect> {
             error,
             at,
         } => on_liveness_failed(reg, &profile, request, &error, at, &mut effects, &mut dirty),
+        FleetInput::Subagents {
+            profile,
+            request,
+            counts,
+            at: _,
+        } => on_subagents(reg, &profile, request, Some(counts), &mut dirty),
+        FleetInput::SubagentsUnavailable {
+            profile,
+            request,
+            at: _,
+        } => on_subagents(reg, &profile, request, None, &mut dirty),
         FleetInput::Approvals {
             key,
             request,
@@ -1153,6 +1207,8 @@ fn on_roster(
     memo.listed_once = true;
     let (no_liveness, no_approvals) = (memo.no_liveness, memo.no_approvals);
     let first_sight_outcomes = reg.first_sight_outcomes;
+    let quiet_after = reg.quiet_after;
+    let user_home = reg.user_home.clone();
     if malformed > 0 && !memo.roster_malformed_noted {
         memo.roster_malformed_noted = true;
         reg.diagnostics.note(
@@ -1182,6 +1238,11 @@ fn on_roster(
             .get(profile)
             .and_then(|memo| memo.live.get(&listed_row.session_id))
             .cloned();
+        let running_children = reg
+            .memo
+            .get(profile)
+            .and_then(|memo| memo.subagents.as_ref())
+            .map(|counts| children_of(counts, &listed_row.session_id));
         let FleetRegistry {
             rows,
             queue,
@@ -1198,6 +1259,24 @@ fn on_roster(
             entry.row.source = listed_row.source;
             entry.row.started_at = listed_row.started_at;
             entry.row.message_count = listed_row.message_count;
+            entry.row.context = RowContext {
+                folder: listed_row
+                    .picker
+                    .cwd
+                    .as_deref()
+                    .map(|cwd| home_relative(cwd, user_home.as_deref())),
+                cwd: listed_row.picker.cwd,
+                git_branch: listed_row.picker.git_branch,
+                last_active_at: listed_row.picker.last_active_at,
+                last_reply: listed_row.picker.last_reply,
+                subagents: running_children.map(|(subagents, _)| subagents),
+                background: running_children.map(|(_, background)| background),
+                quiet_at: listed_row
+                    .picker
+                    .last_active_at
+                    .zip(quiet_after)
+                    .map(|(active, wait)| active + wait),
+            };
             entry.row.unlisted = false;
             entry.row.gone = false;
             entry.row.stale = false;
@@ -1308,6 +1387,49 @@ fn on_roster_failed(
     mark_stale(reg, profile, dirty);
 }
 
+/// A session's sub-agent and background counts in a roster reply. The reply names only
+/// sessions with something running, so a session it leaves out has none.
+fn children_of(counts: &HashMap<String, (u64, u64)>, session_id: &str) -> (u64, u64) {
+    counts.get(session_id).copied().unwrap_or((0, 0))
+}
+
+/// Apply one `subagent.roster` outcome to a profile's Hermes rows. `None` means the call
+/// failed or the gateway has no such method: the counts become absent, never zero.
+fn on_subagents(
+    reg: &mut FleetRegistry,
+    profile: &str,
+    request: u64,
+    counts: Option<Vec<SubagentCounts>>,
+    dirty: &mut bool,
+) {
+    if !reg.in_scope(profile) {
+        return;
+    }
+    let memo = reg.memo.entry(profile.to_string()).or_default();
+    if !bump(&mut memo.subagents_request, request) {
+        return;
+    }
+    memo.subagents = counts.map(|counts| {
+        counts
+            .into_iter()
+            .map(|entry| (entry.session_id, (entry.subagents, entry.background)))
+            .collect()
+    });
+    let latest = memo.subagents.clone();
+    for key in reg.keys_of(profile) {
+        touch(&mut reg.rows, &key, dirty, |entry| {
+            if entry.row.backend != FleetBackend::Hermes {
+                return;
+            }
+            let running = latest
+                .as_ref()
+                .map(|counts| children_of(counts, &key.session_id));
+            entry.row.context.subagents = running.map(|(subagents, _)| subagents);
+            entry.row.context.background = running.map(|(_, background)| background);
+        });
+    }
+}
+
 fn mark_stale(reg: &mut FleetRegistry, profile: &str, dirty: &mut bool) {
     for key in reg.keys_of(profile) {
         touch(&mut reg.rows, &key, dirty, |entry| entry.row.stale = true);
@@ -1366,11 +1488,18 @@ fn on_liveness(
                 continue;
             }
             reg.create_row(key.clone(), at, dirty);
+            let running = reg
+                .memo
+                .get(profile)
+                .and_then(|memo| memo.subagents.as_ref())
+                .map(|counts| children_of(counts, &item.session_id));
             if let Some(entry) = reg.rows.get_mut(&key) {
                 entry.row.unlisted = true;
                 entry.row.title = item.title.clone();
                 entry.row.model = item.model.clone();
                 entry.row.message_count = item.message_count;
+                entry.row.context.subagents = running.map(|(subagents, _)| subagents);
+                entry.row.context.background = running.map(|(_, background)| background);
             }
         }
         let FleetRegistry {

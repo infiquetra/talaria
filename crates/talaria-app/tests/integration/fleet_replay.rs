@@ -57,6 +57,10 @@ async fn recorded_fleet_fixture_replays() {
         }
     }
     assert_eq!(served, 3, "the recording holds the three fleet reads");
+    // The recording predates `picker`, so it holds no reply for a listing that carries it. The
+    // replay refuses that call as a gateway without `picker` does, and the fleet falls back to
+    // the recorded call.
+    gateway.script_error_for_flag("session.list", "picker", true, 4001, "invalid_params");
     let cfg = FleetConfig {
         only_profile: Some("fixture".into()),
         ..FleetConfig::default()

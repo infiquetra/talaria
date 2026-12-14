@@ -3,8 +3,8 @@
 use talaria_core::attention::{AlertKind, NeedSummary};
 use talaria_core::fleet::{
     CallError, FleetEffect, FleetInput, FleetRegistry, LiveItem, LiveStatus, NeedSlot, Outcome,
-    PolledApproval, ProfileStatus, RosterRow, RowKey, RowState, SubscribedNeed, SubscribedTurn,
-    SubscribedView, update,
+    PickerFields, PolledApproval, ProfileStatus, RosterRow, RowKey, RowState, SubagentCounts,
+    SubscribedNeed, SubscribedTurn, SubscribedView, update,
 };
 
 fn key(profile: &str, session: &str) -> RowKey {
@@ -20,6 +20,7 @@ fn fixture(session: &str) -> RowKey {
 
 fn roster(session: &str, running: bool, count: u64) -> RosterRow {
     RosterRow {
+        picker: Default::default(),
         session_id: session.into(),
         title: String::new(),
         source: Some("tui".into()),
@@ -1479,4 +1480,218 @@ fn first_sight_probe_is_asked_again_after_the_connection_drops() {
         (row.state, row.outcome),
         (RowState::Done, Some(Outcome::Completed))
     );
+}
+
+fn placed(session: &str, cwd: &str, active: f64) -> RosterRow {
+    RosterRow {
+        picker: PickerFields {
+            cwd: Some(cwd.into()),
+            git_branch: Some("main".into()),
+            last_active_at: Some(active),
+            last_reply: Some("Tests pass.".into()),
+        },
+        ..roster(session, true, 4)
+    }
+}
+
+fn list_rows(reg: &mut FleetRegistry, request: u64, rows: Vec<RosterRow>) -> Vec<FleetEffect> {
+    update(
+        reg,
+        FleetInput::Roster {
+            profile: "fixture".into(),
+            request,
+            rows,
+            malformed: 0,
+            at: 10.0,
+        },
+    )
+}
+
+fn counts(session: &str, subagents: u64, background: u64) -> SubagentCounts {
+    SubagentCounts {
+        session_id: session.into(),
+        subagents,
+        background,
+    }
+}
+
+fn running(reg: &mut FleetRegistry, request: u64, counts: Vec<SubagentCounts>) -> Vec<FleetEffect> {
+    update(
+        reg,
+        FleetInput::Subagents {
+            profile: "fixture".into(),
+            request,
+            counts,
+            at: 11.0,
+        },
+    )
+}
+
+fn children(reg: &FleetRegistry, session: &str) -> (Option<u64>, Option<u64>) {
+    let row = reg.row(&fixture(session)).expect("the row");
+    (row.context.subagents, row.context.background)
+}
+
+#[test]
+fn listed_folder_branch_activity_and_reply_reach_the_row() {
+    let mut reg = FleetRegistry::new()
+        .with_quiet_after(Some(600.0))
+        .with_user_home(Some("/home/fixture".into()));
+    list_rows(
+        &mut reg,
+        1,
+        vec![
+            placed("s1", "/home/fixture/work/talaria", 1_000.0),
+            roster("s2", true, 1),
+        ],
+    );
+    let row = reg.row(&fixture("s1")).expect("the placed row");
+    assert_eq!(
+        row.context.cwd.as_deref(),
+        Some("/home/fixture/work/talaria")
+    );
+    assert_eq!(row.context.folder.as_deref(), Some("~/work/talaria"));
+    assert_eq!(row.context.git_branch.as_deref(), Some("main"));
+    assert_eq!(row.context.last_active_at, Some(1_000.0));
+    assert_eq!(row.context.last_reply.as_deref(), Some("Tests pass."));
+    assert_eq!(row.context.quiet_at, Some(1_600.0));
+    assert_eq!(
+        row.quiet_since(1_600.0),
+        None,
+        "a listed row is not working yet"
+    );
+    assert_eq!(children(&reg, "s1"), (None, None), "no roster has answered");
+
+    // Once the liveness list says the session is working, the wait applies to it.
+    let _ = update(
+        &mut reg,
+        FleetInput::Liveness {
+            profile: "fixture".into(),
+            request: 1,
+            items: vec![live("s1", LiveStatus::Working, 4)],
+            malformed: 0,
+            at: 11.0,
+        },
+    );
+    let row = reg.row(&fixture("s1")).expect("the working row");
+    assert_eq!(row.state, RowState::Working);
+    assert_eq!(row.quiet_since(1_599.0), None);
+    assert_eq!(row.quiet_since(1_600.0), Some(1_000.0));
+    assert_eq!(row.context.folder.as_deref(), Some("~/work/talaria"));
+
+    let bare = reg
+        .row(&fixture("s2"))
+        .expect("the row without picker fields");
+    assert_eq!(bare.context, Default::default());
+
+    // A later list without the fields, as an older gateway sends, clears them.
+    list_rows(&mut reg, 2, vec![roster("s1", true, 4)]);
+    let row = reg.row(&fixture("s1")).expect("the row");
+    assert_eq!(row.context, Default::default());
+}
+
+#[test]
+fn quiet_wait_of_zero_or_none_turns_the_mark_off() {
+    for wait in [
+        None,
+        Some(0.0),
+        Some(-5.0),
+        Some(f64::NAN),
+        Some(f64::INFINITY),
+    ] {
+        let mut reg = FleetRegistry::new().with_quiet_after(wait);
+        list_rows(&mut reg, 1, vec![placed("s1", "/srv/work", 1_000.0)]);
+        let row = reg.row(&fixture("s1")).expect("the row");
+        assert_eq!(row.context.quiet_at, None, "wait {wait:?}");
+        assert_eq!(row.quiet_since(1.0e12), None, "wait {wait:?}");
+        assert_eq!(row.context.folder.as_deref(), Some("/srv/work"));
+    }
+}
+
+#[test]
+fn roster_counts_attach_to_the_matching_row_and_clear_when_a_later_round_omits_it() {
+    let mut reg = FleetRegistry::new();
+    list_rows(
+        &mut reg,
+        1,
+        vec![roster("s1", true, 4), roster("s2", true, 4)],
+    );
+    let effects = running(&mut reg, 1, vec![counts("s1", 2, 1), counts("ghost", 9, 9)]);
+    assert!(
+        effects.is_empty(),
+        "counts raise nothing: {:?}",
+        names(&effects)
+    );
+    assert_eq!(children(&reg, "s1"), (Some(2), Some(1)));
+    assert_eq!(
+        children(&reg, "s2"),
+        (Some(0), Some(0)),
+        "a roster that answered and left a session out says it has nothing running"
+    );
+    assert!(reg.row(&fixture("ghost")).is_none(), "counts add no row");
+
+    // A session listed after the roster answered takes its counts from that answer.
+    list_rows(
+        &mut reg,
+        2,
+        vec![
+            roster("s1", true, 4),
+            roster("s2", true, 4),
+            roster("s3", true, 1),
+        ],
+    );
+    assert_eq!(children(&reg, "s1"), (Some(2), Some(1)));
+    assert_eq!(children(&reg, "s3"), (Some(0), Some(0)));
+
+    // The next round omits s1: its counts clear to zero, and s2 gains one.
+    running(&mut reg, 2, vec![counts("s2", 0, 3)]);
+    assert_eq!(children(&reg, "s1"), (Some(0), Some(0)));
+    assert_eq!(children(&reg, "s2"), (Some(0), Some(3)));
+
+    // An answer older than the newest one is ignored.
+    running(&mut reg, 1, vec![counts("s1", 7, 7)]);
+    assert_eq!(children(&reg, "s1"), (Some(0), Some(0)));
+    assert!(reg.diagnostics().is_empty());
+}
+
+#[test]
+fn an_unanswered_roster_leaves_counts_absent_and_adds_no_diagnostic() {
+    let mut reg = FleetRegistry::new();
+    list_rows(&mut reg, 1, vec![roster("s1", true, 4)]);
+    running(&mut reg, 1, vec![counts("s1", 2, 1)]);
+    assert_eq!(children(&reg, "s1"), (Some(2), Some(1)));
+
+    let effects = update(
+        &mut reg,
+        FleetInput::SubagentsUnavailable {
+            profile: "fixture".into(),
+            request: 2,
+            at: 12.0,
+        },
+    );
+    assert!(effects.is_empty(), "nothing warns: {:?}", names(&effects));
+    assert_eq!(
+        children(&reg, "s1"),
+        (None, None),
+        "counts that can no longer be read are absent, never zero"
+    );
+    assert!(reg.diagnostics().is_empty(), "{:?}", reg.diagnostics());
+    assert_eq!(
+        reg.profiles(),
+        [("fixture", &ProfileStatus::Listed { truncated: false })],
+        "the profile stays listed"
+    );
+
+    // A session listed while the roster is unavailable has no counts either.
+    list_rows(
+        &mut reg,
+        2,
+        vec![roster("s1", true, 4), roster("s2", true, 1)],
+    );
+    assert_eq!(children(&reg, "s2"), (None, None));
+
+    // When the roster answers again the counts come back.
+    running(&mut reg, 3, vec![counts("s2", 1, 0)]);
+    assert_eq!(children(&reg, "s1"), (Some(0), Some(0)));
+    assert_eq!(children(&reg, "s2"), (Some(1), Some(0)));
 }

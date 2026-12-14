@@ -4,11 +4,14 @@ use crate::mock_gateway;
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use mock_gateway::{MockGateway, Seen, StandaloneGateway};
 use serde_json::json;
-use talaria_app::fleet::{FleetConfig, FleetHandle, FleetLinkState, FleetService, FleetSnapshot};
+use talaria_app::fleet::{
+    FleetConfig, FleetHandle, FleetLinkState, FleetNotice, FleetService, FleetSnapshot,
+};
 use talaria_app::side_connection::SideScope;
 use talaria_core::fleet::{ProfileStatus, RowState};
 
@@ -117,10 +120,23 @@ async fn lists_every_served_profile_with_exact_params() {
         };
         assert_eq!(
             params_keys(seen),
-            BTreeSet::from(["profile".into(), "scope".into(), "limit".into()])
+            BTreeSet::from([
+                "profile".into(),
+                "scope".into(),
+                "limit".into(),
+                "picker".into()
+            ])
         );
         assert_eq!(seen.params["scope"], "live");
         assert_eq!(seen.params["limit"], 200);
+        assert_eq!(seen.params["picker"], true);
+        let rosters: Vec<Seen> = gateway
+            .requests("subagent.roster")
+            .into_iter()
+            .filter(|seen| seen.params["profile"] == name.as_str())
+            .collect();
+        assert_eq!(rosters.len(), 1, "one roster call for {name} in the round");
+        assert_eq!(params_keys(&rosters[0]), BTreeSet::from(["profile".into()]));
         let live = gateway
             .requests("session.active_list")
             .into_iter()
@@ -766,6 +782,7 @@ async fn fleet_link_sends_only_allowed_methods() {
         "gateway.ping",
         "session.list",
         "session.active_list",
+        "subagent.roster",
         "approval.pending",
         "session.events.since",
     ];
@@ -785,6 +802,7 @@ async fn fleet_link_sends_only_allowed_methods() {
     for method in [
         "session.list",
         "session.active_list",
+        "subagent.roster",
         "approval.pending",
         "session.events.since",
     ] {
@@ -951,4 +969,481 @@ async fn long_lived_service_does_not_probe_a_session_first_seen_at_rest() {
         .find(|row| row.key.session_id == "local-3f2a")
         .expect("the session is listed");
     assert_eq!((row.state, row.outcome), (RowState::Idle, None), "{row:?}");
+}
+
+/// One session with the fields a `picker` listing adds, and what it still has running.
+fn placed_session(id: &str, subagents: u64, background: u64) -> serde_json::Value {
+    let mut fields = session(id, "working", 3);
+    fields["cwd"] = json!("/home/fixture/work/talaria");
+    fields["git_branch"] = json!("feat/rows");
+    fields["last_active_at"] = json!(1_792_690_120.0);
+    fields["last_reply"] = json!("ran\u{1b}[2J the\ntests");
+    fields["subagents"] = json!(subagents);
+    fields["background"] = json!(background);
+    fields
+}
+
+/// The live `session.list` calls for one profile, as whether each carried `picker`.
+fn picker_calls(gateway: &StandaloneGateway, profile: &str) -> Vec<bool> {
+    gateway
+        .requests("session.list")
+        .into_iter()
+        .filter(|seen| seen.params["profile"] == profile && seen.params["scope"] == "live")
+        .map(|seen| seen.params.get("picker").is_some())
+        .collect()
+}
+
+fn roster_calls(gateway: &StandaloneGateway, profile: &str) -> usize {
+    gateway
+        .requests("subagent.roster")
+        .into_iter()
+        .filter(|seen| seen.params["profile"] == profile)
+        .count()
+}
+
+fn status_of<'a>(snapshot: &'a FleetSnapshot, profile: &str) -> Option<&'a ProfileStatus> {
+    snapshot
+        .profiles
+        .iter()
+        .find(|(name, _)| name == profile)
+        .map(|(_, status)| status)
+}
+
+/// A fleet that reads one profile, so the order of its calls is fixed. The flag turns true
+/// when any published snapshot shows that profile as failed.
+fn start_one_profile(home: &std::path::Path) -> (StandaloneGateway, FleetHandle, Arc<AtomicBool>) {
+    let gateway = StandaloneGateway::start(home);
+    gateway.set_refuse_host_scope(true);
+    let cfg = FleetConfig {
+        user_home: Some("/home/fixture".into()),
+        ..FleetConfig::scaled_for_tests()
+    };
+    let failed = Arc::new(AtomicBool::new(false));
+    let seen = failed.clone();
+    let handle = FleetService::start(home.to_path_buf(), "fixture".into(), cfg, move |notice| {
+        if let FleetNotice::Changed(snapshot) = notice
+            && matches!(
+                status_of(&snapshot, "fixture"),
+                Some(ProfileStatus::Failed { .. })
+            )
+        {
+            seen.store(true, Ordering::SeqCst);
+        }
+    });
+    (gateway, handle, failed)
+}
+
+/// Cause one more listing round on the same connection, and wait until it was asked.
+async fn next_round(gateway: &StandaloneGateway, handle: &FleetHandle, profile: &str) {
+    let before = picker_calls(gateway, profile).len();
+    // A round that follows another too closely is held back, so give the gap time to pass.
+    tokio::time::sleep(FleetConfig::scaled_for_tests().roster_gap * 2).await;
+    MockGateway::clone(gateway)
+        .send_event("sessions.changed", json!({}))
+        .await;
+    let _ = wait_for(handle, Duration::from_secs(3), |_| {
+        picker_calls(gateway, profile).len() > before
+    })
+    .await;
+    assert!(
+        picker_calls(gateway, profile).len() > before,
+        "a later round listed {profile} again"
+    );
+}
+
+#[tokio::test]
+async fn picker_fields_and_roster_counts_reach_the_rows() {
+    let home = home();
+    let (gateway, handle, _) = start_one_profile(home.path());
+    gateway.set_fleet_session("fixture", placed_session("local-3f2a", 2, 1));
+    gateway.set_fleet_session("fixture", session("local-9c1d", "idle", 1));
+    let snapshot = wait_connected(&handle, Duration::from_secs(2)).await;
+    assert!(matches!(snapshot.link, FleetLinkState::Connected));
+    let placed = snapshot
+        .rows
+        .iter()
+        .find(|row| row.key.session_id == "local-3f2a")
+        .expect("the placed row");
+    assert_eq!(
+        placed.context.cwd.as_deref(),
+        Some("/home/fixture/work/talaria")
+    );
+    assert_eq!(placed.context.folder.as_deref(), Some("~/work/talaria"));
+    assert_eq!(placed.context.git_branch.as_deref(), Some("feat/rows"));
+    assert_eq!(placed.context.last_active_at, Some(1_792_690_120.0));
+    assert_eq!(
+        placed.context.last_reply.as_deref(),
+        Some("ran\u{241b}[2J the tests"),
+        "the reply is cleaned where it is read"
+    );
+    assert_eq!(
+        placed.context.quiet_at,
+        Some(1_792_690_120.0 + 600.0),
+        "the quiet wait is the configured ten minutes"
+    );
+    assert_eq!(
+        (placed.context.subagents, placed.context.background),
+        (Some(2), Some(1)),
+        "the first snapshot of a connection already carries the counts"
+    );
+    let bare = snapshot
+        .rows
+        .iter()
+        .find(|row| row.key.session_id == "local-9c1d")
+        .expect("the bare row");
+    assert_eq!(bare.context.cwd, None);
+    assert_eq!(bare.context.last_reply, None);
+    assert_eq!(
+        (bare.context.subagents, bare.context.background),
+        (Some(0), Some(0)),
+        "the roster answered and left this session out"
+    );
+    assert!(
+        snapshot.diagnostics.is_empty(),
+        "{:?}",
+        snapshot.diagnostics
+    );
+
+    // A later round drops the children: the counts clear.
+    gateway.set_fleet_session("fixture", placed_session("local-3f2a", 0, 0));
+    next_round(&gateway, &handle, "fixture").await;
+    let cleared = wait_for(&handle, Duration::from_secs(2), |snapshot| {
+        snapshot
+            .rows
+            .iter()
+            .any(|row| row.key.session_id == "local-3f2a" && row.context.subagents == Some(0))
+    })
+    .await;
+    let placed = cleared
+        .rows
+        .iter()
+        .find(|row| row.key.session_id == "local-3f2a")
+        .expect("the placed row");
+    assert_eq!(
+        (placed.context.subagents, placed.context.background),
+        (Some(0), Some(0))
+    );
+    assert!(
+        roster_calls(&gateway, "fixture") <= picker_calls(&gateway, "fixture").len(),
+        "a roster call rides a listing, never more often: {} rosters, {} listings",
+        roster_calls(&gateway, "fixture"),
+        picker_calls(&gateway, "fixture").len()
+    );
+}
+
+async fn refused_picker_keeps_the_profile(code: i64, reason: &str) {
+    let home = home();
+    let (gateway, handle, failed) = start_one_profile(home.path());
+    gateway.set_fleet_session("fixture", placed_session("local-3f2a", 0, 0));
+    gateway.script_error_for_flag("session.list", "picker", true, code, reason);
+    let snapshot = wait_connected(&handle, Duration::from_secs(2)).await;
+    assert!(matches!(snapshot.link, FleetLinkState::Connected));
+    assert_eq!(
+        status_of(&snapshot, "fixture"),
+        Some(&ProfileStatus::Listed { truncated: false }),
+        "the profile stays listed after code {code} {reason}"
+    );
+    assert_eq!(
+        picker_calls(&gateway, "fixture"),
+        [true, false],
+        "one call with picker, then one call without it"
+    );
+    let row = snapshot
+        .rows
+        .iter()
+        .find(|row| row.key.session_id == "local-3f2a")
+        .expect("the session is listed");
+    assert_eq!(row.context.cwd, None, "no folder");
+    assert_eq!(row.context.folder, None);
+    assert_eq!(row.context.git_branch, None, "no branch");
+    assert_eq!(row.context.last_active_at, None);
+    assert_eq!(row.context.last_reply, None);
+    assert!(
+        snapshot.diagnostics.is_empty(),
+        "nothing warns: {:?}",
+        snapshot.diagnostics
+    );
+
+    // The connection remembers: later rounds do not send `picker` again.
+    next_round(&gateway, &handle, "fixture").await;
+    let calls = picker_calls(&gateway, "fixture");
+    assert!(
+        calls[1..].iter().all(|with| !with),
+        "no later call carries picker: {calls:?}"
+    );
+    let later = handle.snapshot();
+    assert_eq!(
+        status_of(&later, "fixture"),
+        Some(&ProfileStatus::Listed { truncated: false })
+    );
+    assert!(later.diagnostics.is_empty(), "{:?}", later.diagnostics);
+    assert!(
+        !failed.load(Ordering::SeqCst),
+        "no published snapshot marked the profile failed"
+    );
+}
+
+#[tokio::test]
+async fn a_listing_refused_for_picker_is_asked_once_more_without_it() {
+    // What Hermes v0.23.0 answers for an unknown key of `session.list`.
+    refused_picker_keeps_the_profile(4001, "invalid_params").await;
+}
+
+#[tokio::test]
+async fn a_listing_refused_with_code_4000_is_asked_once_more_without_picker() {
+    // What a method outside the canonical set answers for an unknown key.
+    refused_picker_keeps_the_profile(4000, "unknown parameter: picker").await;
+}
+
+#[tokio::test]
+async fn every_profile_refused_for_picker_stays_listed() {
+    let home = home();
+    let (gateway, handle) = start(home.path(), FleetConfig::scaled_for_tests());
+    let names = ["fixture", "fixture-1", "fixture-2", "fixture-3"];
+    gateway.set_fleet_profiles(names.iter().map(|name| (*name).to_owned()).collect());
+    for name in names {
+        gateway.set_fleet_session(name, placed_session("local-3f2a", 0, 0));
+    }
+    // Their first listings are in flight together, so each is refused on its own. One more
+    // than the profiles named here, because the gateway serves its `default` profile too.
+    for _ in 0..=names.len() {
+        gateway.script_error_for_flag("session.list", "picker", true, 4001, "invalid_params");
+    }
+    let snapshot = wait_connected(&handle, Duration::from_secs(2)).await;
+    assert!(matches!(snapshot.link, FleetLinkState::Connected));
+    for name in names {
+        assert_eq!(
+            status_of(&snapshot, name),
+            Some(&ProfileStatus::Listed { truncated: false }),
+            "{name} stays listed"
+        );
+        let calls = picker_calls(&gateway, name);
+        assert_eq!(
+            calls.last(),
+            Some(&false),
+            "{name} was listed without picker: {calls:?}"
+        );
+        assert!(
+            calls.iter().filter(|with| **with).count() <= 1,
+            "{name} was asked with picker at most once: {calls:?}"
+        );
+    }
+    assert_eq!(snapshot.rows.len(), names.len(), "every session is listed");
+    assert!(snapshot.rows.iter().all(|row| row.context.cwd.is_none()));
+    assert!(
+        snapshot.diagnostics.is_empty(),
+        "{:?}",
+        snapshot.diagnostics
+    );
+}
+
+#[tokio::test]
+async fn a_listing_that_fails_for_another_reason_is_not_repeated_without_picker() {
+    let home = home();
+    let (gateway, handle, _) = start_one_profile(home.path());
+    gateway.set_fleet_session("fixture", placed_session("local-3f2a", 0, 0));
+    gateway.script_error("session.list", Some("fixture"), 4001, "permission_denied");
+    let snapshot = wait_connected(&handle, Duration::from_secs(2)).await;
+    assert!(
+        matches!(
+            status_of(&snapshot, "fixture"),
+            Some(ProfileStatus::Failed { reason }) if reason == "permission_denied"
+        ),
+        "a refusal that is not about a parameter fails the profile: {:?}",
+        status_of(&snapshot, "fixture")
+    );
+    assert_eq!(picker_calls(&gateway, "fixture"), [true]);
+
+    // The next round asks with picker again, and the profile recovers with its fields.
+    next_round(&gateway, &handle, "fixture").await;
+    let listed = wait_for(&handle, Duration::from_secs(2), |snapshot| {
+        matches!(
+            status_of(snapshot, "fixture"),
+            Some(ProfileStatus::Listed { .. })
+        ) && snapshot.rows.iter().any(|row| row.context.cwd.is_some())
+    })
+    .await;
+    assert!(
+        listed.rows.iter().any(|row| row.context.cwd.is_some()),
+        "the folder arrives once the listing answers"
+    );
+    assert!(picker_calls(&gateway, "fixture").iter().all(|with| *with));
+}
+
+#[tokio::test]
+async fn a_repeat_without_picker_that_also_fails_is_reported_and_picker_is_tried_again() {
+    let home = home();
+    let (gateway, handle, _) = start_one_profile(home.path());
+    gateway.set_fleet_session("fixture", placed_session("local-3f2a", 0, 0));
+    // Scripted refusals are used in order: the first call, which carries picker, takes the
+    // first, and its repeat without picker takes the second.
+    gateway.script_error_for_flag("session.list", "picker", true, 4001, "invalid_params");
+    gateway.script_error("session.list", Some("fixture"), 4001, "permission_denied");
+    let snapshot = wait_connected(&handle, Duration::from_secs(2)).await;
+    assert!(
+        matches!(
+            status_of(&snapshot, "fixture"),
+            Some(ProfileStatus::Failed { reason }) if reason == "permission_denied"
+        ),
+        "the second refusal is reported as it stands: {:?}",
+        status_of(&snapshot, "fixture")
+    );
+    assert_eq!(picker_calls(&gateway, "fixture"), [true, false]);
+
+    // Nothing proved that picker was the reason, so the next round asks with it again.
+    next_round(&gateway, &handle, "fixture").await;
+    let listed = wait_for(&handle, Duration::from_secs(2), |snapshot| {
+        snapshot.rows.iter().any(|row| row.context.cwd.is_some())
+    })
+    .await;
+    assert_eq!(
+        status_of(&listed, "fixture"),
+        Some(&ProfileStatus::Listed { truncated: false })
+    );
+    assert!(
+        picker_calls(&gateway, "fixture")[2],
+        "the third call carries picker: {:?}",
+        picker_calls(&gateway, "fixture")
+    );
+}
+
+#[tokio::test]
+async fn a_gateway_without_subagent_roster_leaves_counts_absent_and_is_not_asked_again() {
+    let home = home();
+    let (gateway, handle, _) = start_one_profile(home.path());
+    gateway.set_fleet_session("fixture", placed_session("local-3f2a", 2, 1));
+    gateway.script_error("subagent.roster", None, -32601, "Method not found");
+    let snapshot = wait_connected(&handle, Duration::from_secs(2)).await;
+    assert!(matches!(snapshot.link, FleetLinkState::Connected));
+    let row = snapshot
+        .rows
+        .iter()
+        .find(|row| row.key.session_id == "local-3f2a")
+        .expect("the session is listed");
+    assert_eq!(
+        (row.context.subagents, row.context.background),
+        (None, None),
+        "counts are absent, not zero"
+    );
+    assert_eq!(
+        row.context.cwd.as_deref(),
+        Some("/home/fixture/work/talaria"),
+        "the listing itself is unaffected"
+    );
+    assert_eq!(
+        status_of(&snapshot, "fixture"),
+        Some(&ProfileStatus::Listed { truncated: false })
+    );
+    assert!(
+        snapshot.diagnostics.is_empty(),
+        "nothing warns: {:?}",
+        snapshot.diagnostics
+    );
+    assert_eq!(roster_calls(&gateway, "fixture"), 1);
+
+    next_round(&gateway, &handle, "fixture").await;
+    next_round(&gateway, &handle, "fixture").await;
+    assert_eq!(
+        roster_calls(&gateway, "fixture"),
+        1,
+        "a gateway without the method is not asked again on this connection"
+    );
+    let later = handle.snapshot();
+    let row = later
+        .rows
+        .iter()
+        .find(|row| row.key.session_id == "local-3f2a")
+        .expect("the session is listed");
+    assert_eq!(
+        (row.context.subagents, row.context.background),
+        (None, None)
+    );
+    assert!(later.diagnostics.is_empty(), "{:?}", later.diagnostics);
+}
+
+#[tokio::test]
+async fn a_refused_subagent_roster_leaves_counts_absent_and_is_asked_again_next_round() {
+    let home = home();
+    let (gateway, handle, _) = start_one_profile(home.path());
+    gateway.set_fleet_session("fixture", placed_session("local-3f2a", 2, 1));
+    gateway.script_error("subagent.roster", None, 4001, "permission_denied");
+    let snapshot = wait_connected(&handle, Duration::from_secs(2)).await;
+    let row = snapshot
+        .rows
+        .iter()
+        .find(|row| row.key.session_id == "local-3f2a")
+        .expect("the session is listed");
+    assert_eq!(
+        (row.context.subagents, row.context.background),
+        (None, None)
+    );
+    assert_eq!(
+        status_of(&snapshot, "fixture"),
+        Some(&ProfileStatus::Listed { truncated: false }),
+        "a refused roster does not fail the profile"
+    );
+    assert!(
+        snapshot.diagnostics.is_empty(),
+        "nothing warns: {:?}",
+        snapshot.diagnostics
+    );
+
+    // The method exists, so the next round asks again and the counts arrive.
+    next_round(&gateway, &handle, "fixture").await;
+    let counted = wait_for(&handle, Duration::from_secs(2), |snapshot| {
+        snapshot
+            .rows
+            .iter()
+            .any(|row| row.context.subagents == Some(2))
+    })
+    .await;
+    let row = counted
+        .rows
+        .iter()
+        .find(|row| row.key.session_id == "local-3f2a")
+        .expect("the session is listed");
+    assert_eq!(
+        (row.context.subagents, row.context.background),
+        (Some(2), Some(1))
+    );
+    assert!(counted.diagnostics.is_empty(), "{:?}", counted.diagnostics);
+}
+
+#[tokio::test]
+async fn a_new_connection_asks_for_picker_and_the_roster_again() {
+    let home = home();
+    let (gateway, handle, _) = start_one_profile(home.path());
+    gateway.set_fleet_session("fixture", placed_session("local-3f2a", 2, 1));
+    gateway.script_error_for_flag("session.list", "picker", true, 4001, "invalid_params");
+    gateway.script_error("subagent.roster", None, -32601, "Method not found");
+    let first = wait_connected(&handle, Duration::from_secs(2)).await;
+    assert!(matches!(first.link, FleetLinkState::Connected));
+    assert!(first.rows.iter().all(|row| row.context.cwd.is_none()));
+    assert!(first.rows.iter().all(|row| row.context.subagents.is_none()));
+
+    // The gateway is restarted on a newer version: what the old one refused is asked again.
+    let mock = MockGateway::clone(&gateway);
+    mock.kill_connection().await;
+    let _ = wait_for(&handle, Duration::from_secs(2), |snapshot| {
+        matches!(snapshot.link, FleetLinkState::Reconnecting { .. })
+    })
+    .await;
+    let again = wait_for(&handle, Duration::from_secs(5), |snapshot| {
+        matches!(snapshot.link, FleetLinkState::Connected)
+            && snapshot
+                .rows
+                .iter()
+                .any(|row| row.context.cwd.is_some() && row.context.subagents == Some(2))
+    })
+    .await;
+    let row = again
+        .rows
+        .iter()
+        .find(|row| row.key.session_id == "local-3f2a")
+        .expect("the session is listed");
+    assert_eq!(row.context.folder.as_deref(), Some("~/work/talaria"));
+    assert_eq!(
+        (row.context.subagents, row.context.background),
+        (Some(2), Some(1))
+    );
 }

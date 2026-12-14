@@ -13,6 +13,7 @@ fn names() -> Vec<String> {
 
 fn roster(session_id: &str) -> RosterRow {
     RosterRow {
+        picker: Default::default(),
         session_id: session_id.to_string(),
         title: String::new(),
         source: Some("tui".to_string()),

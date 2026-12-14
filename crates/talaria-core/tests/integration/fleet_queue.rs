@@ -17,6 +17,7 @@ fn key(session: &str) -> RowKey {
 
 fn roster(session: &str) -> RosterRow {
     RosterRow {
+        picker: Default::default(),
         session_id: session.into(),
         title: String::new(),
         source: Some("tui".into()),
@@ -450,6 +451,7 @@ fn any_input() -> impl Strategy<Value = FleetInput> {
                     profile,
                     request: 1,
                     rows: vec![RosterRow {
+                        picker: Default::default(),
                         session_id: session,
                         title: String::new(),
                         source: None,

@@ -1,4 +1,5 @@
-//! Fleet timings. Only `enabled`, the two poll intervals, and the backstop come from the file.
+//! Fleet timings. Only `enabled`, the two poll intervals, the backstop and the quiet wait come
+//! from the file.
 
 use std::time::Duration;
 
@@ -36,6 +37,12 @@ pub struct FleetConfig {
     /// Probe each session first seen at rest for its last turn's outcome. Only a one-shot
     /// list sets it; it is not read from the configuration file.
     pub first_sight_outcomes: bool,
+    /// How long a working session may go without activity before its row shows a quiet mark.
+    /// Default 600 s, allowed 0 s to 86400 s; zero turns the mark off. Display only.
+    pub quiet_after: Duration,
+    /// The home folder a row's folder shows as `~`. Unset means the `HOME` of the process,
+    /// read once when the service starts. It is not read from the configuration file.
+    pub user_home: Option<String>,
 }
 
 impl Default for FleetConfig {
@@ -57,12 +64,15 @@ impl Default for FleetConfig {
             connect_timeout: Duration::from_secs(15),
             only_profile: None,
             first_sight_outcomes: false,
+            quiet_after: Duration::from_secs(600),
+            user_home: None,
         }
     }
 }
 
 impl FleetConfig {
-    /// The same values with every duration divided by 20. Counts stay put. Real time.
+    /// The same values with every wait divided by 20. Counts and the quiet wait, which is a
+    /// display threshold and never a wait, stay put. Real time.
     #[must_use]
     pub fn scaled_for_tests() -> Self {
         let base = Self::default();
@@ -82,6 +92,8 @@ impl FleetConfig {
             connect_timeout: div20(base.connect_timeout),
             only_profile: base.only_profile,
             first_sight_outcomes: base.first_sight_outcomes,
+            quiet_after: base.quiet_after,
+            user_home: base.user_home,
         }
     }
 }

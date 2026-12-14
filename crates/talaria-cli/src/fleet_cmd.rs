@@ -561,6 +561,12 @@ fn row_json(row: &FleetRow) -> Value {
         "stale": row.stale,
         "gone": row.gone,
         "unlisted": row.unlisted,
+        "cwd": row.context.cwd,
+        "git_branch": row.context.git_branch,
+        "last_active_at": row.context.last_active_at,
+        "last_reply": row.context.last_reply,
+        "subagents": row.context.subagents,
+        "background": row.context.background,
     })
 }
 

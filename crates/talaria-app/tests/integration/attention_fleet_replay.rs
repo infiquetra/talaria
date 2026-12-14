@@ -37,6 +37,10 @@ async fn recorded_fleet_fixture_gives_expected_alerts() {
     let gateway = StandaloneGateway::start(home.path());
     // The recording names one profile, so the link serves that profile only.
     gateway.set_refuse_host_scope(true);
+    // The recording predates `picker`, so it holds no reply for a listing that carries it. The
+    // replay refuses that call as a gateway without `picker` does, and the fleet falls back to
+    // the recorded call.
+    gateway.script_error_for_flag("session.list", "picker", true, 4001, "invalid_params");
     // Replies are served by method and params, as the recording paired them with their calls.
     let mut calls: HashMap<i64, (String, Value)> = HashMap::new();
     for line in text.lines() {

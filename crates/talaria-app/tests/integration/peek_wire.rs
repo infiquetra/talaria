@@ -207,6 +207,7 @@ async fn peek_moves_detach_without_end_reason() {
 
 fn fleet_row(id: &str, state: RowState) -> FleetRow {
     FleetRow {
+        context: Default::default(),
         terminal_location: None,
         key: key("fixture", id),
         title: format!("title {id}"),

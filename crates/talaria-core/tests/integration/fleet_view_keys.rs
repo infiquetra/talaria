@@ -19,6 +19,7 @@ fn key(profile: &str, id: &str) -> RowKey {
 
 fn row(profile: &str, id: &str, title: &str, state: RowState) -> FleetRow {
     FleetRow {
+        context: Default::default(),
         terminal_location: None,
         key: key(profile, id),
         title: title.to_owned(),

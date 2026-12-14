@@ -187,6 +187,7 @@ fn profile_filter_hides_other_profiles() {
 
 fn row(session: &str, state: RowState, stale: bool) -> FleetRow {
     FleetRow {
+        context: Default::default(),
         terminal_location: None,
         key: key(session),
         title: String::new(),
@@ -388,5 +389,205 @@ fn watch_lines_and_flag_rules() {
             .next()
             .is_some_and(|line| line.contains("\"kind\":\"snapshot\"")),
         "json watch starts with a snapshot: {first_line}"
+    );
+}
+
+const ROW_CONTEXT_KEYS: [&str; 6] = [
+    "cwd",
+    "git_branch",
+    "last_active_at",
+    "last_reply",
+    "subagents",
+    "background",
+];
+
+#[test]
+fn json_rows_carry_the_new_keys_and_null_when_unknown() {
+    let mut known = row("s-known", RowState::Working, false);
+    known.context.cwd = Some("/home/fixture/work/talaria".into());
+    known.context.folder = Some("~/work/talaria".into());
+    known.context.git_branch = Some("feat/rows".into());
+    known.context.last_active_at = Some(1_792_690_120.5);
+    known.context.last_reply = Some("All 12 tests pass.".into());
+    known.context.subagents = Some(2);
+    known.context.background = Some(0);
+    known.context.quiet_at = Some(1_792_690_720.5);
+    let unknown = row("s-unknown", RowState::Idle, false);
+    let value = fleet_cmd::snapshot_json(&snapshot(
+        vec![known, unknown],
+        Vec::new(),
+        FleetLinkState::Connected,
+    ));
+    assert_eq!(
+        value["format"], "talaria.fleet.v1",
+        "the format stays version 1"
+    );
+    let rows = value["rows"].as_array().expect("rows");
+    assert_eq!(
+        rows[0]["cwd"], "/home/fixture/work/talaria",
+        "the folder as Hermes sent it"
+    );
+    assert_eq!(rows[0]["git_branch"], "feat/rows");
+    assert_eq!(rows[0]["last_active_at"], 1_792_690_120.5);
+    assert_eq!(rows[0]["last_reply"], "All 12 tests pass.");
+    assert_eq!(rows[0]["subagents"], 2);
+    assert_eq!(rows[0]["background"], 0, "a known zero is a number");
+    for name in ROW_CONTEXT_KEYS {
+        let row = rows[1].as_object().expect("a row object");
+        assert!(row.contains_key(name), "{name} is present when unknown");
+        assert!(row[name].is_null(), "{name} is null when unknown");
+    }
+    for name in ["folder", "quiet_at"] {
+        assert!(
+            rows[0].get(name).is_none(),
+            "{name} is for the screen and is not part of the format"
+        );
+    }
+}
+
+fn json_rows(home: &Path) -> (serde_json::Value, String) {
+    let output = run(home, &["fleet", "list", "--json"]);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "exit: {}",
+        text(&output.stderr)
+    );
+    let stdout = text(&output.stdout);
+    let value = serde_json::from_str(stdout.trim()).expect("one JSON object");
+    (value, text(&output.stderr))
+}
+
+fn placed_session() -> serde_json::Value {
+    serde_json::json!({
+        "id": "local-3f2a",
+        "title": "rows",
+        "source": "tui",
+        "status": "working",
+        "message_count": 3,
+        "model": "minimax-m3.1-flash",
+        "started_at": 1_792_690_000.0,
+        "cwd": "/home/fixture/work/talaria",
+        "git_branch": "feat/rows",
+        "last_active_at": 1_792_690_120.0,
+        "last_reply": "done\u{1b}[31m\nsecond \u{202e}line",
+        "subagents": 2,
+        "background": 1
+    })
+}
+
+#[test]
+fn fleet_list_json_reads_folder_branch_reply_and_counts_from_the_gateway() {
+    let home = home();
+    let gateway = StandaloneGateway::start(home.path());
+    gateway.set_fleet_profiles(vec!["fixture".into()]);
+    gateway.set_fleet_session("fixture", placed_session());
+    gateway.set_fleet_session(
+        "fixture",
+        serde_json::json!({
+            "id": "local-9c1d",
+            "title": "bare",
+            "status": "idle",
+            "message_count": 1
+        }),
+    );
+    let (value, _) = json_rows(home.path());
+    let rows = value["rows"].as_array().expect("rows");
+    let placed = rows
+        .iter()
+        .find(|row| row["session_id"] == "local-3f2a")
+        .expect("the placed row");
+    assert_eq!(placed["cwd"], "/home/fixture/work/talaria");
+    assert_eq!(placed["git_branch"], "feat/rows");
+    assert_eq!(placed["last_active_at"], 1_792_690_120.0);
+    assert_eq!(
+        placed["last_reply"], "done\u{241b}[31m second \u{2039}U+202E\u{203a}line",
+        "the reply is one line with its control characters made visible"
+    );
+    assert_eq!(placed["subagents"], 2);
+    assert_eq!(placed["background"], 1);
+    let bare = rows
+        .iter()
+        .find(|row| row["session_id"] == "local-9c1d")
+        .expect("the bare row");
+    for name in ["cwd", "git_branch", "last_active_at", "last_reply"] {
+        assert!(bare[name].is_null(), "{name} was not sent, so it is null");
+    }
+    assert_eq!(bare["subagents"], 0, "the roster answered and left it out");
+    assert_eq!(bare["background"], 0);
+    assert_eq!(value["diagnostics"], serde_json::json!([]));
+    let listing = gateway.requests("session.list");
+    assert!(
+        listing
+            .iter()
+            .any(|seen| seen.params["picker"] == serde_json::json!(true)),
+        "the listing asks for the picker fields"
+    );
+    let rosters = gateway.requests("subagent.roster");
+    let asked: Vec<&serde_json::Value> = rosters
+        .iter()
+        .filter(|seen| seen.params["profile"] == "fixture")
+        .map(|seen| &seen.params)
+        .collect();
+    assert_eq!(
+        asked,
+        [&serde_json::json!({"profile": "fixture"})],
+        "one roster call for the profile, with the profile and nothing else"
+    );
+}
+
+#[test]
+fn fleet_list_json_keeps_the_profile_when_the_gateway_refuses_picker_and_the_roster() {
+    let home = home();
+    let gateway = StandaloneGateway::start(home.path());
+    gateway.set_fleet_profiles(vec!["fixture".into()]);
+    gateway.set_fleet_session("fixture", placed_session());
+    // Hermes v0.23.0 refuses the unknown key, and this gateway refuses the roster too. The
+    // gateway also serves its `default` profile, so each refusal is scripted once per profile.
+    for _ in 0..2 {
+        gateway.script_error_for_flag("session.list", "picker", true, 4001, "invalid_params");
+        gateway.script_error("subagent.roster", None, -32601, "method not found");
+    }
+    let (value, stderr) = json_rows(home.path());
+    let profile = value["profiles"]
+        .as_array()
+        .expect("profiles")
+        .iter()
+        .find(|profile| profile["name"] == "fixture")
+        .expect("the fixture profile");
+    assert_eq!(
+        *profile,
+        serde_json::json!({
+            "name": "fixture",
+            "status": "listed",
+            "truncated": false,
+            "reason": null
+        }),
+        "the profile is listed, not failed"
+    );
+    let rows = value["rows"].as_array().expect("rows");
+    assert_eq!(rows.len(), 1, "the session is still listed");
+    for name in ROW_CONTEXT_KEYS {
+        assert!(
+            rows[0][name].is_null(),
+            "{name} is null, not zero or empty: {}",
+            rows[0][name]
+        );
+    }
+    assert_eq!(value["diagnostics"], serde_json::json!([]), "nothing warns");
+    assert!(
+        stderr.trim().is_empty(),
+        "nothing is printed as a warning: {stderr}"
+    );
+    let listing = gateway.requests("session.list");
+    let with: Vec<bool> = listing
+        .iter()
+        .filter(|seen| seen.params["scope"] == "live" && seen.params["profile"] == "fixture")
+        .map(|seen| seen.params.get("picker").is_some())
+        .collect();
+    assert_eq!(
+        with,
+        [true, false],
+        "one call with picker, then one without"
     );
 }

@@ -12,6 +12,8 @@ pub(crate) enum Work {
     Roster(String),
     /// `session.active_list` for a profile.
     Liveness(String),
+    /// `subagent.roster` for a profile.
+    Subagents(String),
     /// `approval.pending` for a session.
     Approvals(RowKey),
     /// The first outcome probe step: the epoch and latest sequence.
@@ -28,7 +30,7 @@ pub(crate) enum Work {
 impl Work {
     pub(crate) fn profile(&self) -> &str {
         match self {
-            Work::Roster(profile) | Work::Liveness(profile) => profile,
+            Work::Roster(profile) | Work::Liveness(profile) | Work::Subagents(profile) => profile,
             Work::Approvals(key) | Work::ProbeHead { key, .. } | Work::ProbeTail { key, .. } => {
                 &key.profile
             }

@@ -668,6 +668,7 @@ fn key(profile: &str, id: &str) -> RowKey {
 
 fn foreground_row() -> FleetRow {
     FleetRow {
+        context: Default::default(),
         terminal_location: None,
         key: key("fixture", "s-front"),
         title: "compile".to_owned(),

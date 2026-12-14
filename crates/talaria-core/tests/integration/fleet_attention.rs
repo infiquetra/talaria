@@ -59,6 +59,7 @@ fn row(
     subscribed: bool,
 ) -> FleetRow {
     FleetRow {
+        context: Default::default(),
         terminal_location: None,
         key,
         title: title.to_owned(),

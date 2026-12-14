@@ -4,6 +4,28 @@ use serde_json::Value;
 
 use super::RowKey;
 
+/// The most characters of a last reply a row keeps.
+const REPLY_CHARS: usize = 240;
+/// A run of this many letters, digits, `_` or `-` in a reply is hidden, as a key or token would be.
+const TOKEN_CHARS: usize = 40;
+/// What stands in for a hidden run.
+const HIDDEN: &str = "<redacted>";
+
+/// What `session.list` adds to a row when it is asked with `picker: true`.
+///
+/// A gateway that refuses the parameter sends none of these, and every field stays absent.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PickerFields {
+    /// Working folder, as sent.
+    pub cwd: Option<String>,
+    /// Branch of the working folder, as sent.
+    pub git_branch: Option<String>,
+    /// Seconds since 1970 of the newest activity.
+    pub last_active_at: Option<f64>,
+    /// The newest reply as one cleaned line. See [`reply_excerpt`].
+    pub last_reply: Option<String>,
+}
+
 /// One `session.list` row. Malformed rows are `None`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RosterRow {
@@ -21,10 +43,12 @@ pub struct RosterRow {
     pub running: bool,
     /// Model. An empty string and JSON null are both absent.
     pub model: Option<String>,
+    /// Folder, branch, last activity and last reply. Missing and null fields are absent.
+    pub picker: PickerFields,
 }
 
 impl RosterRow {
-    /// Read one list row. `None` when a required field is missing or the wrong type.
+    /// Read one list row. `None` when a required field is missing or any field is the wrong type.
     pub fn from_value(row: &Value) -> Option<RosterRow> {
         let session_id = row.get("session_id")?.as_str()?.to_string();
         Some(RosterRow {
@@ -38,7 +62,95 @@ impl RosterRow {
                 Some(value) => value.as_bool()?,
             },
             model: optional_text(row, "model")?,
+            picker: PickerFields {
+                cwd: optional_text(row, "cwd")?,
+                git_branch: optional_text(row, "git_branch")?,
+                last_active_at: optional_number(row, "last_active_at")?,
+                last_reply: optional_text(row, "last_reply")?
+                    .as_deref()
+                    .and_then(reply_excerpt),
+            },
         })
+    }
+}
+
+/// One `subagent.roster` entry: what a conversation still has running.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SubagentCounts {
+    /// Session id.
+    pub session_id: String,
+    /// Running sub-agents.
+    pub subagents: u64,
+    /// Running background processes.
+    pub background: u64,
+}
+
+impl SubagentCounts {
+    /// Read one roster entry. `None` when the id is missing or a field is the wrong type.
+    pub fn from_value(entry: &Value) -> Option<SubagentCounts> {
+        Some(SubagentCounts {
+            session_id: entry.get("session_id")?.as_str()?.to_string(),
+            subagents: count_field(entry, "subagents")?,
+            background: count_field(entry, "background")?,
+        })
+    }
+}
+
+/// One line of a reply that is safe to keep and to print.
+///
+/// The reply is model text, so nothing in it is trusted. Line breaks and runs of blank space
+/// become one space, a run of 40 or more letters, digits, `_` or `-` becomes `<redacted>`, the
+/// text is cut to 240 characters with an ellipsis, and every control or direction-override
+/// character becomes a visible stand-in. `None` when nothing printable is left.
+pub fn reply_excerpt(reply: &str) -> Option<String> {
+    let line = reply.split_whitespace().collect::<Vec<_>>().join(" ");
+    let masked = hide_long_runs(&line);
+    let mut chars = masked.chars();
+    let mut kept: String = chars.by_ref().take(REPLY_CHARS).collect();
+    if chars.next().is_some() {
+        kept.push('\u{2026}');
+    }
+    let clean = crate::text::sanitize(&kept).into_owned();
+    (!clean.is_empty()).then_some(clean)
+}
+
+/// Replace each run of [`TOKEN_CHARS`] or more letters, digits, `_` or `-` with [`HIDDEN`].
+fn hide_long_runs(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut run = String::new();
+    for c in text.chars() {
+        if c.is_ascii_alphanumeric() || matches!(c, '_' | '-') {
+            run.push(c);
+            continue;
+        }
+        push_run(&mut out, &mut run);
+        out.push(c);
+    }
+    push_run(&mut out, &mut run);
+    out
+}
+
+fn push_run(out: &mut String, run: &mut String) {
+    if run.len() >= TOKEN_CHARS {
+        out.push_str(HIDDEN);
+    } else {
+        out.push_str(run);
+    }
+    run.clear();
+}
+
+/// The folder with a leading home folder shown as `~`, by whole path components.
+pub fn home_relative(cwd: &str, home: Option<&str>) -> String {
+    let home = home
+        .map(|home| home.trim().trim_end_matches('/'))
+        .filter(|home| !home.is_empty());
+    match home {
+        Some(home) if cwd == home => "~".to_owned(),
+        Some(home) => match cwd.strip_prefix(home) {
+            Some(rest) if rest.starts_with('/') => format!("~{rest}"),
+            _ => cwd.to_owned(),
+        },
+        None => cwd.to_owned(),
     }
 }
 
@@ -194,6 +306,35 @@ pub struct FleetRow {
     pub cost: Option<(f64, String)>,
     /// Display location of a terminal agent.
     pub terminal_location: Option<String>,
+    /// Where the session works, what it last said and what it still has running.
+    pub context: RowContext,
+}
+
+/// Where a Hermes session works, what it last said and what it still has running.
+///
+/// Every field is absent until the gateway reports it. A new field here does not change how a
+/// row is built elsewhere, because the whole value has a default.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RowContext {
+    /// Working folder, as Hermes sent it.
+    pub cwd: Option<String>,
+    /// The working folder with the home folder shown as `~`. Not sanitized and not cut.
+    pub folder: Option<String>,
+    /// Branch of the working folder, as Hermes sent it.
+    pub git_branch: Option<String>,
+    /// Seconds since 1970 of the newest activity the session list reported.
+    pub last_active_at: Option<f64>,
+    /// The newest reply as one cleaned line.
+    pub last_reply: Option<String>,
+    /// Running sub-agents. `None` when the gateway has no `subagent.roster` or refused it;
+    /// zero only when the roster answered and left this session out.
+    pub subagents: Option<u64>,
+    /// Running background processes, under the same rule as [`Self::subagents`].
+    pub background: Option<u64>,
+    /// Seconds since 1970 after which the row counts as quiet while it is still working: the
+    /// last activity plus the configured wait. `None` when the last activity is unknown or the
+    /// quiet mark is turned off.
+    pub quiet_at: Option<f64>,
 }
 
 /// A string field. Missing or null is empty; another type is malformed.
@@ -251,5 +392,18 @@ impl FleetRow {
 impl FleetRow {
     pub fn terminal_location(&self) -> Option<&str> {
         self.terminal_location.as_deref()
+    }
+
+    /// When the row's last activity was, if the row is working and has been quiet for longer
+    /// than the configured wait at `now`. Display only: nothing stops, limits or alerts on it.
+    #[must_use]
+    pub fn quiet_since(&self, now: f64) -> Option<f64> {
+        if self.state != RowState::Working {
+            return None;
+        }
+        let quiet_at = self.context.quiet_at?;
+        (now >= quiet_at)
+            .then_some(self.context.last_active_at)
+            .flatten()
     }
 }
