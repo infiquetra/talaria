@@ -20,6 +20,7 @@ fn args(list: &str, json: bool) -> CapabilitiesArgs {
 }
 
 fn assert_public_json(value: &Value, list: &str, count: usize) {
+    assert_eq!(value["format"], "talaria.capabilities.v1");
     assert_eq!(value["profile"], "fixture");
     assert_eq!(
         value
@@ -28,7 +29,7 @@ fn assert_public_json(value: &Value, list: &str, count: usize) {
             .keys()
             .map(String::as_str)
             .collect::<BTreeSet<_>>(),
-        BTreeSet::from(["profile", list])
+        BTreeSet::from(["format", "profile", list])
     );
     let expected = match list {
         "skills" => vec![

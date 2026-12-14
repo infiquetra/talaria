@@ -1,6 +1,12 @@
 # Doctor JSON format
 
-`talaria doctor --json` writes one `talaria-doctor-v1` object on one line, followed by a newline.
+The local and remote checks each write one object on a single line. Readers
+must tolerate added keys in either report. See [exit codes](exit-codes.md).
+
+## Local gateway
+
+For a local gateway, `talaria doctor --json` keeps the hyphenated
+`"format": "talaria-doctor-v1"` identifier.
 `overall` is `ok`, `warn`, or `fail`; `profile` is the selected profile. `talaria` contains
 `version`, `hermes_tag`, and the full `hermes_commit`. The last two name the Hermes release this
 Talaria was tested against; the field names are kept for existing consumers. The gateway's own
@@ -31,7 +37,6 @@ Every local report ends with these four rows, in order.
 The first two rows are `skip` when Talaria cannot attach to the profile. A denied,
 unsupported, timed-out or otherwise unavailable check is `info`. Only a `fail` row
 changes a normal check's exit code to 1. The last two rows are available offline.
-The separate remote gateway report keeps its own format.
 
 `restart` is null unless a restart was requested. Otherwise it contains `outcome`, `seconds`,
 `http_status`, and `text`. Outcomes are `restarted`, `refused`, `changed`, `did_not_restart`,
@@ -43,3 +48,20 @@ Displayed identities and commits use eight characters. Paths become `<path>`, an
 runs of at least 40 letters, digits, underscores or hyphens become `<redacted>` before text is
 trimmed to its display limit. The tested-against commit in `talaria.hermes_commit` is the sole
 full-commit exception. Tickets, session keys and the gateway's per-install identity are omitted.
+
+## Remote gateway
+
+When `--remote` or the configured default selects a remote gateway, the
+object has `"mode": "remote"` and no `format`, `checks` or `restart` key.
+
+| Field | Value |
+| --- | --- |
+| `remote` | Saved remote name. |
+| `url` | Gateway URL or null. |
+| `ok` | Boolean. True exits 0 and false exits 1. |
+| `status`, `token_state` | Status summary and local credential state, both strings. |
+| `gateway_status` | Public gateway status or null. |
+| `provider`, `expires` | Sign-in provider and expiry description, each a string or null. |
+| `next_step` | Suggested action or null. |
+
+A remote restart request exits 2 before the check runs.

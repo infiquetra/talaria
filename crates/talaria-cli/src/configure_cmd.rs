@@ -23,6 +23,8 @@ use talaria_core::{
     session::{Event, PromptKind, SessionId},
 };
 
+const PLAN_FORMAT: &str = "talaria.configure-plan.v1";
+
 pub fn is_command(args: &[String]) -> bool {
     let mut args = args.iter();
     while let Some(arg) = args.next() {
@@ -158,7 +160,7 @@ fn output_error(as_json: bool, error: &str, exit: u8) {
     if as_json {
         println!(
             "{}",
-            json!({"version": 1, "error": safe(error), "exit": exit})
+            json!({"format": PLAN_FORMAT, "version": 1, "error": safe(error), "exit": exit})
         );
     } else if exit == 130 {
         println!("Interrupted.");
@@ -407,7 +409,7 @@ fn print_result(options: &Options, state: &ConfigureState) -> u8 {
             });
         println!(
             "{}",
-            json!({"version": 1, "profile": safe(&options.profile), "model": model, "kind": kind,
+            json!({"format": PLAN_FORMAT, "version": 1, "profile": safe(&options.profile), "model": model, "kind": kind,
             "summary": safe(state.summary()), "rows": rows, "context_rounds": state.context_rounds()})
         );
     } else if rows.is_empty() {

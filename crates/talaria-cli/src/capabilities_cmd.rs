@@ -248,7 +248,11 @@ pub fn format_list(
     if args.json {
         format!(
             "{}\n",
-            json!({ "profile": clean(&args.profile), args.list.clone(): json_rows })
+            json!({
+                "format": "talaria.capabilities.v1",
+                "profile": clean(&args.profile),
+                args.list.clone(): json_rows
+            })
         )
     } else {
         let mut rows = vec![header.into_iter().map(str::to_owned).collect()];

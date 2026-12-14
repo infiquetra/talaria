@@ -433,6 +433,15 @@ semantic_prompts = true
 
 ## Settings
 
+For scripts, check the [exit codes by command](formats/exit-codes.md) before
+reading output. [Print](formats/print-result-v1.md), [stream](formats/stream-v1.md)
+and [background](formats/bg-result-v1.md) modes each describe a different
+stage of a prompt's life. A background launch can succeed before the turn ends.
+
+Use `talaria update --check` to check for a new release. Its
+[exit code](formats/exit-codes.md) tells you whether the check ran. The
+[update result](formats/update-v1.md) tells you whether an update is available.
+
 `[keys] <action>` takes a key or a list; `[]` leaves the action unbound. Ctrl+G edits the draft in
 `editor.command`, `$VISUAL`, `$EDITOR` or a fallback (graphical editors need a wait flag); Ctrl+R
 searches saved prompts; Ctrl+Z suspends to the shell until `fg`. History is kept owner-only in `~/.talaria/history.jsonl`; a leading space or over 100,000 characters
@@ -450,6 +459,7 @@ The legacy `talaria herdr panes` command and pre-`hc` polling keys (`enabled`, `
 `poll_interval_ms`, `workspace_filter`) are retired. Running `talaria herdr panes` exits 2
 without starting a subprocess and points to `hc ls --json`; setting any of the four retired
 keys in `config.toml` emits a non-fatal notice and is ignored.
+See the [Herdr exit code](formats/exit-codes.md).
 
 `status.command` runs without a shell every `status.interval_seconds` (1 to 3600) and sees the default-deny environment described below plus `environment.allowlist`. `theme.mode` is `auto`, `light` or `dark`
 and supplies the default background. `theme.follow_hermes_skin = false` keeps Talaria's colours. `theme.colors` accepts `auto`, `truecolor`, `256`, `16` or `none`.
@@ -466,6 +476,8 @@ off. See [themes](themes.md).
 turns it off. It polls the liveness of profiles with a waiting or working session every `hot_poll_ms` (1000 to 10000), every other profile every `cold_poll_ms` (2000 to
 30000, spread evenly), and rediscovers profiles every `backstop_s` (10 to 300); out-of-range values are clamped with one notice. `talaria fleet list` uses the same
 timings and ignores `enabled`; its JSON is [`talaria.fleet.v1`](formats/fleet-list-v1.md).
+Check the [fleet exit codes](formats/exit-codes.md) to distinguish a missing
+gateway from a profile that the gateway does not serve.
 
 `[subagents]` polls this session's children every `poll_s` seconds (2 to 60) while children
 are live or the agents panel is open. The open transcript polls every `tail_poll_ms` milliseconds (1000 to 10000). `dock_rows` (0 to 10) limits rows above the composer; 0
@@ -492,6 +504,7 @@ These actions are `fleet_open_in_pane` and `agents_open_in_pane` and can be rebo
 full id, id prefix (at least four characters), or title. Without a profile it searches served
 profiles when permitted. Ambiguous matches require a longer id or `--profile`; listing searches
 the newest 200 live and stored rows per profile. A full id with `--profile` skips listing.
+See [attach exit codes](formats/exit-codes.md) for ambiguous and missing sessions.
 
 ### Checking and recovering local settings
 
@@ -501,6 +514,7 @@ starting a flight recording or writing any files. Add `--json` for the
 missing file, 1 for settings notices and 2 for unreadable files, syntax errors or bad arguments.
 A usable backup does not change the exit code. Use `talaria configure` to propose changes to
 Hermes settings and `talaria setup --check` to verify the gateway target.
+Compare the [exit codes for these checks](formats/exit-codes.md).
 
 Talaria can start with a broken file. A missing file keeps the first-run defaults, including
 full recording and saved prompt history, even if a backup exists. Unknown settings produce
@@ -540,7 +554,10 @@ an unavailable saved model is dropped. Hermes's profile default never changes.
 `/memory-settings` opens memory providers and curator controls; see the [terminal guide](terminal-ui.md#memory-and-curator).
 `/connectors` and `/messaging` manage accounts and chat platforms; see the [terminal guide](terminal-ui.md#connectors-and-messaging).
 
-`/configure` reviews proposed changes; `talaria configure --dry-run` previews them without applying. See the [terminal guide](terminal-ui.md#configure).
+`/configure` reviews proposed changes. `talaria configure --dry-run` previews
+them without applying. See the [terminal guide](terminal-ui.md#configure),
+[plan and error objects](formats/configure-plan-v1.md) and
+[dry-run exit codes](formats/exit-codes.md).
 
 ## Keys
 
@@ -554,7 +571,9 @@ finds; `d`, `c`, and `y` work with motions or doubled for whole lines. `x`,
 redo, and repeat. Counts precede commands. VISUAL supports delete, change,
 yank, and put. The optional `toggle_vim` binding above has no default chord.
 
-`/capabilities` (and `talaria capabilities`) opens the current profile's skills, skill hub, toolsets and plugins.
+`talaria capabilities` lists skills, toolsets or plugins. Scripts can use the
+[list format](formats/capabilities-v1.md) and [exit codes](formats/exit-codes.md).
+In a session, `/capabilities` also offers the skill hub.
 The `capabilities_*` bindings above apply in that overlay. Tab switches tabs, Space
 toggles the selected item, and Enter opens its detail. The hub and plugins also offer
 installation; review the displayed information and confirm with Y. While typing a filter,
@@ -778,7 +797,7 @@ asks again the next time a command would have used the lost entry.
 Use `/doctor` in Talaria or `talaria doctor [--profile NAME] [--json] [--restart [--yes]]`
 to check the gateway. The selected profile defaults to `default` on the command line. A restart
 requires confirmation; `--yes` provides it for scripts. The [JSON format](formats/doctor-v1.md)
-describes the machine-readable report. Exit codes are 0 for success, 1 for a failed check or
+describes the machine-readable report. [Exit codes](formats/exit-codes.md) are 0 for success, 1 for a failed check or
 restart, 2 for invalid arguments, 3 when restart confirmation requires a terminal or `--yes`, and 4 when confirmation is declined.
 
 For a local gateway, **Model** checks the selected profile's model route and credentials.
@@ -800,7 +819,9 @@ not discovered. Each row gives a next step; Talaria does not run those fix comma
 
 `talaria profiles [--json] [--profile fixture] [NAME...]` lists the same states without creating
 a session or starting a gateway. Names are normalized and deduplicated in the order supplied.
-JSON includes a `warnings` array when the roster or host topology is unavailable. A missing gateway exits 1; an unknown requested name exits 2 and prints no table or JSON.
+The [profile list](formats/profiles-v1.md) always includes a `warnings` array.
+A missing gateway exits 1. An unknown requested name exits 2 and prints no table
+or JSON. See [profile exit codes](formats/exit-codes.md).
 
 The overlay refreshes when opened, on `r`, and after its own writes. `R` requests a rescan only
 after `y` confirms: serving new profiles can also start their messaging bots. `n` creates a
@@ -1029,6 +1050,7 @@ Use `talaria acp agents` to check executable availability, or `talaria acp agent
 check the version handshake without creating a session. From the fleet view, start a new session
 and choose an `acp:` agent in the profile selector. Set its working directory and an optional first
 prompt. Its row shows the agent name, and its peek shows its transcript and permission choices.
+See [agent exit codes](formats/exit-codes.md) for probe and configuration failures.
 
 ## Configuration tables
 
@@ -1064,6 +1086,9 @@ The default block above is authoritative. Invalid values use the documented defa
 | `fleet_finished` | string | watched | see the section above | watched |
 
 ### `herdr`
+
+The [exit code for the retired panes command](formats/exit-codes.md) is independent
+of the seat settings below.
 
 `[herdr] report_state` (default true) sends `idle`, `working`, `blocked`, `done` and
 `error` as a status record to a terminal that answered the startup probe and writes the
@@ -1155,6 +1180,8 @@ cockpit shows.
 
 ### `fleet`
 
+For `talaria fleet list`, see [exit codes](formats/exit-codes.md).
+
 | Key | Type | Default | Range | Example |
 |---|---|---|---|---|
 | `enabled` | boolean | true | true or false | true |
@@ -1180,12 +1207,17 @@ cockpit shows.
 
 ### `configure`
 
+The [dry-run exit codes](formats/exit-codes.md) distinguish a ready change
+from an answer with no changes.
+
 | Key | Type | Default | Range | Example |
 |---|---|---|---|---|
 | `provider` | string | not set | see the section above | not set |
 | `model` | string | not set | see the section above | not set |
 
 ### `acp`
+
+See [exit codes](formats/exit-codes.md) for `talaria acp agents` and `talaria acp serve`.
 
 | Key | Type | Default | Range | Example |
 |---|---|---|---|---|
@@ -1204,6 +1236,11 @@ cockpit shows.
 | `allow_terminal` | boolean | false | true or false | false |
 
 ### `hermes`
+
+Check [setup and remote exit codes](formats/exit-codes.md) when changing the
+target. For `talaria workflow list --json`, the [exit code](formats/exit-codes.md)
+describes the listing. Each [workflow summary](formats/workflow-list-v1.md)
+reports the run's own status.
 
 | Key | Type | Default | Range | Example |
 |---|---|---|---|---|
@@ -1233,6 +1270,10 @@ A status command receives a default-deny environment: `PATH`, `HOME`, `SHELL`, `
 See [migration from 0.6.5](migrating-from-0.6.5.md) for removed and changed settings.
 
 ## Local flight recordings
+
+The [flight exit codes](formats/exit-codes.md) cover local commands and
+`talaria flight report`. A [report](formats/flight-report-v1.md) can be
+written successfully even when it contains a failed diagnostic check.
 
 Talaria records each invocation in `~/.talaria/flights/`. Full mode saves redacted
 events, content, terminal playback and milestone screen images. Metadata mode

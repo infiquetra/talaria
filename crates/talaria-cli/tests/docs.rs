@@ -659,6 +659,358 @@ fn required_statements_are_present() {
     );
 }
 
+fn files_under(dir: &Path, extension: &str) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    for entry in fs::read_dir(dir).unwrap() {
+        let entry = entry.unwrap();
+        let path = entry.path();
+        if entry.file_type().unwrap().is_dir() {
+            files.extend(files_under(&path, extension));
+        } else if path.extension().is_some_and(|ext| ext == extension) {
+            files.push(path);
+        }
+    }
+    files
+}
+
+fn format_ids(source: &str) -> BTreeSet<&str> {
+    source
+        .match_indices("\"talaria")
+        .filter_map(|(start, _)| {
+            let (id, _) = source[start + 1..].split_once('"')?;
+            let (name, version) = id
+                .strip_prefix("talaria")?
+                .strip_prefix(['.', '-'])?
+                .rsplit_once(['.', '-'])?;
+            let digits = version.strip_prefix('v')?;
+            (!name.is_empty()
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"_.-".contains(&b))
+                && !digits.is_empty()
+                && digits.bytes().all(|b| b.is_ascii_digit()))
+            .then_some(id)
+        })
+        .collect()
+}
+
+fn check_format_page(id: &str, pages: &BTreeMap<PathBuf, String>) -> Result<(), String> {
+    let matches: Vec<_> = pages
+        .iter()
+        .filter_map(|(path, text)| {
+            text.split(|c: char| !c.is_ascii_alphanumeric() && !"_.-".contains(c))
+                .any(|word| word.trim_end_matches('.') == id)
+                .then_some(path)
+        })
+        .collect();
+    if matches.len() != 1 {
+        return Err(format!(
+            "{id} needs exactly one format page, found {matches:?}"
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn every_format_identifier_has_one_page() {
+    let root = root();
+    let pages = files_under(&root.join("docs/formats"), "md")
+        .into_iter()
+        .map(|path| (path.clone(), fs::read_to_string(path).unwrap()))
+        .collect();
+    let mut ids = BTreeSet::new();
+    for name in ["talaria-cli", "talaria-app", "talaria-core"] {
+        for path in files_under(&root.join("crates").join(name).join("src"), "rs") {
+            let source = fs::read_to_string(path).unwrap();
+            ids.extend(format_ids(&source).into_iter().map(str::to_owned));
+        }
+    }
+    for id in [
+        "talaria.bg.v1",
+        "talaria.fleet.v1",
+        "talaria-doctor-v1",
+        "talaria.config_check.v1",
+        "talaria.update.v1",
+        "talaria.flight-report.v1",
+        "talaria.profiles.v1",
+        "talaria.capabilities.v1",
+        "talaria.configure-plan.v1",
+    ] {
+        assert!(ids.contains(id), "missing published identifier {id}");
+    }
+    for id in ids {
+        check_format_page(&id, &pages).unwrap();
+    }
+}
+
+#[test]
+fn format_scanner_accepts_dots_hyphens_and_underscores() {
+    let source = r#""talaria.bg.v1" "talaria-doctor-v1" "talaria.config_check.v1"
+        "talaria.flight-report.v1" "talaria.nested.name2.v13"
+        "talaria.bad.v" "talaria.Bad.v1" "talaria..v1" talaria.unquoted.v1"#;
+    assert_eq!(
+        format_ids(source),
+        BTreeSet::from([
+            "talaria.bg.v1",
+            "talaria-doctor-v1",
+            "talaria.config_check.v1",
+            "talaria.flight-report.v1",
+            "talaria.nested.name2.v13"
+        ])
+    );
+}
+
+#[test]
+fn missing_format_page_names_the_identifier() {
+    let pages = BTreeMap::from([("other.md".into(), "talaria.bg.v10".into())]);
+    let error = check_format_page("talaria.bg.v1", &pages).unwrap_err();
+    assert!(error.contains("talaria.bg.v1"));
+}
+
+#[test]
+fn duplicate_format_pages_fail_even_with_unrelated_names() {
+    let mut pages = BTreeMap::from([("first.md".into(), "talaria.bg.v1 talaria.bg.v1".into())]);
+    check_format_page("talaria.bg.v1", &pages).unwrap();
+    pages.insert("second.md".into(), "talaria.bg.v1".into());
+    assert!(check_format_page("talaria.bg.v1", &pages).is_err());
+}
+
+#[test]
+fn workflow_list_stays_an_array_and_doctor_keeps_its_identifier() {
+    use talaria_core::doctor::{Pin, Report, render_json};
+    let home = tempfile::tempdir().unwrap();
+    let list = |dir: &str| {
+        Command::new(env!("CARGO_BIN_EXE_talaria"))
+            .args([
+                "--no-flight",
+                "workflow",
+                "list",
+                "--json",
+                "--runs-dir",
+                dir,
+            ])
+            .env_clear()
+            .env("HOME", home.path())
+            .current_dir(home.path())
+            .output()
+            .unwrap()
+    };
+    let empty = list("runs");
+    assert_eq!(empty.status.code(), Some(0));
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&empty.stdout).unwrap(),
+        serde_json::json!([])
+    );
+    fs::write(home.path().join("file"), "").unwrap();
+    assert_eq!(list("file").status.code(), Some(1));
+    assert_eq!(list("").status.code(), Some(2));
+    let report = Report {
+        profile: "fixture".into(),
+        checks: vec![],
+    };
+    let pin = Pin {
+        tag: "fixture".into(),
+        commit: "fixture".into(),
+    };
+    let json = render_json(&report, None, &pin, "fixture");
+    let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(value["format"], "talaria-doctor-v1");
+    assert!(read(&root(), "docs/formats/workflow-list-v1.md").contains("version 2"));
+}
+
+const EXIT_CODES: &str = "docs/formats/exit-codes.md";
+
+// Check the named test, not the whole source file. Exit expectations can be
+// assert_eq! arguments, values passed to a helper, or entries in a case table.
+fn exit_test_body<'a>(source: &'a str, name: &str) -> Option<&'a str> {
+    let (before, after) = source.split_once(&format!("fn {name}("))?;
+    let attribute = before
+        .trim_end()
+        .trim_end_matches("async")
+        .trim_end()
+        .lines()
+        .last()?
+        .trim();
+    if attribute != "#[test]" && !attribute.starts_with("#[tokio::test") {
+        return None;
+    }
+    let indent = before.rsplit('\n').next()?.trim_end_matches("async ");
+    let (_, body) = after.split_once('{')?;
+    body.split_once(&format!("\n{indent}}}"))
+        .map(|(body, _)| body)
+}
+
+fn contains_code(body: &str, code: &str) -> bool {
+    body.lines().any(|line| {
+        let line = line.split("//").next().unwrap_or_default();
+        line.split('"').step_by(2).any(|part| {
+            part.split(|c: char| c.is_ascii_whitespace() || ",(){};".contains(c))
+                .any(|token| token == code)
+        })
+    })
+}
+
+fn check_exit_table(
+    page: &str,
+    required: &BTreeSet<String>,
+    source: impl Fn(&str) -> String,
+) -> Result<(), String> {
+    let mut lines = page.lines().filter(|line| line.starts_with('|'));
+    if lines.next().map(split_row).unwrap_or_default() != ["Command", "Code", "Meaning", "Source"] {
+        return Err("expected Command, Code, Meaning and Source columns".into());
+    }
+    lines.next(); // Markdown header separator.
+    let mut commands = BTreeSet::new();
+    let mut rows = BTreeSet::new();
+    for line in lines {
+        let cells = split_row(line);
+        let [command, code, meaning, link] = cells.as_slice() else {
+            return Err(format!("expected four columns in {line}"));
+        };
+        if command.is_empty() || code.parse::<u8>().is_err() || meaning.is_empty() {
+            return Err(format!("invalid exit row {line}"));
+        }
+        if !rows.insert((command.clone(), code.clone())) {
+            return Err(format!("duplicate exit code {code} for {command}"));
+        }
+        commands.insert(command.clone());
+        let (name, path) = link
+            .strip_prefix('[')
+            .and_then(|s| s.strip_suffix(')'))
+            .and_then(|s| s.split_once("](../../"))
+            .ok_or_else(|| format!("expected a link to a test in {line}"))?;
+        let file = source(path);
+        let test = exit_test_body(&file, name)
+            .ok_or_else(|| format!("{command}: missing test {name} in {path}"))?;
+        if !contains_code(test, code) {
+            return Err(format!(
+                "{command}: {name} does not contain exit code {code}"
+            ));
+        }
+    }
+    for name in required {
+        if !commands.contains(name) {
+            return Err(format!("missing exit row for {name}"));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn exit_table_covers_commands_and_cites_tests_with_matching_codes() {
+    let mut required = subcommands(&help(&[]));
+    assert!(!required.is_empty(), "no commands found in long help");
+    if required.remove("config") {
+        required.insert("config check".into());
+    }
+    // Some commands are dispatched before the main argument parser runs.
+    required.extend(
+        [
+            "flight report",
+            "update --check",
+            "doctor",
+            "profiles",
+            "capabilities",
+            "configure --dry-run",
+            "fleet list",
+            "attach",
+            "acp",
+            "remote",
+            "herdr",
+            "workflow list",
+            "workflow run",
+            "workflow roster",
+            "interactive",
+            "print",
+            "stream",
+            "background",
+        ]
+        .map(str::to_owned),
+    );
+    let root = root();
+    check_exit_table(&read(&root, EXIT_CODES), &required, |path| {
+        read(&root, path)
+    })
+    .unwrap();
+}
+
+fn check_example_table(row: &str) -> Result<(), String> {
+    let table = format!("| Command | Code | Meaning | Source |\n| --- | --- | --- | --- |\n{row}");
+    let source = r#"
+#[test]
+fn interrupted() {
+    assert_eq!(status.code(), Some(130));
+}
+#[test]
+fn usage() {
+    assert_eq!(status.code(), Some(2));
+}
+"#;
+    check_exit_table(&table, &BTreeSet::from(["update".into()]), |_| {
+        source.into()
+    })
+}
+
+#[test]
+fn removing_a_command_row_fails() {
+    check_example_table("| update | 2 | Invalid flags | [usage](../../test.rs) |").unwrap();
+    assert!(check_example_table("").unwrap_err().contains("update"));
+}
+
+#[test]
+fn missing_exit_test_fails() {
+    let row = "| update | 2 | Invalid flags | [absent](../../test.rs) |";
+    assert!(check_example_table(row).unwrap_err().contains("absent"));
+}
+
+#[test]
+fn mismatched_exit_code_fails() {
+    for code in [2, 13] {
+        let row = format!("| update | {code} | Interrupted | [interrupted](../../test.rs) |");
+        assert!(
+            check_example_table(&row)
+                .unwrap_err()
+                .contains("interrupted")
+        );
+    }
+}
+
+#[test]
+fn offline_setup_and_flight_exit_codes() {
+    let home = tempfile::tempdir().unwrap();
+    let status = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_talaria"))
+            .args(args)
+            .env_clear()
+            .env("HOME", home.path())
+            .env("HERMES_HOME", home.path())
+            .env("PATH", home.path())
+            .current_dir(home.path())
+            .output()
+            .unwrap()
+            .status
+            .code()
+    };
+    assert_eq!(status(&["setup", "--check"]), Some(1));
+    assert_eq!(status(&["setup"]), Some(2));
+    assert_eq!(status(&["update", "--check", "--bad-flag"]), Some(2));
+    assert_eq!(status(&["flight", "ls"]), Some(0));
+    assert_eq!(status(&["flight", "summary", "--last"]), Some(1));
+}
+
+#[test]
+fn print_and_stream_stop_codes() {
+    use talaria_app::headless::{
+        output::{StopPoint, judge},
+        run::StopCause,
+    };
+    let stopped = |cause| judge(Some((cause, StopPoint::BeforeSubmit)), None, None, None).1;
+    assert_eq!(stopped(StopCause::Timeout), 124);
+    assert_eq!(stopped(StopCause::Signal(1)), 129);
+    assert_eq!(stopped(StopCause::Signal(2)), 130);
+    assert_eq!(stopped(StopCause::Signal(15)), 143);
+}
+
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../..")

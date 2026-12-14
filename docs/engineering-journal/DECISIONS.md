@@ -4,6 +4,42 @@
 
 ## 2026-12-13
 
+### Identify command output without changing its shape
+
+**Decision.** Add a `format` string to an existing object as
+`talaria.<name>.v<number>`. Use lowercase letters, digits, hyphens and
+underscores in the name. Keep the doctor's hyphenated spelling. The
+[format check](../../crates/talaria-cli/tests/docs.rs) also accepts dots
+inside names and finds each identifier on exactly one page by content.
+
+**Why.** Scripts can recognize profiles, capabilities and both configuration
+responses while continuing to read their old fields. A workflow list is an
+array. Wrapping it in an object would break readers that iterate the result.
+
+**Rejected.** Renaming the doctor identifier would invalidate existing
+comparisons. Deriving filenames from identifiers would miss pages such as
+the [background launch result](../formats/bg-result-v1.md).
+
+**Revisit when.** A new major format version changes the top-level type or
+a command needs more than one document to describe a single format.
+
+### Publish exit codes with the tests that exercise them
+
+**Decision.** Keep the existing command-specific numbers in
+[one table](../formats/exit-codes.md). Each row links to a test containing
+the expected number. Check coverage against long help and commands that
+run before the main parser.
+
+**Why.** A script that retries when a prompt never started would do the
+wrong thing if it interpreted a workflow's exhausted budget the same way.
+Both return 4. A test name alone cannot catch a mistyped number.
+
+**Rejected.** Renumbering existing commands would silently change scripts.
+Separate tables would make it harder to compare meanings across commands.
+
+**Revisit when.** The command line stability policy specifies a deprecation
+path for a change to an existing exit code.
+
 ### Reuse the fleet keys for a pass through waiting requests
 
 **Decision.** Alt+A starts triage with the oldest background request. The fleet

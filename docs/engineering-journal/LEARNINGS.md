@@ -2,6 +2,23 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-13 — Long help lists only part of the command surface
+
+**Evidence.** The commands section of `talaria --help` lists `config check`,
+`setup`, `update` and `flight`. The [dispatcher](../../crates/talaria-cli/src/main.rs)
+also routes commands such as `profiles`, `doctor` and `workflow`. The
+[documentation tests](../../crates/talaria-cli/tests/docs.rs) exercise
+missing rows, missing test names and numbers from a different test.
+
+**Mechanism.** Several commands parse their own arguments before the main
+parser runs. A check based only on the main help would allow their rows to
+disappear. The table check adds those commands and the three output modes
+to the groups read from help. It looks for each number inside the linked
+test body so another test in the same file cannot supply it.
+
+**Generalizable rule.** Compare help with dispatch before using it as the
+inventory for a command reference.
+
 ## 2026-12-13 — A fleet shortcut depends on what the terminal sends
 
 **Evidence.** We tested Meta+L in an 80×24 Linux terminal running tmux 3.4
