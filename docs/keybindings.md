@@ -88,10 +88,10 @@ change the help key, set `focus_help` in the keymap.
 | Composer send now | Ctrl+Enter | Stop the current turn and send the draft immediately. | `composer_send_now` |
 | Composer steer | Alt+K | Steer the active turn with the draft. | `composer_steer` |
 | Session picker open | none | Open the session picker. | `session_picker_open` |
-| Fleet view open | none | Open the fleet view. | `fleet_view_open` |
+| Fleet view open | Alt+L | List live sessions and keep the current draft. | `fleet_view_open` |
 | Agents panel | Alt+S | Open the subagent panel. | `agents_panel` |
 | Workflow view | Alt+W | Open the latest workflow run this window saw start after a Hivecode-routed prompt in the foreground session, or the run list when it saw none. | `workflow_view` |
-| Attention next | Alt+A | Jump to the next waiting request. | `attention_next` |
+| Attention next | Alt+A | Start with the oldest waiting background request. | `attention_next` |
 | Voice record | Alt+R | Start or stop push-to-talk; in fleet view, record for the selected row and press Enter to send. | `voice_record` |
 | Toggle Vim editing | none | Turn Vim editing on or off in the composer. | `toggle_vim` |
 
@@ -335,6 +335,13 @@ configure and model picker, see the [key settings](configuration.md#keys) for
 the action names and their default bindings.
 
 ## Keys that do not reach Talaria
+
+If Option plus a letter types a character on macOS, Talaria receives that
+character as text. In Terminal, open Settings → Profiles, select the active
+profile, then open Keyboard and enable **Use Option as Meta key**. To keep
+composing characters, rebind the fleet shortcut under the
+[`[keys]` table](configuration.md#keys), for example with
+`fleet_view_open = ["f12"]`, or use `/fleet`.
 
 On macOS, F1 and F2 may be taken by the system. Nested Herdr can take Ctrl+B, and terminal flow control can take Ctrl+S. Three existing form and commit bindings use Ctrl+S; rebind them if the terminal intercepts it.
 

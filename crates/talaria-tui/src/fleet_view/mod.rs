@@ -163,9 +163,11 @@ pub struct ExternalPeekPanel<'a> {
     pub now: f64,
 }
 
-/// The key names the footer shows. A `None` leaves that hint out.
+/// Key names for the fleet list and footer. A `None` leaves that hint out.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FleetKeyLabels {
+    /// The composer shortcut for the fleet, distinct from opening a selected row.
+    pub view_open: Option<String>,
     pub open: Option<String>,
     pub open_in_pane: Option<String>,
     pub peek: Option<String>,
@@ -181,6 +183,7 @@ impl Default for FleetKeyLabels {
     fn default() -> Self {
         let some = |text: &str| Some(text.to_owned());
         Self {
+            view_open: some(crate::keys::DEFAULT_FLEET_VIEW_OPEN),
             open: some("enter"),
             open_in_pane: some("o"),
             peek: some("space"),
@@ -200,6 +203,7 @@ impl FleetKeyLabels {
     pub fn from_key_map(map: &KeyMap) -> Self {
         let label = |action: Action| map.label(action).map(|text| text.to_lowercase());
         Self {
+            view_open: label(Action::FleetViewOpen),
             open: label(Action::FleetOpen),
             open_in_pane: label(Action::FleetOpenInPane),
             peek: label(Action::FleetPeek),
@@ -240,7 +244,7 @@ pub struct FleetTheme {
     pub muted: Style,
     /// A merged pull request.
     pub accent: Style,
-    /// The key names the footer shows.
+    /// Key names for the empty list and footer.
     pub keys: FleetKeyLabels,
     /// Show the release instruction in the existing message row.
     pub held_key_hint: bool,
@@ -272,7 +276,7 @@ impl Default for FleetTheme {
 }
 
 impl FleetTheme {
-    /// The default theme with the footer naming the keys bound in `map`.
+    /// The default theme with hints naming the keys bound in `map`.
     #[must_use]
     pub fn with_key_map(map: &KeyMap) -> Self {
         Self {
@@ -620,7 +624,7 @@ fn draw_body(
 
     let visible = state.visible();
     let columns = Columns::new(&visible, labels, area.width);
-    let (lines, cursor_index) = body_lines(state, &visible);
+    let (lines, cursor_index) = body_lines(state, &visible, theme.keys.view_open.as_deref());
     let mut list_rows = match panel {
         None => avail,
         Some(_) if area.height >= SPLIT_HEIGHT => {

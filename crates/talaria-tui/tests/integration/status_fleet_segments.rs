@@ -6,6 +6,7 @@
 use std::io;
 use std::sync::{Arc, Mutex};
 
+use talaria_tui::keys::{Action, KeyMap};
 use talaria_tui::live::{LiveSection, LiveView};
 use talaria_tui::status::{
     Connection, Segment, StatusInputs, StatusPalette, StatusSection, Tone, plan,
@@ -148,6 +149,49 @@ fn bottom_row(inputs: &StatusInputs, cols: u16, rows: u16) -> String {
         .unwrap_or("")
         .trim_end()
         .to_string()
+}
+
+#[test]
+fn needs_you_ends_with_the_attention_key_when_bound() {
+    let map = KeyMap::defaults();
+    let label = map.label(Action::AttentionNext).unwrap().to_lowercase();
+    let mut inputs = StatusInputs {
+        needs_you: 1,
+        attention_key: Some(label.clone()),
+        ..connected()
+    };
+    assert_eq!(
+        piece(&inputs, Segment::NeedsYou),
+        Some((format!("⚑ 1 needs you · {label}"), Tone::Attention))
+    );
+    assert_ne!(
+        map.label(Action::AttentionNext),
+        map.label(Action::FleetViewOpen)
+    );
+    inputs.attention_key = None;
+    assert_eq!(bottom_row(&inputs, 80, 24), " ⚑ 1 needs you");
+    inputs.needs_you = 0;
+    inputs.attention_key = Some(label);
+    assert_eq!(piece(&inputs, Segment::NeedsYou), None);
+}
+
+#[test]
+fn needs_you_drops_the_whole_hint_before_the_count() {
+    let label = KeyMap::defaults()
+        .label(Action::AttentionNext)
+        .unwrap()
+        .to_lowercase();
+    let inputs = StatusInputs {
+        needs_you: 2,
+        attention_key: Some(label.clone()),
+        ..connected()
+    };
+    let wide = format!("{NEEDS} · {label}");
+    let exact = wide.width() as u16;
+    assert_eq!(bottom_row(&inputs, exact, 24), wide);
+    for width in NEEDS.width() as u16..exact {
+        assert_eq!(bottom_row(&inputs, width, 24), NEEDS, "{width} columns");
+    }
 }
 
 #[test]

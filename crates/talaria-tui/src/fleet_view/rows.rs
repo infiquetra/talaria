@@ -305,6 +305,7 @@ fn group_name(state: RowState) -> &'static str {
 pub(super) fn body_lines<'a>(
     state: &FleetViewState,
     groups: &'a [VisibleGroup<'a>],
+    view_open: Option<&str>,
 ) -> (Vec<BodyLine<'a>>, Option<usize>) {
     let mut lines = Vec::new();
     let mut cursor = None;
@@ -319,6 +320,13 @@ pub(super) fn body_lines<'a>(
     }
     if groups.is_empty() {
         lines.push(BodyLine::Empty(empty_text(state)));
+        if state.filter_text().is_empty() && matches!(state.profile_filter(), ProfileFilter::All) {
+            let mut start = String::from("talaria --bg \"<prompt>\"");
+            if let Some(key) = view_open {
+                start.push_str(&format!(" · {} fleet", sanitize(key)));
+            }
+            lines.push(BodyLine::Empty(start));
+        }
     }
     (lines, cursor)
 }

@@ -10,6 +10,8 @@ use crate::model_roles::{RolesKey, Section};
 use crate::settings::SettingsAction;
 use crossterm::event::{KeyEvent, KeyEventKind, KeyModifiers};
 
+pub(crate) const DEFAULT_FLEET_VIEW_OPEN: &str = "alt+l";
+
 static CAP_BINDINGS: [(KeyAction, &str, &str); 24] = [
     (KeyAction::NextTab, "capabilities_next_tab", "tab"),
     (KeyAction::PrevTab, "capabilities_prev_tab", "shift+tab"),
@@ -824,7 +826,7 @@ pub enum Action {
     PickerFormatHtml,
     /// Switch secret redaction for the export, in the export dialog.
     PickerToggleRedact,
-    /// Open the fleet overlay from the composer. Unbound until the operator binds it.
+    /// Open the fleet overlay from the composer.
     FleetViewOpen,
     /// Move the fleet cursor up.
     FleetUp,
@@ -1849,7 +1851,7 @@ impl Action {
             Self::PickerFormatJson => &["j"],
             Self::PickerFormatHtml => &["h"],
             Self::PickerToggleRedact => &["x"],
-            Self::FleetViewOpen => &[],
+            Self::FleetViewOpen => &[DEFAULT_FLEET_VIEW_OPEN],
             Self::FleetUp => &["up", "k"],
             Self::FleetDown => &["down", "j"],
             Self::FleetPageUp => &["pageup"],
@@ -3667,6 +3669,39 @@ mod tests {
     }
 
     #[test]
+    fn fleet_view_opens_from_the_composer_unless_explicitly_unbound() {
+        let action = Action::FleetViewOpen;
+        let chord = parse(super::DEFAULT_FLEET_VIEW_OPEN).unwrap();
+        let map = KeyMap::defaults();
+        assert_eq!(map.label(action), Some(chord.label()));
+        assert_eq!(
+            map.resolve(&chord.to_key(), KeyContext::Composer),
+            Some(action)
+        );
+
+        let (map, notices) = KeyMap::from_entries(&entries(&[(action.config_name(), &[])]));
+        assert!(notices.is_empty(), "{notices:?}");
+        assert_eq!(map.label(action), None);
+        assert_eq!(map.resolve(&chord.to_key(), KeyContext::Composer), None);
+    }
+
+    #[test]
+    fn fleet_view_and_model_effort_can_share_a_chord() {
+        let chord = super::DEFAULT_FLEET_VIEW_OPEN;
+        let (map, notices) = KeyMap::from_entries(&entries(&[("effort_up", &[chord])]));
+        assert!(notices.is_empty(), "{notices:?}");
+        let key = parse(chord).unwrap().to_key();
+        assert_eq!(
+            map.resolve(&key, KeyContext::Composer),
+            Some(Action::FleetViewOpen)
+        );
+        assert_eq!(
+            map.resolve_model(KeyContext::ModelPicker, &key),
+            Some(ModelAction::EffortUp)
+        );
+    }
+
+    #[test]
     fn queue_select_and_model_role_move_up_are_independent() {
         use crate::model_roles::RolesKey;
         let select = Action::from_config_name("queue_select").expect("queue select");
@@ -3713,7 +3748,7 @@ mod tests {
             map.resolve_model(KeyContext::Composer, &parse("alt+p").unwrap().to_key()),
             Some(ModelAction::ModelPicker)
         );
-        for reserved in ["alt+p", "alt+l"] {
+        for reserved in ["alt+p", super::DEFAULT_FLEET_VIEW_OPEN] {
             assert_ne!(resolve(&map, reserved), Some(Action::ComposerSteer));
         }
         for chords in [&["f12"][..], &[]] {

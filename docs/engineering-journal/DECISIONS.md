@@ -40,6 +40,23 @@ both repeats and releases.
 
 ## 2026-12-12
 
+### Give the fleet list its own composer shortcut
+
+**Decision.** The owner approved Alt+L as the default for `fleet_view_open`.
+It opens the list even with a draft in the composer. Alt+A starts a pass
+through waiting background requests. Each shortcut can be rebound or cleared.
+
+**Why.** People need to browse live sessions even when no request is waiting.
+The empty list shows the way back to the fleet. The status count shows the
+key that takes the user straight to a request.
+
+**Rejected.** Making Alt+A do both jobs would make the same press open a
+different screen as soon as a request arrived. Leaving the list unbound
+would still require people to discover `/fleet`.
+
+**Revisit when.** Reconsider the default if terminals commonly intercept the
+shortcut even with Option configured as Meta.
+
 ### The failure card and flight recordings share five error kinds
 
 **Decision.** The [session reducer](../../crates/talaria-core/src/session/failure_card.rs)
