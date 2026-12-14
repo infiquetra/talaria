@@ -584,8 +584,11 @@ fn screen_step_inner(run: &Run<'_>, name: &'static str) -> Result<Step, Abort> {
             key(run, "enter")?;
             let r1 = read(run)?;
             let rows = doctor_rows(&r1);
-            if rows.len() != 7 {
-                return fail(format!("doctor shows {} rows, not 7", rows.len()));
+            if rows.len() != DOCTOR_FIXED_ROWS {
+                return fail(format!(
+                    "doctor shows {} rows, not {DOCTOR_FIXED_ROWS}",
+                    rows.len()
+                ));
             }
             if r1
                 .lines()

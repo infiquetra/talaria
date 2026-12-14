@@ -1,31 +1,46 @@
 //! Playback stops before a capture, using a fake helper and no network call.
 
 use std::fs;
+use std::time::Duration;
 
 use talaria_app::voice::playback::SentencePlayback;
 
 #[cfg(unix)]
-fn helper(dir: &std::path::Path) -> Vec<String> {
+async fn start_playback(dir: &std::path::Path) -> SentencePlayback {
     use std::os::unix::fs::PermissionsExt;
     let path = dir.join("helper");
     fs::write(
         &path,
-        "#!/bin/sh\nlog=$1\nwhile IFS= read -r line; do printf '%s\\n' \"$line\" >> \"$log\"; done\n",
+        r#"#!/bin/sh
+log=$1
+printf 'ready\n' > "$log.ready"
+while IFS= read -r line; do printf '%s\n' "$line" >> "$log"; done
+"#,
     )
     .expect("write helper");
     fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).expect("make executable");
-    vec![path.to_string_lossy().into_owned()]
+    let log = dir.join("heard");
+    fs::write(&log, "").expect("log");
+    let ready = log.with_extension("ready");
+    let play = SentencePlayback::start(&[path.to_string_lossy().into_owned()], log)
+        .await
+        .expect("start playback");
+    // Helper startup should not consume the stop deadline.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !ready.is_file() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("playback helper did not signal readiness");
+    play
 }
 
 #[tokio::test]
 #[cfg(unix)]
 async fn stop_and_quit_cancel_playback() {
     let dir = tempfile::tempdir().expect("helper directory");
-    let log = dir.path().join("heard");
-    fs::write(&log, "").expect("log");
-    let mut play = SentencePlayback::start(&helper(dir.path()), log)
-        .await
-        .expect("start playback");
+    let mut play = start_playback(dir.path()).await;
     play.enqueue(1, "First sentence.");
     play.enqueue(1, "Second sentence.");
     play.enqueue(1, "Third sentence.");
@@ -41,11 +56,7 @@ async fn stop_and_quit_cancel_playback() {
 #[cfg(unix)]
 async fn recording_starts_only_after_quiet() {
     let dir = tempfile::tempdir().expect("helper directory");
-    let log = dir.path().join("heard");
-    fs::write(&log, "").expect("log");
-    let mut play = SentencePlayback::start(&helper(dir.path()), log)
-        .await
-        .expect("start playback");
+    let mut play = start_playback(dir.path()).await;
     play.enqueue(1, "First sentence.");
     play.enqueue(1, "Second sentence.");
     let report = play.stop().await;

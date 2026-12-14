@@ -1,5 +1,5 @@
 # recorded
-Doctor: 7 ok, 0 warnings, 0 failures
+Doctor: 10 ok, 0 warnings, 0 failures
 ok    Talaria         Talaria 0.7.0-dev, tested against Hermes PIN_TAG (PIN_COMMIT8)
 ok    Gateway         ready · instance b128a2f2 · epoch 3 · started by hand
 ok    Hermes version  Hermes PIN_VERSION; this Talaria was tested against PIN_TAG
@@ -9,5 +9,9 @@ ok    Capabilities    all 5 capabilities Talaria needs are offered
 ok    Profiles        fixture is served; the gateway serves 2 profiles
 ok    Attach          attached to fixture in 11 ms
 ok    Runtime health  healthy · 0 agents working
+ok    Model           ollama-cloud · minimax-m3.1-flash
+ok    MCP servers     none configured
+ok    Talaria settings no file, using defaults
+info  Flight recording full · talaria flight status
 For provider keys, tools and dependencies, run hermes doctor.
 ↑↓ select · Enter details · r check again · R restart gateway · Esc close

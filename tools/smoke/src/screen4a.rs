@@ -220,11 +220,13 @@ pub fn write_banner_found(text: &str) -> bool {
     })
 }
 
+pub(crate) const DOCTOR_FIXED_ROWS: usize = 11;
+
 pub fn doctor_rows(text: &str) -> Vec<String> {
     lines(text)
         .into_iter()
         .filter(|line| {
-            ["ok", "warn", "warning", "fail", "skip"]
+            ["ok", "warn", "warning", "info", "fail", "skip"]
                 .iter()
                 .any(|status| {
                     line.split_once(' ').is_some_and(|(first, rest)| {

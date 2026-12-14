@@ -124,6 +124,9 @@ pub fn script_4b(replacements: &[(&str, &str, &str)]) -> ScriptBuilder {
             rule
         } else if flag("@quit-shell") {
             rule.append("SMOKE_EXIT:0\n")
+        } else if flag("@quit-hook") {
+            rule.foreground(&["-zsh", "prompt-hook"])
+                .append("SMOKE_EXIT:0\n")
         } else {
             rule.foreground(&[]).append("SMOKE_EXIT:0\n$ ")
         }
@@ -355,6 +358,7 @@ pub fn script_4b(replacements: &[(&str, &str, &str)]) -> ScriptBuilder {
 struct ReadTerminal<'a> {
     inner: &'a FakeTerminal<'static>,
     reads: Mutex<Vec<ReadReceipt>>,
+    hook_seen: AtomicBool,
 }
 impl Terminal for ReadTerminal<'_> {
     fn create_tab(&self, label: &str, cwd: &Path) -> Result<NewTab, TermError> {
@@ -388,7 +392,15 @@ impl Terminal for ReadTerminal<'_> {
         Ok(text)
     }
     fn foreground(&self, pane: &PaneId) -> Result<Vec<String>, TermError> {
-        self.inner.foreground(pane)
+        let mut commands = self.inner.foreground(pane)?;
+        if commands == ["-zsh", "prompt-hook"]
+            && self
+                .hook_seen
+                .swap(true, std::sync::atomic::Ordering::Relaxed)
+        {
+            commands.pop();
+        }
+        Ok(commands)
     }
     fn pane_get(&self, pane: &PaneId) -> Result<String, TermError> {
         self.inner.pane_get(pane)
@@ -439,6 +451,7 @@ pub fn exec_4b(
     let observer = ReadTerminal {
         inner: &term,
         reads: Mutex::new(Vec::new()),
+        hook_seen: AtomicBool::new(false),
     };
     let report = run_smoke_4b(&observer, clock, &cfg, &cfg4b, &AtomicBool::new(stop));
     let reads = observer.reads.into_inner().unwrap();

@@ -1,5 +1,6 @@
 //! Runs the configuration screens and read-only command checks.
 
+use crate::screen4a::DOCTOR_FIXED_ROWS;
 use crate::steps::{Abort, RECENT_LINES, REPORT_LINES, Run, Step, TabGuard, panic_message};
 use crate::terminal::{PaneId, ReadSource};
 use crate::{Clock, PaneCapture, SmokeConfig, SmokeReport, StepOutcome, Terminal};
@@ -462,19 +463,22 @@ fn doctor_cli(run: &mut Run<'_>, notes: &mut Vec<(&'static str, String)>) -> Res
         .lines()
         .filter_map(|line| {
             let line = line.trim();
-            ["ok ", "warn ", "FAIL ", "skip "]
+            ["ok ", "warn ", "info ", "FAIL ", "skip "]
                 .iter()
                 .find_map(|prefix| line.strip_prefix(*prefix).map(|name| (*prefix, name)))
         })
         .collect();
-    if rows.len() != 7 {
-        return fail(format!("doctor printed {} rows, not 7", rows.len()));
+    if rows.len() != DOCTOR_FIXED_ROWS {
+        return fail(format!(
+            "doctor printed {} rows, not {DOCTOR_FIXED_ROWS}",
+            rows.len()
+        ));
     }
     if let Some((_, name)) = rows
         .iter()
-        .find(|(status, _)| !matches!(*status, "ok " | "warn "))
+        .find(|(status, _)| !matches!(*status, "ok " | "warn " | "info "))
     {
-        return fail(format!("doctor row {name} is not ok or warn"));
+        return fail(format!("doctor row {name} is not ok, warn or info"));
     }
     if !text
         .lines()
@@ -512,12 +516,15 @@ fn doctor_cli(run: &mut Run<'_>, notes: &mut Vec<(&'static str, String)>) -> Res
     )?;
     if marker_exit(&json) != Some(0)
         || !json.lines().any(|line| {
-            // Seven fixed rows, plus a row for each harmful Hermes setting the profile has.
-            crate::screen4a::doctor_json(line.trim())
-                .is_some_and(|(format, rows)| format == "talaria-doctor-v1" && rows >= 7)
+            // Eleven fixed rows, plus a row for each harmful Hermes setting the profile has.
+            crate::screen4a::doctor_json(line.trim()).is_some_and(|(format, rows)| {
+                format == "talaria-doctor-v1" && rows >= DOCTOR_FIXED_ROWS
+            })
         })
     {
-        return fail("doctor --json format is not talaria-doctor-v1 with 7 checks");
+        return fail(format!(
+            "doctor --json must report talaria-doctor-v1 with at least {DOCTOR_FIXED_ROWS} checks"
+        ));
     }
     let unknown = command(
         run,

@@ -268,6 +268,16 @@ fn queue_indicator_reads_the_count() {
 }
 
 #[test]
+fn queue_preview_requires_the_alt_up_selection_hint() {
+    for prefix in ["next prompt  ", ""] {
+        let line = format!("{prefix}queued (2)");
+        assert_eq!(queue_indicator(&format!("{line} · Alt+Up select")), Some(2));
+        assert_eq!(queue_indicator(&format!("{line} · ↑ select")), None);
+    }
+    assert_eq!(queue_indicator("queued (2)"), Some(2));
+}
+
+#[test]
 fn queue_indicator_is_none_when_empty() {
     assert_eq!(
         queue_indicator(&screens("queue_done.txt")),

@@ -275,12 +275,12 @@ pub fn queue_indicator(text: &str) -> Option<u32> {
         let (preview, rest) = line.rsplit_once("queued (")?;
         let (count, suffix) = number_prefix(rest)?;
         let hint = suffix.strip_prefix(')')?;
-        if preview.trim().is_empty() {
-            (hint.is_empty() || hint.starts_with(" · ")).then_some(count)
-        } else {
-            (preview.ends_with(char::is_whitespace) && hint.starts_with(" · ↑ select"))
-                .then_some(count)
+        if preview.trim().is_empty() && hint.is_empty() {
+            return Some(count);
         }
+        ((preview.is_empty() || preview.ends_with(char::is_whitespace))
+            && hint.starts_with(" · Alt+Up select"))
+        .then_some(count)
     })
 }
 
