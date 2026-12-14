@@ -671,6 +671,36 @@ impl Run<'_> {
         )
     }
 
+    /// Prompt hooks may still be running after a zero exit marker. Never send keys
+    /// to the shell while waiting for it to regain the foreground.
+    pub(crate) fn wait_for_shell_after_quit(
+        &self,
+        pane: &PaneId,
+        until: Duration,
+    ) -> Result<(), Abort> {
+        let binary = self.binary();
+        loop {
+            self.check_stop()?;
+            if self.clock.now() >= self.deadline {
+                return Err(Abort::Deadline);
+            }
+            let foreground = self
+                .term
+                .foreground(pane)
+                .map_err(|error| Abort::Failed(error.to_string()))?;
+            if foreground.len() == 1 && !foreground[0].contains(&binary) {
+                return Ok(());
+            }
+            let now = self.clock.now();
+            if now >= until {
+                return Err(Abort::Failed(
+                    "the shell did not return to the foreground after /quit".to_owned(),
+                ));
+            }
+            self.clock.sleep(POLL_INTERVAL.min(until - now));
+        }
+    }
+
     /// The fifth step: the session is closed and the transcript is still there.
     pub(crate) fn quit(&mut self) -> Result<Step, Abort> {
         self.term
@@ -693,17 +723,7 @@ impl Run<'_> {
                         reason: format!("/quit ended talaria with exit code {code}, expected 0"),
                     });
                 }
-                let foreground = self
-                    .term
-                    .foreground(&self.pane)
-                    .map_err(|error| Abort::Failed(error.to_string()))?;
-                let binary = self.binary();
-                let shell_alone = foreground.len() == 1 && !foreground[0].contains(&binary);
-                if !shell_alone {
-                    return Ok(Step::Fail {
-                        reason: "the shell did not return to the foreground after /quit".to_owned(),
-                    });
-                }
+                self.wait_for_shell_after_quit(&self.pane, started + limit)?;
                 let recent = self
                     .term
                     .read(&self.pane, ReadSource::RecentUnwrapped, Some(RECENT_LINES))

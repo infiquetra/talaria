@@ -773,6 +773,33 @@ pair!(
         ),
     ]
 );
+#[test]
+fn quit_waits_for_the_prompt_hook_without_sending_another_enter() {
+    let exec = exec_4b(
+        &script_4b(&[("@quit-hook", "", "")]),
+        false,
+        false,
+        1.0,
+        900,
+    );
+    assert!(exec.passed("quit"), "{}", exec.lines());
+    let calls = exec.term.calls();
+    let (start, _) = span(&exec, "quit");
+    let quit = &calls[start..];
+    let end = quit
+        .iter()
+        .position(|entry| matches!(entry.call, Call::SplitPane { .. }))
+        .expect("resume");
+    assert_eq!(inputs(&quit[..end]), ["text:/quit", "key:enter"]);
+    let probes: Vec<_> = quit[..end]
+        .iter()
+        .filter(|entry| matches!(entry.call, Call::Foreground { .. }))
+        .map(|entry| entry.at)
+        .collect();
+    assert_eq!(probes.len(), 2);
+    assert_eq!(probes[1] - probes[0], smoke::screen::POLL_INTERVAL);
+}
+
 pair!(
     quit_passes_on_the_recorded_screen,
     quit_fails_with_its_exact_reason,

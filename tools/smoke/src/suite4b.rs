@@ -536,10 +536,7 @@ fn quit_pane(run: &mut Run<'_>, pane: &PaneId, resumed: bool) -> Result<Step, Ab
             .read(pane, ReadSource::Visible, None)
             .map_err(err)?;
         if let Some(code) = crate::screen::exit_code(&visible) {
-            if resumed {
-                if code == 0 {
-                    return Ok(Step::Pass);
-                }
+            if resumed && code != 0 {
                 return fail(format!(
                     "/quit in the resumed pane did not end talaria with exit code 0 within {} s",
                     run.limit_secs(15)
@@ -550,11 +547,9 @@ fn quit_pane(run: &mut Run<'_>, pane: &PaneId, resumed: bool) -> Result<Step, Ab
                     "/quit ended talaria with exit code {code}, expected 0"
                 ));
             }
-            let foreground = run.term.foreground(pane).map_err(err)?;
-            if foreground.len() != 1
-                || foreground[0].contains(&run.cfg.talaria.to_string_lossy().to_string())
-            {
-                return fail("the shell did not return to the foreground after /quit");
+            run.wait_for_shell_after_quit(pane, started + run.limit(15))?;
+            if resumed {
+                return Ok(Step::Pass);
             }
             let recent = run
                 .term

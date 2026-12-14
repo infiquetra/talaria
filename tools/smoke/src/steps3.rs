@@ -689,20 +689,24 @@ impl Run3<'_> {
         Ok(exit_markers(&self.read(ReadSource::RecentUnwrapped)?).len())
     }
 
+    fn new_exit_code(&self, before: usize) -> Result<Option<i32>, Abort> {
+        let markers = exit_markers(&self.read(ReadSource::RecentUnwrapped)?);
+        Ok(markers.last().copied().filter(|_| markers.len() > before))
+    }
+
     /// The exit code of a talaria that held the pane: a new exit marker, once the binary has
     /// left the foreground. Herdr's recent text can repeat older lines after talaria leaves
     /// its screen, so a new marker alone does not prove the exit.
     fn ended(&self, before: usize) -> Result<Option<i32>, Abort> {
-        let markers = exit_markers(&self.read(ReadSource::RecentUnwrapped)?);
-        if markers.len() <= before {
+        let Some(code) = self.new_exit_code(before)? else {
             return Ok(None);
-        }
+        };
         let binary = self.base.cfg.talaria.to_string_lossy().into_owned();
         let foreground = self.base.term.foreground(&self.base.pane).map_err(failed)?;
         if foreground.iter().any(|line| line.contains(&binary)) {
             return Ok(None);
         }
-        Ok(markers.last().copied())
+        Ok(Some(code))
     }
 
     /// A slash line or prompt, submitted with Enter and no fallback.
@@ -1333,7 +1337,8 @@ impl Run3<'_> {
         Ok(Step::Pass)
     }
 
-    /// `/quit`, with the first suite's single Enter fallback; the exit code when it ended.
+    /// Stop the Enter fallback as soon as the new marker appears, even if the
+    /// foreground list still includes Talaria.
     fn quit_talaria(&mut self) -> Result<Option<i32>, Abort> {
         let before = self.marker_count()?;
         self.submit("/quit")?;
@@ -1344,7 +1349,11 @@ impl Run3<'_> {
         loop {
             self.check()?;
             self.base.watch_visible(&self.pane(), &mut watch)?;
-            if let Some(code) = self.ended(before)? {
+            if let Some(code) = self.new_exit_code(before)? {
+                if code == 0 {
+                    self.base
+                        .wait_for_shell_after_quit(&self.base.pane, started + limit)?;
+                }
                 return Ok(Some(code));
             }
             let now = self.now();
@@ -1382,11 +1391,6 @@ impl Run3<'_> {
                     "/quit ended talaria with exit code {code}, expected 0"
                 ));
             }
-        }
-        let foreground = self.base.term.foreground(&self.base.pane).map_err(failed)?;
-        let binary = self.base.cfg.talaria.to_string_lossy().into_owned();
-        if foreground.len() != 1 || foreground[0].contains(&binary) {
-            return fail("the shell did not return to the foreground after /quit");
         }
         let recent = self.read(ReadSource::RecentUnwrapped)?;
         let token = self

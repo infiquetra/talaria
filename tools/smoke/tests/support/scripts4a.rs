@@ -305,7 +305,7 @@ pub fn script_4a(replacements: &[(&str, &str, &str)]) -> ScriptBuilder {
                 }
                 "doctor-overlay-r2.txt" => Some((
                     "@stuck-doctor-overlay",
-                    "Doctor: 7 ok, 0 warnings, 0 failures",
+                    "Doctor: 10 ok, 0 warnings, 0 failures",
                 )),
                 _ => None,
             };
@@ -314,7 +314,7 @@ pub fn script_4a(replacements: &[(&str, &str, &str)]) -> ScriptBuilder {
                 rule.repeat().clear().append(title)
             } else if *name == "doctor-overlay-r2.txt" && flag("@doctor-close-once") {
                 rule.clear()
-                    .append("Doctor: 7 ok, 0 warnings, 0 failures\n")
+                    .append("Doctor: 10 ok, 0 warnings, 0 failures\n")
             } else {
                 rule.clear().append(&fixture(name, replacements))
             };
@@ -346,7 +346,11 @@ pub fn script_4a(replacements: &[(&str, &str, &str)]) -> ScriptBuilder {
         (r"profiles .*fixture", fixture("profiles-cli-r1.txt", replacements).split('{').next().unwrap_or("").to_owned()),
         (r"doctor .*nosuchprofile", if flag("@doctor-unknown") { "ok Profiles\nexit=1\n" } else { "FAIL Profiles\nthe gateway never discovered a profile named nosuchprofile\nskip Attach\nexit=1\n" }.to_owned()),
         (r#"doctor .*--profile (?:\"\"|'')"#, if flag("@doctor-blank") { "usage error\nexit=1\n" } else { "usage error\nexit=2\n" }.to_owned()),
-        (r"doctor .*--json", if flag("@doctor-json") { "{\"format\":\"unknown\",\"checks\":[]}\n" } else { "{\"format\":\"talaria-doctor-v1\",\"checks\":[1,2,3,4,5,6,7]}\n" }.to_owned()),
+        (r"doctor .*--json", {
+            let format = if flag("@doctor-json") { "unknown" } else { "talaria-doctor-v1" };
+            let count = if flag("@doctor-short-json") { 10 } else { 11 };
+            format!("{}\n", serde_json::json!({"format": format, "checks": vec![1; count]}))
+        }),
         (r"doctor .*fixture", {
             let mut text = fixture("doctor-cli-r1.txt", replacements).split('{').next().unwrap_or("").to_owned();
             if flag("@doctor-home") { text.push_str(&std::env::var("HOME").unwrap_or_default()); text.push('\n'); }

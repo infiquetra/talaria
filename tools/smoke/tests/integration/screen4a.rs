@@ -167,13 +167,22 @@ fn refusal_text_matched_exactly() {
 }
 #[test]
 fn doctor_rows_counted() {
-    assert_eq!(doctor_rows(&screen("doctor-overlay-r1.txt")).len(), 7);
+    let rows = doctor_rows(&screen("doctor-overlay-r1.txt"));
+    assert_eq!(rows.len(), 11);
+    assert!(rows[10].starts_with("info  Flight recording"));
+}
+#[test]
+fn doctor_rows_include_unavailable_probes() {
+    let text = "info  Model           the check timed out\ninfo  MCP servers     this gateway does not report it";
+    assert_eq!(doctor_rows(text).len(), 2);
 }
 #[test]
 fn doctor_json_format_and_count_parsed() {
     assert_eq!(
-        doctor_json(r#"{"format":"talaria-doctor-v1","checks":[1,2,3,4,5,6,7]}"#),
-        Some(("talaria-doctor-v1".to_owned(), 7))
+        doctor_json(include_str!(
+            "../../../../docs/fixtures/smoke/phase4a/doctor-cli-r1.txt"
+        )),
+        Some(("talaria-doctor-v1".to_owned(), 11))
     );
     assert_eq!(doctor_json("bad"), None);
 }
@@ -181,7 +190,7 @@ fn doctor_json_format_and_count_parsed() {
 fn doctor_summary_counts_parsed() {
     assert_eq!(
         doctor_summary(&screen("doctor-overlay-r1.txt")),
-        Some((7, 0, 0))
+        Some((10, 0, 0))
     );
 }
 

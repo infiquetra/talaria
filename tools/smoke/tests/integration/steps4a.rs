@@ -245,7 +245,7 @@ fn screen_guards(step: &str) {
             "providers" => "Providers · profile fixture",
             "model roles" => "Model roles - profile fixture",
             "profiles" => "Profiles (2)",
-            _ => "Doctor: 7 ok, 0 warnings, 0 failures",
+            _ => "Doctor: 10 ok, 0 warnings, 0 failures",
         };
         let injected = format!("# recorded\n{title}\n");
         fails(
@@ -796,7 +796,7 @@ pair!(
     [
         (
             "doctor-overlay-r1.txt",
-            "Doctor: 7 ok, 0 warnings, 0 failures",
+            "Doctor: 10 ok, 0 warnings, 0 failures",
             "",
             "doctor summary line missing within 30 s"
         ),
@@ -804,7 +804,7 @@ pair!(
             "doctor-overlay-r1.txt",
             "ok    Runtime health  healthy · 0 agents working\n",
             "",
-            "doctor shows 6 rows, not 7"
+            "doctor shows 10 rows, not 11"
         ),
         (
             "doctor-overlay-r1.txt",
@@ -962,13 +962,13 @@ pair!(
             "doctor-cli-r1.txt",
             "ok    Runtime health  healthy · 0 agents working\n",
             "",
-            "doctor printed 6 rows, not 7"
+            "doctor printed 10 rows, not 11"
         ),
         (
             "doctor-cli-r1.txt",
             "ok    Runtime health  healthy · 0 agents working",
             "FAIL Runtime health",
-            "doctor row Runtime health is not ok or warn"
+            "doctor row Runtime health is not ok, warn or info"
         ),
         (
             "doctor-cli-r1.txt",
@@ -992,7 +992,13 @@ pair!(
             "@doctor-json",
             "",
             "",
-            "doctor --json format is not talaria-doctor-v1 with 7 checks"
+            "doctor --json must report talaria-doctor-v1 with at least 11 checks"
+        ),
+        (
+            "@doctor-short-json",
+            "",
+            "",
+            "doctor --json must report talaria-doctor-v1 with at least 11 checks"
         ),
         (
             "@doctor-unknown",

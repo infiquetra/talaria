@@ -982,6 +982,22 @@ fn skip_exits_3_and_fails_under_require() {
 }
 
 #[test]
+fn quit_does_not_resubmit_after_a_zero_exit_with_stale_foreground() {
+    let script = script_3(&Shapes::default(), Step::OpenInPane)
+        .on_first(support::RuleBuilder::run("^/quit$").append("SMOKE_EXIT:0\n"));
+    let exec = exec_3(&script, |_| {}, |term| term);
+    assert_fails_with(
+        &exec,
+        "quit",
+        "the shell did not return to the foreground after /quit",
+    );
+    let quit = last_run_at(&exec, "/quit");
+    assert_eq!(exec.last_at() - quit, Duration::from_secs(15));
+    assert!(!exec.report.fallback_steps.contains(&"quit"));
+    assert_one_close_tab(&exec);
+}
+
+#[test]
 fn shared_steps_behave_as_in_phase_1() {
     let exec = full();
     let launch = exec
