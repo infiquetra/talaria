@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use super::{
     AlertKind, ExternalSession, FleetBackend, FleetRow, LiveItem, LiveStatus, NeedDetail, NeedId,
     NeedItem, NeedSlot, NeedSummary, Outcome, RosterRow, RowContext, RowKey, RowState,
-    SubagentCounts, SubscribedNeed, SubscribedTurn, SubscribedView, home_relative,
+    SubagentRoster, SubscribedNeed, SubscribedTurn, SubscribedView, home_relative,
 };
 
 /// `session.list` returns at most this many rows; a full page may hide more.
@@ -147,8 +147,8 @@ pub enum FleetInput {
         profile: String,
         /// Request number.
         request: u64,
-        /// Decoded entries.
-        counts: Vec<SubagentCounts>,
+        /// The reply, read entry by entry.
+        roster: SubagentRoster,
         /// Seconds since 1970.
         at: f64,
     },
@@ -352,6 +352,16 @@ fn running(state: RowState) -> bool {
     matches!(state, RowState::Working | RowState::NeedsYou)
 }
 
+/// What one `subagent.roster` reply said about a profile's sessions.
+#[derive(Clone, Debug, Default)]
+struct HeldRoster {
+    /// Each session the reply names: its sub-agent and background counts, or `None` when its
+    /// entry could not be read.
+    named: HashMap<String, Option<(u64, u64)>>,
+    /// Every entry named a session, so a session the reply leaves out has nothing running.
+    complete: bool,
+}
+
 /// Per-profile memory that is not visible.
 #[derive(Clone, Debug, Default)]
 struct ProfileMemo {
@@ -360,9 +370,8 @@ struct ProfileMemo {
     subagents_request: u64,
     /// Latest successful liveness items, for rows a later roster creates.
     live: HashMap<String, LiveItem>,
-    /// Sub-agent and background counts of the latest `subagent.roster` reply, by session id.
-    /// `None` until one answers, and again after one fails.
-    subagents: Option<HashMap<String, (u64, u64)>>,
+    /// The latest `subagent.roster` reply. `None` until one answers, and again after one fails.
+    subagents: Option<HeldRoster>,
     listed_once: bool,
     no_liveness: bool,
     no_approvals: bool,
@@ -1070,9 +1079,9 @@ pub fn update(reg: &mut FleetRegistry, input: FleetInput) -> Vec<FleetEffect> {
         FleetInput::Subagents {
             profile,
             request,
-            counts,
+            roster,
             at: _,
-        } => on_subagents(reg, &profile, request, Some(counts), &mut dirty),
+        } => on_subagents(reg, &profile, request, Some(roster), &mut dirty),
         FleetInput::SubagentsUnavailable {
             profile,
             request,
@@ -1242,7 +1251,7 @@ fn on_roster(
             .memo
             .get(profile)
             .and_then(|memo| memo.subagents.as_ref())
-            .map(|counts| children_of(counts, &listed_row.session_id));
+            .and_then(|roster| children_of(roster, &listed_row.session_id));
         let FleetRegistry {
             rows,
             queue,
@@ -1387,10 +1396,14 @@ fn on_roster_failed(
     mark_stale(reg, profile, dirty);
 }
 
-/// A session's sub-agent and background counts in a roster reply. The reply names only
-/// sessions with something running, so a session it leaves out has none.
-fn children_of(counts: &HashMap<String, (u64, u64)>, session_id: &str) -> (u64, u64) {
-    counts.get(session_id).copied().unwrap_or((0, 0))
+/// A session's sub-agent and background counts in a roster reply, or `None` when the reply
+/// does not settle them. The reply names only sessions with something running, so a session
+/// it leaves out has none. That is true only of a reply whose every entry named its session.
+fn children_of(roster: &HeldRoster, session_id: &str) -> Option<(u64, u64)> {
+    match roster.named.get(session_id) {
+        Some(counts) => *counts,
+        None => roster.complete.then_some((0, 0)),
+    }
 }
 
 /// Apply one `subagent.roster` outcome to a profile's Hermes rows. `None` means the call
@@ -1399,7 +1412,7 @@ fn on_subagents(
     reg: &mut FleetRegistry,
     profile: &str,
     request: u64,
-    counts: Option<Vec<SubagentCounts>>,
+    roster: Option<SubagentRoster>,
     dirty: &mut bool,
 ) {
     if !reg.in_scope(profile) {
@@ -1409,11 +1422,18 @@ fn on_subagents(
     if !bump(&mut memo.subagents_request, request) {
         return;
     }
-    memo.subagents = counts.map(|counts| {
-        counts
+    memo.subagents = roster.map(|roster| {
+        let mut named: HashMap<String, Option<(u64, u64)>> = roster
+            .counts
             .into_iter()
-            .map(|entry| (entry.session_id, (entry.subagents, entry.background)))
-            .collect()
+            .map(|entry| (entry.session_id, Some((entry.subagents, entry.background))))
+            .collect();
+        // An entry that could not be read wins over one that could: the session is in doubt.
+        named.extend(roster.unreadable.into_iter().map(|id| (id, None)));
+        HeldRoster {
+            named,
+            complete: !roster.unnamed,
+        }
     });
     let latest = memo.subagents.clone();
     for key in reg.keys_of(profile) {
@@ -1423,7 +1443,7 @@ fn on_subagents(
             }
             let running = latest
                 .as_ref()
-                .map(|counts| children_of(counts, &key.session_id));
+                .and_then(|roster| children_of(roster, &key.session_id));
             entry.row.context.subagents = running.map(|(subagents, _)| subagents);
             entry.row.context.background = running.map(|(_, background)| background);
         });
@@ -1492,7 +1512,7 @@ fn on_liveness(
                 .memo
                 .get(profile)
                 .and_then(|memo| memo.subagents.as_ref())
-                .map(|counts| children_of(counts, &item.session_id));
+                .and_then(|roster| children_of(roster, &item.session_id));
             if let Some(entry) = reg.rows.get_mut(&key) {
                 entry.row.unlisted = true;
                 entry.row.title = item.title.clone();

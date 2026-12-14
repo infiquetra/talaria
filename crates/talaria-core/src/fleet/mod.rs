@@ -19,7 +19,7 @@ pub use registry::{
     update,
 };
 pub use row::{
-    FleetRow, LiveItem, LiveStatus, Outcome, PickerFields, RosterRow, RowContext, RowState,
-    SubagentCounts, home_relative, reply_excerpt,
+    FleetRow, LiveItem, LiveStatus, Outcome, PickerFields, REDACTED, RosterRow, RowContext,
+    RowState, SubagentCounts, SubagentRoster, home_relative, reply_excerpt,
 };
 pub use subscribed::{SubscribedNeed, SubscribedTurn, SubscribedView};

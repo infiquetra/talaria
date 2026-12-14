@@ -1447,3 +1447,125 @@ async fn a_new_connection_asks_for_picker_and_the_roster_again() {
         (Some(2), Some(1))
     );
 }
+
+#[tokio::test]
+async fn a_roster_entry_that_cannot_be_read_leaves_that_session_without_counts() {
+    let home = home();
+    let (gateway, handle, _) = start_one_profile(home.path());
+    for id in ["local-bad", "local-good", "local-left-out"] {
+        gateway.set_fleet_session("fixture", placed_session(id, 0, 0));
+    }
+    gateway.push_matched_result(
+        "subagent.roster",
+        json!({"profile": "fixture"}),
+        json!({"sessions": [
+            {"session_id": "local-bad", "subagents": "bad", "background": 3},
+            {"session_id": "local-good", "subagents": 1, "background": 2}
+        ]}),
+    );
+    let snapshot = wait_connected(&handle, Duration::from_secs(2)).await;
+    let counts = |id: &str| {
+        let row = snapshot
+            .rows
+            .iter()
+            .find(|row| row.key.session_id == id)
+            .unwrap_or_else(|| panic!("the row of {id}"));
+        (row.context.subagents, row.context.background)
+    };
+    assert_eq!(
+        counts("local-bad"),
+        (None, None),
+        "a named session whose counts could not be read is unknown, not zero"
+    );
+    assert_eq!(counts("local-good"), (Some(1), Some(2)));
+    assert_eq!(
+        counts("local-left-out"),
+        (Some(0), Some(0)),
+        "zero is kept for a session a sound reply leaves out"
+    );
+    assert_eq!(
+        status_of(&snapshot, "fixture"),
+        Some(&ProfileStatus::Listed { truncated: false })
+    );
+}
+
+#[tokio::test]
+async fn an_unreadable_roster_entry_that_names_no_session_makes_every_omission_unknown() {
+    let home = home();
+    let (gateway, handle, _) = start_one_profile(home.path());
+    for id in ["local-good", "local-left-out"] {
+        gateway.set_fleet_session("fixture", placed_session(id, 0, 0));
+    }
+    // One entry has no session id: it may be about the session the reply seems to leave out.
+    gateway.push_matched_result(
+        "subagent.roster",
+        json!({"profile": "fixture"}),
+        json!({"sessions": [
+            {"subagents": 4, "background": 1},
+            {"session_id": "local-good", "subagents": 1, "background": 2}
+        ]}),
+    );
+    let snapshot = wait_connected(&handle, Duration::from_secs(2)).await;
+    let counts = |id: &str| {
+        let row = snapshot
+            .rows
+            .iter()
+            .find(|row| row.key.session_id == id)
+            .unwrap_or_else(|| panic!("the row of {id}"));
+        (row.context.subagents, row.context.background)
+    };
+    assert_eq!(counts("local-good"), (Some(1), Some(2)));
+    assert_eq!(
+        counts("local-left-out"),
+        (None, None),
+        "the reply cannot vouch for a session it leaves out"
+    );
+}
+
+#[tokio::test]
+async fn a_reply_holding_a_credential_is_withheld_before_the_row_is_kept() {
+    let home = home();
+    let (gateway, handle, _) = start_one_profile(home.path());
+    let replies = [
+        (
+            "local-bearer",
+            "curl -H 'Authorization: Bearer ab12.cd-34' ok",
+            "ab12.cd-34",
+        ),
+        ("local-pass", "password = \"p@ss!w0rd\"", "p@ss!w0rd"),
+        ("local-key", "export API_KEY='k-1.2x'", "k-1.2x"),
+    ];
+    for (id, reply, _) in replies {
+        let mut session = placed_session(id, 0, 0);
+        session["last_reply"] = json!(reply);
+        gateway.set_fleet_session("fixture", session);
+    }
+    gateway.set_fleet_session("fixture", placed_session("local-plain", 0, 0));
+    let snapshot = wait_connected(&handle, Duration::from_secs(2)).await;
+    for (id, _, credential) in replies {
+        let row = snapshot
+            .rows
+            .iter()
+            .find(|row| row.key.session_id == id)
+            .unwrap_or_else(|| panic!("the row of {id}"));
+        assert_eq!(
+            row.context.last_reply.as_deref(),
+            Some("<redacted>"),
+            "{id}"
+        );
+        assert!(
+            !format!("{row:?}").contains(credential),
+            "no field of {id} keeps the credential"
+        );
+    }
+    let plain = snapshot
+        .rows
+        .iter()
+        .find(|row| row.key.session_id == "local-plain")
+        .expect("the plain row");
+    assert_eq!(
+        plain.context.last_reply.as_deref(),
+        Some("ran\u{241b}[2J the tests"),
+        "a reply without a credential is kept as before"
+    );
+}

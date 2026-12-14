@@ -3,7 +3,7 @@
 use serde_json::json;
 use talaria_core::fleet::{
     FleetRow, LiveItem, LiveStatus, Outcome, PickerFields, RosterRow, RowContext, RowKey, RowState,
-    SubagentCounts, home_relative, reply_excerpt,
+    SubagentCounts, SubagentRoster, home_relative, reply_excerpt,
 };
 
 #[test]
@@ -353,4 +353,73 @@ fn only_a_working_row_past_its_wait_is_quiet() {
         },
     );
     assert_eq!(off.quiet_since(9_999.0), None, "the mark is turned off");
+}
+
+#[test]
+fn a_roster_reply_is_read_entry_by_entry_and_an_unreadable_entry_is_never_a_zero() {
+    let entries = json!([
+        {"session_id": "good", "subagents": 1, "background": 2},
+        {"session_id": "bad-type", "subagents": "bad", "background": 3},
+        {"session_id": "negative", "subagents": -1, "background": 0},
+        {"session_id": "null-count", "subagents": null},
+        {"session_id": "fraction", "background": 1.5},
+        {"session_id": "defaults"}
+    ]);
+    let roster = SubagentRoster::from_entries(entries.as_array().expect("entries"));
+    assert_eq!(
+        roster.counts,
+        vec![
+            SubagentCounts {
+                session_id: "good".into(),
+                subagents: 1,
+                background: 2,
+            },
+            SubagentCounts {
+                session_id: "defaults".into(),
+                subagents: 0,
+                background: 0,
+            },
+        ],
+        "only entries that follow the contract give counts"
+    );
+    assert_eq!(
+        roster.unreadable,
+        ["bad-type", "negative", "null-count", "fraction"],
+        "each unreadable entry keeps the session it names"
+    );
+    assert!(!roster.unnamed, "every entry named a session");
+
+    for nameless in [
+        json!({"subagents": 4, "background": 1}),
+        json!({"session_id": 7, "subagents": 4}),
+        json!({"session_id": "", "subagents": 4}),
+        json!("not an object"),
+        json!(null),
+    ] {
+        let roster = SubagentRoster::from_entries(std::slice::from_ref(&nameless));
+        assert!(roster.counts.is_empty(), "{nameless}");
+        assert!(roster.unreadable.is_empty(), "{nameless}");
+        assert!(roster.unnamed, "{nameless} names no session");
+    }
+    assert_eq!(SubagentRoster::from_entries(&[]), SubagentRoster::default());
+}
+
+#[test]
+fn a_task_shape_this_client_does_not_know_does_not_hide_sound_counts() {
+    // A newer gateway may add a task status. The fleet reads only the counts.
+    let entry = json!({
+        "session_id": "s",
+        "subagents": 2,
+        "background": 1,
+        "tasks": [{"subagent_id": "c1", "goal": "g", "status": "a-status-from-the-future", "started_at": 1.0}],
+        "a_field_from_the_future": true
+    });
+    assert_eq!(
+        SubagentCounts::from_value(&entry),
+        Some(SubagentCounts {
+            session_id: "s".into(),
+            subagents: 2,
+            background: 1,
+        })
+    );
 }

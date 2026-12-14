@@ -82,6 +82,26 @@ pub fn running_children(row: &FleetRow) -> Vec<String> {
     phrases
 }
 
+/// The mark of a working row that has gone without activity for longer than its wait, such
+/// as `quiet 12m`. `None` for every other row.
+#[must_use]
+pub fn quiet_mark(row: &FleetRow, now: f64) -> Option<String> {
+    row.quiet_since(now)
+        .map(|since| format!("quiet {}", quiet_age(since, now)))
+}
+
+/// The time since a row's last activity, for its own column. Under a minute it is `<1m`, so
+/// the text changes at most once a minute. `None` when the last activity is unknown.
+#[must_use]
+pub fn last_active_age(row: &FleetRow, now: f64) -> Option<String> {
+    let active = row.context.last_active_at?;
+    Some(if now - active < 60.0 {
+        "<1m".to_owned()
+    } else {
+        quiet_age(active, now)
+    })
+}
+
 /// How long ago `since` was, for the quiet mark: seconds under a minute, then minutes, hours
 /// and days.
 #[must_use]

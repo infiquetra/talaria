@@ -4,7 +4,7 @@ use talaria_core::attention::{AlertKind, NeedSummary};
 use talaria_core::fleet::{
     CallError, FleetEffect, FleetInput, FleetRegistry, LiveItem, LiveStatus, NeedSlot, Outcome,
     PickerFields, PolledApproval, ProfileStatus, RosterRow, RowKey, RowState, SubagentCounts,
-    SubscribedNeed, SubscribedTurn, SubscribedView, update,
+    SubagentRoster, SubscribedNeed, SubscribedTurn, SubscribedView, update,
 };
 
 fn key(profile: &str, session: &str) -> RowKey {
@@ -1516,12 +1516,23 @@ fn counts(session: &str, subagents: u64, background: u64) -> SubagentCounts {
 }
 
 fn running(reg: &mut FleetRegistry, request: u64, counts: Vec<SubagentCounts>) -> Vec<FleetEffect> {
+    heard(
+        reg,
+        request,
+        SubagentRoster {
+            counts,
+            ..SubagentRoster::default()
+        },
+    )
+}
+
+fn heard(reg: &mut FleetRegistry, request: u64, roster: SubagentRoster) -> Vec<FleetEffect> {
     update(
         reg,
         FleetInput::Subagents {
             profile: "fixture".into(),
             request,
-            counts,
+            roster,
             at: 11.0,
         },
     )
@@ -1694,4 +1705,106 @@ fn an_unanswered_roster_leaves_counts_absent_and_adds_no_diagnostic() {
     running(&mut reg, 3, vec![counts("s2", 1, 0)]);
     assert_eq!(children(&reg, "s1"), (Some(0), Some(0)));
     assert_eq!(children(&reg, "s2"), (Some(1), Some(0)));
+}
+
+#[test]
+fn a_session_named_by_an_unreadable_entry_has_no_counts_while_its_sibling_keeps_them() {
+    let mut reg = FleetRegistry::new();
+    list_rows(
+        &mut reg,
+        1,
+        vec![
+            roster("bad", true, 4),
+            roster("good", true, 4),
+            roster("left-out", true, 4),
+        ],
+    );
+    let effects = heard(
+        &mut reg,
+        1,
+        SubagentRoster {
+            counts: vec![counts("good", 1, 2)],
+            unreadable: vec!["bad".into()],
+            unnamed: false,
+        },
+    );
+    assert!(effects.is_empty(), "{:?}", names(&effects));
+    assert_eq!(
+        children(&reg, "bad"),
+        (None, None),
+        "unreadable counts are unknown, never zero"
+    );
+    assert_eq!(children(&reg, "good"), (Some(1), Some(2)));
+    assert_eq!(
+        children(&reg, "left-out"),
+        (Some(0), Some(0)),
+        "every entry named its session, so the omission is sound"
+    );
+
+    // A session listed later is judged by the same reply.
+    list_rows(
+        &mut reg,
+        2,
+        vec![
+            roster("bad", true, 4),
+            roster("good", true, 4),
+            roster("left-out", true, 4),
+            roster("late", true, 1),
+        ],
+    );
+    assert_eq!(children(&reg, "bad"), (None, None));
+    assert_eq!(children(&reg, "late"), (Some(0), Some(0)));
+
+    // The same session read and unreadable in one reply is in doubt.
+    heard(
+        &mut reg,
+        2,
+        SubagentRoster {
+            counts: vec![counts("good", 5, 5)],
+            unreadable: vec!["good".into()],
+            unnamed: false,
+        },
+    );
+    assert_eq!(children(&reg, "good"), (None, None));
+
+    // A sound reply restores every count.
+    running(&mut reg, 3, vec![counts("bad", 0, 3)]);
+    assert_eq!(children(&reg, "bad"), (Some(0), Some(3)));
+    assert_eq!(children(&reg, "good"), (Some(0), Some(0)));
+}
+
+#[test]
+fn an_unreadable_entry_that_names_no_session_leaves_every_omitted_session_unknown() {
+    let mut reg = FleetRegistry::new();
+    list_rows(
+        &mut reg,
+        1,
+        vec![roster("good", true, 4), roster("left-out", true, 4)],
+    );
+    heard(
+        &mut reg,
+        1,
+        SubagentRoster {
+            counts: vec![counts("good", 1, 2)],
+            unreadable: Vec::new(),
+            unnamed: true,
+        },
+    );
+    assert_eq!(children(&reg, "good"), (Some(1), Some(2)));
+    assert_eq!(
+        children(&reg, "left-out"),
+        (None, None),
+        "the unnamed entry may be about this session"
+    );
+    list_rows(
+        &mut reg,
+        2,
+        vec![
+            roster("good", true, 4),
+            roster("left-out", true, 4),
+            roster("late", true, 1),
+        ],
+    );
+    assert_eq!(children(&reg, "late"), (None, None));
+    assert!(reg.diagnostics().is_empty());
 }

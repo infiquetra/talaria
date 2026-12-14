@@ -1,5 +1,6 @@
 //! Roster and liveness rows, decoded from raw JSON.
 
+use hermes_contract::schemas::SubagentRosterEntry;
 use serde_json::Value;
 
 use super::RowKey;
@@ -8,8 +9,9 @@ use super::RowKey;
 const REPLY_CHARS: usize = 240;
 /// A run of this many letters, digits, `_` or `-` in a reply is hidden, as a key or token would be.
 const TOKEN_CHARS: usize = 40;
-/// What stands in for a hidden run.
-const HIDDEN: &str = "<redacted>";
+/// What stands in for text that is withheld: a hidden run of a reply, or a whole reply that
+/// holds a credential.
+pub const REDACTED: &str = "<redacted>";
 
 /// What `session.list` adds to a row when it is asked with `picker: true`.
 ///
@@ -86,13 +88,56 @@ pub struct SubagentCounts {
 }
 
 impl SubagentCounts {
-    /// Read one roster entry. `None` when the id is missing or a field is the wrong type.
+    /// Read one roster entry as the contract defines it. `None` when the entry does not follow
+    /// the contract or a count is negative.
     pub fn from_value(entry: &Value) -> Option<SubagentCounts> {
+        // Only the counts are read. The task list is left out first, so a task shape that a
+        // newer gateway adds cannot hide counts that are sound.
+        let counted = entry
+            .as_object()?
+            .iter()
+            .filter(|(name, _)| name.as_str() != "tasks")
+            .map(|(name, value)| (name.clone(), value.clone()))
+            .collect();
+        let entry: SubagentRosterEntry = serde_json::from_value(Value::Object(counted)).ok()?;
         Some(SubagentCounts {
-            session_id: entry.get("session_id")?.as_str()?.to_string(),
-            subagents: count_field(entry, "subagents")?,
-            background: count_field(entry, "background")?,
+            session_id: entry.session_id,
+            subagents: u64::try_from(entry.subagents).ok()?,
+            background: u64::try_from(entry.background).ok()?,
         })
+    }
+}
+
+/// A `subagent.roster` reply, read entry by entry.
+///
+/// The reply names only sessions with something running, so a session it leaves out has
+/// nothing running. That holds only for what could be read: an entry that cannot be read never
+/// turns into a zero.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SubagentRoster {
+    /// Entries that follow the contract.
+    pub counts: Vec<SubagentCounts>,
+    /// Sessions named by an entry whose counts could not be read. Their counts are unknown.
+    pub unreadable: Vec<String>,
+    /// An entry could not be read and names no session. A session the reply seems to leave out
+    /// may be that one, so no omission of this reply means zero.
+    pub unnamed: bool,
+}
+
+impl SubagentRoster {
+    /// Read the `sessions` of a reply.
+    pub fn from_entries(entries: &[Value]) -> SubagentRoster {
+        let mut roster = SubagentRoster::default();
+        for entry in entries {
+            match SubagentCounts::from_value(entry) {
+                Some(counts) if !counts.session_id.is_empty() => roster.counts.push(counts),
+                _ => match entry.get("session_id").and_then(Value::as_str) {
+                    Some(id) if !id.is_empty() => roster.unreadable.push(id.to_owned()),
+                    _ => roster.unnamed = true,
+                },
+            }
+        }
+        roster
     }
 }
 
@@ -114,7 +159,7 @@ pub fn reply_excerpt(reply: &str) -> Option<String> {
     (!clean.is_empty()).then_some(clean)
 }
 
-/// Replace each run of [`TOKEN_CHARS`] or more letters, digits, `_` or `-` with [`HIDDEN`].
+/// Replace each run of [`TOKEN_CHARS`] or more letters, digits, `_` or `-` with [`REDACTED`].
 fn hide_long_runs(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut run = String::new();
@@ -132,7 +177,7 @@ fn hide_long_runs(text: &str) -> String {
 
 fn push_run(out: &mut String, run: &mut String) {
     if run.len() >= TOKEN_CHARS {
-        out.push_str(HIDDEN);
+        out.push_str(REDACTED);
     } else {
         out.push_str(run);
     }

@@ -387,7 +387,9 @@ async fn capture_stderr(
     }
 }
 
-pub(crate) fn safe_text(text: &str) -> String {
+/// Whether text holds anything shaped like a credential: a sensitive name before `=` or `:`, or
+/// a token shape the secret scan knows.
+pub(crate) fn holds_credential(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
     let sensitive = [
         "password=",
@@ -411,7 +413,11 @@ pub(crate) fn safe_text(text: &str) -> String {
                 .unwrap_or_default();
             hermes_client::redact::is_suspicious_key(key)
         });
-    if sensitive || !hermes_client::redact::scan_for_secrets(text).is_empty() {
+    sensitive || !hermes_client::redact::scan_for_secrets(text).is_empty()
+}
+
+pub(crate) fn safe_text(text: &str) -> String {
+    if holds_credential(text) {
         "[redacted]".into()
     } else {
         talaria_core::text::sanitize(text).into_owned()

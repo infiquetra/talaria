@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 use talaria_core::attention::AlertKind;
 use talaria_core::fleet::{
     CallError, FleetCounts, FleetEffect, FleetInput, FleetRegistry, FleetRow, LiveItem, NeedId,
-    NeedItem, Outcome, PolledApproval, ProfileStatus, RosterRow, RowKey, SubagentCounts,
+    NeedItem, Outcome, PolledApproval, ProfileStatus, REDACTED, RosterRow, RowKey, SubagentRoster,
     SubscribedView, update,
 };
 use tokio::sync::mpsc;
@@ -1234,8 +1234,7 @@ impl FleetTask {
         let input = match (work, outcome) {
             (Work::Roster(profile), Ok(result)) => match result["sessions"].as_array() {
                 Some(rows) => {
-                    let decoded: Vec<RosterRow> =
-                        rows.iter().filter_map(RosterRow::from_value).collect();
+                    let decoded: Vec<RosterRow> = rows.iter().filter_map(listed_row).collect();
                     // One roster of running children rides each listing, never more often.
                     if !self.no_subagent_roster {
                         self.trigger_round(Work::Subagents(profile.clone()), now);
@@ -1292,10 +1291,7 @@ impl FleetTask {
                 Some(entries) => FleetInput::Subagents {
                     profile,
                     request,
-                    counts: entries
-                        .iter()
-                        .filter_map(SubagentCounts::from_value)
-                        .collect(),
+                    roster: SubagentRoster::from_entries(entries),
                     at,
                 },
                 None => FleetInput::SubagentsUnavailable {
@@ -1556,6 +1552,21 @@ impl FleetTask {
             self.schedule.trigger(work, class, now);
         }
     }
+}
+
+/// One listed row. Its last reply is model output and may quote a credential of any length.
+/// The whole reply as the gateway sent it is checked before any of it is kept, and a reply
+/// that holds one is kept as the withheld mark alone.
+fn listed_row(listed: &Value) -> Option<RosterRow> {
+    let mut row = RosterRow::from_value(listed)?;
+    if listed
+        .get("last_reply")
+        .and_then(Value::as_str)
+        .is_some_and(crate::acp::holds_credential)
+    {
+        row.picker.last_reply = Some(REDACTED.to_owned());
+    }
+    Some(row)
 }
 
 /// Whether the gateway refused a call because of a parameter it does not know. A canonical

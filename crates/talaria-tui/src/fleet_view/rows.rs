@@ -16,7 +16,9 @@ use std::collections::BTreeMap;
 use ratatui::style::Style;
 use talaria_core::directory::rows::{RowKey, format_age};
 use talaria_core::fleet::{FleetRow, ProfileStatus, RowState};
-use talaria_core::fleet_view::detail::{IDLE, WORKING, quiet_age, running_children, short_model};
+use talaria_core::fleet_view::detail::{
+    IDLE, WORKING, last_active_age, quiet_mark, running_children, short_model,
+};
 use talaria_core::fleet_view::{
     FleetViewState, ProfileFilter, VisibleGroup, glyph, title_or_untitled,
 };
@@ -590,9 +592,7 @@ fn folder_cell(row: &FleetRow, width: usize) -> String {
 /// reply, and the columns the quiet mark takes at the front. The plain words `working` and
 /// `idle` leave when there is something more to say; a row that needs an answer shows no reply.
 fn activity_text(row: &FleetRow, detail: &str, now: f64) -> (String, usize) {
-    let mark = row
-        .quiet_since(now)
-        .map(|since| format!("quiet {}", quiet_age(since, now)));
+    let mark = quiet_mark(row, now);
     let mut more = running_children(row);
     if row.state != RowState::NeedsYou
         && let Some(reply) = row
@@ -660,11 +660,7 @@ fn row_text(
     });
     parts.push(cut(&activity, columns.detail, true));
     if columns.quiet {
-        let quiet = row
-            .context
-            .last_active_at
-            .map(|active| quiet_age(active, state.now()))
-            .unwrap_or_default();
+        let quiet = last_active_age(row, state.now()).unwrap_or_default();
         parts.push(cut(&quiet, QUIET_WIDTH, true));
     }
     parts.push(cut(

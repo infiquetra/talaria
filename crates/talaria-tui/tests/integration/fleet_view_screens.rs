@@ -2918,3 +2918,73 @@ fn the_header_counts_rows_by_state_and_yields_to_the_link_note() {
         )
     );
 }
+
+#[test]
+fn a_tick_that_crosses_the_quiet_wait_asks_for_a_frame_and_the_next_one_does_not() {
+    let model = Some("ollama-cloud/minimax-m3.1-flash");
+    // Working for an hour, and last active 599 seconds ago: one second short of the wait.
+    let mut sample = placed(
+        row("fixture", "s-work", "compile", RowState::Working, model),
+        "~/work/talaria",
+        "main",
+        599.0,
+        None,
+    );
+    sample.state_since = NOW - 3_620.0;
+    let mut state = hold(vec![sample], listed(&["fixture"]), None, None);
+    let (before, _) = paint(&state, None, 140, 12);
+    state.take_frame();
+    assert!(before[3].contains("working"), "{}", before[3]);
+    assert!(!before[3].contains("quiet"), "{}", before[3]);
+    assert!(before[3].contains(" 9m "), "{}", before[3]);
+    assert!(!state.needs_redraw(), "the frame was taken");
+
+    // One second later the wait is over. Nothing else on the row changes: its age stays `1h`.
+    update(&mut state, FleetViewInput::Tick { now: NOW + 1.0 }, 8);
+    assert!(
+        state.needs_redraw(),
+        "the quiet mark appears on this tick, so the tick asks for a frame"
+    );
+    let (after, _) = paint(&state, None, 140, 12);
+    state.take_frame();
+    assert!(after[3].contains("quiet 10m"), "{}", after[3]);
+    assert!(after[3].contains(" 10m "), "{}", after[3]);
+    assert!(!after[3].contains("working"), "{}", after[3]);
+
+    // The second after that changes nothing a person can see, so no frame is drawn.
+    update(&mut state, FleetViewInput::Tick { now: NOW + 2.0 }, 8);
+    assert!(!state.needs_redraw(), "idle means no frame");
+    let (same, _) = paint(&state, None, 140, 12);
+    assert_eq!(same, after);
+}
+
+#[test]
+fn a_tick_that_changes_the_time_since_last_activity_asks_for_a_frame() {
+    let model = Some("ollama-cloud/minimax-m3.1-flash");
+    // An idle row never gets the quiet mark; its time since the last activity still moves on.
+    let mut sample = placed(
+        row("fixture", "s-idle", "rest", RowState::Idle, model),
+        "~/work/talaria",
+        "main",
+        119.0,
+        None,
+    );
+    sample.state_since = NOW - 7_300.0;
+    let mut state = hold(vec![sample], listed(&["fixture"]), None, None);
+    let (before, _) = paint(&state, None, 140, 12);
+    state.take_frame();
+    assert!(before[3].contains(" 1m "), "{}", before[3]);
+
+    update(&mut state, FleetViewInput::Tick { now: NOW + 1.0 }, 8);
+    assert!(
+        state.needs_redraw(),
+        "the time since the last activity changed"
+    );
+    let (after, _) = paint(&state, None, 140, 12);
+    state.take_frame();
+    assert!(after[3].contains(" 2m "), "{}", after[3]);
+    assert!(!after[3].contains("quiet"), "{}", after[3]);
+
+    update(&mut state, FleetViewInput::Tick { now: NOW + 2.0 }, 8);
+    assert!(!state.needs_redraw());
+}

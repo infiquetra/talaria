@@ -19,6 +19,7 @@ use talaria_core::directory::rows::format_age;
 use talaria_core::fleet::{
     FleetRow, NeedDetail, NeedId, NeedItem, NeedSlot, Outcome, ProfileStatus, RowKey, RowState,
 };
+use talaria_core::text::is_neutralized;
 use talaria_tui::history::sanitize;
 use unicode_width::UnicodeWidthStr;
 
@@ -193,7 +194,7 @@ async fn once(home: &std::path::Path, cfg: &FleetConfig, args: &FleetArgs) -> u8
         Ok(snapshot) => {
             let now = now_secs();
             if args.json {
-                println!("{}", snapshot_json(&snapshot));
+                println!("{}", json_line(&snapshot_json(&snapshot)));
             } else {
                 print!("{}", render_text(&snapshot, args.profile.as_deref(), now));
             }
@@ -243,7 +244,7 @@ async fn watch(home: &std::path::Path, cfg: FleetConfig, args: &FleetArgs, offse
                                 continue;
                             }
                             let first = if args.json {
-                                vec![snapshot_json(&next).to_string()]
+                                vec![json_line(&snapshot_json(&next))]
                             } else {
                                 vec![render_text(&next, args.profile.as_deref(), now_secs())]
                             };
@@ -253,10 +254,7 @@ async fn watch(home: &std::path::Path, cfg: FleetConfig, args: &FleetArgs, offse
                         Some(previous) => {
                             let clock = clock_text(now_secs(), offset);
                             let lines = if args.json {
-                                watch_json(previous, &next)
-                                    .into_iter()
-                                    .map(|line| line.to_string())
-                                    .collect()
+                                watch_json(previous, &next).iter().map(json_line).collect()
                             } else {
                                 watch_lines(previous, &next, &clock)
                             };
@@ -266,7 +264,7 @@ async fn watch(home: &std::path::Path, cfg: FleetConfig, args: &FleetArgs, offse
                     },
                     FleetNotice::Attention { kind, key, .. } => {
                         if args.json && shown.is_some() {
-                            vec![attention_json(kind, &key).to_string()]
+                            vec![json_line(&attention_json(kind, &key))]
                         } else {
                             Vec::new()
                         }
@@ -607,6 +605,30 @@ fn need_json(item: &NeedItem) -> Value {
         "exact": item.exact,
         "execution_generation": item.execution_generation,
     })
+}
+
+/// One JSON value as the line that is printed for it.
+///
+/// JSON lets a string hold a direction override or a one-byte control sequence introducer as
+/// it stands, and a terminal that shows the line would obey it. Every character the terminal
+/// views replace with a stand-in is written as its `\uXXXX` escape instead. A reader that
+/// decodes the line still gets the exact text.
+pub fn json_line(value: &Value) -> String {
+    let text = value.to_string();
+    let mut line = String::with_capacity(text.len());
+    let mut units = [0_u16; 2];
+    for c in text.chars() {
+        if is_neutralized(c) {
+            // The compact form has no line break or tab outside a string, so each of these
+            // characters is inside one, where an escape is valid.
+            for unit in c.encode_utf16(&mut units) {
+                line.push_str(&format!("\\u{unit:04x}"));
+            }
+        } else {
+            line.push(c);
+        }
+    }
+    line
 }
 
 /// One `talaria.fleet.v1` snapshot object.

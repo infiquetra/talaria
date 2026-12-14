@@ -591,3 +591,326 @@ fn fleet_list_json_keeps_the_profile_when_the_gateway_refuses_picker_and_the_ros
         "one call with picker, then one without"
     );
 }
+
+/// Replies a session might end on. Each holds a credential that is short or punctuated, so no
+/// rule about long runs of letters and digits catches it. The second text is the credential.
+const CREDENTIAL_REPLIES: [(&str, &str); 6] = [
+    (
+        "Sent it with curl -H 'Authorization: Bearer ab12.cd-34' to the test host.",
+        "ab12.cd-34",
+    ),
+    ("Set password = \"p@ss!w0rd\" in the env file.", "p@ss!w0rd"),
+    ("Exported API_KEY='k-1.2x' for the run.", "k-1.2x"),
+    (
+        "The service answered {\"client_secret\":\"s3.cr-et\"}.",
+        "s3.cr-et",
+    ),
+    ("token: t0k/en+9= was rejected.", "t0k/en+9="),
+    (
+        "First line is fine.\nAuthorization: Basic dXNlcjpwYXNz\nLast line is fine.",
+        "dXNlcjpwYXNz",
+    ),
+];
+
+fn sessions_with_credential_replies(gateway: &StandaloneGateway) {
+    gateway.set_fleet_profiles(vec!["fixture".into()]);
+    for (index, (reply, _)) in CREDENTIAL_REPLIES.iter().enumerate() {
+        let mut session = placed_session();
+        session["id"] = serde_json::json!(format!("local-c{index}"));
+        session["status"] = serde_json::json!("idle");
+        session["last_reply"] = serde_json::json!(reply);
+        session["subagents"] = serde_json::json!(0);
+        session["background"] = serde_json::json!(0);
+        gateway.set_fleet_session("fixture", session);
+    }
+    let mut plain = placed_session();
+    plain["id"] = serde_json::json!("local-plain");
+    plain["status"] = serde_json::json!("idle");
+    plain["last_reply"] = serde_json::json!("All 12 tests pass.");
+    gateway.set_fleet_session("fixture", plain);
+}
+
+#[test]
+fn a_reply_holding_a_short_or_punctuated_credential_is_not_exported() {
+    let home = home();
+    let gateway = StandaloneGateway::start(home.path());
+    sessions_with_credential_replies(&gateway);
+    let output = run(home.path(), &["fleet", "list", "--json"]);
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    let stdout = text(&output.stdout);
+    for (reply, credential) in CREDENTIAL_REPLIES {
+        assert!(
+            !stdout.contains(credential),
+            "the JSON holds the credential of: {reply}"
+        );
+    }
+    let value: serde_json::Value = serde_json::from_str(stdout.trim()).expect("one JSON object");
+    let rows = value["rows"].as_array().expect("rows");
+    assert_eq!(rows.len(), CREDENTIAL_REPLIES.len() + 1);
+    for row in rows {
+        let wanted = if row["session_id"] == "local-plain" {
+            "All 12 tests pass."
+        } else {
+            "<redacted>"
+        };
+        assert_eq!(row["last_reply"], wanted, "{}", row["session_id"]);
+    }
+    // The text listing prints no reply at all.
+    let listing = text(&run(home.path(), &["fleet", "list"]).stdout);
+    for (_, credential) in CREDENTIAL_REPLIES {
+        assert!(!listing.contains(credential));
+    }
+}
+
+#[test]
+fn a_reply_holding_a_short_or_punctuated_credential_is_not_drawn() {
+    let home = home();
+    let gateway = StandaloneGateway::start(home.path());
+    sessions_with_credential_replies(&gateway);
+    let cfg = talaria_app::fleet::FleetConfig {
+        only_profile: Some("fixture".into()),
+        ..talaria_app::fleet::FleetConfig::default()
+    };
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("a runtime");
+    let snapshot = runtime
+        .block_on(talaria_app::fleet::list_once(home.path(), &cfg))
+        .expect("a snapshot");
+    assert_eq!(snapshot.rows.len(), CREDENTIAL_REPLIES.len() + 1);
+
+    let mut state = talaria_core::fleet_view::FleetViewState::new(None, snapshot.as_of);
+    talaria_core::fleet_view::update(
+        &mut state,
+        talaria_core::fleet_view::FleetViewInput::Snapshot {
+            version: 1,
+            rows: snapshot.rows.clone(),
+            queue: Vec::new(),
+            profiles: snapshot.profiles.clone(),
+            scope_note: None,
+            link_note: None,
+        },
+        30,
+    );
+    let area = ratatui::layout::Rect::new(0, 0, 180, 30);
+    let mut buffer = ratatui::buffer::Buffer::empty(area);
+    talaria_tui::fleet_view::FleetView::draw(
+        &state,
+        None,
+        area,
+        &mut buffer,
+        &talaria_tui::fleet_view::FleetTheme::default(),
+    );
+    let screen: String = (0..area.height)
+        .map(|y| {
+            (0..area.width)
+                .map(|x| buffer[(x, y)].symbol())
+                .collect::<String>()
+                + "\n"
+        })
+        .collect();
+    assert!(screen.contains("All 12 tests pass."), "{screen}");
+    assert_eq!(
+        screen.matches("<redacted>").count(),
+        CREDENTIAL_REPLIES.len(),
+        "each reply with a credential is drawn as the mark alone:\n{screen}"
+    );
+    for (reply, credential) in CREDENTIAL_REPLIES {
+        assert!(
+            !screen.contains(credential),
+            "the screen holds the credential of: {reply}\n{screen}"
+        );
+    }
+}
+
+/// Text a gateway might send for a title, a folder and a branch: an escape, a delete, a
+/// direction override, a one-byte control sequence introducer and a line separator.
+const HOSTILE_TITLE: &str = "wide \u{5bbd} \u{1b}[31mred\u{7f}";
+const HOSTILE_FOLDER: &str = "/srv/work/a\u{202e}b";
+const HOSTILE_BRANCH: &str = "ma\u{9b}31min\u{2028}x";
+
+fn hostile_session() -> serde_json::Value {
+    let mut session = placed_session();
+    session["title"] = serde_json::json!(HOSTILE_TITLE);
+    session["cwd"] = serde_json::json!(HOSTILE_FOLDER);
+    session["git_branch"] = serde_json::json!(HOSTILE_BRANCH);
+    session["last_reply"] = serde_json::json!("fine");
+    session
+}
+
+/// Every line of JSON output is printable as it stands, and decodes to the gateway's text.
+fn assert_printable_json(stdout: &str) -> Vec<serde_json::Value> {
+    assert!(!stdout.trim().is_empty(), "no output");
+    stdout
+        .lines()
+        .map(|line| {
+            if let Some(found) = line
+                .chars()
+                .find(|c| talaria_core::text::is_neutralized(*c))
+            {
+                panic!(
+                    "U+{:04X} is written as itself in: {}",
+                    u32::from(found),
+                    line.escape_debug()
+                );
+            }
+            serde_json::from_str(line).expect("a JSON line")
+        })
+        .collect()
+}
+
+#[test]
+fn json_output_escapes_terminal_controls_and_decodes_to_the_exact_text() {
+    let home = home();
+    let gateway = StandaloneGateway::start(home.path());
+    gateway.set_fleet_profiles(vec!["fixture".into()]);
+    gateway.set_fleet_session("fixture", hostile_session());
+    let output = run(home.path(), &["fleet", "list", "--json"]);
+    assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
+    let stdout = text(&output.stdout);
+    let values = assert_printable_json(&stdout);
+    assert_eq!(values.len(), 1, "one snapshot line");
+    assert!(stdout.contains("\\u202e"), "the override is an escape");
+    assert!(stdout.contains("\\u009b"), "the introducer is an escape");
+    assert!(stdout.contains("\\u007f"), "the delete is an escape");
+    assert!(stdout.contains("\\u2028"), "the separator is an escape");
+    assert!(
+        stdout.contains('\u{5bbd}'),
+        "a wide character stays readable"
+    );
+    let row = &values[0]["rows"][0];
+    assert_eq!(row["title"], HOSTILE_TITLE, "the title decodes exactly");
+    assert_eq!(row["cwd"], HOSTILE_FOLDER, "the folder decodes exactly");
+    assert_eq!(
+        row["git_branch"], HOSTILE_BRANCH,
+        "the branch decodes exactly"
+    );
+}
+
+#[test]
+fn watch_json_escapes_terminal_controls_in_the_snapshot_and_in_each_event() {
+    let home = home();
+    let gateway = StandaloneGateway::start(home.path());
+    gateway.set_fleet_profiles(vec!["fixture".into()]);
+    gateway.set_fleet_session("fixture", hostile_session());
+    let stdout = text(
+        &run(
+            home.path(),
+            &["fleet", "list", "--json", "--watch", "--for", "1"],
+        )
+        .stdout,
+    );
+    let values = assert_printable_json(&stdout);
+    assert_eq!(values[0]["kind"], "snapshot");
+    assert_eq!(values[0]["rows"][0]["cwd"], HOSTILE_FOLDER);
+    assert_eq!(values[0]["rows"][0]["git_branch"], HOSTILE_BRANCH);
+
+    // The same holds for each line a change writes.
+    let before = snapshot(
+        vec![row("s-1", RowState::Working, false)],
+        Vec::new(),
+        FleetLinkState::Connected,
+    );
+    let mut changed = row("s-1", RowState::Working, false);
+    changed.title = HOSTILE_TITLE.into();
+    changed.context.cwd = Some(HOSTILE_FOLDER.into());
+    changed.context.git_branch = Some(HOSTILE_BRANCH.into());
+    let mut asked = need("s-1", 1);
+    asked.detail = NeedDetail::Known(NeedSummary::Question("pick \u{202e}one\u{9b}".into()));
+    let after = snapshot(vec![changed], vec![asked], FleetLinkState::Connected);
+    let lines: Vec<String> = fleet_cmd::watch_json(&before, &after)
+        .iter()
+        .map(fleet_cmd::json_line)
+        .chain([fleet_cmd::json_line(&fleet_cmd::snapshot_json(&after))])
+        .collect();
+    assert!(lines.len() >= 3, "a row line, a need line and a snapshot");
+    let values = assert_printable_json(&lines.join("\n"));
+    let row_line = values
+        .iter()
+        .find(|value| value["kind"] == "row")
+        .expect("a row line");
+    assert_eq!(row_line["row"]["title"], HOSTILE_TITLE);
+    assert_eq!(row_line["row"]["cwd"], HOSTILE_FOLDER);
+    assert_eq!(row_line["row"]["git_branch"], HOSTILE_BRANCH);
+    let need_line = values
+        .iter()
+        .find(|value| value["kind"] == "need_opened")
+        .expect("a need line");
+    assert_eq!(need_line["need"]["summary"], "pick \u{202e}one\u{9b}");
+}
+
+#[test]
+fn a_roster_entry_that_cannot_be_read_exports_null_and_never_zero() {
+    let home = home();
+    let gateway = StandaloneGateway::start(home.path());
+    gateway.set_fleet_profiles(vec!["fixture".into()]);
+    for id in ["local-bad", "local-good", "local-left-out"] {
+        let mut session = placed_session();
+        session["id"] = serde_json::json!(id);
+        gateway.set_fleet_session("fixture", session);
+    }
+    // The gateway names `local-bad` with a count that is not a number.
+    gateway.push_matched_result(
+        "subagent.roster",
+        serde_json::json!({"profile": "fixture"}),
+        serde_json::json!({"sessions": [
+            {"session_id": "local-bad", "subagents": "bad", "background": 3},
+            {"session_id": "local-good", "subagents": 1, "background": 2}
+        ]}),
+    );
+    let (value, _) = json_rows(home.path());
+    let counts = |id: &str| {
+        let row = value["rows"]
+            .as_array()
+            .expect("rows")
+            .iter()
+            .find(|row| row["session_id"] == id)
+            .unwrap_or_else(|| panic!("the row of {id}"));
+        (row["subagents"].clone(), row["background"].clone())
+    };
+    let null = serde_json::Value::Null;
+    assert_eq!(
+        counts("local-bad"),
+        (null.clone(), null.clone()),
+        "counts that could not be read are unknown, not zero"
+    );
+    assert_eq!(
+        counts("local-good"),
+        (serde_json::json!(1), serde_json::json!(2)),
+        "the healthy entry keeps its counts"
+    );
+    assert_eq!(
+        counts("local-left-out"),
+        (serde_json::json!(0), serde_json::json!(0)),
+        "a session the reply leaves out has nothing running"
+    );
+}
+
+#[test]
+fn json_line_escapes_exactly_the_characters_the_terminal_views_replace() {
+    // A delete, a no-break space, a zero-width joiner, a language tag outside the basic plane,
+    // a byte-order mark, then text that stays as it is: a wide character and an emoji.
+    let hostile = "a\u{7f}b\u{a0}c\u{200d}d\u{e0001}e\u{feff}f \u{5bbd} \u{1f600} \"q\" \\ \n\t";
+    let value = serde_json::json!({"text": hostile, "list": [hostile], "n": 1.5, "ok": null});
+    let line = fleet_cmd::json_line(&value);
+    // The text is in the value twice, so each escape is in the line twice. The language tag is
+    // outside the basic plane and is written as its two surrogates.
+    for unit in [0x7f_u32, 0xa0, 0x200d, 0xdb40, 0xdc01, 0xfeff] {
+        let escape = format!("{}u{unit:04x}", '\\');
+        assert_eq!(line.matches(&escape).count(), 2, "{escape} in {line}");
+    }
+    assert_eq!(
+        line.matches('\u{5bbd}').count(),
+        2,
+        "a wide character stays"
+    );
+    assert_eq!(line.matches('\u{1f600}').count(), 2, "an emoji stays");
+    assert!(!line.chars().any(talaria_core::text::is_neutralized));
+    let decoded: serde_json::Value = serde_json::from_str(&line).expect("valid JSON");
+    assert_eq!(decoded, value, "decoding returns the exact value");
+
+    // A value with nothing to escape is written as before.
+    let plain = serde_json::json!({"title": "plain \u{5bbd}", "rows": []});
+    assert_eq!(fleet_cmd::json_line(&plain), plain.to_string());
+}

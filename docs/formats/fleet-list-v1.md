@@ -5,6 +5,12 @@
 line for each change. Every object carries `"format": "talaria.fleet.v1"` and a `kind`. Errors
 are plain text on standard error; standard output then holds nothing.
 
+Every line is safe to show in a terminal as it stands. A character the terminal views replace
+with a stand-in, such as an escape, a direction override or a one-byte control sequence
+introducer, is written as a `\uXXXX` escape (two of them for a character outside the basic
+plane). A JSON reader decodes each string to the exact text Talaria holds, so a program that
+prints a decoded title, folder or branch must make it printable itself.
+
 ## The snapshot
 
 ```json
@@ -65,18 +71,25 @@ the earlier rows needs no change.
 Talaria then lists that profile once more without it: the four keys are `null`, the profile
 stays `listed`, and nothing is added to `diagnostics`.
 
-`last_reply` is model output, so it is cleaned before it is stored or written. Line breaks and
-runs of blank space become one space. A run of 40 or more letters, digits, `_` or `-`, the
-shape of a key or token, becomes `<redacted>`. The text is cut to 240 characters and ends in
-`…` when it was longer. Each control or direction-override character becomes a visible
-stand-in, as in the terminal views. This masking is a shape check, not a secret scanner: a
-shorter secret, or one broken up by other characters, is not caught.
+`last_reply` is model output, so it is checked and cleaned before it is stored or written.
+First the whole reply is checked for a credential of any length: a name such as `password`,
+`secret`, `token`, `api_key` or `Authorization` followed by `=` or `:`, or the shape of a
+known kind of token. A reply that holds one is replaced by `<redacted>` and none of it is
+kept. Otherwise line breaks and runs of blank space become one space, a run of 40 or more
+letters, digits, `_` or `-` becomes `<redacted>`, the text is cut to 240 characters and ends
+in `…` when it was longer, and each control or direction-override character becomes a visible
+stand-in, as in the terminal views. These are checks of names and shapes: a credential quoted
+with no such name and no known shape is not caught, and a harmless reply that uses one of the
+names before `=` or `:` is withheld.
 
 `subagents` and `background` come from one `subagent.roster` call per profile for each listing.
 That reply names only the sessions with something running, so a session it leaves out has `0`
-for both. When the gateway has no such method, refuses the call or does not answer, both keys
-are `null` for the profile's rows, the profile stays `listed`, and nothing is added to
-`diagnostics`. A row with `backend` `acp` has `null` for all six keys.
+for both. Zero is kept for that case alone. A session named by an entry that cannot be read
+has `null` for both keys. When an unreadable entry names no session, every session the reply
+leaves out has `null` too, because the entry may be about any of them. When the gateway has no
+such method, refuses the call or does not answer, both keys are `null` for the profile's rows.
+In each of these cases the profile stays `listed` and nothing is added to `diagnostics`. A row
+with `backend` `acp` has `null` for all six keys.
 
 A one-shot Hermes listing asks each live session that is at rest how its last turn ended. When the gateway still holds that turn's completion, the row is `done` or `failed` and `outcome` is `completed`, `interrupted`, `failed`, or `unknown`. When the completion is not available (including an evicted or rejected replay window), or the check gets no reply in time, the row stays `idle` with `outcome` `null`. Initial profile roster and liveness reads run ahead of these checks, and the listing waits for them at most as long as one call. `--watch` does not check sessions it first sees at rest. An external owner can report an already completed row.
 

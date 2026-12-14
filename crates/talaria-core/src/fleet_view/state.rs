@@ -3,7 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use super::detail::{row_detail, title_or_untitled};
+use super::detail::{last_active_age, quiet_mark, row_detail, title_or_untitled};
 use crate::directory::rows::{RowKey, format_age};
 use crate::fleet::{FleetBackend, FleetRow, NeedId, NeedItem, NeedSlot, ProfileStatus, RowState};
 use crate::session::PromptKey;
@@ -753,11 +753,21 @@ impl FleetViewState {
         cut(&title, TITLE_CHARS)
     }
 
-    fn ages(&self, now: f64) -> Vec<String> {
+    /// Every text of the visible rows that changes with the clock alone: a row's age, its quiet
+    /// mark and the time since its last activity. A tick that changes one of them asks for a
+    /// frame. The last of the three has a column only on a wide screen, and changes at most once
+    /// a minute for a row.
+    fn ages(&self, now: f64) -> Vec<(String, Option<String>, Option<String>)> {
         self.visible()
             .iter()
             .flat_map(|group| group.rows.iter())
-            .map(|(row, _)| format_age(Some(row.state_since), now))
+            .map(|(row, _)| {
+                (
+                    format_age(Some(row.state_since), now),
+                    quiet_mark(row, now),
+                    last_active_age(row, now),
+                )
+            })
             .collect()
     }
 
