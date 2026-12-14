@@ -548,6 +548,8 @@ pub struct TuiScreen<W: io::Write = Stdout> {
     /// on screen.
     workflow_wake: Option<Instant>,
     subagent_wake: Option<Instant>,
+    /// The moment a time the status line shows passes: the prompt cache's end or the plan's reset.
+    status_wake: Option<Instant>,
     tool_theme: ToolTheme,
     /// The settings and start-up decisions the theme is resolved from.
     look: Look,
@@ -1858,7 +1860,11 @@ fn connectors_editor_key(key: Key) -> Option<talaria_core::connectors::Connector
     }
 }
 
-fn status_inputs(view: &View<'_>, home_dir: Option<String>) -> StatusInputs {
+fn status_inputs(
+    view: &View<'_>,
+    home_dir: Option<String>,
+    zone_minutes_east: i32,
+) -> StatusInputs {
     let open = view.state.map_or(0, |state| {
         state.open_prompts().count() + usize::from(state.connection_card().is_some())
     });
@@ -1869,6 +1875,8 @@ fn status_inputs(view: &View<'_>, home_dir: Option<String>) -> StatusInputs {
             .and_then(|state| state.usage().context_percent)
             .map(|percent| percent as i64)
     };
+    let usage = view.state.map(|state| state.usage());
+    let gauge = usage.and_then(|usage| usage.plan_gauge.as_ref());
     let open = u32::try_from(open).unwrap_or(u32::MAX);
     let turn = match view.state.map(|state| state.turn()) {
         Some(SessionTurn::Running) if open > 0 => TurnState::Waiting,
@@ -1902,6 +1910,7 @@ fn status_inputs(view: &View<'_>, home_dir: Option<String>) -> StatusInputs {
             LinkView::Failed | LinkView::Closed => Connection::Disconnected,
         },
         model: view.model.map(str::to_string),
+        fallback_model: usage.and_then(|usage| usage.fallback_model.clone()),
         reasoning_effort: view.effort.map(str::to_string),
         reasoning_effort_wire: view.effort_wire.map(str::to_string),
         effort_offered: view.effort_offered,
@@ -1925,6 +1934,16 @@ fn status_inputs(view: &View<'_>, home_dir: Option<String>) -> StatusInputs {
         failed: view.fleet_counts.failed,
         done: view.fleet_counts.done,
         context_percent,
+        context_estimated: usage.and_then(|usage| usage.context_estimated) == Some(true),
+        plan_used_bp: gauge.map(|gauge| gauge.used_bp),
+        plan_resets_at_ms: gauge.and_then(|gauge| gauge.resets_at_ms),
+        // Hermes sends the cache's end in seconds; the line works in milliseconds.
+        cache_warm_until_ms: usage
+            .and_then(|usage| usage.cache_warm_until)
+            .filter(|seconds| seconds.is_finite())
+            .map(|seconds| (seconds * 1000.0) as i64),
+        wall_ms: i64::try_from(view.automation_now_ms).unwrap_or(i64::MAX),
+        zone_minutes_east,
         voice: view
             .voice
             .as_ref()
@@ -5457,9 +5476,10 @@ impl<W: io::Write> StatusHost for TuiScreen<W> {
         });
     }
 
-    /// The status command's next run, the next whole second of a running tool call, or the
-    /// working row's next frame. Nothing is scheduled while no tool runs and no working row is
-    /// on screen, so an idle screen draws nothing.
+    /// The status command's next run, the next whole second of a running tool call, the working
+    /// row's next frame, or the moment a time on the status line passes. Nothing else is
+    /// scheduled while no tool runs and no working row is on screen, so an idle screen draws at
+    /// most once more, when the prompt cache's end or the plan's reset passes.
     fn next_wake(&self, now: Instant) -> Option<Instant> {
         let status = self
             .status
@@ -5482,6 +5502,7 @@ impl<W: io::Write> StatusHost for TuiScreen<W> {
             self.workflow_wake,
             self.confirmation_wake,
             self.subagent_wake,
+            self.status_wake,
         ]
         .into_iter()
         .flatten()
@@ -6106,6 +6127,7 @@ impl<W: io::Write> Screen for TuiScreen<W> {
         self.authoring_wake = None;
         self.workflow_wake = None;
         self.confirmation_wake = None;
+        self.status_wake = None;
         let turn_running = view
             .state
             .is_some_and(|state| matches!(state.turn(), SessionTurn::Running));
@@ -6512,7 +6534,16 @@ impl<W: io::Write> Screen for TuiScreen<W> {
             self.folder = std::path::PathBuf::from(cwd);
         }
         self.connecting = view.state.is_none() && view.link == LinkView::Connecting;
-        self.inputs = status_inputs(view, self.inputs.home_dir.clone());
+        self.inputs = status_inputs(
+            view,
+            self.inputs.home_dir.clone(),
+            self.inputs.zone_minutes_east,
+        );
+        // The cache's end or the plan's reset passes with no event, so the screen wakes once
+        // then instead of redrawing an idle line on a timer.
+        self.status_wake = self.inputs.next_change_ms().map(|at| {
+            now + Duration::from_millis(u64::try_from(at - self.inputs.wall_ms).unwrap_or(0))
+        });
         self.inputs.attention_key = self.attention_key_label();
         self.sync_prompts(view, now);
         self.sync_queue(view);
@@ -6714,9 +6745,6 @@ impl<W: io::Write> Screen for TuiScreen<W> {
             {
                 if let Some(key) = self.keymap.label(Action::Submit) {
                     conversation_hints.push(format!("{key} submit"));
-                }
-                if let Some(key) = self.keymap.label(Action::Interrupt) {
-                    conversation_hints.push(format!("{key} interrupt"));
                 }
                 let sessions = self
                     .keymap
@@ -8404,6 +8432,8 @@ fn session(
         external: ExternalDisplay::default(),
         inputs: StatusInputs {
             home_dir: std::env::var("HOME").ok(),
+            // The same local zone the model picker shows reset times in.
+            zone_minutes_east: talaria_app::config::model_display_zone().minutes_east,
             ..StatusInputs::default()
         },
         palette: theme.status,
@@ -8415,6 +8445,7 @@ fn session(
         authoring_wake: None,
         workflow_wake: None,
         subagent_wake: None,
+        status_wake: None,
         tool_theme: theme.tool.clone(),
         look,
         startup_theme_files: theme_files,
@@ -9399,7 +9430,7 @@ mod tests {
     fn status_keeps_the_usage_count_until_a_session_tree_is_known() {
         let mut state = AppState::new("subagent-status");
         state.subagents_usage_active = 9;
-        let inputs = status_inputs(&state.view(), None);
+        let inputs = status_inputs(&state.view(), None, 0);
         assert_eq!(inputs.subagents_active, 9);
         assert_eq!(inputs.subagents_terminal, 0);
     }
@@ -9417,10 +9448,10 @@ mod tests {
         };
         let state = AppState::new("agent-status");
         let mut view = state.view();
-        assert_eq!(status_inputs(&view, None).workflow_run, None);
+        assert_eq!(status_inputs(&view, None, 0).workflow_run, None);
         view.workflow_agent = Some(&note);
         assert_eq!(
-            status_inputs(&view, None).workflow_run.as_deref(),
+            status_inputs(&view, None, 0).workflow_run.as_deref(),
             Some("agent review:gameplay failed (untracked)")
         );
     }
@@ -11264,6 +11295,135 @@ mod tests {
             .collect()
     }
 
+    /// The running-turn fixture, after `edit`, opened as the foreground session.
+    fn opened_fixture(edit: impl FnOnce(&mut serde_json::Value)) -> AppState {
+        use talaria_app::sessions::OpenedSession;
+        let mut snapshot: serde_json::Value = serde_json::from_str(include_str!(
+            "../../talaria-app/tests/data/running_turn.json"
+        ))
+        .unwrap();
+        edit(&mut snapshot);
+        let opened = OpenedSession::from_snapshot(serde_json::from_value(snapshot).unwrap());
+        let mut state = AppState::new("status");
+        let _ = update(
+            &mut state,
+            AppMessage::Opened {
+                opened,
+                notice: None,
+            },
+        );
+        state
+    }
+
+    /// Apply a `session.usage` frame to the fixture's session, which is at seq 6.
+    fn apply_usage(state: &mut AppState, seq: u64, payload: serde_json::Value) {
+        use talaria_core::session::{Event, SessionId, update as reduce_session};
+        let raw = json!({
+            "session_id": "local-session-1",
+            "replay_epoch": "epoch-1",
+            "seq": seq,
+            "execution_generation": 2,
+            "type": "session.usage",
+            "payload": payload,
+        });
+        let event = Event::Session {
+            session_id: SessionId::new("local-session-1"),
+            frame: hermes_contract::events::EventFrame::from_params(&raw).expect("frame"),
+            raw,
+        };
+        reduce_session(&mut state.opened.as_mut().unwrap().state, event);
+    }
+
+    #[test]
+    fn the_idle_hints_offer_no_interrupt_key() {
+        let state = opened_fixture(|snapshot| snapshot["running"] = json!(false));
+        assert!(!state.view().turn_running());
+        let home = tempfile::tempdir().unwrap();
+        let mut screen = test_screen(Vec::new(), &home, KeyMap::defaults());
+        let text = draw_rows(&mut screen, &state).join("\n");
+        assert!(text.contains("submit"), "the idle hints are shown: {text}");
+        assert!(
+            !text.contains("interrupt"),
+            "nothing runs to interrupt: {text}"
+        );
+    }
+
+    #[test]
+    fn the_status_line_reads_fallback_plan_cache_and_estimate_from_usage() {
+        let mut state = opened_fixture(|snapshot| snapshot["running"] = json!(false));
+        apply_usage(
+            &mut state,
+            7,
+            json!({
+                "usage": {
+                    "model": "backup-model",
+                    "context_percent": 34,
+                    "context_estimated": true,
+                    "cache_warm_until": 1_800_000_300.5,
+                    "plan_gauge": {
+                        "id": "day", "label": "Today", "used_bp": 7_200,
+                        "resets_at_ms": 1_800_021_900_000_i64
+                    }
+                },
+                "fallback_model": "backup-model",
+            }),
+        );
+        let mut view = state.view();
+        view.automation_now_ms = 1_800_000_000_000;
+        let inputs = status_inputs(&view, None, -300);
+        assert_eq!(inputs.fallback_model.as_deref(), Some("backup-model"));
+        assert_eq!(inputs.context_percent, Some(34));
+        assert!(inputs.context_estimated);
+        assert_eq!(inputs.plan_used_bp, Some(7_200));
+        assert_eq!(inputs.plan_resets_at_ms, Some(1_800_021_900_000));
+        assert_eq!(inputs.cache_warm_until_ms, Some(1_800_000_300_500));
+        assert_eq!(inputs.wall_ms, 1_800_000_000_000);
+        assert_eq!(inputs.zone_minutes_east, -300);
+
+        apply_usage(
+            &mut state,
+            8,
+            json!({"usage": {"model": "primary-model"}, "fallback_model": null}),
+        );
+        let inputs = status_inputs(&state.view(), None, 0);
+        assert_eq!(inputs.fallback_model, None, "the configured model is back");
+        assert_eq!(inputs.plan_used_bp, None, "a whole reading without a gauge");
+    }
+
+    #[test]
+    fn a_warm_cache_schedules_one_wake_for_its_end_and_no_ticking() {
+        use talaria_app::app::StatusHost;
+        let mut state = opened_fixture(|snapshot| snapshot["running"] = json!(false));
+        let wall = talaria_app::automation::wall_clock_ms();
+        apply_usage(
+            &mut state,
+            7,
+            json!({"prompt_cache_warm_until": (wall + 120_000) as f64 / 1000.0}),
+        );
+        let home = tempfile::tempdir().unwrap();
+        let mut screen = test_screen(Vec::new(), &home, KeyMap::defaults());
+        let text = draw_rows(&mut screen, &state).join("\n");
+        assert!(text.contains("cache warm until"), "{text}");
+        let now = Instant::now();
+        let wake = screen.status_wake.expect("one wake for the cache's end");
+        assert!(
+            wake > now + Duration::from_secs(110) && wake <= now + Duration::from_secs(121),
+            "{:?} from now",
+            wake.saturating_duration_since(now)
+        );
+        assert!(
+            screen
+                .next_wake(now)
+                .is_some_and(|next| next > now + Duration::from_secs(110)),
+            "an idle line with a warm cache does not tick"
+        );
+
+        apply_usage(&mut state, 8, json!({"prompt_cache_warm_until": 0.0}));
+        let text = draw_rows(&mut screen, &state).join("\n");
+        assert!(!text.contains("cache warm"), "{text}");
+        assert_eq!(screen.status_wake, None);
+    }
+
     #[test]
     fn the_quiet_cue_clears_for_an_event_without_a_seq_but_not_for_a_repeat() {
         use talaria_core::session::{Event, SessionId, update as reduce_session};
@@ -11911,6 +12071,7 @@ mod tests {
             authoring_wake: None,
             workflow_wake: None,
             subagent_wake: None,
+            status_wake: None,
             tool_theme: theme.tool.clone(),
             look,
             startup_theme_files: None,
@@ -12469,6 +12630,7 @@ mod tests {
             authoring_wake: None,
             workflow_wake: None,
             subagent_wake: None,
+            status_wake: None,
             tool_theme: theme.tool.clone(),
             look,
             startup_theme_files: None,

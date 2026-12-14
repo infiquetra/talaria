@@ -114,9 +114,19 @@ Escape to return to the same selection. A warning beside a completed worker mean
 a turn stopped making progress before the worker returned its result.
 
 While a turn runs, a working row sits directly above the composer, for example
-`✻ Working · 12s · Esc twice to interrupt`. It shows Hermes's own activity text in place of `Working`
-when Hermes sends one, counts the turn's time, and names the bound interrupt key. A prompt card
-or the compacting row takes its place while one is shown. Under full motion a soft glow sweeps
+`✻ Running Shell · 1m 05s · ↓ 12.5k tokens · Esc twice to interrupt`. It says what the turn is
+doing now, counts the turn's time, shows the tokens the turn has written so far, and names the
+bound interrupt key. The step is Hermes's newest progress or fallback status line, such as
+`Retrying in 2s (attempt 1/3)`, until the turn moves on; otherwise Hermes's own activity text;
+otherwise `Running <tool>` while a tool runs, `Waiting for the model` after a tool finishes and
+before more text arrives, or `Writing reply` while the reply streams. With none of these it reads
+`Working`. The token count, such as `↓ 950 tokens` or `↓ 3.2k tokens`, appears once Hermes reports
+one and is never drawn as zero. When no session event has arrived for 30 seconds, the row adds
+`quiet 30s`, counting on. A warning or fallback status line is also written once into the
+conversation as a muted notice; the same text straight after it is not written again. While an
+approval, clarification, sudo, secret or vault prompt is open, running tool rows read
+`waiting for you` and their timers stop; an approval that names a tool holds only the rows of that
+tool. A prompt card or the compacting row takes the working row's place while one is shown. Under full motion a soft glow sweeps
 across the row and back; under reduced motion the row is static and only its seconds change.
 Interrupting takes two presses of the bound interrupt key, so a stray press does not stop a long
 turn. The first press interrupts nothing and changes the hint to `Esc again to interrupt` for two
@@ -130,8 +140,8 @@ view with Esc, and the idle double Esc that opens rewind, work as before.
 On Hermes 1.0.0 or newer, stopping the foreground turn with the interrupt key, Ctrl+C or
 `/stop` holds queued prompts until you use Alt+Up then R, type `/queue resume`, or send
 a new message (the held prompts run first).
-A narrow terminal drops the interrupt hint first, then shortens the activity text (an armed hint
-shrinks to `Esc again` before it goes). The hint is
+A narrow terminal drops the interrupt hint first, then the token count, then shortens the step
+(an armed hint shrinks to `Esc again` before it goes, and outlasts the token count). The hint is
 also left out while the key would do something else (the focused menu bar, an open selector,
 slash palette, mention list or history search takes it first) and while the link to the gateway is redialling. When the
 gateway reports the session gone, or the link gives up, the turn ends and the row leaves.
@@ -217,6 +227,20 @@ The status bar's model segment shows the session's requested effort. If Hermes r
 provider level, an arrow shows both, such as `max→high`. When the model's catalogue row offers no
 effort levels, the segment instead shows `max (not offered)`; `none` remains unchanged. If the
 catalogue or provider level is unavailable, the requested level is shown without a claim about it.
+
+When Hermes answers with a fallback model, the model segment names that model in the warning
+colour, as `backup-model (fallback)`, until Hermes reports the configured model again. The context
+figure reads `ctx ~34%` when Hermes estimated it rather than taking the provider's count. On a
+window plan, a `plan 72% · resets 14:05` segment shows how much of the allowance is used and when
+it resets, in local time; a reset a day or more away names its day, as `resets Mon 14:05`, and a
+reset that has passed is left out. While the prompt cache is warm, `cache warm until 14:05` shows
+when it goes cold, and the segment leaves when that time passes: the screen wakes once for it and
+does not redraw on a timer. Each of these is absent when Hermes does not send its field, so an
+older gateway shows none of them. After opening or resuming a session, the context figure, plan
+and cache come from the session's snapshot, so they show before the first turn. Cost appears only
+if the gateway reports one. While no turn runs, the key hints on the line offer no interrupt
+key. On a narrow line the cache segment goes early, just after the pull-request label,
+and the plan segment goes after the folder; both go before the context figure and the model.
 
 When Talaria is connected to a Hermes profile other than `default`, the status bar names it
 before the model, as `profile <name>`. It appears after `talaria --profile <name>`, after a

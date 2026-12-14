@@ -1,7 +1,7 @@
 //! [`SessionState`] and the values its accessors return.
 
 use hermes_contract::schemas::{
-    CanonicalSnapshot, ConnectionOperationTarget, ConnectionRequestPayload,
+    CanonicalSnapshot, ConnectionOperationTarget, ConnectionRequestPayload, PlanGauge,
 };
 use std::collections::{HashMap, VecDeque};
 
@@ -131,6 +131,18 @@ pub struct Usage {
     /// Each frame that carries it replaces it, and `message.start` clears it. Hermes also sends
     /// zero when it has no start-of-turn baseline.
     pub last_turn_tokens: Option<i64>,
+    /// Nested `context_estimated`: Hermes counted the context figure itself because the provider
+    /// reported none.
+    pub context_estimated: Option<bool>,
+    /// Top-level `fallback_model` of `session.usage`: the model answering in place of the
+    /// configured one. A frame whose value is `null` clears it; a frame without the key keeps it.
+    pub fallback_model: Option<String>,
+    /// The window plan's allowance, from nested or top-level `plan_gauge`. A whole
+    /// `session.usage` reading without one clears it; a partial frame keeps it.
+    pub plan_gauge: Option<PlanGauge>,
+    /// When the prompt cache goes cold, in seconds since 1970: nested `cache_warm_until` or
+    /// top-level `prompt_cache_warm_until`. Zero says the cache is cold now.
+    pub cache_warm_until: Option<f64>,
 }
 
 /// What the running turn is doing now, for the working row.

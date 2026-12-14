@@ -154,6 +154,37 @@ fn snapshot_open_prompts_come_from_prompts_not_pending() {
 }
 
 #[test]
+fn a_snapshot_with_info_usage_has_its_figures_before_any_event() {
+    let mut value = snapshot_json::base(SESSION);
+    value["info"]["usage"] = json!({
+        "model": "primary-model",
+        "calls": 3,
+        "input": 4_100,
+        "output": 30,
+        "context_used": 68_000,
+        "context_max": 200_000,
+        "context_percent": 34,
+        "context_estimated": true,
+        "cache_warm_until": 1_800_000_300.5,
+        "plan_gauge": {"id": "day", "label": "Today", "used_bp": 7_200, "resets_at_ms": 1_800_003_600_000_i64}
+    });
+    let state = SessionState::from_snapshot(snapshot_json::snapshot(value));
+    let usage = state.usage();
+    assert_eq!(usage.context_percent, Some(34.0));
+    assert_eq!(usage.context_estimated, Some(true));
+    assert_eq!(usage.context_max, Some(200_000));
+    assert_eq!(usage.cache_warm_until, Some(1_800_000_300.5));
+    assert_eq!(
+        usage.plan_gauge.as_ref().map(|gauge| gauge.used_bp),
+        Some(7_200)
+    );
+
+    // A snapshot without `info.usage` leaves every figure empty.
+    let state = SessionState::from_snapshot(snapshot_json::snapshot(snapshot_json::base(SESSION)));
+    assert_eq!(state.usage().context_percent, None);
+}
+
+#[test]
 fn snapshot_sets_cursor_generation_running_and_subscription() {
     let mut value = snapshot_json::base(SESSION);
     value["last_sequence"] = json!(12);

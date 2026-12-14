@@ -1079,3 +1079,240 @@ fn palette_follows_tone_order_and_default_uses_terminal_colours() {
             .contains(Modifier::BOLD)
     );
 }
+
+// ---------------------------------------------------------------------------------------------
+// Fallback model, plan allowance and prompt cache
+// ---------------------------------------------------------------------------------------------
+
+/// Friday 15 January 2027, 08:00 UTC, in milliseconds since 1970.
+const NOW: i64 = 1_800_000_000_000;
+const MINUTE: i64 = 60_000;
+const HOUR: i64 = 60 * MINUTE;
+const DAY: i64 = 24 * HOUR;
+
+/// A line drawn at [`NOW`] in UTC, with a plan used to 72% and a warm cache.
+fn usage_line() -> StatusInputs {
+    StatusInputs {
+        model: Some("opus-5.5".into()),
+        reasoning_effort: Some("high".into()),
+        reasoning_effort_wire: Some("high".into()),
+        working_dir: Some(path_of(&["", "h", "dev", "proj"])),
+        home_dir: Some(fake_home()),
+        branch: Some("main".into()),
+        context_percent: Some(34),
+        plan_used_bp: Some(7_200),
+        plan_resets_at_ms: Some(NOW + 6 * HOUR + 5 * MINUTE),
+        cache_warm_until_ms: Some(NOW + 30 * MINUTE),
+        wall_ms: NOW,
+        ..base()
+    }
+}
+
+#[test]
+fn a_fallback_model_is_named_in_the_warning_tone_until_the_configured_one_returns() {
+    let inputs = StatusInputs {
+        model: Some("anthropic/opus-5.5".into()),
+        reasoning_effort: Some("high".into()),
+        fallback_model: Some("openrouter/backup-model".into()),
+        ..base()
+    };
+    assert_eq!(
+        piece_with_tone(&inputs, Segment::Model),
+        Some(("backup-model (fallback)".to_owned(), Tone::Warning))
+    );
+    let narrow = plan(&inputs, None, 10);
+    assert_eq!(narrow.pieces.len(), 1);
+    let (_, text, tone) = &narrow.pieces[0];
+    assert!(text.starts_with("backup"), "{text}");
+    assert_eq!(*tone, Tone::Warning, "a cut name keeps the warning");
+
+    let restored = StatusInputs {
+        fallback_model: None,
+        ..inputs
+    };
+    assert_eq!(
+        piece_with_tone(&restored, Segment::Model),
+        Some(("opus-5.5 high".to_owned(), Tone::Muted))
+    );
+}
+
+#[test]
+fn an_estimated_context_figure_carries_a_tilde() {
+    let inputs = StatusInputs {
+        context_percent: Some(34),
+        context_estimated: true,
+        ..base()
+    };
+    assert_eq!(
+        piece(&inputs, Segment::Context).as_deref(),
+        Some("ctx ~34%")
+    );
+}
+
+#[test]
+fn the_plan_segment_shows_the_allowance_used_and_a_reset_still_to_come() {
+    let inputs = usage_line();
+    assert_eq!(
+        piece_with_tone(&inputs, Segment::Plan),
+        Some(("plan 72% · resets 14:05".to_owned(), Tone::Muted))
+    );
+    let local = StatusInputs {
+        zone_minutes_east: -5 * 60,
+        ..usage_line()
+    };
+    assert_eq!(
+        piece(&local, Segment::Plan).as_deref(),
+        Some("plan 72% · resets 09:05"),
+        "the reset time is local"
+    );
+    let passed = StatusInputs {
+        plan_resets_at_ms: Some(NOW - MINUTE),
+        ..usage_line()
+    };
+    assert_eq!(
+        piece(&passed, Segment::Plan).as_deref(),
+        Some("plan 72%"),
+        "a reset that has passed is hidden, not shown in the past"
+    );
+    let later = StatusInputs {
+        plan_resets_at_ms: Some(NOW + 3 * DAY + 6 * HOUR + 5 * MINUTE),
+        ..usage_line()
+    };
+    assert_eq!(
+        piece(&later, Segment::Plan).as_deref(),
+        Some("plan 72% · resets Mon 14:05"),
+        "a reset a day or more away names its day"
+    );
+    let full = StatusInputs {
+        plan_used_bp: Some(10_050),
+        plan_resets_at_ms: None,
+        ..usage_line()
+    };
+    assert_eq!(piece(&full, Segment::Plan).as_deref(), Some("plan 100%"));
+    let almost = StatusInputs {
+        plan_used_bp: Some(9_999),
+        plan_resets_at_ms: None,
+        ..usage_line()
+    };
+    assert_eq!(
+        piece(&almost, Segment::Plan).as_deref(),
+        Some("plan 99%"),
+        "100% means the allowance is spent"
+    );
+    let none = StatusInputs {
+        plan_used_bp: None,
+        ..usage_line()
+    };
+    assert_eq!(piece(&none, Segment::Plan), None, "no gauge, no segment");
+}
+
+#[test]
+fn the_cache_segment_shows_while_the_cache_is_warm() {
+    let inputs = usage_line();
+    assert_eq!(
+        piece_with_tone(&inputs, Segment::Cache),
+        Some(("cache warm until 08:30".to_owned(), Tone::Muted))
+    );
+    for until in [Some(NOW), Some(NOW - MINUTE), Some(0), None] {
+        let cold = StatusInputs {
+            cache_warm_until_ms: until,
+            ..usage_line()
+        };
+        assert_eq!(piece(&cold, Segment::Cache), None, "{until:?}");
+    }
+}
+
+#[test]
+fn the_line_changes_next_when_the_first_shown_time_passes() {
+    let inputs = usage_line();
+    assert_eq!(
+        inputs.next_change_ms(),
+        Some(NOW + 30 * MINUTE),
+        "the cache"
+    );
+    let cold = StatusInputs {
+        cache_warm_until_ms: Some(0),
+        ..usage_line()
+    };
+    assert_eq!(
+        cold.next_change_ms(),
+        Some(NOW + 6 * HOUR + 5 * MINUTE),
+        "then the plan's reset"
+    );
+    let still = StatusInputs {
+        cache_warm_until_ms: None,
+        plan_resets_at_ms: Some(NOW - MINUTE),
+        ..usage_line()
+    };
+    assert_eq!(still.next_change_ms(), None, "nothing left to pass");
+    let no_plan = StatusInputs {
+        cache_warm_until_ms: None,
+        plan_used_bp: None,
+        ..usage_line()
+    };
+    assert_eq!(
+        no_plan.next_change_ms(),
+        None,
+        "a reset without a gauge is not shown"
+    );
+}
+
+#[test]
+fn plan_and_cache_drop_before_the_model_and_context_at_80_columns() {
+    const ALL: &str = " opus-5.5 high │ ~/proj (main) │ ctx 34% │ plan 72% · resets 14:05 │ cache warm until 08:30";
+    const NO_CACHE: &str = " opus-5.5 high │ ~/proj (main) │ ctx 34% │ plan 72% · resets 14:05";
+    const NO_FOLDER: &str = " opus-5.5 high │ ctx 34% │ plan 72% · resets 14:05";
+    const NO_PLAN: &str = " opus-5.5 high │ ctx 34%";
+    let inputs = usage_line();
+    for (cols, expected) in [
+        (91, ALL),
+        (90, NO_CACHE),
+        (80, NO_CACHE),
+        (66, NO_CACHE),
+        (65, NO_FOLDER),
+        (50, NO_FOLDER),
+        (49, NO_PLAN),
+        (24, NO_PLAN),
+    ] {
+        let line = plan(&inputs, None, cols);
+        assert_eq!(line.text(), expected, "line at {cols} columns");
+        assert!(line.width() <= usize::from(cols));
+    }
+}
+
+#[test]
+fn a_fallback_model_is_drawn_in_the_warning_style_on_the_row() {
+    let palette = StatusPalette::default();
+    // The conversation row, as the screen draws it, styles the model segment itself.
+    let style_of_first = |inputs: &StatusInputs| {
+        let section = StatusSection::new(inputs, None, &palette).in_conversation();
+        let mut terminal = Terminal::new(TestBackend::new(60, 1)).expect("test terminal");
+        terminal
+            .draw(|frame| section.render(frame.area(), frame.buffer_mut()))
+            .expect("draw");
+        let buffer = terminal.backend().buffer().clone();
+        let x = (0..buffer.area.width)
+            .find(|x| buffer[(*x, 0)].symbol() != " ")
+            .expect("a segment is drawn");
+        buffer[(x, 0)].style()
+    };
+    let fallback = StatusInputs {
+        model: Some("opus-5.5".into()),
+        fallback_model: Some("backup-model".into()),
+        ..base()
+    };
+    assert_eq!(
+        style_of_first(&fallback).fg,
+        palette.style(Tone::Warning).fg,
+        "the fallback name takes the warning colour"
+    );
+    let configured = StatusInputs {
+        fallback_model: None,
+        ..fallback
+    };
+    assert_ne!(
+        style_of_first(&configured).fg,
+        palette.style(Tone::Warning).fg,
+        "the configured model keeps the model style"
+    );
+}
