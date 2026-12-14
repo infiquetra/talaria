@@ -31,13 +31,13 @@ pub fn created(text: &str) -> bool {
     text.lines()
         .filter(|l| l.trim().starts_with(CREATED) && !l.trim().starts_with(CREATED_FOLDER))
         .count()
-        == 4
+        == BUILTINS.len()
 }
 pub fn unchanged(text: &str) -> bool {
     text.lines()
         .filter(|l| l.trim().starts_with(UNCHANGED))
         .count()
-        == 4
+        == BUILTINS.len()
 }
 pub fn installed(text: &str) -> bool {
     let mut current = None;

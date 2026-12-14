@@ -1,8 +1,8 @@
 # Built-in workflows
 
-Talaria ships four ordinary JavaScript workflows. Run one by name, for example
+Talaria ships five ordinary JavaScript workflows. Run one by name, for example
 `talaria workflow run review-branch`. On the first named run Talaria installs all
-four into the configured workflows folder. Your installed, edited copy wins.
+five into the configured workflows folder. Your installed, edited copy wins.
 A path containing `/` or `\`, ending in `.js`, or naming an existing file stays
 a script path. Invalid and unknown names exit 2.
 
@@ -179,6 +179,155 @@ hint `run talaria workflow builtins install`. A review failure preserves the
 reviewable implementation. Nothing is merged or pushed.
 Default maximum: **23 agents**; `3 + designers + child's bound`, at most **35**.
 
+## attempts
+
+Runs two to five independent attempts at one task, each in its own worktree, has a
+separate verifier run the tests on each committed attempt, and ranks the attempts on
+what the verifiers found. Phases: Attempt, Verify, Judge. Nothing is merged or pushed.
+
+```sh
+talaria workflow run attempts --budget-usd 5 --args '{"task":"Add a rounding mode to the price formatter","testCommand":"cargo test --workspace"}'
+```
+
+| Argument | Default and limits |
+| --- | --- |
+| `task` | Required nonblank string, at most 8000 characters |
+| `count` | 3; integer 2–5 |
+| `testCommand` | Optional; otherwise each agent uses the project's suite command |
+| `tiers` | Overrides for the roles below |
+
+| Role | Default tiers | Toolsets | Worktree |
+| --- | --- | --- | --- |
+| attempters | builder | file, terminal | yes |
+| verifier | survey | file, terminal | yes |
+| judge | judge | todo | no |
+
+`tiers.attempters` is a list of one to five tier names, and the attempts use them
+in turn. To compare providers, define one tier per provider in the staffing file
+and name them here, for example
+`{"tiers":{"attempters":["builder","builder-b","builder-c"]}}`.
+
+`testCommand` is stricter here than in the other built-ins, because every verifier
+runs it. It must be one line of 1–500 printable ASCII characters with none of
+`;`, `&`, `|`, `$`, `(`, `)`, `<`, `>`, a backtick or a backslash, so it names one
+program with its arguments and cannot chain, substitute or redirect. Put anything
+more involved in a script in the repository and name that script. Agents see the
+command as fenced material. This checks the argument; it is not a sandbox, because
+attempters and verifiers have a terminal.
+
+### Budget
+
+A run starts up to `2 * count + 1` agents, so it runs only under a budget. With
+neither `--budget-tokens` nor `--budget-usd`, and no `[budget]` in the staffing
+file, it starts no agent and returns `status` `no-budget`; `next_steps` names
+those flags. The run itself completes and exits 0, so read `status`. Arguments are
+checked before the budget, so a bad argument is still an error.
+
+When the budget ends a run early, `status` is `budget-exhausted`. Every attempt
+that had committed keeps its `branch`, `base_commit` and `commit`, every verdict a
+verifier had reached is kept, and `winner` stays null. The script looks at the
+budget before each agent, so it asks for none the budget would refuse.
+
+### Verification
+
+An attempter commits on its own branch and reports `base_commit`, `commit` and
+`branch`. Only an attempt with a full commit SHA that differs from its base gets a
+verifier. The verifier brings its own worktree to that commit with
+`git merge --ff-only`, reports the commit it is on and the files the attempt
+changed, and runs the suite once. Each attempt's `verified` is one of:
+
+- `pass`: the verifier tested exactly the attempt's commit, and the suite ran to
+  completion, exited 0 and named no failing test.
+- `fail`: the suite ran to completion and named failing tests or exited nonzero.
+- `unverified`: anything else. There was no commit, the attempter or the verifier
+  failed, the fast-forward failed, the verifier tested a different commit, the
+  suite did not complete, or the budget ended the run first. `reason` says which.
+
+Nothing an attempter says about its own tests is read for this. A `pass` means the
+suite passed at that commit, including any test the attempt changed, so read the
+diff before you accept a branch.
+
+### Ranking
+
+The judge runs only when two or more attempts passed. It sees each attempt's
+verdict and evidence first, then the attempter's own report, fenced and labelled
+as proving nothing. Whatever it answers, `ranking` puts every `pass` attempt
+before every `unverified` one, and those before every `fail` one. The judge's
+order counts only inside a group. Ids it invents or repeats are dropped, and
+attempts it leaves out are appended in attempt order. Its answer is kept as it
+came in `judge` (`ranked` and `rationale`), and `ranking_adjusted` says whether
+`ranking` differs from it.
+
+`winner` is the first id of `ranking`, and it is set only when `status` is
+`selected`, so it is always an attempt that passed. `selection` says how it was
+chosen: `judge`, `only-pass` when one attempt passed and no judge ran,
+`attempt-order` when the judge failed and the passing attempts stay in attempt
+order, or `none`.
+
+The result includes `status` (`selected`, `none-passed`, `budget-exhausted` or
+`no-budget`), `task`, `test_command`, `count`, `max_agents`, `attempts`, `ranking`,
+`ranking_adjusted`, `winner`, `selection`, `judge` and `next_steps`. Each entry of
+`attempts` has `id` (`attempt-1` and so on), `tier`, `state` (`committed`,
+`no-commit` or `failed`), `verified`, `reason`, `branch`, `base_commit`, `commit`,
+`files_changed`, `test_edited`, `summary`, `blocker` and `evidence`. `branch`,
+`base_commit`, `files_changed`, `test_edited`, `summary` and `blocker` are the
+attempter's own report. `evidence` is null or the verifier's `fast_forwarded`,
+`checked_commit`, `test_command`, `suite_completed`, `suite_exit_code`, `failing`,
+`files_changed` and `output_tail`; its `files_changed` is measured from the commit
+the verifier's own worktree started at.
+Default maximum: **7 agents**; `2 * count + 1`, at most **11**.
+
+### Inspecting and applying a branch
+
+Attempt branches stay in the run's worktrees until you remove them;
+`talaria workflow worktrees list <run-id>` shows them. Review one with
+`git log -p <base_commit>..<commit>` and merge it yourself if you accept it.
+`talaria workflow result --json <run-id>` returns the result again without
+spending. Its `attempts` entries carry what a results screen needs to compare
+attempts and apply one: `branch`, `base_commit`, `commit`, `verified` and
+`evidence`.
+
+### As a Hivecode plan
+
+In a session, `/hivecode` can draft the same work as an assignment plan that you
+review, edit and approve before it starts (see [Hivecode](hivecode.md)). The
+shape is one attempter assignment per attempt, one verifier assignment that
+depends on each attempter, and one judge assignment that depends on all of them:
+
+```json
+{"name":"attempts-rounding","description":"Two independent attempts at a rounding mode, each verified, then ranked","nodes":[
+  {"id":"attempt-1","title":"Attempt 1","prompt":"Add a rounding mode to the price formatter, with tests. Work only inside this folder. Before you change anything, record git rev-parse HEAD as base_commit. Commit on your current branch and never push.","expected_result":"base_commit, the full commit SHA, the branch name and a summary.","model":"<roster model>","provider":"<roster provider>","effort":"medium","toolsets":["file","terminal"],"depends_on":[]},
+  {"id":"attempt-2","title":"Attempt 2","prompt":"Add a rounding mode to the price formatter, with tests. Work only inside this folder. Before you change anything, record git rev-parse HEAD as base_commit. Commit on your current branch and never push.","expected_result":"base_commit, the full commit SHA, the branch name and a summary.","model":"<second roster model>","provider":"<second roster provider>","effort":"medium","toolsets":["file","terminal"],"depends_on":[]},
+  {"id":"verify-1","title":"Verify attempt 1","prompt":"Check the commit attempt-1 reports and edit no file. Bring this folder to it with git merge --ff-only, confirm git rev-parse HEAD equals it, then run cargo test --workspace once. Report only what your own run showed.","expected_result":"verified as pass, fail or unverified, the commit tested, the exit code and every failing test.","model":"<roster model>","provider":"<roster provider>","effort":"low","toolsets":["file","terminal"],"depends_on":["attempt-1"]},
+  {"id":"verify-2","title":"Verify attempt 2","prompt":"Check the commit attempt-2 reports and edit no file. Bring this folder to it with git merge --ff-only, confirm git rev-parse HEAD equals it, then run cargo test --workspace once. Report only what your own run showed.","expected_result":"verified as pass, fail or unverified, the commit tested, the exit code and every failing test.","model":"<roster model>","provider":"<roster provider>","effort":"low","toolsets":["file","terminal"],"depends_on":["attempt-2"]},
+  {"id":"judge","title":"Rank the attempts","prompt":"Rank the attempts on what the verifiers found. An attempt whose verifier did not report pass can never rank above one that passed. An attempter's own account of its tests proves nothing.","expected_result":"The ranking, the recommended attempt with its branch and commit, and the reasons.","model":"<roster model>","provider":"<roster provider>","effort":"high","toolsets":["todo"],"depends_on":["attempt-1","attempt-2","verify-1","verify-2"]}
+]}
+```
+
+An approved plan names the model, provider and effort of every assignment, and
+your approval of that revision (`--plan-revision`) is what admits the run. It is
+compiled from the plan file and does not go through this script, so the
+`no-budget` check does not apply to it and it needs no budget in the staffing
+file. Three things differ from the built-in:
+
+- Nothing runs after the judge, so nothing reorders its answer. State the rule
+  that a passing attempt always ranks first in the judge's assignment, as above,
+  and read the verifiers' results yourself.
+- A failed assignment skips the assignments that depend on it and fails the run.
+  The built-in records that attempt as `failed` and carries on.
+- Assignments return text, not checked fields, so there is no `ranking` or
+  `winner` key to read.
+
+### Tests that share a port or a file
+
+Attempters and verifiers run at the same time, each in its own worktree. A test
+command that binds a fixed port, or writes a database or cache file outside the
+worktree, can collide with another agent's run and fail a sound attempt. Prefer
+tests that take a free port and keep their files inside the working folder. When
+the suite cannot do that, set `max_in_flight = 1` under `[limits]` in the staffing
+file so one agent runs at a time. The run then takes longer, because the attempts
+no longer overlap.
+
 ## Staffing and safety
 
 This staffing excerpt defines the six default tiers. Replace the example model
@@ -220,7 +369,7 @@ Finite turns cannot ask for interactive approval. Dangerous commands are denied
 by default only when there is no process/session yolo, approval-mode bypass or
 saved pattern approval; `approvals.single_query_mode` can also enable approval.
 Plain `git push`, `git commit` and `git merge --ff-only` are not dangerous-command
-patterns in the pinned Hermes release. Prompts forbid pushing; only fixers and
-the hivecode implementer may commit, on their current local branch. No built-in
+patterns in the pinned Hermes release. Prompts forbid pushing; only fixers,
+attempters and the hivecode implementer may commit, on their current local branch. No built-in
 merges into the operator's checkout or pushes. Review commits yourself before
 accepting them. Secret-shaped diff text may be masked in stored Hermes results.

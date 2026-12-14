@@ -349,7 +349,7 @@ fn builtins(run: &mut Run<'_>) -> Result<(), Abort> {
             && valid_files(&again, UNCHANGED),
         reason,
     )?;
-    let reason = "list did not show the four workflows";
+    let reason = "list did not show every built-in workflow";
     let list = cli(run, "workflow builtins list", reason)?;
     require(exit(&list) == Some(0) && screen5::installed(&list), reason)?;
     let staffing = config_dir(run).join("missing-tiers.toml");

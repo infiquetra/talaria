@@ -32,4 +32,10 @@ pub const WORKING: &str = "working";
 // The stopped-gateway diagnostic, specified by issue #269.
 pub const NO_GATEWAY: &str = "gateway not found";
 // The built-in workflow names, specified by issue #271.
-pub const BUILTINS: [&str; 4] = ["fix-failing-tests", "research", "review-branch", "hivecode"];
+pub const BUILTINS: [&str; 5] = [
+    "fix-failing-tests",
+    "research",
+    "review-branch",
+    "hivecode",
+    "attempts",
+];

@@ -245,3 +245,113 @@ async fn fix_failing_tests_returns_what_it_has_when_the_budget_stops_an_agent() 
         );
     }
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn attempts_keeps_branches_and_verdicts_when_the_budget_stops_an_agent() {
+    let mock = include_str!("../data/builtins/attempts/happy.mock.json");
+    let task = include_str!("../data/builtins/attempts/happy.args.json");
+    let commit = |i: usize| json!(format!("a{i}").repeat(20));
+    let entry = |result: &Value, i: usize| result["attempts"][i - 1].clone();
+
+    // An attempter is stopped: the other two had started, so their commits and branches stay.
+    let attempter = stop_at("attempts", args(task), mock, "attempt 2").await;
+    assert_eq!(attempter.result["status"], "budget-exhausted");
+    assert_eq!(entry(&attempter.result, 2)["state"], "failed");
+    assert_eq!(
+        entry(&attempter.result, 2)["reason"],
+        "stopped by the budget"
+    );
+    for i in [1, 3] {
+        let kept = entry(&attempter.result, i);
+        assert_eq!(kept["state"], "committed", "{kept}");
+        assert_eq!(kept["commit"], commit(i));
+        assert_eq!(kept["branch"], json!(format!("talaria/attempt-{i}")));
+        assert_eq!(kept["verified"], "unverified");
+        assert_eq!(kept["reason"], "stopped by the budget");
+    }
+    assert!(
+        !attempter
+            .labels
+            .iter()
+            .any(|l| l.starts_with("verify") || l == "judge"),
+        "{:?}",
+        attempter.labels
+    );
+    assert_eq!(
+        attempter.refused, 0,
+        "no agent may be asked for after the stop"
+    );
+
+    // A verifier is stopped: the verdicts the other verifiers reached are kept.
+    let verifier = stop_at("attempts", args(task), mock, "verify 2").await;
+    assert_eq!(verifier.result["status"], "budget-exhausted");
+    assert_eq!(entry(&verifier.result, 1)["verified"], "pass");
+    assert_eq!(
+        entry(&verifier.result, 1)["evidence"]["checked_commit"],
+        commit(1)
+    );
+    assert_eq!(entry(&verifier.result, 2)["verified"], "unverified");
+    assert_eq!(
+        entry(&verifier.result, 2)["reason"],
+        "stopped by the budget"
+    );
+    assert_eq!(entry(&verifier.result, 2)["evidence"], Value::Null);
+    for i in 1..=3 {
+        assert_eq!(entry(&verifier.result, i)["state"], "committed");
+        assert_eq!(entry(&verifier.result, i)["commit"], commit(i));
+        assert_eq!(
+            entry(&verifier.result, i)["branch"],
+            json!(format!("talaria/attempt-{i}"))
+        );
+    }
+    // The third verifier had not started, so it is never asked for and its attempt stays
+    // unchecked with its commit.
+    assert_eq!(entry(&verifier.result, 3)["verified"], "unverified");
+    assert_eq!(
+        entry(&verifier.result, 3)["reason"],
+        "stopped by the budget"
+    );
+    assert_eq!(
+        verifier.labels,
+        [
+            "attempt 1",
+            "attempt 2",
+            "attempt 3",
+            "verify 1",
+            "verify 2"
+        ]
+    );
+    assert_eq!(
+        verifier.result["ranking"],
+        json!(["attempt-1", "attempt-2", "attempt-3"])
+    );
+    assert_eq!(verifier.refused, 0);
+
+    // The judge is stopped: every verdict is in, and the order is the one they alone give.
+    let judge = stop_at("attempts", args(task), mock, "judge").await;
+    assert_eq!(judge.result["status"], "budget-exhausted");
+    let verdicts: Vec<_> = (1..=3)
+        .map(|i| entry(&judge.result, i)["verified"].clone())
+        .collect();
+    assert_eq!(verdicts, ["pass", "fail", "pass"]);
+    assert_eq!(
+        judge.result["ranking"],
+        json!(["attempt-1", "attempt-3", "attempt-2"])
+    );
+    assert_eq!(judge.result["judge"], Value::Null);
+    assert_eq!(judge.labels.last().unwrap(), "judge");
+    assert_eq!(judge.refused, 0);
+
+    // No stopped run names a winner, and each says that it stopped early.
+    for stopped in [&attempter, &verifier, &judge] {
+        assert_eq!(stopped.result["winner"], Value::Null);
+        assert_eq!(stopped.result["selection"], "none");
+        assert_eq!(stopped.result["ranking"].as_array().unwrap().len(), 3);
+        let next = stopped.result["next_steps"].as_str().unwrap();
+        assert!(
+            next.starts_with("Nothing was merged or pushed. The run stopped early: "),
+            "{next}"
+        );
+        assert!(next.contains("keeps its branch"), "{next}");
+    }
+}

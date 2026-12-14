@@ -10,7 +10,8 @@ fn creates_then_reports_unchanged() {
     let t = setup();
     let d = t.path().join("workflows");
     let first = install(&d, InstallMode::MissingOnly).unwrap();
-    assert_eq!(first.len(), 4);
+    assert_eq!(first.len(), 5);
+    assert_eq!(first.len(), BUILTINS.len());
     assert!(first.iter().all(|x| x.action == InstallAction::Created));
     for b in BUILTINS {
         assert_eq!(
@@ -167,7 +168,16 @@ fn resolve_script_arg_rules() {
     assert!(
         matches!(resolve_script_arg("custom.js",d).unwrap(),ScriptArg::Path(p) if p==Path::new("custom.js"))
     );
-    assert!(resolve_script_arg("no-such-builtin", d).is_err());
+    assert_eq!(
+        resolve_script_arg("no-such-builtin", d).unwrap_err(),
+        format!(
+            "no workflow named 'no-such-builtin' in {}; built-ins: fix-failing-tests, research, review-branch, hivecode, attempts",
+            d.display()
+        )
+    );
+    assert!(
+        matches!(resolve_script_arg("attempts", d).unwrap(), ScriptArg::MissingBuiltin { name, path } if name == "attempts" && path == d.join("attempts.js"))
+    );
 }
 
 #[cfg(unix)]

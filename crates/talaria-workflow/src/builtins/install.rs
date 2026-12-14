@@ -1,4 +1,4 @@
-use super::{BUILTINS, Builtin, get};
+use super::{BUILTINS, Builtin, get, names};
 use std::{
     fs::{self, OpenOptions},
     io::{self, Write},
@@ -179,8 +179,9 @@ pub fn resolve_script_arg(arg: &str, workflows_dir: &Path) -> Result<ScriptArg, 
         });
     }
     Err(format!(
-        "no workflow named '{arg}' in {}; built-ins: fix-failing-tests, research, review-branch, hivecode",
-        workflows_dir.display()
+        "no workflow named '{arg}' in {}; built-ins: {}",
+        workflows_dir.display(),
+        names()
     ))
 }
 

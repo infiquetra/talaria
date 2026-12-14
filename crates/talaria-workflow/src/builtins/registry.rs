@@ -153,9 +153,46 @@ pub const BUILTINS: &[Builtin] = &[
             },
         ],
     },
+    Builtin {
+        name: "attempts",
+        source: include_str!("../../workflows/attempts.js"),
+        summary: "Run two to five independent attempts at a task in separate worktrees, verify each with its own verifier, and rank them on that evidence; nothing is merged or pushed.",
+        max_agents_default: 7,
+        roles: &[
+            Role {
+                role: "attempters",
+                default_tiers: &["builder"],
+                list: true,
+                toolsets: &["file", "terminal"],
+                worktree: true,
+            },
+            Role {
+                role: "verifier",
+                default_tiers: &["survey"],
+                list: false,
+                toolsets: &["file", "terminal"],
+                worktree: true,
+            },
+            Role {
+                role: "judge",
+                default_tiers: &["judge"],
+                list: false,
+                toolsets: &["todo"],
+                worktree: false,
+            },
+        ],
+    },
 ];
 pub fn get(name: &str) -> Option<&'static Builtin> {
     BUILTINS.iter().find(|b| b.name == name)
+}
+/// The built-in names in listing order, for messages that say what exists.
+pub fn names() -> String {
+    BUILTINS
+        .iter()
+        .map(|b| b.name)
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 fn shown(value: &Value) -> String {
     let text = value.to_string();
@@ -218,20 +255,28 @@ fn bool_arg(args: &Map<String, Value>, key: &str) -> Result<bool, String> {
             .ok_or_else(|| format!("'{key}' must be true or false, got {}", shown(v)))
     })
 }
-fn designer_count(args: &Map<String, Value>) -> Result<usize, String> {
-    match args.get("designers") {
+/// A whole number argument from `least` to 5; 3 when it is absent.
+fn count_arg(args: &Map<String, Value>, key: &str, least: u8) -> Result<usize, String> {
+    match args.get(key) {
         None => Ok(3),
         Some(v) => v
             .as_f64()
-            .filter(|n| n.fract() == 0.0 && (1.0..=5.0).contains(n))
+            .filter(|n| n.fract() == 0.0 && (f64::from(least)..=5.0).contains(n))
             .map(|n| n as usize)
             .ok_or_else(|| {
                 format!(
-                    "'designers' must be an integer from 1 to 5, got {}",
+                    "'{key}' must be an integer from {least} to 5, got {}",
                     shown(v)
                 )
             }),
     }
+}
+fn designer_count(args: &Map<String, Value>) -> Result<usize, String> {
+    count_arg(args, "designers", 1)
+}
+/// One attempt cannot be compared with anything, so the least is two.
+fn attempt_count(args: &Map<String, Value>) -> Result<usize, String> {
+    count_arg(args, "count", 2)
 }
 fn slots(
     builtin: &Builtin,
@@ -246,6 +291,9 @@ fn slots(
     }
     if builtin.name == "hivecode" {
         count = designer_count(args)?;
+    }
+    if builtin.name == "attempts" {
+        count = attempt_count(args)?;
     }
     if builtin.name == "research" {
         code = bool_arg(args, "code")?;
@@ -430,6 +478,15 @@ mod tests {
                 "hivecode",
                 json!({"task":"t","review":{"tiers":{"reviewers":[]}},"tiers":null}),
             ),
+            (
+                "attempts",
+                json!({"task":"t","count":1,"tiers":{"bogus":"x"}}),
+            ),
+            (
+                "attempts",
+                json!({"task":"t","count":4,"tiers":{"attempters":[],"judge":"Bad"}}),
+            ),
+            ("attempts", json!({"task":"t","tiers":{"verifier":7}})),
         ];
         for (name, args) in cases {
             let builtin = get(name).unwrap();

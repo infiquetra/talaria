@@ -1,0 +1,4 @@
+{
+  "task": "Add a rounding mode to the price formatter.",
+  "testCommand": "cargo test --workspace"
+}
