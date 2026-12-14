@@ -1,10 +1,13 @@
 //! The working row above the composer while a turn runs. Pure.
 //!
-//! The row reads `✻ <activity> · <elapsed> · <key> twice to interrupt`; after one press of the key
-//! it reads `<key> again to interrupt` until the confirmation window ends. Under full motion a soft glow
+//! The row reads `✻ <step> · <elapsed> · ↓ <tokens> tokens · quiet <time> · <key> twice to
+//! interrupt`. The token count shows once Hermes reports a figure above zero, and the quiet time
+//! once no session event has arrived for 30 seconds. After one press of the key the hint reads
+//! `<key> again to interrupt` until the confirmation window ends. Under full motion a soft glow
 //! travels across its words and back, eased at both ends, and fades the colours around it on
-//! either side; under reduced motion the row is static and only its seconds change.
+//! either side; under reduced motion the row is static and only its text changes.
 
+use std::borrow::Cow;
 use std::time::{Duration, Instant};
 
 use ratatui::buffer::Buffer;
@@ -12,11 +15,13 @@ use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use talaria_app::app::SessionOperation;
+use talaria_core::session::state::TurnStep;
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::history::{grapheme_width, sanitize};
 use crate::live::LiveSection;
 use crate::status::Tone;
+use crate::subagents::format_elapsed;
 use crate::theme::color::{blend, constrain_color, depth_color, rgb_of};
 use crate::theme::{ColorDepth, Motion, Polarity, Rgb, TerminalColors, Theme};
 
@@ -30,6 +35,9 @@ pub const MIN_SWEEP_WIDTH: u16 = 6;
 const GLYPH: &str = "\u{273b}";
 const SEPARATOR: &str = " \u{b7} ";
 const DEFAULT_ACTIVITY: &str = "Working";
+/// The silence after which the row says how long no session event has arrived. The sub-agent
+/// rows use the same threshold and words.
+const QUIET_MS: u64 = 30_000;
 
 /// The glow's half-width in cells for a row of `width` cells: an eighth, from 3 to 6.
 pub fn sweep_radius(width: u16) -> f64 {
@@ -214,10 +222,15 @@ impl LiveSection for SessionActivity<'_> {
 
 /// The working row: one row while the foreground turn runs.
 pub struct ActivityLine<'a> {
-    /// Hermes's latest activity text, if it sent one.
+    /// What the turn is doing now, in words (see [`step_label`]); `Working` when absent.
     pub activity: Option<&'a str>,
     /// How long the turn has run; it also places the glow.
     pub elapsed_ms: u64,
+    /// The turn's output tokens so far. Zero is not drawn: Hermes also reports zero when it
+    /// has no start-of-turn baseline.
+    pub tokens: Option<u64>,
+    /// How long no session event has arrived. Drawn from 30 seconds on.
+    pub quiet_ms: Option<u64>,
     /// The interrupt key's label, if one is bound.
     pub interrupt: Option<&'a str>,
     /// One press of the interrupt key is waiting for a second.
@@ -227,37 +240,55 @@ pub struct ActivityLine<'a> {
 }
 
 impl ActivityLine<'_> {
-    /// The row's text at `width`. A narrow row drops the interrupt hint first, then cuts the
-    /// activity text, down to the glyph and the elapsed time.
+    /// The row's text at `width`. A narrow row drops the interrupt hint first, then the token
+    /// count, then cuts the step text, down to the glyph, the elapsed time and the quiet time.
     pub fn row(&self, width: u16) -> String {
-        let activity = self.activity_text();
+        let step = self.activity_text();
         let elapsed = elapsed_label(self.elapsed_ms);
-        let short = format!("{GLYPH} {activity}{SEPARATOR}{elapsed}");
+        let tokens = self.tokens.filter(|tokens| *tokens > 0).map(token_label);
+        let quiet = self
+            .quiet_ms
+            .filter(|quiet| *quiet >= QUIET_MS)
+            .map(|quiet| format!("quiet {}", format_elapsed(quiet as f64 / 1_000.0)));
+        let (tokens, quiet) = (tokens.as_deref(), quiet.as_deref());
+        let compose = |step: Option<&str>, tokens: Option<&str>, hint: Option<&str>| {
+            let parts: Vec<&str> = [step, Some(elapsed.as_str()), tokens, quiet, hint]
+                .into_iter()
+                .flatten()
+                .collect();
+            format!("{GLYPH} {}", parts.join(SEPARATOR))
+        };
+        let mut rows = Vec::new();
         if let Some(key) = self.interrupt {
-            let (full, brief) = if self.interrupt_armed {
-                (
-                    format!("{short}{SEPARATOR}{key} again to interrupt"),
-                    Some(format!("{short}{SEPARATOR}{key} again")),
-                )
+            if self.interrupt_armed {
+                // The armed hint is the only sign that the first press registered: keep a
+                // shorter form of it, even without the token count, before dropping it.
+                let (full, brief) = (format!("{key} again to interrupt"), format!("{key} again"));
+                rows.push(compose(Some(&step), tokens, Some(&full)));
+                rows.push(compose(Some(&step), tokens, Some(&brief)));
+                if tokens.is_some() {
+                    rows.push(compose(Some(&step), None, Some(&brief)));
+                }
             } else {
-                (format!("{short}{SEPARATOR}{key} twice to interrupt"), None)
-            };
-            if columns(&full) <= width {
-                return full;
-            }
-            // The armed hint is the only sign that the first press registered: keep a
-            // shorter form of it before dropping it.
-            if let Some(brief) = brief.filter(|brief| columns(brief) <= width) {
-                return brief;
+                let full = format!("{key} twice to interrupt");
+                rows.push(compose(Some(&step), tokens, Some(&full)));
             }
         }
-        if columns(&short) <= width {
-            return short;
+        rows.push(compose(Some(&step), tokens, None));
+        if tokens.is_some() {
+            rows.push(compose(Some(&step), None, None));
         }
-        let fixed = columns(GLYPH) + 1 + columns(SEPARATOR) + columns(&elapsed);
+        if let Some(row) = rows.into_iter().find(|row| columns(row) <= width) {
+            return row;
+        }
+        let rest = compose(None, None, None);
+        let fixed = columns(&rest) + columns(SEPARATOR);
         let room = width.saturating_sub(fixed);
         if room >= 2 {
-            return format!("{GLYPH} {}{SEPARATOR}{elapsed}", ellipsize(&activity, room));
+            return compose(Some(&ellipsize(&step, room)), None, None);
+        }
+        if columns(&rest) <= width {
+            return rest;
         }
         format!("{GLYPH} {elapsed}")
     }
@@ -312,12 +343,24 @@ impl LiveSection for ActivityLine<'_> {
     }
 }
 
+/// The words for one step of the running turn. Hermes's own lines are shown as it wrote them.
+pub fn step_label(step: &TurnStep) -> Cow<'_, str> {
+    match step {
+        TurnStep::Status(text) | TurnStep::Activity(text) => Cow::Borrowed(text),
+        TurnStep::RunningTool(title) => Cow::Owned(format!("Running {title}")),
+        TurnStep::WaitingForModel => Cow::Borrowed("Waiting for the model"),
+        TurnStep::WritingReply => Cow::Borrowed("Writing reply"),
+    }
+}
+
 /// When the turn started and whether the row was drawn in the latest frame, so the screen wakes
 /// only while the row is on screen.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ActivityClock {
     started: Option<(u64, Instant)>,
     shown_at: Option<Instant>,
+    /// The latest session event's marker and when it was first seen, while a turn runs.
+    last_event: Option<(u64, u64)>,
 }
 
 impl ActivityClock {
@@ -330,10 +373,26 @@ impl ActivityClock {
     pub fn turn(&mut self, running: bool, now_ms: u64, now: Instant) -> Option<u64> {
         if !running {
             self.started = None;
+            self.last_event = None;
             return None;
         }
         let (since_ms, _) = *self.started.get_or_insert((now_ms, now));
         Some(now_ms.saturating_sub(since_ms))
+    }
+
+    /// How long no session event has arrived while the turn runs, at `now_ms`.
+    ///
+    /// `marker` is any value that changes when a session event is applied, such as the replay
+    /// cursor's last sequence number. A new turn counts from its first frame. Call it after
+    /// [`Self::turn`] in each frame.
+    pub fn quiet(&mut self, marker: u64, now_ms: u64) -> Option<u64> {
+        self.started?;
+        let (seen, since) = self.last_event.get_or_insert((marker, now_ms));
+        if *seen != marker {
+            *seen = marker;
+            *since = now_ms;
+        }
+        Some(now_ms.saturating_sub(*since))
     }
 
     /// The row was drawn in this frame.
@@ -365,6 +424,26 @@ fn elapsed_label(elapsed_ms: u64) -> String {
     } else {
         format!("{}m {:02}s", seconds / 60, seconds % 60)
     }
+}
+
+/// `↓ 950 tokens`, `↓ 3.2k tokens`, `↓ 1.2M tokens`. Figures are cut, never rounded up.
+fn token_label(tokens: u64) -> String {
+    let tenths = |tenths: u64, unit: &str| {
+        if tenths.is_multiple_of(10) {
+            format!("{}{unit}", tenths / 10)
+        } else {
+            format!("{}.{}{unit}", tenths / 10, tenths % 10)
+        }
+    };
+    let count = match tokens {
+        0..=999 => tokens.to_string(),
+        1_000..=99_999 => tenths(tokens / 100, "k"),
+        100_000..=999_999 => format!("{}k", tokens / 1_000),
+        1_000_000..=99_999_999 => tenths(tokens / 100_000, "M"),
+        _ => format!("{}M", tokens / 1_000_000),
+    };
+    let noun = if tokens == 1 { "token" } else { "tokens" };
+    format!("\u{2193} {count} {noun}")
 }
 
 fn columns(text: &str) -> u16 {

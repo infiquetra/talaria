@@ -6112,6 +6112,11 @@ impl<W: io::Write> Screen for TuiScreen<W> {
         let turn_elapsed = self
             .activity
             .turn(turn_running, view.now_ms, Instant::now());
+        // Every applied session event moves the replay cursor, so its sequence number marks the
+        // latest one for the working row's quiet time.
+        let quiet_ms = view
+            .state
+            .and_then(|state| self.activity.quiet(state.cursor().last_seq, view.now_ms));
         // Record turn completion before workspace transitions or overlay early returns so
         // queued scrollback chunks preserve each turn's real exit code.
         if let Some(state) = view.state {
@@ -6515,6 +6520,22 @@ impl<W: io::Write> Screen for TuiScreen<W> {
             view.state.map(|state| state.cells()).unwrap_or_default(),
             now,
         );
+        // A running tool blocked on a question for the user stops its timer and says so. A sudo,
+        // secret or vault request lives in the application, not in the session's cells.
+        let masked_prompt_open = view.masked.iter().any(|request| {
+            request
+                .session_id
+                .as_deref()
+                .is_none_or(|id| Some(id) == view.session_id)
+        });
+        let waiting = view
+            .state
+            .map(|state| state.tools_waiting_for_you(masked_prompt_open))
+            .unwrap_or_default();
+        let attention = self.theme.status.style(Tone::Attention);
+        self.clock.set_waiting(&waiting, now);
+        self.cells.set_waiting(&waiting, attention);
+        self.in_force.cells.set_waiting(&waiting, attention);
         self.cells.set_clock(&self.clock, now);
         self.in_force.cells.set_clock(&self.clock, now);
         self.reasoning_clock.observe(
@@ -6851,12 +6872,20 @@ impl<W: io::Write> Screen for TuiScreen<W> {
             operation,
             style: &activity_style,
         });
+        let step = view.state.and_then(|state| state.step());
+        let step_text = step.as_ref().map(talaria_tui::activity::step_label);
+        let turn_tokens = view
+            .state
+            .and_then(|state| state.usage().last_turn_tokens)
+            .and_then(|tokens| u64::try_from(tokens).ok());
         let activity = turn_elapsed
             .filter(|_| session_activity.is_none())
             .filter(|_| prompts.is_none() && view.compacting_line.is_none())
             .map(|elapsed_ms| ActivityLine {
-                activity: view.state.and_then(|state| state.activity()),
+                activity: step_text.as_deref(),
                 elapsed_ms,
+                tokens: turn_tokens,
+                quiet_ms,
                 interrupt: interrupt_key.as_deref(),
                 interrupt_armed: view.interrupt_armed,
                 style: &activity_style,

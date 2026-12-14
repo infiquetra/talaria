@@ -312,6 +312,8 @@ fn activity_sweep_frame_writes_only_changed_cells() {
     let row = |elapsed_ms| ActivityLine {
         activity: None,
         elapsed_ms,
+        tokens: None,
+        quiet_ms: None,
         interrupt: Some("Esc"),
         interrupt_armed: false,
         style: &style,

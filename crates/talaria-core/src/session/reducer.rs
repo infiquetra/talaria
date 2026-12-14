@@ -432,6 +432,7 @@ fn session(
             state.execution_generation = generation;
             state.interrupted = false;
             state.activity = None;
+            state.usage.last_turn_tokens = None;
             // Hermes marks a turn it started itself with a display kind and text. That turn draws
             // one notice that keeps what Hermes handed the agent, and never a prompt cell.
             let injected = match crate::session::injected::classify_user_row(
@@ -460,6 +461,7 @@ fn session(
                     TurnState::Running => {}
                 }
                 state.seal_reasoning();
+                state.streamed();
                 let text = if state.assistant.is_none() {
                     trim_leading_breaks(text)
                 } else {
@@ -479,6 +481,7 @@ fn session(
         },
         "message.interim" => {
             if let Some(text) = payload["text"].as_str() {
+                state.streamed();
                 if payload["already_streamed"].as_bool() == Some(true) {
                     if let Some(index) = state.assistant.take() {
                         if let Cell::Assistant(cell) = &mut state.cells[index] {
@@ -516,6 +519,7 @@ fn session(
             }
             state.seal_assistant();
             if let Some(text) = payload["text"].as_str().filter(|text| !text.is_empty()) {
+                state.streamed();
                 state.had_reasoning = true;
                 if let Some(index) = state.reasoning {
                     if let Cell::Reasoning(cell) = &mut state.cells[index] {
@@ -536,6 +540,10 @@ fn session(
         "thinking.delta" => {
             if let Some(text) = payload["text"].as_str() {
                 state.activity = (!text.is_empty()).then(|| text.to_owned());
+                if state.activity.is_some() {
+                    // The newest word from Hermes names the step.
+                    state.status_step = None;
+                }
             }
         }
         "message.complete" => complete(state, payload),
@@ -575,11 +583,13 @@ fn session(
             if let Some(text) = payload["text"].as_str() {
                 if text.is_empty() {
                     state.status = None;
+                    state.status_step = None;
                 } else {
                     let note = StatusNote {
                         kind: payload["kind"].as_str().unwrap_or("").to_owned(),
                         text: text.to_owned(),
                     };
+                    status_line(state, &note);
                     if state.status.as_ref() != Some(&note) {
                         state.status = Some(note.clone());
                         state.status_log.push(note);
@@ -656,6 +666,9 @@ fn session(
             if let Some(before) = settled_before {
                 record_approval_settled(state, before);
             }
+            if name.ends_with(".request") {
+                note_prompt_tool(state, payload);
+            }
         }
         "approval.cancelled" => {
             let open_before = open_approval_snapshots(state);
@@ -719,6 +732,64 @@ fn session(
     }
 }
 
+/// The most characters a status line keeps as the step. The row cuts it to its width.
+const STEP_MAX_CHARS: usize = 200;
+
+/// A `lifecycle` or `fallback` line names the running turn's step. A `warn` or `fallback` line is
+/// also drawn in the conversation as one notice, unless the notice just before it says the same.
+fn status_line(state: &mut SessionState, note: &StatusNote) {
+    if matches!(note.kind.as_str(), "lifecycle" | "fallback")
+        && state.turn == TurnState::Running
+        && let Some(line) = first_line(&note.text)
+    {
+        state.status_step = Some(line);
+    }
+    let kind = match note.kind.as_str() {
+        "warn" => NoticeKind::Warning,
+        "fallback" => NoticeKind::System,
+        _ => return,
+    };
+    let text = note.text.trim();
+    let repeat = matches!(state.cells.last(),
+        Some(Cell::Notice(last)) if last.kind == kind && last.text == text);
+    if !text.is_empty() && !repeat {
+        state.notice(kind, text.to_owned(), None);
+    }
+}
+
+/// The first line with text, its runs of whitespace collapsed, cut to [`STEP_MAX_CHARS`].
+fn first_line(text: &str) -> Option<String> {
+    let line = text
+        .lines()
+        .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" "))
+        .find(|line| !line.is_empty())?;
+    if line.chars().count() <= STEP_MAX_CHARS {
+        return Some(line);
+    }
+    let mut cut: String = line.chars().take(STEP_MAX_CHARS - 1).collect();
+    cut.push('\u{2026}');
+    Some(cut)
+}
+
+/// Remember the tool an approval names, so only that tool's row waits for the answer.
+fn note_prompt_tool(state: &mut SessionState, payload: &Value) {
+    let (Some(prompt_id), Some(generation), Some(tool)) = (
+        nonblank(payload, "prompt_id"),
+        payload["execution_generation"].as_i64(),
+        nonblank(payload, "tool_name").map(str::trim),
+    ) else {
+        return;
+    };
+    let key = PromptKey {
+        session_id: state.session_id.clone(),
+        prompt_id: prompt_id.to_owned(),
+        execution_generation: generation,
+    };
+    if state.prompts.contains_key(&key) {
+        state.note_prompt_tool(key, tool);
+    }
+}
+
 fn add_assistant(
     state: &mut SessionState,
     text: String,
@@ -747,7 +818,7 @@ fn complete(state: &mut SessionState, payload: &Value) {
         state.seal_all();
         interrupted_notice(state);
         state.turn = TurnState::Finished(TurnOutcome::Interrupted);
-        state.activity = None;
+        state.end_step();
         return;
     }
     let (outcome, unknown) = match payload.get("status") {
@@ -855,7 +926,7 @@ fn complete(state: &mut SessionState, payload: &Value) {
     }
     state.seal_all();
     state.turn = TurnState::Finished(outcome);
-    state.activity = None;
+    state.end_step();
 }
 
 /// Whether a turn that a snapshot showed already running had run tools before the snapshot: a
@@ -955,6 +1026,8 @@ fn complete_text(state: &mut SessionState, payload: &Value) {
 fn tool(state: &mut SessionState, name: &str, payload: &Value) {
     state.seal_assistant();
     state.seal_reasoning();
+    state.status_step = None;
+    state.after_tool = name == "tool.complete";
     if name == "tool.start" {
         state.activity = None;
     }
