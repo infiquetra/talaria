@@ -1,8 +1,15 @@
-//! Diff rows for a tool cell. Issue 221.
+//! Diff rows for a tool cell, the review and the rewind overlay. Issue 221.
+//!
+//! A removed row and the added row that replaced it have their changed words drawn in the word
+//! styles. Only [`diff_lines_tinted`], for a surface that owns the whole screen, gives added
+//! and removed rows a background; [`diff_lines`] never sets one, so a diff written into
+//! scrollback keeps the terminal's background.
 
-use ratatui::style::Style;
+use std::ops::Range;
+
+use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
-use talaria_core::diff::{DiffModel, DiffRow, RowKind};
+use talaria_core::diff::{DiffHunk, DiffModel, DiffRow, RowKind, changed_words};
 
 use crate::history::sanitize;
 use crate::tool_cell::{ToolTheme, WrapRows, cut_force, cut_to, plain_line, spaces};
@@ -21,11 +28,48 @@ pub struct DiffRenderOptions {
     pub color: bool,
 }
 
-/// Draw the diff. The second value is how many diff rows were not drawn.
+/// Backgrounds for the added and removed rows of a diff on a surface that owns the screen.
+/// An absent colour leaves those rows without a background.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DiffTints {
+    /// Behind every added row.
+    pub added: Option<Color>,
+    /// Behind every removed row.
+    pub removed: Option<Color>,
+}
+
+/// Draw the diff with no background on any row. The second value is how many diff rows were
+/// not drawn.
 ///
 /// Model notes are not drawn here; the caller places them after any more-lines row.
 #[must_use]
 pub fn diff_lines(model: &DiffModel, options: &DiffRenderOptions) -> (Vec<Line<'static>>, usize) {
+    draw(model, options, DiffTints::default())
+}
+
+/// Draw the diff for a surface that owns the whole screen: as [`diff_lines`], and each added or
+/// removed row carries its tint across the full width. Never use this for scrollback.
+///
+/// With colour off there are no tints.
+#[must_use]
+pub fn diff_lines_tinted(
+    model: &DiffModel,
+    options: &DiffRenderOptions,
+    tints: DiffTints,
+) -> (Vec<Line<'static>>, usize) {
+    draw(model, options, tints)
+}
+
+fn draw(
+    model: &DiffModel,
+    options: &DiffRenderOptions,
+    tints: DiffTints,
+) -> (Vec<Line<'static>>, usize) {
+    let tints = if options.color {
+        tints
+    } else {
+        DiffTints::default()
+    };
     let total: usize = model
         .files
         .iter()
@@ -33,17 +77,22 @@ pub fn diff_lines(model: &DiffModel, options: &DiffRenderOptions) -> (Vec<Line<'
         .map(|hunk| hunk.rows.len())
         .sum();
     let widest = digits(max_number(model));
-    let mut laid = layout(model, options, widest);
+    let mut laid = layout(model, options, tints, widest);
     if laid.shown < total {
         let narrower = digits(laid.max_number);
         if narrower < widest {
-            laid = layout(model, options, narrower);
+            laid = layout(model, options, tints, narrower);
         }
     }
     let mut lines = laid.lines;
-    if !options.color {
-        for line in &mut lines {
+    let width = usize::from(options.width.max(1));
+    for line in &mut lines {
+        if !options.color {
             plain_line(line);
+        } else if line.style.bg.is_some() {
+            // The tint reaches the last column, past the end of the text.
+            let pad = width.saturating_sub(line.width());
+            line.spans.push(Span::raw(spaces(pad)));
         }
     }
     (lines, total - laid.shown)
@@ -64,6 +113,7 @@ struct Frame<'a> {
     /// The prefix is `indent + number_width + 3` columns; narrow means no room is left for text.
     narrow: bool,
     theme: &'a ToolTheme,
+    tints: DiffTints,
 }
 
 impl Frame<'_> {
@@ -106,7 +156,53 @@ fn max_number(model: &DiffModel) -> u32 {
         .unwrap_or(0)
 }
 
-fn layout(model: &DiffModel, options: &DiffRenderOptions, number_width: usize) -> Laid {
+/// The changed words of a hunk's rows, worked out as each row is drawn so that rows past the
+/// end of what is drawn cost nothing.
+struct WordMarks {
+    /// For each row, the row it is paired with.
+    pairs: Vec<Option<usize>>,
+    /// Marks for an added row, found when its removed row was drawn.
+    added: Vec<Option<Vec<Range<usize>>>>,
+}
+
+impl WordMarks {
+    fn new(hunk: &DiffHunk) -> Self {
+        Self {
+            pairs: hunk.pairs(),
+            added: vec![None; hunk.rows.len()],
+        }
+    }
+
+    /// The byte ranges to mark in the sanitized text of row `index`.
+    fn of(&mut self, hunk: &DiffHunk, index: usize) -> Vec<Range<usize>> {
+        if let Some(marks) = self.added.get_mut(index).and_then(Option::take) {
+            return marks;
+        }
+        let pair = self.pairs.get(index).copied().flatten();
+        let Some((pair, row, other)) = pair
+            .filter(|pair| *pair > index)
+            .and_then(|pair| Some((pair, hunk.rows.get(index)?, hunk.rows.get(pair)?)))
+        else {
+            return Vec::new();
+        };
+        // The ranges are for the text as it is drawn, so the words are compared after
+        // sanitizing.
+        let Some(change) = changed_words(&sanitize(&row.text), &sanitize(&other.text)) else {
+            return Vec::new();
+        };
+        if let Some(slot) = self.added.get_mut(pair) {
+            *slot = Some(change.added);
+        }
+        change.removed
+    }
+}
+
+fn layout(
+    model: &DiffModel,
+    options: &DiffRenderOptions,
+    tints: DiffTints,
+    number_width: usize,
+) -> Laid {
     let width = usize::from(options.width.max(1));
     let indent = usize::from(options.indent);
     let mut frame = Frame {
@@ -115,6 +211,7 @@ fn layout(model: &DiffModel, options: &DiffRenderOptions, number_width: usize) -
         number_width,
         narrow: false,
         theme: &options.theme,
+        tints,
     };
     frame.narrow = width <= frame.prefix_columns();
     let many = model.files.len() > 1;
@@ -138,10 +235,12 @@ fn layout(model: &DiffModel, options: &DiffRenderOptions, number_width: usize) -
                 let text = format!("{}{}   {header}", spaces(indent), spaces(number_width));
                 pending.push(fixed_row(&text, options.theme.diff_hunk, width));
             }
-            for row in &hunk.rows {
+            let mut words = WordMarks::new(hunk);
+            for (row_index, row) in hunk.rows.iter().enumerate() {
+                let marks = words.of(hunk, row_index);
                 let budget = options.max_rows.map(|max| max.saturating_sub(lines.len()));
                 let room = budget.map(|budget| budget.saturating_sub(pending.len()));
-                let (rows, complete) = row_lines(row, &frame, room.map(|room| room + 1));
+                let (rows, complete) = row_lines(row, &marks, &frame, room.map(|room| room + 1));
                 let fits = complete && room.is_none_or(|room| rows.len() <= room);
                 if fits {
                     lines.append(&mut pending);
@@ -153,7 +252,14 @@ fn layout(model: &DiffModel, options: &DiffRenderOptions, number_width: usize) -
                     continue;
                 }
                 if shown == 0 {
-                    show_first_row_cut(row, &frame, options.max_rows, &mut pending, &mut lines);
+                    show_first_row_cut(
+                        row,
+                        &marks,
+                        &frame,
+                        options.max_rows,
+                        &mut pending,
+                        &mut lines,
+                    );
                     shown += usize::from(!lines.is_empty());
                     if let Some(number) = number_of(row) {
                         max_shown = max_shown.max(number);
@@ -182,6 +288,7 @@ fn layout(model: &DiffModel, options: &DiffRenderOptions, number_width: usize) -
 /// ending in `…`. It counts as shown. Headers before it stay only when they leave room.
 fn show_first_row_cut(
     row: &DiffRow,
+    marks: &[Range<usize>],
     frame: &Frame<'_>,
     max_rows: Option<usize>,
     pending: &mut Vec<Line<'static>>,
@@ -192,21 +299,30 @@ fn show_first_row_cut(
         return;
     }
     let room = max - pending.len();
-    let (mut rows, complete) = row_lines(row, frame, Some(room));
+    let (mut rows, complete) = row_lines(row, marks, frame, Some(room));
     if !complete {
-        cut_last_text(&mut rows, frame.text_columns());
+        cut_last_text(&mut rows, frame);
     }
     lines.append(pending);
     lines.extend(rows);
 }
 
-/// End the last row's text with `…` within `columns`.
-fn cut_last_text(rows: &mut [Line<'static>], columns: usize) {
+/// End the last row's text with `…` within the columns its text may take.
+fn cut_last_text(rows: &mut [Line<'static>], frame: &Frame<'_>) {
     let Some(last) = rows.last_mut() else { return };
     if last.spans.len() < 2 {
         return;
     }
+    let used = last.width();
+    let lead = if frame.narrow {
+        1
+    } else {
+        frame.prefix_columns()
+    };
     if let Some(span) = last.spans.last_mut() {
+        // Marked words split the text into several spans; only the last one is cut.
+        let before = used.saturating_sub(lead + span.width());
+        let columns = frame.text_columns().saturating_sub(before);
         span.content = cut_force(&span.content, columns).into();
     }
 }
@@ -216,40 +332,98 @@ fn fixed_row(text: &str, style: Style, width: usize) -> Line<'static> {
     Line::from(Span::styled(cut_to(text, width), style))
 }
 
+/// The spans of one wrapped piece: `text[range]`, with the marked words in `word`.
+fn text_spans(
+    text: &str,
+    piece: &str,
+    range: Range<usize>,
+    marks: &[Range<usize>],
+    style: Style,
+    word: Style,
+    spans: &mut Vec<Span<'static>>,
+) {
+    let marked = |mark: &&Range<usize>| mark.start < range.end && mark.end > range.start;
+    if text.get(range.clone()) != Some(piece) {
+        // A stand-in for a cluster too wide for the row.
+        let style = if marks.iter().any(|mark| marked(&mark)) {
+            word
+        } else {
+            style
+        };
+        spans.push(Span::styled(piece.to_owned(), style));
+        return;
+    }
+    let first = spans.len();
+    let mut at = range.start;
+    for mark in marks.iter().filter(marked) {
+        let (start, end) = (mark.start.max(range.start), mark.end.min(range.end));
+        // A mark and a row both end between characters, so these cuts are whole characters.
+        let (Some(plain), Some(changed)) = (text.get(at..start), text.get(start..end)) else {
+            continue;
+        };
+        if !plain.is_empty() {
+            spans.push(Span::styled(plain.to_owned(), style));
+        }
+        spans.push(Span::styled(changed.to_owned(), word));
+        at = end;
+    }
+    let rest = text.get(at..range.end).unwrap_or_default();
+    if !rest.is_empty() || spans.len() == first {
+        spans.push(Span::styled(rest.to_owned(), style));
+    }
+}
+
 /// The rows of one diff row, at most `limit` of them when a limit is given. The second value
-/// is true when every row of the text was built.
-fn row_lines(row: &DiffRow, frame: &Frame<'_>, limit: Option<usize>) -> (Vec<Line<'static>>, bool) {
+/// is true when every row of the text was built. `marks` are the changed words of the row's
+/// sanitized text.
+fn row_lines(
+    row: &DiffRow,
+    marks: &[Range<usize>],
+    frame: &Frame<'_>,
+    limit: Option<usize>,
+) -> (Vec<Line<'static>>, bool) {
     let theme = frame.theme;
-    let (style, sign) = match row.kind {
-        RowKind::Added => (theme.diff_added, '+'),
-        RowKind::Removed => (theme.diff_removed, '-'),
-        RowKind::Context => (theme.diff_context, ' '),
-        RowKind::Note => (theme.diff_note, ' '),
+    let (style, word, sign, tint) = match row.kind {
+        RowKind::Added => (
+            theme.diff_added,
+            theme.diff_added_word,
+            '+',
+            frame.tints.added,
+        ),
+        RowKind::Removed => (
+            theme.diff_removed,
+            theme.diff_removed_word,
+            '-',
+            frame.tints.removed,
+        ),
+        RowKind::Context => (theme.diff_context, theme.diff_context, ' ', None),
+        RowKind::Note => (theme.diff_note, theme.diff_note, ' ', None),
+    };
+    // The caller fills the rest of a tinted row once its text is final.
+    let tinted = |spans: Vec<Span<'static>>| {
+        let line = Line::from(spans);
+        match tint {
+            Some(tint) => line.style(Style::new().bg(tint)),
+            None => line,
+        }
     };
     let text = sanitize(&row.text);
     let mut out: Vec<Line<'static>> = Vec::new();
-    if frame.narrow {
-        if frame.width < 2 {
-            out.push(Line::from(Span::styled(sign.to_string(), style)));
-            return (out, true);
-        }
-        let mut wrap = WrapRows::new(&text, frame.width - 1);
-        while limit.is_none_or(|limit| out.len() < limit) {
-            let Some(piece) = wrap.next() else { break };
-            let lead = if out.is_empty() { sign } else { ' ' };
-            out.push(Line::from(vec![
-                Span::styled(lead.to_string(), style),
-                Span::styled(piece.into_owned(), style),
-            ]));
-        }
-        return (out, !wrap.has_more());
+    if frame.narrow && frame.width < 2 {
+        out.push(tinted(vec![Span::styled(sign.to_string(), style)]));
+        return (out, true);
     }
     let blank = spaces(frame.prefix_columns());
     let mut wrap = WrapRows::new(&text, frame.text_columns());
     while limit.is_none_or(|limit| out.len() < limit) {
+        let start = text.len() - wrap.rest_len();
         let Some(piece) = wrap.next() else { break };
+        let range = start..text.len() - wrap.rest_len();
         let mut spans = Vec::with_capacity(5);
-        if out.is_empty() && row.kind != RowKind::Note {
+        if frame.narrow {
+            let lead = if out.is_empty() { sign } else { ' ' };
+            spans.push(Span::styled(lead.to_string(), style));
+        } else if out.is_empty() && row.kind != RowKind::Note {
             let number = number_of(row).map_or_else(
                 || spaces(frame.number_width),
                 |number| format!("{number:>width$}", width = frame.number_width),
@@ -260,8 +434,8 @@ fn row_lines(row: &DiffRow, frame: &Frame<'_>, limit: Option<usize>) -> (Vec<Lin
         } else {
             spans.push(Span::raw(blank.clone()));
         }
-        spans.push(Span::styled(piece.into_owned(), style));
-        out.push(Line::from(spans));
+        text_spans(&text, &piece, range, marks, style, word, &mut spans);
+        out.push(tinted(spans));
     }
     (out, !wrap.has_more())
 }

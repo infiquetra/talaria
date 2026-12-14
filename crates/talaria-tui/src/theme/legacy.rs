@@ -141,6 +141,8 @@ pub(crate) fn tool_theme() -> ToolTheme {
         provenance: Style::default().fg(Color::Yellow),
         diff_added: green,
         diff_removed: red,
+        diff_added_word: green.add_modifier(Modifier::BOLD),
+        diff_removed_word: red.add_modifier(Modifier::BOLD),
         diff_context: Style::default(),
         diff_hunk: Style::default().fg(Color::Cyan),
         diff_file: bold,
@@ -197,6 +199,8 @@ pub(crate) fn rewind_theme(color: bool) -> crate::rewind::RewindTheme {
         } else {
             Style::default()
         },
+        diff: tool_theme(),
+        tints: crate::diff_view::DiffTints::default(),
     }
 }
 
@@ -439,7 +443,29 @@ impl crate::theme::surfaces::ViewStyles {
             dim: self.style(tokens::REWIND_METADATA, palette.dim),
             warning: self.style(tokens::REWIND_WARNING, palette.warning),
             accent: self.style(tokens::REWIND_ACCENT, palette.accent),
+            diff: self.diff_theme(palette.diff),
+            tints: self.diff_tints(),
         }
+    }
+
+    /// The diff rows of a full-screen view in the selected theme's colours. The text never
+    /// carries a background: the surface owns the fill, and a row tint is drawn separately.
+    fn diff_theme(&self, mut palette: ToolTheme) -> ToolTheme {
+        macro_rules! bind {
+            ($($field:ident => $token:ident),* $(,)?) => { $(
+                palette.$field = Style {
+                    bg: None,
+                    ..self.style(tokens::$token, palette.$field)
+                };
+            )* };
+        }
+        bind!(
+            diff_added => DIFF_ADDED, diff_removed => DIFF_REMOVED,
+            diff_added_word => DIFF_ADDED_WORD, diff_removed_word => DIFF_REMOVED_WORD,
+            diff_context => DIFF_CONTEXT, diff_hunk => DIFF_HUNK, diff_file => DIFF_FILE,
+            diff_note => DIFF_NOTE, line_number => DIFF_LINE_NUMBER,
+        );
+        palette
     }
 
     pub fn pr_label_style(&self, tone: talaria_core::review::LabelTone) -> Style {

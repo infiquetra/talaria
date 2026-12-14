@@ -15,7 +15,7 @@ use talaria_core::rewind::{
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
-use crate::diff_view::{DiffRenderOptions, diff_lines};
+use crate::diff_view::{DiffRenderOptions, DiffTints, diff_lines_tinted};
 use crate::history::sanitize;
 use crate::tool_cell::ToolTheme;
 
@@ -42,6 +42,10 @@ pub struct RewindTheme {
     pub warning: Style,
     /// An accent line.
     pub accent: Style,
+    /// The rows of the diff screen.
+    pub diff: ToolTheme,
+    /// Backgrounds of the diff screen's added and removed rows. The overlay owns the screen.
+    pub tints: DiffTints,
 }
 
 impl RewindTheme {
@@ -317,10 +321,10 @@ fn diff_body(doc: &DiffDoc, width: u16, theme: &RewindTheme) -> Vec<Line<'static
                     width,
                     indent: 1,
                     max_rows: None,
-                    theme: ToolTheme::default(),
+                    theme: theme.diff.clone(),
                     color: true,
                 };
-                out.extend(diff_lines(&model, &options).0);
+                out.extend(diff_lines_tinted(&model, &options, theme.tints).0);
                 for note in &model.notes {
                     let row = fit(&sanitize(note), usize::from(width));
                     out.push(Line::from(Span::styled(row, theme.dim)));

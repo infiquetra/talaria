@@ -14,7 +14,7 @@ use talaria_core::review::{
     ReviewFocus, ReviewView, Scope,
 };
 
-use crate::diff_view::{DiffRenderOptions, diff_lines};
+use crate::diff_view::{DiffRenderOptions, diff_lines_tinted};
 use crate::history::sanitize;
 use crate::tool_cell::{ToolTheme, WrapRows, cut_to, text_width};
 
@@ -475,7 +475,9 @@ fn draw_diff_panel(
                 theme: theme.clone(),
                 color: true,
             };
-            let (mut lines, more) = diff_lines(model, &options);
+            // The review owns the whole screen, so its added and removed rows may be tinted.
+            let tints = styles.map(|styles| styles.diff_tints()).unwrap_or_default();
+            let (mut lines, more) = diff_lines_tinted(model, &options, tints);
             if more == 0 {
                 let room = (scroll + rows).saturating_sub(lines.len());
                 for note in model.notes.iter().take(room) {

@@ -202,6 +202,8 @@ pub mod tokens {
     pub const DIFF_LINE_NUMBER: Token = Token("diff.line_number");
     pub const DIFF_ADDED_WORD: Token = Token("diff.added.word");
     pub const DIFF_REMOVED_WORD: Token = Token("diff.removed.word");
+    pub const DIFF_ADDED_LINE: Token = Token("diff.added.line");
+    pub const DIFF_REMOVED_LINE: Token = Token("diff.removed.line");
     pub const DIFF_SELECTION: Token = Token("diff.selection");
     pub const TOOL_BACKGROUND: Token = Token("tool.background");
     pub const TOOL_RUNNING: Token = Token("tool.running");
@@ -446,6 +448,22 @@ impl ViewStyles {
 
     pub fn style(&self, token: Token, fallback: Style) -> Style {
         self.constrain(self.elements.get(token.0).copied().unwrap_or(fallback))
+    }
+
+    /// Backgrounds for the added and removed rows of a diff on a surface that owns the whole
+    /// screen: the review and the rewind overlay. Never for a diff written into scrollback.
+    ///
+    /// A token whose background is `"default"` gives no tint. The resolver leaves both without
+    /// one at 16 colours, and there is none with colour off.
+    pub fn diff_tints(&self) -> crate::diff_view::DiffTints {
+        let tint = |token: Token| {
+            let background = self.elements.get(token.0)?.bg?;
+            (self.color && background != Color::Reset).then_some(background)
+        };
+        crate::diff_view::DiffTints {
+            added: tint(tokens::DIFF_ADDED_LINE),
+            removed: tint(tokens::DIFF_REMOVED_LINE),
+        }
     }
 
     pub fn inline(&self, token: Token, fallback: Style) -> Style {
@@ -717,12 +735,25 @@ pub const SURFACE_BINDINGS: &[(&str, &str)] = &[
     ("tool.provenance", "tool.provenance"),
     ("tool.diff_added", "diff.added"),
     ("tool.diff_removed", "diff.removed"),
+    ("tool.diff_added_word", "diff.added.word"),
+    ("tool.diff_removed_word", "diff.removed.word"),
     ("tool.diff_context", "diff.context"),
     ("tool.diff_hunk", "diff.hunk"),
     ("tool.diff_file", "diff.file"),
     ("tool.diff_note", "diff.note"),
     ("tool.line_number", "diff.line_number"),
 ];
+
+/// Each row tint of a full-screen diff, with the tokens whose text is drawn on it. Only the
+/// tint's background is used.
+pub(super) const ROW_TINTS: [(&str, [&str; 2]); 2] = [
+    ("diff.added.line", ["diff.added", "diff.added.word"]),
+    ("diff.removed.line", ["diff.removed", "diff.removed.word"]),
+];
+/// The gutter of a diff row, drawn on the tint too.
+pub(super) const ROW_GUTTER: &str = "diff.line_number";
+/// What a full-screen diff is drawn on: the fill the review and the rewind overlay finish with.
+pub(super) const ROW_CANVAS: &str = "dialog.background";
 
 const TONES: [(Tone, &str); 8] = [
     (Tone::Text, "status.text"),
@@ -787,6 +818,8 @@ fn read(theme: &Theme, field: &str) -> Option<Style> {
         tool.provenance,
         tool.diff_added,
         tool.diff_removed,
+        tool.diff_added_word,
+        tool.diff_removed_word,
         tool.diff_context,
         tool.diff_hunk,
         tool.diff_file,
@@ -865,6 +898,8 @@ pub(super) fn apply(
             tool.provenance,
             tool.diff_added,
             tool.diff_removed,
+            tool.diff_added_word,
+            tool.diff_removed_word,
             tool.diff_context,
             tool.diff_hunk,
             tool.diff_file,

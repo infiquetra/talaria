@@ -3,6 +3,14 @@
 //! One parser reads Hermes's rendered inline diff (a `<from> → <to>` line per file), a raw
 //! unified diff, and `git diff` output. Hunk-header counts decide which lines are rows, so a
 //! removed line whose text starts `-- ` is not mistaken for a file header.
+//!
+//! A removed line and the added line that replaced it are a pair ([`DiffHunk::pairs`]). For a
+//! pair, [`changed_words`] names the words that differ, as byte ranges, so a renderer can mark
+//! them in the text it draws.
+
+use std::ops::Range;
+
+use unicode_segmentation::UnicodeSegmentation;
 
 /// One parsed diff.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -132,6 +140,121 @@ impl DiffModel {
         self.files
             .iter()
             .flat_map(|file| file.hunks.iter().flat_map(|hunk| hunk.rows.iter()))
+    }
+}
+
+/// A line longer than this many bytes is never word-marked.
+pub const WORD_MARK_MAX_BYTES: usize = 512;
+
+/// The words that differ between a removed line and the added line that replaced it.
+///
+/// Each range is a run of bytes in its own line, in order, and no two ranges touch.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WordChange {
+    /// Changed words of the removed line.
+    pub removed: Vec<Range<usize>>,
+    /// Changed words of the added line.
+    pub added: Vec<Range<usize>>,
+}
+
+/// One line split at Unicode word boundaries: each piece's start, and the piece.
+fn pieces(line: &str) -> (Vec<usize>, Vec<&str>) {
+    line.split_word_bound_indices().unzip()
+}
+
+/// A piece that holds something to read. Runs of spaces are compared but never marked.
+fn is_word(piece: &str) -> bool {
+    !piece.chars().all(char::is_whitespace)
+}
+
+/// Add the words among `pieces[range]` to `marks` as byte ranges, joined where they touch.
+/// Returns how many words that was.
+fn mark(
+    starts: &[usize],
+    pieces: &[&str],
+    range: Range<usize>,
+    marks: &mut Vec<Range<usize>>,
+) -> usize {
+    let mut words = 0;
+    for (&start, piece) in starts[range.clone()].iter().zip(&pieces[range]) {
+        if !is_word(piece) {
+            continue;
+        }
+        words += 1;
+        let end = start + piece.len();
+        match marks.last_mut() {
+            Some(last) if last.end == start => last.end = end,
+            _ => marks.push(start..end),
+        }
+    }
+    words
+}
+
+/// The words that differ between `removed` and the line `added` that replaced it.
+///
+/// `None` when marks would not help: either line is longer than [`WORD_MARK_MAX_BYTES`], or
+/// more than half the words of either line changed, so the two are better read as whole lines.
+/// Words are split at Unicode word boundaries, so punctuation marks are words of their own.
+#[must_use]
+pub fn changed_words(removed: &str, added: &str) -> Option<WordChange> {
+    if removed.len() > WORD_MARK_MAX_BYTES || added.len() > WORD_MARK_MAX_BYTES {
+        return None;
+    }
+    let (old_starts, old) = pieces(removed);
+    let (new_starts, new) = pieces(added);
+    let mut change = WordChange::default();
+    let (mut old_changed, mut new_changed) = (0, 0);
+    for op in similar::capture_diff_slices(similar::Algorithm::Myers, &old, &new) {
+        let (tag, old_range, new_range) = op.as_tag_tuple();
+        if tag == similar::DiffTag::Equal {
+            continue;
+        }
+        old_changed += mark(&old_starts, &old, old_range, &mut change.removed);
+        new_changed += mark(&new_starts, &new, new_range, &mut change.added);
+    }
+    let words = |pieces: &[&str]| pieces.iter().filter(|piece| is_word(piece)).count();
+    if old_changed * 2 > words(&old) || new_changed * 2 > words(&new) {
+        return None;
+    }
+    Some(change)
+}
+
+impl DiffHunk {
+    /// For each row, the row it is paired with.
+    ///
+    /// A run of removed rows directly followed by a run of as many added rows is a paired
+    /// change: the first removed row pairs with the first added row, and so on. Runs of unequal
+    /// length are not paired, because nothing says which line replaced which. A note row, such
+    /// as "no newline at end of file", does not break a run.
+    #[must_use]
+    pub fn pairs(&self) -> Vec<Option<usize>> {
+        fn close(removed: &mut Vec<usize>, added: &mut Vec<usize>, pairs: &mut [Option<usize>]) {
+            if removed.len() == added.len() {
+                for (&old, &new) in removed.iter().zip(added.iter()) {
+                    pairs[old] = Some(new);
+                    pairs[new] = Some(old);
+                }
+            }
+            removed.clear();
+            added.clear();
+        }
+        let mut pairs = vec![None; self.rows.len()];
+        let (mut removed, mut added) = (Vec::new(), Vec::new());
+        for (index, row) in self.rows.iter().enumerate() {
+            match row.kind {
+                RowKind::Removed => {
+                    if !added.is_empty() {
+                        close(&mut removed, &mut added, &mut pairs);
+                    }
+                    removed.push(index);
+                }
+                RowKind::Added => added.push(index),
+                RowKind::Context => close(&mut removed, &mut added, &mut pairs),
+                RowKind::Note => {}
+            }
+        }
+        close(&mut removed, &mut added, &mut pairs);
+        pairs
     }
 }
 

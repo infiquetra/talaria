@@ -108,6 +108,40 @@ changing its role peers.
 If `status.model` is omitted, the conversation model and effort use the status accent.
 If `tool.shell.operator` is omitted, shell operators use the tool subject style.
 
+### Diffs
+
+When a removed line is replaced by an added line, the words that changed are drawn with
+`diff.removed.word` and `diff.added.word`, which are bold by default. This applies wherever a
+diff is drawn: in the conversation, in the review (`/changes`) and in the rewind overlay. A run
+of removed lines followed by as many added lines is compared line by line. A line with no
+counterpart is drawn whole. So is a line longer than 512 bytes, and a pair in which more than
+half the words of either line changed. Only the foreground and the attributes of the two word
+names are used.
+
+The review and the rewind overlay own the whole screen. There each added and removed row also
+has a background from edge to edge: the `bg` of `diff.added.line` and of `diff.removed.line`.
+A diff in the conversation never has a background. The rewind overlay draws its diff rows in
+the selected theme's `diff.*` colours, as the review does.
+
+When a theme does not set them, Talaria works the two backgrounds out on a true-colour
+terminal: the overlay's surface is leaned toward the added or the removed colour at the same
+brightness, as far as the row's text and line number stay at 4.5:1. The Terminal theme has
+none, because the terminal's own colours cannot be measured. Set `bg` to choose a colour, or
+set it to `"default"` to turn a background off:
+
+```toml
+[elements."diff.added.line"]
+bg = "default"
+
+[elements."diff.removed.line"]
+bg = "#3c181c"
+```
+
+At 256 colours a row has a background only when the file sets one, drawn in the nearest
+palette colour. At 16 colours and with colour off there is none, whatever the file says: the
+plus and minus signs and the bold words carry the meaning. The contrast diagnostic measures a
+row's text and its line number against the row's background.
+
 The layers, from lowest to highest, are the built-in base, the eligible Hermes skin, the file's
 palette, its roles, its element fields, and the terminal's rendering constraints. An authored
 role or palette slot wins over skin values for its bound elements. Unrelated skin distinctions

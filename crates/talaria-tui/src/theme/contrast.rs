@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use talaria_app::theme_file::catalogue;
 use talaria_core::appearance::ThemeFileReport;
 
-fn measurable(color: Option<Color>) -> Option<Rgb> {
+pub(super) fn measurable(color: Option<Color>) -> Option<Rgb> {
     match color? {
         Color::Rgb(r, g, b) => Some(Rgb(r, g, b)),
         Color::Indexed(index @ 16..=255) => Some(color::indexed_rgb(index)),
@@ -99,6 +99,25 @@ pub(super) fn diagnose(
         let Some(style) = elements.get(entry.token) else {
             continue;
         };
+        if let Some((line, inks)) = surfaces::ROW_TINTS
+            .iter()
+            .find(|(line, _)| *line == entry.token)
+        {
+            // A row tint has no text of its own: it is measured against what is drawn on it.
+            if let Some(tint) = measurable(style.bg) {
+                for ink in inks.iter().chain([&surfaces::ROW_GUTTER]) {
+                    let foreground = elements.get(*ink).and_then(|style| measurable(style.fg));
+                    check(
+                        report,
+                        &format!("{ink} on {line}"),
+                        foreground,
+                        Some(tint),
+                        4.5,
+                    );
+                }
+            }
+            continue;
+        }
         // Paired selection defaults describe whole owned selection cells. They are not one of
         // the currently bound inline fields; their foreground is meaningful against that pair.
         let paired = matches!(entry.role, "selection" | "focus");

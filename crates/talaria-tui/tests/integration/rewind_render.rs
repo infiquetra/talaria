@@ -14,8 +14,10 @@ use support::{Alac, ByteSink, probe};
 use talaria_core::rewind::{
     DiffDoc, LineStyle, RewindKey, RewindScreen, RewindState, RewindView, ViewLine, ViewRow,
 };
+use talaria_tui::diff_view::DiffTints;
 use talaria_tui::rewind::{RewindTheme, draw_rewind, key_to_rewind};
 use talaria_tui::terminal::{InlineTerminal, RestoreLink};
+use talaria_tui::tool_cell::ToolTheme;
 
 fn theme() -> RewindTheme {
     RewindTheme {
@@ -23,6 +25,8 @@ fn theme() -> RewindTheme {
         dim: Style::default(),
         warning: Style::default(),
         accent: Style::default(),
+        diff: ToolTheme::default(),
+        tints: DiffTints::default(),
     }
 }
 
@@ -464,4 +468,202 @@ fn fork_key_is_not_f() {
         key_to_rewind(&plain(KeyCode::Char('f')), RewindScreen::Actions),
         Some(RewindKey::F)
     );
+}
+
+/// source: synthetic, a one-word edit, an unchanged row and an added row with no pair
+fn edit_doc() -> DiffDoc {
+    DiffDoc::Text {
+        title: "Checkpoint abcd1234 compared with the files now".to_string(),
+        subtitle: None,
+        stat: " calc.rs | 3 ++-".to_string(),
+        diff: "--- a/calc.rs\n+++ b/calc.rs\n@@ -1,3 +1,4 @@\n let count = 3;\n-let total = count + 1;\n+let total = count + 2;\n total\n+let extra = 4;\n"
+            .to_string(),
+        stat_only: false,
+        cut_note: None,
+    }
+}
+
+fn diff_screen(doc: &DiffDoc) -> RewindView<'_> {
+    RewindView {
+        screen: RewindScreen::Diff,
+        title: "Checkpoint abcd1234 compared with the files now".to_string(),
+        rows: Vec::new(),
+        selected: 0,
+        first_visible: 0,
+        body: Vec::new(),
+        diff: Some(doc),
+        diff_scroll: 0,
+        footer: "esc back".to_string(),
+    }
+}
+
+/// The screen row whose text holds `needle`.
+fn row_holding(buf: &Buffer, needle: &str) -> u16 {
+    (0..buf.area.height)
+        .find(|y| row_text(buf, *y).contains(needle))
+        .unwrap_or_else(|| panic!("no row holds {needle:?}: {:?}", rows_of(buf)))
+}
+
+/// The one background every cell of row `y` has.
+fn row_background(buf: &Buffer, y: u16) -> ratatui::style::Color {
+    let background = buf[(0, y)].bg;
+    for x in 0..buf.area.width {
+        assert_eq!(buf[(x, y)].bg, background, "column {x} of row {y}");
+    }
+    background
+}
+
+/// The column of the changed word `2` in the added row.
+fn changed_word(buf: &Buffer, y: u16) -> u16 {
+    let text = row_text(buf, y);
+    u16::try_from(text.find("2;").expect("the changed word")).unwrap()
+}
+
+/// The diff screen draws its rows in the selected theme's colours, and tints added and
+/// removed rows across the whole width, as the review does.
+#[test]
+fn the_diff_screen_follows_the_selected_theme_and_tints_whole_rows() {
+    use ratatui::style::{Color, Modifier};
+    use talaria_app::theme_file::ColorValue;
+    use talaria_tui::theme::ColorDepth;
+
+    let doc = edit_doc();
+    let view = diff_screen(&doc);
+    let area = Rect::new(0, 0, 80, 24);
+    let set = [
+        ("diff.added.line", ColorValue::Rgb(20, 70, 20)),
+        ("diff.removed.line", ColorValue::Rgb(70, 20, 20)),
+    ];
+    for (authored, depth) in [
+        (&[][..], ColorDepth::TrueColor),
+        (&set[..], ColorDepth::TrueColor),
+        (&set[..], ColorDepth::Ansi256),
+    ] {
+        let resolved = crate::review_render::themed(authored, depth);
+        let added = resolved.elements["diff.added.line"].bg.expect("a tint");
+        let removed = resolved.elements["diff.removed.line"].bg.expect("a tint");
+        match (authored.is_empty(), depth) {
+            (true, _) => assert!(matches!((added, removed), (Color::Rgb(..), Color::Rgb(..)))),
+            (false, ColorDepth::TrueColor) => {
+                assert_eq!(
+                    (added, removed),
+                    (Color::Rgb(20, 70, 20), Color::Rgb(70, 20, 20))
+                );
+            }
+            // The nearest palette colours to the ones the file set.
+            (false, _) => assert_eq!((added, removed), (Color::Indexed(22), Color::Indexed(52))),
+        }
+        let mut buf = Buffer::empty(area);
+        resolved.draw_rewind(&view, true, area, &mut buf);
+        let surface = buf[(0, 0)].bg;
+        assert!(added != surface && removed != surface, "{depth:?}");
+
+        let removed_row = row_holding(&buf, "- let total = count + 1;");
+        let added_row = row_holding(&buf, "+ let total = count + 2;");
+        let lone_row = row_holding(&buf, "+ let extra = 4;");
+        assert_eq!(row_background(&buf, removed_row), removed, "{depth:?}");
+        assert_eq!(row_background(&buf, added_row), added, "{depth:?}");
+        assert_eq!(row_background(&buf, lone_row), added, "{depth:?}");
+        let tinted = [removed_row, added_row, lone_row];
+        for y in (0..area.height).filter(|y| !tinted.contains(y)) {
+            assert_eq!(row_background(&buf, y), surface, "{depth:?} row {y}");
+        }
+
+        // Row colours come from the theme, not from the fixed green and red.
+        let sign = u16::try_from(row_text(&buf, added_row).find('+').unwrap()).unwrap();
+        assert_eq!(
+            buf[(sign, added_row)].fg,
+            resolved.elements["diff.added"].fg.unwrap()
+        );
+        assert_ne!(buf[(sign, added_row)].fg, Color::Green);
+        let sign = u16::try_from(row_text(&buf, removed_row).find('-').unwrap()).unwrap();
+        assert_eq!(
+            buf[(sign, removed_row)].fg,
+            resolved.elements["diff.removed"].fg.unwrap()
+        );
+        let word = changed_word(&buf, added_row);
+        assert!(buf[(word, added_row)].modifier.contains(Modifier::BOLD));
+        assert_eq!(
+            buf[(word, added_row)].fg,
+            resolved.elements["diff.added.word"].fg.unwrap()
+        );
+        assert!(!buf[(word - 2, added_row)].modifier.contains(Modifier::BOLD));
+        // A row with no pair is never marked.
+        let text = row_text(&buf, lone_row);
+        for x in 0..u16::try_from(text.len()).unwrap() {
+            assert!(
+                !buf[(x, lone_row)].modifier.contains(Modifier::BOLD),
+                "column {x}"
+            );
+        }
+    }
+}
+
+/// At 16 colours, with colour off and without a theme file no row has a background, whatever
+/// the file says. The signs and the bold changed word remain.
+#[test]
+fn no_row_has_a_background_at_sixteen_colours_or_with_colour_off() {
+    use ratatui::style::{Color, Modifier};
+    use talaria_app::theme_file::ColorValue;
+    use talaria_tui::theme::ColorDepth;
+
+    let doc = edit_doc();
+    let view = diff_screen(&doc);
+    let area = Rect::new(0, 0, 80, 24);
+    let authored = [
+        ("diff.added.line", ColorValue::Rgb(20, 70, 20)),
+        ("diff.removed.line", ColorValue::Rgb(70, 20, 20)),
+    ];
+    let check = |buf: &Buffer, what: &str| {
+        let removed_row = row_holding(buf, "- let total = count + 1;");
+        let added_row = row_holding(buf, "+ let total = count + 2;");
+        let lone_row = row_holding(buf, "+ let extra = 4;");
+        assert!(removed_row < added_row, "{what}");
+        for y in removed_row - 1..=lone_row {
+            assert_eq!(row_background(buf, y), Color::Reset, "{what}: diff row {y}");
+        }
+        let word = changed_word(buf, added_row);
+        assert!(
+            buf[(word, added_row)].modifier.contains(Modifier::BOLD),
+            "{what}"
+        );
+        assert!(
+            !buf[(word - 2, added_row)].modifier.contains(Modifier::BOLD),
+            "{what}"
+        );
+    };
+
+    for (depth, colour) in [(ColorDepth::Ansi16, true), (ColorDepth::None, false)] {
+        let resolved = crate::review_render::themed(&authored, depth);
+        let theme = resolved.rewind_theme(colour);
+        assert_eq!(theme.tints, DiffTints::default(), "{depth:?}");
+        let mut buf = Buffer::empty(area);
+        draw_rewind(&view, area, &mut buf, &theme);
+        check(&buf, &format!("{depth:?}"));
+
+        // Drawn as the application draws it, the overlay's own fill is the only background.
+        let mut buf = Buffer::empty(area);
+        resolved.draw_rewind(&view, colour, area, &mut buf);
+        let fill = buf[(0, 0)].bg;
+        assert!(buf.content.iter().all(|cell| cell.bg == fill), "{depth:?}");
+        if depth == ColorDepth::None {
+            assert!(buf.content.iter().all(|cell| cell.fg == Color::Reset));
+        }
+    }
+
+    // The 256-colour palette has no faint shade, so there a row is tinted only when the file
+    // says so.
+    let resolved = crate::review_render::themed(&[], ColorDepth::Ansi256);
+    assert_eq!(resolved.rewind_theme(true).tints, DiffTints::default());
+    let mut buf = Buffer::empty(area);
+    draw_rewind(&view, area, &mut buf, &resolved.rewind_theme(true));
+    check(&buf, "256 colours");
+
+    // Without a theme file the overlay keeps the terminal's background.
+    let mut buf = Buffer::empty(area);
+    draw_rewind(&view, area, &mut buf, &theme());
+    check(&buf, "no theme");
+    let added_row = row_holding(&buf, "+ let total = count + 2;");
+    let sign = u16::try_from(row_text(&buf, added_row).find('+').unwrap()).unwrap();
+    assert_eq!(buf[(sign, added_row)].fg, Color::Green);
 }

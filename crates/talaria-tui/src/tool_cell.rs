@@ -59,6 +59,10 @@ pub struct ToolTheme {
     pub diff_added: Style,
     /// A removed diff row.
     pub diff_removed: Style,
+    /// A changed word in an added row that replaced a removed one.
+    pub diff_added_word: Style,
+    /// A changed word in a removed row that an added one replaced.
+    pub diff_removed_word: Style,
     /// An unchanged diff row.
     pub diff_context: Style,
     /// A hunk header after the first.
@@ -208,6 +212,11 @@ impl<'a> WrapRows<'a> {
     /// True when text is left for another row.
     pub(crate) fn has_more(&self) -> bool {
         !self.rest.is_empty()
+    }
+
+    /// How many bytes of the text no row has taken yet.
+    pub(crate) fn rest_len(&self) -> usize {
+        self.rest.len()
     }
 }
 

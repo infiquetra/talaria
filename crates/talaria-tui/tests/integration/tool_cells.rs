@@ -465,6 +465,250 @@ fn edit_cell_numbered_coloured_diff() {
     assert!(context.spans.iter().all(|span| span.style.fg.is_none()));
 }
 
+/// source: synthetic, a one-word edit as Hermes's inline diff renders it
+const ONE_WORD: &str = "\
+a/calc.rs → b/calc.rs
+@@ -3,3 +3,3 @@
+ let count = items.len();
+-let total = count + 1;
++let total = count + 2;
+ total
+";
+
+/// A patch cell that carries `diff`.
+fn edit(diff: &str) -> ToolCell {
+    let mut tool = cell("patch", ToolStatus::Succeeded);
+    tool.context = Some("calc.rs".to_string());
+    tool.diff = Some(diff.to_string());
+    tool
+}
+
+/// The text of the spans of the row holding `needle` that pass `keep`.
+fn spans_of<'a>(
+    lines: &'a [Line<'_>],
+    needle: &str,
+    keep: impl Fn(&ratatui::style::Style) -> bool,
+) -> Vec<&'a str> {
+    let line = lines
+        .iter()
+        .find(|line| row(line).contains(needle))
+        .unwrap_or_else(|| panic!("no row holds {needle:?}: {:?}", rows(lines)));
+    line.spans
+        .iter()
+        .filter(|span| keep(&span.style))
+        .map(|span| span.content.as_ref())
+        .collect()
+}
+
+fn bold(style: &ratatui::style::Style) -> bool {
+    style.add_modifier.contains(Modifier::BOLD)
+}
+
+/// Every cell the rows paint, drawn as the terminal module draws them.
+fn painted(lines: &[Line<'_>], width: u16) -> ratatui::buffer::Buffer {
+    let area = ratatui::layout::Rect::new(0, 0, width, u16::try_from(lines.len()).unwrap());
+    let mut buffer = ratatui::buffer::Buffer::empty(area);
+    for (y, line) in lines.iter().enumerate() {
+        buffer.set_line(0, u16::try_from(y).unwrap(), line, width);
+    }
+    buffer
+}
+
+/// No row, span or painted cell of an inline diff has a background.
+fn assert_no_background(lines: &[Line<'_>], width: u16) {
+    for line in lines {
+        assert_eq!(line.style.bg, None, "{}", row(line));
+        for span in &line.spans {
+            assert_eq!(span.style.bg, None, "{:?} in {}", span.content, row(line));
+        }
+    }
+    let buffer = painted(lines, width);
+    for (index, cell) in buffer.content.iter().enumerate() {
+        assert_eq!(cell.bg, Color::Reset, "cell {index} of {:?}", rows(lines));
+    }
+}
+
+#[test]
+fn an_inline_diff_marks_exactly_the_changed_word_and_paints_no_background() {
+    for detail in [Detail::Compact, Detail::Full] {
+        let mut opts = options(100);
+        opts.detail = detail;
+        let lines = tool_lines(&edit(ONE_WORD), &opts);
+        assert!(rows(&lines).contains(&"    4 - let total = count + 1;".to_string()));
+        assert!(rows(&lines).contains(&"    4 + let total = count + 2;".to_string()));
+        assert_eq!(spans_of(&lines, "count + 1;", bold), ["1"]);
+        assert_eq!(spans_of(&lines, "count + 2;", bold), ["2"]);
+        // The word keeps the row's colour, and the rest of the row keeps its weight.
+        let removed = |style: &ratatui::style::Style| style.fg == Some(Color::Red);
+        assert_eq!(
+            spans_of(&lines, "count + 1;", removed),
+            [" - ", "let total = count + ", "1", ";"]
+        );
+        let added = |style: &ratatui::style::Style| style.fg == Some(Color::Green);
+        assert_eq!(
+            spans_of(&lines, "count + 2;", added),
+            [" + ", "let total = count + ", "2", ";"]
+        );
+        // Unchanged rows are never marked.
+        assert_eq!(spans_of(&lines, "items.len()", bold), [] as [&str; 0]);
+        assert_no_background(&lines, 100);
+    }
+}
+
+#[test]
+fn a_theme_with_row_tints_still_paints_no_background_inline() {
+    use talaria_app::theme_file::{Base, Chrome, ColorValue, StyleFields, ThemeFile};
+    use talaria_tui::theme::{
+        ColorDepth, DepthSource, Motion, MotionSource, Polarity, PolaritySource, TerminalColors,
+        ThemeInputs, resolve_with_theme_file,
+    };
+    let filled = |r, g, b| StyleFields {
+        bg: Some(ColorValue::Rgb(r, g, b)),
+        ..StyleFields::default()
+    };
+    let file = ThemeFile {
+        name: None,
+        extends: Base::Dark,
+        follow_hermes_skin: false,
+        palette: Default::default(),
+        roles: Default::default(),
+        elements: [
+            ("diff.added.line", filled(0, 60, 0)),
+            ("diff.removed.line", filled(60, 0, 0)),
+            ("diff.added.word", filled(0, 120, 0)),
+            ("diff.removed.word", filled(120, 0, 0)),
+            ("diff.added", filled(0, 30, 0)),
+            ("diff.removed", filled(30, 0, 0)),
+        ]
+        .map(|(token, fields)| (token.to_string(), fields))
+        .into(),
+        chrome: Chrome::default(),
+    };
+    let inputs = ThemeInputs {
+        skin: None,
+        skipped: &[],
+        follow_hermes_skin: true,
+        polarity: (Polarity::Dark, PolaritySource::Config),
+        depth: (ColorDepth::TrueColor, DepthSource::Config),
+        motion: (Motion::Full, MotionSource::Default),
+        terminal: TerminalColors::default(),
+    };
+    let resolved = resolve_with_theme_file(&inputs, Some(&file));
+    let tints = resolved.theme.views.diff_tints();
+    assert_eq!(
+        tints.added,
+        Some(Color::Rgb(0, 60, 0)),
+        "the theme has tints"
+    );
+    assert_eq!(tints.removed, Some(Color::Rgb(60, 0, 0)));
+
+    for detail in [Detail::Compact, Detail::Full] {
+        let mut opts = options(100);
+        opts.theme = resolved.theme.tool.clone();
+        opts.detail = detail;
+        let lines = resolved.tool_lines(&edit(ONE_WORD), &opts);
+        assert_eq!(spans_of(&lines, "count + 2;", bold), ["2"]);
+        assert_no_background(&lines, 100);
+        // The same holds for the rows the history writes into scrollback.
+        let renderer = ToolCellLines::new(Box::new(PlainCellLines), opts).in_conversation();
+        let lines = renderer.lines(&Cell::Tool(edit(ONE_WORD)), 100);
+        assert_no_background(&lines, 100);
+    }
+}
+
+#[test]
+fn rows_without_a_pair_and_rewritten_rows_keep_their_look() {
+    // `beta` became `gamma`: the whole row changed, so neither row is marked.
+    let lines = tool_lines(&edit(INLINE), &options(100));
+    assert_eq!(spans_of(&lines, "- beta", bold), [] as [&str; 0]);
+    assert_eq!(spans_of(&lines, "+ gamma", bold), [] as [&str; 0]);
+    assert_eq!(
+        spans_of(&lines, "- beta", |style| style.fg == Some(Color::Red)),
+        [" - ", "beta"]
+    );
+
+    // An added row that replaced nothing has no marks, even beside a removed row.
+    let lone = "\
+a/calc.rs → b/calc.rs
+@@ -1,3 +1,4 @@
+-let total = count + 1;
+ let kept = 1;
++let total = count + 2;
++let extra = 3;
+";
+    let lines = tool_lines(&edit(lone), &options(100));
+    for needle in ["count + 1;", "count + 2;", "extra = 3;"] {
+        assert_eq!(spans_of(&lines, needle, bold), [] as [&str; 0], "{needle}");
+    }
+}
+
+#[test]
+fn word_marks_survive_wrapping_cutting_sanitizing_and_colour_off() {
+    // A marked word that wraps is marked on both rows, and no row passes the width.
+    let wrapped = "\
+a/calc.rs → b/calc.rs
+@@ -1 +1 @@
+-let total = first_long_operand_name + second;
++let total = other_long_operand_name + second;
+";
+    for width in [16, 24, 30, 100] {
+        let lines = tool_lines(&edit(wrapped), &options(width));
+        for line in &lines {
+            assert!(
+                row(line).width() <= usize::from(width),
+                "{width}: {}",
+                row(line)
+            );
+        }
+        let marked: String = lines
+            .iter()
+            .skip(1)
+            .flat_map(|line| line.spans.iter())
+            .filter(|span| bold(&span.style) && span.style.fg == Some(Color::Green))
+            .map(|span| span.content.as_ref())
+            .collect();
+        assert_eq!(marked, "other_long_operand_name", "at {width} columns");
+        assert_no_background(&lines, width);
+    }
+
+    // Marks are placed in the text as drawn: a tab is drawn as four spaces.
+    let tabbed = "\
+a/calc.rs → b/calc.rs
+@@ -1 +1 @@
+-\tvalue = old_name;
++\tvalue = new_name;
+";
+    let lines = tool_lines(&edit(tabbed), &options(100));
+    assert!(rows(&lines).contains(&"    1 -     value = old_name;".to_string()));
+    assert_eq!(spans_of(&lines, "old_name", bold), ["old_name"]);
+    assert_eq!(spans_of(&lines, "new_name", bold), ["new_name"]);
+
+    // With colour off the bold word is what is left of the mark.
+    let mut plain = options(100);
+    plain.color = false;
+    let lines = tool_lines(&edit(ONE_WORD), &plain);
+    assert_eq!(spans_of(&lines, "count + 2;", bold), ["2"]);
+    assert!(
+        lines
+            .iter()
+            .flat_map(|line| line.spans.iter())
+            .all(|span| span.style.fg.is_none() && span.style.bg.is_none())
+    );
+
+    // A first row too long for the whole allowance is cut with `…` inside the width, also
+    // when the cut lands in a marked word: 4 columns of text a row, and the word starts at 157.
+    let lead = "word ".repeat(31);
+    let long =
+        format!("a/calc.rs → b/calc.rs\n@@ -1 +1 @@\n-{lead}x OLD {lead}\n+{lead}x NEW {lead}\n");
+    let lines = tool_lines(&edit(&long), &options(12));
+    assert_eq!(lines.len(), 1 + 40 + 1, "{:?}", rows(&lines));
+    assert_eq!(row(&lines[40]), "         OL\u{2026}");
+    assert_eq!(spans_of(&lines[40..41], "OL", bold), ["OL\u{2026}"]);
+    for line in &lines {
+        assert!(row(line).width() <= 12, "{}", row(line));
+    }
+}
+
 #[test]
 fn multi_hunk_and_multi_file_structure() {
     let text = "\

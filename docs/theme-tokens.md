@@ -9,6 +9,9 @@ The Adaptive Startup Cockpit styles its posture and contextual actions through `
 `status.text`, `status.model`, `status.connection`, `status.warning`, `status.attention`,
 `status.error`, and `workspace.empty` (muted labels, descriptions, and framing) in both inline
 and workspace modes.
+The two `diff.*.word` names style the changed words of a replaced line and use only their
+foreground and attributes. The two `diff.*.line` names use only their background, which tints
+whole rows in the review and the rewind overlay; see [diffs](themes.md#diffs).
 See [themes](themes.md)
 for the format, layering, constraints and current drawing coverage.
 
@@ -204,6 +207,8 @@ for the format, layering, constraints and current drawing coverage.
 | `diff.line_number` | muted | none | Diff gutter | defined |
 | `diff.added.word` | success | bold | Added word emphasis | defined |
 | `diff.removed.word` | error | bold | Removed word emphasis | defined |
+| `diff.added.line` | success | none | Added row background on full-screen diffs | defined |
+| `diff.removed.line` | error | none | Removed row background on full-screen diffs | defined |
 | `diff.selection` | selection | none | Selected review range | defined |
 | `tool.background` | background | none | Tool output surface | defined |
 | `tool.running` | accent | none | Running tool glyph | defined |
