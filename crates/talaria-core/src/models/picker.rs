@@ -17,10 +17,26 @@ pub enum Scope {
 /// A row the picker can select.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RowKey {
-    Provider { provider: String, expanded: bool },
-    Favourite { provider: String, model: String },
-    Model { provider: String, model: String },
-    NotSetUp { provider: String },
+    Provider {
+        provider: String,
+        expanded: bool,
+    },
+    Favourite {
+        provider: String,
+        model: String,
+    },
+    /// A route in the Recent group. The same route keeps its own `Model` row under its provider.
+    Recent {
+        provider: String,
+        model: String,
+    },
+    Model {
+        provider: String,
+        model: String,
+    },
+    NotSetUp {
+        provider: String,
+    },
 }
 
 impl RowKey {
@@ -98,6 +114,10 @@ pub struct PickerRow {
     pub text: String,
     pub badges: Vec<String>,
     pub price: Option<String>,
+    /// The effort summary column of a model row, such as `effort low–high`.
+    pub effort: Option<String>,
+    /// Tags that follow the badge when the row is wide enough: `fast`, `free`, `2×`.
+    pub tags: Vec<String>,
     pub dim: bool,
     pub header: bool,
 }

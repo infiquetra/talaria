@@ -215,6 +215,8 @@ fn draw_browse(view: &ProvidersView, area: Rect, buf: &mut Buffer, views: Option
                     .map(|status| vec![status.label().into()])
                     .unwrap_or_default(),
                 price: None,
+                effort: None,
+                tags: Vec::new(),
                 dim: false,
                 header: row.key.is_none(),
             })
@@ -230,6 +232,8 @@ fn draw_browse(view: &ProvidersView, area: Rect, buf: &mut Buffer, views: Option
                 text: row.clone(),
                 badges: Vec::new(),
                 price: None,
+                effort: None,
+                tags: Vec::new(),
                 dim: false,
                 header: false,
             })

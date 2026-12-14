@@ -3724,7 +3724,7 @@ fn dispatch_models_effects(state: &mut AppState, produced: Vec<ModelsEffect>) ->
 fn picker_is_waiting_for(state: &AppState, session_id: &str) -> bool {
     state.opened.as_ref().map(|s| s.session_id.as_str()) == Some(session_id)
         && state.models.view().is_some_and(|view| {
-            view.banner == Some("Loading models\u{2026}")
+            view.banner == Some("Loading models from Hermes\u{2026}")
                 || view.refreshing
                 || (state.link_state != LinkView::Connected && view.rows.is_empty())
         })
@@ -30494,7 +30494,10 @@ mod workflow_agent_session_tests {
             .models
             .view()
             .expect("picker loaded from earlier read");
-        assert_ne!(view_after_first.banner, Some("Loading models\u{2026}"));
+        assert_ne!(
+            view_after_first.banner,
+            Some("Loading models from Hermes\u{2026}")
+        );
         assert!(!view_after_first.rows.is_empty());
         assert!(
             view_after_first
@@ -31109,7 +31112,7 @@ mod workflow_agent_session_tests {
             let picker_b_token = model_options_load_token(&picker_effects, "s-b");
             assert_eq!(
                 state.models.view().expect("B picker open").banner,
-                Some("Loading models\u{2026}")
+                Some("Loading models from Hermes\u{2026}")
             );
 
             // 3. Unreadable reply to A's earlier mutation triggers A's recovery read (higher serial).
@@ -31159,7 +31162,7 @@ mod workflow_agent_session_tests {
             let view = state.models.view().expect("B picker still open");
             assert_ne!(
                 view.banner,
-                Some("Loading models\u{2026}"),
+                Some("Loading models from Hermes\u{2026}"),
                 "recovery_first={recovery_first}"
             );
             assert!(
@@ -31200,7 +31203,7 @@ mod workflow_agent_session_tests {
         let picker_token = model_options_load_token(&picker_effects, "s-reconn");
         assert_eq!(
             state.models.view().expect("picker waiting").banner,
-            Some("Loading models\u{2026}")
+            Some("Loading models from Hermes\u{2026}")
         );
 
         // Reconnect advances connection_generation.
@@ -31222,7 +31225,7 @@ mod workflow_agent_session_tests {
         );
         assert!(!effects.is_empty(), "picker settle must trigger redraw");
         let view = state.models.view().expect("picker stays open");
-        assert_ne!(view.banner, Some("Loading models\u{2026}"));
+        assert_ne!(view.banner, Some("Loading models from Hermes\u{2026}"));
         assert!(view.banner.is_some(), "settled picker should explain retry");
         assert!(view.rows.is_empty());
         assert_eq!(state.view().model, None);
@@ -31528,7 +31531,7 @@ mod workflow_agent_session_tests {
             );
             if picker_open {
                 let view = state.models.view().expect("picker still open");
-                assert_ne!(view.banner, Some("Loading models\u{2026}"));
+                assert_ne!(view.banner, Some("Loading models from Hermes\u{2026}"));
                 let current = view
                     .browse
                     .expect("browse view")
@@ -31916,7 +31919,7 @@ mod workflow_agent_session_tests {
         assert_eq!(state.view().authenticated_providers, None);
         assert_eq!(
             state.models.view().expect("picker still waiting").banner,
-            Some("Loading models\u{2026}")
+            Some("Loading models from Hermes\u{2026}")
         );
     }
 }

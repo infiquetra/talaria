@@ -111,6 +111,8 @@ mod tests {
             text: "Other · set up with hermes model".into(),
             badges: Vec::new(),
             price: None,
+            effort: None,
+            tags: Vec::new(),
             dim: true,
             header: false,
         }];

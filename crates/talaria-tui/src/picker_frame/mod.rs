@@ -233,7 +233,12 @@ fn draw_frame(
         let count_style = style(views, t::PICKER_ROW_DESCRIPTION, Style::default().dim());
         if let Some(labels) = &labels {
             paint(labels.count, layout.count, count_style, buffer);
-        } else if let Some(browse) = view.browse {
+        } else if let Some(browse) = view.browse.filter(|browse| {
+            // Nothing has loaded yet, so there is nothing to count.
+            !view.rows.is_empty()
+                || browse.current.is_some()
+                || browse.counts != talaria_core::models::BrowseCounts::default()
+        }) {
             let current = browse
                 .current
                 .map(|route| format!(" · Current: {route}"))

@@ -694,6 +694,9 @@ impl ModelsState {
                 picker.list_scope,
                 &picker.filter,
                 &picker.provider_expansion,
+                self.saved
+                    .as_ref()
+                    .map_or(&[][..], |saved| saved.recent(&picker.profile)),
             );
             picker.rows = result.rows;
             picker.facts = result.facts;
@@ -716,7 +719,7 @@ impl ModelsState {
             picker
                 .facts
                 .iter()
-                .position(|facts| facts.current)
+                .position(|facts| facts.current && !facts.recent)
                 .or_else(|| {
                     let slug = catalog?.current_provider();
                     picker.rows.iter().position(|row| {
@@ -756,7 +759,7 @@ impl ModelsState {
                 "No models found. Set up a provider with hermes model, then press ctrl+r.".into()
             })
         } else if catalog.is_none() && picker.loading {
-            Some("Loading models…".into())
+            Some("Loading models from Hermes…".into())
         } else {
             picker.feedback.clone().or_else(|| {
                 picker.failed.as_ref().map(|reason| {
@@ -987,7 +990,9 @@ impl ModelsState {
             PickerKey::ToggleFavourite => {
                 if let Some(index) = picker.selected
                     && let Some(
-                        RowKey::Model { provider, model } | RowKey::Favourite { provider, model },
+                        RowKey::Model { provider, model }
+                        | RowKey::Favourite { provider, model }
+                        | RowKey::Recent { provider, model },
                     ) = picker.rows[index].key.as_ref()
                     && let Ok(saved) = &mut self.saved
                 {
@@ -1037,9 +1042,9 @@ impl ModelsState {
                 effects.push(ModelsEffect::OpenProviders { slug: provider });
                 return;
             }
-            RowKey::Model { provider, model } | RowKey::Favourite { provider, model } => {
-                (provider, model)
-            }
+            RowKey::Model { provider, model }
+            | RowKey::Favourite { provider, model }
+            | RowKey::Recent { provider, model } => (provider, model),
         };
         let facts = picker
             .selected
@@ -1243,9 +1248,17 @@ impl ModelsState {
                     ));
                     self.sessions.entry(sid.clone()).or_default().effort = level;
                 }
+                let recorded = self.remember_switch(&active.pick, receipt);
+                let before = effects.len();
                 self.save_pick(&sid, &active.pick, Some(receipt), effects);
+                if recorded {
+                    self.save_recent(before, effects);
+                }
             }
             MutationOutcome::Deferred(receipt) => {
+                // The person chose this route now, even though Hermes applies it at turn end.
+                let recorded = self.remember_switch(&active.pick, receipt);
+                let before = effects.len();
                 let session = self.sessions.entry(sid.clone()).or_default();
                 session.deferred = Some(
                     session
@@ -1271,6 +1284,9 @@ impl ModelsState {
                     session.pending_save = Some(active.pick.clone());
                 } else {
                     self.save_pick(&sid, &active.pick, Some(receipt), effects);
+                }
+                if recorded {
+                    self.save_recent(before, effects);
                 }
             }
             MutationOutcome::NeedsConfirmation(confirmation) => {
@@ -1409,6 +1425,31 @@ impl ModelsState {
             _ => return,
         };
         effects.push(notice(sid, level, text));
+    }
+    /// Put a model switch Hermes accepted at the front of the profile's recent list. A switch
+    /// whose provider neither the request nor the receipt names is left out.
+    fn remember_switch(&mut self, pick: &Pick, receipt: &Value) -> bool {
+        let field = |key: &str| {
+            receipt
+                .get(key)
+                .and_then(Value::as_str)
+                .or_else(|| pick.payload.get(key).and_then(Value::as_str))
+        };
+        match (&mut self.saved, field("provider"), field("model")) {
+            (Ok(saved), Some(provider), Some(model)) if pick.operation == "model" => {
+                saved.record_recent(&pick.profile, provider, model)
+            }
+            _ => false,
+        }
+    }
+    /// Write the recent list, unless a saved default wrote the same file after `from`.
+    fn save_recent(&self, from: usize, effects: &mut Vec<ModelsEffect>) {
+        let written = effects[from..]
+            .iter()
+            .any(|effect| matches!(effect, ModelsEffect::SaveFile(_)));
+        if !written && let Ok(saved) = &self.saved {
+            effects.push(ModelsEffect::SaveFile(saved.clone()));
+        }
     }
     fn save_pick(
         &mut self,

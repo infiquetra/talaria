@@ -2,7 +2,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::catalog::EFFORT_NOT_OFFERED;
+use hermes_contract::schemas::ModelOptionProvider;
+
+use super::catalog::{EFFORT_NOT_OFFERED, known_price, multiplier_tag};
 use super::text::token_count;
 use super::{Catalog, CatalogKind, CatalogRow, DisplayZone, Effort, PickerRow, RowKey};
 
@@ -57,6 +59,8 @@ pub(super) struct RowFacts {
     pub offers_effort: bool,
     pub not_listed: bool,
     pub unavailable: bool,
+    /// The row sits in the Recent group, above the provider that lists the same route.
+    pub recent: bool,
 }
 
 /// What Hermes last reported about the route the session is using.
@@ -94,6 +98,16 @@ pub(super) fn same_route(left: &RowKey, right: &RowKey) -> bool {
                 provider: b,
                 model: y,
             },
+        )
+        | (
+            RowKey::Recent {
+                provider: a,
+                model: x,
+            },
+            RowKey::Recent {
+                provider: b,
+                model: y,
+            },
         ) => a == b && x == y,
         _ => false,
     }
@@ -115,6 +129,7 @@ pub(super) fn rows(
     scope: ListScope,
     filter: &str,
     provider_expansion: &BTreeMap<String, bool>,
+    recent: &[String],
 ) -> BrowseRows {
     let configured = catalog
         .result
@@ -155,6 +170,31 @@ pub(super) fn rows(
             .unwrap_or(slug == current_provider)
     };
     let mut model_count = 0;
+    // The Recent group repeats routes their providers still list, so it adds nothing to the
+    // counts and is left out of the duplicate check below.
+    if scope == ListScope::All && terms.is_empty() {
+        let listed: Vec<_> = recent
+            .iter()
+            .filter_map(|key| key.split_once("::"))
+            .filter_map(|(slug, model)| catalog.listed_row(slug, model, favourites, zone))
+            .collect();
+        if !listed.is_empty() {
+            result.rows.push(group_heading("Recent"));
+            result.facts.push(RowFacts::default());
+        }
+        for row in listed {
+            let key = RowKey::Recent {
+                provider: row.provider_slug.clone(),
+                model: row.model.clone(),
+            };
+            let (row, facts) = route_row(row, key);
+            result.rows.push(row);
+            result.facts.push(RowFacts {
+                recent: true,
+                ..facts
+            });
+        }
+    }
     for row in catalog.rows_for_providers(favourites, zone, |slug| {
         grouped && (!terms.is_empty() || expanded(slug))
     }) {
@@ -195,6 +235,8 @@ pub(super) fn rows(
                     Vec::new()
                 },
                 price: None,
+                effort: None,
+                tags: Vec::new(),
                 dim: false,
                 header: true,
             });
@@ -221,6 +263,8 @@ pub(super) fn rows(
                     text: "No models listed for this provider; Ctrl+R reloads".into(),
                     badges: Vec::new(),
                     price: None,
+                    effort: None,
+                    tags: Vec::new(),
                     dim: true,
                     header: false,
                 });
@@ -246,31 +290,8 @@ pub(super) fn rows(
             result.rows.push(header);
             result.facts.push(RowFacts::default());
         }
-        let facts = RowFacts {
-            current: row.current,
-            offers_effort: !row.badges.iter().any(|b| b == EFFORT_NOT_OFFERED),
-            not_listed: row.badges.iter().any(|b| b == "not listed"),
-            unavailable: row.badges.iter().any(|b| b == "unavailable"),
-        };
-        if !facts.not_listed && matches!(row.kind, CatalogKind::Model | CatalogKind::Favourite) {
-            model_count += 1;
-        }
-        let badge = if facts.not_listed {
-            "not listed".into()
-        } else if facts.unavailable {
-            "unavailable".into()
-        } else if let Some(limit) = row.badges.iter().find(|b| b.starts_with("rate-limited")) {
-            limit.clone()
-        } else if row.kind == CatalogKind::NotSetUp {
-            "needs setup".into()
-        } else if !facts.offers_effort {
-            EFFORT_NOT_OFFERED.into()
-        } else if facts.current {
-            "current".into()
-        } else {
-            String::new()
-        };
-        let key = match row.kind {
+        let kind = row.kind;
+        let key = match kind {
             CatalogKind::Favourite => RowKey::Favourite {
                 provider: row.provider_slug.clone(),
                 model: row.model.clone(),
@@ -283,35 +304,81 @@ pub(super) fn rows(
                 provider: row.provider_slug.clone(),
             },
         };
-        let text = if row.kind == CatalogKind::NotSetUp {
-            row.provider_name.clone()
-        } else if row.kind == CatalogKind::Favourite {
-            format!(
-                "★{} {} / {}",
-                if row.current { "●" } else { " " },
-                row.provider_name,
-                row.model
-            )
-        } else {
-            row.text.clone()
-        };
-        result.rows.push(PickerRow {
-            key: Some(key),
-            text,
-            badges: if badge.is_empty() {
-                Vec::new()
-            } else {
-                vec![badge]
-            },
-            price: row.price,
-            dim: row.dim,
-            header: false,
-        });
+        let (row, facts) = route_row(row, key);
+        if !facts.not_listed && matches!(kind, CatalogKind::Model | CatalogKind::Favourite) {
+            model_count += 1;
+        }
+        result.rows.push(row);
         result.facts.push(facts);
     }
     result.counts.models = model_count;
     result.counts.providers = visible_providers.len();
     result
+}
+
+fn group_heading(text: &str) -> PickerRow {
+    PickerRow {
+        key: None,
+        text: text.into(),
+        badges: Vec::new(),
+        price: None,
+        effort: None,
+        tags: Vec::new(),
+        dim: false,
+        header: true,
+    }
+}
+
+/// One selectable row with its single priority badge and the cells a wide list adds.
+fn route_row(row: CatalogRow, key: RowKey) -> (PickerRow, RowFacts) {
+    let facts = RowFacts {
+        current: row.current,
+        offers_effort: !row.badges.iter().any(|b| b == EFFORT_NOT_OFFERED),
+        not_listed: row.badges.iter().any(|b| b == "not listed"),
+        unavailable: row.badges.iter().any(|b| b == "unavailable"),
+        recent: false,
+    };
+    let badge = if facts.not_listed {
+        "not listed".into()
+    } else if facts.unavailable {
+        "unavailable".into()
+    } else if let Some(limit) = row.badges.iter().find(|b| b.starts_with("rate-limited")) {
+        limit.clone()
+    } else if row.kind == CatalogKind::NotSetUp {
+        "needs setup".into()
+    } else if !facts.offers_effort {
+        EFFORT_NOT_OFFERED.into()
+    } else if facts.current {
+        "current".into()
+    } else {
+        String::new()
+    };
+    let text = match (&key, row.kind) {
+        (RowKey::NotSetUp { .. }, _) => row.provider_name.clone(),
+        (RowKey::Recent { .. }, _) | (_, CatalogKind::Favourite) => format!(
+            "{}{} {} / {}",
+            if row.favourite { "★" } else { " " },
+            if row.current { "●" } else { " " },
+            row.provider_name,
+            row.model
+        ),
+        _ => row.text.clone(),
+    };
+    let picker_row = PickerRow {
+        key: Some(key),
+        text,
+        badges: if badge.is_empty() {
+            Vec::new()
+        } else {
+            vec![badge]
+        },
+        price: row.price,
+        effort: row.effort,
+        tags: row.tags,
+        dim: row.dim,
+        header: false,
+    };
+    (picker_row, facts)
 }
 
 pub(super) fn details(
@@ -352,11 +419,12 @@ pub(super) fn details(
             }
             return lines;
         }
-        RowKey::Favourite { provider, model } | RowKey::Model { provider, model } => {
-            (provider, model)
-        }
+        RowKey::Favourite { provider, model }
+        | RowKey::Recent { provider, model }
+        | RowKey::Model { provider, model } => (provider, model),
     };
     let provider = catalog.result.providers.iter().find(|p| &p.slug == slug);
+    let capabilities = catalog.capabilities(slug, model);
     let mut lines = Vec::new();
     if unknown {
         lines.push("Outcome unknown; reloading".into());
@@ -378,10 +446,22 @@ pub(super) fn details(
     } else {
         "Effort: could not be read".into()
     });
+    if let Some(levels) = capabilities
+        .and_then(|caps| caps.reasoning_efforts.as_deref())
+        .filter(|levels| facts.offers_effort && !levels.is_empty())
+    {
+        lines.push(format!("Effort levels: {}", levels.join(", ")));
+    }
     if pending {
         lines.push("Switch: pending turn end".into());
     }
-    if let Some(context) = route.context_max.filter(|max| facts.current && *max > 0) {
+    // The route in use reports its own context. Hermes lists a window for few other models.
+    let context = route
+        .context_max
+        .filter(|_| facts.current)
+        .or_else(|| capabilities.and_then(|caps| caps.context_window))
+        .filter(|max| *max > 0);
+    if let Some(context) = context {
         lines.push(format!("Context: {} tokens", token_count(context)));
     }
     if facts.not_listed {
@@ -396,16 +476,21 @@ pub(super) fn details(
     {
         lines.push(format!("Availability: {badge}"));
     }
-    if let Some(price) = row.and_then(|r| r.price.as_deref()) {
-        lines.push(format!("Price: {price}"));
+    match provider.and_then(|p| p.pricing.as_ref()?.get(model)) {
+        Some(price) if price.free => lines.push("Price: free".into()),
+        Some(price) => {
+            if let Some((input, output)) = known_price(price) {
+                lines.push(format!("Price: {input} in · {output} out"));
+            }
+        }
+        None => {}
     }
     if let Some(p) = provider {
         let signed_in = p.authenticated == Some(true);
-        if p.capabilities
-            .as_ref()
-            .and_then(|caps| caps.get(model))
-            .is_some_and(|caps| caps.fast)
-        {
+        if let Some(usage) = plan_usage(p, model) {
+            lines.push(usage);
+        }
+        if capabilities.is_some_and(|caps| caps.fast) {
             lines.push("Fast tier available".into());
         }
         if let Some(warning) = &p.warning {
@@ -429,4 +514,20 @@ pub(super) fn details(
         }
     }
     lines
+}
+
+/// What a model costs a usage-window plan, with the model Hermes prices `1×` against.
+fn plan_usage(p: &ModelOptionProvider, model: &str) -> Option<String> {
+    if p.usage_free_models
+        .as_ref()
+        .is_some_and(|models| models.iter().any(|m| m == model))
+    {
+        return Some("Plan usage: none".into());
+    }
+    let tag = multiplier_tag(*p.usage_multipliers.as_ref()?.get(model)?)?;
+    let basis = p.usage_basis_name.as_deref().or(p.usage_basis.as_deref());
+    Some(match basis.filter(|name| !name.trim().is_empty()) {
+        Some(name) => format!("Plan usage: {tag} (1× is the {name} price)"),
+        None => format!("Plan usage: {tag}"),
+    })
 }

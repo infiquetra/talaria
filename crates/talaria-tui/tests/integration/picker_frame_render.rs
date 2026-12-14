@@ -17,6 +17,8 @@ fn model(text: &str) -> PickerRow {
         text: text.into(),
         badges: vec![],
         price: None,
+        effort: None,
+        tags: Vec::new(),
         dim: false,
         header: false,
     }
@@ -35,6 +37,8 @@ fn fixture_rows() -> Vec<PickerRow> {
         text: "Example provider".into(),
         badges: vec![],
         price: None,
+        effort: None,
+        tags: Vec::new(),
         dim: false,
         header: true,
     }];
@@ -380,6 +384,8 @@ fn large_catalogue_at_both_sizes() {
             text: format!("Example provider {provider:02}"),
             badges: vec![],
             price: None,
+            effort: None,
+            tags: Vec::new(),
             dim: false,
             header: true,
         });
@@ -654,6 +660,8 @@ mod independent {
             text: label.into(),
             badges: vec![badge.into()],
             price: None,
+            effort: None,
+            tags: Vec::new(),
             dim: false,
             header: false,
         }];

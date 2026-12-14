@@ -79,9 +79,9 @@ fn folding_is_local_and_search_and_reload_preserve_the_browsing_state() {
 }
 fn route(key: &RowKey) -> (&str, &str) {
     match key {
-        RowKey::Model { provider, model } | RowKey::Favourite { provider, model } => {
-            (provider, model)
-        }
+        RowKey::Model { provider, model }
+        | RowKey::Favourite { provider, model }
+        | RowKey::Recent { provider, model } => (provider, model),
         RowKey::Provider { provider, .. } | RowKey::NotSetUp { provider } => (provider, ""),
     }
 }
@@ -792,9 +792,9 @@ mod independent {
     }
     fn route(key: &RowKey) -> (String, String) {
         match key {
-            RowKey::Favourite { provider, model } | RowKey::Model { provider, model } => {
-                (provider.clone(), model.clone())
-            }
+            RowKey::Favourite { provider, model }
+            | RowKey::Recent { provider, model }
+            | RowKey::Model { provider, model } => (provider.clone(), model.clone()),
             RowKey::Provider { provider, .. } | RowKey::NotSetUp { provider } => {
                 (provider.clone(), String::new())
             }

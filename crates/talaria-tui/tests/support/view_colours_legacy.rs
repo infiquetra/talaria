@@ -925,6 +925,8 @@ fn picker(fixtures: &mut Vec<Fixture>, resolved: &ThemeFileResolution) {
         text: "Example model".into(),
         badges: vec!["effort ?".into()],
         price: None,
+        effort: None,
+        tags: Vec::new(),
         dim: false,
         header: false,
     }];
