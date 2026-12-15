@@ -92,9 +92,33 @@ See [terminal views](terminal-ui.md#optional-workspace-and-work-panel) for size 
 and the cost of holding finished output in memory.
 
 With a local gateway, run `talaria --bg "Review the latest changes"` from a shell
-to start a background session. Add `--worktree` for a separate checkout. Files
-shared through `.worktreeinclude` may remain linked to the main checkout, so
-review changes before using them.
+to start a background session. Add `--worktree` for a separate checkout.
+
+Run `talaria -w` to open an interactive session in a new git worktree instead: a
+second checkout under `.worktrees/` in the main checkout, on a new branch
+`talaria/<name>` cut from freshly fetched `origin`. `--name <slug>` names it;
+without a name it is `talaria-work`, then `talaria-work-2`. The command takes no
+prompt, and `-w` cannot be combined with `-c`, `--resume`, `-p`, `--remote` or
+`--cwd`. Talaria opens the session only once Hermes confirms that it works in
+the worktree, and then a notice names the worktree's folder and branch. If
+Hermes reports another folder, or none, Talaria sends nothing you typed, closes
+the empty session, removes the worktree and exits with status 1.
+When you quit, Talaria prints after the resume hint what the worktree holds
+(uncommitted changes and untracked files, and commits its base does not have)
+and the command that removes it, `git worktree remove <path>`. git refuses that
+command while the worktree has uncommitted changes, and it leaves the branch in
+place. Talaria never removes a worktree a session opened in. It removes the one
+it just made only when no session can be using it: the session was never asked
+for, Hermes refused it, or the session Hermes did not confirm was closed again.
+When the launch ends before Hermes has answered (a quit, a signal or a dropped
+connection), Hermes may have created a session in the worktree, so Talaria
+keeps it and prints the command that removes it.
+
+A worktree is not a sandbox. A file listed in `.worktreeinclude` is copied into
+the worktree, but a folder listed there is shared with the main checkout by a
+link, so changes an agent makes inside it reach the main checkout at once. This
+holds for background and interactive sessions alike. Review changes before
+using them.
 
 In the composer, press the [fleet view shortcut](keybindings.md#composer-keys)
 or enter `/fleet` to list live sessions. You can peek at a session, answer a

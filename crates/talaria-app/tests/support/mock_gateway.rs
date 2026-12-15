@@ -2678,6 +2678,9 @@ struct SessionSide {
     refused_efforts: Vec<String>,
     /// The folders of a gateway on another machine; `None` accepts every `cwd`.
     gateway_folders: Option<Vec<String>>,
+    /// What `session.create` reports as the session's folder in place of the `cwd` it was
+    /// sent; `None` reports that `cwd`.
+    reported_create_cwd: Option<Option<String>>,
     /// A `session.create` parameter name to omit from `runtime.describe`.
     describe_without: Option<String>,
     /// `normal`, `refuse`, or `drop` for `config.set`.
@@ -2801,6 +2804,7 @@ impl SessionSide {
             receipts: HashMap::new(),
             refused_efforts: Vec::new(),
             gateway_folders: None,
+            reported_create_cwd: None,
             describe_without: None,
             config_set_mode: "normal".to_owned(),
             suppress_reply: false,
@@ -4656,6 +4660,15 @@ fn handle_create(state: &mut State, params: &Value) -> Result<Value, String> {
         snapshot["stored_session_id"] = json!(format!("stored-{number}"));
     }
     snapshot["info"]["cwd"] = cwd;
+    match &state.sess.reported_create_cwd {
+        Some(Some(folder)) => snapshot["info"]["cwd"] = json!(folder),
+        Some(None) => {
+            if let Some(info) = snapshot["info"].as_object_mut() {
+                info.remove("cwd");
+            }
+        }
+        None => {}
+    }
     snapshot["info"]["profile_id"] = json!(state.sess.profile_id);
     for key in ["model", "provider"] {
         if let Some(value) = params.get(key).filter(|value| value.is_string()) {
@@ -5398,6 +5411,12 @@ impl MockGateway {
     pub fn serve_folders(&self, folders: &[&str]) {
         lock(&self.shared).sess.gateway_folders =
             Some(folders.iter().map(|folder| (*folder).to_owned()).collect());
+    }
+
+    /// Answer `session.create` as a gateway that does not work in the folder it was sent:
+    /// the new session's snapshot names `folder` instead, or no folder for `None`.
+    pub fn report_create_cwd(&self, folder: Option<&str>) {
+        lock(&self.shared).sess.reported_create_cwd = Some(folder.map(str::to_owned));
     }
 
     /// `session.create` requests whose `reasoning` is one of these words are refused.

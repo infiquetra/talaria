@@ -13,7 +13,7 @@ talaria remote login work
 talaria --remote work --profile fixture
 ```
 
-`talaria --remote` opens an interactive session. It refuses `--print` (`-p`), `--bg`, `--worktree` (`-w`), and `--name`. The process prints `talaria: --remote opens an interactive session; print and background commands are not supported` and exits 2. The same check refuses a worktree and a name. That printed sentence does not name those two flags.
+`talaria --remote` opens an interactive session. It refuses `--print` (`-p`), `--bg`, `--worktree` (`-w`), and `--name`. For `--print` and `--bg` the process prints `talaria: --remote opens an interactive session; print and background commands are not supported` and exits 2. The same check refuses `--name` beside them, and that printed sentence does not name it. `--worktree` without `--bg` or `--print` is refused by name, because the worktree is made on this machine: the process prints `talaria: talaria --worktree makes its worktree on this machine; it cannot be combined with --remote.` and exits 2.
 
 You can also pair a remote gateway and record it as `[hermes] default_remote` with `talaria setup` (use `talaria setup --paste` or `--no-browser` when signing in without a local browser). When `default_remote` is set in `~/.talaria/config.toml`, bare `talaria` attaches to that remote and `talaria doctor` checks it without touching local Hermes; pass `--remote <name>` to target a different remote, or pass `--profile <name>` or set `HERMES_HOME` to override back to local Hermes. Local-only commands (`-p`, `--bg`, `--worktree`, and `talaria workflow`) exit 2 naming `default_remote` unless an explicit local override is given.
 

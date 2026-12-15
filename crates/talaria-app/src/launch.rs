@@ -4,7 +4,9 @@ use std::path::{Path, PathBuf};
 
 use hermes_contract::schemas::RuntimeDescribeResult;
 
+use crate::failure::LaunchFailure;
 pub use crate::models::apply_saved_default;
+use crate::worktree::TreeState;
 
 pub const RESUME_HISTORY_CELLS: usize = 50;
 pub const MAX_HELD_PROMPTS: usize = 10;
@@ -404,6 +406,143 @@ pub(crate) fn resume_hint(session_id: &str, profile: &str) -> String {
     resume_lines(resume_command(session_id, profile, None))
 }
 
+/// A folder, branch or ref as prose shows it: every character the terminal would act on or
+/// hide is written as a visible stand-in, so a repository's own names cannot restyle a line.
+fn shown(text: &str) -> String {
+    talaria_core::text::sanitize(text).into_owned()
+}
+
+/// The first notice of a session that `talaria -w` opened in a worktree it made.
+#[must_use]
+pub fn worktree_notice(path: &Path, branch: &str) -> String {
+    format!(
+        "This session works in the new worktree {} on branch {}. Folders listed in \
+         .worktreeinclude are shared with the main checkout, so changes inside them reach it.",
+        shown(&path.to_string_lossy()),
+        shown(branch),
+    )
+}
+
+/// The notice a `talaria -w` launch shows from its first frame, before any session exists:
+/// only what is being opened. [`worktree_notice`] follows once the gateway has confirmed it.
+#[must_use]
+pub fn worktree_opening_notice(path: &Path, branch: &str) -> String {
+    format!(
+        "Opening a session in the new worktree {} on branch {}. Waiting for Hermes to \
+         confirm the folder.",
+        shown(&path.to_string_lossy()),
+        shown(branch),
+    )
+}
+
+/// The refusal for a session Hermes did not put in the worktree made for it. `reported` is
+/// the folder the session's snapshot named, when it named one, and `closed` says whether the
+/// unused session was closed again. It is the interactive launch's failure, so it exits 1.
+#[must_use]
+pub fn worktree_folder_refusal(reported: Option<&str>, closed: bool) -> LaunchFailure {
+    let reported = match reported.filter(|cwd| !cwd.is_empty()) {
+        Some(cwd) => format!("it reported {}", shown(cwd)),
+        None => "it reported no folder".to_owned(),
+    };
+    let session = if closed {
+        "the empty session was closed"
+    } else {
+        "the empty session could not be closed"
+    };
+    LaunchFailure {
+        what: format!(
+            "Hermes did not confirm that the session works in the new worktree ({reported}), \
+             so the session was not opened."
+        ),
+        next_step: format!("Check that the profile's terminal runs on this machine; {session}."),
+        exit_code: 1,
+    }
+}
+
+/// `git worktree remove <path>` as the end of a sentence: on its own line when the folder
+/// is one shell word, as in [`resume_command`], and described when it cannot be printed.
+fn remove_tree_lines(path: &Path) -> String {
+    // A folder that is not valid text would be printed as a different one.
+    match path.to_str().and_then(shell_word) {
+        Some(word) => format!("Remove it with:\n  git worktree remove {word}\n"),
+        None => "Remove it with git worktree remove; its folder cannot be printed as a \
+                 command.\n"
+            .to_owned(),
+    }
+}
+
+/// The lines for a worktree that was kept although the loop never saw a session open in
+/// it, because one may be using it: the launch ended before the gateway's answer settled
+/// whether a session exists, or (`session_unclosed`) a session that was not confirmed in the
+/// worktree could not be closed. Talaria removes a worktree only when no session can be
+/// using it, so this one is left for the person to remove.
+#[must_use]
+pub fn worktree_kept_hint(path: &Path, session_unclosed: bool) -> String {
+    let folder = shown(&path.to_string_lossy());
+    let why = if session_unclosed {
+        format!(
+            "The session Hermes created could not be closed, so the new worktree {folder} was \
+             kept."
+        )
+    } else {
+        format!(
+            "Hermes may have created a session in the new worktree {folder}, so the worktree \
+             was kept."
+        )
+    };
+    format!("{why} {}", remove_tree_lines(path))
+}
+
+/// The lines printed after a quit for the worktree `talaria -w` made: where it is, what it
+/// holds beyond its base, and the command that removes it. Talaria never removes a tree a
+/// session opened in; a tree that is already gone is not mentioned.
+///
+/// The folder is one shell word in the command, as in [`resume_command`]; a folder that
+/// cannot be printed that way leaves the command out.
+#[must_use]
+pub fn worktree_exit_hint(path: &Path, base_ref: &str, state: TreeState) -> String {
+    let base = match shown(base_ref) {
+        base if base.is_empty() => "its base".to_owned(),
+        base => base,
+    };
+    let commits = |ahead: u64| match ahead {
+        0 => None,
+        1 => Some(format!("1 commit that {base} does not have")),
+        count => Some(format!("{count} commits that {base} does not have")),
+    };
+    let holds = match state {
+        TreeState::Gone => return String::new(),
+        TreeState::Unknown => "was kept; Talaria could not check it for changes".to_owned(),
+        TreeState::Clean => {
+            format!("has no uncommitted changes and no commits that {base} does not have")
+        }
+        TreeState::Changed { uncommitted, ahead } => match (uncommitted, commits(ahead)) {
+            (true, Some(commits)) => format!("has uncommitted changes and {commits}"),
+            (true, None) => "has uncommitted changes".to_owned(),
+            (false, Some(commits)) => format!("has {commits}"),
+            (false, None) => {
+                format!("has no uncommitted changes and no commits that {base} does not have")
+            }
+        },
+    };
+    let folder = shown(&path.to_string_lossy());
+    format!("Worktree {folder} {holds}. {}", remove_tree_lines(path))
+}
+
+/// The line for a worktree no session opened in, after the roll-back: `kept` is why the
+/// roll-back left it standing, and `None` means it was removed.
+#[must_use]
+pub fn worktree_unused_line(path: &Path, kept: Option<&str>) -> String {
+    let folder = shown(&path.to_string_lossy());
+    match kept {
+        Some(reason) => format!(
+            "No session started. The new worktree {folder} was kept: {}.\n",
+            shown(reason)
+        ),
+        None => format!("No session started, so the new worktree {folder} was removed.\n"),
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct ListRow {
     pub session_id: String,
@@ -539,8 +678,10 @@ mod tests {
         Belongs, Choice, Launch, ListRow, RemoteTarget, SessionRequest, StartMode, UsageError,
         belongs, belongs_remote, exit_hint, format_rows, merge_rows, new_launch_id, new_request_id,
         parse_choice, plan, plan_remote, remote_cwd, remote_exit_hint, resume_command,
-        workspace_key,
+        workspace_key, worktree_exit_hint, worktree_folder_refusal, worktree_kept_hint,
+        worktree_notice, worktree_opening_notice, worktree_unused_line,
     };
+    use crate::worktree::TreeState;
     use hermes_contract::schemas::{RuntimeDescribeResult, SessionCreateDescriptor};
 
     fn describe(parameters: &[&str], sources: &[&str]) -> RuntimeDescribeResult {
@@ -657,6 +798,289 @@ mod tests {
                 ]
             );
         }
+    }
+
+    /// Whether any character the terminal would act on or hide survives in `text`. A line
+    /// break is expected only where the hint itself ends a line.
+    fn carries_unsafe(text: &str) -> bool {
+        text.chars()
+            .any(|c| c != '\n' && (c.is_control() || talaria_core::text::is_neutralized(c)))
+    }
+
+    #[test]
+    fn worktree_exit_hint_names_the_folder_its_state_and_the_command() {
+        let tree = Path::new("/work/proj/.worktrees/talaria-fix");
+        let command = "  git worktree remove /work/proj/.worktrees/talaria-fix";
+        let cases = [
+            (
+                TreeState::Clean,
+                "has no uncommitted changes and no commits that origin/main does not have",
+            ),
+            (
+                TreeState::Changed {
+                    uncommitted: true,
+                    ahead: 0,
+                },
+                "has uncommitted changes",
+            ),
+            (
+                TreeState::Changed {
+                    uncommitted: false,
+                    ahead: 1,
+                },
+                "has 1 commit that origin/main does not have",
+            ),
+            (
+                TreeState::Changed {
+                    uncommitted: true,
+                    ahead: 3,
+                },
+                "has uncommitted changes and 3 commits that origin/main does not have",
+            ),
+            (
+                TreeState::Unknown,
+                "was kept; Talaria could not check it for changes",
+            ),
+        ];
+        for (state, holds) in cases {
+            let hint = worktree_exit_hint(tree, "origin/main", state);
+            let first =
+                format!("Worktree /work/proj/.worktrees/talaria-fix {holds}. Remove it with:");
+            assert_eq!(
+                hint.lines().collect::<Vec<_>>(),
+                [first.as_str(), command],
+                "{state:?}"
+            );
+            assert!(hint.ends_with('\n'), "{state:?}");
+            // The hint names the command and never the flag that discards work.
+            assert!(!hint.contains("--force"), "{state:?}");
+        }
+        // A folder that is already gone has nothing to remove.
+        assert_eq!(worktree_exit_hint(tree, "origin/main", TreeState::Gone), "");
+        // Without a base name the count still reads as a sentence.
+        assert!(
+            worktree_exit_hint(
+                tree,
+                "",
+                TreeState::Changed {
+                    uncommitted: false,
+                    ahead: 2
+                }
+            )
+            .contains("has 2 commits that its base does not have."),
+        );
+    }
+
+    #[test]
+    fn worktree_exit_hint_quotes_the_folder_for_the_shell() {
+        for (folder, word) in [
+            (
+                "/work/my proj/.worktrees/talaria-fix",
+                "'/work/my proj/.worktrees/talaria-fix'",
+            ),
+            (
+                "/work/$(touch x)/.worktrees/talaria-fix",
+                "'/work/$(touch x)/.worktrees/talaria-fix'",
+            ),
+            (
+                "/work/a;b`c`/.worktrees/talaria-fix",
+                "'/work/a;b`c`/.worktrees/talaria-fix'",
+            ),
+            (
+                "/work/it's/.worktrees/talaria-fix",
+                r"'/work/it'\''s/.worktrees/talaria-fix'",
+            ),
+        ] {
+            let hint = worktree_exit_hint(Path::new(folder), "origin/main", TreeState::Clean);
+            assert_eq!(
+                hint.lines().last(),
+                Some(format!("  git worktree remove {word}").as_str()),
+                "{folder}"
+            );
+            assert_eq!(hint.lines().count(), 2, "{folder}");
+        }
+    }
+
+    #[test]
+    fn worktree_exit_hint_shows_unsafe_characters_and_prints_no_command_for_them() {
+        // An escape sequence, a line break that would forge a second line, a carriage return,
+        // a right-to-left override and an invisible isolate, in the folder and in the base.
+        for unsafe_part in [
+            "a\u{1b}[31mb",
+            "a\nResume this session with:",
+            "a\rb",
+            "a\u{202e}b",
+            "a\u{2066}b",
+            "a\u{7}b",
+        ] {
+            let folder = format!("/work/{unsafe_part}/.worktrees/talaria-fix");
+            let state = TreeState::Changed {
+                uncommitted: true,
+                ahead: 2,
+            };
+            let hint = worktree_exit_hint(Path::new(&folder), unsafe_part, state);
+            assert!(!carries_unsafe(&hint), "{unsafe_part:?}: {hint:?}");
+            assert_eq!(hint.lines().count(), 1, "{unsafe_part:?}: {hint:?}");
+            assert!(
+                hint.ends_with(
+                    "Remove it with git worktree remove; its folder cannot be printed as a \
+                     command.\n"
+                ),
+                "{unsafe_part:?}: {hint:?}"
+            );
+            assert!(hint.starts_with("Worktree /work/a"), "{hint:?}");
+        }
+        // A folder the shell would read as a flag is not printed as a command either.
+        let flag = worktree_exit_hint(Path::new("-rf"), "origin/main", TreeState::Clean);
+        assert_eq!(flag.lines().count(), 1, "{flag:?}");
+        assert!(!flag.contains("git worktree remove -rf"), "{flag:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn worktree_exit_hint_prints_no_command_for_a_folder_that_is_not_text() {
+        use std::os::unix::ffi::OsStrExt;
+        let folder = Path::new(std::ffi::OsStr::from_bytes(
+            b"/work/\xff/.worktrees/talaria-fix",
+        ));
+        let hint = worktree_exit_hint(folder, "origin/main", TreeState::Clean);
+        assert_eq!(hint.lines().count(), 1, "{hint:?}");
+        assert!(hint.contains("cannot be printed as a command"), "{hint:?}");
+    }
+
+    #[test]
+    fn worktree_notices_name_the_tree_without_unsafe_characters() {
+        let notice = worktree_notice(
+            Path::new("/work/proj/.worktrees/talaria-fix"),
+            "talaria/fix",
+        );
+        assert_eq!(
+            notice,
+            "This session works in the new worktree /work/proj/.worktrees/talaria-fix on \
+             branch talaria/fix. Folders listed in .worktreeinclude are shared with the main \
+             checkout, so changes inside them reach it."
+        );
+        let hostile = worktree_notice(
+            Path::new("/work/a\u{1b}]0;title\u{7}b\n/.worktrees/talaria-fix"),
+            "talaria/\u{202e}fix",
+        );
+        assert!(
+            !carries_unsafe(&hostile) && !hostile.contains('\n'),
+            "{hostile:?}"
+        );
+
+        // Before the gateway confirms the folder, the notice claims nothing about a session.
+        let opening = worktree_opening_notice(
+            Path::new("/work/proj/.worktrees/talaria-fix"),
+            "talaria/fix",
+        );
+        assert_eq!(
+            opening,
+            "Opening a session in the new worktree /work/proj/.worktrees/talaria-fix on \
+             branch talaria/fix. Waiting for Hermes to confirm the folder."
+        );
+        let hostile = worktree_opening_notice(
+            Path::new("/work/a\u{1b}]0;title\u{7}b\n/.worktrees/talaria-fix"),
+            "talaria/\u{202e}fix",
+        );
+        assert!(
+            !carries_unsafe(&hostile) && !hostile.contains('\n'),
+            "{hostile:?}"
+        );
+    }
+
+    #[test]
+    fn worktree_folder_refusal_says_what_hermes_reported_and_exits_1() {
+        let elsewhere = worktree_folder_refusal(Some("/elsewhere"), true);
+        assert_eq!(
+            elsewhere.what,
+            "Hermes did not confirm that the session works in the new worktree (it reported \
+             /elsewhere), so the session was not opened."
+        );
+        assert_eq!(
+            elsewhere.next_step,
+            "Check that the profile's terminal runs on this machine; the empty session was \
+             closed."
+        );
+        assert_eq!(elsewhere.exit_code, 1);
+        for missing in [None, Some("")] {
+            let refusal = worktree_folder_refusal(missing, false);
+            assert_eq!(
+                refusal.what,
+                "Hermes did not confirm that the session works in the new worktree (it \
+                 reported no folder), so the session was not opened."
+            );
+            assert_eq!(
+                refusal.next_step,
+                "Check that the profile's terminal runs on this machine; the empty session \
+                 could not be closed."
+            );
+            assert_eq!(refusal.exit_code, 1);
+        }
+        let hostile = worktree_folder_refusal(Some("/else\u{1b}[2Jwhere\n\u{202e}"), true);
+        assert!(
+            !carries_unsafe(&hostile.what) && !hostile.what.contains('\n'),
+            "{:?}",
+            hostile.what
+        );
+    }
+
+    #[test]
+    fn worktree_kept_hint_names_the_tree_and_the_command_that_removes_it() {
+        let tree = Path::new("/work/proj/.worktrees/talaria-fix");
+        assert_eq!(
+            worktree_kept_hint(tree, false),
+            "Hermes may have created a session in the new worktree \
+             /work/proj/.worktrees/talaria-fix, so the worktree was kept. Remove it with:\n  \
+             git worktree remove /work/proj/.worktrees/talaria-fix\n"
+        );
+        assert_eq!(
+            worktree_kept_hint(tree, true),
+            "The session Hermes created could not be closed, so the new worktree \
+             /work/proj/.worktrees/talaria-fix was kept. Remove it with:\n  git worktree \
+             remove /work/proj/.worktrees/talaria-fix\n"
+        );
+        // A folder the shell would split is quoted as one word.
+        let spaced = worktree_kept_hint(Path::new("/work/my proj/.worktrees/talaria-fix"), false);
+        assert!(
+            spaced.ends_with("\n  git worktree remove '/work/my proj/.worktrees/talaria-fix'\n"),
+            "{spaced:?}"
+        );
+        // One that cannot be shown as typed gets no command to copy.
+        let hostile = worktree_kept_hint(
+            Path::new("/work/a\u{1b}[31m\n\u{202e}/.worktrees/talaria-fix"),
+            false,
+        );
+        assert!(!carries_unsafe(&hostile), "{hostile:?}");
+        assert_eq!(hostile.lines().count(), 1, "{hostile:?}");
+        assert!(
+            hostile.ends_with(
+                "Remove it with git worktree remove; its folder cannot be printed as a \
+                 command.\n"
+            ),
+            "{hostile:?}"
+        );
+    }
+
+    #[test]
+    fn worktree_unused_line_says_whether_the_tree_went() {
+        let tree = Path::new("/work/proj/.worktrees/talaria-fix");
+        assert_eq!(
+            worktree_unused_line(tree, None),
+            "No session started, so the new worktree /work/proj/.worktrees/talaria-fix was \
+             removed.\n"
+        );
+        assert_eq!(
+            worktree_unused_line(tree, Some("it has commits beyond its base")),
+            "No session started. The new worktree /work/proj/.worktrees/talaria-fix was kept: \
+             it has commits beyond its base.\n"
+        );
+        let hostile = worktree_unused_line(
+            Path::new("/work/a\u{1b}[31m\n/.worktrees/talaria-fix"),
+            Some("git said \u{1b}[2J\nno"),
+        );
+        assert!(!carries_unsafe(&hostile), "{hostile:?}");
+        assert_eq!(hostile.lines().count(), 1, "{hostile:?}");
     }
 
     fn remote(cwd: Option<&str>) -> RemoteTarget {

@@ -144,6 +144,15 @@ fn dispatch(
     {
         Ok(mut cli) => {
             if cli.remote.is_some() {
+                // An interactive worktree launch is refused by name; with `--bg` or `-p` the
+                // remote launch's own refusal of print and background commands answers.
+                if cli.worktree && !cli.bg && !cli.print {
+                    eprint!(
+                        "talaria: {}\nNext step: Run talaria --help.\n",
+                        talaria_cli::args::WORKTREE_WITH_REMOTE
+                    );
+                    return ExitCode::from(2);
+                }
                 return talaria_cli::remote::attach(cli);
             }
             if let Err(error) = talaria_cli::args::validate_print_options(&cli) {
@@ -188,7 +197,7 @@ fn dispatch(
                 TargetResolution::Remote(remote_name) => {
                     if cli.print || cli.bg || cli.worktree || cli.name.is_some() {
                         eprintln!(
-                            "talaria: [hermes] default_remote is set to \"{remote_name}\", and print or background commands require a local Hermes gateway.\nNext step: pass --profile <name> or set HERMES_HOME to use a local gateway, or change default_remote with talaria setup."
+                            "talaria: [hermes] default_remote is set to \"{remote_name}\", and print, background and worktree commands require a local Hermes gateway.\nNext step: pass --profile <name> or set HERMES_HOME to use a local gateway, or change default_remote with talaria setup."
                         );
                         return ExitCode::from(2);
                     }
@@ -244,11 +253,16 @@ fn dispatch(
                     }
                 }
             }
-            if cli.bg || cli.worktree || cli.name.is_some() {
+            if cli.bg {
                 return ExitCode::from(talaria_cli::bg::run_bg(&cli, started));
             }
             if cli.print {
                 return ExitCode::from(talaria_cli::print::run_print(&cli, started));
+            }
+            // The options check above leaves `--worktree` without `--bg` or `-p` as an
+            // interactive launch, and `--name` only beside `--worktree`.
+            if cli.worktree {
+                return talaria_cli::bg::run_in_worktree(cli);
             }
             let hivecode = cli.hivecode;
             match cli.into_launch() {

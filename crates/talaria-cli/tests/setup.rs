@@ -380,6 +380,7 @@ fn missing_target_never_opens_a_wizard_for_automated_callers() {
         (&["-p", "ping"], false),
         (&["--bg", "ping"], false),
         (&["--bg", "--worktree", "ping"], false),
+        (&["--worktree"], false),
         (&["--no-ensure"], false),
         (&["--bench-replay", "missing-fixture"], false),
         (&[], true),
@@ -460,6 +461,7 @@ fn default_remote_routes_bare_launch_and_doctor_and_rejects_local_only_modes() {
         &["-p", "ping"][..],
         &["--bg", "ping"],
         &["--bg", "--worktree", "ping"],
+        &["--worktree"],
         &["workflow", "list"],
     ] {
         let result = support::captured(f.command(args), WAIT);
@@ -1052,7 +1054,12 @@ fn missing_target_automation_json_output_and_usage_validation() {
     );
 
     // Usage errors must exit 2 (with empty stdout) even when no Hermes target exists.
-    for args in [&["--worktree"][..], &["-p", "--bg", "ping"][..]] {
+    for args in [
+        &["--worktree", "-c"][..],
+        &["--worktree", "-p", "ping"],
+        &["--name", "fix"],
+        &["-p", "--bg", "ping"],
+    ] {
         let res = support::captured(f.command(args), WAIT);
         assert_eq!(res.status.code(), Some(2), "{args:?}: {}", text(&res));
         assert!(
@@ -1061,6 +1068,23 @@ fn missing_target_automation_json_output_and_usage_validation() {
             String::from_utf8_lossy(&res.stdout)
         );
     }
+
+    // `--worktree` alone is an interactive launch, so with no Hermes target it fails as one
+    // does: exit 1 and the setup hint, with nothing on standard output and no tree made.
+    let tree_res = support::captured(f.command(&["--worktree"]), WAIT);
+    assert_eq!(tree_res.status.code(), Some(1), "{}", text(&tree_res));
+    assert!(tree_res.stdout.is_empty(), "{}", text(&tree_res));
+    assert_eq!(
+        text(&tree_res).matches("talaria setup").count(),
+        1,
+        "{}",
+        text(&tree_res)
+    );
+    assert!(
+        !text(&tree_res).contains("needs --bg"),
+        "{}",
+        text(&tree_res)
+    );
 }
 
 #[test]
