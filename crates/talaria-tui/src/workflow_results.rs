@@ -9,15 +9,16 @@
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
-use ratatui::text::Span;
+use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Clear, Widget};
 use talaria_app::app::{
-    ResultsApply, ResultsCompare, ResultsKey, ResultsRow, WorkflowResults, short_commit,
+    ResultsApply, ResultsCompare, ResultsDiff, ResultsKey, ResultsRow, WorkflowResults,
+    short_commit,
 };
 use talaria_workflow::worktree::{ApplyMode, ApplyPlan, BranchWork};
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::diff_view::{DiffRenderOptions, diff_lines};
+use crate::diff_view::{DiffRenderOptions, DiffTints, diff_lines_tinted};
 use crate::history::sanitize;
 use crate::keys::{Key, KeyCode, KeyKind};
 use crate::tool_cell::ToolTheme;
@@ -26,10 +27,13 @@ use crate::workflow_view::{WorkflowTheme, clean, put, workflow_block};
 /// The keys of the screen and what each does, as the keybinding document lists them. They
 /// are fixed: only the key that opens the screen is in the key map.
 pub const KEYS: &[(&str, &str)] = &[
-    ("Up, Down", "Move the selection, or scroll the diff."),
+    (
+        "Up, Down",
+        "Move the selection, or scroll the diff one row.",
+    ),
     (
         "Page Up, Page Down",
-        "Move ten rows, or scroll the diff ten rows.",
+        "Move ten rows, or scroll the diff one page.",
     ),
     (
         "Space",
@@ -41,13 +45,17 @@ pub const KEYS: &[(&str, &str)] = &[
     ),
     (
         "Enter",
-        "Open the review on the selected worktree's folder. Not offered for a saved branch or when the folder is gone.",
+        "Open a read-only review of the selected worktree's folder. Not offered for a saved branch or when the folder is gone.",
     ),
     (
         "A",
         "Ask to apply the selected branch to the checkout the run was started from.",
     ),
-    ("Y", "On the card that asks: apply."),
+    (
+        "Y",
+        "On the card that asks: apply. Taken only while the window shows the whole card.",
+    ),
+    ("N", "On the card that asks: cancel. Nothing is applied."),
     ("R", "Read the rows again."),
     ("Esc", "Close the card, the diff or the screen."),
 ];
@@ -58,6 +66,10 @@ const CARD_WIDTH: u16 = 76;
 const NOTICE_ROWS: usize = 3;
 /// How far a row's second line and its warnings are indented.
 const INDENT: u16 = 6;
+/// The columns the card gives the label of a value.
+const LABEL_COLUMNS: usize = 6;
+/// The fewest columns the card that asks gives a value: a whole commit id on one row.
+const VALUE_COLUMNS: usize = 40;
 
 /// What a key means on the screen as it is now. A card takes every key while it is up, then
 /// the diff, then the list.
@@ -73,6 +85,10 @@ pub fn key_input(key: Key, results: &WorkflowResults) -> Option<ResultsKey> {
         return match card {
             // Only Y says yes: Enter is the list's review key and must not apply by habit.
             ResultsApply::Confirm { .. } if letter == Some('y') => Some(ResultsKey::Confirm),
+            // N is the other answer, and it also stops a question that is still being read.
+            ResultsApply::Confirm { .. } | ResultsApply::Planning(_) if letter == Some('n') => {
+                Some(ResultsKey::Close)
+            }
             // Nothing interrupts git while it applies.
             ResultsApply::Applying(_) => None,
             _ if key.code == KeyCode::Esc => Some(ResultsKey::Close),
@@ -100,21 +116,82 @@ pub fn key_input(key: Key, results: &WorkflowResults) -> Option<ResultsKey> {
     }
 }
 
-/// What a key means on the screen drawn in `area`. It is [`key_input`], except that Y is
-/// not a yes to a card the window was too small to show whole.
+/// What a key means on the screen drawn in `area`: [`key_input`], then [`route`].
 pub fn route_key(key: Key, results: &WorkflowResults, area: Rect) -> Option<ResultsKey> {
-    key_input(key, results).filter(|key| {
-        *key != ResultsKey::Confirm || card_whole(Block::bordered().inner(area), results)
-    })
+    key_input(key, results).and_then(|key| route(key, results, area))
+}
+
+/// What `key` means on the screen drawn in `area`. Two keys depend on what the window
+/// shows. Y is not a yes to a card that is not on screen whole. And while a diff is open,
+/// the keys that move it become the row to scroll to, counted in rows as they are drawn: a
+/// long line takes several, and the last page is the end.
+pub fn route(key: ResultsKey, results: &WorkflowResults, area: Rect) -> Option<ResultsKey> {
+    let inner = Block::bordered().inner(area);
+    if key == ResultsKey::Confirm {
+        return (card_fit(inner, results) == CardFit::Whole).then_some(key);
+    }
+    let Some(compare) = results.compare.as_ref().filter(|_| results.apply.is_none()) else {
+        return Some(key);
+    };
+    let rows = compare_room(inner, results);
+    let total = match &compare.diff {
+        Some(Ok(loaded)) => {
+            compare_lines(compare, loaded, inner.width, &ToolTheme::default(), 0..0).len()
+        }
+        _ => 0,
+    };
+    let last = total.saturating_sub(rows);
+    let at = compare.scroll.min(last);
+    // A page keeps one row of the page before it in view.
+    let page = rows.saturating_sub(1).max(1);
+    let to = match key {
+        ResultsKey::Up => at.saturating_sub(1),
+        ResultsKey::Down => (at + 1).min(last),
+        ResultsKey::PageUp => at.saturating_sub(page),
+        ResultsKey::PageDown => (at + page).min(last),
+        other => return Some(other),
+    };
+    Some(ResultsKey::Scroll(to))
+}
+
+/// The notice's rows as drawn, and the rows left for the list or the diff between the
+/// run's line at the top and the notice and the footer at the bottom.
+fn body_room(inner: Rect, results: &WorkflowResults) -> (Vec<String>, usize) {
+    let mut notice = results
+        .notice
+        .as_deref()
+        .map(|text| wrap(text, usize::from(inner.width)))
+        .unwrap_or_default();
+    let room = usize::from(inner.height.saturating_sub(2));
+    notice.truncate(NOTICE_ROWS.min(room));
+    let body = room - notice.len();
+    (notice, body)
+}
+
+/// The rows the diff of a comparison has on screen: the body without the line that names
+/// the two commits.
+fn compare_room(inner: Rect, results: &WorkflowResults) -> usize {
+    body_room(inner, results).1.saturating_sub(1)
+}
+
+/// Whether the card that is up can be answered with Y.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CardFit {
+    /// Every line of the card is on screen, uncut, and every value is shown as it is.
+    Whole,
+    /// The window is too short or too narrow for the card.
+    TooSmall,
+    /// A value of the plan cannot be shown exactly, at any size.
+    Inexact,
 }
 
 /// Where the card for an apply goes inside the screen's frame, with its title and lines,
-/// and whether every line of it fits there.
+/// and whether all of it is there to be read.
 struct Card {
     area: Rect,
     title: &'static str,
     lines: Vec<(String, bool)>,
-    whole: bool,
+    fit: CardFit,
 }
 
 fn card_place(inner: Rect, card: &ResultsApply) -> Option<Card> {
@@ -130,8 +207,28 @@ fn card_place(inner: Rect, card: &ResultsApply) -> Option<Card> {
     if width < 8 || inner.height < 3 {
         return None;
     }
-    let (title, lines) = card_lines(card, usize::from(width - 4));
+    let text = usize::from(width - 4);
+    let (title, lines, exact) = card_lines(card, text, true);
     let wanted = u16::try_from(lines.len() + 2).unwrap_or(u16::MAX);
+    // Every row is there, none is cut at the right, and a card that asks has a value
+    // column wide enough that a commit id is never broken.
+    let asks = matches!(card, ResultsApply::Confirm { .. });
+    let uncut = lines
+        .iter()
+        .all(|(row, _)| Span::raw(row.as_str()).width() <= text);
+    let fit = if !exact {
+        CardFit::Inexact
+    } else if wanted <= inner.height && uncut && (!asks || text >= LABEL_COLUMNS + VALUE_COLUMNS) {
+        CardFit::Whole
+    } else {
+        CardFit::TooSmall
+    };
+    // A card that cannot be answered with Y does not name the key.
+    let lines = if asks && fit != CardFit::Whole {
+        card_lines(card, text, false).1
+    } else {
+        lines
+    };
     let height = wanted.min(inner.height);
     Some(Card {
         area: Rect::new(
@@ -142,34 +239,88 @@ fn card_place(inner: Rect, card: &ResultsApply) -> Option<Card> {
         ),
         title,
         lines,
-        whole: wanted <= inner.height,
+        fit,
     })
 }
 
-/// Whether the card that is up, if one is, is on screen whole.
-fn card_whole(inner: Rect, results: &WorkflowResults) -> bool {
-    results
-        .apply
-        .as_ref()
-        .is_none_or(|card| card_place(inner, card).is_some_and(|card| card.whole))
+/// Whether the card that is up, if one is, is on screen whole. With no room for a card at
+/// all it is too small.
+fn card_fit(inner: Rect, results: &WorkflowResults) -> CardFit {
+    match &results.apply {
+        None => CardFit::Whole,
+        Some(card) => card_place(inner, card).map_or(CardFit::TooSmall, |card| card.fit),
+    }
+}
+
+/// `value` as rows no wider than `width` that show every character of it, in order, and
+/// nothing else: the rows joined are the value. A row never starts or ends with a space,
+/// which could not be seen there, so a run of spaces stays together inside a row.
+///
+/// `None` when the value cannot be shown that way: it holds something the screen does not
+/// draw as it is (a control character, a character with no width, or anything the
+/// sanitizer changes), it starts or ends with a space, or it does not fit.
+fn exact_rows(value: &str, width: usize) -> Option<Vec<String>> {
+    let blank = |piece: &str| piece.chars().all(char::is_whitespace);
+    let pieces: Vec<&str> = value.graphemes(true).collect();
+    let (first, last) = (pieces.first()?, pieces.last()?);
+    if blank(first)
+        || blank(last)
+        || sanitize(value) != value
+        || value.chars().any(char::is_control)
+        || pieces.iter().any(|piece| Span::raw(*piece).width() == 0)
+    {
+        return None;
+    }
+    let mut rows = Vec::new();
+    let mut start = 0;
+    while start < pieces.len() {
+        let (mut end, mut used) = (start, 0);
+        while end < pieces.len() && used + Span::raw(pieces[end]).width() <= width {
+            used += Span::raw(pieces[end]).width();
+            end += 1;
+        }
+        if end == start {
+            return None;
+        }
+        if end < pieces.len() {
+            while end > start + 1 && (blank(pieces[end - 1]) || blank(pieces[end])) {
+                end -= 1;
+            }
+            if blank(pieces[end - 1]) || blank(pieces[end]) {
+                return None;
+            }
+        }
+        rows.push(pieces[start..end].concat());
+        start = end;
+    }
+    Some(rows)
 }
 
 /// `text` as rows no wider than `width`: broken at spaces where it can be, and inside a word
-/// only when the word alone is wider than a row. Nothing is left out, so a command or a
-/// commit id can be read whole across its rows.
+/// only when the word alone is wider than a row. No word is left out, so a command or a
+/// commit id can be read whole across its rows, and a run of spaces inside a row is kept
+/// as it is. The spaces at a break are not drawn.
 fn wrap(text: &str, width: usize) -> Vec<String> {
     let width = width.max(1);
-    let flat = text.replace(['\r', '\n', '\t'], " ");
+    let flat = text.replace("\r\n", " ").replace(['\r', '\n', '\t'], " ");
     let text = sanitize(&flat);
     let mut rows: Vec<String> = Vec::new();
     let mut row = String::new();
     let mut used = 0;
-    for word in text.split(' ').filter(|word| !word.is_empty()) {
+    // The spaces since the last word: one for the split, and one for each empty piece.
+    let mut gap = 0;
+    for word in text.split(' ') {
+        if word.is_empty() {
+            gap += 1;
+            continue;
+        }
+        let spaces = gap + 1;
+        gap = 0;
         let wide = Span::raw(word).width();
-        if used > 0 && used + 1 + wide <= width {
-            row.push(' ');
+        if used > 0 && used + spaces + wide <= width {
+            row.extend(std::iter::repeat_n(' ', spaces));
             row.push_str(word);
-            used += 1 + wide;
+            used += spaces + wide;
             continue;
         }
         if used > 0 {
@@ -329,15 +480,39 @@ fn list_lines(results: &WorkflowResults, width: u16, theme: &WorkflowTheme) -> V
     lines
 }
 
-/// The hints for what is in front, joined so that they fit `width` when they can. `whole`
-/// is whether the card that is up could be drawn whole.
-fn footer(results: &WorkflowResults, width: u16, whole: bool) -> String {
+/// The hints for what is in front, joined so that they fit `width` when they can. `fit` is
+/// whether the card that is up can be answered.
+fn footer(results: &WorkflowResults, width: u16, fit: CardFit) -> String {
+    let fits = |text: &str| Span::raw(text).width() <= usize::from(width);
+    // The longest wording that fits, or the shortest when none does.
+    let first_fit = |wordings: &[&str]| -> String {
+        wordings
+            .iter()
+            .find(|text| fits(text))
+            .or(wordings.last())
+            .map(|text| (*text).to_owned())
+            .unwrap_or_default()
+    };
     let hints: Vec<&str> = match (&results.apply, &results.compare) {
-        (Some(ResultsApply::Confirm { .. }), _) if !whole => {
-            vec!["Window too small to apply", "Esc cancel"]
+        (Some(ResultsApply::Confirm { .. }), _) => {
+            return first_fit(match fit {
+                CardFit::Whole => &["Y apply \u{b7} N or Esc cancel", "Y apply  Esc cancel"],
+                CardFit::TooSmall => &[
+                    "Window too small to apply \u{b7} N or Esc cancel",
+                    "Window too small to apply \u{b7} Esc cancel",
+                    "Too small to apply \u{b7} Esc cancel",
+                    "Esc cancel",
+                    "Esc",
+                ],
+                CardFit::Inexact => &[
+                    "A value cannot be shown exactly, so Y does not apply \u{b7} N or Esc cancel",
+                    "Cannot be shown exactly \u{b7} Esc cancel",
+                    "Esc cancel",
+                    "Esc",
+                ],
+            });
         }
-        (Some(ResultsApply::Confirm { .. }), _) => vec!["Y apply", "Esc cancel"],
-        (Some(ResultsApply::Planning(_)), _) => vec!["Esc cancel"],
+        (Some(ResultsApply::Planning(_)), _) => vec!["N or Esc cancel"],
         (Some(ResultsApply::Applying(_)), _) => vec!["Applying\u{2026}"],
         (Some(ResultsApply::Refused(_) | ResultsApply::Applied(_)), _) => vec!["Esc close"],
         (None, Some(_)) => vec!["\u{2191}\u{2193} scroll", "PgUp PgDn page", "Esc back"],
@@ -349,7 +524,6 @@ fn footer(results: &WorkflowResults, width: u16, whole: bool) -> String {
             "Esc close",
         ],
     };
-    let fits = |text: &str| Span::raw(text).width() <= usize::from(width);
     if results.apply.is_none() && results.compare.is_none() {
         // With room, the keys that move and reload are named too.
         let mut all = vec!["\u{2191}\u{2193} select"];
@@ -371,36 +545,50 @@ fn footer(results: &WorkflowResults, width: u16, whole: bool) -> String {
     }
 }
 
-/// A labelled value of the card, wrapped under its own start.
-fn field(label: &str, value: &str, width: usize) -> Vec<String> {
-    let pad = 6;
-    wrap(value, width.saturating_sub(pad))
-        .into_iter()
+/// The rows of a value under its label: the label on the first row, the same columns of
+/// space on the others.
+fn labelled(label: &str, rows: Vec<String>) -> Vec<String> {
+    rows.into_iter()
         .enumerate()
-        .map(|(n, piece)| format!("{:<pad$}{piece}", if n == 0 { label } else { "" }))
+        .map(|(n, piece)| format!("{:<LABEL_COLUMNS$}{piece}", if n == 0 { label } else { "" }))
         .collect()
 }
 
-/// The title and lines of the card for where an apply stands. The flag marks a warning.
-fn card_lines(card: &ResultsApply, width: usize) -> (&'static str, Vec<(String, bool)>) {
+/// The title and lines of the card for where an apply stands, and whether every value of
+/// the plan is shown exactly. The flag on a line marks a warning. `offer` is whether the
+/// card that asks names Y.
+fn card_lines(
+    card: &ResultsApply,
+    width: usize,
+    offer: bool,
+) -> (&'static str, Vec<(String, bool)>, bool) {
     let plain = |rows: Vec<String>| rows.into_iter().map(|row| (row, false)).collect::<Vec<_>>();
+    let warned = |rows: Vec<String>| rows.into_iter().map(|row| (row, true)).collect::<Vec<_>>();
     match card {
         ResultsApply::Planning(_) => (
             "Apply",
             vec![
                 ("Reading the checkout\u{2026}".to_owned(), false),
                 (String::new(), false),
-                ("Esc cancel".to_owned(), false),
+                ("N or Esc cancel".to_owned(), false),
             ],
+            true,
         ),
         ResultsApply::Confirm { plan, drift } => {
-            let mut lines = plan_lines(plan, width);
+            let (mut lines, exact) = plan_lines(plan, width);
+            if !exact {
+                lines.push((String::new(), false));
+                lines.extend(warned(wrap(
+                    "! A value above cannot be shown exactly as it is: it holds a character the screen does not draw, or a space at its start or end. Talaria does not apply what it cannot show. Use git in a shell.",
+                    width,
+                )));
+            }
             if let Some(drift) = drift {
                 lines.push((String::new(), false));
                 let warning = format!(
                     "! The {drift}. What is applied is the branch above at the commit above, not what the folder holds."
                 );
-                lines.extend(wrap(&warning, width).into_iter().map(|row| (row, true)));
+                lines.extend(warned(wrap(&warning, width)));
             }
             lines.push((String::new(), false));
             lines.extend(plain(wrap(
@@ -408,20 +596,22 @@ fn card_lines(card: &ResultsApply, width: usize) -> (&'static str, Vec<(String, 
                 width,
             )));
             lines.push((String::new(), false));
-            lines.push(("Y apply \u{b7} Esc cancel".to_owned(), false));
-            ("Apply to your checkout?", lines)
+            let keys = if offer && exact {
+                "Y apply \u{b7} N or Esc cancel"
+            } else {
+                "N or Esc cancel"
+            };
+            lines.push((keys.to_owned(), false));
+            ("Apply to your checkout?", lines, exact)
         }
         ResultsApply::Applying(plan) => {
-            let mut lines = plan_lines(plan, width);
+            let (mut lines, _) = plan_lines(plan, width);
             lines.push((String::new(), false));
             lines.push(("Applying\u{2026}".to_owned(), false));
-            ("Apply", lines)
+            ("Apply", lines, true)
         }
         ResultsApply::Refused(refused) => {
-            let mut lines: Vec<(String, bool)> = wrap(&refused.reason, width)
-                .into_iter()
-                .map(|row| (row, true))
-                .collect();
+            let mut lines = warned(wrap(&refused.reason, width));
             if let Some(manual) = &refused.manual {
                 lines.push((String::new(), false));
                 lines.push(("To apply it by hand:".to_owned(), false));
@@ -429,7 +619,7 @@ fn card_lines(card: &ResultsApply, width: usize) -> (&'static str, Vec<(String, 
             }
             lines.push((String::new(), false));
             lines.push(("Esc close".to_owned(), false));
-            ("Nothing was applied", lines)
+            ("Nothing was applied", lines, true)
         }
         ResultsApply::Applied(applied) => {
             let plan = &applied.plan;
@@ -448,19 +638,17 @@ fn card_lines(card: &ResultsApply, width: usize) -> (&'static str, Vec<(String, 
             )));
             lines.push((String::new(), false));
             lines.push(("Esc close".to_owned(), false));
-            ("Applied", lines)
+            ("Applied", lines, true)
         }
     }
 }
 
-/// What a plan would do: the branch and commit it takes, where it puts them, and how.
-fn plan_lines(plan: &ApplyPlan, width: usize) -> Vec<(String, bool)> {
-    let onto = format!(
-        "{} in {} (now at {})",
-        plan.target_branch,
-        plan.target_root.to_string_lossy(),
-        short_commit(&plan.target_head)
-    );
+/// What a plan would do: the branch and commit it takes, the branch and folder it puts
+/// them in, and how. The second value is whether the branch, the commit, the target branch
+/// and the folder are each shown exactly: every character, in order, with every space.
+fn plan_lines(plan: &ApplyPlan, width: usize) -> (Vec<(String, bool)>, bool) {
+    let room = width.saturating_sub(LABEL_COLUMNS);
+    let folder = plan.target_root.to_string_lossy();
     let how = match plan.mode {
         ApplyMode::FastForward => format!(
             "fast-forward: {} moves forward {}. No commit is made.",
@@ -477,16 +665,92 @@ fn plan_lines(plan: &ApplyPlan, width: usize) -> Vec<(String, bool)> {
             plan.target_branch
         ),
     };
-    [
-        ("From", plan.source_branch.as_str()),
-        ("At", plan.source_commit.as_str()),
-        ("Onto", onto.as_str()),
-        ("How", how.as_str()),
+    let mut exact = true;
+    // A value that cannot be shown exactly is still drawn, as nearly as it can be.
+    let mut as_it_is = |value: &str| {
+        exact_rows(value, room).unwrap_or_else(|| {
+            exact = false;
+            wrap(value, room)
+        })
+    };
+    let from = as_it_is(&plan.source_branch);
+    let at = as_it_is(&plan.source_commit);
+    let mut onto = as_it_is(&plan.target_branch);
+    let now = format!("(now at {})", short_commit(&plan.target_head));
+    // Where the target is now goes beside its name when there is room, else below it.
+    match onto.last_mut() {
+        Some(last) if Span::raw(last.as_str()).width() + 1 + now.len() <= room => {
+            last.push(' ');
+            last.push_str(&now);
+        }
+        _ => onto.push(now),
+    }
+    let within = as_it_is(&folder);
+    let lines = [
+        ("From", from),
+        ("At", at),
+        ("Onto", onto),
+        ("In", within),
+        ("How", wrap(&how, room)),
     ]
     .into_iter()
-    .flat_map(|(label, value)| field(label, value, width))
+    .flat_map(|(label, rows)| labelled(label, rows))
     .map(|row| (row, false))
-    .collect()
+    .collect();
+    (lines, exact)
+}
+
+/// Every row of a comparison's diff as it is drawn `width` columns wide: the file's name
+/// when the diff has one file, the diff with its long lines wrapped, then the notes and the
+/// line that says a diff was cut. Changed words are marked only in the rows `visible`
+/// names, so counting the rows of a long diff costs no comparing.
+fn compare_lines(
+    compare: &ResultsCompare,
+    loaded: &ResultsDiff,
+    width: u16,
+    theme: &ToolTheme,
+    visible: std::ops::Range<usize>,
+) -> Vec<Line<'static>> {
+    if loaded.model.files.is_empty() && loaded.model.notes.is_empty() {
+        return Vec::new();
+    }
+    let options = DiffRenderOptions {
+        width,
+        indent: 0,
+        max_rows: None,
+        theme: theme.clone(),
+        color: true,
+    };
+    // The diff names each file itself only when there is more than one.
+    let mut lines: Vec<Line<'static>> = match &loaded.model.files[..] {
+        [only] => vec![Line::styled(
+            clean(only.display_path().unwrap_or_default(), width),
+            options.theme.diff_file,
+        )],
+        _ => Vec::new(),
+    };
+    let before = lines.len();
+    let within = visible.start.saturating_sub(before)..visible.end.saturating_sub(before);
+    let (diffed, _) = diff_lines_tinted(&loaded.model, &options, DiffTints::default(), within);
+    lines.extend(diffed);
+    for note in &loaded.model.notes {
+        lines.push(Line::styled(clean(note, width), options.theme.diff_note));
+    }
+    if loaded.cut > 0 {
+        lines.push(Line::styled(
+            clean(
+                &format!(
+                    "Diff cut here; {} more. Run git diff {} {} in a shell for the rest.",
+                    count(loaded.cut, "line", "lines"),
+                    short_commit(&compare.from.tip),
+                    short_commit(&compare.to.tip)
+                ),
+                width,
+            ),
+            options.theme.diff_note,
+        ));
+    }
+    lines
 }
 
 /// Draws the workflow results screen.
@@ -547,20 +811,13 @@ impl ResultsView {
         put(
             inner,
             inner.height - 1,
-            &footer(results, inner.width, card_whole(inner, results)),
+            &footer(results, inner.width, card_fit(inner, results)),
             theme.muted,
             buf,
         );
         // The notice sits above the footer, and the body takes what is left between.
-        let notice = results
-            .notice
-            .as_deref()
-            .map(|text| wrap(text, usize::from(inner.width)))
-            .unwrap_or_default();
-        let room = usize::from(inner.height.saturating_sub(2));
-        let notice_rows = notice.len().min(NOTICE_ROWS).min(room);
-        let body_rows = room - notice_rows;
-        for (n, row) in notice.iter().take(notice_rows).enumerate() {
+        let (notice, body_rows) = body_room(inner, results);
+        for (n, row) in notice.iter().enumerate() {
             let y = 1 + body_rows + n;
             put(
                 inner,
@@ -696,46 +953,11 @@ impl ResultsView {
             Some(styles) if styles.color() => styles.diff_theme(diff.clone()),
             _ => diff.clone(),
         };
-        let options = DiffRenderOptions {
-            width: body.width,
-            indent: 0,
-            max_rows: Some(compare.scroll + rows),
-            theme: diff_theme,
-            color: true,
-        };
-        let (diffed, more) = diff_lines(&loaded.model, &options);
-        // The diff names each file itself only when there is more than one.
-        let mut lines: Vec<ratatui::text::Line<'static>> = match &loaded.model.files[..] {
-            [only] => vec![ratatui::text::Line::styled(
-                clean(only.display_path().unwrap_or_default(), body.width),
-                options.theme.diff_file,
-            )],
-            _ => Vec::new(),
-        };
-        lines.extend(diffed);
-        if more == 0 {
-            for note in &loaded.model.notes {
-                lines.push(ratatui::text::Line::styled(
-                    clean(note, body.width),
-                    options.theme.diff_note,
-                ));
-            }
-            if loaded.cut > 0 {
-                lines.push(ratatui::text::Line::styled(
-                    clean(
-                        &format!(
-                            "Diff cut here; {} more. Run git diff {} {} in a shell for the rest.",
-                            count(loaded.cut, "line", "lines"),
-                            short_commit(&compare.from.tip),
-                            short_commit(&compare.to.tip)
-                        ),
-                        body.width,
-                    ),
-                    options.theme.diff_note,
-                ));
-            }
-        }
-        for (y, line) in lines.iter().skip(compare.scroll).take(rows).enumerate() {
+        // The last page is the end: the offset is held there however far a key asked.
+        let total = compare_lines(compare, loaded, body.width, &diff_theme, 0..0).len();
+        let at = compare.scroll.min(total.saturating_sub(rows));
+        let lines = compare_lines(compare, loaded, body.width, &diff_theme, at..at + rows);
+        for (y, line) in lines.iter().skip(at).take(rows).enumerate() {
             let y = body.y + u16::try_from(y).unwrap_or(0);
             buf.set_line(body.x, y, line, body.width);
         }
@@ -787,6 +1009,10 @@ mod tests {
         assert_eq!(wrap("abcdefghij kl", 4), ["abcd", "efgh", "ij", "kl"]);
         assert_eq!(wrap("", 10), [""]);
         assert_eq!(wrap("a\r\nb\tc", 10), ["a b c"]);
+        // A run of spaces inside a row is kept, and the spaces at a break are not drawn.
+        assert_eq!(wrap("/a/my  dir here", 20), ["/a/my  dir here"]);
+        assert_eq!(wrap("/a/my  dir here", 6), ["/a/my", "dir", "here"]);
+        assert_eq!(wrap("  lead and trail  ", 20), ["lead and trail"]);
         // Nothing is dropped: the rows joined are the text without its spaces.
         let command = "git -C /a/long/path cherry-pick ^1111111111 ^2222222222 3333333333";
         for width in [1, 5, 13, 40] {
@@ -815,6 +1041,7 @@ mod tests {
             mode: ApplyMode::CherryPick,
         };
         let text: String = plan_lines(&plan, 30)
+            .0
             .into_iter()
             .flat_map(|(row, _)| {
                 row.chars()
@@ -824,5 +1051,36 @@ mod tests {
             .collect();
         assert!(text.contains(&branch), "{text}");
         assert!(text.contains("1commitisreplayed"), "{text}");
+    }
+
+    #[test]
+    fn exact_rows_show_every_character_and_never_put_a_space_at_the_edge_of_a_row() {
+        assert_eq!(exact_rows("abc", 10), Some(vec!["abc".to_owned()]));
+        assert_eq!(
+            exact_rows("abcdefgh", 3),
+            Some(vec!["abc".to_owned(), "def".to_owned(), "gh".to_owned()])
+        );
+        // The break moves back so that the two spaces stay inside a row.
+        assert_eq!(
+            exact_rows("ab  cd", 4),
+            Some(vec!["a".to_owned(), "b  c".to_owned(), "d".to_owned()])
+        );
+        for (value, width) in [("ab  cd", 4), ("/srv/my  dir/x y", 7), ("ab cd ef gh", 4)] {
+            let rows = exact_rows(value, width).unwrap_or_else(|| panic!("{value:?} at {width}"));
+            assert_eq!(rows.concat(), value, "{width}");
+            for row in &rows {
+                assert!(Span::raw(row.as_str()).width() <= width, "{row:?}");
+                assert!(!row.starts_with(' ') && !row.ends_with(' '), "{row:?}");
+            }
+        }
+        // What cannot be shown as it is, is not shown as something else.
+        for value in ["", " a", "a ", "a\tb", "a\nb", "a\u{200b}b", "a\u{7}b"] {
+            assert_eq!(exact_rows(value, 20), None, "{value:?}");
+        }
+        // Spaces that cannot be kept inside a row: a run wider than one, or no two
+        // characters side by side to break between.
+        assert_eq!(exact_rows("a    b", 3), None);
+        assert_eq!(exact_rows("a b c d e f", 3), None);
+        assert_eq!(exact_rows("abc", 0), None);
     }
 }

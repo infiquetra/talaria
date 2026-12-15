@@ -181,7 +181,9 @@ The diff is between the two commit ids that were on screen when the rows were ma
 branch that moves afterwards does not change what is compared. Both commits must be on a
 branch of this run, and anything else is refused. Git's external diff programs and text
 conversion filters are not run. A diff longer than 20,000 lines is cut, and the screen says
-how many lines were left out.
+how many lines were left out. A line wider than the window is wrapped, and the diff scrolls
+by the rows it is drawn in: the arrow keys and the mouse wheel move one drawn row, and Page
+Up and Page Down move one page. The last page is the end.
 
 ### Reviewing a worktree
 
@@ -189,21 +191,50 @@ Enter opens Talaria's review screen on the selected worktree's folder. The folde
 admitted only when it is a real directory, not a symbolic link, directly inside the run's
 own `worktrees` folder, and Git lists it as a worktree of the repository the run was
 started from. The run's `worktrees` folder is itself refused when it resolves to anywhere
-outside the run's folder. Every later operation of the review checks the folder again.
+outside the run's folder. Every later read of the review checks the folder again.
 
-The review can stage, unstage, discard and commit in that worktree, which is how
-uncommitted work becomes something that can be applied. It does not push and does not open
-a pull request from there: both keys are refused with a message that names the temporary
-branch. Push from your own checkout after applying.
+This review is read-only. It lists the uncommitted changes and the branch's changes and
+shows their diffs, and it takes the keys that move, show a diff, change the scope, read
+again and close. It does not stage, unstage, discard or commit, it does not push, and it
+does not open a pull request: each of those keys is refused with a message, and the last
+line of the screen names only the keys that work. The refusal is made three times over.
+The key is not passed to the review, an action that reaches the app some other way is
+answered as refused, and the part that would run Git refuses it again before any process
+starts. No Git command that changes the folder, its index, its branches or a remote is run
+from this screen.
+
+The review is also local. While it is open Talaria does not run `gh`: it asks for no
+sign-in status, no repository details and no pull-request status, and it opens no browser.
+Refreshes of pull-request labels that fall due wait until the review is closed.
+
+The answer to a lookup opens a review only on the screen that asked for it. Each opening of
+the results screen has a number, and each request for a review has one too. An answer that
+arrives after you closed the screen, opened another run's results, opened the same run
+again or pressed another key is dropped.
+
+Uncommitted work in a worktree is not something an apply takes. Commit it in that folder
+with Git in a shell, or apply the branch that holds the saved copy of it, when the run made
+one. Push from your own checkout after applying.
 
 ### Applying a branch to your checkout
 
 A asks to apply the selected branch to the checkout the run was started from. Nothing
 happens until you press Y on a card that names the branch, the full commit id, the branch
 your checkout is on, the folder of that checkout and how the commits would arrive. Enter
-does not confirm, and Esc applies nothing. Y is accepted only while the whole card is on
-screen: in a window too small to show all of it, the screen says so and waits for a larger
-window or Esc.
+does not confirm. N and Esc cancel, and nothing is applied.
+
+Y is accepted only while the whole card is on screen. That means every row of the card is
+in the window, no row is cut at the right, and the window is at least 52 columns wide, so
+that the full commit id is on one row. In a window that is too short or too narrow, the
+card and the last line of the screen say so, Y is not named, and the screen waits for a
+larger window, N or Esc.
+
+The branch, the commit id, your branch and the folder are shown exactly: every character,
+in order, with every space. A name longer than a row is broken across rows with nothing
+left out, and never next to a space, so two spaces in a folder's name are two spaces on the
+card. A value that cannot be shown that way is one that holds a character the screen does
+not draw, or that starts or ends with a space. The card then says so and Y does not apply.
+Use Git in a shell for that checkout.
 
 Only the branch's own commits are applied: the ones made after the commit its worktree
 started from. They arrive in one of two ways.
@@ -216,7 +247,10 @@ started from. They arrive in one of two ways.
 Talaria refuses, before it changes anything, when:
 
 - your checkout has any uncommitted change, including an untracked file;
-- a merge, cherry-pick, revert, rebase or bisect is unfinished there;
+- a file or folder that Git does not track in your checkout is in the way of a path the
+  commits write (see below);
+- a merge, cherry-pick, revert, rebase or bisect is unfinished there, including a
+  cherry-pick or revert of several commits that you have partly finished by hand;
 - no branch is checked out there;
 - your branch already holds the commit, or the branch has no commit of its own to bring;
 - the branch has moved since the row was shown;
@@ -226,12 +260,30 @@ Talaria refuses, before it changes anything, when:
   program, since an agent could have written that program.
 
 The selected row is also turned down, before the checkout is read, when its folder has
-uncommitted changes. Those would be left behind, so commit them in the review first.
+uncommitted changes. Those would be left behind, so commit them in that folder with Git
+first.
+
+Git does not list an ignored file as a change, and it overwrites one without a warning when
+a commit puts a tracked file at the same path. So a checkout that reads as clean can still
+lose a file. Before it applies anything, Talaria lists every path the commits write: for a
+fast-forward, the paths that differ between your commit and the branch's; for a
+cherry-pick, the paths each replayed commit touches, including a file that one commit adds
+and a later one removes. It then looks at your checkout directly. The apply is refused,
+with nothing written, when one of those paths is there as a file or link that Git does not
+track, when a folder holding an untracked or ignored file is where a commit puts a file, or
+when an untracked file is where a commit needs a folder. The refusal names the path and
+gives no command to run by hand, because that command would overwrite the file. Move the
+file out of the way and apply again. An ignored file that no commit writes to is left
+alone and stops nothing. A cherry-pick is also run with Git's detection of renamed folders
+turned off, so that it writes only the paths that were checked.
 
 When a commit does not apply cleanly, Talaria aborts the cherry-pick and checks that your
 checkout is at the commit it was at, with no changes and nothing unfinished, before it
-reports the refusal. A refusal that you can get past by hand shows the exact Git command to
-run in your checkout.
+reports the refusal. It aborts only a cherry-pick that this apply started: nothing was
+unfinished just before Git ran, and what stopped is replaying this branch's commits. A
+cherry-pick or revert of your own is refused before anything is touched and is never
+aborted, so you can still continue it. A refusal that you can get past by hand shows the
+exact Git command to run in your checkout.
 
 After you confirm, the checkout and the branch are read again, and the apply goes ahead
 only when they are exactly as the card said. Hooks do not run during an apply, and

@@ -33,6 +33,8 @@ pub struct ReviewService {
     pr: Arc<PrStatusService>,
     link: Option<LinkConfig>,
     state: Option<ReviewState>,
+    // What the open review may do in its folder.
+    access: git_ops::Access,
     // The one mutation slot of this process: the running action's name, shared by every
     // review opened meanwhile.
     busy: Arc<Mutex<Option<&'static str>>>,
@@ -57,6 +59,7 @@ impl ReviewService {
             pr,
             link: None,
             state: None,
+            access: git_ops::Access::Write,
             busy: Arc::new(Mutex::new(None)),
         }
     }
@@ -81,7 +84,23 @@ impl ReviewService {
     pub fn open(&mut self, target: ReviewTarget, now: f64) -> Vec<ReviewEffect> {
         let (state, effects) = ReviewState::open(target, now);
         self.state = Some(state);
+        self.access = git_ops::Access::Write;
         effects
+    }
+
+    /// Open a review that only reads its folder: it lists the changes and shows their
+    /// diffs. Every git action is answered as refused, and nothing asks GitHub, opens a
+    /// browser or drafts a message. A workflow run's worktree is reviewed this way.
+    pub fn open_read_only(&mut self, target: ReviewTarget, now: f64) -> Vec<ReviewEffect> {
+        let effects = self.open(target, now);
+        self.access = git_ops::Access::ReadOnly;
+        effects
+    }
+
+    /// Whether the open review only reads its folder.
+    #[must_use]
+    pub fn read_only(&self) -> bool {
+        self.state.is_some() && self.access == git_ops::Access::ReadOnly
     }
 
     /// Whether a review is open.
@@ -93,6 +112,7 @@ impl ReviewService {
     /// Close the review. A running action still finishes and reports.
     pub fn close(&mut self) {
         self.state = None;
+        self.access = git_ops::Access::Write;
     }
 
     /// The open review's state.
@@ -122,6 +142,32 @@ impl ReviewService {
         };
         let target = state.target().clone();
         let git = self.git.clone();
+        // A read-only review lists the changes and loads their diffs. Every git action is
+        // answered as refused here, before a task starts, and nothing else leaves the
+        // machine or the folder: no GitHub lookup, no browser and no draft.
+        let effect = match (self.access, effect) {
+            (git_ops::Access::ReadOnly, ReviewEffect::Run(action)) => {
+                send(
+                    &tx,
+                    ReviewInput::ActionDone {
+                        action,
+                        result: Err(git_ops::READ_ONLY.to_owned()),
+                    },
+                );
+                return;
+            }
+            // Only the two reads go on. A draft, a GitHub lookup, a browser, and anything a
+            // later change might add, stop here.
+            (git_ops::Access::ReadOnly, effect)
+                if !matches!(
+                    effect,
+                    ReviewEffect::List(_) | ReviewEffect::LoadDiff { .. }
+                ) =>
+            {
+                return;
+            }
+            (_, effect) => effect,
+        };
         match effect {
             ReviewEffect::List(scope) => {
                 tokio::spawn(async move {
@@ -149,7 +195,7 @@ impl ReviewService {
                     );
                 });
             }
-            ReviewEffect::Run(action) => self.run(action, target, tx),
+            ReviewEffect::Run(action) => self.run(action, target, self.access, tx),
             ReviewEffect::Draft { seq, avoid } => {
                 let link = self.link.clone();
                 tokio::spawn(async move {
@@ -177,7 +223,7 @@ impl ReviewService {
     }
 
     /// One mutation: refused at once while another runs anywhere in this process.
-    fn run(&self, action: GitAction, target: ReviewTarget, tx: AppSender) {
+    fn run(&self, action: GitAction, target: ReviewTarget, access: git_ops::Access, tx: AppSender) {
         let name = action_name(&action);
         {
             let mut busy = lock(&self.busy);
@@ -198,7 +244,7 @@ impl ReviewService {
         let pr = Arc::clone(&self.pr);
         let busy = Arc::clone(&self.busy);
         tokio::spawn(async move {
-            let mut result = git_ops::run_action(&git, &target, &action).await;
+            let mut result = git_ops::run_action_as(&git, &target, &action, access).await;
             // The push ran (and passed its guard) first; a refused or failed push stops here.
             if let (Ok(_), GitAction::CreatePr { base, branch }) = (&result, &action) {
                 result = gh

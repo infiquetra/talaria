@@ -11,7 +11,8 @@ use std::path::{Path, PathBuf};
 use git_fixture::{GitRepo, git_available};
 use serde_json::json;
 use talaria_app::app::{
-    AppMessage, ResultsApply, ResultsJob, ResultsKey, ResultsRequest, ReviewOrigin, WorkflowResults,
+    AppMessage, ResultsApply, ResultsJob, ResultsKey, ResultsOutcome, ResultsRequest,
+    WorkflowResults,
 };
 use talaria_app::review::locate::Located;
 use talaria_workflow::worktree::{ApplyMode, GitWorktrees, SAVED_SUFFIX, save_uncommitted};
@@ -605,6 +606,8 @@ async fn enter_opens_the_review_on_the_runs_own_worktree_and_nowhere_else() {
     };
     let ResultsJob::Review {
         run_dir,
+        generation,
+        request,
         source,
         folder,
         ..
@@ -613,16 +616,24 @@ async fn enter_opens_the_review_on_the_runs_own_worktree_and_nowhere_else() {
         panic!("a review job: {job:?}");
     };
     assert_eq!(folder, run.trees[0]);
-    let AppMessage::ReviewLocated {
-        located,
-        origin,
-        info,
-    } = job.clone().run().await
-    else {
-        panic!("the review job answers with a located folder");
+    assert_eq!(screen.awaiting_review, Some(request));
+    let AppMessage::WorkflowResults(outcome) = job.clone().run().await else {
+        panic!("the review job answers the results screen");
     };
-    assert_eq!(origin, ReviewOrigin::WorkflowResults);
-    assert!(info.is_none(), "no session is asked about a run's worktree");
+    let ResultsOutcome::Reviewed {
+        run_dir: answered_run,
+        generation: answered_generation,
+        request: answered_request,
+        located,
+    } = outcome.clone()
+    else {
+        panic!("a located folder: {outcome:?}");
+    };
+    assert_eq!(
+        (&answered_run, answered_generation, answered_request),
+        (&run_dir, generation, request),
+        "the answer names the run and the request that asked"
+    );
     let Located::Found(target) = located else {
         panic!("found: {located:?}");
     };
@@ -630,7 +641,27 @@ async fn enter_opens_the_review_on_the_runs_own_worktree_and_nowhere_else() {
         target.folder,
         std::fs::canonicalize(&run.trees[0]).expect("tree")
     );
-    assert_eq!((target.session, target.record), (None, None));
+    assert_eq!(
+        (target.session.clone(), target.record.clone()),
+        (None, None)
+    );
+
+    // The screen that asked takes the answer once and asks for the review on that folder.
+    assert_eq!(
+        screen.settle(outcome.clone()),
+        [ResultsRequest::Review(target)]
+    );
+    assert_eq!(screen.settle(outcome.clone()), []);
+    // A screen that did not ask takes nothing from it: another run's, or this run's
+    // opened again.
+    let mut other = WorkflowResults::open(run.git.path().join("runs").join("run-b"));
+    other.awaiting_review = Some(request);
+    assert_eq!(other.settle(outcome.clone()), []);
+    let mut again = run.screen().await;
+    again.generation = generation + 1;
+    let _ = again.key(ResultsKey::Review);
+    assert_eq!(again.settle(outcome), []);
+    assert_eq!(again.notice, None);
 
     // The same job pointed anywhere else finds nothing.
     for elsewhere in [
@@ -640,12 +671,15 @@ async fn enter_opens_the_review_on_the_runs_own_worktree_and_nowhere_else() {
     ] {
         let job = ResultsJob::Review {
             run_dir: run_dir.clone(),
+            generation,
+            request,
             source: source.clone(),
             folder: elsewhere.clone(),
             title: String::new(),
         };
-        let AppMessage::ReviewLocated { located, .. } = job.run().await else {
-            panic!("the review job answers with a located folder");
+        let AppMessage::WorkflowResults(ResultsOutcome::Reviewed { located, .. }) = job.run().await
+        else {
+            panic!("the review job answers the results screen");
         };
         assert!(
             matches!(&located, Located::NotFound(text) if text.contains("is not a worktree of this workflow run")),
@@ -653,4 +687,202 @@ async fn enter_opens_the_review_on_the_runs_own_worktree_and_nowhere_else() {
             elsewhere.display()
         );
     }
+}
+
+/// A `gh` that writes down each call and fails it.
+fn logging_gh(dir: &Path) -> (PathBuf, PathBuf) {
+    let stub = crate::gh_stub::write_arg_stub(dir, 0);
+    (stub.program, stub.log)
+}
+
+fn gh_calls(log: &Path) -> Vec<Vec<String>> {
+    crate::gh_stub::read_log(log)
+}
+
+/// One of the run's worktrees with a changed tracked file, a staged new file and an
+/// untracked file, and the review's target for it.
+async fn dirty_tree(run: &Run) -> (PathBuf, talaria_core::review::ReviewTarget) {
+    let tree = run.trees[0].clone();
+    run.commit(&tree, "tracked.txt", "committed\n");
+    std::fs::write(tree.join("tracked.txt"), "edited\n").expect("an edit");
+    std::fs::write(tree.join("staged.txt"), "staged\n").expect("a new file");
+    run.git.ok(&tree, &["add", "--", "staged.txt"]);
+    std::fs::write(tree.join("notes.txt"), "untracked\n").expect("an untracked file");
+    let git = talaria_app::worktree::GitRunner::from_env();
+    let admitted = talaria_app::review::locate::RunWorktrees::register(&run.dir, &run.git.repo)
+        .expect("the run's worktrees");
+    let located =
+        talaria_app::review::locate::locate_run_worktree(&git, &admitted, &tree, "agent".into())
+            .await;
+    let Located::Found(target) = located else {
+        panic!("found: {located:?}");
+    };
+    (tree, target)
+}
+
+/// Everything a write would change: the branch, the index and the three files.
+fn snapshot(run: &Run, tree: &Path) -> (String, String, Vec<Option<Vec<u8>>>) {
+    (
+        run.head(tree),
+        run.git.ok(
+            tree,
+            &["status", "--porcelain", "--untracked-files=all", "--branch"],
+        ),
+        ["tracked.txt", "staged.txt", "notes.txt"]
+            .iter()
+            .map(|name| std::fs::read(tree.join(name)).ok())
+            .collect(),
+    )
+}
+
+fn untracked(path: &str) -> talaria_core::review::ChangedFile {
+    talaria_core::review::ChangedFile {
+        path: path.to_owned(),
+        orig_path: None,
+        status: talaria_core::review::FileStatus::Untracked,
+        staged: false,
+        unstaged: true,
+        added: Some(1),
+        removed: Some(0),
+        is_dir: false,
+    }
+}
+
+/// Every action the review can ask git for.
+fn every_action(run: &Run) -> Vec<talaria_core::review::GitAction> {
+    use talaria_core::review::GitAction;
+    let mut edited = untracked("tracked.txt");
+    edited.status = talaria_core::review::FileStatus::Modified;
+    vec![
+        GitAction::Stage(Vec::new()),
+        GitAction::Stage(vec!["notes.txt".to_owned()]),
+        GitAction::Unstage(Vec::new()),
+        GitAction::Unstage(vec!["staged.txt".to_owned()]),
+        GitAction::Discard(untracked("notes.txt")),
+        GitAction::Discard(edited),
+        GitAction::Commit {
+            message: "a commit".to_owned(),
+            stage_all: true,
+        },
+        GitAction::Push,
+        GitAction::CreatePr {
+            base: "main".to_owned(),
+            branch: run.branch(0),
+        },
+    ]
+}
+
+fn review_service(gh: &Path) -> talaria_app::review::ReviewService {
+    use talaria_app::review::{GhRunner, PrStatusNotice, PrStatusService, ReviewService};
+    let pr = std::sync::Arc::new(PrStatusService::new(
+        GhRunner::with_binary(gh.to_path_buf()),
+        talaria_app::worktree::GitRunner::from_env(),
+        std::sync::Arc::new(std::time::Instant::now),
+        |_: PrStatusNotice| {},
+    ));
+    ReviewService::new(
+        talaria_app::worktree::GitRunner::from_env(),
+        GhRunner::with_binary(gh.to_path_buf()),
+        pr,
+    )
+}
+
+/// Run one effect and wait for the answer of a git action.
+async fn answered(
+    service: &talaria_app::review::ReviewService,
+    action: talaria_core::review::GitAction,
+) -> Result<String, String> {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    service.execute(talaria_core::review::ReviewEffect::Run(action), tx);
+    let done = tokio::time::timeout(std::time::Duration::from_secs(20), rx.recv())
+        .await
+        .expect("the action is answered");
+    let Some(AppMessage::Review(talaria_core::review::ReviewInput::ActionDone { result, .. })) =
+        done
+    else {
+        panic!("the action reports its result");
+    };
+    result
+}
+
+#[tokio::test]
+async fn the_review_of_a_runs_worktree_runs_no_git_action_and_changes_nothing() {
+    if skip_unless_git() {
+        return;
+    }
+    let run = Run::new(1);
+    let (tree, target) = dirty_tree(&run).await;
+    let (gh, log) = logging_gh(run.git.path());
+    let before = snapshot(&run, &tree);
+
+    let mut service = review_service(&gh);
+    let _ = service.open_read_only(target.clone(), 1.0);
+    assert!(service.read_only());
+    for action in every_action(&run) {
+        let result = answered(&service, action.clone()).await;
+        assert!(
+            matches!(&result, Err(text) if text.contains("read-only")),
+            "{action:?}: {result:?}"
+        );
+        assert_eq!(
+            snapshot(&run, &tree),
+            before,
+            "{action:?} changed the worktree"
+        );
+    }
+    // Nothing asks GitHub and nothing opens a browser either.
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    service.execute(talaria_core::review::ReviewEffect::RefreshPr, tx.clone());
+    service.execute(
+        talaria_core::review::ReviewEffect::OpenUrl("https://example.invalid/pull/7".to_owned()),
+        tx.clone(),
+    );
+    service.execute(
+        talaria_core::review::ReviewEffect::Draft {
+            seq: 1,
+            avoid: String::new(),
+        },
+        tx,
+    );
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert_eq!(gh_calls(&log), Vec::<Vec<String>>::new());
+    assert_eq!(snapshot(&run, &tree), before);
+
+    // The same service, opened the ordinary way on the same folder, does discard: the
+    // refusals above are the read-only review's and not the fixture's.
+    service.close();
+    let _ = service.open(target, 2.0);
+    assert!(!service.read_only());
+    let result = answered(
+        &service,
+        talaria_core::review::GitAction::Discard(untracked("notes.txt")),
+    )
+    .await;
+    assert!(result.is_ok(), "{result:?}");
+    assert!(!tree.join("notes.txt").exists());
+}
+
+#[tokio::test]
+async fn a_read_only_git_action_is_refused_before_git_runs() {
+    use talaria_app::review::git_ops::{Access, READ_ONLY, run_action_as};
+    if skip_unless_git() {
+        return;
+    }
+    let run = Run::new(1);
+    let (tree, target) = dirty_tree(&run).await;
+    let git = talaria_app::worktree::GitRunner::from_env();
+    let before = snapshot(&run, &tree);
+    for action in every_action(&run) {
+        let result = run_action_as(&git, &target, &action, Access::ReadOnly).await;
+        assert_eq!(result, Err(READ_ONLY.to_owned()), "{action:?}");
+        assert_eq!(
+            snapshot(&run, &tree),
+            before,
+            "{action:?} changed the worktree"
+        );
+    }
+    let discard = talaria_core::review::GitAction::Discard(untracked("notes.txt"));
+    let result = run_action_as(&git, &target, &discard, Access::Write).await;
+    assert!(result.is_ok(), "{result:?}");
+    assert!(!tree.join("notes.txt").exists());
 }

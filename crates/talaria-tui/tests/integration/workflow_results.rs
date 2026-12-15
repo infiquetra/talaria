@@ -549,6 +549,340 @@ fn y_applies_only_while_the_whole_card_is_on_screen() {
     );
 }
 
+/// The text inside the frame of the card that asks, row by row.
+fn card_text(lines: &[String]) -> Vec<String> {
+    let top = lines
+        .iter()
+        .position(|line| line.contains("\u{250c}Apply to your checkout?"))
+        .unwrap_or_else(|| panic!("no card:\n{}", lines.join("\n")));
+    let cells: Vec<char> = lines[top].chars().collect();
+    // The card's frame starts at the corner before its title and ends at the next one.
+    let left = cells.iter().rposition(|c| *c == '\u{250c}');
+    let right = cells.iter().rposition(|c| *c == '\u{2510}');
+    let (Some(left), Some(right)) = (left, right) else {
+        panic!("no card frame: {}", lines[top]);
+    };
+    lines[top + 1..]
+        .iter()
+        .take_while(|line| line.chars().nth(left) != Some('\u{2514}'))
+        .map(|line| line.chars().skip(left + 1).take(right - left - 1).collect())
+        .collect()
+}
+
+/// Whether everything an apply would do is on the painted screen: the whole branch name,
+/// the whole commit id, the target branch, the checkout's folder and how it is applied.
+fn plan_is_on_screen(lines: &[String], plan: &ApplyPlan) -> bool {
+    let text = squeezed(lines);
+    let how = match plan.mode {
+        ApplyMode::FastForward => "fast-forward",
+        ApplyMode::CherryPick => "cherry-pick",
+    };
+    text.contains(&plan.source_branch)
+        && text.contains(&plan.source_commit)
+        && text.contains(&plan.target_branch)
+        && text.contains(&squeeze(&plan.target_root.to_string_lossy()))
+        && text.contains(how)
+}
+
+#[test]
+fn y_is_a_yes_only_where_every_value_of_the_plan_is_on_screen() {
+    let y = key(KeyCode::Char('y'));
+    for mode in [ApplyMode::FastForward, ApplyMode::CherryPick] {
+        let plan = plan(mode, 2);
+        let screen = asked_to_apply(0, Ok(plan.clone()));
+        // A window 12 columns wide and 360 rows tall has the rows and not the columns.
+        let narrow = Rect::new(0, 0, 12, 360);
+        assert_eq!(
+            workflow_results::route_key(y, &screen, narrow),
+            None,
+            "{mode:?}: Y at 12 columns"
+        );
+        // Every width, with all the rows a card could want: wherever Y is taken as a yes,
+        // the painted screen shows the whole plan, and no row is cut.
+        let mut offered = 0;
+        for cols in 0..=130_u16 {
+            let rows = 360;
+            let taken = workflow_results::route_key(y, &screen, Rect::new(0, 0, cols, rows));
+            if cols == 0 {
+                assert_eq!(taken, None);
+                continue;
+            }
+            let lines = paint(&screen, cols, rows);
+            let all = lines.join("\n");
+            if taken == Some(ResultsKey::Confirm) {
+                offered += 1;
+                assert!(
+                    plan_is_on_screen(&lines, &plan),
+                    "{mode:?}, {cols} columns: Y is offered without the whole plan\n{all}"
+                );
+                assert!(all.contains("Y apply"), "{mode:?}, {cols} columns\n{all}");
+                assert!(
+                    all.contains(&plan.source_commit),
+                    "{mode:?}, {cols} columns: the commit id is on one row\n{all}"
+                );
+                for row in card_text(&lines) {
+                    assert!(
+                        !row.contains('\u{2026}'),
+                        "{mode:?}, {cols} columns: a row of the card is cut: {row:?}\n{all}"
+                    );
+                }
+            } else {
+                assert_eq!(taken, None);
+                assert!(!all.contains("Y apply"), "{mode:?}, {cols} columns\n{all}");
+                assert_eq!(
+                    workflow_results::route_key(
+                        key(KeyCode::Esc),
+                        &screen,
+                        Rect::new(0, 0, cols, rows)
+                    ),
+                    Some(ResultsKey::Close),
+                    "{mode:?}, {cols} columns: Esc still cancels"
+                );
+            }
+        }
+        assert!(
+            offered >= 70,
+            "{mode:?}: Y is offered at ordinary widths ({offered})"
+        );
+    }
+    // With rows to spare, 52 columns is the narrowest window that takes Y: the card then
+    // has 40 columns for a value, which is a whole commit id.
+    let screen = asked_to_apply(0, Ok(plan(ApplyMode::CherryPick, 2)));
+    assert_eq!(
+        workflow_results::route_key(y, &screen, Rect::new(0, 0, 51, 360)),
+        None
+    );
+    assert_eq!(
+        workflow_results::route_key(y, &screen, Rect::new(0, 0, 52, 360)),
+        Some(ResultsKey::Confirm)
+    );
+    // The footer says why Y does nothing, in as many words as fit.
+    let screen = asked_to_apply(0, Ok(plan(ApplyMode::FastForward, 2)));
+    let footer = |cols: u16| paint(&screen, cols, 60)[58].clone();
+    assert!(
+        footer(50).contains("Window too small to apply"),
+        "{}",
+        footer(50)
+    );
+    assert!(footer(50).contains("Esc cancel"), "{}", footer(50));
+    assert!(footer(12).contains("Esc"), "{}", footer(12));
+}
+
+/// The rows of one labelled value on the card at 80 columns, without the label's column.
+fn card_value(lines: &[String], label: &str, next: &str) -> Vec<String> {
+    let cell = |line: &str, from: usize, to: usize| -> String {
+        line.chars().skip(from).take(to - from).collect()
+    };
+    let start = lines
+        .iter()
+        .position(|line| cell(line, 4, 10).trim_end() == label)
+        .unwrap_or_else(|| panic!("no {label} row:\n{}", lines.join("\n")));
+    lines[start..]
+        .iter()
+        .take_while(|line| cell(line, 4, 10).trim_end() != next)
+        .map(|line| cell(line, 10, 76).trim_end().to_owned())
+        .collect()
+}
+
+#[test]
+fn a_checkout_path_is_shown_with_every_space_it_has() {
+    let y = key(KeyCode::Char('y'));
+    let area = Rect::new(0, 0, 80, 24);
+    // Two spaces inside a folder's name are two spaces on the card.
+    let mut spaced = plan(ApplyMode::FastForward, 2);
+    spaced.target_root = PathBuf::from("/srv/my  checkouts/tal aria");
+    let screen = asked_to_apply(0, Ok(spaced.clone()));
+    let lines = paint(&screen, 80, 24);
+    assert_eq!(
+        card_value(&lines, "In", "How"),
+        ["/srv/my  checkouts/tal aria"],
+        "{}",
+        lines.join("\n")
+    );
+    assert_eq!(
+        workflow_results::route_key(y, &screen, area),
+        Some(ResultsKey::Confirm)
+    );
+
+    // A path longer than a row is broken across rows with nothing left out, and never at
+    // a space, where a space at the edge of a row could not be seen.
+    let long = format!(
+        "/srv/{}  two  spaces/{} x/{}",
+        "a".repeat(58),
+        "b".repeat(60),
+        "c".repeat(30)
+    );
+    let mut wrapped = plan(ApplyMode::CherryPick, 2);
+    wrapped.target_root = PathBuf::from(&long);
+    let screen = asked_to_apply(0, Ok(wrapped));
+    let lines = paint(&screen, 80, 30);
+    let rows = card_value(&lines, "In", "How");
+    assert!(rows.len() >= 2, "{rows:?}");
+    assert_eq!(rows.concat(), long, "{}", lines.join("\n"));
+    for row in &rows {
+        assert!(!row.starts_with(' ') && !row.ends_with(' '), "{row:?}");
+    }
+    assert_eq!(
+        workflow_results::route_key(y, &screen, Rect::new(0, 0, 80, 30)),
+        Some(ResultsKey::Confirm)
+    );
+
+    // A path the card cannot show as it is: Y is not a yes, and the card says why.
+    for odd in [
+        "/srv/ends with a space ",
+        "/srv/has\ta tab",
+        "/srv/has\na line break",
+        "/srv/has\u{1b}[31m colour",
+        " /srv/starts with a space",
+    ] {
+        let mut plan = plan(ApplyMode::FastForward, 2);
+        plan.target_root = PathBuf::from(odd);
+        let screen = asked_to_apply(0, Ok(plan));
+        assert_eq!(
+            workflow_results::route_key(y, &screen, Rect::new(0, 0, 100, 40)),
+            None,
+            "{odd:?}"
+        );
+        let all = paint(&screen, 100, 40).join("\n");
+        assert!(all.contains("cannot be shown exactly"), "{odd:?}:\n{all}");
+        assert!(!all.contains("Y apply"), "{odd:?}:\n{all}");
+        assert!(!all.contains('\u{1b}'), "{odd:?}");
+    }
+}
+
+#[test]
+fn n_cancels_the_card_that_asks_and_enter_does_nothing() {
+    for letter in ['n', 'N'] {
+        let mut screen = asked_to_apply(0, Ok(plan(ApplyMode::FastForward, 2)));
+        // Enter is not an answer.
+        assert_eq!(
+            workflow_results::key_input(key(KeyCode::Enter), &screen),
+            None
+        );
+        assert_eq!(
+            workflow_results::key_input(key(KeyCode::Char(letter)), &screen),
+            Some(ResultsKey::Close),
+            "{letter}"
+        );
+        assert!(
+            press(&mut screen, KeyCode::Char(letter)).is_empty(),
+            "{letter}"
+        );
+        assert!(screen.apply.is_none(), "{letter}: the card is gone");
+        let all = paint(&screen, 80, 24).join("\n");
+        assert!(all.contains("Nothing was applied."), "{letter}:\n{all}");
+        assert!(
+            all.contains("A apply"),
+            "{letter}: the list has the keys again\n{all}"
+        );
+    }
+    // N also stops the question before it is asked, and the card and footer name the key.
+    let mut reading = screen(rows());
+    press(&mut reading, KeyCode::Char('a'));
+    assert!(matches!(reading.apply, Some(ResultsApply::Planning(_))));
+    press(&mut reading, KeyCode::Char('n'));
+    assert!(reading.apply.is_none());
+    let asking = asked_to_apply(0, Ok(plan(ApplyMode::FastForward, 2)));
+    let all = paint(&asking, 80, 24).join("\n");
+    assert!(all.contains("Y apply \u{b7} N or Esc cancel"), "{all}");
+    // N is not a key of a card that only reports, nor of git while it applies.
+    let done = asked_to_apply(
+        0,
+        Err(ApplyRefused {
+            reason: "no".to_owned(),
+            manual: None,
+        }),
+    );
+    assert_eq!(
+        workflow_results::key_input(key(KeyCode::Char('n')), &done),
+        None
+    );
+}
+
+/// A screen comparing two rows whose diff is one very long added line and then a second.
+fn comparing_a_long_line() -> WorkflowResults {
+    let mut screen = screen(rows());
+    press(&mut screen, KeyCode::Char(' '));
+    press(&mut screen, KeyCode::Down);
+    press(&mut screen, KeyCode::Down);
+    press(&mut screen, KeyCode::Char(' '));
+    press(&mut screen, KeyCode::Char('c'));
+    let patch = format!(
+        "diff --git a/big.txt b/big.txt\nnew file mode 100644\n--- /dev/null\n+++ b/big.txt\n@@ -0,0 +1,2 @@\n+{}\n+THE-SECOND-LINE\n",
+        "x".repeat(4000)
+    );
+    screen.settle(ResultsOutcome::Compared {
+        run_dir: run_dir(),
+        from: commit('1'),
+        to: commit('3'),
+        result: Ok(ResultsDiff {
+            model: talaria_core::diff::parse_diff(&patch),
+            cut: 0,
+        }),
+    });
+    screen
+}
+
+/// Press a key the way the screen drawn in a window of this size routes it.
+fn press_in(screen: &mut WorkflowResults, code: KeyCode, cols: u16, rows: u16) {
+    if let Some(key) = workflow_results::route_key(key(code), screen, Rect::new(0, 0, cols, rows)) {
+        let _ = screen.key(key);
+    }
+}
+
+#[test]
+fn a_line_after_a_very_long_one_is_reached_by_scrolling_at_60_80_and_120_columns() {
+    for cols in [60_u16, 80, 120] {
+        let rows = 24;
+        let shows = |screen: &WorkflowResults| {
+            paint(screen, cols, rows)
+                .join("\n")
+                .contains("THE-SECOND-LINE")
+        };
+        // Page Down gets there, in fewer presses than the long line has rows.
+        let mut screen = comparing_a_long_line();
+        assert!(
+            !shows(&screen),
+            "{cols}: the long line fills the first page"
+        );
+        let mut pages = 0;
+        while !shows(&screen) && pages < 30 {
+            press_in(&mut screen, KeyCode::PageDown, cols, rows);
+            pages += 1;
+        }
+        assert!(shows(&screen), "{cols}: not reached in {pages} pages");
+        assert!(pages >= 2, "{cols}: a page is a page ({pages})");
+        // The end is the end: more presses leave the last page as it is.
+        let end = paint(&screen, cols, rows);
+        for _ in 0..5 {
+            press_in(&mut screen, KeyCode::PageDown, cols, rows);
+            press_in(&mut screen, KeyCode::Down, cols, rows);
+        }
+        assert_eq!(paint(&screen, cols, rows), end, "{cols}");
+        // One Up moves one row at once, however many presses went past the end.
+        press_in(&mut screen, KeyCode::Up, cols, rows);
+        assert_ne!(paint(&screen, cols, rows), end, "{cols}");
+        // Page Up goes back to the top in the same number of pages.
+        for _ in 0..pages {
+            press_in(&mut screen, KeyCode::PageUp, cols, rows);
+        }
+        assert!(
+            paint(&screen, cols, rows).join("\n").contains("big.txt"),
+            "{cols}"
+        );
+        assert!(!shows(&screen), "{cols}");
+
+        // Down gets there one row at a time as well.
+        let mut screen = comparing_a_long_line();
+        let mut presses = 0;
+        while !shows(&screen) && presses < 200 {
+            press_in(&mut screen, KeyCode::Down, cols, rows);
+            presses += 1;
+        }
+        assert!(shows(&screen), "{cols}: not reached in {presses} rows");
+    }
+}
+
 #[test]
 fn esc_on_the_card_applies_nothing() {
     let mut screen = asked_to_apply(0, Ok(plan(ApplyMode::FastForward, 2)));

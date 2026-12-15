@@ -5471,7 +5471,15 @@ impl<W: io::Write> TuiScreen<W> {
                 MouseEventKind::ScrollDown => Some(ResultsKey::Down),
                 _ => None,
             };
-            return key.map(UserAction::WorkflowResults).into_iter().collect();
+            // The wheel moves what the arrow keys move: a row of the list, or of the diff
+            // as it is wrapped in this window.
+            let routed = view.workflow_results.zip(key).and_then(|(results, key)| {
+                talaria_tui::workflow_results::route(key, results, self.terminal.screen_area())
+            });
+            return routed
+                .map(UserAction::WorkflowResults)
+                .into_iter()
+                .collect();
         }
         if self.overlay == Overlay::WorkflowProgress {
             let progress = view.workflow_progress;
@@ -12186,6 +12194,104 @@ mod tests {
             rows.contains("Workflow results") && rows.contains("run-1"),
             "{rows}"
         );
+    }
+
+    #[test]
+    fn a_diff_in_the_results_scrolls_by_drawn_rows_from_the_keys_and_the_wheel() {
+        use crossterm::event::{MouseEvent, MouseEventKind};
+        use talaria_app::app::{
+            ResultsDiff, ResultsKey, ResultsOutcome, ResultsRow, Screen, WorkflowResults,
+        };
+        use talaria_workflow::progress::RunProgress;
+        use talaria_workflow::progress::live::ProgressState;
+        let state = opened_fixture(|snapshot| snapshot["running"] = json!(false));
+        let home = tempfile::tempdir().unwrap();
+        let mut screen = test_screen(Vec::new(), &home, KeyMap::defaults());
+        let now = Instant::now();
+        let run = std::path::PathBuf::from("/runs/run-1");
+        let commit = |digit: char| digit.to_string().repeat(40);
+        let row = |digit: char| ResultsRow {
+            saved: false,
+            agent: None,
+            call: format!("{digit}-0"),
+            branch: format!("talaria/wf/run-1/{digit}-0"),
+            tip: Some(commit(digit)),
+            work: None,
+            folder: run.join("worktrees").join(format!("{digit}-0")),
+            folder_exists: true,
+            changed_files: 0,
+            folder_branch: None,
+            folder_head: None,
+            problem: None,
+        };
+        // Two rows compared: one line far wider than the window, then a second line.
+        let mut results = WorkflowResults::open(run.clone());
+        let _ = results.settle(ResultsOutcome::Loaded {
+            run_dir: run.clone(),
+            result: Ok((std::path::PathBuf::from("/repo"), vec![row('a'), row('b')])),
+        });
+        for key in [
+            ResultsKey::Mark,
+            ResultsKey::Down,
+            ResultsKey::Mark,
+            ResultsKey::Compare,
+        ] {
+            let _ = results.key(key);
+        }
+        let patch = format!(
+            "diff --git a/big.txt b/big.txt\nnew file mode 100644\n--- /dev/null\n+++ b/big.txt\n@@ -0,0 +1,2 @@\n+{}\n+second\n",
+            "x".repeat(4000)
+        );
+        let _ = results.settle(ResultsOutcome::Compared {
+            run_dir: run,
+            from: commit('a'),
+            to: commit('b'),
+            result: Ok(ResultsDiff {
+                model: talaria_core::diff::parse_diff(&patch),
+                cut: 0,
+            }),
+        });
+        assert!(results.compare.as_ref().is_some_and(|c| c.diff.is_some()));
+
+        let progress = ProgressState::new(RunProgress::empty("sample".to_owned()));
+        let layout = talaria_core::layout::LayoutState {
+            mouse: true,
+            ..*state.view().layout
+        };
+        let mut view = state.view();
+        view.workflow_progress = Some(&progress);
+        view.workflow_results = Some(&results);
+        view.layout = &layout;
+        screen.draw(&view);
+        assert!(screen.overlay == super::Overlay::WorkflowProgress);
+
+        // A page is counted in rows as they are drawn: more than the file's two lines.
+        let key = super::ScreenInput::Terminal(crossterm::event::Event::Key(KeyEvent::new(
+            KeyCode::PageDown,
+            KeyModifiers::NONE,
+        )));
+        let paged = screen.input(key, &view, now);
+        let [UserAction::WorkflowResults(ResultsKey::Scroll(to))] = paged[..] else {
+            panic!("Page Down asks for a row to scroll to");
+        };
+        assert!(to > 2, "{to}");
+        // The wheel moves one drawn row, the way the arrow keys do.
+        let wheel = |kind| {
+            super::ScreenInput::Terminal(crossterm::event::Event::Mouse(MouseEvent {
+                kind,
+                column: 1,
+                row: 1,
+                modifiers: KeyModifiers::NONE,
+            }))
+        };
+        assert!(matches!(
+            screen.input(wheel(MouseEventKind::ScrollDown), &view, now)[..],
+            [UserAction::WorkflowResults(ResultsKey::Scroll(1))]
+        ));
+        assert!(matches!(
+            screen.input(wheel(MouseEventKind::ScrollUp), &view, now)[..],
+            [UserAction::WorkflowResults(ResultsKey::Scroll(0))]
+        ));
     }
 
     #[test]

@@ -988,6 +988,8 @@ pub struct AppState {
     pub workflow_results: Option<WorkflowResults>,
     /// Why the review of a workflow run's worktree refused the last key, until the next key.
     review_refusal: Option<String>,
+    /// How many times the workflow results screen has been opened in this process.
+    results_opened: u64,
     /// The open session, when it belongs to a workflow agent.
     pub(crate) workflow_agent: Option<crate::workflow_agent::WorkflowAgentSession>,
     /// Stored ids of workflow agent sessions the person has been warned about.
@@ -1660,6 +1662,7 @@ impl AppState {
             workflow_views: crate::workflow_progress::ProgressViews::default(),
             workflow_results: None,
             review_refusal: None,
+            results_opened: 0,
             workflow_agent: None,
             workflow_agent_warned: HashSet::new(),
             workflow_origin: None,
@@ -1867,6 +1870,12 @@ impl AppState {
                 .map(|mut view| {
                     if let Some(text) = &self.review_refusal {
                         view.notice = Some(std::borrow::Cow::Borrowed(text.as_str()));
+                    }
+                    // A read-only review names only the keys it takes.
+                    if self.review_origin == Some(ReviewOrigin::WorkflowResults)
+                        && let Some(keys) = results_review_footer(view.focus, view.scope)
+                    {
+                        view.footer = std::borrow::Cow::Borrowed(keys);
                     }
                     view
                 }),
@@ -5298,7 +5307,13 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
             info,
         } => {
             redraw = false;
-            review_located(state, located, origin, info)
+            // The results screen's lookups answer as its own outcomes, matched to the run
+            // and the request that asked. Nothing else opens a review as one of them.
+            if origin == ReviewOrigin::WorkflowResults {
+                Vec::new()
+            } else {
+                review_located(state, located, origin, info)
+            }
         }
         AppMessage::PrStatus(_) => {
             redraw = false;
@@ -23798,12 +23813,13 @@ fn review_effects(
         match effect {
             ReviewEffect::Close => out.extend(close_review(state)),
             ReviewEffect::Redraw => out.push(AppEffect::Redraw),
-            // Whatever asked for it, a review of a workflow run's worktree runs no push and
-            // opens no pull request: the action is answered as refused and never reaches git.
-            ReviewEffect::Run(action @ (GitAction::Push | GitAction::CreatePr { .. }))
-                if review_of_run_worktree(state) =>
-            {
-                let text = results_no_push_text(state);
+            // Whatever asked for it, a review of a workflow run's worktree runs no git
+            // action: each is answered as refused and never reaches git.
+            ReviewEffect::Run(action) if review_of_run_worktree(state) => {
+                let text = match action {
+                    GitAction::Push | GitAction::CreatePr { .. } => results_no_push_text(state),
+                    _ => RESULTS_READ_ONLY.to_owned(),
+                };
                 if let Some(service) = state.review_service.as_mut() {
                     let answered = service.update(ReviewInput::ActionDone {
                         action,
@@ -23814,6 +23830,11 @@ fn review_effects(
                     }));
                 }
             }
+            // Nor does anything but a read of the folder leave the app: no GitHub lookup,
+            // no browser, no draft, and nothing a later change might add.
+            other
+                if review_of_run_worktree(state)
+                    && !matches!(other, ReviewEffect::List(_) | ReviewEffect::LoadDiff { .. }) => {}
             other => out.push(AppEffect::Review(other)),
         }
     }
@@ -23826,12 +23847,40 @@ fn review_input(state: &mut AppState, input: talaria_core::review::ReviewInput) 
         return Vec::new();
     }
     if review_of_run_worktree(state) {
+        // Only the keys that move, show a diff, change the scope, read again or close are
+        // taken. Every other key stops here, so the review never opens its commit editor or
+        // its discard question.
         match &input {
             ReviewInput::Key(ReviewKey::Push | ReviewKey::PullRequest) => {
                 state.review_refusal = Some(results_no_push_text(state));
                 return vec![AppEffect::Redraw];
             }
-            ReviewInput::Key(_) | ReviewInput::Paste(_) => state.review_refusal = None,
+            ReviewInput::Key(
+                ReviewKey::Up
+                | ReviewKey::Down
+                | ReviewKey::Top
+                | ReviewKey::Bottom
+                | ReviewKey::PageUp
+                | ReviewKey::PageDown
+                | ReviewKey::ShowDiff
+                | ReviewKey::Enter
+                | ReviewKey::Scope
+                | ReviewKey::Refresh
+                | ReviewKey::Esc
+                | ReviewKey::CtrlC,
+            ) => state.review_refusal = None,
+            // Typed and pasted text has no editor to go to.
+            ReviewInput::Key(
+                ReviewKey::Char(_) | ReviewKey::Newline | ReviewKey::Backspace | ReviewKey::Other,
+            )
+            | ReviewInput::Paste(_) => return Vec::new(),
+            // Every other key, the ones there are now and any added later, would change
+            // something: stage, unstage, discard, commit, draft or open a pull request.
+            ReviewInput::Key(_) => {
+                state.review_refusal = Some(RESULTS_READ_ONLY.to_owned());
+                return vec![AppEffect::Redraw];
+            }
+            // Answers and ticks are not keys.
             _ => {}
         }
     }
@@ -23854,11 +23903,12 @@ fn close_review(state: &mut AppState) -> Vec<AppEffect> {
     let from_results = review_of_run_worktree(state);
     state.review_origin = None;
     state.review_refusal = None;
-    if let (Some(pr), Some(root)) = (state.review_pr.as_ref(), root) {
+    // A read-only review never asked for pull-request status, so it has none to give up.
+    if let (Some(pr), Some(root), false) = (state.review_pr.as_ref(), root, from_results) {
         pr.want(crate::review::PrDemand::Review(root, false));
     }
     let mut effects = vec![AppEffect::Redraw];
-    // A commit or a discard made in the review changes what the rows say.
+    // The folder may have changed while the review was open, so the rows are read again.
     if let Some(results) = state.workflow_results.as_ref().filter(|_| from_results) {
         effects.push(AppEffect::WorkflowResults(ResultsJob::Load {
             run_dir: results.run_dir.clone(),
@@ -23893,7 +23943,13 @@ fn changes_command(state: &mut AppState) -> Vec<AppEffect> {
 
 /// Once a second: due pull-request refreshes, and the review's own clock.
 fn review_tick(state: &mut AppState) -> Vec<AppEffect> {
-    if let Some(pr) = state.review_pr.as_ref() {
+    // While a workflow run's worktree is under review nothing asks GitHub: the review is
+    // local, and the refreshes that fell due wait until it closes.
+    if let Some(pr) = state
+        .review_pr
+        .as_ref()
+        .filter(|_| !review_of_run_worktree(state))
+    {
         pr.tick();
     }
     if state
@@ -23910,6 +23966,10 @@ fn review_tick(state: &mut AppState) -> Vec<AppEffect> {
 /// Labels changed: the review's own label, the fleet column and the status line.
 fn review_pr_changed(state: &mut AppState) -> Vec<AppEffect> {
     let mut effects = Vec::new();
+    if review_of_run_worktree(state) {
+        // A run's temporary branch has no pull request to show.
+        return vec![AppEffect::Redraw];
+    }
     if let (Some(pr), Some((root, branch))) = (state.review_pr.clone(), review_branch(state)) {
         let status = pr.for_branch(&root, &branch).map(|(status, _)| status);
         effects.extend(review_input(
@@ -23987,12 +24047,17 @@ fn review_located(
         return Vec::new();
     };
     let root = target.main_root.clone();
-    // A checkout Git discovered is not enrolled. review_repos holds only folders
-    // the operator selected.
-    pr.know(&root);
-    pr.want(crate::review::PrDemand::Review(root.clone(), true));
-    if let Some(record) = &target.record {
-        pr.note_branch(&root, &record.branch, target.session.clone());
+    // A workflow run's worktree is reviewed read-only and locally: its repository is not
+    // enrolled for pull-request status and no status is asked for.
+    let read_only = origin == ReviewOrigin::WorkflowResults;
+    if !read_only {
+        // A checkout Git discovered is not enrolled. review_repos holds only folders
+        // the operator selected.
+        pr.know(&root);
+        pr.want(crate::review::PrDemand::Review(root.clone(), true));
+        if let Some(record) = &target.record {
+            pr.note_branch(&root, &record.branch, target.session.clone());
+        }
     }
     let working = review_working(state, target.session.as_ref());
     let has_session = target.session.is_some();
@@ -24010,7 +24075,11 @@ fn review_located(
     let Some(service) = state.review_service.as_mut() else {
         return Vec::new();
     };
-    let mut effects = service.open(target, now);
+    let mut effects = if read_only {
+        service.open_read_only(target, now)
+    } else {
+        service.open(target, now)
+    };
     let (model, can_draft) = match info {
         Some(Ok(reply)) => {
             let model = reply.model.filter(|model| !model.is_empty());
@@ -24028,6 +24097,24 @@ fn review_located(
     let mut out = review_effects(state, effects);
     out.extend(review_pr_changed(state));
     out
+}
+
+/// The key hints of a read-only review: the keys it takes and no others. `None` keeps the
+/// review's own hints, which name only keys that read.
+fn results_review_footer(
+    focus: &talaria_core::review::ReviewFocus,
+    scope: talaria_core::review::Scope,
+) -> Option<&'static str> {
+    use talaria_core::review::{ReviewFocus, Scope};
+    match (focus, scope) {
+        (ReviewFocus::List, Scope::Uncommitted) => {
+            Some("Read-only \u{b7} Tab scope \u{b7} r refresh \u{b7} Esc close")
+        }
+        (ReviewFocus::List, Scope::Branch) => {
+            Some("Read-only \u{b7} Tab uncommitted \u{b7} r refresh \u{b7} Esc close")
+        }
+        _ => None,
+    }
 }
 
 /// Everything a folder lookup needs, taken from the app state.
@@ -24226,10 +24313,548 @@ mod review_cwd_trust_tests {
 mod workflow_results_review_tests {
     use super::*;
     use talaria_core::review::{
-        BranchHead, GitAction, Listing, ReviewEffect, ReviewInput, ReviewKey, Scope,
+        BranchHead, ChangedFile, FileStatus, GitAction, Listing, ReviewEffect, ReviewFocus,
+        ReviewInput, ReviewKey, ReviewTarget, Scope,
     };
 
     const BRANCH: &str = "talaria/wf/run-1/aaaa-0";
+
+    /// Every key of the review that changes the folder, a remote, or what is typed.
+    const WRITE_KEYS: [ReviewKey; 10] = [
+        ReviewKey::StageToggle,
+        ReviewKey::StageAll,
+        ReviewKey::UnstageAll,
+        ReviewKey::Discard,
+        ReviewKey::Commit,
+        ReviewKey::Push,
+        ReviewKey::PullRequest,
+        ReviewKey::OpenPr,
+        ReviewKey::Draft,
+        ReviewKey::Submit,
+    ];
+
+    fn changed(path: &str) -> ChangedFile {
+        ChangedFile {
+            path: path.to_owned(),
+            orig_path: None,
+            status: FileStatus::Untracked,
+            staged: false,
+            unstaged: true,
+            added: Some(1),
+            removed: Some(0),
+            is_dir: false,
+        }
+    }
+
+    fn listing(files: Vec<ChangedFile>) -> Listing {
+        Listing {
+            head: BranchHead {
+                oid: Some("abcdef0123".to_owned()),
+                head: Some(BRANCH.to_owned()),
+                upstream: None,
+                ahead: 1,
+                behind: 0,
+            },
+            total: files.len(),
+            files,
+            base: None,
+            default_branch: Some("main".to_owned()),
+            has_origin: true,
+            hooks: 0,
+        }
+    }
+
+    /// The same review with one changed file under the cursor, for the keys that act on one.
+    fn review_open_on_a_file(origin: ReviewOrigin) -> AppState {
+        let mut state = review_open(origin);
+        let _ = review_input(
+            &mut state,
+            ReviewInput::Listed {
+                scope: Scope::Uncommitted,
+                result: Ok(listing(vec![changed("a.txt")])),
+            },
+        );
+        state
+    }
+
+    fn passed_on(effects: &[AppEffect]) -> Vec<&ReviewEffect> {
+        effects
+            .iter()
+            .filter_map(|effect| match effect {
+                AppEffect::Review(effect) => Some(effect),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn focus(state: &AppState) -> ReviewFocus {
+        state
+            .view()
+            .review
+            .map(|review| review.focus.clone())
+            .expect("the review is open")
+    }
+
+    fn footer(state: &AppState) -> String {
+        state
+            .view()
+            .review
+            .map(|review| review.footer.into_owned())
+            .expect("the review is open")
+    }
+
+    fn run_row(folder: &str) -> ResultsRow {
+        ResultsRow {
+            saved: false,
+            agent: Some("agent".to_owned()),
+            call: "aaaa-0".to_owned(),
+            branch: BRANCH.to_owned(),
+            tip: Some("a".repeat(40)),
+            work: None,
+            folder: PathBuf::from(folder),
+            folder_exists: true,
+            changed_files: 0,
+            folder_branch: None,
+            folder_head: None,
+            problem: None,
+        }
+    }
+
+    /// The results of `run` open, with one row whose folder can be reviewed.
+    fn results_open(state: &mut AppState, run: &str) {
+        state.workflow_views.active = Some(PathBuf::from(run));
+        let _ = workflow_results_input(state, ResultsKey::Open);
+        let _ = update(
+            state,
+            AppMessage::WorkflowResults(ResultsOutcome::Loaded {
+                run_dir: PathBuf::from(run),
+                result: Ok((
+                    PathBuf::from("/operator/repo"),
+                    vec![run_row(&format!("{run}/worktrees/aaaa-0"))],
+                )),
+            }),
+        );
+    }
+
+    fn target_in(run: &str) -> ReviewTarget {
+        ReviewTarget {
+            folder: PathBuf::from(format!("{run}/worktrees/aaaa-0")),
+            main_root: PathBuf::from("/operator/repo"),
+            session: None,
+            record: None,
+            title: "agent".to_owned(),
+        }
+    }
+
+    /// A `gh` that writes down each call and fails it.
+    #[cfg(unix)]
+    fn logging_gh(dir: &Path) -> (PathBuf, PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+        let (program, log) = (dir.join("gh-stub"), dir.join("gh.log"));
+        let script = format!("#!/bin/sh\necho \"$@\" >> '{}'\nexit 1\n", log.display());
+        std::fs::write(&program, script).expect("the stub");
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))
+            .expect("the stub runs");
+        (program, log)
+    }
+
+    /// Press Enter on the results screen and give back the lookup it asks for.
+    fn ask_for_review(state: &mut AppState) -> (PathBuf, u64, u64) {
+        let effects = workflow_results_input(state, ResultsKey::Review);
+        effects
+            .iter()
+            .find_map(|effect| match effect {
+                AppEffect::WorkflowResults(ResultsJob::Review {
+                    run_dir,
+                    generation,
+                    request,
+                    ..
+                }) => Some((run_dir.clone(), *generation, *request)),
+                _ => None,
+            })
+            .expect("the folder is being looked up")
+    }
+
+    /// The lookup `asked` answers, finding the worktree of `run`.
+    fn answer(state: &mut AppState, asked: &(PathBuf, u64, u64), run: &str) {
+        let _ = update(
+            state,
+            AppMessage::WorkflowResults(ResultsOutcome::Reviewed {
+                run_dir: asked.0.clone(),
+                generation: asked.1,
+                request: asked.2,
+                located: crate::review::Located::Found(target_in(run)),
+            }),
+        );
+    }
+
+    fn results_state(name: &'static str) -> AppState {
+        let mut state = AppState::new(name);
+        let (sender, _received) = mpsc::unbounded_channel();
+        state.sender = Some(sender);
+        state
+    }
+
+    #[test]
+    fn a_review_lookup_answered_after_another_run_was_opened_opens_nothing() {
+        let mut state = results_state("results-stale");
+        results_open(&mut state, "/runs/run-a");
+        let asked = ask_for_review(&mut state);
+        // The person closes run A and opens run B before the lookup answers.
+        let _ = workflow_results_input(&mut state, ResultsKey::Close);
+        results_open(&mut state, "/runs/run-b");
+
+        // Run A's lookup answers now, with run A's folder.
+        answer(&mut state, &asked, "/runs/run-a");
+        assert!(
+            state.view().review.is_none(),
+            "run B's results must not open a review of run A's folder"
+        );
+        // Nor does a located folder that arrives the way other reviews are opened.
+        let _ = update(
+            &mut state,
+            AppMessage::ReviewLocated {
+                located: crate::review::Located::Found(target_in("/runs/run-a")),
+                origin: ReviewOrigin::WorkflowResults,
+                info: None,
+            },
+        );
+        assert!(state.view().review.is_none());
+        assert_eq!(
+            state.view().workflow_results.map(|r| r.run_id.as_str()),
+            Some("run-b")
+        );
+
+        // Run B's own lookup still opens run B's folder, read-only.
+        let asked = ask_for_review(&mut state);
+        answer(&mut state, &asked, "/runs/run-b");
+        let view = state.view();
+        let review = view.review.expect("run B's review is open");
+        assert_eq!(review.folder, Path::new("/runs/run-b/worktrees/aaaa-0"));
+        assert!(review_of_run_worktree(&state));
+        assert!(
+            state
+                .review_service
+                .as_ref()
+                .is_some_and(crate::review::ReviewService::read_only)
+        );
+    }
+
+    #[test]
+    fn a_review_lookup_for_an_earlier_opening_of_the_same_run_opens_nothing() {
+        let mut state = results_state("results-reopened");
+        results_open(&mut state, "/runs/run-a");
+        let first = ask_for_review(&mut state);
+        let _ = workflow_results_input(&mut state, ResultsKey::Close);
+        results_open(&mut state, "/runs/run-a");
+        let second = ask_for_review(&mut state);
+        assert_eq!((&first.0, first.2), (&second.0, second.2));
+        assert_ne!(first.1, second.1, "each opening has a number of its own");
+
+        answer(&mut state, &first, "/runs/run-a");
+        assert!(state.view().review.is_none(), "the first opening is gone");
+        answer(&mut state, &second, "/runs/run-a");
+        assert!(state.view().review.is_some());
+    }
+
+    #[test]
+    fn a_review_lookup_the_person_moved_on_from_opens_nothing() {
+        for moved_on in [ResultsKey::Down, ResultsKey::Mark, ResultsKey::Apply] {
+            let mut state = results_state("results-moved-on");
+            results_open(&mut state, "/runs/run-a");
+            let asked = ask_for_review(&mut state);
+            let _ = workflow_results_input(&mut state, moved_on);
+            answer(&mut state, &asked, "/runs/run-a");
+            assert!(state.view().review.is_none(), "{moved_on:?}");
+        }
+        // Asked twice: only the later request is waited for, and it is answered once.
+        let mut state = results_state("results-asked-twice");
+        results_open(&mut state, "/runs/run-a");
+        let first = ask_for_review(&mut state);
+        let second = ask_for_review(&mut state);
+        assert!(second.2 > first.2, "request numbers only go up");
+        answer(&mut state, &first, "/runs/run-a");
+        assert!(state.view().review.is_none());
+        answer(&mut state, &second, "/runs/run-a");
+        assert!(state.view().review.is_some());
+        let _ = review_input(&mut state, ReviewInput::Key(ReviewKey::Esc));
+        answer(&mut state, &second, "/runs/run-a");
+        assert!(state.view().review.is_none(), "an answer is taken once");
+    }
+
+    #[test]
+    fn a_review_lookup_that_finds_nothing_says_so_only_to_the_screen_that_asked() {
+        let mut state = results_state("results-not-found");
+        results_open(&mut state, "/runs/run-a");
+        let asked = ask_for_review(&mut state);
+        let not_found = |asked: &(PathBuf, u64, u64)| {
+            AppMessage::WorkflowResults(ResultsOutcome::Reviewed {
+                run_dir: asked.0.clone(),
+                generation: asked.1,
+                request: asked.2,
+                located: crate::review::Located::NotFound("no such worktree".to_owned()),
+            })
+        };
+        let _ = workflow_results_input(&mut state, ResultsKey::Close);
+        results_open(&mut state, "/runs/run-b");
+        let _ = update(&mut state, not_found(&asked));
+        let notice = |state: &AppState| {
+            state
+                .workflow_results
+                .as_ref()
+                .and_then(|results| results.notice.clone())
+        };
+        assert_eq!(notice(&state), None, "run B is told nothing about run A");
+
+        let asked = ask_for_review(&mut state);
+        let _ = update(&mut state, not_found(&asked));
+        assert_eq!(notice(&state).as_deref(), Some("no such worktree"));
+        assert!(state.view().review.is_none());
+    }
+
+    /// Outside a workflow run the review stages on the key and discards on the second
+    /// press. This is what a run's worktree must never reach.
+    #[test]
+    fn a_review_opened_elsewhere_stages_and_discards_on_its_keys() {
+        let mut state = review_open_on_a_file(ReviewOrigin::Changes);
+        let effects = review_input(&mut state, ReviewInput::Key(ReviewKey::StageToggle));
+        assert_eq!(
+            runs_git(&effects),
+            [&GitAction::Stage(vec!["a.txt".to_owned()])]
+        );
+
+        let mut state = review_open_on_a_file(ReviewOrigin::Changes);
+        let _ = review_input(&mut state, ReviewInput::Key(ReviewKey::Discard));
+        assert_eq!(
+            focus(&state),
+            ReviewFocus::ConfirmDiscard("a.txt".to_owned())
+        );
+        let effects = review_input(&mut state, ReviewInput::Key(ReviewKey::Discard));
+        assert_eq!(runs_git(&effects), [&GitAction::Discard(changed("a.txt"))]);
+
+        let mut state = review_open_on_a_file(ReviewOrigin::Changes);
+        let _ = review_input(&mut state, ReviewInput::Key(ReviewKey::StageAll));
+        let mut state = review_open_on_a_file(ReviewOrigin::Changes);
+        let _ = review_input(&mut state, ReviewInput::Key(ReviewKey::Commit));
+        assert_eq!(focus(&state), ReviewFocus::Commit);
+    }
+
+    #[test]
+    fn a_review_of_a_runs_worktree_takes_no_key_that_writes() {
+        for key in WRITE_KEYS {
+            let mut state = review_open_on_a_file(ReviewOrigin::WorkflowResults);
+            // Twice: a discard asks on the first press and runs on the second.
+            for press in 1..=2 {
+                let effects = review_input(&mut state, ReviewInput::Key(key));
+                assert!(
+                    passed_on(&effects).is_empty(),
+                    "{key:?}, press {press}: nothing leaves the app"
+                );
+                assert_eq!(
+                    focus(&state),
+                    ReviewFocus::List,
+                    "{key:?}, press {press}: no editor and no question opens"
+                );
+                let said = notice(&state);
+                assert!(
+                    said.contains("read-only")
+                        || said.contains("does not push or open a pull request"),
+                    "{key:?}, press {press}: {said}"
+                );
+            }
+        }
+        // Typing and pasting reach no editor either.
+        let mut state = review_open_on_a_file(ReviewOrigin::WorkflowResults);
+        for input in [
+            ReviewInput::Key(ReviewKey::Char('x')),
+            ReviewInput::Key(ReviewKey::Newline),
+            ReviewInput::Key(ReviewKey::Backspace),
+            ReviewInput::Key(ReviewKey::Other),
+            ReviewInput::Paste("git push".to_owned()),
+        ] {
+            let effects = review_input(&mut state, input);
+            assert!(passed_on(&effects).is_empty());
+            assert_eq!(focus(&state), ReviewFocus::List);
+        }
+    }
+
+    #[test]
+    fn a_review_of_a_runs_worktree_still_reads() {
+        let mut state = review_open_on_a_file(ReviewOrigin::WorkflowResults);
+        let effects = review_input(&mut state, ReviewInput::Key(ReviewKey::Scope));
+        assert_eq!(passed_on(&effects)[0], &ReviewEffect::List(Scope::Branch));
+        let effects = review_input(&mut state, ReviewInput::Key(ReviewKey::Refresh));
+        assert_eq!(passed_on(&effects), [&ReviewEffect::List(Scope::Branch)]);
+        let _ = review_input(&mut state, ReviewInput::Key(ReviewKey::Scope));
+        let _ = review_input(
+            &mut state,
+            ReviewInput::Listed {
+                scope: Scope::Uncommitted,
+                result: Ok(listing(vec![changed("a.txt")])),
+            },
+        );
+        let effects = review_input(&mut state, ReviewInput::Key(ReviewKey::ShowDiff));
+        assert_eq!(focus(&state), ReviewFocus::DiffOnly);
+        assert!(
+            passed_on(&effects)
+                .iter()
+                .all(|effect| matches!(effect, ReviewEffect::LoadDiff { .. }))
+        );
+    }
+
+    /// Whatever key or path produced it, no git action leaves the app for a run's
+    /// worktree, and the review does not stay busy waiting for one.
+    #[test]
+    fn every_git_action_for_a_runs_worktree_is_answered_as_refused_and_never_run() {
+        for action in [
+            GitAction::Stage(vec!["a.txt".to_owned()]),
+            GitAction::Unstage(vec!["a.txt".to_owned()]),
+            GitAction::Discard(changed("a.txt")),
+            GitAction::Commit {
+                message: "m".to_owned(),
+                stage_all: true,
+            },
+            GitAction::Push,
+            GitAction::CreatePr {
+                base: "main".to_owned(),
+                branch: BRANCH.to_owned(),
+            },
+        ] {
+            let mut state = review_open_on_a_file(ReviewOrigin::WorkflowResults);
+            let effects = review_effects(&mut state, vec![ReviewEffect::Run(action.clone())]);
+            assert!(
+                runs_git(&effects).is_empty(),
+                "{action:?} must not reach git"
+            );
+            assert!(
+                passed_on(&effects).iter().all(|effect| matches!(
+                    effect,
+                    ReviewEffect::List(_) | ReviewEffect::LoadDiff { .. }
+                )),
+                "{action:?}: only reads follow the refusal"
+            );
+            let said = notice(&state);
+            assert!(
+                said.contains("read-only") || said.contains("does not push or open a pull request"),
+                "{action:?}: {said}"
+            );
+
+            // The same effect is passed on for a review opened anywhere else.
+            let mut elsewhere = review_open_on_a_file(ReviewOrigin::Changes);
+            let effects = review_effects(&mut elsewhere, vec![ReviewEffect::Run(action.clone())]);
+            assert_eq!(runs_git(&effects), [&action]);
+        }
+    }
+
+    #[test]
+    fn a_review_of_a_runs_worktree_passes_on_only_what_reads_the_folder() {
+        let asked = vec![
+            ReviewEffect::RefreshPr,
+            ReviewEffect::OpenUrl("https://example.invalid/pull/1".to_owned()),
+            ReviewEffect::Draft {
+                seq: 1,
+                avoid: String::new(),
+            },
+            ReviewEffect::List(Scope::Uncommitted),
+            ReviewEffect::LoadDiff {
+                path: "a.txt".to_owned(),
+                scope: Scope::Uncommitted,
+            },
+        ];
+        let mut state = review_open_on_a_file(ReviewOrigin::WorkflowResults);
+        let effects = review_effects(&mut state, asked.clone());
+        assert_eq!(passed_on(&effects), [&asked[3], &asked[4]]);
+
+        let mut elsewhere = review_open_on_a_file(ReviewOrigin::Changes);
+        let effects = review_effects(&mut elsewhere, asked.clone());
+        assert_eq!(passed_on(&effects).len(), asked.len());
+    }
+
+    #[test]
+    fn the_footer_of_a_read_only_review_names_no_key_that_writes() {
+        let written = [
+            "Space stage",
+            "a stage all",
+            "c commit",
+            "p push",
+            "P pull request",
+            "X discard",
+        ];
+        let mut elsewhere = review_open_on_a_file(ReviewOrigin::Changes);
+        let text = footer(&elsewhere);
+        assert!(written.iter().all(|hint| text.contains(hint)), "{text}");
+        let _ = review_input(&mut elsewhere, ReviewInput::Key(ReviewKey::Scope));
+        assert!(footer(&elsewhere).contains("o open pull request"));
+
+        let mut state = review_open_on_a_file(ReviewOrigin::WorkflowResults);
+        for scope in ["uncommitted", "branch"] {
+            let text = footer(&state);
+            assert!(text.starts_with("Read-only"), "{scope}: {text}");
+            assert!(text.contains("Esc close"), "{scope}: {text}");
+            for hint in written.iter().chain(&["o open pull request"]) {
+                assert!(!text.contains(hint), "{scope}: {text}");
+            }
+            let _ = review_input(&mut state, ReviewInput::Key(ReviewKey::Scope));
+        }
+        // The diff alone names only keys that read, so its own hints stay.
+        let _ = review_input(&mut state, ReviewInput::Key(ReviewKey::ShowDiff));
+        assert_eq!(focus(&state), ReviewFocus::DiffOnly);
+        assert!(footer(&state).contains("Esc back to the list"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_review_of_a_runs_worktree_asks_github_nothing() {
+        for (origin, asks) in [
+            (ReviewOrigin::Changes, true),
+            (ReviewOrigin::WorkflowResults, false),
+        ] {
+            let dir = tempfile::tempdir().expect("a folder");
+            let (program, log) = logging_gh(dir.path());
+            let mut state = AppState::new("results-local");
+            let (sender, _received) = mpsc::unbounded_channel();
+            state.sender = Some(sender);
+            let pr = Arc::new(crate::review::PrStatusService::new(
+                crate::review::GhRunner::with_binary(program),
+                crate::worktree::GitRunner::from_env(),
+                Arc::new(Instant::now),
+                |_| {},
+            ));
+            state.review_pr = Some(Arc::clone(&pr));
+            state.workflow_results = Some(WorkflowResults::open(PathBuf::from("/runs/run-1")));
+            let target = ReviewTarget {
+                folder: dir.path().to_path_buf(),
+                main_root: dir.path().to_path_buf(),
+                session: None,
+                record: None,
+                title: "agent".to_owned(),
+            };
+            let _ = review_located(
+                &mut state,
+                crate::review::Located::Found(target),
+                origin,
+                None,
+            );
+            assert!(
+                state.view().review.is_some(),
+                "{origin:?}: the review is open"
+            );
+            for _ in 0..3 {
+                state.now_ms += 1_000;
+                let _ = review_tick(&mut state);
+            }
+            let _ = review_input(&mut state, ReviewInput::Key(ReviewKey::Refresh));
+            let _ = review_pr_changed(&mut state);
+            state.now_ms += 1_000;
+            let _ = review_tick(&mut state);
+
+            let calls = std::fs::read_to_string(&log).unwrap_or_default();
+            assert_eq!(!calls.is_empty(), asks, "{origin:?} ran gh: {calls:?}");
+            if asks {
+                assert!(calls.contains("auth status"), "{calls:?}");
+            }
+        }
+    }
 
     /// A review open on `folder`, with a listing that would let a push run: a named branch
     /// that is not the default one, in a repository that has an `origin`.
@@ -24251,26 +24876,11 @@ mod workflow_results_review_tests {
             origin,
             None,
         );
-        let listing = Listing {
-            head: BranchHead {
-                oid: Some("abcdef0123".to_owned()),
-                head: Some(BRANCH.to_owned()),
-                upstream: None,
-                ahead: 1,
-                behind: 0,
-            },
-            files: Vec::new(),
-            total: 0,
-            base: None,
-            default_branch: Some("main".to_owned()),
-            has_origin: true,
-            hooks: 0,
-        };
         let _ = review_input(
             &mut state,
             ReviewInput::Listed {
                 scope: Scope::Uncommitted,
-                result: Ok(listing),
+                result: Ok(listing(Vec::new())),
             },
         );
         assert!(state.view().review.is_some(), "the review is open");
@@ -24356,14 +24966,6 @@ mod workflow_results_review_tests {
             let effects = review_effects(&mut elsewhere, vec![ReviewEffect::Run(action.clone())]);
             assert_eq!(runs_git(&effects), [&action]);
         }
-    }
-
-    #[test]
-    fn other_actions_of_the_review_still_run_on_a_runs_worktree() {
-        let mut state = review_open(ReviewOrigin::WorkflowResults);
-        let staged = GitAction::Stage(vec!["a.txt".to_owned()]);
-        let effects = review_effects(&mut state, vec![ReviewEffect::Run(staged.clone())]);
-        assert_eq!(runs_git(&effects), [&staged]);
     }
 
     #[test]
@@ -25961,6 +26563,8 @@ const RESULTS_PAGE: usize = 10;
 /// What a review opened from the workflow results answers to a push or a pull request.
 const RESULTS_NO_PUSH: &str =
     "Talaria does not push or open a pull request from a workflow run's worktree.";
+/// What that review answers to every other key or action that would change something.
+const RESULTS_READ_ONLY: &str = "This review is read-only: Talaria does not stage, commit or discard in a workflow run's worktree. Close the review to compare or apply the branch.";
 
 /// One branch the workflow results screen lists: an agent's worktree branch, or a branch that
 /// holds work saved from that worktree.
@@ -26113,6 +26717,9 @@ pub enum ResultsKey {
     Down,
     PageUp,
     PageDown,
+    /// Show the open diff from this row down. The screen that draws the diff works the row
+    /// out, from how many rows the diff takes at the window's width.
+    Scroll(usize),
     /// Mark or unmark the selected row for comparing.
     Mark,
     /// Compare the two marked rows.
@@ -26150,6 +26757,10 @@ pub enum ResultsJob {
     /// Find one of the run's worktrees for the review.
     Review {
         run_dir: PathBuf,
+        /// Which opening of the results screen asked, and which of its requests this is.
+        /// The answer carries both back, and one that no longer matches opens nothing.
+        generation: u64,
+        request: u64,
         /// The checkout the run was started from.
         source: PathBuf,
         folder: PathBuf,
@@ -26182,6 +26793,13 @@ pub enum ResultsOutcome {
         result:
             Result<talaria_workflow::worktree::Applied, talaria_workflow::worktree::ApplyRefused>,
     },
+    /// A worktree's folder was looked up for the review, for the request named here.
+    Reviewed {
+        run_dir: PathBuf,
+        generation: u64,
+        request: u64,
+        located: crate::review::Located,
+    },
 }
 
 /// What a key or an outcome asks the app to do next.
@@ -26190,6 +26808,8 @@ pub enum ResultsRequest {
     /// Close the screen.
     Close,
     Job(ResultsJob),
+    /// Open the read-only review on this worktree of the run.
+    Review(talaria_core::review::ReviewTarget),
 }
 
 /// `text` cut after `limit` lines, and how many lines were left out.
@@ -26288,6 +26908,8 @@ impl ResultsJob {
             }
             Self::Review {
                 run_dir,
+                generation,
+                request,
                 source,
                 folder,
                 title,
@@ -26300,11 +26922,12 @@ impl ResultsJob {
                     }
                     Err(text) => crate::review::Located::NotFound(text),
                 };
-                return AppMessage::ReviewLocated {
+                ResultsOutcome::Reviewed {
+                    run_dir,
+                    generation,
+                    request,
                     located,
-                    origin: ReviewOrigin::WorkflowResults,
-                    info: None,
-                };
+                }
             }
         };
         AppMessage::WorkflowResults(outcome)
@@ -26328,6 +26951,13 @@ pub struct WorkflowResults {
     pub notice: Option<String>,
     pub compare: Option<ResultsCompare>,
     pub apply: Option<ResultsApply>,
+    /// Which opening of the screen this is. The app counts up, so a screen opened again,
+    /// even on the same run, does not take an answer meant for the one before it.
+    pub generation: u64,
+    /// The review lookup that is waited for. Any key pressed meanwhile withdraws it.
+    pub awaiting_review: Option<u64>,
+    /// How many review lookups this screen has asked for.
+    reviews_asked: u64,
 }
 
 impl WorkflowResults {
@@ -26348,6 +26978,9 @@ impl WorkflowResults {
             notice: None,
             compare: None,
             apply: None,
+            generation: 0,
+            awaiting_review: None,
+            reviews_asked: 0,
         }
     }
 
@@ -26375,21 +27008,17 @@ impl WorkflowResults {
 
     /// Take one key. A card takes every key while it is up, then the diff, then the list.
     pub fn key(&mut self, key: ResultsKey) -> Vec<ResultsRequest> {
+        // The person has moved on from a review they asked for: its answer opens nothing.
+        self.awaiting_review = None;
         if self.apply.is_some() {
             return self.apply_key(key);
         }
         if let Some(compare) = self.compare.as_mut() {
-            let last = match &compare.diff {
-                Some(Ok(diff)) => {
-                    (diff.model.row_count() + diff.model.notes.len()).saturating_sub(1)
-                }
-                _ => 0,
-            };
+            // How far a diff scrolls depends on how its lines wrap, which only the screen
+            // that draws it knows. That screen turns the keys that move into a row to show
+            // from; the keys themselves move nothing here.
             match key {
-                ResultsKey::Up => compare.scroll = compare.scroll.saturating_sub(1),
-                ResultsKey::Down => compare.scroll = (compare.scroll + 1).min(last),
-                ResultsKey::PageUp => compare.scroll = compare.scroll.saturating_sub(RESULTS_PAGE),
-                ResultsKey::PageDown => compare.scroll = (compare.scroll + RESULTS_PAGE).min(last),
+                ResultsKey::Scroll(to) => compare.scroll = to,
                 ResultsKey::Close => self.compare = None,
                 _ => {}
             }
@@ -26412,7 +27041,7 @@ impl WorkflowResults {
                 });
             }
             ResultsKey::Close => return vec![ResultsRequest::Close],
-            ResultsKey::Confirm | ResultsKey::Open => {}
+            ResultsKey::Confirm | ResultsKey::Open | ResultsKey::Scroll(_) => {}
         }
         Vec::new()
     }
@@ -26506,13 +27135,17 @@ impl WorkflowResults {
                 .map(|name| short_commit(name).to_owned())
                 .unwrap_or_default()
         });
-        let job = ResultsJob::Review {
+        let folder = row.folder.clone();
+        self.reviews_asked += 1;
+        self.awaiting_review = Some(self.reviews_asked);
+        self.job(ResultsJob::Review {
             run_dir: self.run_dir.clone(),
+            generation: self.generation,
+            request: self.reviews_asked,
             source,
-            folder: row.folder.clone(),
+            folder,
             title,
-        };
-        self.job(job)
+        })
     }
 
     fn start_apply(&mut self) -> Vec<ResultsRequest> {
@@ -26530,7 +27163,7 @@ impl WorkflowResults {
         }
         if row.changed_files > 0 {
             let text = format!(
-                "This worktree has {} uncommitted {}, which an apply would leave behind. Commit {} in the review (Enter) first.",
+                "This worktree has {} uncommitted {}, which an apply would leave behind. Commit {} in the worktree's folder with git first. Enter shows what is there, read-only.",
                 row.changed_files,
                 if row.changed_files == 1 {
                     "change"
@@ -26611,6 +27244,26 @@ impl WorkflowResults {
                     return self.job(ResultsJob::Load { run_dir });
                 }
             }
+            // Only the answer to the lookup this screen is waiting for opens a review. One
+            // for another run, for an earlier opening of the screen or for a request the
+            // person has moved on from falls through and changes nothing.
+            ResultsOutcome::Reviewed {
+                run_dir,
+                generation,
+                request,
+                located,
+            } if run_dir == self.run_dir
+                && generation == self.generation
+                && self.awaiting_review == Some(request) =>
+            {
+                self.awaiting_review = None;
+                match located {
+                    crate::review::Located::Found(target) => {
+                        return vec![ResultsRequest::Review(target)];
+                    }
+                    crate::review::Located::NotFound(text) => self.notice = Some(text),
+                }
+            }
             _ => {}
         }
         Vec::new()
@@ -26655,7 +27308,10 @@ fn workflow_results_input(state: &mut AppState, key: ResultsKey) -> Vec<AppEffec
         let Some(run_dir) = run else {
             return Vec::new();
         };
-        state.workflow_results = Some(WorkflowResults::open(run_dir.clone()));
+        let mut results = WorkflowResults::open(run_dir.clone());
+        state.results_opened += 1;
+        results.generation = state.results_opened;
+        state.workflow_results = Some(results);
         return vec![
             AppEffect::WorkflowResults(ResultsJob::Load { run_dir }),
             AppEffect::Redraw,
@@ -26686,6 +27342,12 @@ fn workflow_results_requests(
         match request {
             ResultsRequest::Close => state.workflow_results = None,
             ResultsRequest::Job(job) => effects.push(AppEffect::WorkflowResults(job)),
+            ResultsRequest::Review(target) => effects.extend(review_located(
+                state,
+                crate::review::Located::Found(target),
+                ReviewOrigin::WorkflowResults,
+                None,
+            )),
         }
     }
     effects.push(AppEffect::Redraw);
