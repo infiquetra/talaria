@@ -351,6 +351,12 @@ fn keybinding_tables_equal_default_key_map() {
                 "{KEYS}:{}: default keys for {config} do not match the key map",
                 row.line
             );
+            assert_eq!(
+                row.what,
+                action.description(),
+                "{KEYS}:{}: what {config} does is not the description the key sheet shows",
+                row.line
+            );
             let lower = row.default_keys.to_lowercase();
             for banned in ["f1", "f2", "ctrl+b", "ctrl+s"] {
                 if banned == "f2" && config == "providers_details" {
@@ -386,6 +392,80 @@ fn keybinding_tables_equal_default_key_map() {
                 number + 1
             );
         }
+    }
+}
+
+/// The key sheet lists the contexts and their rows in the order of the keybindings page, so a
+/// person who knows one finds their way in the other.
+#[test]
+fn key_sheet_sections_follow_the_keybinding_tables() {
+    use talaria_tui::key_sheet::{CONTEXT_ORDER, KeySheet, SheetFocus, context_title};
+
+    let root = root();
+    let text = read(&root, KEYS);
+    let sheet = KeySheet::new(
+        &KeyMap::defaults(),
+        SheetFocus::composer(),
+        &talaria_core::commands::LocalCommandTable::builtin(),
+    );
+    let documented: Vec<KeyContext> = {
+        let mut found: Vec<(usize, KeyContext)> = CONTEXT_ORDER
+            .into_iter()
+            .filter_map(|context| {
+                let heading = context_heading(context);
+                text.lines()
+                    .position(|line| line.trim() == heading)
+                    .map(|line| (line, context))
+            })
+            .collect();
+        found.sort_by_key(|(line, _)| *line);
+        found.into_iter().map(|(_, context)| context).collect()
+    };
+    assert_eq!(
+        documented,
+        CONTEXT_ORDER[..documented.len()],
+        "{KEYS}:1: the key sheet's order starts with the tables of this page, in page order"
+    );
+    for context in &documented {
+        let heading = context_heading(*context);
+        let table = table_after_heading(&text, &heading).expect("checked above");
+        let page: Vec<String> = table
+            .iter()
+            .map(|row| row.config.clone())
+            .filter(|config| config != "fixed")
+            .collect();
+        let section = sheet
+            .sections()
+            .iter()
+            .find(|section| section.title == context_title(*context))
+            .unwrap_or_else(|| panic!("the key sheet has no section for {heading}"));
+        let listed: Vec<String> = section
+            .rows
+            .iter()
+            .map(|row| row.config_name.clone())
+            .filter(|name| page.contains(name))
+            .collect();
+        assert_eq!(
+            page, listed,
+            "{KEYS}:1: rows under {heading} are not in the key sheet's order"
+        );
+    }
+    // The page names the remaining screens in one sentence, in the sheet's order.
+    let screens = text
+        .lines()
+        .skip_while(|line| line.trim() != "## Per-screen bindings")
+        .skip(1)
+        .take_while(|line| !line.trim().starts_with("## "))
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase();
+    let mut from = 0;
+    for context in &CONTEXT_ORDER[documented.len()..] {
+        let name = context_title(*context).to_lowercase();
+        let at = screens[from..].find(&name).unwrap_or_else(|| {
+            panic!("{KEYS}:1: Per-screen bindings does not name {name} in the key sheet's order")
+        });
+        from += at + name.len();
     }
 }
 
@@ -1561,6 +1641,8 @@ fn context_heading(context: KeyContext) -> String {
 struct KeyRow {
     line: usize,
     default_keys: String,
+    /// The "What it does" cell, without the backticks Markdown wraps code in.
+    what: String,
     config: String,
 }
 
@@ -1584,6 +1666,7 @@ fn table_after_heading(text: &str, heading: &str) -> Option<Vec<KeyRow>> {
             rows.push(KeyRow {
                 line: index + 1,
                 default_keys: cells[1].clone(),
+                what: cells[2].replace('`', ""),
                 config: cells[3].clone(),
             });
         }

@@ -588,7 +588,8 @@ pub struct TuiScreen<W: io::Write = Stdout> {
     picker: Option<ModelOverlay>,
     profiles: ProfilesRenderer,
     overlay: Overlay,
-    focus_help: Option<String>,
+    /// The open key sheet. It is there exactly while the overlay is the help overlay.
+    key_sheet: Option<talaria_tui::key_sheet::KeySheet>,
     mcp_view: Option<talaria_core::mcp::McpView>,
     mcp_wiring: crate::mcp_wiring::McpWiring,
     connectors_wiring: crate::connectors_wiring::ConnectorsWiring,
@@ -2417,7 +2418,16 @@ impl<W: io::Write> TuiScreen<W> {
     /// Snapshot of every terminal surface that determines whether the top prompt card
     /// receives Enter, Esc, and digit keys. Used by both key routing and seat sidecar focus.
     fn card_key_inputs(&self, view: &View<'_>) -> talaria_core::seat_status::CardKeyInputs {
-        let view_open = self.overlay != Overlay::Live
+        self.card_key_inputs_under(view, self.overlay != Overlay::Live)
+    }
+
+    /// [`Self::card_key_inputs`] with `overlay_open` in place of whether an overlay is open.
+    fn card_key_inputs_under(
+        &self,
+        view: &View<'_>,
+        overlay_open: bool,
+    ) -> talaria_core::seat_status::CardKeyInputs {
+        let view_open = overlay_open
             || view.permission_rules.is_some()
             || self.cron.is_some()
             || self.providers_view.is_some()
@@ -2534,7 +2544,14 @@ impl<W: io::Write> TuiScreen<W> {
             && !self.mention_list_open()
     }
 
-    fn focus_help_text(&self, view: &View<'_>) -> Option<String> {
+    /// What has the keyboard, for the key sheet. `None` while something that keeps the help key
+    /// for itself is open.
+    ///
+    /// The composer's own section comes first when the composer has the keyboard. Any other
+    /// focus has no table in the key map, so its help is a note that comes before every
+    /// section: a prompt card's keys, a queued message's, Vim's.
+    fn key_sheet_focus(&self, view: &View<'_>) -> Option<talaria_tui::key_sheet::SheetFocus> {
+        use talaria_tui::key_sheet::{FocusNote, SheetFocus};
         if self.overlay != Overlay::Live
             || Self::menu_takes_keys(view)
             || view.layout.panel == talaria_core::layout::PanelVisibility::OverlayOpen
@@ -2546,60 +2563,60 @@ impl<W: io::Write> TuiScreen<W> {
         {
             return None;
         }
-        let mut text = String::new();
-        let key = |text: &mut String, action, description| {
+        let mut lines: Vec<String> = Vec::new();
+        let key = |lines: &mut Vec<String>, action, description: &str| {
             if let Some(label) = self.keymap.label(action) {
-                text.push_str(&format!("{label} {description}\n"));
+                lines.push(format!("{label} {description}"));
             }
         };
         let queue = queue_view(view);
-        let title = if self.composer.is_empty()
+        let (title, context) = if self.composer.is_empty()
             && let Some(help) = self.prompts.focus_help()
         {
-            text.push_str(help);
-            "Prompt card"
+            lines.extend(help.lines().map(str::to_owned));
+            ("Prompt card", KeyContext::Composer)
         } else if self.confirmation_takes_keys(view) {
-            text.push_str("Esc returns to the confirmation card. When its keys appear, Enter or y switches models and Esc or n keeps the current model.");
-            "Model confirmation"
+            lines.push("Esc returns to the confirmation card. When its keys appear, Enter or y switches models and Esc or n keeps the current model.".to_owned());
+            ("Model confirmation", KeyContext::Composer)
         } else if queue.as_ref().is_some_and(|queue| queue.editing.is_some()) {
-            key(&mut text, Action::Submit, "save edit");
-            key(&mut text, Action::QueueLeave, "cancel edit");
-            "Editing a queued message"
+            key(&mut lines, Action::Submit, "save edit");
+            key(&mut lines, Action::QueueLeave, "cancel edit");
+            ("Editing a queued message", KeyContext::QueueSelection)
         } else if queue.as_ref().is_some_and(|queue| queue.selected.is_some()) {
-            text.push_str("Up / Down select a message\n");
-            key(&mut text, Action::QueueEdit, "edit");
-            key(&mut text, Action::QueueRemove, "remove");
-            key(&mut text, Action::QueueSteer, "steer");
-            key(&mut text, Action::QueueSendNow, "send now");
-            key(&mut text, Action::QueueMoveUp, "move earlier");
-            key(&mut text, Action::QueueMoveDown, "move later");
-            key(&mut text, Action::QueueLeave, "return to the composer");
-            "Message queue"
+            lines.push("Up / Down select a message".to_owned());
+            key(&mut lines, Action::QueueEdit, "edit");
+            key(&mut lines, Action::QueueRemove, "remove");
+            key(&mut lines, Action::QueueSteer, "steer");
+            key(&mut lines, Action::QueueSendNow, "send now");
+            key(&mut lines, Action::QueueMoveUp, "move earlier");
+            key(&mut lines, Action::QueueMoveDown, "move later");
+            key(&mut lines, Action::QueueLeave, "return to the composer");
+            ("Message queue", KeyContext::QueueSelection)
         } else if let Some(mode @ (VimMode::Normal | VimMode::Visual | VimMode::VisualLine)) =
             self.composer.vim_mode()
         {
-            text.push_str(if mode == VimMode::Normal {
+            let text = if mode == VimMode::Normal {
                 "h j k l move\ni insert text\nv select characters\nV select lines"
             } else {
                 "h j k l extend selection\ny copy\nd delete\nEsc return to normal mode"
-            });
-            if mode == VimMode::Normal {
+            };
+            lines.extend(text.lines().map(str::to_owned));
+            let title = if mode == VimMode::Normal {
                 "Vim normal mode"
             } else {
                 "Vim selection"
-            }
+            };
+            (title, KeyContext::Composer)
         } else {
-            key(&mut text, Action::Submit, "submit");
-            key(&mut text, Action::Newline, "new line");
-            key(&mut text, Action::Interrupt, "interrupt with two presses");
-            key(&mut text, Action::HistorySearch, "search history");
-            key(&mut text, Action::TranscriptOpen, "open transcript");
-            text.push_str(
-                "Ctrl+C interrupts immediately.\n/resume opens sessions. /model opens models.",
-            );
-            "Composer"
+            return Some(SheetFocus::composer());
         };
-        Some(format!("{title} keys\n\n{text}"))
+        Some(SheetFocus {
+            context,
+            note: Some(FocusNote {
+                title: format!("{title} keys"),
+                lines,
+            }),
+        })
     }
 
     /// The key that goes back from a workflow agent's session is live: the session was opened
@@ -3229,8 +3246,15 @@ impl<W: io::Write> TuiScreen<W> {
             self.composer.is_empty(),
             now,
         );
+        // A recovery card gives up the keyboard when another surface takes it. The key sheet
+        // is the exception: it opens over the card to describe it and returns to it, so the
+        // card is still focused when the sheet closes. The card does not get a key while the
+        // sheet is open, and it still loses focus if anything else here takes the keyboard.
+        let overlay_open = !matches!(self.overlay, Overlay::Live | Overlay::FocusHelp);
         if self.prompts.failure_visible()
-            && !talaria_core::seat_status::card_owns_keys(self.card_key_inputs(view))
+            && !talaria_core::seat_status::card_owns_keys(
+                self.card_key_inputs_under(view, overlay_open),
+            )
         {
             self.prompts.blur_failure();
         }
@@ -4007,15 +4031,27 @@ impl<W: io::Write> TuiScreen<W> {
             return actions;
         }
         if self.overlay == Overlay::FocusHelp {
+            // The sheet takes every key while it is open. Nothing reaches the card, the queue
+            // or the composer it was opened over, and no key here asks the application for
+            // anything.
             match &event {
                 Event::Key(raw) => {
+                    use talaria_tui::key_sheet::SheetKey;
                     let key = Key::from(*raw);
-                    if key.kind == KeyKind::Press
-                        && (is_escape(&key)
-                            || self.keymap.resolve(&key, KeyContext::Composer)
-                                == Some(Action::FocusHelp))
-                    {
-                        self.focus_help = None;
+                    // The help key closes the sheet, unless it is a key the sheet uses
+                    // itself: a help key bound to Esc, Backspace or PageDown must not stop
+                    // the filter from being cleared or edited, or the list from moving.
+                    let help_key = key.kind == KeyKind::Press
+                        && !talaria_tui::key_sheet::KeySheet::has_use_for(&key)
+                        && self.keymap.resolve(&key, KeyContext::Composer)
+                            == Some(Action::FocusHelp);
+                    let area = self.terminal.screen_area();
+                    let outcome = match &mut self.key_sheet {
+                        Some(sheet) if !help_key => sheet.handle_key(&key, area),
+                        _ => SheetKey::Close,
+                    };
+                    if outcome == SheetKey::Close {
+                        self.key_sheet = None;
                         self.close_overlay(Overlay::FocusHelp);
                     }
                     return Vec::new();
@@ -4508,9 +4544,13 @@ impl<W: io::Write> TuiScreen<W> {
                 }
                 if key.kind == KeyKind::Press
                     && action == Some(Action::FocusHelp)
-                    && let Some(help) = self.focus_help_text(view)
+                    && let Some(focus) = self.key_sheet_focus(view)
                 {
-                    self.focus_help = Some(help);
+                    self.key_sheet = Some(talaria_tui::key_sheet::KeySheet::new(
+                        &self.keymap,
+                        focus,
+                        &talaria_core::commands::LocalCommandTable::builtin(),
+                    ));
                     self.open_overlay(Overlay::FocusHelp);
                     return Vec::new();
                 }
@@ -6231,32 +6271,14 @@ impl<W: io::Write> Screen for TuiScreen<W> {
             return;
         }
         self.close_overlay(Overlay::PermissionRules);
-        if self.overlay == Overlay::FocusHelp
-            && let Some(help) = &self.focus_help
-        {
-            let _ = self.terminal.draw_overlay(|area, buf| {
-                use ratatui::layout::Rect;
-                use ratatui::widgets::{Paragraph, Widget, Wrap};
-                let body = Rect::new(area.x, area.y, area.width, area.height.saturating_sub(1));
-                Paragraph::new(help.as_str())
-                    .wrap(Wrap { trim: false })
-                    .render(body, buf);
-                Paragraph::new("Esc back").render(
-                    Rect::new(
-                        area.x,
-                        body.bottom(),
-                        area.width,
-                        u16::from(area.height > 0),
-                    ),
-                    buf,
-                );
-                self.theme.views.finish(
-                    area,
-                    buf,
-                    talaria_tui::theme::surfaces::tokens::DIALOG_BACKGROUND,
-                    true,
-                );
-            });
+        if self.overlay != Overlay::FocusHelp {
+            // Another overlay took the screen, so the sheet is gone with it.
+            self.key_sheet = None;
+        }
+        if let Some(sheet) = &self.key_sheet {
+            let _ = self
+                .terminal
+                .draw_overlay_with_cursor(|area, buf| sheet.render(area, buf, &self.theme.views));
             return;
         }
         if let Some(board) = view.kanban {
@@ -8561,7 +8583,7 @@ fn session(
         picker: None,
         profiles: ProfilesRenderer::default(),
         overlay: Overlay::Live,
-        focus_help: None,
+        key_sheet: None,
         mcp_view: None,
         mcp_wiring: crate::mcp_wiring::McpWiring::default(),
         cron: None,
@@ -11436,6 +11458,556 @@ mod tests {
         reduce_session(&mut state.opened.as_mut().unwrap().state, event);
     }
 
+    /// The fixture's session with one command approval waiting, offering `once` and `deny`.
+    fn fixture_with_approval() -> AppState {
+        use talaria_core::session::{Event, SessionId, update as reduce_session};
+        let mut state = opened_fixture(|_| {});
+        let raw = json!({
+            "session_id": "local-session-1",
+            "replay_epoch": "epoch-1",
+            "seq": 7,
+            "execution_generation": 2,
+            "type": "approval.request",
+            "payload": {
+                "prompt_id": "p-key-sheet",
+                "execution_generation": 2,
+                "command": "cargo test",
+                "choices": ["once", "deny"],
+            },
+        });
+        let event = Event::Session {
+            session_id: SessionId::new("local-session-1"),
+            frame: hermes_contract::events::EventFrame::from_params(&raw).expect("frame"),
+            raw,
+        };
+        reduce_session(&mut state.opened.as_mut().unwrap().state, event);
+        state
+    }
+
+    fn key_sheet_press(
+        screen: &mut TuiScreen<Vec<u8>>,
+        state: &AppState,
+        event: KeyEvent,
+        now: Instant,
+    ) -> Vec<UserAction> {
+        use talaria_app::app::Screen;
+        screen.input(
+            super::ScreenInput::Terminal(crossterm::event::Event::Key(event)),
+            &state.view(),
+            now,
+        )
+    }
+
+    fn key_sheet_rows(screen: &TuiScreen<Vec<u8>>) -> Vec<String> {
+        let buffer = screen.terminal.active_buffer();
+        buffer
+            .content
+            .chunks(usize::from(buffer.area.width))
+            .map(|row| {
+                row.iter()
+                    .map(|cell| cell.symbol())
+                    .collect::<String>()
+                    .trim_end()
+                    .to_owned()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn key_sheet_shows_the_prompt_card_help_first_and_takes_every_key() {
+        use talaria_app::app::Screen;
+        let state = fixture_with_approval();
+        let home = tempfile::tempdir().unwrap();
+        let mut screen = test_screen(Vec::new(), &home, KeyMap::defaults());
+        let start = Instant::now();
+        let plain = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        // The first input shows the card. Later keys arrive after its guard against a key
+        // typed before it appeared.
+        let _ = key_sheet_press(&mut screen, &state, plain(KeyCode::F(13)), start);
+        assert!(screen.prompts.takes_keys(), "the card has the keyboard");
+        let later = start + Duration::from_secs(1);
+
+        assert!(key_sheet_press(&mut screen, &state, plain(KeyCode::F(3)), later).is_empty());
+        assert!(screen.overlay == super::Overlay::FocusHelp);
+        let rows = key_sheet_rows(&screen);
+        assert_eq!(
+            &rows[1..7],
+            [
+                "Prompt card keys",
+                "> Up / Down select",
+                "  Enter or 1–9 answer",
+                "  Tab add a note",
+                "",
+                "Composer",
+            ],
+            "the card's help is the first section, then the composer's keys"
+        );
+
+        // Keys that answer the card, move its highlight or open its note do nothing to it.
+        for code in [
+            KeyCode::Char('1'),
+            KeyCode::Char('2'),
+            KeyCode::Char('y'),
+            KeyCode::Enter,
+            KeyCode::Tab,
+            KeyCode::Up,
+            KeyCode::Down,
+            KeyCode::Backspace,
+            KeyCode::F(5),
+        ] {
+            let actions = key_sheet_press(&mut screen, &state, plain(code), later);
+            assert!(actions.is_empty(), "{code:?} asked for {}", actions.len());
+            assert!(screen.overlay == super::Overlay::FocusHelp, "{code:?}");
+            assert!(screen.prompts.takes_keys(), "{code:?} answered the card");
+            assert_eq!(screen.composer.text(), "", "{code:?} reached the draft");
+        }
+        let paste = screen.input(
+            super::ScreenInput::Terminal(crossterm::event::Event::Paste("1\n".into())),
+            &state.view(),
+            later,
+        );
+        assert!(paste.is_empty(), "a paste is dropped");
+        assert_eq!(screen.composer.text(), "");
+        assert!(
+            key_sheet_rows(&screen)[0].starts_with("Keys  Filter: 12"),
+            "typed characters went to the filter: {:?}",
+            key_sheet_rows(&screen)[0]
+        );
+
+        // Esc clears the filter first. The second Esc closes the sheet, and neither one
+        // reaches the card, where Esc would send the denial.
+        assert!(key_sheet_press(&mut screen, &state, plain(KeyCode::Esc), later).is_empty());
+        assert!(screen.overlay == super::Overlay::FocusHelp);
+        assert!(key_sheet_rows(&screen)[0].starts_with("Keys  Filter: type to filter"));
+        assert!(key_sheet_press(&mut screen, &state, plain(KeyCode::Esc), later).is_empty());
+        assert!(screen.overlay == super::Overlay::Live);
+        assert!(screen.key_sheet.is_none());
+
+        // The card has the keyboard again, exactly as before the sheet opened.
+        assert!(screen.prompts.takes_keys());
+        let actions = key_sheet_press(&mut screen, &state, plain(KeyCode::Char('1')), later);
+        let names: Vec<&'static str> = actions.iter().map(Into::into).collect();
+        assert!(
+            actions.iter().any(
+                |action| matches!(action, UserAction::Approve { choice, .. } if choice == "once")
+            ),
+            "the card answers again once the sheet is closed: {names:?}"
+        );
+
+        // The same key on a screen that never opened the sheet asks for the same things.
+        let mut untouched = test_screen(Vec::new(), &home, KeyMap::defaults());
+        let _ = key_sheet_press(&mut untouched, &state, plain(KeyCode::F(13)), start);
+        let control = key_sheet_press(&mut untouched, &state, plain(KeyCode::Char('1')), later);
+        let control: Vec<&'static str> = control.iter().map(Into::into).collect();
+        assert_eq!(names, control);
+    }
+
+    /// The fixture's session after its turn failed with an error the provider may recover
+    /// from, which shows a recovery card.
+    fn fixture_with_failure() -> AppState {
+        use talaria_core::session::{Event, SessionId, update as reduce_session};
+        let mut state = opened_fixture(|_| {});
+        let raw = json!({
+            "session_id": "local-session-1",
+            "replay_epoch": "epoch-1",
+            "seq": 7,
+            "execution_generation": 2,
+            "type": "message.complete",
+            "payload": {
+                "status": "error",
+                "error": "The provider is busy.",
+                "error_surface": {"layer": "provider", "code": "busy", "retryable": true},
+            },
+        });
+        let event = Event::Session {
+            session_id: SessionId::new("local-session-1"),
+            frame: hermes_contract::events::EventFrame::from_params(&raw).expect("frame"),
+            raw,
+        };
+        reduce_session(&mut state.opened.as_mut().unwrap().state, event);
+        state
+    }
+
+    /// A screen over `state` whose recovery card was given the keyboard with Tab at `start`.
+    fn key_sheet_screen_on_a_focused_recovery_card(
+        home: &tempfile::TempDir,
+        state: &AppState,
+        start: Instant,
+    ) -> TuiScreen<Vec<u8>> {
+        let plain = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        let mut screen = test_screen(Vec::new(), home, KeyMap::defaults());
+        let _ = key_sheet_press(&mut screen, state, plain(KeyCode::F(13)), start);
+        assert!(
+            screen.prompts.failure_visible(),
+            "the recovery card is shown"
+        );
+        assert!(
+            !screen.prompts.takes_keys(),
+            "showing it does not move focus"
+        );
+        let tab = key_sheet_press(&mut screen, state, plain(KeyCode::Tab), start);
+        let names: Vec<&'static str> = tab.iter().map(Into::into).collect();
+        assert_eq!(names, ["palette"], "Tab asks only to close the slash list");
+        assert!(
+            screen.prompts.takes_keys(),
+            "Tab gives the card the keyboard"
+        );
+        screen
+    }
+
+    #[test]
+    fn key_sheet_returns_to_the_focused_recovery_card() {
+        use talaria_core::session::FailureKey;
+        let state = fixture_with_failure();
+        let home = tempfile::tempdir().unwrap();
+        let start = Instant::now();
+        let later = start + Duration::from_secs(1);
+        let plain = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        let continues = |actions: &[UserAction]| {
+            actions.iter().any(|action| {
+                matches!(
+                    action,
+                    UserAction::Failure {
+                        key: Some(FailureKey::Continue),
+                        ..
+                    }
+                )
+            })
+        };
+
+        // Without the sheet: Tab, then the card's letter.
+        let mut direct = key_sheet_screen_on_a_focused_recovery_card(&home, &state, start);
+        let actions = key_sheet_press(&mut direct, &state, plain(KeyCode::Char('c')), later);
+        assert!(continues(&actions), "the letter asks for the recovery");
+        let direct_names: Vec<&'static str> = actions.iter().map(Into::into).collect();
+
+        // With the sheet opened and closed in between, the same letter does the same.
+        let mut screen = key_sheet_screen_on_a_focused_recovery_card(&home, &state, start);
+        assert!(key_sheet_press(&mut screen, &state, plain(KeyCode::F(3)), later).is_empty());
+        assert!(screen.overlay == super::Overlay::FocusHelp);
+        let rows = key_sheet_rows(&screen);
+        assert_eq!(rows[1], "Prompt card keys");
+        assert!(
+            rows[2].starts_with("> Use a key shown on the failure card."),
+            "the card's help comes first: {:?}",
+            rows[2]
+        );
+        // The card keeps its focus under the sheet, but it is the sheet that has the keys,
+        // and that is what other programs are told.
+        assert!(screen.prompts.takes_keys());
+        assert!(
+            !talaria_core::seat_status::card_owns_keys(screen.card_key_inputs(&state.view())),
+            "the card does not own the keys while the sheet is open"
+        );
+        // A letter typed in the sheet filters and does not reach the card.
+        assert!(key_sheet_press(&mut screen, &state, plain(KeyCode::Char('c')), later).is_empty());
+        assert!(key_sheet_rows(&screen)[0].starts_with("Keys  Filter: c"));
+        assert!(key_sheet_press(&mut screen, &state, plain(KeyCode::Esc), later).is_empty());
+        assert!(key_sheet_press(&mut screen, &state, plain(KeyCode::Esc), later).is_empty());
+        assert!(screen.overlay == super::Overlay::Live);
+        assert!(
+            screen.prompts.takes_keys(),
+            "the card has the keyboard again"
+        );
+        assert!(talaria_core::seat_status::card_owns_keys(
+            screen.card_key_inputs(&state.view())
+        ));
+        let actions = key_sheet_press(&mut screen, &state, plain(KeyCode::Char('c')), later);
+        let names: Vec<&'static str> = actions.iter().map(Into::into).collect();
+        assert!(continues(&actions), "{names:?}");
+        assert_eq!(names, direct_names);
+        assert_eq!(screen.composer.text(), "", "the letter is not typed");
+    }
+
+    #[test]
+    fn key_sheet_does_not_refocus_a_recovery_card_that_went_away_or_lost_focus() {
+        let state = fixture_with_failure();
+        let without = opened_fixture(|_| {});
+        let home = tempfile::tempdir().unwrap();
+        let start = Instant::now();
+        let later = start + Duration::from_secs(1);
+        let plain = |code| KeyEvent::new(code, KeyModifiers::NONE);
+
+        // The card was dismissed and shown again while the sheet was open.
+        let mut screen = key_sheet_screen_on_a_focused_recovery_card(&home, &state, start);
+        let _ = key_sheet_press(&mut screen, &state, plain(KeyCode::F(3)), later);
+        assert!(screen.overlay == super::Overlay::FocusHelp);
+        let _ = key_sheet_press(&mut screen, &without, plain(KeyCode::Down), later);
+        assert!(key_sheet_press(&mut screen, &state, plain(KeyCode::Esc), later).is_empty());
+        assert!(screen.overlay == super::Overlay::Live);
+        assert!(!screen.prompts.takes_keys(), "a new card starts unfocused");
+        let _ = key_sheet_press(&mut screen, &state, plain(KeyCode::Char('c')), later);
+        assert_eq!(screen.composer.text(), "c");
+
+        // Another surface took the keyboard under the sheet: here, the slash list.
+        let mut with_list = fixture_with_failure();
+        with_list.palette.open = true;
+        let mut screen = key_sheet_screen_on_a_focused_recovery_card(&home, &state, start);
+        let _ = key_sheet_press(&mut screen, &state, plain(KeyCode::F(3)), later);
+        let _ = key_sheet_press(&mut screen, &with_list, plain(KeyCode::Down), later);
+        assert!(screen.overlay == super::Overlay::FocusHelp);
+        assert!(
+            !screen.prompts.takes_keys(),
+            "the card gave up the keyboard"
+        );
+        let _ = key_sheet_press(&mut screen, &state, plain(KeyCode::Esc), later);
+        let _ = key_sheet_press(&mut screen, &state, plain(KeyCode::Char('c')), later);
+        assert_eq!(screen.composer.text(), "c");
+
+        // The terminal lost focus while the sheet was open.
+        let mut screen = key_sheet_screen_on_a_focused_recovery_card(&home, &state, start);
+        let _ = key_sheet_press(&mut screen, &state, plain(KeyCode::F(3)), later);
+        {
+            use talaria_app::app::Screen;
+            let lost = super::ScreenInput::Terminal(crossterm::event::Event::FocusLost);
+            assert!(screen.input(lost, &state.view(), later).is_empty());
+        }
+        assert!(
+            screen.overlay == super::Overlay::FocusHelp,
+            "the sheet stays"
+        );
+        let _ = key_sheet_press(&mut screen, &state, plain(KeyCode::Esc), later);
+        assert!(!screen.prompts.takes_keys());
+        let _ = key_sheet_press(&mut screen, &state, plain(KeyCode::Char('c')), later);
+        assert_eq!(screen.composer.text(), "c");
+    }
+
+    /// A screen whose help key is `chords`, with the sheet open and `wo` typed into it.
+    fn key_sheet_screen_filtered_under_a_help_key(
+        home: &tempfile::TempDir,
+        state: &AppState,
+        chords: &[&str],
+        open: KeyCode,
+    ) -> TuiScreen<Vec<u8>> {
+        let plain = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        let (map, _) = KeyMap::from_entries(&BTreeMap::from([(
+            "focus_help".to_owned(),
+            chords.iter().map(|chord| (*chord).to_owned()).collect(),
+        )]));
+        assert_eq!(
+            map.resolve(
+                &Key::from(plain(open)),
+                talaria_tui::keys::KeyContext::Composer
+            ),
+            Some(talaria_tui::keys::Action::FocusHelp),
+            "{chords:?} is the help key"
+        );
+        let mut screen = test_screen(Vec::new(), home, map);
+        let now = Instant::now();
+        assert!(key_sheet_press(&mut screen, state, plain(open), now).is_empty());
+        assert!(
+            screen.overlay == super::Overlay::FocusHelp,
+            "{chords:?} opens the sheet"
+        );
+        for character in "wo".chars() {
+            let _ = key_sheet_press(&mut screen, state, plain(KeyCode::Char(character)), now);
+        }
+        assert!(key_sheet_rows(&screen)[0].starts_with("Keys  Filter: wo "));
+        screen
+    }
+
+    #[test]
+    fn key_sheet_escape_clears_the_filter_first_when_it_is_also_the_help_key() {
+        let state = opened_fixture(|snapshot| snapshot["running"] = json!(false));
+        let home = tempfile::tempdir().unwrap();
+        let now = Instant::now();
+        let escape = KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE);
+        let mut screen =
+            key_sheet_screen_filtered_under_a_help_key(&home, &state, &["esc"], KeyCode::Esc);
+        assert!(key_sheet_press(&mut screen, &state, escape, now).is_empty());
+        assert!(
+            screen.overlay == super::Overlay::FocusHelp,
+            "the first Esc clears the filter and the sheet stays"
+        );
+        assert!(key_sheet_rows(&screen)[0].starts_with("Keys  Filter: type to filter"));
+        assert!(key_sheet_press(&mut screen, &state, escape, now).is_empty());
+        assert!(screen.overlay == super::Overlay::Live, "the second closes");
+        assert_eq!(screen.composer.text(), "");
+    }
+
+    #[test]
+    fn key_sheet_backspace_edits_the_filter_when_it_is_also_the_help_key() {
+        let state = opened_fixture(|snapshot| snapshot["running"] = json!(false));
+        let home = tempfile::tempdir().unwrap();
+        let now = Instant::now();
+        let plain = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        let mut screen = key_sheet_screen_filtered_under_a_help_key(
+            &home,
+            &state,
+            &["backspace"],
+            KeyCode::Backspace,
+        );
+        assert!(key_sheet_press(&mut screen, &state, plain(KeyCode::Backspace), now).is_empty());
+        assert!(screen.overlay == super::Overlay::FocusHelp);
+        assert!(
+            key_sheet_rows(&screen)[0].starts_with("Keys  Filter: w "),
+            "{:?}",
+            key_sheet_rows(&screen)[0]
+        );
+        // With nothing left to delete the key still belongs to the filter, and Esc closes.
+        for _ in 0..2 {
+            let _ = key_sheet_press(&mut screen, &state, plain(KeyCode::Backspace), now);
+            assert!(screen.overlay == super::Overlay::FocusHelp);
+        }
+        let _ = key_sheet_press(&mut screen, &state, plain(KeyCode::Esc), now);
+        assert!(screen.overlay == super::Overlay::Live);
+    }
+
+    #[test]
+    fn key_sheet_page_down_moves_when_it_is_also_the_help_key_and_f3_still_closes() {
+        let state = opened_fixture(|snapshot| snapshot["running"] = json!(false));
+        let home = tempfile::tempdir().unwrap();
+        let now = Instant::now();
+        let plain = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        let mut screen = key_sheet_screen_filtered_under_a_help_key(
+            &home,
+            &state,
+            &["pagedown", "f3"],
+            KeyCode::PageDown,
+        );
+        let _ = key_sheet_press(&mut screen, &state, plain(KeyCode::Esc), now);
+        assert!(key_sheet_rows(&screen)[0].ends_with(" 1/418"));
+        assert!(key_sheet_press(&mut screen, &state, plain(KeyCode::PageDown), now).is_empty());
+        assert!(screen.overlay == super::Overlay::FocusHelp);
+        let header = key_sheet_rows(&screen)[0].clone();
+        assert!(
+            !header.ends_with(" 1/418") && header.ends_with("/418"),
+            "PageDown moved the selection: {header:?}"
+        );
+        // A help key the sheet has no use for of its own still closes it.
+        assert!(key_sheet_press(&mut screen, &state, plain(KeyCode::F(3)), now).is_empty());
+        assert!(screen.overlay == super::Overlay::Live);
+        assert!(screen.key_sheet.is_none());
+    }
+
+    #[test]
+    fn key_sheet_leaves_the_interrupt_chord_to_the_application() {
+        let state = fixture_with_approval();
+        let home = tempfile::tempdir().unwrap();
+        let mut screen = test_screen(Vec::new(), &home, KeyMap::defaults());
+        let start = Instant::now();
+        let _ = key_sheet_press(
+            &mut screen,
+            &state,
+            KeyEvent::new(KeyCode::F(13), KeyModifiers::NONE),
+            start,
+        );
+        let later = start + Duration::from_secs(1);
+        let _ = key_sheet_press(
+            &mut screen,
+            &state,
+            KeyEvent::new(KeyCode::F(3), KeyModifiers::NONE),
+            later,
+        );
+        let actions = key_sheet_press(
+            &mut screen,
+            &state,
+            KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL),
+            later,
+        );
+        assert!(
+            matches!(actions.as_slice(), [UserAction::Interrupt]),
+            "Ctrl+C interrupts the turn from every overlay"
+        );
+        assert!(
+            screen.overlay == super::Overlay::FocusHelp,
+            "and the sheet stays open"
+        );
+        assert!(screen.prompts.takes_keys(), "the card is not answered");
+    }
+
+    #[test]
+    fn key_sheet_opens_on_the_composer_and_returns_to_the_same_draft() {
+        let state = opened_fixture(|snapshot| snapshot["running"] = json!(false));
+        let home = tempfile::tempdir().unwrap();
+        let (map, notices) = KeyMap::from_entries(&BTreeMap::from([(
+            "fleet_view_open".to_owned(),
+            vec!["f12".to_owned()],
+        )]));
+        assert!(notices.is_empty(), "{notices:?}");
+        let mut screen = test_screen(Vec::new(), &home, map);
+        screen.composer.load("half a thought".into());
+        let now = Instant::now();
+        let plain = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        // The first input reports the loaded draft. Nothing after it has a draft to report.
+        let _ = key_sheet_press(&mut screen, &state, plain(KeyCode::F(13)), now);
+
+        let opened = key_sheet_press(&mut screen, &state, plain(KeyCode::F(3)), now);
+        let names: Vec<&'static str> = opened.iter().map(Into::into).collect();
+        assert!(opened.is_empty(), "{names:?}");
+        assert!(screen.overlay == super::Overlay::FocusHelp);
+        let rows = key_sheet_rows(&screen);
+        assert_eq!(rows[1], "Composer", "the composer's section comes first");
+        assert!(rows[2].starts_with("> Submit the draft."), "{:?}", rows[2]);
+
+        for character in "fleet_view".chars() {
+            let event = plain(KeyCode::Char(character));
+            assert!(key_sheet_press(&mut screen, &state, event, now).is_empty());
+        }
+        let rows = key_sheet_rows(&screen);
+        assert!(
+            rows[0].starts_with("Keys  Filter: fleet_view"),
+            "{:?}",
+            rows[0]
+        );
+        assert!(
+            rows[2].contains("F12") && !rows[2].contains("Alt+L"),
+            "the row shows the key the map has now: {:?}",
+            rows[2]
+        );
+        assert_eq!(screen.composer.text(), "half a thought");
+
+        // The help key closes the sheet too, whatever the filter holds.
+        assert!(key_sheet_press(&mut screen, &state, plain(KeyCode::F(3)), now).is_empty());
+        assert!(screen.overlay == super::Overlay::Live);
+        assert_eq!(screen.composer.text(), "half a thought");
+        let _ = key_sheet_press(&mut screen, &state, plain(KeyCode::Char('!')), now);
+        assert_eq!(
+            screen.composer.text(),
+            "half a thought!",
+            "the draft has the keyboard again"
+        );
+
+        // A sheet opened again starts with no filter.
+        let _ = key_sheet_press(&mut screen, &state, plain(KeyCode::F(3)), now);
+        assert!(key_sheet_rows(&screen)[0].starts_with("Keys  Filter: type to filter"));
+    }
+
+    #[test]
+    fn key_sheet_puts_the_queue_help_first_when_a_queued_message_is_selected() {
+        let mut state = running_with_queue();
+        let queue = &mut state.opened.as_mut().unwrap().state.queue;
+        queue.selection = Some(queue.rows[0].admission_id.clone());
+        let home = tempfile::tempdir().unwrap();
+        let mut screen = test_screen(Vec::new(), &home, KeyMap::defaults());
+        let now = Instant::now();
+        let help = KeyEvent::new(KeyCode::F(3), KeyModifiers::NONE);
+        assert!(key_sheet_press(&mut screen, &state, help, now).is_empty());
+        let rows = key_sheet_rows(&screen);
+        assert_eq!(rows[1], "Message queue keys");
+        assert_eq!(rows[2], "> Up / Down select a message");
+        assert_eq!(rows[3], "  Enter edit");
+        let heading = rows
+            .iter()
+            .position(|row| row == "Queue selection")
+            .expect("the queue's own keys follow its help");
+        assert!(heading < 14, "{rows:#?}");
+        assert!(rows[heading + 1].contains("Edit the selected queued prompt."));
+    }
+
+    #[test]
+    fn key_sheet_stays_closed_where_another_surface_keeps_the_help_key() {
+        let mut state = opened_fixture(|snapshot| snapshot["running"] = json!(false));
+        state.palette.open = true;
+        let home = tempfile::tempdir().unwrap();
+        let mut screen = test_screen(Vec::new(), &home, KeyMap::defaults());
+        screen.composer.load("/".into());
+        let help = KeyEvent::new(KeyCode::F(3), KeyModifiers::NONE);
+        let _ = key_sheet_press(&mut screen, &state, help, Instant::now());
+        assert!(screen.overlay == super::Overlay::Live);
+        assert!(screen.key_sheet.is_none());
+    }
+
     #[test]
     fn the_idle_hints_offer_no_interrupt_key() {
         let state = opened_fixture(|snapshot| snapshot["running"] = json!(false));
@@ -12286,7 +12858,7 @@ mod tests {
             picker: None,
             profiles: super::ProfilesRenderer::default(),
             overlay: super::Overlay::Live,
-            focus_help: None,
+            key_sheet: None,
             mcp_view: None,
             mcp_wiring: crate::mcp_wiring::McpWiring::default(),
             cron: None,
@@ -12847,7 +13419,7 @@ mod tests {
             picker: None,
             profiles: super::ProfilesRenderer::default(),
             overlay: super::Overlay::Live,
-            focus_help: None,
+            key_sheet: None,
             mcp_view: None,
             mcp_wiring: crate::mcp_wiring::McpWiring::default(),
             cron: None,
@@ -12972,7 +13544,17 @@ mod tests {
 
         // 2. Full-screen help overlay replaces workspace: recorded into terminal.cast.
         let help_marker = "public-help-overlay-marker-840";
-        screen.focus_help = Some(help_marker.into());
+        screen.key_sheet = Some(talaria_tui::key_sheet::KeySheet::new(
+            &KeyMap::defaults(),
+            talaria_tui::key_sheet::SheetFocus {
+                context: talaria_tui::keys::KeyContext::Composer,
+                note: Some(talaria_tui::key_sheet::FocusNote {
+                    title: "Marker keys".into(),
+                    lines: vec![help_marker.into()],
+                }),
+            },
+            &talaria_core::commands::LocalCommandTable::builtin(),
+        ));
         screen.open_overlay(super::Overlay::FocusHelp);
         {
             let view = state.view();

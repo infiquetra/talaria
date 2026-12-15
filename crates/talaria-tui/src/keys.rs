@@ -244,6 +244,171 @@ static CONFIGURE_BINDINGS: [(ConfigureKey, &str, &[&str]); 14] = [
     (ConfigureKey::Esc, "configure_close", &["esc"]),
 ];
 
+/// What a key of a screen's own table does, by its configuration name.
+fn screen_description(name: &str) -> &'static str {
+    match name {
+        "capabilities_next_tab" => "Switch to the next capabilities tab.",
+        "capabilities_prev_tab" => "Switch to the previous capabilities tab.",
+        "capabilities_skills" => "Show the Skills tab.",
+        "capabilities_hub" => "Show the Skill hub tab.",
+        "capabilities_toolsets" => "Show the Toolsets tab.",
+        "capabilities_plugins" => "Show the Plugins tab.",
+        "capabilities_up" => "Move the selection up, or scroll open details up.",
+        "capabilities_down" => "Move the selection down, or scroll open details down.",
+        "capabilities_page_up" => "Move the selection up one page.",
+        "capabilities_page_down" => "Move the selection down one page.",
+        "capabilities_home" => "Jump to the first row in the list.",
+        "capabilities_end" => "Jump to the last row in the list.",
+        "capabilities_enter" => {
+            "Open details for the selected item; in the hub, preview the skill."
+        }
+        "capabilities_toggle" => "Turn the selected skill, toolset or plugin on or off.",
+        "capabilities_filter" => {
+            "Filter the list as you type; in the Skill hub, search it instead."
+        }
+        "capabilities_next_page" => "Show the next page of Skill hub results.",
+        "capabilities_prev_page" => "Show the previous page of Skill hub results.",
+        "capabilities_install" => {
+            "Scan the selected hub skill, or install a plugin by name or address."
+        }
+        "capabilities_catalog" => "Show or hide the plugin catalog.",
+        "capabilities_remove" => "Remove the selected user-installed plugin, after asking.",
+        "capabilities_show_all" => "Show or hide bundled plugins in the Plugins list.",
+        "capabilities_refresh" => "Reload the current tab from Hermes.",
+        "capabilities_confirm" => "Confirm the pending install or removal.",
+        "capabilities_cancel" => "Go back one step, then close the capabilities screen.",
+        "cron_new" => "Open the form for a new scheduled job.",
+        "cron_run_now" => "Run the selected scheduled job now, after asking.",
+        "cron_toggle_pause" => "Pause or resume the selected scheduled job.",
+        "cron_remove" => "Remove the selected scheduled job, after asking.",
+        "cron_reload" => "Reload the job list and run history.",
+        "cron_save" => "Save the new scheduled job form.",
+        "cron_open_run" => "Open the selected finished run's session from run history.",
+        "connectors_next_tab" => "Switch between the Connectors and Messaging tabs.",
+        "connectors_prev_tab" => "Switch between the Messaging and Connectors tabs.",
+        "connectors_up" => "Move the selection up in the list, card or tools view.",
+        "connectors_down" => "Move the selection down in the list, card or tools view.",
+        "connectors_open" => "Open the selected connector, platform or field for editing.",
+        "connectors_toggle" => "Switch the selected connector, platform or tool on or off.",
+        "connectors_filter" => "Filter the connector or platform list as you type.",
+        "connectors_reload" => "Reload connectors, messaging platforms or tools from Hermes.",
+        "connectors_add" => "Add an account to the open connector.",
+        "connectors_rename" => "Rename the selected connector account.",
+        "connectors_reconnect_or_copy" => {
+            "Reconnect a broken account; on link cards, copy the link or command."
+        }
+        "connectors_remove" => "Remove the selected account, or a messaging pairing, after asking.",
+        "connectors_tools_or_test" => {
+            "Choose a connector's tools, or test the selected messaging platform."
+        }
+        "connectors_retired" => "Show or hide retired accounts on a connector.",
+        "connectors_open_link" => "Open the connection link or a field's help link in the browser.",
+        "connectors_wake" => "Ask Hermes to check now whether the sign-in has finished.",
+        "messaging_clear_field" => {
+            "Mark the selected messaging field to be cleared; press again to undo."
+        }
+        "messaging_advanced" => "Show or hide advanced fields on a messaging platform.",
+        "messaging_approve" => "Approve the selected waiting pairing request, after asking.",
+        "connectors_save" => "Review the pending tool or messaging changes before saving.",
+        "connectors_doctor" => "Open the doctor when a messaging change needs a gateway restart.",
+        "connectors_confirm" => "Confirm the question on screen.",
+        "connectors_cancel" => "Decline the question on screen.",
+        "connectors_close" => "Go back one layer, then close the connectors screen.",
+        "settings_up" => "Move the selection up one setting.",
+        "settings_down" => "Move the selection down one setting.",
+        "settings_page_up" => "Move the selection up one page.",
+        "settings_page_down" => "Move the selection down one page.",
+        "settings_prev_category" => "Show the previous settings category.",
+        "settings_next_category" => "Show the next settings category.",
+        "settings_edit" => "Edit the selected setting, or open its chooser or link.",
+        "settings_toggle" => "Flip the selected true or false setting.",
+        "settings_filter" => "Focus the filter line to search settings.",
+        "settings_default" => "Stage the default value for the selected setting.",
+        "settings_undo_field" => "Drop the staged change for the selected setting.",
+        "settings_reveal" => "Show the selected secret setting for a short time.",
+        "settings_review" => "Review all staged changes, then apply them.",
+        "settings_reload" => "Reload every setting from Hermes.",
+        "settings_help" => "Show the list of settings keys.",
+        "settings_close" => "Clear the filter, or else close the settings screen.",
+        "model_roles_section_main" => "Show the Main model section.",
+        "model_roles_section_fallbacks" => "Show the Fallbacks section.",
+        "model_roles_section_helpers" => "Show the Helpers section.",
+        "model_roles_section_subagents" => "Show the Subagents section.",
+        "model_roles_section_moa" => "Show the Mixture of Agents presets section.",
+        "model_roles_next_section" => "Switch to the next model roles section.",
+        "model_roles_prev_section" => "Switch to the previous model roles section.",
+        "model_roles_up" => "Move the selection up one row.",
+        "model_roles_down" => "Move the selection down one row.",
+        "model_roles_home" => "Jump to the first row.",
+        "model_roles_end" => "Jump to the last row.",
+        "model_roles_page_up" => "Move the selection up one page.",
+        "model_roles_page_down" => "Move the selection down one page.",
+        "model_roles_left" => "Move focus back to the preset list (Mixture of Agents).",
+        "model_roles_right" => "Move focus into the selected preset's details (Mixture of Agents).",
+        "model_roles_enter" => "Open the model picker or editor for the selected row.",
+        "model_roles_effort" => "Set the reasoning effort of the selected role.",
+        "model_roles_context" => "Set the main model's context-window override.",
+        "model_roles_inherit" => "Set the selected helper or subagent setting back to inherit.",
+        "model_roles_add" => "Add a fallback, subagent fallback, preset or reference.",
+        "model_roles_remove" => "Remove the selected fallback, preset or reference.",
+        "model_roles_move_up" => "Move the selected fallback entry up the chain.",
+        "model_roles_move_down" => "Move the selected fallback entry down the chain.",
+        "model_roles_toggle" => {
+            "Turn the selected Mixture of Agents preset or reference on or off."
+        }
+        "model_roles_make_default" => "Make the selected Mixture of Agents preset the default.",
+        "model_roles_chain_mode" => {
+            "Cycle the subagents' fallback mode: inherit, none or own chain."
+        }
+        "model_roles_reset_stale" => {
+            "Make helpers pinned to another provider follow the main model."
+        }
+        "model_roles_review" => "Review this section's changes and apply them.",
+        "model_roles_discard" => "Discard this section's unapplied changes.",
+        "model_roles_reload" => "Reload every section from Hermes.",
+        "model_roles_close" => "Close the model roles page, asking first if changes are pending.",
+        "model_roles_help" => "Show or hide the model roles key list.",
+        "route_picker_up" => "Move the selection up in the provider or model list.",
+        "route_picker_down" => "Move the selection down in the provider or model list.",
+        "route_picker_page_up" => "Move the selection up one page.",
+        "route_picker_page_down" => "Move the selection down one page.",
+        "route_picker_home" => "Jump to the first provider or model.",
+        "route_picker_end" => "Jump to the last provider or model.",
+        "route_picker_choose" => "Pick the selected provider, then the selected model.",
+        "route_picker_refresh" => "Reload the model list from Hermes.",
+        "route_picker_cancel" => "Close the picker without changing the route.",
+        "memory_up" => "Move the selection up.",
+        "memory_down" => "Move the selection down.",
+        "memory_open" => "Open the selected provider's settings, or edit the selected field.",
+        "memory_use" => "Switch memory to the selected ready provider, after asking.",
+        "memory_delete" => "Delete the selected built-in memory file, after asking.",
+        "memory_delete_both" => "Delete both MEMORY.md and USER.md, after asking.",
+        "memory_pause" => "Pause or resume the curator's scheduled runs.",
+        "memory_run" => "Start a curator run now, after asking.",
+        "memory_settings" => "Open the memory settings in the settings screen.",
+        "memory_curator_settings" => "Open the curator settings in the settings screen.",
+        "memory_reload" => "Reload memory and curator data from Hermes.",
+        "memory_copy" => "Copy the selected provider's setup command.",
+        "memory_save" => "Save the edited provider settings, after asking.",
+        "memory_close" => "Close the editor, card or screen, asking first if edits are pending.",
+        "configure_up" => "Move to the previous proposed change.",
+        "configure_down" => "Move to the next proposed change.",
+        "configure_page_up" => "Move up one page of proposed changes, or scroll open details.",
+        "configure_page_down" => "Move down one page of proposed changes, or scroll open details.",
+        "configure_home" => "Jump to the first proposed change.",
+        "configure_end" => "Jump to the last proposed change.",
+        "configure_toggle" => "Select or deselect the proposed change for applying.",
+        "configure_apply" => "Apply the selected changes, after asking.",
+        "configure_refine" => "Type a follow-up request to revise the proposal.",
+        "configure_detail" => "Show or hide the details of the selected change.",
+        "configure_yes" => "Answer yes to the question on screen.",
+        "configure_no" => "Answer no to the question on screen.",
+        "configure_open_next" => "Open the screen for the numbered next step.",
+        "configure_close" => "Close the configuration assistant, asking before discarding.",
+        _ => "",
+    }
+}
+
 /// Where an action is looked up. Later screens add their own variants.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum KeyContext {
@@ -369,6 +534,26 @@ impl ModelAction {
         match self {
             Self::ModelPicker => KeyContext::Composer,
             _ => KeyContext::ModelPicker,
+        }
+    }
+
+    /// What the key does, as the key sheet words it.
+    #[must_use]
+    pub const fn description(self) -> &'static str {
+        match self {
+            Self::ModelPicker => "Open the model picker.",
+            Self::EffortDown => "Lower the requested reasoning effort for the selected model.",
+            Self::EffortUp => "Raise the requested reasoning effort for the selected model.",
+            Self::ModelScope => "Toggle whether a model choice also applies to new sessions.",
+            Self::ModelFavourite => "Star or unstar the selected model.",
+            Self::ModelRefresh => "Reload the model list from Hermes.",
+            Self::ModelChipsNext => {
+                "Show the next model view: All, Starred, Configured or Needs setup."
+            }
+            Self::ModelChipsPrev => {
+                "Show the previous model view: All, Starred, Configured or Needs setup."
+            }
+            Self::ModelDetails => "Open full scrollable details for the selected model.",
         }
     }
 
@@ -619,6 +804,19 @@ impl Binding {
                     .position(|(_, held, _)| *held == name)
                     .map(Self::Configure)
             })
+    }
+    fn action(self) -> Option<Action> {
+        match self {
+            Self::Composer(action) => Some(action),
+            _ => None,
+        }
+    }
+    fn description(self) -> &'static str {
+        match self {
+            Self::Composer(action) => action.description(),
+            Self::Model(action) => action.description(),
+            other => screen_description(other.config_name()),
+        }
     }
     fn default_chords(self) -> &'static [&'static str] {
         match self {
@@ -1485,6 +1683,268 @@ impl Action {
             Self::ToggleVim => "toggle_vim",
             Self::VoiceRecord => "voice_record",
             Self::WorkflowAgentBack => "workflow_agent_back",
+        }
+    }
+
+    /// What the key does, in one or two plain sentences.
+    ///
+    /// The key sheet shows this text and searches it, and the "What it does" column of
+    /// `docs/keybindings.md` repeats it, so there is one wording for both.
+    #[must_use]
+    pub const fn description(self) -> &'static str {
+        match self {
+            Self::ProgressUp => "Move the selection up.",
+            Self::ProgressDown => "Move the selection down.",
+            Self::ProgressLeft => "Fold the selected branch or move to its parent.",
+            Self::ProgressRight => "Unfold the selected branch or move to its first child.",
+            Self::OpenAgent => "Open the selected agent's transcript.",
+            Self::Steer => "Steer the selected agent.",
+            Self::StopAgent => {
+                "Ask to stop the selected agent; X or Y confirms. The run then waits for an answer (talaria workflow resolve)."
+            }
+            Self::RestartAgent => "Restart the selected item.",
+            Self::PauseRun => "Pause or resume the run.",
+            Self::StopRun => "Ask to stop the workflow run.",
+            Self::CycleFilter => "Filter the list.",
+            Self::ProgressNextAttention => {
+                "Jump to the next agent that needs attention, expanding its branch."
+            }
+            Self::ProgressDetails => {
+                "Open the selected agent’s saved report or details. Up and Down scroll, and Esc returns to the structure."
+            }
+            Self::ProgressViewResult => {
+                "Read the workflow’s saved verdict and evidence. Esc returns to the same selection."
+            }
+            Self::CloseView => "Close this view.",
+            Self::ProgressConfirm => "Confirm the pending action.",
+            Self::DoctorUp => "Move the selection up.",
+            Self::DoctorDown => "Move the selection down.",
+            Self::DoctorToggle => "Toggle the selected option.",
+            Self::DoctorRerun => "Run the checks again.",
+            Self::DoctorRestart => "Request a gateway restart.",
+            Self::DoctorClose => "Close this view.",
+            Self::DoctorYes => "Confirm.",
+            Self::DoctorNo => "Decline.",
+            Self::DoctorTab => "Move to the next doctor control.",
+            Self::DoctorLeft => "Move left.",
+            Self::DoctorRight => "Move right.",
+            Self::Submit => "Submit the draft.",
+            Self::FlightMark => {
+                "Bookmark and keep the local flight. Use /mark [note] to include a note."
+            }
+            Self::Newline => "Insert a newline.",
+            Self::Interrupt => {
+                "Interrupt the running turn. Press it twice within two seconds; Cancel interrupts on one press."
+            }
+            Self::Cancel => {
+                "In the composer, clear the draft, interrupt, or exit on a second press. In an overlay, interrupt the foreground turn and keep the current field open."
+            }
+            Self::MoveLeft => "Move the caret left.",
+            Self::MoveRight => "Move the caret right.",
+            Self::MoveUp => "Move the caret up. On the first row, recall an older prompt.",
+            Self::MoveDown => "Move the caret down.",
+            Self::LineStart => "Move to the start of the line.",
+            Self::LineEnd => "Move to the end of the line.",
+            Self::BufferStart => "Move to the start of the draft.",
+            Self::BufferEnd => "Move to the end of the draft.",
+            Self::WordLeft => "Move left by a word.",
+            Self::WordRight => "Move right by a word.",
+            Self::DeleteBackward => "Delete the preceding character.",
+            Self::DeleteForward => "Delete the following character.",
+            Self::DeleteWordBackward => "Delete the preceding word.",
+            Self::KillToLineEnd => "Cut to the end of the line.",
+            Self::KillToLineStart => "Cut to the start of the line.",
+            Self::Yank => "Insert the last cut text.",
+            Self::CompletionNext => "Move to the next item.",
+            Self::CompletionPrev => "Move to the previous item.",
+            Self::CompletionAccept => "Accept the selected completion.",
+            Self::CompletionClose => "Close this view.",
+            Self::OpenEditor => "Edit the draft in an external editor.",
+            Self::HistorySearch => "Search saved prompt history.",
+            Self::Suspend => "Suspend Talaria to the shell.",
+            Self::AttachClipboardImage => "Attach an image from the clipboard.",
+            Self::TranscriptOpen => {
+                "Open or close the transcript pager, where reasoning shows in full."
+            }
+            Self::PagerLineUp => "Scroll up one line.",
+            Self::PagerLineDown => "Scroll down one line.",
+            Self::PagerPageUp => "Move up one page.",
+            Self::PagerPageDown => "Move down one page.",
+            Self::PagerHalfUp => "Move up half a page.",
+            Self::PagerHalfDown => "Move down half a page.",
+            Self::PagerTop => "Go to the beginning.",
+            Self::PagerBottom => "Go to the end.",
+            Self::PagerPrevPrompt => "Move to the previous prompt.",
+            Self::PagerNextPrompt => "Move to the next prompt.",
+            Self::PagerSearch => "Start a transcript search.",
+            Self::PagerNextMatch => "Go to the next match.",
+            Self::PagerPrevMatch => "Go to the previous match.",
+            Self::PagerDetails => "Switch between expanded and compact cells.",
+            Self::PagerClose => "Close the transcript.",
+            Self::PagerCopy => "Copy the finished reply at or below the top of the pager.",
+            Self::ToggleTasks => "Show or hide the task checklist.",
+            Self::FocusHelp => {
+                "Open the key sheet: every action with its current key, searchable by typing. Esc returns to the same focus."
+            }
+            Self::LayoutPanel => "Toggle the work panel, or reopen its dismissed overlay.",
+            Self::ToggleMenuBar => "Toggle and focus the menu bar.",
+            Self::MenuLeft => "Move to the previous menu.",
+            Self::MenuRight => "Move to the next menu.",
+            Self::MenuUp => "Move to the previous item.",
+            Self::MenuDown => "Open the dropdown or move to the next item.",
+            Self::MenuOpen => "Open the dropdown.",
+            Self::MenuActivate => "Open the dropdown or activate the selected item.",
+            Self::MenuNext => "Move to the next menu.",
+            Self::MenuPrev => "Move to the previous menu.",
+            Self::MenuClose => "Close the dropdown or return to the composer.",
+            Self::ApprovalsToggle => "Toggle this session’s approval bypass.",
+            Self::QueueSelect => "Select the newest queued prompt.",
+            Self::QueueEdit => "Edit the selected queued prompt.",
+            Self::QueueRemove => "Remove the selected queued prompt.",
+            Self::QueueSteer => "Steer with the selected prompt.",
+            Self::QueueSendNow => "Send the selected prompt now.",
+            Self::QueueMoveUp => "Move the selected prompt earlier.",
+            Self::QueueMoveDown => "Move the selected prompt later.",
+            Self::QueueLeave => "Leave queue selection.",
+            Self::QueueResume => "Resume a held queue.",
+            Self::ComposerSendNow => "Stop the current turn and send the draft immediately.",
+            Self::ComposerSteer => "Steer the active turn with the draft.",
+            Self::SessionPickerOpen => "Open the session picker.",
+            Self::PickerUp => "Move the selection up.",
+            Self::PickerDown => "Move the selection down.",
+            Self::PickerPageUp => "Move up one page.",
+            Self::PickerPageDown => "Move down one page.",
+            Self::PickerTop => "Go to the first item.",
+            Self::PickerBottom => "Go to the last item.",
+            Self::PickerOpen => "Open the selected item.",
+            Self::PickerRename => "Rename the selected session.",
+            Self::PickerBranch => "Branch the current session.",
+            Self::PickerExport => "Open the export dialog for the selected session.",
+            Self::PickerSearch => "Search the list.",
+            Self::PickerProfileNext => "Move to the next item.",
+            Self::PickerProfilePrev => "Move to the previous item.",
+            Self::PickerRefresh => "Refresh the view.",
+            Self::PickerClose => "Close this view.",
+            Self::PickerFormatMarkdown => "Export as Markdown.",
+            Self::PickerFormatJson => "Export as JSON.",
+            Self::PickerFormatHtml => "Export as HTML.",
+            Self::PickerToggleRedact => "Switch secret redaction for the export.",
+            Self::FleetViewOpen => "List live sessions and keep the current draft.",
+            Self::FleetUp => "Move the selection up.",
+            Self::FleetDown => "Move the selection down.",
+            Self::FleetPageUp => "Move up one page.",
+            Self::FleetPageDown => "Move down one page.",
+            Self::FleetTop => "Go to the first item.",
+            Self::FleetBottom => "Go to the last item.",
+            Self::FleetOpen => "Open the selected item.",
+            Self::FleetOpenInPane => "Open the selected session in another pane.",
+            Self::FleetPeek => "Peek at the selected session.",
+            Self::FleetReply => "Reply to the selected session.",
+            Self::FleetStop => "Request that the selected session stop.",
+            Self::FleetAnswer => "Answer the selected session’s prompt.",
+            Self::FleetFilter => "Filter the list.",
+            Self::FleetProfileNext => "Move to the next item.",
+            Self::FleetProfilePrev => "Move to the previous item.",
+            Self::AgentsPanel => "Open the subagent panel.",
+            Self::WorkflowView => {
+                "Open the latest workflow run this window saw start after a Hivecode-routed prompt in the foreground session, or the run list when it saw none."
+            }
+            Self::AgentsUp => "Move the selection up.",
+            Self::AgentsDown => "Move the selection down.",
+            Self::AgentsTail => "Open the tail view for the selected row.",
+            Self::AgentsDetail => "Open the detail view for the selected row.",
+            Self::AgentsBack => "Return to the previous view.",
+            Self::AgentsClose => "Close this view.",
+            Self::AgentsSteer => "Steer the selected row.",
+            Self::AgentsStop => "Stop the selected operation.",
+            Self::AgentsStopAll => "Stop every running row, after a confirmation.",
+            Self::AgentsPause => "Pause spawning, or resume when paused.",
+            Self::AgentsNextSession => "Move the panel to the next attached session.",
+            Self::AgentsPageUp => "Move up one page.",
+            Self::AgentsPageDown => "Move down one page.",
+            Self::AgentsTop => "Go to the first item.",
+            Self::AgentsBottom => "Go to the last item.",
+            Self::AgentsOpenInPane => "Open the selected row's session in another pane.",
+            Self::FleetNew => "Create a background session.",
+            Self::FleetNewWorktree => "Create a background session in a worktree.",
+            Self::AttentionNext => "Start with the oldest waiting background request.",
+            Self::FleetReview => "Review the selected session’s changes.",
+            Self::ReviewUp => "Move the selection up.",
+            Self::ReviewDown => "Move the selection down.",
+            Self::ReviewTop => "Go to the first item.",
+            Self::ReviewBottom => "Go to the last item.",
+            Self::ReviewShowDiff => "Show the selected file's diff in place of the list.",
+            Self::ReviewDiffPageUp => "Scroll the diff up one page.",
+            Self::ReviewDiffPageDown => "Scroll the diff down one page.",
+            Self::ReviewScope => "Switch between the Uncommitted and Branch scopes.",
+            Self::ReviewStage => "Stage or unstage the selected file.",
+            Self::ReviewStageAll => "Stage every file.",
+            Self::ReviewUnstageAll => "Unstage every file.",
+            Self::ReviewDiscard => "Discard the selected file's changes, after a second press.",
+            Self::ReviewCommit => "Open the commit message editor.",
+            Self::ReviewPush => "Push the branch.",
+            Self::ReviewPullRequest => "Open a draft pull request.",
+            Self::ReviewOpenPr => "Open the known pull request in the browser.",
+            Self::ReviewRefresh => "Refresh the view.",
+            Self::CommitSubmit => "Submit the commit message.",
+            Self::CommitDraft => "Draft a commit message with the session model.",
+            Self::ProfilesUp => "Move the selection up.",
+            Self::ProfilesDown => "Move the selection down.",
+            Self::ProfilesPageUp => "Move up one page.",
+            Self::ProfilesPageDown => "Move down one page.",
+            Self::ProfilesFirst => "Go to the first profile.",
+            Self::ProfilesLast => "Go to the last profile.",
+            Self::ProfilesOpen => {
+                "Open the selected profile's models page, as M does; in a narrow window the first press shows the profile's details."
+            }
+            Self::ProfilesFilter => "Filter the list.",
+            Self::ProfilesRefresh => "Refresh the view.",
+            Self::ProfilesRescan => "Rescan profiles, after a confirmation.",
+            Self::ProfilesNew => "Open the form that creates a profile.",
+            Self::ProfilesDelete => "Delete the selected profile after you type its name.",
+            Self::ProfilesRename => "Rename the selected profile.",
+            Self::ProfilesDescription => "Edit the selected profile's description.",
+            Self::ProfilesSoul => "Edit the selected profile's soul.",
+            Self::ProfilesModels => "Open the selected profile's models page; Enter does the same.",
+            Self::ProfilesConnect => {
+                "Start a session on the selected profile, after a confirmation."
+            }
+            Self::ProfilesBack => "Return to the previous view.",
+            Self::ProvidersNextTab => "Switch to the next providers tab.",
+            Self::ProvidersPrevTab => "Switch to the previous providers tab.",
+            Self::ProvidersReload => "Reload the current data.",
+            Self::ProvidersRemove => "Remove the selected item.",
+            Self::ProvidersTest => "Check the endpoint's address and key before saving it.",
+            Self::ProvidersSave => "Save the provider form.",
+            Self::ProvidersClearKey => "Clear the saved API key on the endpoint form.",
+            Self::ProvidersOpenLink => "Open the sign-in link in the browser.",
+            Self::ProvidersCopy => "Copy the sign-in code or the setup command.",
+            Self::ProvidersDetails => "Open full provider details.",
+            Self::McpNextTab => "Switch between the Servers and Catalogue tabs.",
+            Self::McpPrevTab => "Switch between the Catalogue and Servers tabs.",
+            Self::McpReload => {
+                "Reload the server list, and the catalogue on that tab, from Hermes."
+            }
+            Self::McpAdd => "Open the form to add a remote or local MCP server.",
+            Self::McpTest => "Test the selected server's connection and list its tools.",
+            Self::McpToggle => "Enable or disable the selected server.",
+            Self::McpSetKey => "Save an API key or environment value for the selected server.",
+            Self::McpSignIn => "Start browser sign-in for the selected OAuth server.",
+            Self::McpRemove => "Remove the selected server, after asking.",
+            Self::McpApply => "Apply saved MCP changes to the current session, after a warning.",
+            Self::McpSave => "Save the new server form, or the key being entered.",
+            Self::McpOpenLink => "Open the sign-in link in the browser.",
+            Self::McpCopy => "Copy the sign-in link, login command or install command.",
+            Self::McpPasteRedirect => {
+                "Paste the browser's redirect address to finish a remote sign-in."
+            }
+            Self::VoiceRecord => {
+                "Start or stop push-to-talk; in fleet view, record for the selected row and press Enter to send."
+            }
+            Self::WorkflowAgentBack => {
+                "Go back to the session you came from and open the run view again with that agent selected."
+            }
+            Self::ToggleVim => "Turn Vim editing on or off in the composer.",
         }
     }
 
@@ -2889,6 +3349,53 @@ impl KeyMap {
     pub fn label(&self, action: Action) -> Option<String> {
         self.chords(action).first().map(KeyChord::label)
     }
+
+    /// Every binding of every table with the chords it has now, in table order: the main
+    /// table, the model picker's, then each screen's own.
+    ///
+    /// A binding's chords keep their order, except that a chord another layer may take before
+    /// Talaria sees it (F1, F2, Ctrl+B, Ctrl+S) follows the ones that always arrive.
+    #[must_use]
+    pub fn rows(&self) -> Vec<BindingRow> {
+        Binding::all()
+            .map(|binding| {
+                let chords = &self.chords[binding.index()];
+                let (at_risk, reliable): (Vec<&KeyChord>, Vec<&KeyChord>) =
+                    chords.iter().partition(|chord| chord.is_risky());
+                BindingRow {
+                    context: binding.context(),
+                    action: binding.action(),
+                    config_name: binding.config_name(),
+                    description: binding.description(),
+                    chords: reliable
+                        .iter()
+                        .chain(&at_risk)
+                        .map(|chord| chord.label())
+                        .collect(),
+                    at_risk: at_risk.iter().map(|chord| chord.label()).collect(),
+                }
+            })
+            .collect()
+    }
+}
+
+/// One binding as a list of keys shows it: what it does, where, and the chords it has now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BindingRow {
+    /// The screen the binding works on.
+    pub context: KeyContext,
+    /// The action, for a binding of the main table. The model picker's and each screen's own
+    /// tables have none.
+    pub action: Option<Action>,
+    /// Name in the keys table of the configuration file.
+    pub config_name: &'static str,
+    /// What the key does.
+    pub description: &'static str,
+    /// Labels of the chords bound now: in binding order, with the ones in `at_risk` last.
+    /// Empty when nothing is bound.
+    pub chords: Vec<String>,
+    /// The chords among them that another layer may take before Talaria sees them.
+    pub at_risk: Vec<String>,
 }
 
 /// The context a chord of a binding is read in.
@@ -3030,6 +3537,119 @@ mod tests {
             assert_eq!(map.resolve(&key, KeyContext::Composer), Some(action));
             assert_eq!(map.completion(&key), Some(CompletionAction::Next));
         }
+    }
+
+    #[test]
+    fn every_action_has_a_description() {
+        for action in Action::ALL {
+            let description = action.description();
+            assert!(
+                !description.trim().is_empty(),
+                "{} has no description",
+                action.config_name()
+            );
+            assert!(
+                description.ends_with('.'),
+                "{}: {description:?} is not a sentence",
+                action.config_name()
+            );
+        }
+        for action in ModelAction::ALL {
+            assert!(
+                !action.description().trim().is_empty(),
+                "{} has no description",
+                action.config_name()
+            );
+        }
+    }
+
+    #[test]
+    fn rows_list_every_binding_once_with_a_description_and_its_live_chords() {
+        let (map, notices) = KeyMap::from_entries(&entries(&[
+            ("fleet_view_open", &["alt+l", "f9"]),
+            ("attention_next", &[]),
+            ("settings_reload", &["f5"]),
+        ]));
+        assert!(notices.is_empty(), "{notices:?}");
+        let rows = map.rows();
+        let names: std::collections::BTreeSet<&str> =
+            rows.iter().map(|row| row.config_name).collect();
+        assert_eq!(names.len(), rows.len(), "a configuration name is repeated");
+        assert_eq!(rows.len(), super::Binding::all().count());
+        for row in &rows {
+            assert!(
+                !row.description.trim().is_empty() && row.description.ends_with('.'),
+                "{} has no description",
+                row.config_name
+            );
+        }
+        let row = |name: &str| {
+            rows.iter()
+                .find(|row| row.config_name == name)
+                .unwrap_or_else(|| panic!("{name} is not listed"))
+        };
+        assert_eq!(row("fleet_view_open").chords, ["Alt+L", "F9"]);
+        assert_eq!(row("fleet_view_open").action, Some(Action::FleetViewOpen));
+        assert_eq!(row("fleet_view_open").context, KeyContext::Composer);
+        assert!(row("attention_next").chords.is_empty());
+        assert_eq!(row("settings_reload").chords, ["F5"]);
+        assert_eq!(row("settings_reload").action, None);
+        assert_eq!(row("settings_reload").context, KeyContext::Settings);
+        assert_eq!(row("model_picker").context, KeyContext::Composer);
+        assert_eq!(row("model_picker").chords, ["Alt+P"]);
+        assert_eq!(row("submit").description, Action::Submit.description());
+    }
+
+    #[test]
+    fn rows_put_a_chord_another_layer_may_take_after_the_others_and_name_it() {
+        let rows = KeyMap::defaults().rows();
+        let row = |name: &str| {
+            rows.iter()
+                .find(|row| row.config_name == name)
+                .unwrap_or_else(|| panic!("{name} is not listed"))
+        };
+        // The table binds F2 first. Both stay; the one that always arrives leads.
+        assert_eq!(Action::ProvidersDetails.default_chords(), ["f2", "ctrl+e"]);
+        assert_eq!(row("providers_details").chords, ["Ctrl+E", "F2"]);
+        assert_eq!(row("providers_details").at_risk, ["F2"]);
+        assert_eq!(row("model_details").chords, ["Ctrl+E", "F2"]);
+        assert_eq!(row("commit_submit").chords, ["Ctrl+S"]);
+        assert_eq!(row("commit_submit").at_risk, ["Ctrl+S"]);
+        assert!(row("submit").at_risk.is_empty());
+        let at_risk: std::collections::BTreeSet<&str> = rows
+            .iter()
+            .filter(|row| !row.at_risk.is_empty())
+            .map(|row| row.config_name)
+            .collect();
+        assert_eq!(
+            at_risk.into_iter().collect::<Vec<_>>(),
+            [
+                "commit_submit",
+                "connectors_save",
+                "cron_save",
+                "mcp_save",
+                "memory_save",
+                "model_details",
+                "model_roles_review",
+                "providers_details",
+                "providers_save",
+            ]
+        );
+
+        // The order a person wrote is kept among the chords that arrive, and among the rest.
+        let (map, _) = KeyMap::from_entries(&entries(&[(
+            "interrupt",
+            &["ctrl+s", "f9", "f1", "f8", "ctrl+b"],
+        )]));
+        let rows = map.rows();
+        let interrupt = rows
+            .iter()
+            .find(|row| row.config_name == "interrupt")
+            .expect("interrupt");
+        assert_eq!(interrupt.chords, ["F9", "F8", "Ctrl+S", "F1", "Ctrl+B"]);
+        assert_eq!(interrupt.at_risk, ["Ctrl+S", "F1", "Ctrl+B"]);
+        // The key map itself is not reordered: the first chord still labels the action.
+        assert_eq!(map.label(Action::Interrupt).as_deref(), Some("Ctrl+S"));
     }
 
     #[test]

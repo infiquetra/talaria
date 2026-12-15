@@ -1,0 +1,24 @@
+Keys  Filter: type to filter                                               1/418
+Composer
+> Submit the draft.                               Enter
+  Bookmark and keep the local flight. Use /mark…  Alt+M
+  Insert a newline.                               Shift+Enter, Alt+Enter, Ctrl+J
+  Interrupt the running turn. Press it twice wi…  Esc
+  In the composer, clear the draft, interrupt, …  Ctrl+C
+  Edit the draft in an external editor.           Ctrl+G, Alt+G
+  Search saved prompt history.                    Ctrl+R
+  Suspend Talaria to the shell.                   Ctrl+Z
+  Attach an image from the clipboard.             Ctrl+V, Alt+V
+  Open or close the transcript pager, where rea…  Ctrl+O
+  Show or hide the task checklist.                Ctrl+T
+  Open the key sheet: every action with its cur…  F3
+  Toggle the work panel, or reopen its dismisse…  Alt+D
+  Toggle and focus the menu bar.                  Alt+I
+  Toggle this session’s approval bypass.          Shift+Tab
+  Select the newest queued prompt.                Alt+Up
+  Stop the current turn and send the draft imme…  Ctrl+Enter
+  Steer the active turn with the draft.           Alt+K
+────────────────────────────────────────────────────────────────────────────────
+submit · Enter · Submit the draft.
+
+Esc close   ↑/↓ move   PgUp/PgDn page   Type to filter

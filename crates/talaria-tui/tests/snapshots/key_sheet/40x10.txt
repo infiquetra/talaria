@@ -1,0 +1,10 @@
+Keys  Filter: type to filter       1/418
+Composer
+> Submit the draft.       Enter
+  Bookmark and keep the…  Alt+M
+  Insert a newline.       Shift+Enter +2
+  Interrupt the running…  Esc
+  In the composer, clea…  Ctrl+C
+────────────────────────────────────────
+submit · Enter · Submit the draft.
+Esc close   ↑/↓ move   PgUp/PgDn page

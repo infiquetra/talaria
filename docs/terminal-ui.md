@@ -8,8 +8,16 @@ cannot run. Below 60 columns the headings collapse; below 16 rows the menu is te
 Talaria keeps finished conversation output in native terminal scrollback. Full-screen views
 temporarily cover it; closing a view restores the conversation and the draft.
 
-Press **F3** in the conversation for the controls available at the current focus,
-including an answer card, a queued message, or Vim mode. Esc returns to that focus.
+Press **F3** in the conversation to open the key sheet: a searchable list of every action
+with the key it has now, taken from your key map. What has the keyboard comes first: the
+composer's keys, or the help for an answer card, a queued message, Vim mode or a model
+confirmation. The other screens' keys follow, and Talaria's own slash commands come last.
+Type to filter by what a key does, by a key or by a configuration name; Up, Down, Page Up
+and Page Down move. Esc clears the filter, and Esc again closes the sheet and returns to
+that focus. While the sheet is open it takes every key, so none reaches the card or the
+draft under it. At 80 columns the sheet drops the configuration names, and on a small screen
+it shortens the keys column; the lines under the list show the selected action in full, and
+Left and Right move through them when they do not all fit. See [keybindings](keybindings.md).
 Typing `?` in a message still enters a question mark. In slash command results,
 Page Up and Page Down move by a page. Home and End select the first and last command.
 Esc closes the list and clears a lone `/`. A longer command stays in the composer,
