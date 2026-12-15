@@ -50,6 +50,31 @@ fn flight_dir_resolves_against_home_and_rejects_working_directory_paths() {
 }
 
 #[test]
+fn history_up_walk_is_in_the_documented_defaults_and_table() {
+    let document = read_document();
+    assert!(
+        document.contains("up_walk = \"all\""),
+        "document the default"
+    );
+    assert!(
+        document.contains("| `up_walk` | string | all | all, prompts | prompts |"),
+        "document the key and its two values in the history table"
+    );
+    assert!(
+        document.contains("`[history] up_walk = \"prompts\"`"),
+        "say what the other value does"
+    );
+    // The documented default is the one the parser uses.
+    let block = toml_blocks(&document).remove(0);
+    let loaded = parse(&block);
+    assert_eq!(
+        loaded.config.history.up_walk,
+        talaria_app::config::UpWalk::All
+    );
+    assert_eq!(loaded.config.history, Config::default().history);
+}
+
+#[test]
 fn work_panel_is_in_the_documented_ui_defaults_and_table() {
     let document = fs::read_to_string(
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../docs/configuration.md"),

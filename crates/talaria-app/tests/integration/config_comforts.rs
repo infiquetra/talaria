@@ -3,7 +3,7 @@
 //! Behavior contract: issue 228.
 
 use flight_recorder::FlightMode;
-use talaria_app::config::{DEFAULT_DONE_AFTER_SECONDS, parse};
+use talaria_app::config::{DEFAULT_DONE_AFTER_SECONDS, UpWalk, parse};
 use talaria_core::attention::AlertKind;
 
 #[test]
@@ -56,6 +56,63 @@ fn new_tables_defaults_and_bad_values() {
     assert!(loaded.config.herdr.report_state);
     assert_eq!(loaded.config.flight.mode, FlightMode::Full);
     assert!(loaded.config.history.save);
+}
+
+#[test]
+fn history_up_walk_takes_two_values_and_falls_back_to_all() {
+    let loaded = parse("");
+    assert_eq!(loaded.config.history.up_walk, UpWalk::All);
+    assert_eq!(UpWalk::default(), UpWalk::All);
+
+    for (value, expected) in [("all", UpWalk::All), ("prompts", UpWalk::Prompts)] {
+        let loaded = parse(&format!("[history]\nup_walk = \"{value}\"\n"));
+        assert!(loaded.notices.is_empty(), "{value}: {:?}", loaded.notices);
+        assert_eq!(loaded.config.history.up_walk, expected, "{value}");
+        assert!(loaded.config.history.save, "{value}");
+    }
+
+    // Any other value is reported and read as "all". It is no privacy setting, so saving
+    // and recording stay as they were.
+    for bad in [
+        "\"commands\"",
+        "\"Prompts\"",
+        "\"prompts \"",
+        "\"\"",
+        "true",
+        "1",
+        "[\"prompts\"]",
+    ] {
+        let loaded = parse(&format!(
+            "[history]\nup_walk = {bad}\nsave = true\n[flight]\nmode = 'full'\n"
+        ));
+        assert_eq!(
+            loaded.notices,
+            ["[history] up_walk must be \"all\" or \"prompts\"; using \"all\"."],
+            "{bad}"
+        );
+        assert_eq!(loaded.config.history.up_walk, UpWalk::All, "{bad}");
+        assert!(loaded.config.history.save, "{bad}");
+        assert_eq!(loaded.config.flight.mode, FlightMode::Full, "{bad}");
+    }
+
+    // The two keys are read independently of each other and of their order.
+    let loaded = parse("[history]\nup_walk = \"prompts\"\nsave = false\n");
+    assert!(loaded.notices.is_empty(), "{:?}", loaded.notices);
+    assert_eq!(loaded.config.history.up_walk, UpWalk::Prompts);
+    assert!(!loaded.config.history.save);
+    // A bad `save` still fails safe, and the walk that was asked for is kept.
+    let loaded = parse("[history]\nsave = \"yes\"\nup_walk = \"prompts\"\n");
+    assert!(!loaded.config.history.save);
+    assert_eq!(loaded.config.history.up_walk, UpWalk::Prompts);
+    // An unknown key in the table is still reported.
+    let loaded = parse("[history]\nup_walks = \"prompts\"\n");
+    assert_eq!(loaded.notices.len(), 1);
+    assert!(
+        loaded.notices[0].contains("up_walks"),
+        "{:?}",
+        loaded.notices
+    );
+    assert_eq!(loaded.config.history.up_walk, UpWalk::All);
 }
 
 #[test]

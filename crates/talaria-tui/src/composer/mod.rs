@@ -11,6 +11,7 @@ pub mod wrap;
 pub use buffer::clean_text;
 pub use hc_envelope::{HcEnvelope, parse_envelope as parse_hc_envelope};
 pub use paste_burst::PasteBurstMode;
+pub use recall::HistoryWalk;
 pub use render::ComposerSection;
 pub use vim::{VimMode, VimState, byte_of_cluster};
 
@@ -435,6 +436,12 @@ impl Composer {
         self.last_history_recall
     }
 
+    /// Choose which saved entries Up and Down stop on. A walk in progress ends.
+    pub fn set_history_walk(&mut self, walk: HistoryWalk) {
+        self.recall_end();
+        self.recall.set_walk(walk);
+    }
+
     /// One-based position, oldest first, and total while walking history.
     #[must_use]
     pub fn history_position(&self) -> Option<(usize, usize)> {
@@ -560,6 +567,13 @@ impl Composer {
     /// Replace the draft. The caret lands at the end. History is unchanged.
     pub fn load(&mut self, text: String) {
         self.load_with(text, SubmitPolicy::Routed);
+    }
+
+    /// Replace the draft with a saved entry picked whole, as history search does. Until it is
+    /// edited, Up walks every entry from it: the text was not typed to look for.
+    pub fn load_recalled(&mut self, text: String) {
+        self.load(text);
+        self.recall.placed(self.draft.text());
     }
 
     /// Replace the draft with `text`, preserving literal plain-text submission policy so a
@@ -1176,25 +1190,26 @@ impl Composer {
         if self.draft.move_up_in(&rows) {
             return false;
         }
-        if self.recall.entries().is_empty() {
-            self.draft.set_caret(0);
-            return false;
-        }
         let current_sender = self.hc_sender.clone();
         let current_policy = self.submit_policy();
+        // A new walk shows each entry as it was saved, so it is sent as it was saved too.
+        if self.recall.starts_anew(self.draft.text()) {
+            self.recall_edit_policy.clear();
+        }
+        // No older entry belongs to the walk, or none is saved at all: the draft and the caret
+        // stay as they are.
         let Some(shown) = self.recall.older(self.draft.text()) else {
             return false;
         };
-        let target = match self.recall_browsing {
-            None => {
-                self.recall_scratch_policy = Some((current_sender, current_policy));
-                self.recall.entries().len() - 1
-            }
+        let Some(target) = self.recall.position() else {
+            return false;
+        };
+        match self.recall_browsing {
+            None => self.recall_scratch_policy = Some((current_sender, current_policy)),
             Some(index) => {
                 self.recall_edit_policy.insert(index, current_policy);
-                index - 1
             }
-        };
+        }
         self.recall_browsing = Some(target);
         let target_policy = self
             .recall_edit_policy
@@ -1236,8 +1251,7 @@ impl Composer {
                 };
                 self.recall_edit_policy.insert(index, current_policy);
                 self.draft.replace(shown);
-                if index + 1 < self.recall.entries().len() {
-                    let target = index + 1;
+                if let Some(target) = self.recall.position() {
                     self.recall_browsing = Some(target);
                     let target_policy = self
                         .recall_edit_policy
@@ -1376,7 +1390,7 @@ mod tests {
         use crate::keys::Key;
         use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
         let mut composer = Composer::with_history(KeyMap::defaults(), vec!["old".into()]);
-        composer.load("new".into());
+        composer.load("o".into());
         let now = std::time::Instant::now();
         let ctx = ComposerContext {
             turn_running: false,
@@ -1391,7 +1405,19 @@ mod tests {
         assert!(!composer.last_history_recall());
         composer.handle_key(key(KeyCode::Down), ctx, now);
         assert!(composer.last_history_recall());
-        assert_eq!(composer.text(), "new");
+        assert_eq!(composer.text(), "o");
+
+        // An Up that finds nothing to recall is not a recall, and moves nothing.
+        composer.load("new".into());
+        composer.handle_key(key(KeyCode::Left), ctx, now);
+        let caret = composer.caret();
+        assert_eq!(
+            composer.handle_key(key(KeyCode::Up), ctx, now),
+            ComposerOutcome::Unchanged
+        );
+        assert!(!composer.last_history_recall());
+        assert_eq!((composer.text(), composer.caret()), ("new", caret));
+        assert_eq!(composer.history_position(), None);
     }
 
     #[test]

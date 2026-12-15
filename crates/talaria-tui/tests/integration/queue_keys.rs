@@ -122,8 +122,9 @@ fn arrows_move_inside_selection() {
 fn up_with_draft_keeps_history() {
     let keys = KeyMap::defaults();
     let mut composer = Composer::with_history(keys, vec!["older draft".to_string()]);
-    composer.handle_key(talaria_key(TalariaKey::Char('g')), idle(), Instant::now());
-    assert_eq!(composer.text(), "g");
+    // The typed text starts the saved line, so Up has a prompt to recall.
+    composer.handle_key(talaria_key(TalariaKey::Char('o')), idle(), Instant::now());
+    assert_eq!(composer.text(), "o");
     composer.handle_key(talaria_key(TalariaKey::Up), idle(), Instant::now());
     assert_eq!(composer.text(), "older draft");
     let _ = counted(None);

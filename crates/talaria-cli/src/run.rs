@@ -1349,7 +1349,7 @@ fn recall_draft(
     text: String,
     now: Instant,
 ) -> UserAction {
-    composer.load(text);
+    composer.load_recalled(text);
     *reported = (composer.text().to_owned(), composer.caret());
     UserAction::DraftEdited {
         text: reported.0.clone(),
@@ -8617,6 +8617,7 @@ fn session(
         history.composer_seed(),
         config::composer_starts_with_vim(&config),
     );
+    composer.set_history_walk(history_walk(config.history.up_walk));
     composer.set_keyboard_enhancement(probe.caps.keyboard_enhancement);
     composer.set_bracketed_paste(terminal.bracketed_paste_active());
     composer.set_paste_burst_mode(match config.terminal.paste_burst {
@@ -8827,6 +8828,16 @@ fn record_ran_line(
         talaria_app::settings::append_history(history, text)
     } else {
         None
+    }
+}
+
+/// The entries Up and Down stop on in the composer, from `[history] up_walk`.
+fn history_walk(setting: talaria_app::config::UpWalk) -> talaria_tui::composer::HistoryWalk {
+    match setting {
+        talaria_app::config::UpWalk::All => talaria_tui::composer::HistoryWalk::All,
+        talaria_app::config::UpWalk::Prompts => talaria_tui::composer::HistoryWalk::Skipping(
+            talaria_core::commands::looks_like_slash_command,
+        ),
     }
 }
 
@@ -12632,6 +12643,257 @@ mod tests {
         let _ = press_into(&mut composer, &mut state, KeyCode::Down, &mut clock);
         assert_eq!(composer.text(), "/theme");
         assert!(!state.palette.open);
+    }
+
+    /// The saved lines of one workspace, as the composer is seeded with them at startup.
+    fn walked_history() -> Vec<String> {
+        [
+            "first prompt",
+            "/model",
+            "/usr/bin is missing",
+            "/theme dark",
+            "second prompt",
+            "/resume",
+        ]
+        .map(String::from)
+        .to_vec()
+    }
+
+    /// Press Up until the draft stops changing, collecting what each press shows.
+    fn up_arrow_walk(
+        composer: &mut Composer,
+        state: &mut AppState,
+        clock: &mut Instant,
+    ) -> Vec<String> {
+        let mut shown = Vec::new();
+        loop {
+            let before = composer.text().to_owned();
+            let _ = press_into(composer, state, KeyCode::Up, clock);
+            assert!(
+                !state.palette.open,
+                "the slash list stays shut on a recalled line"
+            );
+            if composer.text() == before {
+                return shown;
+            }
+            shown.push(composer.text().to_owned());
+        }
+    }
+
+    #[test]
+    fn up_arrow_walks_every_saved_line_when_up_walk_is_all() {
+        let setting = talaria_app::config::parse("").config.history.up_walk;
+        assert_eq!(setting, talaria_app::config::UpWalk::All, "the default");
+        let mut composer = Composer::with_history(KeyMap::defaults(), walked_history());
+        composer.set_history_walk(super::history_walk(setting));
+        let mut state = AppState::new("history-walk-all");
+        let mut clock = Instant::now();
+        let mut expected = walked_history();
+        expected.reverse();
+        assert_eq!(
+            up_arrow_walk(&mut composer, &mut state, &mut clock),
+            expected
+        );
+    }
+
+    #[test]
+    fn up_arrow_skips_slash_commands_when_up_walk_is_prompts() {
+        let setting = talaria_app::config::parse("[history]\nup_walk = \"prompts\"\n")
+            .config
+            .history
+            .up_walk;
+        let mut composer = Composer::with_history(KeyMap::defaults(), walked_history());
+        composer.set_history_walk(super::history_walk(setting));
+        let mut state = AppState::new("history-walk-prompts");
+        let mut clock = Instant::now();
+        assert_eq!(
+            up_arrow_walk(&mut composer, &mut state, &mut clock),
+            ["second prompt", "/usr/bin is missing", "first prompt"],
+            "commands are passed over and a prompt that starts with a path is kept"
+        );
+        // A recalled prompt that starts with a slash does not open the slash list.
+        let _ = press_into(&mut composer, &mut state, KeyCode::Down, &mut clock);
+        assert_eq!(composer.text(), "/usr/bin is missing");
+        assert_eq!(state.draft, "/usr/bin is missing");
+        assert!(!state.palette.open);
+        let _ = press_into(&mut composer, &mut state, KeyCode::Down, &mut clock);
+        assert_eq!(composer.text(), "second prompt");
+        let _ = press_into(&mut composer, &mut state, KeyCode::Down, &mut clock);
+        assert_eq!(
+            composer.text(),
+            "",
+            "the empty draft comes back past the newest prompt"
+        );
+        // The commands are still saved for Ctrl+R and for the file.
+        assert_eq!(composer.history(), walked_history());
+    }
+
+    #[test]
+    fn up_arrow_after_typed_text_recalls_only_prompts_that_start_with_it() {
+        let mut composer = Composer::with_history(
+            KeyMap::defaults(),
+            vec![
+                "fix the parser".into(),
+                "/theme".into(),
+                "fix the tests".into(),
+                "review".into(),
+            ],
+        );
+        let mut state = AppState::new("history-prefix");
+        let mut clock = Instant::now();
+        for character in "fix the".chars() {
+            let _ = press_into(
+                &mut composer,
+                &mut state,
+                KeyCode::Char(character),
+                &mut clock,
+            );
+        }
+        assert_eq!(
+            up_arrow_walk(&mut composer, &mut state, &mut clock),
+            ["fix the tests", "fix the parser"]
+        );
+        for expected in ["fix the tests", "fix the"] {
+            let _ = press_into(&mut composer, &mut state, KeyCode::Down, &mut clock);
+            assert_eq!(composer.text(), expected);
+            assert_eq!(state.draft, expected);
+        }
+
+        // Typed text that starts no saved line: Up changes nothing.
+        composer.clear();
+        for character in "zzz".chars() {
+            let _ = press_into(
+                &mut composer,
+                &mut state,
+                KeyCode::Char(character),
+                &mut clock,
+            );
+        }
+        assert!(up_arrow_walk(&mut composer, &mut state, &mut clock).is_empty());
+        assert_eq!(composer.text(), "zzz");
+        assert_eq!(composer.caret(), 3);
+    }
+
+    /// Send keys through the screen as the terminal would and apply what they do.
+    fn screen_keys<W: std::io::Write>(
+        screen: &mut TuiScreen<W>,
+        state: &mut AppState,
+        keys: &[KeyEvent],
+    ) {
+        for key in keys {
+            let event = crossterm::event::Event::Key(*key);
+            let actions = screen.terminal_input(event, &state.view(), Instant::now());
+            for action in actions {
+                let _ = update(state, AppMessage::ForegroundKey(action));
+            }
+        }
+    }
+
+    /// A screen whose composer and history search both know `lines`, with `picked` accepted
+    /// from the search opened by its key.
+    fn screen_after_search(
+        home: &tempfile::TempDir,
+        setting: talaria_app::config::UpWalk,
+        lines: &[&str],
+        query: &str,
+    ) -> (TuiScreen<Vec<u8>>, AppState) {
+        let mut screen = test_screen(Vec::new(), home, KeyMap::defaults());
+        screen
+            .composer
+            .set_history_walk(super::history_walk(setting));
+        for line in lines {
+            screen.composer.remember(line);
+            let _ = screen.history.append(line);
+        }
+        let mut state = AppState::new("history-search-walk");
+        let mut keys = vec![KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL)];
+        keys.extend(query.chars().map(|c| KeyEvent::from(KeyCode::Char(c))));
+        screen_keys(&mut screen, &mut state, &keys);
+        assert!(screen.search.is_some(), "the search box is open");
+        screen_keys(&mut screen, &mut state, &[KeyEvent::from(KeyCode::Enter)]);
+        assert!(screen.search.is_none(), "the pick closed it");
+        (screen, state)
+    }
+
+    #[test]
+    fn up_arrow_after_a_history_search_pick_walks_from_the_newest_line() {
+        let lines = ["fix parser", "/model", "newer question"];
+        let up = [KeyEvent::from(KeyCode::Up)];
+        let down = [KeyEvent::from(KeyCode::Down)];
+        let home = tempfile::tempdir().unwrap();
+
+        // The picked line was not typed, so Up does not look for lines that start with it.
+        let (mut screen, mut state) =
+            screen_after_search(&home, talaria_app::config::UpWalk::All, &lines, "fix");
+        assert_eq!(screen.composer.text(), "fix parser");
+        assert_eq!(state.draft, "fix parser");
+        screen_keys(&mut screen, &mut state, &up);
+        assert_eq!(screen.composer.text(), "newer question");
+        screen_keys(&mut screen, &mut state, &up);
+        assert_eq!(screen.composer.text(), "/model");
+        assert!(!state.palette.open);
+        screen_keys(&mut screen, &mut state, &up);
+        assert_eq!(screen.composer.text(), "fix parser");
+        assert_eq!(screen.composer.history_position(), Some((1, 3)));
+        // Down brings the pick back, and it is still not typed text.
+        for expected in ["/model", "newer question", "fix parser"] {
+            screen_keys(&mut screen, &mut state, &down);
+            assert_eq!(screen.composer.text(), expected);
+        }
+        assert_eq!(screen.composer.history_position(), None);
+        screen_keys(&mut screen, &mut state, &up);
+        assert_eq!(screen.composer.text(), "newer question");
+        screen_keys(&mut screen, &mut state, &down);
+        assert_eq!(screen.composer.text(), "fix parser");
+        // Edited, it is typed text: Up looks for lines that start with it.
+        let erase = [KeyEvent::from(KeyCode::Backspace); 3];
+        screen_keys(&mut screen, &mut state, &erase);
+        assert_eq!(screen.composer.text(), "fix par");
+        screen_keys(&mut screen, &mut state, &up);
+        assert_eq!(screen.composer.text(), "fix parser");
+        assert_eq!(screen.composer.history_position(), Some((1, 3)));
+        screen_keys(&mut screen, &mut state, &up);
+        assert_eq!(
+            screen.composer.text(),
+            "fix parser",
+            "nothing older matches"
+        );
+
+        // With `up_walk = "prompts"` the same walk passes over the command.
+        let home = tempfile::tempdir().unwrap();
+        let (mut screen, mut state) =
+            screen_after_search(&home, talaria_app::config::UpWalk::Prompts, &lines, "fix");
+        assert_eq!(screen.composer.text(), "fix parser");
+        screen_keys(&mut screen, &mut state, &up);
+        assert_eq!(screen.composer.text(), "newer question");
+        screen_keys(&mut screen, &mut state, &up);
+        assert_eq!(screen.composer.text(), "fix parser");
+        assert_eq!(screen.composer.history_position(), Some((1, 3)));
+    }
+
+    #[test]
+    fn up_arrow_on_a_typed_slash_draft_goes_to_the_slash_list_not_to_history() {
+        let home = tempfile::tempdir().unwrap();
+        let mut screen = test_screen(Vec::new(), &home, KeyMap::defaults());
+        screen
+            .composer
+            .set_history_walk(super::history_walk(talaria_app::config::UpWalk::Prompts));
+        for line in ["/theme dark", "/th is a path", "a prompt"] {
+            screen.composer.remember(line);
+        }
+        let mut state = running_with_queue();
+        screen.composer.load("/th".into());
+        state.palette.open = true;
+        let up = crossterm::event::Event::Key(KeyEvent::from(KeyCode::Up));
+        let actions = screen.terminal_input(up, &state.view(), Instant::now());
+        assert!(
+            actions
+                .iter()
+                .any(|action| matches!(action, UserAction::Palette(super::PaletteInput::Prev))),
+            "the slash list takes Up, in either walk"
+        );
+        assert_eq!(screen.composer.text(), "/th");
+        assert_eq!(screen.composer.history_position(), None);
     }
 
     #[test]

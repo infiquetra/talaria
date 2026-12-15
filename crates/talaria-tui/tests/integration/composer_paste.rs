@@ -87,7 +87,8 @@ fn bypass_bracketed_paste_and_intentional_newlines_never_report_fast_input() {
 
 #[test]
 fn history_position_tracks_the_entry_and_clears_on_return_to_draft() {
-    let mut rig = Rig::with_history(vec!["first".into(), "second".into()]);
+    // Both saved lines start with the typed text, so Up walks both.
+    let mut rig = Rig::with_history(vec!["draft first".into(), "draft second".into()]);
     rig.press("draft up");
     assert!(edge(&mut rig).contains("history 2 of 2"));
     rig.press("up");

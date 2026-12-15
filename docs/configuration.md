@@ -351,6 +351,7 @@ configure_close = ["esc"]
 command = ""
 [history]
 save = true
+up_walk = "all"
 [notifications]
 bell = ["needs_you", "failed"]
 desktop = ["needs_you", "done", "failed"]
@@ -447,7 +448,7 @@ Use `talaria update --check` to check for a new release. Its
 `[keys] <action>` takes a key or a list; `[]` leaves the action unbound. Ctrl+G edits the draft in
 `editor.command`, `$VISUAL`, `$EDITOR` or a fallback (graphical editors need a wait flag); Ctrl+R
 searches saved prompts; Ctrl+Z suspends to the shell until `fg`. History is kept owner-only in `~/.talaria/history.jsonl`; a leading space or over 100,000 characters
-keeps a prompt in memory only, and `[history] save = false` stops reading and writing it. A command picked from the slash palette is saved as the line that ran. A blank line or a bare `/` is never saved, a bare `/` already in the file is skipped, and a repeat of the previous prompt is not written to the file again. Notification kinds are `needs_you`, `done` and `failed`; the bell and desktop
+keeps a prompt in memory only, and `[history] save = false` stops reading and writing it. A command picked from the slash palette is saved as the line that ran. Type the start of an earlier prompt and press Up to step through only the saved lines that start with it; `[history] up_walk = "prompts"` also leaves slash commands out of the Up and Down walk. A blank line or a bare `/` is never saved, a bare `/` already in the file is skipped, and a repeat of the previous prompt is not written to the file again. Notification kinds are `needs_you`, `done` and `failed`; the bell and desktop
 lists choose channels separately, and `done` waits for `done_after_seconds` (0 to 86400).
 `[herdr] report_state` (default true) sends `idle`, `working`, `blocked`, `done` and
 `error` as an `OSC 7501` status record to a terminal that answered the startup probe and writes
@@ -1078,6 +1079,13 @@ The default block above is authoritative. Invalid values use the documented defa
 | Key | Type | Default | Range | Example |
 |---|---|---|---|---|
 | `save` | boolean | true | true or false | true |
+| `up_walk` | string | all | all, prompts | prompts |
+
+`up_walk` chooses what Up and Down step through in the composer. `"all"` walks every saved
+line. `[history] up_walk = "prompts"` passes over slash commands such as `/model`, and keeps
+a prompt that starts with a path, such as `/usr/bin is missing`. Slash commands are still
+saved and Ctrl+R still finds them. Any other value is reported at startup and read as
+`"all"`; unlike `save`, a bad value here changes nothing else.
 
 ### `notifications`
 
