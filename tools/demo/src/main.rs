@@ -298,7 +298,17 @@ fn binaries(options: &Options) -> Result<(PathBuf, PathBuf), String> {
             target.join("debug/examples/mock_gated_gateway")
         }
     };
-    Ok((talaria, gateway))
+    // `talaria` is started in a temporary home of its own, so a path given from the folder
+    // the tool is run in is made whole here, before anything changes folder. A program that
+    // is not there is named here too, as it was given.
+    let whole = |path: PathBuf| {
+        if path.is_file() {
+            Ok(std::path::absolute(&path).unwrap_or(path))
+        } else {
+            Err(format!("{} is not a program file", path.display()))
+        }
+    };
+    Ok((whole(talaria)?, whole(gateway)?))
 }
 
 /// Whether Cargo set this variable to describe the package it is running, not to configure
@@ -628,12 +638,7 @@ impl Gateway {
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
-            .map_err(|error| {
-                format!(
-                    "the gateway double {} did not start: {error}",
-                    binary.display()
-                )
-            })?;
+            .map_err(|_| "the gateway double did not start")?;
         let stdout = child.stdout.take();
         let (sender, receiver) = mpsc::channel();
         std::thread::spawn(move || {
@@ -761,7 +766,7 @@ impl Terminal {
         let child = pair
             .slave
             .spawn_command(command)
-            .map_err(|error| format!("{} did not start: {error}", binary.display()))?;
+            .map_err(|_| "the program did not start")?;
         drop(pair.slave);
         let (sender, output) = mpsc::channel();
         std::thread::spawn(move || {

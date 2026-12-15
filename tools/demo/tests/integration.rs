@@ -111,6 +111,69 @@ fn a_scene_is_drawn_from_the_screen_its_steps_reach() {
 }
 
 #[test]
+fn binaries_may_be_named_from_the_folder_the_tool_is_run_in() {
+    // As the build does: `--talaria target/debug/talaria`. The program is started in a
+    // temporary home of its own, so its name must not be read from there.
+    let bench = Bench::new(GREETER, GREETER_STEPS);
+    std::fs::create_dir_all(bench.path("built/debug")).expect("folder");
+    for name in ["talaria", "gateway"] {
+        std::fs::copy(bench.path(name), bench.path(&format!("built/debug/{name}"))).expect("copy");
+    }
+    let output = Command::new(env!("CARGO_BIN_EXE_talaria-demo"))
+        .current_dir(bench.path(""))
+        .args([
+            "--scenes",
+            "scenes",
+            "--fixtures",
+            "fixtures",
+            "--out",
+            "out",
+        ])
+        .args(["--talaria", "built/debug/talaria"])
+        .args(["--gateway", "built/debug/gateway"])
+        .output()
+        .expect("the tool runs");
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(
+        bench
+            .read("out/greeting.svg")
+            .contains(">hello Ada, ready</text>")
+    );
+
+    // A program that is not there is named as it was given, before any scene is run, and
+    // the error says nothing of the temporary home it would have been started in.
+    for (talaria, gateway, named) in [
+        (
+            "built/debug/missing",
+            "built/debug/gateway",
+            "built/debug/missing",
+        ),
+        ("built/debug/talaria", "built/debug", "built/debug"),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_talaria-demo"))
+            .current_dir(bench.path(""))
+            .args([
+                "--scenes",
+                "scenes",
+                "--fixtures",
+                "fixtures",
+                "--out",
+                "none",
+            ])
+            .args(["--talaria", talaria, "--gateway", gateway])
+            .output()
+            .expect("the tool runs");
+        assert_eq!(output.status.code(), Some(1));
+        let said = stderr(&output);
+        assert_eq!(
+            said.trim_end(),
+            format!("talaria-demo: {named} is not a program file")
+        );
+        assert!(!bench.path("none").exists());
+    }
+}
+
+#[test]
 fn a_step_waits_for_its_text_however_late_it_comes() {
     // The marker is printed more than a second after the keys arrive. A capture taken at a
     // fixed moment would miss it; one taken when the marker is on the screen cannot.
