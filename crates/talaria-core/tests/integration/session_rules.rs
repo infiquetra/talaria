@@ -3645,7 +3645,7 @@ fn every_event_that_ends_a_read_only_run_commits_the_whole_run_at_once() {
             ev(
                 6,
                 "tool.complete",
-                json!({"tool_id": "c", "name": "read_file", "labels": [{"text": "Drive"}]}),
+                json!({"tool_id": "c", "name": "read_file", "labels": [drive_label()]}),
             ),
         ),
         (
@@ -3847,4 +3847,174 @@ fn reasoning_already_in_scrollback_keeps_its_form_when_the_turn_ends_without_a_r
     );
     assert_eq!(&state.cells()[..committed.len()], committed.as_slice());
     assert_eq!(unanswered(&state), vec![false]);
+}
+
+/// A complete Hermes tool label, as a call bridged to a connector carries it.
+fn drive_label() -> Value {
+    json!({
+        "action": "search",
+        "app": "Drive",
+        "emoji": "\u{1f4c1}",
+        "kind": "connector",
+        "name": "drive_search",
+        "preview": "",
+        "text": "Drive search",
+    })
+}
+
+/// Each range of cells an update moved into the final prefix, in order: what the application
+/// commits to scrollback, one range per update.
+fn commit_ranges(events: Vec<Event>) -> (SessionState, Vec<Range<usize>>) {
+    let mut state = SessionState::empty(talaria_core::session::SessionId::new(SESSION));
+    let mut ranges = Vec::new();
+    for event in events {
+        let before = state.final_prefix_len();
+        let _ = update(&mut state, event);
+        let after = state.final_prefix_len();
+        if after > before {
+            ranges.push(before..after);
+        }
+    }
+    (state, ranges)
+}
+
+/// A call's start or completion, with a file to read and a result for a completed read.
+fn batch_call(seq: u64, kind: &str, id: &str, name: &str, extra: Value) -> Event {
+    let mut payload = json!({"tool_id": id, "name": name, "args": {"path": format!("{id}.rs")}});
+    if kind == "tool.complete" {
+        payload["result"] = json!("{\"content\": \"1|alpha\", \"total_lines\": 1}");
+    }
+    if let (Some(payload), Value::Object(extra)) = (payload.as_object_mut(), extra) {
+        payload.extend(extra);
+    }
+    ev(seq, kind, payload)
+}
+
+/// Two reads and an image call start together, then finish in `order`, each with `extra` on
+/// its completion.
+fn parallel_batch(order: [&str; 3], extra: impl Fn(&str) -> Value) -> Vec<Event> {
+    let name = |id: &str| {
+        if id == "v" {
+            "vision_analyze"
+        } else {
+            "read_file"
+        }
+    };
+    let mut events = vec![
+        start(),
+        batch_call(2, "tool.start", "a", "read_file", json!({})),
+        batch_call(3, "tool.start", "b", "read_file", json!({})),
+        batch_call(4, "tool.start", "v", "vision_analyze", json!({})),
+    ];
+    for (n, id) in order.iter().enumerate() {
+        events.push(batch_call(
+            5 + n as u64,
+            "tool.complete",
+            id,
+            name(id),
+            extra(id),
+        ));
+    }
+    events.push(ev(8, "message.delta", json!({"text": "done"})));
+    events.push(ev(9, "message.complete", json!({"status": "complete"})));
+    events
+}
+
+#[test]
+fn two_reads_started_with_an_image_call_reach_scrollback_in_one_commit() {
+    use talaria_core::session::tool_view::read_runs;
+    for order in [
+        ["a", "b", "v"],
+        ["b", "a", "v"],
+        ["v", "a", "b"],
+        ["a", "v", "b"],
+    ] {
+        let (state, ranges) = commit_ranges(parallel_batch(order, |_| json!({})));
+        let pair = ranges
+            .iter()
+            .find(|range| range.contains(&0))
+            .unwrap_or_else(|| panic!("{order:?}: the first read never commits: {ranges:?}"));
+        assert!(
+            pair.contains(&1),
+            "{order:?}: the reads commit apart: {ranges:?}"
+        );
+        assert_eq!(
+            read_runs(&state.cells()[pair.clone()]),
+            vec![Range { start: 0, end: 2 }],
+            "{order:?}"
+        );
+        assert!(
+            ranges.windows(2).all(|pair| pair[0].end == pair[1].start),
+            "{order:?}: {ranges:?}"
+        );
+        assert_eq!(
+            ranges.last().map(|range| range.end),
+            Some(state.cells().len())
+        );
+    }
+}
+
+#[test]
+fn a_failed_or_labelled_read_in_a_parallel_batch_keeps_its_own_receipt() {
+    use talaria_core::session::tool_view::read_runs;
+    let outcomes: [(&str, Value); 2] = [
+        ("failed", json!({"is_error": true})),
+        ("labelled", json!({"labels": [drive_label()]})),
+    ];
+    for (what, outcome) in outcomes {
+        let (state, ranges) = commit_ranges(parallel_batch(["a", "b", "v"], |id| {
+            if id == "b" {
+                outcome.clone()
+            } else {
+                json!({})
+            }
+        }));
+        assert_eq!(
+            ranges.last().map(|range| range.end),
+            Some(state.cells().len()),
+            "{what}"
+        );
+        for range in &ranges {
+            assert!(
+                read_runs(&state.cells()[range.clone()]).is_empty(),
+                "{what}: {ranges:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn reasoning_sealed_behind_an_unfinished_read_keeps_its_form_when_the_turn_ends() {
+    // The approval seals the reasoning, so it is final, while the read still running keeps it
+    // out of the final prefix.
+    let (mut state, _) = run(vec![
+        start(),
+        read_event(2, "tool.start", "a", "a.rs"),
+        ev(3, "reasoning.delta", json!({"text": "hmm"})),
+        ev(
+            4,
+            "approval.request",
+            json!({"prompt_id": "p1", "execution_generation": 1, "choices": ["once"]}),
+        ),
+    ]);
+    let sealed: Vec<Cell> = state
+        .cells()
+        .iter()
+        .filter(|cell| matches!(cell, Cell::Reasoning(_)))
+        .cloned()
+        .collect();
+    assert_eq!(sealed.len(), 1);
+    assert!(sealed.iter().all(Cell::is_final));
+    assert_eq!(state.final_prefix_len(), 0);
+    update(
+        &mut state,
+        ev(5, "message.complete", json!({"status": "complete"})),
+    );
+    let after: Vec<Cell> = state
+        .cells()
+        .iter()
+        .filter(|cell| matches!(cell, Cell::Reasoning(_)))
+        .cloned()
+        .collect();
+    assert_eq!(after, sealed);
 }

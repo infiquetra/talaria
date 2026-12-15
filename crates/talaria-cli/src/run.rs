@@ -1640,13 +1640,13 @@ fn run_parts(cells: &[Cell], fold: bool) -> Vec<RunPart> {
 }
 
 /// The workspace's one receipt for each run of read-only calls, by entry position: the
-/// committed entries, then the live cells after them, where `open` is the open run as a range
-/// of `live`. `None` leaves the entry to the transcript renderer; a run's later calls draw
-/// nothing.
+/// committed entries, then the live cells after them, where `open` holds the runs that still
+/// wait, as ranges of `live`. `None` leaves the entry to the transcript renderer; a run's later
+/// calls draw nothing.
 fn workspace_fold_rows(
     history: &[WorkspaceCommit],
     live: &[Cell],
-    open: Option<std::ops::Range<usize>>,
+    open: Vec<std::ops::Range<usize>>,
     fold: bool,
     tools: &ToolCellLines,
     width: u16,
@@ -6807,7 +6807,8 @@ impl<W: io::Write> Screen for TuiScreen<W> {
                 let plan = if self.config.ui.fold_read_only {
                     let offset = state.final_prefix_len();
                     let open = state
-                        .open_read_run()
+                        .waiting_read_runs()
+                        .into_iter()
                         .map(|run| run.start - offset..run.end - offset);
                     FoldPlan::of(live, open)
                 } else {
@@ -7517,11 +7518,14 @@ impl<W: io::Write> Screen for TuiScreen<W> {
                 self.keymap.label(Action::TranscriptOpen).as_deref(),
                 body_width,
             );
-            let open = view.state.and_then(|state| {
-                let run = state.open_read_run()?;
-                let start = run.start.checked_sub(self.workspace_committed_cells)?;
-                Some(start..run.end - self.workspace_committed_cells)
-            });
+            let committed = self.workspace_committed_cells;
+            let open: Vec<std::ops::Range<usize>> = view
+                .state
+                .map(SessionState::waiting_read_runs)
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|run| Some(run.start.checked_sub(committed)?..run.end - committed))
+                .collect();
             let fold_rows = workspace_fold_rows(
                 &self.workspace_history,
                 live,
@@ -13189,6 +13193,91 @@ mod tests {
         assert_eq!(exploring.len(), 1, "{rows:#?}");
         assert!(exploring[0].contains("50 files"), "{rows:#?}");
         assert!(!rows.iter().any(|row| row.contains("file_49")), "{rows:#?}");
+    }
+
+    /// The live screen's rows after a turn that sent `steps`, each a type and payload.
+    fn live_rows_after(steps: &[(&str, serde_json::Value)]) -> Vec<String> {
+        use talaria_app::app::{AppMessage, Screen, update};
+        use talaria_app::sessions::OpenedSession;
+        use talaria_core::session::{Event, SessionId, update as reduce_session};
+
+        let snapshot: hermes_contract::schemas::CanonicalSnapshot = serde_json::from_value(json!({
+            "session_id": "sess-batch",
+            "stored_session_id": "stored-batch",
+            "messages": [],
+            "message_count": 0,
+            "running": false,
+            "authority_epoch": 1,
+            "replay_epoch": "epoch-1",
+            "last_sequence": 0,
+            "subscription_id": "sub-batch",
+            "revision": 1,
+            "execution_generation": 1,
+            "pending": [],
+            "prompts": [],
+            "info": {"desktop_protocol": "1"},
+        }))
+        .expect("snapshot");
+        let mut opened = OpenedSession::from_snapshot(snapshot);
+        for (seq, (kind, payload)) in steps.iter().enumerate() {
+            let raw = json!({
+                "session_id": "sess-batch",
+                "replay_epoch": "epoch-1",
+                "seq": seq + 1,
+                "type": kind,
+                "payload": payload,
+            });
+            reduce_session(
+                &mut opened.state,
+                Event::Session {
+                    session_id: SessionId::new("sess-batch"),
+                    frame: hermes_contract::events::EventFrame::from_params(&raw).expect("frame"),
+                    raw,
+                },
+            );
+        }
+        let history = tempfile::tempdir().unwrap();
+        let mut screen = test_screen(Vec::new(), &history, KeyMap::defaults());
+        let mut state = AppState::new("live-batch");
+        let _ = update(
+            &mut state,
+            AppMessage::Opened {
+                opened,
+                notice: None,
+            },
+        );
+        screen.draw(&state.view());
+        screen
+            .terminal
+            .active_buffer()
+            .content
+            .chunks(usize::from(screen.terminal.viewport().width))
+            .map(|row| row.iter().map(|cell| cell.symbol()).collect())
+            .collect()
+    }
+
+    #[test]
+    fn two_reads_waiting_beside_a_running_image_call_preview_in_one_live_row() {
+        let read = |id: &str| json!({"tool_id": id, "name": "read_file", "args": {"path": format!("{id}.rs")}});
+        let mut done = read("a");
+        done["result"] = json!("{\"content\": \"1|alpha\", \"total_lines\": 1}");
+        let rows = live_rows_after(&[
+            ("message.start", json!({})),
+            ("tool.start", read("a")),
+            ("tool.start", read("b")),
+            (
+                "tool.start",
+                json!({"tool_id": "v", "name": "vision_analyze"}),
+            ),
+            ("tool.complete", done),
+        ]);
+        let exploring: Vec<&String> = rows
+            .iter()
+            .filter(|row| row.contains("Exploring"))
+            .collect();
+        assert_eq!(exploring.len(), 1, "{rows:#?}");
+        assert!(exploring[0].contains("2 files"), "{rows:#?}");
+        assert!(!rows.iter().any(|row| row.contains("a.rs")), "{rows:#?}");
     }
 
     #[test]

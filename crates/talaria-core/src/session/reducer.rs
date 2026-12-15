@@ -5,9 +5,10 @@ use super::text::{
     remove_whitespace, strip_terminal_escapes, text_after_non_whitespace, trim_leading_breaks,
 };
 use super::{
-    AssistantCell, Cell, Effect, ErrorKind, Event, FailedTurn, NoticeKind, NoticeRow, PromptCell,
-    PromptKey, PromptKind, PromptState, ReasoningCell, SessionState, Settlement, StatusNote,
-    TodoState, ToolApprovalOrigin, ToolCell, ToolProgress, ToolStatus, TurnOutcome, TurnState,
+    AssistantCell, Cell, CellId, Effect, ErrorKind, Event, FailedTurn, NoticeKind, NoticeRow,
+    PromptCell, PromptKey, PromptKind, PromptState, ReasoningCell, SessionState, Settlement,
+    StatusNote, TodoState, ToolApprovalOrigin, ToolCell, ToolProgress, ToolStatus, TurnOutcome,
+    TurnState,
 };
 use hermes_contract::events::Notification;
 use serde_json::Value;
@@ -831,8 +832,16 @@ fn complete(state: &mut SessionState, payload: &Value) {
     if matches!(state.turn, TurnState::Finished(_)) {
         return;
     }
-    // Cells final before this event may already be in scrollback; they never change again.
-    let committed = state.final_prefix;
+    // A reasoning block final before this event may already be in scrollback, or drawn and
+    // cached, so it never changes again.
+    let sealed: Vec<CellId> = state
+        .cells
+        .iter()
+        .filter_map(|cell| match cell {
+            Cell::Reasoning(block) if cell.is_final() => Some(block.id),
+            _ => None,
+        })
+        .collect();
     if state.interrupted {
         state.seal_all();
         interrupted_notice(state);
@@ -875,10 +884,7 @@ fn complete(state: &mut SessionState, payload: &Value) {
         TurnOutcome::Completed => {
             complete_text(state, payload);
             let start = state.turn_start.min(state.cells.len());
-            super::cell::mark_unanswered_reasoning_after(
-                &mut state.cells[start..],
-                committed.saturating_sub(start),
-            );
+            super::cell::mark_unanswered_reasoning_except(&mut state.cells[start..], &sealed);
         }
         TurnOutcome::Interrupted => interrupted_notice(state),
         TurnOutcome::Failed => {

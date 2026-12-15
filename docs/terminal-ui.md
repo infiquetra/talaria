@@ -285,10 +285,12 @@ draw as one receipt, such as `✓ Explored · Read lib.rs, main.rs · Search "fn
 names do not fit, the receipt counts every call instead, such as
 `✓ Explored · 12 files, 3 searches`, and wraps the counts onto a second row rather than cut one.
 While the turn is still reading, the live region shows the run as one row, such as
-`… Exploring · 4 files, 1 search`, however many calls it holds. The run reaches scrollback
+`… Exploring · 4 files, 1 search`, however many calls it holds, or the total, such as
+`… Exploring · 50 calls`, when the counts by tool do not fit. The run reaches scrollback
 whole when something else happens: another tool, a failed call, reply text, reasoning, an
-approval or question, an interrupt, a reconnect or the end of the turn. A single read keeps its
-ordinary receipt. A failed call, a call Hermes labels (such as a connector or bridged tool) and
+approval or question, an interrupt, a reconnect or the end of the turn. Reads that started
+together with other calls still reach scrollback as one receipt once every read in the run has
+finished. A single read keeps its ordinary receipt. A failed call, a call Hermes labels (such as a connector or bridged tool) and
 every shell, writing or image tool keep their own receipts and end the run. The transcript view
 (Ctrl+O) still lists every call with its arguments and output. Calls restored from a resumed
 session carry no success or failure from Hermes, so they keep one receipt each. Set

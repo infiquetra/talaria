@@ -476,28 +476,73 @@ impl SessionState {
         &self.cells[self.final_prefix..]
     }
 
-    /// The open run of read-only calls that ends the transcript, as a range of [`Self::cells`].
-    ///
-    /// While a turn runs, consecutive calls that may still fold (see
-    /// [`super::tool_view::may_fold`]) wait outside the final prefix, so the run reaches
-    /// scrollback at once as one receipt. Any other cell after them ends the run, and so do an
-    /// approval or clarification, the end of the turn, an interrupt, a reconnect and a replay gap.
+    /// The open run of read-only calls that ends the transcript, as a range of [`Self::cells`]:
+    /// the last of [`Self::waiting_read_runs`], when nothing follows it.
     #[must_use]
     pub fn open_read_run(&self) -> Option<std::ops::Range<usize>> {
-        if self.turn != TurnState::Running || self.needs_resume {
-            return None;
+        self.waiting_read_runs()
+            .pop()
+            .filter(|run| run.end == self.cells.len())
+    }
+
+    /// Every run of read-only calls that waits outside the final prefix, as ranges of
+    /// [`Self::cells`] in order.
+    ///
+    /// While a turn runs, consecutive calls that may still fold (see
+    /// [`super::tool_view::may_fold`]) wait, so a run reaches scrollback at once as one receipt.
+    /// A run waits while it ends the transcript, since more calls may join it, and while two or
+    /// more of its calls include one still running, as in a batch started together with other
+    /// calls. A failed or labelled call splits a run. An approval or clarification, the end of
+    /// the turn, an interrupt, a reconnect and a replay gap end every run.
+    #[must_use]
+    pub fn waiting_read_runs(&self) -> Vec<std::ops::Range<usize>> {
+        let mut runs = Vec::new();
+        if !self.read_runs_wait() {
+            return runs;
         }
-        let waits = |cell: &Cell| {
-            matches!(cell, Cell::Tool(tool)
-                if tool.id.get() >= self.read_run_floor && super::tool_view::may_fold(tool))
-        };
-        let start = self
-            .cells
+        let mut at = self.final_prefix;
+        while at < self.cells.len() {
+            let len = self.read_run_len(at);
+            if len == 0 {
+                at += 1;
+                continue;
+            }
+            if self.read_run_waits(at, len) {
+                runs.push(at..at + len);
+            }
+            at += len;
+        }
+        runs
+    }
+
+    /// Whether calls may wait in read-only runs: only while a turn runs on an unbroken stream.
+    fn read_runs_wait(&self) -> bool {
+        self.turn == TurnState::Running && !self.needs_resume
+    }
+
+    /// How many calls of a read-only run start at `at`: consecutive calls that may still fold
+    /// and that no seal has passed.
+    fn read_run_len(&self, at: usize) -> usize {
+        self.cells
+            .get(at..)
+            .unwrap_or_default()
             .iter()
-            .rposition(|cell| !waits(cell))
-            .map_or(0, |at| at + 1)
-            .max(self.final_prefix);
-        (start < self.cells.len()).then_some(start..self.cells.len())
+            .take_while(|cell| {
+                matches!(cell, Cell::Tool(tool)
+                    if tool.id.get() >= self.read_run_floor && super::tool_view::may_fold(tool))
+            })
+            .count()
+    }
+
+    /// Whether the run of `len` calls at `at` waits whole: it ends the transcript, or two or more
+    /// of its calls include one still running.
+    fn read_run_waits(&self, at: usize, len: usize) -> bool {
+        len > 0
+            && (at + len == self.cells.len()
+                || (len >= 2
+                    && self.cells[at..at + len].iter().any(
+                        |cell| matches!(cell, Cell::Tool(tool) if tool.status == ToolStatus::Running),
+                    )))
     }
 
     /// End the open read-only run: its calls commit with the next update, and later calls
@@ -866,9 +911,12 @@ impl SessionState {
     }
 
     pub(crate) fn advance_prefix(&mut self) {
-        // An open read-only run waits whole, even where its calls are already final.
-        let held = self.open_read_run().map(|run| run.start);
-        while held != Some(self.final_prefix)
+        // A waiting read-only run stays out whole, even where its calls are already final.
+        let held = |state: &Self| {
+            let at = state.final_prefix;
+            state.read_runs_wait() && state.read_run_waits(at, state.read_run_len(at))
+        };
+        while !held(self)
             && self
                 .cells
                 .get(self.final_prefix)

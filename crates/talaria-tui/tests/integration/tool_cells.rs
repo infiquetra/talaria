@@ -1602,3 +1602,86 @@ fn an_explored_receipt_never_draws_an_escape_from_a_path_or_pattern() {
         );
     }
 }
+
+#[test]
+fn an_open_run_across_every_read_only_tool_never_drops_a_count() {
+    let tools = [
+        "read_file",
+        "search_files",
+        "web_search",
+        "web_extract",
+        "skill_view",
+        "skills_list",
+        "session_search",
+    ];
+    let calls: Vec<ToolCell> = (0..50u64)
+        .map(|n| {
+            numbered(
+                n + 1,
+                tools[n as usize % tools.len()],
+                ToolStatus::Succeeded,
+                json!({"path": format!("f{n}.rs"), "pattern": "x", "query": "y", "name": "z"}),
+            )
+        })
+        .collect();
+    let tallies = [
+        "8 files",
+        "7 searches",
+        "7 web searches",
+        "7 pages",
+        "7 skills",
+        "7 skill lists",
+        "7 session searches",
+    ];
+    for width in [60u16, 80, 120] {
+        let lines = conversation(width).explored_lines(&refs(&calls), width, true);
+        let text = rows(&lines);
+        assert_eq!(lines.len(), 1, "{width}: {text:?}");
+        assert!(lines[0].width() <= usize::from(width), "{width}: {text:?}");
+        let every = tallies.iter().all(|tally| text[0].contains(tally));
+        assert!(
+            every || text[0] == " … Exploring · 50 calls",
+            "{width}: a count is cut: {text:?}"
+        );
+        if width == 120 {
+            assert!(every, "{text:?}");
+        }
+    }
+}
+
+#[test]
+fn every_waiting_run_in_the_plan_previews_once_and_a_finished_one_between_them_folds() {
+    use talaria_tui::tool_cell::{FoldPlan, FoldedCells};
+    let running =
+        |id: u64, path: &str| numbered(id, "read_file", ToolStatus::Running, json!({"path": path}));
+    let image = numbered(3, "vision_analyze", ToolStatus::Running, json!({}));
+    let cells = [
+        Cell::Tool(read(1, "a.rs")),
+        Cell::Tool(running(2, "b.rs")),
+        Cell::Tool(image),
+        Cell::Tool(read(4, "c.rs")),
+        Cell::Tool(read(5, "d.rs")),
+        Cell::Tool(numbered(
+            6,
+            "terminal",
+            ToolStatus::Running,
+            json!({"command": "ls"}),
+        )),
+        Cell::Tool(read(7, "e.rs")),
+        Cell::Tool(running(8, "f.rs")),
+    ];
+    let base = conversation(80);
+    let plan = FoldPlan::of(&cells, vec![0..2, 6..8]);
+    let folded = FoldedCells::new(&base, &base, &plan);
+    let drawn: Vec<Vec<String>> = cells
+        .iter()
+        .map(|cell| rows(&folded.lines(cell, 80)))
+        .collect();
+    assert_eq!(drawn[0], [" … Exploring · 2 files"]);
+    assert!(drawn[1].is_empty());
+    assert_eq!(drawn[2], rows(&base.lines(&cells[2], 80)));
+    assert_eq!(drawn[3], [" ✓ Explored · Read c.rs, d.rs"]);
+    assert!(drawn[4].is_empty());
+    assert_eq!(drawn[6], [" … Exploring · 2 files"]);
+    assert!(drawn[7].is_empty());
+}

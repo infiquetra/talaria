@@ -1406,7 +1406,8 @@ impl ToolCellLines {
     ///
     /// When the names do not fit, the receipt counts every call instead, such as
     /// `✓ Explored · 12 files, 3 searches`, and wraps the counts rather than cutting one. While
-    /// the run is `open` it is always one row, such as `… Exploring · 2 files, 1 search`.
+    /// the run is `open` it is always one row, such as `… Exploring · 2 files, 1 search`, or the
+    /// total, such as `… Exploring · 50 calls`, when the counts by tool do not fit.
     #[must_use]
     pub fn explored_lines(
         &self,
@@ -1439,7 +1440,13 @@ impl ToolCellLines {
         let tallies: Vec<String> = view.tallies().iter().map(|tally| clean(tally)).collect();
         let mut lines = if open {
             let mut row = lead;
-            let counts = tallies.join(", ");
+            // The preview is one row: when the counts by tool do not fit, the total does, so no
+            // count is cut.
+            let mut counts = tallies.join(", ");
+            if !fits(&counts, room) {
+                let calls = view.calls();
+                counts = format!("{calls} {}", if calls == 1 { "call" } else { "calls" });
+            }
             if room >= 2 {
                 row.push(Span::styled(cut_to(&counts, room), theme.meta));
             } else {
@@ -1562,21 +1569,35 @@ impl<'a> FoldPlan<'a> {
         Self::default()
     }
 
-    /// The finished runs among `cells`, and `open`, a range of `cells` that is still running.
+    /// The finished runs among `cells`, and `open`, the ranges of `cells` that still wait, such
+    /// as [`talaria_core::session::SessionState::waiting_read_runs`] gives.
     #[must_use]
-    pub fn of(cells: &'a [Cell], open: Option<std::ops::Range<usize>>) -> Self {
+    pub fn of(cells: &'a [Cell], open: impl IntoIterator<Item = std::ops::Range<usize>>) -> Self {
         let mut plan = Self::default();
-        let open = open.filter(|range| range.start <= range.end && range.end <= cells.len());
-        let finished = open.as_ref().map_or(cells.len(), |range| range.start);
-        for run in read_runs(&cells[..finished]) {
-            plan.add(&cells[run], false);
+        let mut open: Vec<std::ops::Range<usize>> = open
+            .into_iter()
+            .filter(|range| range.start <= range.end && range.end <= cells.len())
+            .collect();
+        open.sort_by_key(|range| range.start);
+        let mut from = 0;
+        for range in open {
+            if range.start < from {
+                continue;
+            }
+            plan.add_finished(&cells[from..range.start]);
+            if range.len() >= 2 {
+                plan.add(&cells[range.clone()], true);
+            }
+            from = range.end;
         }
-        if let Some(range) = open
-            && range.len() >= 2
-        {
-            plan.add(&cells[range], true);
-        }
+        plan.add_finished(&cells[from..]);
         plan
+    }
+
+    fn add_finished(&mut self, cells: &'a [Cell]) {
+        for run in read_runs(cells) {
+            self.add(&cells[run], false);
+        }
     }
 
     fn add(&mut self, run: &'a [Cell], open: bool) {
