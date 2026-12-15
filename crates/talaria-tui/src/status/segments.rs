@@ -20,8 +20,17 @@ const BRANCH_WIDTH: usize = 24;
 const ELLIPSIS: char = '…';
 // Five visible model characters and an ellipsis carry more information than a token fragment.
 const MIN_ABBREVIATED_MODEL_COLUMNS: usize = 6;
+/// The label after a fallback model's name. A shortened name keeps it whole, so a fallback model
+/// never reads like a configured model of the same name.
+const FALLBACK_LABEL: &str = " (fallback)";
 /// The prefix of a path that was cut.
 const CUT_PREFIX: &str = "…/";
+/// One minute, in milliseconds.
+const MINUTE_MS: i64 = 60_000;
+/// One day, in milliseconds.
+const DAY_MS: i64 = 86_400_000;
+/// Weekday names from 1 January 1970, a Thursday.
+const WEEKDAYS: [&str; 7] = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"];
 
 /// The focused session: its identifier and its human-facing title.
 #[derive(Clone, Debug)]
@@ -58,6 +67,8 @@ pub struct StatusInputs {
     pub connection: Connection,
     /// The model in use, with its provider path.
     pub model: Option<String>,
+    /// The model answering in place of `model`, when Hermes has fallen back to another one.
+    pub fallback_model: Option<String>,
     /// The configured reasoning effort.
     pub reasoning_effort: Option<String>,
     /// The effort actually sent on the wire.
@@ -74,6 +85,15 @@ pub struct StatusInputs {
     pub context_percent: Option<i64>,
     /// Whether the context figure is an estimate.
     pub context_estimated: bool,
+    /// The window plan's allowance used, in basis points (hundredths of a percent).
+    pub plan_used_bp: Option<i64>,
+    /// When the window plan's allowance resets.
+    pub plan_resets_at: Option<ZonedTime>,
+    /// When the prompt cache goes cold.
+    pub cache_warm_until: Option<ZonedTime>,
+    /// The wall-clock time the line is drawn for, in milliseconds since 1970. Times at or before
+    /// it are not shown.
+    pub wall_ms: i64,
     /// The session cost in dollars.
     pub cost_usd: Option<f64>,
     /// The cost status reported with the cost.
@@ -108,6 +128,31 @@ pub struct StatusInputs {
     pub pull_request: Option<PrLabel>,
     /// The microphone segment, when voice has something to show.
     pub voice: Option<VoiceSegment>,
+}
+
+impl StatusInputs {
+    /// When a time the line shows passes, in milliseconds since 1970: the earlier of the prompt
+    /// cache's end and the plan's reset that are still to come. The line changes then with no new
+    /// event, so the caller wakes once for it rather than redrawing on a timer.
+    pub fn next_change_ms(&self) -> Option<i64> {
+        let reset = self.plan_used_bp.and(self.plan_resets_at);
+        [self.cache_warm_until, reset]
+            .into_iter()
+            .flatten()
+            .map(|time| time.at_ms)
+            .filter(|at| *at > self.wall_ms)
+            .min()
+    }
+}
+
+/// A moment the line shows as a local clock time, with the local zone's offset in force at that
+/// moment rather than now, so a time past a daylight-saving change reads as the clock will.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ZonedTime {
+    /// Milliseconds since 1970, in UTC.
+    pub at_ms: i64,
+    /// The local zone's offset from UTC at that moment, in minutes east.
+    pub minutes_east: i32,
 }
 
 /// The current notice text and its display tone.
@@ -172,6 +217,10 @@ pub enum Segment {
     Model,
     /// The context use.
     Context,
+    /// The window plan's allowance.
+    Plan,
+    /// How long the prompt cache stays warm.
+    Cache,
     /// The working folder and branch.
     Folder,
     /// Sessions working on a turn.
@@ -194,7 +243,7 @@ pub enum Segment {
 
 impl Segment {
     /// Every segment, from the one dropped last to the one dropped first.
-    pub const ALL: [Segment; 15] = [
+    pub const ALL: [Segment; 17] = [
         Segment::Connection,
         Segment::NeedsYou,
         Segment::Voice,
@@ -203,10 +252,12 @@ impl Segment {
         Segment::Model,
         Segment::Profile,
         Segment::Context,
+        Segment::Plan,
         Segment::Folder,
         Segment::Working,
         Segment::Done,
         Segment::Cost,
+        Segment::Cache,
         Segment::PullRequest,
         Segment::External,
         Segment::Hivecode,
@@ -223,13 +274,15 @@ impl Segment {
             Segment::Model => 6,
             Segment::Profile => 7,
             Segment::Context => 8,
-            Segment::Folder => 9,
-            Segment::Working => 10,
-            Segment::Done => 11,
-            Segment::Cost => 12,
-            Segment::PullRequest => 13,
-            Segment::External => 14,
-            Segment::Hivecode => 15,
+            Segment::Plan => 9,
+            Segment::Folder => 10,
+            Segment::Working => 11,
+            Segment::Done => 12,
+            Segment::Cost => 13,
+            Segment::Cache => 14,
+            Segment::PullRequest => 15,
+            Segment::External => 16,
+            Segment::Hivecode => 17,
         }
     }
 
@@ -243,14 +296,16 @@ impl Segment {
             Segment::Approvals => 4,
             Segment::Folder => 5,
             Segment::Context => 6,
-            Segment::Cost => 7,
-            Segment::NeedsYou => 8,
-            Segment::Failed => 9,
-            Segment::Working => 10,
-            Segment::Done => 11,
-            Segment::PullRequest => 12,
-            Segment::Voice => 13,
-            Segment::External => 14,
+            Segment::Plan => 7,
+            Segment::Cache => 8,
+            Segment::Cost => 9,
+            Segment::NeedsYou => 10,
+            Segment::Failed => 11,
+            Segment::Working => 12,
+            Segment::Done => 13,
+            Segment::PullRequest => 14,
+            Segment::Voice => 15,
+            Segment::External => 16,
         }
     }
 }
@@ -332,11 +387,9 @@ fn plan_status(
         let text = sanitize(&notice.text);
         let mut cap = usize::from(cols / 2);
         if keep_model {
-            let model_width = sanitize(model_name(inputs).unwrap_or_default()).width();
             let warnings_width = warnings.as_ref().map_or(0, |(text, _)| text.width() + 3);
-            cap = cap.min(usize::from(cols).saturating_sub(
-                4 + warnings_width + model_width.min(MIN_ABBREVIATED_MODEL_COLUMNS),
-            ));
+            cap =
+                cap.min(usize::from(cols).saturating_sub(4 + warnings_width + model_floor(inputs)));
         }
         let text = if UnicodeWidthStr::width(text.as_ref()) > cap {
             cut_to_width(text.as_ref(), cap)
@@ -353,6 +406,8 @@ fn plan_status(
     add(&mut pieces, Segment::Approvals, approvals_segment(inputs));
     add(&mut pieces, Segment::Folder, folder_segment(inputs));
     add(&mut pieces, Segment::Context, context_segment(inputs));
+    add(&mut pieces, Segment::Plan, plan_segment(inputs));
+    add(&mut pieces, Segment::Cache, cache_segment(inputs));
     add(&mut pieces, Segment::Cost, cost_segment(inputs));
     add(&mut pieces, Segment::NeedsYou, needs_you_segment(inputs));
     add(&mut pieces, Segment::Failed, failed_segment(inputs));
@@ -435,8 +490,7 @@ fn plan_status(
         let (segment, text, _) = &mut pieces[index];
         if *segment == Segment::Model {
             let room = available.saturating_sub(need - text.width());
-            let name_width = sanitize(model_name(inputs).unwrap_or_default()).width();
-            if room >= name_width.min(MIN_ABBREVIATED_MODEL_COLUMNS) {
+            if room >= model_floor(inputs) {
                 *text = compact_model(inputs, room);
                 break;
             }
@@ -495,8 +549,14 @@ fn connection_segment(inputs: &StatusInputs) -> Option<(String, Tone)> {
     Some((text.to_string(), tone))
 }
 
-/// The model segment: the name after the last slash, then the effort.
+/// The model segment: the name after the last slash, then the effort. While Hermes answers with
+/// a fallback model, the segment names that model instead, in the warning tone, without the
+/// configured model's effort.
 fn model_segment(inputs: &StatusInputs) -> Option<(String, Tone)> {
+    if let Some(fallback) = fallback_name(inputs) {
+        let text = format!("{fallback}{FALLBACK_LABEL}");
+        return Some((sanitize(&text).into_owned(), Tone::Warning));
+    }
     let name = model_name(inputs)?;
     let effort = inputs
         .reasoning_effort
@@ -528,14 +588,45 @@ fn model_segment(inputs: &StatusInputs) -> Option<(String, Tone)> {
     Some((sanitize(&text).into_owned(), Tone::Muted))
 }
 
+/// The name of the model answering: the fallback model while there is one.
 fn model_name(inputs: &StatusInputs) -> Option<&str> {
-    let name = inputs.model.as_deref()?.rsplit('/').next()?.trim();
+    fallback_name(inputs).or_else(|| short_model(inputs.model.as_deref()?))
+}
+
+fn fallback_name(inputs: &StatusInputs) -> Option<&str> {
+    short_model(inputs.fallback_model.as_deref()?)
+}
+
+/// The part of a model name after its provider path.
+fn short_model(model: &str) -> Option<&str> {
+    let name = model.rsplit('/').next()?.trim();
     (!name.is_empty()).then_some(name)
 }
 
+/// The narrowest the model segment is shortened to before it goes: a few columns of the name,
+/// and a fallback model's label whole.
+fn model_floor(inputs: &StatusInputs) -> usize {
+    let name = sanitize(model_name(inputs).unwrap_or_default()).width();
+    let label = if fallback_name(inputs).is_some() {
+        FALLBACK_LABEL.width()
+    } else {
+        0
+    };
+    name.min(MIN_ABBREVIATED_MODEL_COLUMNS) + label
+}
+
+/// The model segment in `width` columns. A fallback model's name is shortened in front of its
+/// label; below the floor the word `fallback` alone still says which kind of model answers.
 fn compact_model(inputs: &StatusInputs, width: usize) -> String {
     let name = sanitize(model_name(inputs).unwrap_or_default());
-    crate::tool_cell::cut_to(&name, width)
+    if fallback_name(inputs).is_none() {
+        return crate::tool_cell::cut_to(&name, width);
+    }
+    if width < model_floor(inputs) {
+        return crate::tool_cell::cut_to("fallback", width);
+    }
+    let name = crate::tool_cell::cut_to(&name, width - FALLBACK_LABEL.width());
+    format!("{name}{FALLBACK_LABEL}")
 }
 
 /// The approvals segment: the text and tone the caller handed over, when there is one.
@@ -631,6 +722,51 @@ fn context_segment(inputs: &StatusInputs) -> Option<(String, Tone)> {
     let percent = inputs.context_percent?;
     let mark = if inputs.context_estimated { "~" } else { "" };
     Some((format!("ctx {mark}{}%", percent.clamp(0, 100)), Tone::Muted))
+}
+
+/// The plan segment: the window plan's allowance used, then its reset while that is still to
+/// come. Whole percent rounded down, so `100%` means the allowance is spent.
+fn plan_segment(inputs: &StatusInputs) -> Option<(String, Tone)> {
+    let used = inputs.plan_used_bp?;
+    let mut text = format!("plan {}%", used.clamp(0, 10_000) / 100);
+    if let Some(reset) = inputs
+        .plan_resets_at
+        .filter(|reset| reset.at_ms > inputs.wall_ms)
+    {
+        text.push_str(" · resets ");
+        text.push_str(&clock_time(reset, inputs.wall_ms));
+    }
+    Some((text, Tone::Muted))
+}
+
+/// The cache segment: shown until the prompt cache goes cold.
+fn cache_segment(inputs: &StatusInputs) -> Option<(String, Tone)> {
+    let until = inputs
+        .cache_warm_until
+        .filter(|until| until.at_ms > inputs.wall_ms)?;
+    Some((
+        format!("cache warm until {}", clock_time(until, inputs.wall_ms)),
+        Tone::Muted,
+    ))
+}
+
+/// `time` as local `HH:MM` in its own offset, after its weekday when it is a day or more past
+/// `wall_ms`, where the time alone would read as the next one.
+fn clock_time(time: ZonedTime, wall_ms: i64) -> String {
+    let local = time
+        .at_ms
+        .saturating_add(i64::from(time.minutes_east) * MINUTE_MS);
+    let minute = local.div_euclid(MINUTE_MS);
+    let clock = format!(
+        "{:02}:{:02}",
+        minute.div_euclid(60).rem_euclid(24),
+        minute.rem_euclid(60)
+    );
+    if time.at_ms.saturating_sub(wall_ms) < DAY_MS {
+        return clock;
+    }
+    let weekday = usize::try_from(local.div_euclid(DAY_MS).rem_euclid(7)).unwrap_or_default();
+    format!("{} {clock}", WEEKDAYS[weekday])
 }
 
 /// The cost segment: hidden without a figure, and never a zero that was not reported.
@@ -863,8 +999,9 @@ impl<'a> StatusSection<'a> {
                 segment,
                 Segment::Folder | Segment::Cost | Segment::PullRequest | Segment::External
             );
+            // A fallback model keeps its warning tone; the configured model takes the model style.
             let style = match segment {
-                Segment::Model => self.palette.model_style(),
+                Segment::Model if *tone != Tone::Warning => self.palette.model_style(),
                 _ => self.palette.style(*tone),
             };
             push(

@@ -20,7 +20,7 @@ pub use env::{DENIED_PROVIDER_KEYS, FORWARDED_TALARIA, build_child_env, clean_ga
 pub use output::{ExternalRow, Failure, ParsedOutput, parse_output};
 pub use segments::{
     ApprovalsSegment, ExternalSegment, LinePlan, NoticeLine, Segment, SessionRef, StatusInputs,
-    StatusSection, TokenUsage, VoiceSegment, notice_tone, plan,
+    StatusSection, TokenUsage, VoiceSegment, ZonedTime, notice_tone, plan,
 };
 
 /// The attach state of the gateway link.
