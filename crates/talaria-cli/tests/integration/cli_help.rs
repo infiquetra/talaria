@@ -183,19 +183,24 @@ fn every_group_answers_help_and_h_with_exit_0() {
     }
 }
 
+/// What clap's own help command takes: `help`, and `help` followed by the words of any command
+/// beside it, to any depth. Each prints help itself.
+fn help_topics(help: &Grammar, path: &[String], requests: &mut Vec<Vec<String>>) {
+    requests.push(path.to_vec());
+    for topic in help.get_subcommands() {
+        let mut below = path.to_vec();
+        below.push(topic.get_name().to_owned());
+        help_topics(topic, &below, requests);
+    }
+}
+
 /// The command lines that ask each command in the tree for its help.
 fn help_requests(command: &Grammar, path: &[String], requests: &mut Vec<Vec<String>>) {
     for subcommand in command.get_subcommands() {
         let mut below = path.to_vec();
         below.push(subcommand.get_name().to_owned());
         if subcommand.get_name() == "help" {
-            // clap's own help command: `help` and `help <command>` print help themselves.
-            requests.push(below.clone());
-            for topic in subcommand.get_subcommands() {
-                let mut asked = below.clone();
-                asked.push(topic.get_name().to_owned());
-                requests.push(asked);
-            }
+            help_topics(subcommand, &below, requests);
             continue;
         }
         for flag in ["--help", "-h"] {
@@ -216,6 +221,17 @@ fn every_command_in_the_tree_answers_help_with_exit_0() {
         requests.len() > 2 * GROUPS.len(),
         "the tree has no nested commands: {requests:?}"
     );
+    // The scripts offer `help` under a group whose parser takes it, down to the last command.
+    for asked in [
+        &["remote", "help", "add"][..],
+        &["workflow", "help", "skill", "install"],
+    ] {
+        assert!(
+            requests.contains(&words(asked)),
+            "talaria {} is not asked for",
+            asked.join(" ")
+        );
+    }
     for request in requests {
         let args: Vec<&str> = request.iter().map(String::as_str).collect();
         let output = talaria(home.path(), &args);
