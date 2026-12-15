@@ -282,11 +282,23 @@ pub struct EditorConfig {
     pub command: String,
 }
 
+/// Which saved entries Up and Down step through in the composer (`[history] up_walk`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum UpWalk {
+    /// Every saved entry (`"all"`).
+    #[default]
+    All,
+    /// Prompts only; slash commands are passed over (`"prompts"`). They stay saved.
+    Prompts,
+}
+
 /// Prompt history file use.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HistoryConfig {
     /// Read and write the history file. The default is true.
     pub save: bool,
+    /// Which entries the Up and Down walk stops on. The default is every entry.
+    pub up_walk: UpWalk,
 }
 
 /// Bell, desktop, and spoken notification channels.
@@ -454,7 +466,10 @@ impl Default for Config {
             editor: EditorConfig {
                 command: String::new(),
             },
-            history: HistoryConfig { save: true },
+            history: HistoryConfig {
+                save: true,
+                up_walk: UpWalk::All,
+            },
             notifications: NotificationsConfig {
                 bell: vec![AlertKind::NeedsYou, AlertKind::Failed],
                 desktop: vec![AlertKind::NeedsYou, AlertKind::Done, AlertKind::Failed],
@@ -570,15 +585,28 @@ fn parse_with_home(
             "flight" => config.flight = read_flight(section, home, &mut notices, &mut invalid_mode),
             "history" => {
                 for (key, value) in section {
-                    if key != "save" {
-                        notices.push(unknown_setting(name, key));
-                    } else if let Some(save) = value.as_bool() {
-                        config.history.save = save;
-                    } else {
-                        invalid_history = true;
-                        notices.push(format!(
-                            "history.save in {FILE} must be true or false. {SAFE}"
-                        ));
+                    match key.as_str() {
+                        "save" => {
+                            if let Some(save) = value.as_bool() {
+                                config.history.save = save;
+                            } else {
+                                invalid_history = true;
+                                notices.push(format!(
+                                    "history.save in {FILE} must be true or false. {SAFE}"
+                                ));
+                            }
+                        }
+                        // What Up walks is a convenience, not a privacy setting: a bad
+                        // value is reported and nothing else changes.
+                        "up_walk" => match value.as_str() {
+                            Some("all") => config.history.up_walk = UpWalk::All,
+                            Some("prompts") => config.history.up_walk = UpWalk::Prompts,
+                            _ => notices.push(
+                                "[history] up_walk must be \"all\" or \"prompts\"; using \"all\"."
+                                    .into(),
+                            ),
+                        },
+                        _ => notices.push(unknown_setting(name, key)),
                     }
                 }
             }

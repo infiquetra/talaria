@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use proptest::prelude::*;
-use talaria_tui::composer::{Composer, ComposerContext, ComposerOutcome};
+use talaria_tui::composer::{Composer, ComposerContext, ComposerOutcome, HistoryWalk, VimMode};
 use talaria_tui::keys::{Action, Key, KeyMap};
 use talaria_tui::live::LiveSection;
 use unicode_segmentation::UnicodeSegmentation;
@@ -132,9 +132,8 @@ fn history_walks_and_restores_the_draft() {
         ]
     );
     rig.press("beta enter");
-    rig.press("gam");
-    assert_eq!(rig.composer.text(), "gam");
-    assert_eq!(rig.composer.caret(), 3);
+    // An empty draft walks every prompt.
+    assert_eq!(rig.composer.text(), "");
 
     assert_eq!(rig.press("up"), vec![ComposerOutcome::Changed]);
     assert_eq!(rig.composer.text(), "beta");
@@ -146,8 +145,23 @@ fn history_walks_and_restores_the_draft() {
     assert_eq!(rig.composer.text(), "beta");
     assert_eq!(rig.composer.caret(), 4);
     assert_eq!(rig.press("down"), vec![ComposerOutcome::Changed]);
-    assert_eq!(rig.composer.text(), "gam");
-    assert_eq!(rig.composer.caret(), 3);
+    assert_eq!(rig.composer.text(), "");
+    assert_eq!(rig.composer.caret(), 0);
+
+    // A draft of several lines is no prefix: Up on its first row walks every prompt, and
+    // Down brings the draft back whole.
+    rig.press("gam shift+enter ma");
+    rig.press("up");
+    assert_eq!(
+        rig.composer.text(),
+        "gam\nma",
+        "the caret moved up a row first"
+    );
+    assert_eq!(rig.press("up"), vec![ComposerOutcome::Changed]);
+    assert_eq!(rig.composer.text(), "beta");
+    assert_eq!(rig.press("down"), vec![ComposerOutcome::Changed]);
+    assert_eq!(rig.composer.text(), "gam\nma");
+    rig.composer.clear();
 
     rig.press("up");
     rig.press("!");
@@ -164,6 +178,227 @@ fn history_walks_and_restores_the_draft() {
         rig.composer.history(),
         ["alpha".to_string(), "beta".to_string(), "beta!".to_string()]
     );
+}
+
+/// The walk `[history] up_walk = "prompts"` asks for.
+const PROMPTS: HistoryWalk =
+    HistoryWalk::Skipping(talaria_core::commands::looks_like_slash_command);
+
+fn prompts() -> Vec<String> {
+    [
+        "fix the parser",
+        "/model",
+        "explain this",
+        "fix the tests",
+        "Fix the docs",
+        "review the diff",
+    ]
+    .map(String::from)
+    .to_vec()
+}
+
+#[test]
+fn up_after_typing_recalls_the_newest_prompt_that_starts_with_it() {
+    let mut rig = Rig::with_history(prompts());
+    rig.press("'fix the'");
+    assert_eq!(rig.composer.text(), "fix the");
+
+    assert_eq!(rig.press("up"), vec![ComposerOutcome::Changed]);
+    assert_eq!(rig.composer.text(), "fix the tests");
+    assert_eq!(rig.composer.caret(), "fix the tests".len());
+    assert!(rig.composer.last_history_recall());
+    assert_eq!(rig.composer.history_position(), Some((4, 6)));
+    assert_eq!(rig.press("up"), vec![ComposerOutcome::Changed]);
+    assert_eq!(rig.composer.text(), "fix the parser");
+    assert_eq!(rig.composer.history_position(), Some((1, 6)));
+
+    // Nothing older starts with it. Case matters, so `Fix the docs` was never a stop.
+    let caret = rig.composer.caret();
+    assert_eq!(rig.press("up"), vec![ComposerOutcome::Unchanged]);
+    assert_eq!(rig.composer.text(), "fix the parser");
+    assert_eq!(rig.composer.caret(), caret);
+
+    // Down goes forward through the same prompts and then gives the typed text back.
+    assert_eq!(rig.press("down"), vec![ComposerOutcome::Changed]);
+    assert_eq!(rig.composer.text(), "fix the tests");
+    assert_eq!(rig.press("down"), vec![ComposerOutcome::Changed]);
+    assert_eq!(rig.composer.text(), "fix the");
+    assert_eq!(rig.composer.caret(), "fix the".len());
+    assert_eq!(rig.composer.history_position(), None);
+    assert_eq!(rig.press("down"), vec![ComposerOutcome::Unchanged]);
+    assert_eq!(rig.composer.text(), "fix the");
+
+    // The whole draft is the prefix, a trailing space included.
+    rig.press("space");
+    assert_eq!(rig.press("up"), vec![ComposerOutcome::Changed]);
+    assert_eq!(rig.composer.text(), "fix the tests");
+    rig.composer.clear();
+    rig.press("'the tests'");
+    assert_eq!(rig.press("up"), vec![ComposerOutcome::Unchanged]);
+    assert_eq!(
+        rig.composer.text(),
+        "the tests",
+        "the text must be at the start"
+    );
+}
+
+#[test]
+fn a_recalled_prompt_walked_further_does_not_become_a_new_prefix() {
+    let history = ["fix one", "other", "fix one more", "fix two"]
+        .map(String::from)
+        .to_vec();
+    let mut rig = Rig::with_history(history.clone());
+    rig.press("fix");
+    rig.press("up");
+    assert_eq!(rig.composer.text(), "fix two");
+    // Were `fix two` the prefix now, this press would find nothing.
+    assert_eq!(rig.press("up"), vec![ComposerOutcome::Changed]);
+    assert_eq!(rig.composer.text(), "fix one more");
+    // Were `fix one more` the prefix, this one would find nothing either.
+    assert_eq!(rig.press("up"), vec![ComposerOutcome::Changed]);
+    assert_eq!(rig.composer.text(), "fix one");
+
+    // An edit on the way is kept for its prompt and does not change what is looked for.
+    rig.press("!");
+    assert_eq!(rig.composer.text(), "fix one!");
+    rig.press("down");
+    assert_eq!(rig.composer.text(), "fix one more");
+    rig.press("up");
+    assert_eq!(rig.composer.text(), "fix one!");
+    rig.press("down down");
+    assert_eq!(rig.composer.text(), "fix two");
+    rig.press("down");
+    assert_eq!(rig.composer.text(), "fix");
+
+    // A recalled prompt can be sent as it stands, and the history holds every prompt still.
+    rig.press("up up");
+    assert_eq!(
+        rig.press("enter"),
+        vec![ComposerOutcome::Submit("fix one more".to_string())]
+    );
+    assert_eq!(rig.composer.history()[..4], history[..]);
+    // The next walk starts from what is typed then.
+    rig.press("oth");
+    rig.press("up");
+    assert_eq!(rig.composer.text(), "other");
+}
+
+#[test]
+fn up_with_no_matching_prompt_leaves_the_draft_and_the_caret() {
+    let mut rig = Rig::with_history(prompts());
+    rig.press("gamma left left");
+    let caret = rig.composer.caret();
+    assert_eq!(caret, 3);
+    assert_eq!(rig.press("up"), vec![ComposerOutcome::Unchanged]);
+    assert_eq!(rig.composer.text(), "gamma");
+    assert_eq!(rig.composer.caret(), caret);
+    assert!(!rig.composer.last_history_recall());
+    assert_eq!(rig.composer.history_position(), None);
+    // No walk began, so the next key edits the draft where the caret is.
+    rig.press("X");
+    assert_eq!(rig.composer.text(), "gamXma");
+    assert_eq!(
+        rig.press("enter"),
+        vec![ComposerOutcome::Submit("gamXma".to_string())]
+    );
+    // With the draft empty again, Up walks everything.
+    rig.press("up");
+    assert_eq!(rig.composer.text(), "gamXma");
+    rig.press("up");
+    assert_eq!(rig.composer.text(), "review the diff");
+}
+
+#[test]
+fn prompts_walk_skips_slash_commands_in_both_directions() {
+    let history = [
+        "first prompt",
+        "/model",
+        "/usr/bin is missing",
+        "/theme dark",
+        "second prompt",
+        "/resume",
+    ]
+    .map(String::from)
+    .to_vec();
+
+    let mut all = Rig::with_history(history.clone());
+    all.press("up up");
+    assert_eq!(
+        all.composer.text(),
+        "second prompt",
+        "every entry by default"
+    );
+
+    let mut rig = Rig::with_history(history.clone());
+    rig.composer.set_history_walk(PROMPTS);
+    let mut seen = Vec::new();
+    while rig.press("up") == vec![ComposerOutcome::Changed] {
+        seen.push(rig.composer.text().to_string());
+    }
+    assert_eq!(
+        seen,
+        ["second prompt", "/usr/bin is missing", "first prompt"],
+        "a prompt that starts with a path is no command"
+    );
+    assert_eq!(rig.composer.history_position(), Some((1, 6)));
+    rig.press("down");
+    assert_eq!(rig.composer.text(), "/usr/bin is missing");
+    rig.press("down");
+    assert_eq!(rig.composer.text(), "second prompt");
+    rig.press("down");
+    assert_eq!(rig.composer.text(), "");
+    // The commands are still saved, and a prefix narrows the prompts further.
+    assert_eq!(rig.composer.history(), history.as_slice());
+    rig.press("first");
+    rig.press("up");
+    assert_eq!(rig.composer.text(), "first prompt");
+
+    // Back to every entry.
+    rig.composer.clear();
+    rig.composer.set_history_walk(HistoryWalk::All);
+    rig.press("up");
+    assert_eq!(rig.composer.text(), "/resume");
+}
+
+#[test]
+fn vim_insert_mode_shares_the_walk_and_normal_mode_keys_never_recall() {
+    // Insert mode: Up and Down are the same walk as without Vim.
+    let mut rig = Rig::with_history(prompts());
+    rig.composer.set_vim_enabled(true);
+    rig.composer.set_history_walk(PROMPTS);
+    rig.press("i");
+    assert_eq!(rig.composer.vim_mode(), Some(VimMode::Insert));
+    rig.press("'fix the'");
+    rig.press("up");
+    assert_eq!(rig.composer.text(), "fix the tests");
+    rig.press("up");
+    assert_eq!(rig.composer.text(), "fix the parser");
+    rig.press("down down");
+    assert_eq!(rig.composer.text(), "fix the");
+    rig.composer.clear();
+    rig.press("up up up up");
+    assert_eq!(rig.composer.text(), "explain this");
+    rig.press("up");
+    assert_eq!(
+        rig.composer.text(),
+        "fix the parser",
+        "`/model` is passed over"
+    );
+
+    // Normal mode: `k`, `j`, Up and Down move the caret between lines and never recall, so
+    // there is no second walk for a prefix or the setting to differ in.
+    for keys in ["k", "j", "up", "down"] {
+        let mut rig = Rig::with_history(prompts());
+        rig.composer.set_vim_enabled(true);
+        rig.press("i");
+        rig.press("'fix the'");
+        rig.press("esc");
+        assert_eq!(rig.composer.vim_mode(), Some(VimMode::Normal));
+        rig.press(keys);
+        assert_eq!(rig.composer.text(), "fix the", "{keys}");
+        assert!(!rig.composer.last_history_recall(), "{keys}");
+        assert_eq!(rig.composer.history_position(), None, "{keys}");
+    }
 }
 
 #[test]

@@ -152,6 +152,12 @@ When the terminal confirms both Kitty keyboard disambiguation (`CSI u`) and brac
 | Completion accept | Tab | Accept the selected completion. | `completion_accept` |
 | Completion close | Esc | Close this view. | `completion_close` |
 
+## Recalling earlier prompts
+
+With an empty draft, Up on the first row steps back through every saved line and Down steps forward again. Type the start of an earlier prompt first and Up steps back only through the saved lines that start with that text. The match is exact: upper and lower case count, and the whole draft is compared, spaces included. What you typed is fixed when you first press Up, so a recalled prompt never becomes the new thing to look for. Down steps forward through the same prompts and brings your typed text back past the newest one. When no saved line starts with the text, Up changes nothing. An edit to a recalled prompt is kept while you keep walking.
+
+A draft of several lines walks every saved line. So does a draft that starts with `/` when Up reaches history; while the slash list is open, the list takes Up. Set `[history] up_walk = "prompts"` in the [configuration](configuration.md) to leave slash commands out of the walk. Ctrl+R still searches every saved line. In Vim editing these rules apply in insert mode; in normal mode `k`, `j`, Up and Down move the caret and do not recall.
+
 ## Slash command palette
 
 Typing `/` in the composer opens the slash command palette under the composer. A one-line slash command opens it too. A draft with a newline does not. A caret inside a word that starts with `@` does not. A slash command recalled from history with Up or Down does not open it until you edit the text, so Up and Down keep walking history. Down and Ctrl+N move to the next row. Up and Ctrl+P move to the previous row. Tab accepts the selected row. Esc closes the palette. Those four chords are the Completion keys above (`completion_next`, `completion_prev`, `completion_accept`, `completion_close`). Ctrl+P is the previous row. It does not open a command palette. The top menu is a different surface. Alt+I toggles and focuses it (`toggle_menu_bar`).

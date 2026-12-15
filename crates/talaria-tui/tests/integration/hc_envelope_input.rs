@@ -469,12 +469,13 @@ fn history_navigation_preserves_literal_policy_for_saved_draft_and_prior_entries
     // 1. Browsing away from an unsent literal `!whoami` draft and back preserves literal mode.
     let mut rig = Rig::new();
     let mut state = opened_state();
-    rig.composer.remember("earlier prompt");
+    // The saved line starts with the draft, so Up has an entry to browse to.
+    rig.composer.remember("!whoami earlier");
     rig.composer.handle_paste(r#"<hc from="t257">!whoami</hc>"#);
     assert!(rig.composer.is_literal_draft());
 
     let _ = rig.press("Up");
-    assert_eq!(rig.composer.text(), "earlier prompt");
+    assert_eq!(rig.composer.text(), "!whoami earlier");
     assert!(!rig.composer.is_literal_draft());
 
     let _ = rig.press("Down");
