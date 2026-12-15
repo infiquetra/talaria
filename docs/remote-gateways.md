@@ -17,6 +17,25 @@ talaria --remote work --profile fixture
 
 You can also pair a remote gateway and record it as `[hermes] default_remote` with `talaria setup` (use `talaria setup --paste` or `--no-browser` when signing in without a local browser). When `default_remote` is set in `~/.talaria/config.toml`, bare `talaria` attaches to that remote and `talaria doctor` checks it without touching local Hermes; pass `--remote <name>` to target a different remote, or pass `--profile <name>` or set `HERMES_HOME` to override back to local Hermes. Local-only commands (`-p`, `--bg`, `--worktree`, and `talaria workflow`) exit 2 naming `default_remote` unless an explicit local override is given.
 
+The remote gateway runs on another machine, so this machine's folder is never sent to it. A new
+session works in the gateway's own folder, and the session shows the folder the gateway
+reports. To choose a folder on the gateway's machine, pass `--cwd` with an absolute path:
+
+```sh
+talaria --remote work --cwd /srv/project
+talaria --remote work -c --cwd /srv/project
+talaria --remote work -c
+```
+
+The path is sent exactly as typed and is never resolved on this machine. It must start with
+`/` and contain no control characters or invisible marks; otherwise Talaria exits 2. If the gateway refuses the
+folder, Talaria exits 1 and names it. With `--cwd`, `-c` opens the newest session in that
+folder or below it. Without `--cwd`, `-c` opens the newest session of the profile on that
+gateway. `--cwd` needs a remote gateway, either `--remote` or `[hermes] default_remote`; a
+local launch refuses it with exit 2. It cannot be combined with `--worktree` (`-w`),
+`--resume`, `--print` or `--bg`. After a quit, the resume commands name `--remote` unless a
+bare `talaria` reaches the same gateway.
+
 The optional path prefix is preserved. The normalized gateway URL for sign-in can be at most
 4,096 bytes long. Remote names contain lowercase letters, digits and
 hyphens, start with a letter or digit, and have at most 32 characters. `remote add` checks for

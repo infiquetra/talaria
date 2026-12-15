@@ -108,6 +108,7 @@ impl From<UsageError> for LaunchFailure {
             UsageError::OptionNotOffered(option) => option_not_offered(option),
             UsageError::CwdNotOffered => cwd_not_offered(),
             UsageError::NoSessionSource => no_session_source(),
+            UsageError::CwdNeedsRemote => cwd_needs_remote(),
         }
     }
 }
@@ -275,6 +276,65 @@ pub fn option_not_offered(option: &str) -> LaunchFailure {
     )
 }
 
+/// `--cwd` on a launch that uses the gateway on this machine.
+#[must_use]
+pub fn cwd_needs_remote() -> LaunchFailure {
+    failure(
+        "--cwd names a folder on a remote gateway's machine, and this launch uses the gateway \
+         on this machine.",
+        "Add --remote <name>, or change to the folder and run talaria there.",
+        USAGE,
+    )
+}
+
+/// A remote folder as the person typed it, without escapes or controls. [`failure`] would
+/// replace it as a local path, but it is on the gateway's machine and the person chose it.
+fn remote_folder(folder: &str) -> String {
+    crate::launch::plain(folder)
+}
+
+/// The remote gateway refused the folder `--cwd` named.
+#[must_use]
+pub fn remote_folder_refused(cwd: &str) -> LaunchFailure {
+    LaunchFailure {
+        what: format!(
+            "the remote gateway refused the folder {}: it must be an existing folder on the \
+             gateway's machine.",
+            remote_folder(cwd)
+        ),
+        next_step: "Pass --cwd with a folder that exists on that machine, or leave --cwd out to \
+                    use the gateway's own folder."
+            .to_string(),
+        exit_code: FAILED,
+    }
+}
+
+/// The remote gateway refused the folder it chose itself, with `--cwd` left out.
+#[must_use]
+pub fn remote_default_folder_refused() -> LaunchFailure {
+    failure(
+        "the remote gateway refused the folder it chose for the new session (invalid_params).",
+        "Pass --cwd <remote-path> with a folder that exists on the gateway's machine.",
+        FAILED,
+    )
+}
+
+/// `-c` on a remote gateway found no session in `--cwd`, or none in the profile without it.
+#[must_use]
+pub fn remote_nothing_to_continue(cwd: Option<&str>) -> LaunchFailure {
+    LaunchFailure {
+        what: match cwd {
+            Some(cwd) => format!(
+                "no earlier session found for {} on the remote gateway.",
+                remote_folder(cwd)
+            ),
+            None => "no earlier session found for this profile on the remote gateway.".to_string(),
+        },
+        next_step: "Start a new one without -c, or choose one with --resume.".to_string(),
+        exit_code: FAILED,
+    }
+}
+
 #[must_use]
 pub fn cwd_not_offered() -> LaunchFailure {
     failure(
@@ -401,7 +461,8 @@ mod tests {
     use super::{
         LaunchFailure, create_lost_twice, cwd_not_offered, folder_unknown, folder_unreadable,
         interrupt_refused_notice, no_session_source, nothing_to_continue, other_refusal,
-        permission_denied, profile_mismatch, record_exists, resume_not_found, runtime_draining,
+        permission_denied, profile_mismatch, record_exists, remote_default_folder_refused,
+        remote_folder_refused, remote_nothing_to_continue, resume_not_found, runtime_draining,
         voice_stop_notice,
     };
     use crate::launch::UsageError;
@@ -457,6 +518,31 @@ mod tests {
     }
 
     #[test]
+    fn remote_folder_failures_name_the_remote_folder_without_escapes() {
+        let refused = remote_folder_refused("/srv/missing\u{1b}[2J\u{1b}]0;title\u{7}");
+        assert_eq!(
+            refused.render(),
+            "talaria: the remote gateway refused the folder /srv/missing]0;title: it must be an \
+             existing folder on the gateway's machine.\nNext step: Pass --cwd with a folder that \
+             exists on that machine, or leave --cwd out to use the gateway's own folder.\n"
+        );
+        assert_eq!(refused.exit_code, 1);
+        assert_eq!(
+            remote_nothing_to_continue(Some("/srv/proj")).render(),
+            "talaria: no earlier session found for /srv/proj on the remote gateway.\n\
+             Next step: Start a new one without -c, or choose one with --resume.\n"
+        );
+        assert_eq!(
+            remote_nothing_to_continue(None).what,
+            "no earlier session found for this profile on the remote gateway."
+        );
+        let default = remote_default_folder_refused().render();
+        assert!(default.contains("--cwd <remote-path>"), "{default}");
+        // Only the folder the person named is echoed; the generic texts stay path-free.
+        check(remote_nothing_to_continue(None));
+    }
+
+    #[test]
     fn every_failure_has_two_clean_lines() {
         for error in discovery_values() {
             check(LaunchFailure::from(error));
@@ -490,6 +576,8 @@ mod tests {
         )));
         check(LaunchFailure::from(UsageError::CwdNotOffered));
         check(LaunchFailure::from(UsageError::NoSessionSource));
+        check(LaunchFailure::from(UsageError::CwdNeedsRemote));
+        check(remote_default_folder_refused());
         check(LaunchFailure::from(UsageError::OptionNotOffered("--model")));
         check(LaunchFailure::from(
             UsageError::NewSessionOptionsWithResume {

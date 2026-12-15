@@ -15,7 +15,7 @@ use serde_json::{Map, Value, json};
 use talaria_core::attachments::Attachment;
 use talaria_core::session::{Cell, Effect, SessionState};
 
-use crate::launch::{Belongs, NewSession, SESSION_SOURCE, SessionRequest, belongs};
+use crate::launch::{Belongs, NewSession, SESSION_SOURCE, SessionRequest, belongs, belongs_remote};
 
 /// `session.detach` gets two seconds; a quit must not wait longer for it.
 pub const DETACH_TIMEOUT: Duration = Duration::from_secs(2);
@@ -114,6 +114,9 @@ pub enum OpenError {
     NotInFolder { session_cwd: String },
     /// `-c` found a session whose folder the gateway did not report; it was detached again.
     FolderUnknown,
+    /// The gateway refused the folder sent as `cwd` (`invalid_params` naming the `cwd` field):
+    /// on a remote gateway, a folder that does not exist on the gateway's machine.
+    FolderRefused,
     /// Any other refusal, by its `data.reason`.
     Refused { reason: String },
     /// `session.resume` for one id returned a snapshot that names another session.
@@ -305,6 +308,27 @@ impl SessionService {
         Ok(opened)
     }
 
+    /// Keep the session `-c` found when it is in the folder asked for; otherwise let it go
+    /// again and say why.
+    async fn keep_if_belongs(
+        &self,
+        opened: OpenedSession,
+        outcome: Belongs,
+        mark: u64,
+    ) -> Result<OpenedSession, OpenError> {
+        if outcome == Belongs::Yes {
+            self.reclaim_fence.lift(&opened.session_id, mark);
+            return Ok(opened);
+        }
+        let _ = self.detach(&opened).await;
+        Err(match outcome {
+            Belongs::No => OpenError::NotInFolder {
+                session_cwd: opened.info.cwd.clone().unwrap_or_default(),
+            },
+            _ => OpenError::FolderUnknown,
+        })
+    }
+
     /// Execute a plan whose saved fields have already been checked.
     pub(crate) async fn open_planned(
         &self,
@@ -315,21 +339,19 @@ impl SessionService {
             SessionRequest::Latest { workspace } => {
                 let mark = self.reclaim_fence.mark();
                 let opened = self.snapshot(resume_params_latest(&workspace)).await?;
-                match belongs(opened.info.cwd.as_deref(), &workspace) {
-                    Belongs::Yes => {
-                        self.reclaim_fence.lift(&opened.session_id, mark);
-                        Ok(opened)
-                    }
-                    outcome => {
-                        let _ = self.detach(&opened).await;
-                        Err(match outcome {
-                            Belongs::No => OpenError::NotInFolder {
-                                session_cwd: opened.info.cwd.clone().unwrap_or_default(),
-                            },
-                            _ => OpenError::FolderUnknown,
-                        })
-                    }
-                }
+                let outcome = belongs(opened.info.cwd.as_deref(), &workspace);
+                self.keep_if_belongs(opened, outcome, mark).await
+            }
+            SessionRequest::LatestRemote { workspace } => {
+                let mark = self.reclaim_fence.mark();
+                let opened = self
+                    .snapshot(resume_params_latest_remote(workspace.as_deref()))
+                    .await?;
+                // Without `--cwd` every session of the profile is in scope.
+                let outcome = workspace.as_deref().map_or(Belongs::Yes, |workspace| {
+                    belongs_remote(opened.info.cwd.as_deref(), workspace)
+                });
+                self.keep_if_belongs(opened, outcome, mark).await
             }
             SessionRequest::ById { session_id } => {
                 let mark = self.reclaim_fence.mark();
@@ -550,6 +572,9 @@ fn open_error(error: CallError) -> OpenError {
     match error {
         CallError::Rpc(error) => match error.reason.as_deref() {
             Some("not_found") => OpenError::NotFound,
+            Some("invalid_params") if refused_field(error.data.as_ref()) == Some("cwd") => {
+                OpenError::FolderRefused
+            }
             reason => OpenError::Refused {
                 reason: reason.unwrap_or("refused").to_string(),
             },
@@ -557,6 +582,11 @@ fn open_error(error: CallError) -> OpenError {
         CallError::Unknown { .. } => OpenError::Unknown,
         other => OpenError::Link(other.to_string()),
     }
+}
+
+/// `data.field` of a refusal: the parameter the gateway's check read.
+fn refused_field(data: Option<&Value>) -> Option<&str> {
+    data?.get("field")?.as_str()
 }
 
 fn snapshot_from(value: Value) -> Result<OpenedSession, OpenError> {
@@ -618,7 +648,7 @@ pub fn list_rows(reply: &Value) -> Vec<crate::launch::ListRow> {
         .collect()
 }
 
-/// `session.create`: `request_id`, `source`, `cwd`, and the options that were given.
+/// `session.create`: `request_id`, `source`, and `cwd` and the options when they were given.
 #[must_use]
 pub fn create_params(new: &NewSession) -> Value {
     let mut params = Map::new();
@@ -629,7 +659,9 @@ pub fn create_params(new: &NewSession) -> Value {
         new.source.as_str()
     };
     params.insert("source".into(), Value::from(source));
-    params.insert("cwd".into(), Value::from(new.cwd.display().to_string()));
+    if let Some(cwd) = &new.cwd {
+        params.insert("cwd".into(), Value::from(cwd.display().to_string()));
+    }
     for (key, value) in [
         ("model", &new.model),
         ("provider", &new.provider),
@@ -650,6 +682,17 @@ pub fn resume_params_latest(workspace: &Path) -> Value {
         "workspace": workspace.display().to_string(),
         "display_projection": true,
     })
+}
+
+/// `session.resume` for the newest `tui` session on a remote gateway: in `workspace`, or in the
+/// whole profile when there is none. Hermes treats `workspace` as optional.
+#[must_use]
+pub fn resume_params_latest_remote(workspace: Option<&str>) -> Value {
+    let mut params = json!({"latest": SESSION_SOURCE, "display_projection": true});
+    if let Some(workspace) = workspace {
+        params["workspace"] = Value::from(workspace);
+    }
+    params
 }
 
 /// `session.resume` for one id, trimmed.

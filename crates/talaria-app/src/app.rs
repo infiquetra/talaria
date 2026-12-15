@@ -117,8 +117,8 @@ use crate::fleet_attention::{
     AttentionHub, HubOutput, NextNeed, StatusCounts, next_need, status_counts,
 };
 use crate::launch::{
-    Belongs, Launch, ListRow, MAX_HELD_PROMPTS, RESUME_HISTORY_CELLS, SessionRequest, StartMode,
-    belongs, merge_rows, new_request_id, plain, plan, workspace_key,
+    Belongs, Launch, ListRow, MAX_HELD_PROMPTS, RESUME_HISTORY_CELLS, RemoteTarget, SessionRequest,
+    StartMode, belongs, merge_rows, new_request_id, plain, plan, plan_remote, workspace_key,
 };
 use crate::mutation::MutationClient;
 use crate::panes::{CommandRunner, PaneEnv, PaneOutcome, PaneSettings};
@@ -967,6 +967,8 @@ pub struct AppState {
     remote_gateway: bool,
     /// Host of that gateway, when it is not a loopback address.
     remote_host: Option<String>,
+    /// The remote gateway's name and `--cwd`, for the commands printed after a quit.
+    remote_target: Option<RemoteTarget>,
     remote_voice_noticed: BTreeSet<(String, String)>,
     voice_submissions: BTreeMap<String, String>,
     remembered_notes: BTreeMap<String, String>,
@@ -1413,6 +1415,7 @@ impl AppState {
             voice_config_pending: false,
             remote_gateway: false,
             remote_host: None,
+            remote_target: None,
             remote_voice_noticed: BTreeSet::new(),
             voice_submissions: BTreeMap::new(),
             remembered_notes: BTreeMap::new(),
@@ -1915,6 +1918,7 @@ impl AppState {
         copy.remote_gateway = self.remote_gateway;
         copy.attachments.set_remote_gateway(self.remote_gateway);
         copy.remote_host = self.remote_host.clone();
+        copy.remote_target = self.remote_target.clone();
         copy.connection_generation = self.connection_generation;
         copy.model_evidence = self.model_evidence.clone();
         copy.opened = self.opened.clone();
@@ -1944,6 +1948,12 @@ impl AppState {
     pub fn attached_to_remote_gateway(&mut self) {
         self.remote_gateway = true;
         self.attachments.set_remote_gateway(true);
+    }
+
+    /// Record the remote gateway this launch reaches, so the commands printed after a quit
+    /// name it and the folder it reported instead of this machine's folder.
+    pub fn resume_through(&mut self, remote: RemoteTarget) {
+        self.remote_target = Some(remote);
     }
 
     /// Current reclaim generation for `(profile, session_id)`.
@@ -6004,7 +6014,7 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
                             .as_ref()
                             .map(|opened| opened.session_id.as_str())
                             .unwrap_or_default();
-                        let hint = crate::launch::exit_hint(previous, &state.profile);
+                        let hint = exit_hint(state, previous);
                         format!(
                             "{first} The previous session was not ended; resume it with {}",
                             hint.lines().nth(1).unwrap_or_default().trim()
@@ -6031,7 +6041,7 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
                     state.workflow_origin = None;
                     state.workflow_return = None;
                     let notice = if left {
-                        let hint = crate::launch::exit_hint(&previous_id, &state.profile);
+                        let hint = exit_hint(state, &previous_id);
                         format!(
                             "Left the previous session, but a new one could not be started: {reason}. Resume the previous session with {}",
                             hint.lines().nth(1).unwrap_or_default().trim()
@@ -15837,6 +15847,20 @@ pub fn resume_history(cells: &[Cell], title: &str) -> Vec<String> {
     lines
 }
 
+/// The commands that resume `session_id` after a quit, for the gateway this launch uses. On a
+/// remote gateway they name it and the folder it reported, not this machine's folder.
+fn exit_hint(state: &AppState, session_id: &str) -> String {
+    match &state.remote_target {
+        Some(remote) => crate::launch::remote_exit_hint(
+            session_id,
+            &state.profile,
+            remote,
+            state.folder.cwd.as_deref(),
+        ),
+        None => crate::launch::exit_hint(session_id, &state.profile),
+    }
+}
+
 /// The notice for a session resumed by id whose folder is another one.
 #[must_use]
 pub fn other_folder_notice(cwd: &str) -> String {
@@ -16044,10 +16068,7 @@ async fn quit_with_voice(
             hint.push_str(STILL_WORKING);
             hint.push('\n');
         }
-        hint.push_str(&crate::launch::exit_hint(
-            &opened.stored_session_id,
-            &state.profile,
-        ));
+        hint.push_str(&exit_hint(state, &opened.stored_session_id));
     }
     (outcome, code, hint)
 }
@@ -17027,7 +17048,21 @@ pub async fn list_sessions(
     Ok(merge_rows(live, stored))
 }
 
-fn open_failure(error: OpenError, launch: &Launch) -> LaunchFailure {
+fn open_failure(error: OpenError, launch: &Launch, remote: Option<&RemoteTarget>) -> LaunchFailure {
+    if let Some(remote) = remote {
+        match (&error, &launch.mode) {
+            (OpenError::FolderRefused, _) => {
+                return match remote.cwd.as_deref() {
+                    Some(cwd) => failure::remote_folder_refused(cwd),
+                    None => failure::remote_default_folder_refused(),
+                };
+            }
+            (OpenError::NotFound | OpenError::NotInFolder { .. }, StartMode::Continue) => {
+                return failure::remote_nothing_to_continue(remote.cwd.as_deref());
+            }
+            _ => {}
+        }
+    }
     match (error, &launch.mode) {
         (OpenError::NotFound | OpenError::NotInFolder { .. }, StartMode::Continue) => {
             failure::nothing_to_continue()
@@ -17039,6 +17074,7 @@ fn open_failure(error: OpenError, launch: &Launch) -> LaunchFailure {
         (OpenError::NotInFolder { .. }, _) => failure::nothing_to_continue(),
         (OpenError::FolderUnknown, _) => failure::folder_unknown(),
         (OpenError::Refused { reason }, _) => failure::refusal(&reason),
+        (OpenError::FolderRefused, _) => failure::refusal("invalid_params"),
         (OpenError::MismatchedSession { .. }, _) => {
             failure::link_failure("the gateway returned a snapshot for a different session")
         }
@@ -17056,8 +17092,11 @@ async fn open_session(
     git: Option<JoinHandle<Option<PathBuf>>>,
     launch_id: &str,
 ) -> Result<(SessionService, OpenedSession, Option<String>), LaunchFailure> {
-    let request =
-        plan(launch, new_request_id(), &connection.describe).map_err(LaunchFailure::from)?;
+    let request = match connection.remote() {
+        Some(remote) => plan_remote(launch, remote, new_request_id(), &connection.describe),
+        None => plan(launch, new_request_id(), &connection.describe),
+    }
+    .map_err(LaunchFailure::from)?;
     let service = SessionService::with_client(launch_id, connection.link.client())
         .with_gateway_version(connection.gateway_version.as_deref())
         .with_reclaim_fence(connection.link.reclaim_fence())
@@ -17065,6 +17104,19 @@ async fn open_session(
             &connection.profile_name,
             &connection.describe.session_create.parameters,
         );
+    if let Some(remote) = connection.remote() {
+        // The gateway's folders are on another machine: no workspace from this machine, and no
+        // notice comparing a resumed session's folder with this one.
+        let request = match request {
+            SessionRequest::Pick => crate::launch::remote_latest(remote),
+            request => request,
+        };
+        let opened = service
+            .open(request)
+            .await
+            .map_err(|error| open_failure(error, launch, Some(remote)))?;
+        return Ok((service, opened, None));
+    }
     let git_toplevel = match git {
         Some(handle) => handle.await.ok().flatten(),
         None => None,
@@ -17091,7 +17143,7 @@ async fn open_session(
     let opened = service
         .open(request)
         .await
-        .map_err(|error| open_failure(error, launch))?;
+        .map_err(|error| open_failure(error, launch, None))?;
     let notice = if by_id {
         folder_notice(opened.info.cwd.as_deref(), &workspace)
     } else {
@@ -17108,10 +17160,14 @@ pub async fn connect_and_open(
     launch_id: String,
     preopened: Option<OpenConnection>,
 ) -> Result<Ready, LaunchFailure> {
-    let git = matches!(
-        launch.mode,
-        StartMode::Continue | StartMode::Resume(Some(_))
-    )
+    let remote = preopened
+        .as_ref()
+        .is_some_and(|connection| connection.remote().is_some());
+    let git = (!remote
+        && matches!(
+            launch.mode,
+            StartMode::Continue | StartMode::Resume(Some(_))
+        ))
     .then(|| {
         let folder = launch.folder.clone();
         tokio::task::spawn_blocking(move || find_git_toplevel(&folder))
@@ -20523,7 +20579,7 @@ fn apply<S: Screen>(
                     let request = crate::launch::NewSession {
                         request_id: new_request_id(),
                         source: crate::launch::SESSION_SOURCE.into(),
-                        cwd,
+                        cwd: Some(cwd),
                         model: None,
                         provider: None,
                         reasoning: None,
@@ -22515,6 +22571,9 @@ async fn run_inner<S: Screen>(
     state.seat_reporting = screen.seat_reporting();
     if setup.remote_gateway {
         state.attached_to_remote_gateway();
+    }
+    if let Some(remote) = setup.preopened.as_ref().and_then(OpenConnection::remote) {
+        state.resume_through(remote.clone());
     }
     state.remote_host = setup
         .remote_host

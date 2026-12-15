@@ -65,7 +65,7 @@ fn new_request() -> SessionRequest {
     SessionRequest::New(NewSession {
         request_id: REQUEST_ID.to_string(),
         source: "tui".to_string(),
-        cwd: PathBuf::from("/work/proj"),
+        cwd: Some(PathBuf::from("/work/proj")),
         model: Some("minimax-m3.1-flash".to_string()),
         provider: Some("ollama-cloud".to_string()),
         reasoning: Some("high".to_string()),

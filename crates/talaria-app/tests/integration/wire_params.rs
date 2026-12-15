@@ -16,7 +16,7 @@ fn create_params_exact_keys() {
     let full = NewSession {
         request_id: "0123456789abcdef0123456789abcdef".to_string(),
         source: "tui".to_string(),
-        cwd: PathBuf::from("/work/proj"),
+        cwd: Some(PathBuf::from("/work/proj")),
         model: Some("minimax-m3.1-flash".to_string()),
         provider: Some("ollama-cloud".to_string()),
         reasoning: Some("high".to_string()),

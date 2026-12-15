@@ -255,3 +255,278 @@ async fn forbidden_keys_never_sent() {
     }
     assert!(gateway.forbidden_keys().is_empty());
 }
+
+// ---------------------------------------------------------------------------------------------
+// Interactive launches through a remote gateway, whose folders are on another machine. The
+// mock serves only `/srv/gateway-home` and `/tmp`, so this machine's launch folder is refused
+// there exactly as Hermes refuses a `cwd` that is not one of its own folders.
+// ---------------------------------------------------------------------------------------------
+
+mod remote_launch {
+    use super::mock_gateway::{self, StandaloneGateway};
+    use std::path::{Path, PathBuf};
+
+    use hermes_client::liveness::GatewayDial;
+    use serde_json::{Value, json};
+    use talaria_app::app::{AppMessage, AppState, Ready, connect_and_open, quit, update};
+    use talaria_app::connection::ConnectionService;
+    use talaria_app::failure::LaunchFailure;
+    use talaria_app::launch::{Launch, RemoteTarget, StartMode};
+
+    const LAUNCH_ID: &str = "0123456789abcdef";
+    const GATEWAY_HOME: &str = "/srv/gateway-home";
+
+    struct Rig {
+        gateway: StandaloneGateway,
+        home: tempfile::TempDir,
+        /// A folder that exists only on this machine.
+        folder: PathBuf,
+        _folder: tempfile::TempDir,
+    }
+
+    fn rig() -> Rig {
+        let home = tempfile::tempdir().expect("home");
+        let folder = tempfile::tempdir().expect("folder");
+        let gateway = StandaloneGateway::start(home.path());
+        gateway.serve_folders(&[GATEWAY_HOME, "/tmp"]);
+        Rig {
+            gateway,
+            folder: folder.path().canonicalize().expect("canonical folder"),
+            home,
+            _folder: folder,
+        }
+    }
+
+    fn launch(mode: StartMode, folder: &Path) -> Launch {
+        Launch {
+            mode,
+            model: None,
+            provider: None,
+            effort: None,
+            profile: "fixture".to_owned(),
+            folder: folder.to_path_buf(),
+            record: None,
+            bench_replay: None,
+            no_ensure: true,
+        }
+    }
+
+    fn target(cwd: Option<&str>) -> RemoteTarget {
+        RemoteTarget {
+            remote_arg: Some("work".to_owned()),
+            cwd: cwd.map(str::to_owned),
+        }
+    }
+
+    /// Open as `talaria --remote work [--cwd …]` does, or as a local launch with `None`.
+    async fn open(
+        rig: &Rig,
+        mode: StartMode,
+        remote: Option<RemoteTarget>,
+    ) -> Result<Ready, LaunchFailure> {
+        let launch = launch(mode, &rig.folder);
+        let dial = GatewayDial::new(rig.home.path().to_path_buf(), launch.profile.clone());
+        let connection = ConnectionService::open_with_dial(&launch, dial)
+            .await
+            .expect("connection");
+        let connection = match remote {
+            Some(remote) => connection.with_remote(remote),
+            None => connection,
+        };
+        connect_and_open(
+            launch,
+            rig.home.path().to_path_buf(),
+            LAUNCH_ID.to_owned(),
+            Some(connection),
+        )
+        .await
+    }
+
+    fn failure(result: Result<Ready, LaunchFailure>) -> LaunchFailure {
+        match result {
+            Ok(ready) => panic!("expected a failure, opened {}", ready.opened.session_id),
+            Err(failure) => failure,
+        }
+    }
+
+    fn resumable(cwd: &str) -> Value {
+        let mut snapshot = mock_gateway::recorded_resume_snapshot();
+        snapshot["prompts"] = json!([]);
+        snapshot["info"]["cwd"] = json!(cwd);
+        snapshot
+    }
+
+    fn create_params(rig: &Rig) -> Value {
+        let creates = rig.gateway.requests("session.create");
+        assert_eq!(creates.len(), 1, "one session.create");
+        creates[0].params.clone()
+    }
+
+    fn resume_params(rig: &Rig) -> Value {
+        let resumes = rig.gateway.requests("session.resume");
+        assert_eq!(resumes.len(), 1, "one session.resume");
+        resumes[0].params.clone()
+    }
+
+    #[tokio::test]
+    async fn new_session_without_cwd_works_in_the_gateway_folder() {
+        let rig = rig();
+        let ready = open(&rig, StartMode::New, Some(target(None)))
+            .await
+            .expect("the gateway chooses the folder");
+        let params = create_params(&rig);
+        assert!(params.get("cwd").is_none(), "cwd was sent: {params}");
+        assert!(
+            !params
+                .to_string()
+                .contains(&rig.folder.display().to_string()),
+            "this machine's folder reached the gateway: {params}"
+        );
+        assert_eq!(ready.opened.info.cwd.as_deref(), Some(GATEWAY_HOME));
+        assert!(ready.notice.is_none());
+    }
+
+    #[tokio::test]
+    async fn new_session_sends_cwd_exactly_as_typed() {
+        let rig = rig();
+        // `/tmp` is a link on some machines; only the gateway may resolve its own folders.
+        let ready = open(&rig, StartMode::New, Some(target(Some("/tmp"))))
+            .await
+            .expect("an existing gateway folder");
+        assert_eq!(create_params(&rig)["cwd"], "/tmp");
+        assert_eq!(ready.opened.info.cwd.as_deref(), Some("/tmp"));
+    }
+
+    #[tokio::test]
+    async fn a_refused_cwd_names_the_folder() {
+        let rig = rig();
+        let refused = failure(open(&rig, StartMode::New, Some(target(Some("/srv/missing")))).await);
+        assert_eq!(
+            refused.render(),
+            "talaria: the remote gateway refused the folder /srv/missing: it must be an existing \
+             folder on the gateway's machine.\nNext step: Pass --cwd with a folder that exists \
+             on that machine, or leave --cwd out to use the gateway's own folder.\n"
+        );
+        assert_eq!(refused.exit_code, 1);
+        assert_eq!(create_params(&rig)["cwd"], "/srv/missing");
+    }
+
+    #[tokio::test]
+    async fn a_refused_gateway_folder_suggests_cwd() {
+        let rig = rig();
+        rig.gateway.serve_folders(&[]);
+        let refused = failure(open(&rig, StartMode::New, Some(target(None))).await);
+        assert_eq!(refused.exit_code, 1);
+        let text = refused.render();
+        assert!(
+            text.contains("refused the folder it chose for the new session (invalid_params)"),
+            "{text}"
+        );
+        assert!(text.contains("Pass --cwd <remote-path>"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn local_new_session_still_sends_this_folder() {
+        let rig = rig();
+        let refused = failure(open(&rig, StartMode::New, None).await);
+        // A local launch keeps sending its own folder; this gateway has no such folder.
+        assert_eq!(
+            create_params(&rig)["cwd"],
+            json!(rig.folder.display().to_string())
+        );
+        assert_eq!(
+            refused.render(),
+            "talaria: Hermes refused the request (invalid_params).\nNext step: Run the command \
+             again; if it keeps failing, report the reason.\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn continue_without_cwd_opens_the_newest_session_of_the_profile() {
+        let rig = rig();
+        rig.gateway.set_resume_snapshot(resumable("/srv/elsewhere"));
+        let ready = open(&rig, StartMode::Continue, Some(target(None)))
+            .await
+            .expect("no folder of this machine is compared");
+        let params = resume_params(&rig);
+        assert_eq!(params["latest"], "tui");
+        assert!(params.get("workspace").is_none(), "{params}");
+        assert_eq!(ready.opened.info.cwd.as_deref(), Some("/srv/elsewhere"));
+        assert!(rig.gateway.requests("session.detach").is_empty());
+    }
+
+    #[tokio::test]
+    async fn continue_with_cwd_keeps_sessions_in_that_folder() {
+        let rig = rig();
+        rig.gateway.set_resume_snapshot(resumable("/srv/proj/sub"));
+        let ready = open(&rig, StartMode::Continue, Some(target(Some("/srv/proj/"))))
+            .await
+            .expect("a session below the folder");
+        assert_eq!(resume_params(&rig)["workspace"], "/srv/proj");
+        assert_eq!(ready.opened.info.cwd.as_deref(), Some("/srv/proj/sub"));
+    }
+
+    #[tokio::test]
+    async fn continue_with_cwd_lets_another_folder_go() {
+        let rig = rig();
+        rig.gateway
+            .set_resume_snapshot(resumable("/srv/project-two"));
+        let refused = failure(
+            open(
+                &rig,
+                StartMode::Continue,
+                Some(target(Some("/srv/project"))),
+            )
+            .await,
+        );
+        assert_eq!(
+            refused.render(),
+            "talaria: no earlier session found for /srv/project on the remote gateway.\n\
+             Next step: Start a new one without -c, or choose one with --resume.\n"
+        );
+        assert_eq!(refused.exit_code, 1);
+        assert_eq!(rig.gateway.requests("session.detach").len(), 1);
+    }
+
+    #[tokio::test]
+    async fn local_continue_still_compares_this_machine_folder() {
+        let rig = rig();
+        rig.gateway.set_resume_snapshot(resumable("/srv/elsewhere"));
+        let refused = failure(open(&rig, StartMode::Continue, None).await);
+        assert_eq!(
+            resume_params(&rig)["workspace"],
+            json!(rig.folder.display().to_string())
+        );
+        assert_eq!(refused.what, "no earlier session found for this folder.");
+        assert_eq!(rig.gateway.requests("session.detach").len(), 1);
+    }
+
+    #[tokio::test]
+    async fn quit_hint_names_the_remote_and_its_folder() {
+        let rig = rig();
+        rig.gateway.set_resume_snapshot(resumable("/srv/elsewhere"));
+        let remote = target(None);
+        let ready = open(&rig, StartMode::Continue, Some(remote.clone()))
+            .await
+            .expect("opened");
+        let mut state = AppState::new(LAUNCH_ID);
+        state.profile = "fixture".to_owned();
+        state.resume_through(remote);
+        update(
+            &mut state,
+            AppMessage::Opened {
+                opened: ready.opened,
+                notice: None,
+            },
+        );
+        let (_detached, code, hint) = quit(&mut state).await;
+        assert_eq!(code, 0);
+        assert_eq!(
+            hint,
+            "Resume this session with:\n  talaria --resume stored-1 --remote work --profile \
+             fixture\n  It works in /srv/elsewhere on the gateway's machine.\n  talaria -c \
+             --remote work --profile fixture opens the newest session on that gateway.\n"
+        );
+        ready.connection.link.close().await;
+    }
+}

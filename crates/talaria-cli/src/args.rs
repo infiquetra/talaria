@@ -142,6 +142,15 @@ pub struct Cli {
     pub no_ensure: bool,
     #[arg(long)]
     pub remote: Option<String>,
+    /// A folder on the remote gateway's machine: where a new session works, or where `-c`
+    /// looks for the newest session. Sent exactly as typed; needs a remote gateway.
+    #[arg(
+        long,
+        value_name = "PATH",
+        value_parser = talaria_app::launch::remote_cwd,
+        conflicts_with_all = ["worktree", "print", "bg", "name", "resume"],
+    )]
+    pub cwd: Option<String>,
     /// Start interactive sessions with Hivecode on: plain prompts are handled as workflows.
     // The flag's earlier name still works, unlisted, so an existing launcher keeps starting.
     #[arg(long, global = true, alias = "ultracode")]
@@ -172,10 +181,14 @@ pub struct Cli {
 }
 
 impl Cli {
-    /// The launch this command line asks for. New-session options with `-c` or `--resume` and
-    /// an unknown `--effort` are refused here. The folder is the current one, made canonical
-    /// when it can be; the binary refuses one that cannot be read.
+    /// The launch this command line asks for. New-session options with `-c` or `--resume`, an
+    /// unknown `--effort`, and `--cwd` (which a remote launch takes out first) are refused here.
+    /// The folder is the current one, made canonical when it can be; the binary refuses one
+    /// that cannot be read.
     pub fn into_launch(self) -> Result<Launch, UsageError> {
+        if self.cwd.is_some() {
+            return Err(UsageError::CwdNeedsRemote);
+        }
         let mode = if self.continue_session {
             StartMode::Continue
         } else if let Some(resume) = self.resume {

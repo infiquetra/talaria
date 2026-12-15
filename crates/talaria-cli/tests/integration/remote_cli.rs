@@ -256,3 +256,151 @@ fn remote_attach_without_tokens_exits_1() {
     );
     assert!(!marker.exists());
 }
+
+/// A configuration folder that names `work` in `remotes.toml`, without any sign-in.
+fn remote_named_work(home: &Path) {
+    std::fs::write(
+        home.join("remotes.toml"),
+        "[remotes.work]\nurl = \"http://127.0.0.1:1\"\n",
+    )
+    .unwrap();
+}
+
+/// `talaria` with `[hermes] default_remote = "work"`, as an operator without `HERMES_HOME` runs
+/// it. Nothing is signed in, so a launch that reaches the remote stops at the sign-in check.
+fn with_default_remote(home: &Path, args: &[&str]) -> Output {
+    let config = home.join(".talaria");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(
+        config.join("config.toml"),
+        "[hermes]\ndefault_remote = 'work'\n",
+    )
+    .unwrap();
+    remote_named_work(&config);
+    let mut cmd = support::talaria(args, home);
+    cmd.env_remove("HERMES_HOME");
+    support::captured(cmd, Duration::from_secs(10))
+}
+
+const NOT_SIGNED_IN: &str =
+    "talaria: not signed in to work.\nNext step: run talaria remote login work\n";
+
+#[test]
+fn cwd_must_name_an_absolute_remote_folder() {
+    let home = tempfile::tempdir().unwrap();
+    remote_named_work(home.path());
+    for (cwd, words) in [
+        ("srv/project", "absolute"),
+        ("~/project", "absolute"),
+        ("", "folder on the gateway's machine"),
+        ("/srv/\u{1b}[31mred", "control characters"),
+        ("/srv/a\u{202e}b", "control characters"),
+    ] {
+        let result = run(home.path(), &["--remote", "work", "--cwd", cwd]);
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert_eq!(result.status.code(), Some(2), "{cwd:?}: {stderr}");
+        assert!(
+            stderr.contains("--cwd") && stderr.contains(words),
+            "{cwd:?}: {stderr}"
+        );
+        assert!(
+            !stderr.contains('\u{1b}') && !stderr.contains('\u{202e}'),
+            "{cwd:?}: {stderr:?}"
+        );
+        assert!(result.stdout.is_empty());
+    }
+}
+
+#[test]
+fn cwd_conflicts_with_worktree_print_background_and_resume() {
+    let home = tempfile::tempdir().unwrap();
+    remote_named_work(home.path());
+    for args in [
+        &["--remote", "work", "-w", "--cwd", "/srv/project"][..],
+        &[
+            "--remote",
+            "work",
+            "--worktree",
+            "--cwd",
+            "/srv/project",
+            "--bg",
+            "ping",
+        ],
+        &["--remote", "work", "--cwd", "/srv/project", "-p", "ping"],
+        &["--remote", "work", "--cwd", "/srv/project", "--bg", "ping"],
+        &[
+            "--remote",
+            "work",
+            "--cwd",
+            "/srv/project",
+            "--resume",
+            "local-1",
+        ],
+        &["-w", "--cwd", "/srv/project"],
+    ] {
+        let result = run(home.path(), args);
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert_eq!(result.status.code(), Some(2), "{args:?}: {stderr}");
+        assert!(
+            stderr.contains("--cwd") && stderr.contains("cannot be used with"),
+            "{args:?}: {stderr}"
+        );
+    }
+}
+
+#[test]
+fn cwd_without_a_remote_gateway_is_refused() {
+    let home = tempfile::tempdir().unwrap();
+    for args in [
+        &["--cwd", "/srv/project"][..],
+        &["-c", "--cwd", "/srv/project"],
+    ] {
+        let result = run(home.path(), args);
+        assert_eq!(result.status.code(), Some(2), "{args:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&result.stderr),
+            "talaria: --cwd names a folder on a remote gateway's machine, and this launch uses \
+             the gateway on this machine.\nNext step: Add --remote <name>, or change to the \
+             folder and run talaria there.\n"
+        );
+    }
+}
+
+#[test]
+fn cwd_reaches_an_explicit_remote() {
+    let home = tempfile::tempdir().unwrap();
+    remote_named_work(home.path());
+    for args in [
+        &["--remote", "work", "--cwd", "/srv/project"][..],
+        &["--remote", "work", "-c", "--cwd", "/srv/project/"],
+        &["--remote", "work", "-c"],
+    ] {
+        let result = run(home.path(), args);
+        assert_eq!(result.status.code(), Some(1), "{args:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&result.stderr),
+            NOT_SIGNED_IN,
+            "{args:?}"
+        );
+    }
+}
+
+#[test]
+fn cwd_reaches_the_default_remote() {
+    let home = tempfile::tempdir().unwrap();
+    for args in [
+        &["--cwd", "/srv/project"][..],
+        &["-c", "--cwd", "/srv/project"],
+        &["-c"],
+    ] {
+        let result = with_default_remote(home.path(), args);
+        assert_eq!(result.status.code(), Some(1), "{args:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&result.stderr),
+            NOT_SIGNED_IN,
+            "{args:?}"
+        );
+    }
+    let refused = with_default_remote(home.path(), &["--cwd", "relative"]);
+    assert_eq!(refused.status.code(), Some(2));
+}

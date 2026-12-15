@@ -350,6 +350,9 @@ fn map_open_error(session_id: &str, error: OpenError) -> FlightCmdError {
         OpenError::Refused { reason } => FlightCmdError::msg(format!(
             "source session '{session_id}' could not be opened: {reason}"
         )),
+        OpenError::FolderRefused => FlightCmdError::msg(format!(
+            "source session '{session_id}' could not be opened: invalid_params"
+        )),
         OpenError::MismatchedSession { .. } => {
             FlightCmdError::msg("gateway returned a different session than the recorded source.")
         }

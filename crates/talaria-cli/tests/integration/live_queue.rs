@@ -185,7 +185,7 @@ impl Live {
             .open(SessionRequest::New(NewSession {
                 request_id: new_request_id(),
                 source: "tui".to_string(),
-                cwd: folder.path().to_path_buf(),
+                cwd: Some(folder.path().to_path_buf()),
                 model: Some(MODEL.to_string()),
                 provider: Some(PROVIDER.to_string()),
                 reasoning: None,

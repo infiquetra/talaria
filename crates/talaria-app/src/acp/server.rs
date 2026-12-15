@@ -1234,7 +1234,7 @@ impl Bridge {
                     SessionRequest::New(NewSession {
                         request_id: new_request_id(),
                         source,
-                        cwd,
+                        cwd: Some(cwd),
                         model: None,
                         provider: None,
                         reasoning: None,
@@ -4039,6 +4039,7 @@ fn open_error_message(error: &OpenError) -> String {
     match error {
         OpenError::NotFound => "Hermes session was not found.".into(),
         OpenError::Refused { reason } => format!("Hermes refused session request: {reason}"),
+        OpenError::FolderRefused => "Hermes refused the session's folder.".into(),
         OpenError::MismatchedSession { .. } => "Hermes returned a different session.".into(),
         OpenError::Unknown => "Session open outcome was unknown after disconnect.".into(),
         OpenError::Link(reason) => format!("Gateway link error: {reason}"),

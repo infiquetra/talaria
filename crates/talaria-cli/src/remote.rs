@@ -1267,7 +1267,7 @@ pub fn run(args: &[String]) -> u8 {
         }
     }
 }
-pub fn attach(cli: crate::args::Cli) -> std::process::ExitCode {
+pub fn attach(mut cli: crate::args::Cli) -> std::process::ExitCode {
     let name = cli.remote.as_deref().unwrap_or_default();
     if let Err(e) = RemoteName::parse(name) {
         eprintln!("talaria: {e}");
@@ -1285,6 +1285,8 @@ pub fn attach(cli: crate::args::Cli) -> std::process::ExitCode {
     }
     let hivecode = cli.hivecode;
     let name = name.to_owned();
+    // A folder on the gateway's machine; the launch itself keeps this machine's folder.
+    let cwd = cli.cwd.take();
     let launch = match cli.into_launch() {
         Ok(launch) => launch,
         Err(error) => {
@@ -1332,5 +1334,5 @@ pub fn attach(cli: crate::args::Cli) -> std::process::ExitCode {
         eprintln!("talaria: {error}");
         return std::process::ExitCode::from(1);
     }
-    crate::run::run_remote(launch, hivecode, cfg, store)
+    crate::run::run_remote(launch, hivecode, cwd, cfg, store)
 }

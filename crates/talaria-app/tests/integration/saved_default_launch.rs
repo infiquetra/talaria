@@ -22,7 +22,7 @@ fn fresh() -> NewSession {
     NewSession {
         request_id: "req-saved-1".to_string(),
         source: "tui".to_string(),
-        cwd: PathBuf::from("/work/proj"),
+        cwd: Some(PathBuf::from("/work/proj")),
         model: None,
         provider: None,
         reasoning: None,

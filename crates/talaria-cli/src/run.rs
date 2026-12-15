@@ -514,6 +514,8 @@ pub struct TuiScreen<W: io::Write = Stdout> {
     search: Option<HistorySearch>,
     config: config::Config,
     remote_name: Option<String>,
+    /// `--cwd` on a remote gateway: the folder shown before the gateway reports its own.
+    remote_cwd: Option<String>,
     folder: std::path::PathBuf,
     pane: PaneReport,
     report_session: Option<(String, String)>,
@@ -2485,10 +2487,18 @@ impl<W: io::Write> TuiScreen<W> {
         } else {
             talaria_tui::live::CockpitTarget::Local
         };
+        // Until the gateway reports the session's folder: on a remote gateway, `--cwd` or
+        // nothing, since this machine's folder is not the gateway's.
         let working_dir = view
             .folder
             .and_then(|folder| folder.cwd.clone())
-            .or_else(|| Some(view.launch_folder.to_string_lossy().into_owned()));
+            .or_else(|| {
+                if view.menu_remote_gateway {
+                    self.remote_cwd.clone()
+                } else {
+                    Some(view.launch_folder.to_string_lossy().into_owned())
+                }
+            });
         let branch = view.folder.and_then(|folder| folder.branch.clone());
         let (fleet_waiting, fleet_working) =
             cockpit_fleet_counts(view.fleet_snapshot.map(|snapshot| &snapshot.counts));
@@ -8150,16 +8160,32 @@ pub fn run(launch: Launch) -> ExitCode {
 }
 
 pub fn run_with_hivecode(launch: Launch, hivecode: bool) -> ExitCode {
-    run_selected(launch, hivecode, None)
+    run_selected(launch, hivecode, None, None)
 }
 
+/// An interactive launch through a remote gateway. `cwd` is `--cwd`, already checked: a
+/// folder on the gateway's machine, or `None` for the gateway's own folder.
 pub fn run_remote(
     launch: Launch,
     hivecode: bool,
+    cwd: Option<String>,
     cfg: hermes_client::remote::RemoteConfig,
     store: hermes_client::remote::TokenStore,
 ) -> ExitCode {
-    run_selected(launch, hivecode, Some((cfg, store)))
+    run_selected(launch, hivecode, Some((cfg, store)), cwd)
+}
+
+/// The `--remote` value the commands printed after a quit repeat. None only when a bare
+/// `talaria` reaches the same gateway again: it is the configured default remote, the profile
+/// is `default` (an explicit `--profile` launches locally) and `HERMES_HOME` is not set.
+fn printed_remote(
+    name: &str,
+    profile: &str,
+    default_remote: Option<&str>,
+    hermes_home_set: bool,
+) -> Option<String> {
+    let bare_reaches_it = default_remote == Some(name) && profile == "default" && !hermes_home_set;
+    (!bare_reaches_it).then(|| name.to_owned())
 }
 
 fn run_selected(
@@ -8169,6 +8195,7 @@ fn run_selected(
         hermes_client::remote::RemoteConfig,
         hermes_client::remote::TokenStore,
     )>,
+    remote_cwd: Option<String>,
 ) -> ExitCode {
     match launch.folder.canonicalize() {
         Ok(folder) if folder.is_dir() => launch.folder = folder,
@@ -8251,6 +8278,15 @@ fn run_selected(
             },
         );
     if let Some((cfg, store)) = remote {
+        let target = talaria_app::launch::RemoteTarget {
+            remote_arg: printed_remote(
+                cfg.name.as_str(),
+                &launch.profile,
+                loaded.config.hermes.default_remote.as_deref(),
+                crate::setup_cmd::has_hermes_home_env(),
+            ),
+            cwd: remote_cwd,
+        };
         let dial = hermes_client::remote::RemoteDial::new(cfg, store, launch.profile.clone());
         let dial = match launch.record.as_deref() {
             Some(path) => dial.with_recording(path.to_path_buf()),
@@ -8259,7 +8295,7 @@ fn run_selected(
         match runtime.block_on(talaria_app::connection::ConnectionService::open_with_dial(
             &launch, dial,
         )) {
-            Ok(connection) => setup.preopened = Some(connection),
+            Ok(connection) => setup.preopened = Some(connection.with_remote(target)),
             Err(failure) => {
                 eprintln!(
                     "talaria: {}\nNext step: {}",
@@ -8341,6 +8377,11 @@ fn session(
         remote_audio,
         remote_name,
     } = connection;
+    let remote_cwd = setup
+        .preopened
+        .as_ref()
+        .and_then(talaria_app::connection::OpenConnection::remote)
+        .and_then(|remote| remote.cwd.clone());
     let attachment_rule = CollapseRule {
         lines: config.composer.paste_collapse_lines,
         chars: config.composer.paste_collapse_chars,
@@ -8462,6 +8503,7 @@ fn session(
         folder: launch.folder.clone(),
         config,
         remote_name,
+        remote_cwd,
         pane: PaneReport {
             state: PaneState::Idle,
             message: None,
@@ -12096,6 +12138,28 @@ mod tests {
     }
 
     #[test]
+    fn printed_commands_repeat_the_remote_unless_a_bare_launch_reaches_it() {
+        // A bare `talaria` reaches the default remote only for the default profile and without
+        // `HERMES_HOME`; every other case names the remote.
+        assert_eq!(
+            super::printed_remote("work", "default", Some("work"), false),
+            None
+        );
+        for (profile, default_remote, hermes_home_set) in [
+            ("default", None, false),
+            ("default", Some("home"), false),
+            ("fixture", Some("work"), false),
+            ("default", Some("work"), true),
+        ] {
+            assert_eq!(
+                super::printed_remote("work", profile, default_remote, hermes_home_set).as_deref(),
+                Some("work"),
+                "{profile} {default_remote:?} {hermes_home_set}"
+            );
+        }
+    }
+
+    #[test]
     fn cockpit_fleet_counts_uses_background_waiting_sessions_not_request_items() {
         let counts = talaria_core::fleet::FleetCounts {
             needs_you: 1,
@@ -12173,6 +12237,7 @@ mod tests {
             folder: history_dir.path().to_path_buf(),
             config: Config::default(),
             remote_name: None,
+            remote_cwd: None,
             pane: super::PaneReport {
                 state: super::PaneState::Idle,
                 message: None,
@@ -12733,6 +12798,7 @@ mod tests {
             folder: history_dir.path().to_path_buf(),
             config: Config::default(),
             remote_name: None,
+            remote_cwd: None,
             pane: super::PaneReport {
                 state: super::PaneState::Idle,
                 message: None,

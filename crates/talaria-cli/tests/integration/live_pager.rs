@@ -131,7 +131,7 @@ async fn run_live(record: &Path) {
         .open(SessionRequest::New(NewSession {
             request_id: talaria_app::launch::new_request_id(),
             source: SESSION_SOURCE.to_string(),
-            cwd: folder,
+            cwd: Some(folder),
             model: Some("minimax-m3.1-flash".to_string()),
             provider: Some("ollama-cloud".to_string()),
             reasoning: None,

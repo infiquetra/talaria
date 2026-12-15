@@ -214,7 +214,7 @@ pub async fn start_in_profile(
     let request = super::launch::NewSession {
         request_id: super::launch::new_request_id(),
         source: super::launch::SESSION_SOURCE.into(),
-        cwd,
+        cwd: Some(cwd),
         model: None,
         provider: None,
         reasoning: None,
@@ -251,6 +251,7 @@ pub(crate) fn refusal_reason(error: &OpenError) -> String {
     match error {
         OpenError::NotFound => "not_found".to_owned(),
         OpenError::Refused { reason } => reason.clone(),
+        OpenError::FolderRefused => "invalid_params".to_owned(),
         OpenError::MismatchedSession { .. } => "session_mismatch".to_owned(),
         OpenError::NotInFolder { .. } => "not_in_folder".to_owned(),
         OpenError::FolderUnknown => "folder_unknown".to_owned(),

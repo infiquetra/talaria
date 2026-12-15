@@ -34,7 +34,8 @@ pub struct Launch {
 pub struct NewSession {
     pub request_id: String,
     pub source: String,
-    pub cwd: PathBuf,
+    /// The folder the session works in. `None` leaves `cwd` out, so the gateway uses its own.
+    pub cwd: Option<PathBuf>,
     pub model: Option<String>,
     pub provider: Option<String>,
     pub reasoning: Option<String>,
@@ -43,9 +44,29 @@ pub struct NewSession {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SessionRequest {
     New(NewSession),
-    Latest { workspace: PathBuf },
-    ById { session_id: String },
+    Latest {
+        workspace: PathBuf,
+    },
+    /// The newest session on a remote gateway: in `workspace` or below it, compared by path
+    /// components as text, or anywhere in the profile when `None`.
+    LatestRemote {
+        workspace: Option<String>,
+    },
+    ById {
+        session_id: String,
+    },
     Pick,
+}
+
+/// A launch through a remote gateway. Its folders are on the gateway's machine, so nothing
+/// here is looked up on this machine's file system.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RemoteTarget {
+    /// The `--remote` value a printed command repeats; `None` when the configured default
+    /// remote reaches the same gateway without it.
+    pub remote_arg: Option<String>,
+    /// `--cwd`, checked by [`remote_cwd`]. `None` lets the gateway choose its own folder.
+    pub cwd: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -60,6 +81,8 @@ pub enum UsageError {
     CwdNotOffered,
     #[error("session source not offered")]
     NoSessionSource,
+    #[error("--cwd needs a remote gateway")]
+    CwdNeedsRemote,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -120,14 +143,38 @@ pub fn plan(
     request_id: String,
     describe: &RuntimeDescribeResult,
 ) -> Result<SessionRequest, UsageError> {
+    plan_on(launch, None, request_id, describe)
+}
+
+/// [`plan`] for a remote gateway. The launch folder is on this machine, so it is never sent:
+/// a new session works in `--cwd` exactly as typed, or in the gateway's own folder without it,
+/// and continue opens the newest session in `--cwd`, or in the whole profile without it.
+pub fn plan_remote(
+    launch: &Launch,
+    remote: &RemoteTarget,
+    request_id: String,
+    describe: &RuntimeDescribeResult,
+) -> Result<SessionRequest, UsageError> {
+    plan_on(launch, Some(remote), request_id, describe)
+}
+
+fn plan_on(
+    launch: &Launch,
+    remote: Option<&RemoteTarget>,
+    request_id: String,
+    describe: &RuntimeDescribeResult,
+) -> Result<SessionRequest, UsageError> {
     let given = new_session_options(launch);
     if launch.mode != StartMode::New && !given.is_empty() {
         return Err(UsageError::NewSessionOptionsWithResume { given });
     }
     match &launch.mode {
         StartMode::Continue => {
-            return Ok(SessionRequest::Latest {
-                workspace: launch.folder.clone(),
+            return Ok(match remote {
+                None => SessionRequest::Latest {
+                    workspace: launch.folder.clone(),
+                },
+                Some(remote) => remote_latest(remote),
             });
         }
         StartMode::Resume(Some(id)) => {
@@ -147,7 +194,11 @@ pub fn plan(
         return Err(UsageError::NoSessionSource);
     }
     let offered = |key: &str| descriptor.parameters.iter().any(|name| name == key);
-    if !offered("cwd") {
+    let cwd = match remote {
+        None => Some(launch.folder.clone()),
+        Some(remote) => remote.cwd.as_deref().map(PathBuf::from),
+    };
+    if cwd.is_some() && !offered("cwd") {
         return Err(UsageError::CwdNotOffered);
     }
     let reasoning = launch.effort.as_deref().map(parse_effort).transpose()?;
@@ -163,7 +214,7 @@ pub fn plan(
     Ok(SessionRequest::New(NewSession {
         request_id,
         source: SESSION_SOURCE.to_string(),
-        cwd: launch.folder.clone(),
+        cwd,
         model: launch.model.clone(),
         provider: launch.provider.clone(),
         reasoning,
@@ -202,6 +253,54 @@ pub fn belongs(session_cwd: Option<&str>, workspace: &Path) -> Belongs {
     }
 }
 
+/// Check `--cwd`, a folder on the remote gateway's machine: absolute, and free of every
+/// character [`talaria_core::text::is_neutralized`] names (controls, escapes, bidirectional
+/// marks). It is returned exactly as typed and never looked up on this machine.
+pub fn remote_cwd(raw: &str) -> Result<String, &'static str> {
+    if raw.trim().is_empty() {
+        return Err("give a folder on the gateway's machine, such as /srv/project");
+    }
+    if raw.chars().any(talaria_core::text::is_neutralized) {
+        return Err("must not contain control characters or invisible marks");
+    }
+    if !raw.starts_with('/') {
+        return Err("must be an absolute folder on the gateway's machine, starting with /");
+    }
+    Ok(raw.to_string())
+}
+
+/// Continue on a remote gateway: the newest session in `--cwd`, or in the whole profile.
+#[must_use]
+pub fn remote_latest(remote: &RemoteTarget) -> SessionRequest {
+    SessionRequest::LatestRemote {
+        workspace: remote.cwd.as_deref().map(remote_workspace),
+    }
+}
+
+/// A remote folder as continue compares it: repeated separators, `.` parts and a trailing
+/// separator dropped. Text only; `..` stays, since only the gateway can resolve it.
+fn remote_workspace(cwd: &str) -> String {
+    Path::new(cwd)
+        .components()
+        .collect::<PathBuf>()
+        .display()
+        .to_string()
+}
+
+/// [`belongs`] for a remote gateway's folders, by whole path components as text: the folders
+/// are on another machine, so neither side is resolved here.
+#[must_use]
+pub fn belongs_remote(session_cwd: Option<&str>, workspace: &str) -> Belongs {
+    let Some(cwd) = session_cwd.filter(|cwd| !cwd.is_empty()) else {
+        return Belongs::Unknown;
+    };
+    if Path::new(cwd).starts_with(Path::new(workspace)) {
+        Belongs::Yes
+    } else {
+        Belongs::No
+    }
+}
+
 /// The lines printed after a quit. Profile `default` needs no flag. Escape sequences, control
 /// characters and bidirectional marks are removed from both values.
 #[must_use]
@@ -211,17 +310,54 @@ pub fn exit_hint(session_id: &str, profile: &str) -> String {
     hint
 }
 
+/// [`exit_hint`] for a session on a remote gateway: the commands repeat `--remote` when the
+/// default remote would not reach the gateway, the folder is the one the gateway reported, and
+/// `-c` is described by what it opens there rather than by this machine's folder.
+#[must_use]
+pub fn remote_exit_hint(
+    session_id: &str,
+    profile: &str,
+    remote: &RemoteTarget,
+    session_cwd: Option<&str>,
+) -> String {
+    let flags = format!(
+        "{}{}",
+        remote
+            .remote_arg
+            .as_deref()
+            .map(|name| format!(" --remote {}", plain(name)))
+            .unwrap_or_default(),
+        profile_flag(profile)
+    );
+    let mut hint = format!(
+        "Resume this session with:\n  talaria --resume {}{flags}\n",
+        plain(session_id)
+    );
+    if let Some(cwd) = session_cwd.map(plain).filter(|cwd| !cwd.is_empty()) {
+        hint.push_str(&format!("  It works in {cwd} on the gateway's machine.\n"));
+    }
+    hint.push_str(&format!(
+        "  talaria -c{flags} opens the newest session on that gateway.\n"
+    ));
+    hint
+}
+
+/// ` --profile NAME`, or nothing for profile `default`.
+fn profile_flag(profile: &str) -> String {
+    let profile = plain(profile);
+    if profile == "default" {
+        String::new()
+    } else {
+        format!(" --profile {profile}")
+    }
+}
+
 /// Print and background runs only name the exact session to resume.
 pub(crate) fn resume_hint(session_id: &str, profile: &str) -> String {
     // Printed after the terminal is restored, so nothing from the gateway may carry an escape
     // sequence or a control character into it.
     let session_id = plain(session_id);
-    let profile = plain(profile);
-    let flag = if profile == "default" {
-        String::new()
-    } else {
-        format!(" --profile {profile}")
-    };
+    let flag = profile_flag(profile);
     format!("Resume this session with:\n  talaria --resume {session_id}{flag}\n")
 }
 
@@ -357,8 +493,9 @@ pub fn parse_choice(line: &str, rows: usize) -> Choice {
 #[cfg(test)]
 mod tests {
     use super::{
-        Belongs, Choice, Launch, ListRow, StartMode, UsageError, belongs, exit_hint, format_rows,
-        merge_rows, new_launch_id, new_request_id, parse_choice, plan, workspace_key,
+        Belongs, Choice, Launch, ListRow, RemoteTarget, SessionRequest, StartMode, UsageError,
+        belongs, belongs_remote, exit_hint, format_rows, merge_rows, new_launch_id, new_request_id,
+        parse_choice, plan, plan_remote, remote_cwd, remote_exit_hint, workspace_key,
     };
     use hermes_contract::schemas::{RuntimeDescribeResult, SessionCreateDescriptor};
 
@@ -390,7 +527,7 @@ mod tests {
         }
     }
 
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
     #[test]
     fn workspace_key_and_belongs() {
@@ -454,7 +591,7 @@ mod tests {
         match planned {
             super::SessionRequest::New(session) => {
                 assert_eq!(session.source, "tui");
-                assert_eq!(session.cwd, full.folder);
+                assert_eq!(session.cwd, Some(full.folder.clone()));
                 assert_eq!(session.reasoning.as_deref(), Some("high"));
             }
             other => panic!("expected a new session, got {other:?}"),
@@ -476,6 +613,190 @@ mod tests {
                 ]
             );
         }
+    }
+
+    fn remote(cwd: Option<&str>) -> RemoteTarget {
+        RemoteTarget {
+            remote_arg: Some("work".to_string()),
+            cwd: cwd.map(str::to_string),
+        }
+    }
+
+    fn planned_remote(mode: StartMode, cwd: Option<&str>, parameters: &[&str]) -> SessionRequest {
+        plan_remote(
+            &launch(mode),
+            &remote(cwd),
+            "abc".repeat(8),
+            &describe(parameters, &["tui"]),
+        )
+        .expect("a remote plan")
+    }
+
+    #[test]
+    fn local_new_session_keeps_the_launch_folder_and_needs_cwd() {
+        match plan(
+            &launch(StartMode::New),
+            "abc".repeat(8),
+            &describe(&["cwd"], &["tui"]),
+        ) {
+            Ok(SessionRequest::New(session)) => {
+                assert_eq!(session.cwd, Some(PathBuf::from("/work/proj")));
+            }
+            other => panic!("expected a new session, got {other:?}"),
+        }
+        assert!(matches!(
+            plan(
+                &launch(StartMode::Continue),
+                "abc".repeat(8),
+                &describe(&[], &["tui"])
+            ),
+            Ok(SessionRequest::Latest { workspace }) if workspace == Path::new("/work/proj")
+        ));
+    }
+
+    #[test]
+    fn remote_new_session_without_cwd_lets_the_gateway_choose() {
+        // The launch folder exists only on this machine, so it is never sent, and a gateway
+        // that does not offer `cwd` still creates the session.
+        for parameters in [&["cwd"][..], &[][..]] {
+            match planned_remote(StartMode::New, None, parameters) {
+                SessionRequest::New(session) => assert_eq!(session.cwd, None),
+                other => panic!("expected a new session, got {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn remote_new_session_sends_cwd_exactly_as_typed() {
+        // `/tmp` resolves to another folder on some machines; the gateway's folder is not ours.
+        for typed in ["/tmp", "/srv/only-on-the-gateway/", "/srv//a/./b"] {
+            match planned_remote(StartMode::New, Some(typed), &["cwd"]) {
+                SessionRequest::New(session) => {
+                    assert_eq!(session.cwd.as_deref(), Some(std::path::Path::new(typed)));
+                    assert_eq!(
+                        session.cwd.map(|cwd| cwd.display().to_string()),
+                        Some(typed.to_string())
+                    );
+                }
+                other => panic!("expected a new session, got {other:?}"),
+            }
+        }
+        let refused = plan_remote(
+            &launch(StartMode::New),
+            &remote(Some("/srv/project")),
+            "abc".repeat(8),
+            &describe(&[], &["tui"]),
+        );
+        assert!(matches!(refused, Err(UsageError::CwdNotOffered)));
+    }
+
+    #[test]
+    fn remote_continue_is_unscoped_without_cwd_and_lexical_with_it() {
+        assert_eq!(
+            planned_remote(StartMode::Continue, None, &[]),
+            SessionRequest::LatestRemote { workspace: None }
+        );
+        assert_eq!(
+            planned_remote(StartMode::Continue, Some("/srv//proj/./"), &[]),
+            SessionRequest::LatestRemote {
+                workspace: Some("/srv/proj".to_string())
+            }
+        );
+        assert_eq!(
+            planned_remote(StartMode::Continue, Some("/tmp"), &[]),
+            SessionRequest::LatestRemote {
+                workspace: Some("/tmp".to_string())
+            }
+        );
+        assert_eq!(
+            planned_remote(StartMode::Resume(Some(" s-1 ".to_string())), None, &[]),
+            SessionRequest::ById {
+                session_id: "s-1".to_string()
+            }
+        );
+    }
+
+    #[test]
+    fn remote_cwd_must_be_absolute_text_without_controls() {
+        assert_eq!(remote_cwd("/srv/project"), Ok("/srv/project".to_string()));
+        assert_eq!(remote_cwd("/srv/project/"), Ok("/srv/project/".to_string()));
+        assert_eq!(
+            remote_cwd("/srv/my project"),
+            Ok("/srv/my project".to_string())
+        );
+        for refused in [
+            "",
+            "  ",
+            "srv/project",
+            "./project",
+            "~/project",
+            "/srv/a\0b",
+            "/srv/\u{1b}[31mred",
+            "/srv/a\nb",
+            "/srv/a\u{7f}",
+            "/srv/\u{9b}31m",
+            "/srv/\u{202e}txt",
+            "/srv/\u{2066}a",
+        ] {
+            assert!(remote_cwd(refused).is_err(), "{refused:?} was accepted");
+        }
+    }
+
+    #[test]
+    fn remote_membership_compares_path_components_as_text() {
+        let workspace = "/srv/proj";
+        assert_eq!(belongs_remote(Some("/srv/proj"), workspace), Belongs::Yes);
+        assert_eq!(belongs_remote(Some("/srv/proj/"), workspace), Belongs::Yes);
+        assert_eq!(
+            belongs_remote(Some("/srv/proj/sub"), workspace),
+            Belongs::Yes
+        );
+        assert_eq!(belongs_remote(Some("/srv/proj2"), workspace), Belongs::No);
+        assert_eq!(belongs_remote(Some("/srv"), workspace), Belongs::No);
+        assert_eq!(belongs_remote(None, workspace), Belongs::Unknown);
+        assert_eq!(belongs_remote(Some(""), workspace), Belongs::Unknown);
+        // Nothing is resolved on this machine, where `/tmp` may be a link to another folder.
+        assert_eq!(belongs_remote(Some("/private/tmp/x"), "/tmp"), Belongs::No);
+        assert_eq!(belongs_remote(Some("/tmp/x"), "/tmp"), Belongs::Yes);
+    }
+
+    #[test]
+    fn remote_exit_hint_names_the_gateway_and_its_folder() {
+        let named = remote(None);
+        assert_eq!(
+            remote_exit_hint("local-1", "default", &named, Some("/srv/proj")),
+            "Resume this session with:\n  talaria --resume local-1 --remote work\n  \
+             It works in /srv/proj on the gateway's machine.\n  \
+             talaria -c --remote work opens the newest session on that gateway.\n"
+        );
+        let by_default = RemoteTarget {
+            remote_arg: None,
+            cwd: None,
+        };
+        assert_eq!(
+            remote_exit_hint("local-1", "default", &by_default, None),
+            "Resume this session with:\n  talaria --resume local-1\n  \
+             talaria -c opens the newest session on that gateway.\n"
+        );
+        let hint = remote_exit_hint(
+            "local-1\u{1b}[2J",
+            "fixture",
+            &named,
+            Some("/srv/\u{1b}]0;x\u{7}proj"),
+        );
+        assert!(
+            !hint.contains('\u{1b}') && !hint.contains('\u{7}'),
+            "{hint:?}"
+        );
+        assert!(
+            hint.contains("  talaria --resume local-1 --remote work --profile fixture\n"),
+            "{hint:?}"
+        );
+        assert!(
+            hint.contains("talaria -c --remote work --profile fixture opens"),
+            "{hint:?}"
+        );
+        assert!(!hint.contains("this folder"), "{hint:?}");
     }
 
     #[test]
