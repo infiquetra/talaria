@@ -168,6 +168,10 @@ pub fn resolve_with_theme_file(
             report.sources.insert(entry.token.into(), sources);
         }
     }
+    for (line, inks) in surfaces::ROW_TINTS {
+        let sources = report_file.then_some(&mut report.sources);
+        row_tint(line, inks, file, inputs.depth.0, &mut elements, sources);
+    }
     if report_file {
         contrast::diagnose(&elements, inputs, &mut report);
         surfaces::apply(&mut theme, &elements, &report.sources);
@@ -383,6 +387,93 @@ fn constrain(
     }
 }
 
+/// How far a default row tint moves a channel of the surface, strongest first.
+const TINT_REACH: [f64; 3] = [28.0, 20.0, 12.0];
+
+/// Settle the background of one full-screen diff row tint. Only its background is used.
+///
+/// A background the file sets for the token is kept as written. Otherwise, at true colour, the
+/// tint is worked out from the row's own colour and the surface the diff is drawn on. The
+/// 256-colour palette has no shade that is both visible and readable on most themes, so there a
+/// row is tinted only when the file says so. At 16 colours the nearest swatch would be a solid
+/// block of colour, so there is no tint, whatever the file says.
+fn row_tint(
+    line: &str,
+    inks: [&str; 2],
+    file: &ThemeFile,
+    depth: ColorDepth,
+    elements: &mut BTreeMap<String, Style>,
+    sources: Option<&mut BTreeMap<String, Sources>>,
+) {
+    let authored = file
+        .elements
+        .get(line)
+        .is_some_and(|fields| fields.bg.is_some());
+    // `Reset` is how a file writes "default": the row keeps the surface's own fill.
+    let (tint, source) = match depth {
+        ColorDepth::None => (None, "constraints"),
+        ColorDepth::Ansi16 => (Some(Color::Reset), "constraints"),
+        _ if authored => return,
+        ColorDepth::Ansi256 => (Some(Color::Reset), "constraints"),
+        ColorDepth::TrueColor => (
+            Some(default_tint(inks, elements).unwrap_or(Color::Reset)),
+            "base",
+        ),
+    };
+    if let Some(style) = elements.get_mut(line) {
+        style.bg = tint;
+    }
+    if let Some(fields) = sources.and_then(|sources| sources.get_mut(line)) {
+        fields.insert("bg".into(), source.into());
+    }
+}
+
+/// The surface leaned toward the hue of the row's text, at the strongest reach that keeps the
+/// row readable: every ink that reads at 4.5:1 on the plain surface still does on the tint.
+/// `None` when a colour cannot be measured, the ink is grey, or no reach keeps the row readable.
+fn default_tint(inks: [&str; 2], elements: &BTreeMap<String, Style>) -> Option<Color> {
+    let ink = |token: &str| contrast::measurable(elements.get(token)?.fg);
+    let canvas = contrast::measurable(elements.get(surfaces::ROW_CANVAS)?.bg)?;
+    let hue = ink(inks[0])?;
+    let readable: Vec<_> = inks
+        .into_iter()
+        .chain([surfaces::ROW_GUTTER])
+        .filter_map(ink)
+        .filter(|ink| color::contrast_ratio(*ink, canvas) >= 4.5)
+        .collect();
+    TINT_REACH.into_iter().find_map(|reach| {
+        let tint = lean(canvas, hue, reach)?;
+        readable
+            .iter()
+            .all(|ink| color::contrast_ratio(*ink, tint) >= 4.5)
+            .then_some(Color::Rgb(tint.0, tint.1, tint.2))
+    })
+}
+
+/// `canvas` moved toward the hue of `ink` by at most `reach` on a channel, at the same
+/// brightness. Mixing the ink in instead would move the surface toward the text and cost the
+/// text its contrast. `None` when the ink is too grey to have a hue.
+fn lean(canvas: color::Rgb, ink: color::Rgb, reach: f64) -> Option<color::Rgb> {
+    let luma = 255.0 * color::luma709(ink);
+    let lean = [ink.0, ink.1, ink.2].map(|channel| f64::from(channel) - luma);
+    let widest = lean
+        .iter()
+        .fold(0.0_f64, |widest, lean| widest.max(lean.abs()));
+    if widest < 8.0 {
+        return None;
+    }
+    let shift = |channel: u8, lean: f64| {
+        (f64::from(channel) + lean * reach / widest)
+            .round()
+            .clamp(0.0, 255.0) as u8
+    };
+    Some(color::Rgb(
+        shift(canvas.0, lean[0]),
+        shift(canvas.1, lean[1]),
+        shift(canvas.2, lean[2]),
+    ))
+}
+
 fn skin_field_present(inputs: &ThemeInputs<'_>, field: &str) -> bool {
     let role = match field {
         "markdown.heading1" | "markdown.heading2" | "markdown.heading3" => "primary",
@@ -398,8 +489,8 @@ fn skin_field_present(inputs: &ThemeInputs<'_>, field: &str) -> bool {
         "tool.glyph_ok" => "ok",
         "tool.glyph_failed" | "tool.error" => "error",
         "tool.glyph_muted" | "tool.meta" | "tool.line_number" | "tool.diff_note" => "muted",
-        "tool.diff_added" => "diff added",
-        "tool.diff_removed" => "diff removed",
+        "tool.diff_added" | "tool.diff_added_word" => "diff added",
+        "tool.diff_removed" | "tool.diff_removed_word" => "diff removed",
         "tool.diff_hunk" => "diff hunk",
         "tool.diff_file" => "diff file",
         "status.text" => "status text",

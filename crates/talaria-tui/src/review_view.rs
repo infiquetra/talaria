@@ -14,7 +14,7 @@ use talaria_core::review::{
     ReviewFocus, ReviewView, Scope,
 };
 
-use crate::diff_view::{DiffRenderOptions, diff_lines};
+use crate::diff_view::{DiffRenderOptions, diff_lines_tinted};
 use crate::history::sanitize;
 use crate::tool_cell::{ToolTheme, WrapRows, cut_to, text_width};
 
@@ -468,20 +468,30 @@ fn draw_diff_panel(
         } => {
             let note_rows = u16::from(cut_note.is_some()).min(body.height);
             let rows = usize::from(body.height - note_rows);
+            // The review owns the whole screen, so its added and removed rows may be tinted.
+            // The rows take the styles the rewind overlay draws them in: a tint is measured
+            // against those, also when no theme file is selected and the rest of the review
+            // keeps the terminal's own colours.
+            let tints = styles.map(|styles| styles.diff_tints()).unwrap_or_default();
+            let diff_theme = match styles {
+                Some(styles) if styles.color() => styles.diff_theme(theme.clone()),
+                _ => theme.clone(),
+            };
             let options = DiffRenderOptions {
                 width: body.width,
                 indent: 0,
                 max_rows: Some(scroll + rows),
-                theme: theme.clone(),
+                theme: diff_theme,
                 color: true,
             };
-            let (mut lines, more) = diff_lines(model, &options);
+            let (mut lines, more) =
+                diff_lines_tinted(model, &options, tints, *scroll..scroll + rows);
             if more == 0 {
                 let room = (scroll + rows).saturating_sub(lines.len());
                 for note in model.notes.iter().take(room) {
                     lines.push(Line::styled(
                         cut_to(&sanitize(note), usize::from(body.width)),
-                        theme.diff_note,
+                        options.theme.diff_note,
                     ));
                 }
             }

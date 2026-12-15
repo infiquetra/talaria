@@ -189,6 +189,8 @@ diff.note|muted||Truncation or no-newline note
 diff.line_number|muted||Diff gutter
 diff.added.word|success|bold|Added word emphasis
 diff.removed.word|error|bold|Removed word emphasis
+diff.added.line|success||Added row background on full-screen diffs
+diff.removed.line|error||Removed row background on full-screen diffs
 diff.selection|selection||Selected review range
 tool.background|background||Tool output surface
 tool.running|accent||Running tool glyph

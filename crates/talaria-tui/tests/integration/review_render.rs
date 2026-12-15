@@ -494,3 +494,215 @@ fn sanitized_names_short_and_70x20() {
         "the empty state shows: {text}"
     );
 }
+
+/// A dark theme file with these element backgrounds, resolved at `depth`.
+pub(crate) fn themed(
+    backgrounds: &[(&str, talaria_app::theme_file::ColorValue)],
+    depth: talaria_tui::theme::ColorDepth,
+) -> talaria_tui::theme::ThemeFileResolution {
+    use talaria_app::theme_file::{Base, Chrome, StyleFields, ThemeFile};
+    let file = ThemeFile {
+        name: None,
+        extends: Base::Dark,
+        follow_hermes_skin: false,
+        palette: Default::default(),
+        roles: Default::default(),
+        elements: backgrounds
+            .iter()
+            .map(|(token, background)| {
+                let fields = StyleFields {
+                    bg: Some(background.clone()),
+                    ..StyleFields::default()
+                };
+                ((*token).to_owned(), fields)
+            })
+            .collect(),
+        chrome: Chrome::default(),
+    };
+    resolved(Some(&file), depth)
+}
+
+/// The dark appearance Talaria draws when no theme file is selected, resolved at `depth`.
+pub(crate) fn automatic(
+    depth: talaria_tui::theme::ColorDepth,
+) -> talaria_tui::theme::ThemeFileResolution {
+    resolved(None, depth)
+}
+
+fn resolved(
+    file: Option<&talaria_app::theme_file::ThemeFile>,
+    depth: talaria_tui::theme::ColorDepth,
+) -> talaria_tui::theme::ThemeFileResolution {
+    use talaria_tui::theme::{
+        DepthSource, Motion, MotionSource, Polarity, PolaritySource, TerminalColors, ThemeInputs,
+        resolve_with_theme_file,
+    };
+    let inputs = ThemeInputs {
+        skin: None,
+        skipped: &[],
+        follow_hermes_skin: true,
+        polarity: (Polarity::Dark, PolaritySource::Config),
+        depth: (depth, DepthSource::Config),
+        motion: (Motion::Full, MotionSource::Default),
+        terminal: TerminalColors::default(),
+    };
+    resolve_with_theme_file(&inputs, file)
+}
+
+/// A review whose diff has an unchanged row, a one-word edit and an added row that wraps.
+pub(crate) fn review_with_an_edit() -> ReviewState {
+    let (mut state, _) = ReviewState::open(target(), 1.0);
+    let _ = state.update(ReviewInput::Listed {
+        scope: Scope::Uncommitted,
+        result: Ok(listing()),
+    });
+    let wrapping = "wraps ".repeat(24);
+    let _ = state.update(ReviewInput::DiffLoaded {
+        path: "src/main.rs".to_owned(),
+        scope: Scope::Uncommitted,
+        result: Ok(format!(
+            "@@ -1,3 +1,4 @@\n let count = 3;\n-let total = count + 1;\n+let total = count + 2;\n total\n+{wrapping}\n"
+        )),
+    });
+    state
+}
+
+fn buffer_row(buffer: &ratatui::buffer::Buffer, y: u16) -> String {
+    (0..buffer.area.width)
+        .map(|x| buffer[(x, y)].symbol())
+        .collect()
+}
+
+/// The screen row whose text holds `needle`.
+fn row_of(buffer: &ratatui::buffer::Buffer, needle: &str) -> u16 {
+    (0..buffer.area.height)
+        .find(|y| buffer_row(buffer, *y).contains(needle))
+        .unwrap_or_else(|| panic!("no row holds {needle:?}"))
+}
+
+/// The one background every cell of row `y` has.
+fn row_background(buffer: &ratatui::buffer::Buffer, y: u16) -> ratatui::style::Color {
+    let background = buffer[(0, y)].bg;
+    for x in 0..buffer.area.width {
+        assert_eq!(buffer[(x, y)].bg, background, "column {x} of row {y}");
+    }
+    background
+}
+
+/// Added and removed rows carry `diff.added.line` and `diff.removed.line` across the whole
+/// row, wrapped rows included, and no other row does.
+#[test]
+fn added_and_removed_rows_carry_their_tints_across_the_full_width() {
+    use ratatui::style::{Color, Modifier};
+    use talaria_tui::theme::ColorDepth;
+
+    let state = review_with_an_edit();
+    let resolved = themed(&[], ColorDepth::TrueColor);
+    let surface = resolved.elements["list.background"].bg.expect("a surface");
+    let added = resolved.elements["diff.added.line"].bg.expect("a tint");
+    let removed = resolved.elements["diff.removed.line"].bg.expect("a tint");
+    assert!(matches!(added, Color::Rgb(..)) && matches!(removed, Color::Rgb(..)));
+    assert!(added != surface && removed != surface && added != removed);
+
+    let area = Rect::new(0, 0, 120, 40);
+    let mut buffer = ratatui::buffer::Buffer::empty(area);
+    resolved.draw_review(&state.view(), area, &mut buffer);
+
+    let removed_row = row_of(&buffer, "- let total = count + 1;");
+    let added_row = row_of(&buffer, "+ let total = count + 2;");
+    let wrapped_row = row_of(&buffer, "+ wraps wraps");
+    assert_eq!(row_background(&buffer, removed_row), removed);
+    assert_eq!(row_background(&buffer, added_row), added);
+    assert_eq!(row_background(&buffer, wrapped_row), added);
+    assert!(
+        buffer_row(&buffer, wrapped_row + 1).contains("wraps"),
+        "the added row wraps"
+    );
+    assert_eq!(row_background(&buffer, wrapped_row + 1), added);
+    let tinted = [removed_row, added_row, wrapped_row, wrapped_row + 1];
+    for y in (0..area.height).filter(|y| !tinted.contains(y)) {
+        assert_eq!(row_background(&buffer, y), surface, "row {y}");
+    }
+
+    // The changed word is marked on the tint, and only that word.
+    let text = buffer_row(&buffer, added_row);
+    let word = u16::try_from(text.find("2;").expect("the changed word")).unwrap();
+    assert!(buffer[(word, added_row)].modifier.contains(Modifier::BOLD));
+    assert!(
+        !buffer[(word - 2, added_row)]
+            .modifier
+            .contains(Modifier::BOLD)
+    );
+    assert!(
+        !buffer[(word + 1, added_row)]
+            .modifier
+            .contains(Modifier::BOLD)
+    );
+    assert_eq!(
+        buffer[(word, added_row)].fg,
+        resolved.elements["diff.added.word"].fg.unwrap()
+    );
+}
+
+/// A token set to `"default"` turns its tint off; a colour the file sets is used as written.
+#[test]
+fn a_theme_file_sets_or_turns_off_each_tint() {
+    use ratatui::style::Color;
+    use talaria_app::theme_file::ColorValue;
+    use talaria_tui::theme::ColorDepth;
+
+    let state = review_with_an_edit();
+    let resolved = themed(
+        &[
+            ("diff.added.line", ColorValue::Default),
+            ("diff.removed.line", ColorValue::Rgb(70, 20, 20)),
+        ],
+        ColorDepth::TrueColor,
+    );
+    let surface = resolved.elements["list.background"].bg.expect("a surface");
+    let area = Rect::new(0, 0, 120, 40);
+    let mut buffer = ratatui::buffer::Buffer::empty(area);
+    resolved.draw_review(&state.view(), area, &mut buffer);
+    let removed_row = row_of(&buffer, "- let total = count + 1;");
+    let added_row = row_of(&buffer, "+ let total = count + 2;");
+    assert_eq!(row_background(&buffer, removed_row), Color::Rgb(70, 20, 20));
+    assert_eq!(row_background(&buffer, added_row), surface);
+}
+
+/// At 16 colours and with colour off no row is tinted, whatever the file says, and without a
+/// theme the review paints no background at all. The signs and the bold word still show.
+#[test]
+fn no_tints_at_sixteen_colours_with_colour_off_or_without_a_theme() {
+    use ratatui::style::{Color, Modifier};
+    use talaria_app::theme_file::ColorValue;
+    use talaria_tui::theme::ColorDepth;
+
+    let state = review_with_an_edit();
+    let authored = [
+        ("diff.added.line", ColorValue::Rgb(20, 70, 20)),
+        ("diff.removed.line", ColorValue::Rgb(70, 20, 20)),
+    ];
+    let area = Rect::new(0, 0, 120, 40);
+    for depth in [ColorDepth::Ansi16, ColorDepth::None] {
+        let resolved = themed(&authored, depth);
+        assert_eq!(resolved.theme.views.diff_tints(), Default::default());
+        let mut buffer = ratatui::buffer::Buffer::empty(area);
+        resolved.draw_review(&state.view(), area, &mut buffer);
+        let surface = buffer[(0, 0)].bg;
+        for y in 0..area.height {
+            assert_eq!(row_background(&buffer, y), surface, "{depth:?} row {y}");
+        }
+        let added_row = row_of(&buffer, "+ let total = count + 2;");
+        let _ = row_of(&buffer, "- let total = count + 1;");
+        let text = buffer_row(&buffer, added_row);
+        let word = u16::try_from(text.find("2;").expect("the changed word")).unwrap();
+        assert!(buffer[(word, added_row)].modifier.contains(Modifier::BOLD));
+    }
+
+    let mut buffer = ratatui::buffer::Buffer::empty(area);
+    draw_review(&state.view(), &ToolTheme::default(), area, &mut buffer);
+    for y in 0..area.height {
+        assert_eq!(row_background(&buffer, y), Color::Reset, "row {y}");
+    }
+    let _ = row_of(&buffer, "+ let total = count + 2;");
+}

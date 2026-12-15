@@ -293,8 +293,14 @@ fn apply_tool_roles(tool: &mut ToolTheme, role: &dyn Fn(&str) -> Option<Color>) 
             &mut tool.diff_note,
         ],
     );
-    paint("diff added", &mut [&mut tool.diff_added]);
-    paint("diff removed", &mut [&mut tool.diff_removed]);
+    paint(
+        "diff added",
+        &mut [&mut tool.diff_added, &mut tool.diff_added_word],
+    );
+    paint(
+        "diff removed",
+        &mut [&mut tool.diff_removed, &mut tool.diff_removed_word],
+    );
     paint("diff hunk", &mut [&mut tool.diff_hunk]);
     paint("diff file", &mut [&mut tool.diff_file]);
 }
@@ -396,6 +402,8 @@ fn strip_colours(theme: &mut Theme) {
         &mut tool.error,
         &mut tool.diff_added,
         &mut tool.diff_removed,
+        &mut tool.diff_added_word,
+        &mut tool.diff_removed_word,
         &mut tool.diff_context,
         &mut tool.diff_hunk,
         &mut tool.diff_file,

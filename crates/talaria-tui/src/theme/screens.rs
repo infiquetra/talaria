@@ -176,10 +176,10 @@ fn render(
             color: true,
         },
     );
+    // A changed word is a span of its own, so the row is matched on its whole text.
     for line in lines.iter().filter(|line| {
-        line.spans
-            .iter()
-            .any(|span| span.content.contains("dropped line") || span.content.contains("kept line"))
+        let text = line.to_string();
+        text.contains("dropped line") || text.contains("kept line")
     }) {
         buffer.set_line(0, y, line, left);
         y += 1;
