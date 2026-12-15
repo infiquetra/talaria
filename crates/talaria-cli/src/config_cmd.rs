@@ -64,6 +64,14 @@ pub fn usage_error(args: &[String]) -> Option<String> {
     parse(args).is_none().then(|| USAGE.to_owned())
 }
 
+/// Prints the help a command line asks for and returns the exit code. `None` when the line
+/// asks for anything else. `args` begins with the word `config`.
+pub fn help(args: &[String]) -> Option<std::process::ExitCode> {
+    let words = args.get(1..).unwrap_or_default();
+    // Help returns before the settings are looked for, so it needs no home folder.
+    matches!(parse(words), Some(Request::Help { .. })).then(|| run(words, None).into())
+}
+
 pub fn run(args: &[String], home: Option<&Path>) -> u8 {
     let json = match parse(args) {
         Some(Request::Check { json }) => json,

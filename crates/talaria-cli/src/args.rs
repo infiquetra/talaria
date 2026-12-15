@@ -2,6 +2,7 @@
 
 use std::io::IsTerminal;
 use std::path::PathBuf;
+use std::process::ExitCode;
 use std::sync::{Arc, OnceLock};
 
 use clap::{ColorChoice, CommandFactory, Parser};
@@ -308,11 +309,16 @@ fn escape_invalid_value(error: &clap::Error, rendered: String) -> String {
     }
 }
 
-/// One command group: the word that selects it and the grammar its own parser takes.
+/// One command group: the word that runs it, what it takes, and how it answers a request for
+/// help.
 pub struct CommandGroup {
-    /// The first word of a command line that runs the group.
+    /// The word that runs the group.
     pub name: &'static str,
+    /// The launch options, each with a value, that may stand in front of the group's word.
+    /// Empty for a group that only the first word of a command line runs.
+    pub behind: &'static [&'static str],
     grammar: fn() -> clap::Command,
+    help: fn(&[String]) -> Option<ExitCode>,
 }
 
 impl CommandGroup {
@@ -328,6 +334,42 @@ impl CommandGroup {
         command.build();
         command
     }
+
+    /// Prints the help this command line asks the group for, and returns the exit code.
+    /// `None` when the group's own parser reads the line as anything else.
+    ///
+    /// Only the parser runs: no settings file, recording or gateway is read to answer.
+    pub fn answer_help(&self, args: &[String]) -> Option<ExitCode> {
+        (self.help)(args)
+    }
+
+    /// True when `args` runs this group: its word comes first, or follows nothing but the
+    /// options in [`Self::behind`], each with its value.
+    fn runs(&self, args: &[String]) -> bool {
+        let mut words = args.iter();
+        while let Some(word) = words.next() {
+            if word == self.name {
+                return true;
+            }
+            if self.behind.contains(&word.as_str()) {
+                // The next word is this option's value, whatever it says.
+                if words.next().is_none() {
+                    return false;
+                }
+            } else if !self.behind.iter().any(|option| {
+                word.strip_prefix(option)
+                    .is_some_and(|value| value.starts_with('='))
+            }) {
+                return false;
+            }
+        }
+        false
+    }
+}
+
+/// True when a parser answered a command line with its help.
+pub(crate) fn is_help<T>(parsed: &Result<T, clap::Error>) -> bool {
+    matches!(parsed, Err(error) if error.kind() == clap::error::ErrorKind::DisplayHelp)
 }
 
 /// Every command group, in the order help lists them.
@@ -336,84 +378,122 @@ impl CommandGroup {
 /// and the binary runs a group only when [`command_group`] finds its word here. A group
 /// therefore cannot be reachable and missing from help, or listed and unreachable without a
 /// test failing.
-pub const COMMAND_GROUPS: [CommandGroup; 16] = [
+pub static COMMAND_GROUPS: [CommandGroup; 16] = [
     CommandGroup {
         name: "acp",
+        behind: &[],
         grammar: crate::acp_cmd::command,
+        help: crate::acp_cmd::help,
     },
     CommandGroup {
         name: "attach",
+        behind: &[],
         grammar: crate::attach_cmd::command,
+        help: crate::attach_cmd::help,
     },
     CommandGroup {
         name: "capabilities",
+        behind: &[],
         grammar: crate::capabilities_cmd::command,
+        help: crate::capabilities_cmd::help,
     },
     CommandGroup {
         name: "completions",
+        behind: &[],
         grammar: crate::completions_cmd::command,
+        help: crate::completions_cmd::help,
     },
     CommandGroup {
         name: "config",
+        behind: &[],
         grammar: crate::config_cmd::command,
+        help: crate::config_cmd::help,
     },
     CommandGroup {
         name: "configure",
+        behind: &["--profile", "--provider", "--model"],
         grammar: crate::configure_cmd::command,
+        help: crate::configure_cmd::help,
     },
     CommandGroup {
         name: "doctor",
+        behind: &[],
         grammar: <crate::doctor_cmd::DoctorArgs as CommandFactory>::command,
+        help: crate::doctor_cmd::help,
     },
     CommandGroup {
         name: "fleet",
+        behind: &[],
         grammar: crate::fleet_cmd::command,
+        help: crate::fleet_cmd::help,
     },
     CommandGroup {
         name: "flight",
+        behind: &[],
         grammar: crate::flight::command,
+        help: crate::flight::help,
     },
     CommandGroup {
         name: "herdr",
+        behind: &[],
         grammar: crate::herdr_cmd::command,
+        help: crate::herdr_cmd::help,
     },
     CommandGroup {
         name: "profiles",
+        behind: &[],
         grammar: crate::profiles_cmd::command,
+        help: crate::profiles_cmd::help,
     },
     CommandGroup {
         name: "remote",
+        behind: &[],
         grammar: crate::remote::command,
+        help: crate::remote::help,
     },
     CommandGroup {
         name: "setup",
+        behind: &[],
         grammar: <crate::setup_cmd::SetupArgs as CommandFactory>::command,
+        help: crate::setup_cmd::help,
     },
     CommandGroup {
         name: "update",
+        behind: &[],
         grammar: crate::update_cmd::command,
+        help: crate::update_cmd::help,
     },
     CommandGroup {
         name: "usage",
+        behind: &[],
         grammar: <crate::usage_cmd::UsageArgs as CommandFactory>::command,
+        help: crate::usage_cmd::help,
     },
     CommandGroup {
         name: "workflow",
-        grammar: <crate::workflow::WorkflowArgs as CommandFactory>::command,
+        behind: &[],
+        grammar: crate::workflow::command,
+        help: crate::workflow::help,
     },
 ];
 
-/// The command group a command line runs, if it runs one: the group its first word names, or
-/// `configure` behind the launch options it takes in front of its word.
-pub fn command_group(args: &[String]) -> Option<&'static str> {
-    if crate::configure_cmd::is_command(args) {
-        return Some("configure");
+/// The command group a command line runs, if it runs one. The table decides: a group is run by
+/// its word as the first word, or behind the launch options its row lists.
+pub fn command_group(args: &[String]) -> Option<&'static CommandGroup> {
+    COMMAND_GROUPS.iter().find(|group| group.runs(args))
+}
+
+/// Prints the launch's help when the command line asks for it, and returns the exit code.
+/// `None` when the launch parser reads the line as anything else. Nothing but the parser runs.
+pub fn answer_launch_help(args: &[String]) -> Option<ExitCode> {
+    let parsed =
+        Cli::try_parse_from(std::iter::once("talaria").chain(args.iter().map(String::as_str)));
+    if !is_help(&parsed) {
+        return None;
     }
-    let first = args.first()?;
-    COMMAND_GROUPS
-        .iter()
-        .map(|group| group.name)
-        .find(|name| name == first)
+    parsed
+        .err()
+        .map(|error| ExitCode::from(write_usage(&error)))
 }
 
 /// The whole command line as one tree: the launch options and every command group under them.

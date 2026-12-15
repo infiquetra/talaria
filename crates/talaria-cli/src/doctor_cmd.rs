@@ -43,6 +43,12 @@ pub fn parse(args: &[String]) -> Result<DoctorArgs, clap::Error> {
 }
 
 /// Dispatch before the interactive terminal check.
+/// Prints the help a command line asks for and returns the exit code. `None` when the line
+/// asks for anything else.
+pub fn help(args: &[String]) -> Option<std::process::ExitCode> {
+    crate::args::is_help(&parse(args)).then(|| run(args).into())
+}
+
 pub fn run(args: &[String]) -> u8 {
     let args = match parse(args) {
         Ok(args) => args,

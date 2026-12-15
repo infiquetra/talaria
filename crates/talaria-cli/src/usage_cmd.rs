@@ -146,6 +146,12 @@ pub fn usage_target(args: &UsageArgs, env_home: Option<&str>, hermes: &HermesCon
 
 /// Print the report. The exit code is 0 when a report was printed from at least one source,
 /// 1 when neither source could be read, and 2 for invalid arguments.
+/// Prints the help a command line asks for and returns the exit code. `None` when the line
+/// asks for anything else.
+pub fn help(args: &[String]) -> Option<std::process::ExitCode> {
+    matches!(parse(args), Err(ParseError::Help(_))).then(|| run(args).into())
+}
+
 pub fn run(args: &[String]) -> u8 {
     let args = match parse(args) {
         Ok(args) => args,

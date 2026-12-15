@@ -172,6 +172,16 @@ fn parse_serve_args(rest: &[String]) -> Result<AcpCommand, String> {
     }))
 }
 
+/// Prints the help a command line asks for and returns the exit code. `None` when the line
+/// asks for anything else.
+pub fn help(args: &[String]) -> Option<std::process::ExitCode> {
+    matches!(
+        parse_args(args),
+        Ok(AcpCommand::Help | AcpCommand::AgentsHelp | AcpCommand::ServeHelp)
+    )
+    .then(|| run(args).into())
+}
+
 pub fn run(args: &[String]) -> u8 {
     match parse_args(args) {
         Ok(AcpCommand::Help) => {

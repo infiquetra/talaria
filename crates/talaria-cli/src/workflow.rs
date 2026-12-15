@@ -456,6 +456,40 @@ fn positive_money(text: &str) -> Result<f64, String> {
         .filter(|v| v.is_finite() && *v > 0.0)
         .ok_or_else(|| "expected a finite amount above zero".into())
 }
+/// What a person types after `talaria workflow`, as help, the shell completions and the manual
+/// page show it: the parser's own grammar without the options that `workflow run --detach`
+/// passes to the process it starts. [`parse`] still takes those.
+pub fn command() -> clap::Command {
+    <WorkflowArgs as clap::CommandFactory>::command().mut_subcommands(|command| {
+        if command.get_name() == "run" {
+            typed_run(&command)
+        } else {
+            command
+        }
+    })
+}
+
+/// `workflow run` with its hidden options left out.
+fn typed_run(run: &clap::Command) -> clap::Command {
+    let mut typed = clap::Command::new("run");
+    if let Some(about) = run.get_about() {
+        typed = typed.about(about.clone());
+    }
+    if let Some(about) = run.get_long_about() {
+        typed = typed.long_about(about.clone());
+    }
+    for argument in run.get_arguments() {
+        typed = if argument.is_hide_set() {
+            // The rules of the other options name this one. An empty group answers to the
+            // name, so those rules stay as the parser has them and take nothing.
+            typed.group(clap::ArgGroup::new(argument.get_id().clone()))
+        } else {
+            typed.arg(argument.clone())
+        };
+    }
+    typed
+}
+
 pub fn parse(args: &[String]) -> Result<WorkflowArgs, clap::Error> {
     let input = args
         .strip_prefix(&["talaria".into(), "workflow".into()])
@@ -1916,6 +1950,12 @@ async fn run_command(args: RunArgs) -> u8 {
         if renderer.failed { 1 } else { exit_code(exit) }
     }
 }
+/// Prints the help a command line asks for and returns the exit code. `None` when the line
+/// asks for anything else.
+pub fn help(args: &[String]) -> Option<std::process::ExitCode> {
+    crate::args::is_help(&parse(args)).then(|| entry(args).into())
+}
+
 pub fn entry(args: &[String]) -> u8 {
     let args = match parse(args) {
         Ok(args) => args,

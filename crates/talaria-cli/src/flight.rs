@@ -1300,6 +1300,12 @@ fn execute(cli: Flight) -> Result<ExitCode, FlightCmdError> {
     Ok(ExitCode::SUCCESS)
 }
 
+/// Prints the help a command line asks for and returns the exit code. `None` when the line
+/// asks for anything else.
+pub fn help(args: &[String]) -> Option<ExitCode> {
+    crate::args::is_help(&Flight::try_parse_from(args)).then(|| run(args))
+}
+
 pub fn run(args: &[String]) -> ExitCode {
     let cli = match Flight::try_parse_from(args) {
         Ok(cli) => cli,

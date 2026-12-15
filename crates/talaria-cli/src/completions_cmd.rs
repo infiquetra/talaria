@@ -60,12 +60,22 @@ fn visible(word: &str) -> String {
         .collect()
 }
 
-/// Run the arguments after the program name, including `completions` itself.
-pub fn run(args: &[String]) -> u8 {
-    let options = match Options::try_parse_from(
+fn parse(args: &[String]) -> Result<Options, clap::Error> {
+    Options::try_parse_from(
         std::iter::once("talaria completions".to_owned())
             .chain(args.iter().skip(1).map(|word| visible(word))),
-    ) {
+    )
+}
+
+/// Prints the help a command line asks for and returns the exit code. `None` when the line
+/// asks for anything else.
+pub fn help(args: &[String]) -> Option<std::process::ExitCode> {
+    crate::args::is_help(&parse(args)).then(|| run(args).into())
+}
+
+/// Run the arguments after the program name, including `completions` itself.
+pub fn run(args: &[String]) -> u8 {
+    let options = match parse(args) {
         Ok(options) => options,
         Err(error) => {
             if error.kind() == clap::error::ErrorKind::DisplayHelp {
@@ -96,12 +106,123 @@ pub fn run(args: &[String]) -> u8 {
     }
 }
 
+/// The tree the completion scripts are generated from: [`crate::args::command_tree`] without
+/// the prompt.
+///
+/// A shell completes options and command words, never a prompt. With the prompt in the tree,
+/// the scripts take the word after `talaria` for it and look for the command group one word
+/// later, so nothing under a group completes.
+pub fn completion_tree() -> clap::Command {
+    let mut whole = crate::args::command_tree();
+    whole.build();
+    clap::Command::new("talaria")
+        .version(env!("CARGO_PKG_VERSION"))
+        // `talaria help` is a prompt, and the groups already hold their own help commands.
+        .disable_help_subcommand(true)
+        // The built tree's own `--help` and `--version` are among the options copied below.
+        .disable_help_flag(true)
+        .disable_version_flag(true)
+        .args(
+            whole
+                .get_arguments()
+                .filter(|argument| !argument.is_positional())
+                .cloned(),
+        )
+        .subcommands(whole.get_subcommands().cloned())
+}
+
 /// The completion script for one shell, for the whole command tree.
 fn script(shell: Shell) -> Vec<u8> {
-    let mut tree = crate::args::command_tree();
+    let mut tree = completion_tree();
     let mut text = Vec::new();
     clap_complete::generate(shell, &mut tree, "talaria", &mut text);
-    text
+    match shell {
+        Shell::Bash => bash_by_the_table(&String::from_utf8_lossy(&text)).into_bytes(),
+        _ => text,
+    }
+}
+
+/// Where the bash script declares the name of the command it has walked to.
+const BASH_STATE: &str = "    cmd=\"\"\n";
+/// Where the bash script reads one word of the command line and looks for a command in it.
+const BASH_WORD: &str = "        case \"${cmd},${i}\" in\n";
+
+/// The bash script, taught which word of a command line runs a command group.
+///
+/// The generated script takes the first word anywhere on the line that names a group, so it
+/// reads an option's value or a prompt word as a command. The binary runs a group only by the
+/// rule in the command table, and the lines added here apply that rule: a group's word comes
+/// first, or behind the launch options its row lists.
+fn bash_by_the_table(script: &str) -> String {
+    // The launch options a group's word may follow, and the groups that may follow them. The
+    // rule below is exact while every such group takes the same options, as the one does.
+    let behind: Vec<&str> = crate::args::COMMAND_GROUPS
+        .iter()
+        .flat_map(|group| group.behind.iter().copied())
+        .fold(Vec::new(), |mut seen, option| {
+            if !seen.contains(&option) {
+                seen.push(option);
+            }
+            seen
+        });
+    let following: Vec<&str> = crate::args::COMMAND_GROUPS
+        .iter()
+        .filter(|group| !group.behind.is_empty())
+        .map(|group| group.name)
+        .collect();
+    if behind.is_empty()
+        || script.matches(BASH_STATE).count() != 1
+        || script.matches(BASH_WORD).count() != 1
+    {
+        return script.to_owned();
+    }
+    let options = behind.join("|");
+    let assigned = behind
+        .iter()
+        .map(|option| format!("{option}=*"))
+        .collect::<Vec<_>>()
+        .join("|");
+    let following = following.join("|");
+    let rule = format!(
+        r#"        if [[ "${{cmd}}" == "talaria" ]]; then
+            case "${{lead}}" in
+                value)
+                    lead="options"
+                    continue
+                    ;;
+                prompt)
+                    continue
+                    ;;
+            esac
+            case "${{i}}" in
+                {options})
+                    lead="value"
+                    continue
+                    ;;
+                {assigned})
+                    lead="options"
+                    continue
+                    ;;
+                {following})
+                    lead="prompt"
+                    ;;
+                *)
+                    if [[ "${{lead}}" != "first" ]]; then
+                        lead="prompt"
+                        continue
+                    fi
+                    lead="prompt"
+                    ;;
+            esac
+        fi
+"#
+    );
+    script
+        .replace(
+            BASH_STATE,
+            &format!("{BASH_STATE}    local lead=\"first\"\n"),
+        )
+        .replace(BASH_WORD, &format!("{rule}{BASH_WORD}"))
 }
 
 /// The `talaria(1)` manual page: the launch options, then every command group.

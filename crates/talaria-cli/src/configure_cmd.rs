@@ -26,24 +26,16 @@ use talaria_core::{
 
 const PLAN_FORMAT: &str = "talaria.configure-plan.v1";
 
+/// True when the command line runs `configure`. The command table decides: the word comes
+/// first, or behind the launch options its row lists.
 pub fn is_command(args: &[String]) -> bool {
-    let mut args = args.iter();
-    while let Some(arg) = args.next() {
-        match arg.as_str() {
-            "configure" => return true,
-            "--profile" | "--provider" | "--model" => {
-                if args.next().is_none() {
-                    return false;
-                }
-            }
-            value
-                if ["--profile=", "--provider=", "--model="]
-                    .iter()
-                    .any(|prefix| value.starts_with(prefix)) => {}
-            _ => return false,
-        }
-    }
-    false
+    crate::args::command_group(args).is_some_and(|group| group.name == "configure")
+}
+
+/// Prints the help a command line asks for and returns the exit code. `None` when the line
+/// asks for anything else.
+pub fn help(args: &[String]) -> Option<ExitCode> {
+    asks_for_help(args).then(|| run(args))
 }
 
 /// What `talaria configure` takes after its word, as help, the shell completions and the

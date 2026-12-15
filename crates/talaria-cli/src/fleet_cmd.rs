@@ -116,6 +116,12 @@ pub fn parse(args: &[String]) -> Result<FleetArgs, clap::Error> {
 }
 
 /// Run `talaria fleet ...` and return the exit code.
+/// Prints the help a command line asks for and returns the exit code. `None` when the line
+/// asks for anything else.
+pub fn help(args: &[String]) -> Option<std::process::ExitCode> {
+    crate::args::is_help(&parse(args)).then(|| run(args).into())
+}
+
 pub fn run(args: &[String]) -> u8 {
     // The local offset can be read only while the process has one thread.
     let offset = time::UtcOffset::current_local_offset()

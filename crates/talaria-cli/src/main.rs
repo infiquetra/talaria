@@ -32,8 +32,15 @@ fn main() -> ExitCode {
         }
         true
     });
-    // A command group runs only by the name the command table gives it.
-    let group = talaria_cli::args::command_group(&args);
+    // A command group runs only when the command table says the command line runs it.
+    let found = talaria_cli::args::command_group(&args);
+    // Help is answered first, by the parser that would read the line: before the settings file
+    // is read, before a recording could start and, for `update`, before Talaria looks at how
+    // it was started.
+    if let Some(exit) = help(found, &args) {
+        return exit;
+    }
+    let group = found.map(|group| group.name);
     // Completions and the manual page come from the command table alone: no settings file,
     // no recording and no gateway.
     if group == Some("completions") {
@@ -63,6 +70,29 @@ fn main() -> ExitCode {
     exit
 }
 
+/// True when the replay harness reads this command line: `--bench-replay` is on it, and the
+/// line runs none of the groups that `main` and [`dispatch`] reach ahead of the harness.
+fn replay_takes(group: Option<&str>, args: &[String]) -> bool {
+    args.iter().any(|arg| arg == "--bench-replay")
+        && !matches!(
+            group,
+            Some("completions" | "update" | "flight" | "config" | "setup" | "remote" | "acp")
+        )
+}
+
+/// Prints the help a command line asks for and returns the exit code. `None` when the line
+/// asks for anything else, which the rest of `main` then runs as before.
+fn help(group: Option<&talaria_cli::args::CommandGroup>, args: &[String]) -> Option<ExitCode> {
+    // The harness takes the command line whole and has no help, so its refusal stands.
+    if replay_takes(group.map(|group| group.name), args) {
+        return None;
+    }
+    match group {
+        Some(group) => group.answer_help(args),
+        None => talaria_cli::args::answer_launch_help(args),
+    }
+}
+
 fn apply_hermes(hermes: &talaria_app::config::HermesConfig) {
     hermes_client::discovery::configure_hermes(hermes_client::discovery::ConfiguredHermes {
         binary: hermes.binary.clone(),
@@ -82,7 +112,7 @@ fn dispatch(
     if group == Some("acp") {
         return ExitCode::from(talaria_cli::acp_cmd::run(&args));
     }
-    if args.iter().any(|arg| arg == "--bench-replay") {
+    if replay_takes(group, &args) {
         match bench_replay::parse_args(&args) {
             Ok(Some(parsed)) => return bench_replay::run(parsed),
             Ok(None) => {}
@@ -109,10 +139,6 @@ fn dispatch(
         return ExitCode::from(talaria_cli::doctor_cmd::run(&args));
     }
     if group == Some("capabilities") {
-        if talaria_cli::capabilities_cmd::asks_for_help(&args) {
-            print!("{}", talaria_cli::capabilities_cmd::help());
-            return ExitCode::SUCCESS;
-        }
         let parsed = match talaria_cli::capabilities_cmd::parse(&args) {
             Ok(parsed) => parsed,
             Err(error) => {

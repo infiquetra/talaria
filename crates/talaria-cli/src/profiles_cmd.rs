@@ -176,6 +176,12 @@ pub fn render_json(rows: &[ProfileRow], warnings: &[String]) -> String {
 }
 
 /// Run the read-only command without creating a session or ensuring a gateway.
+/// Prints the help a command line asks for and returns the exit code. `None` when the line
+/// asks for anything else.
+pub fn help(args: &[String]) -> Option<ExitCode> {
+    crate::args::is_help(&parse_with_profile(args)).then(|| run(args))
+}
+
 pub fn run(args: &[String]) -> ExitCode {
     let (args, profile) = match parse_with_profile(args) {
         Ok(value) => value,

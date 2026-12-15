@@ -78,10 +78,20 @@ fn launch(key: RowKey, folder: PathBuf, record: Option<PathBuf>, no_ensure: bool
 }
 
 /// Run the arguments after the program name, including `attach` itself.
-pub fn run(args: &[String]) -> ExitCode {
-    let options = match Options::try_parse_from(
+fn parse(args: &[String]) -> Result<Options, clap::Error> {
+    Options::try_parse_from(
         std::iter::once("talaria attach".to_owned()).chain(args.iter().skip(1).cloned()),
-    ) {
+    )
+}
+
+/// Prints the help a command line asks for and returns the exit code. `None` when the line
+/// asks for anything else.
+pub fn help(args: &[String]) -> Option<ExitCode> {
+    crate::args::is_help(&parse(args)).then(|| run(args))
+}
+
+pub fn run(args: &[String]) -> ExitCode {
+    let options = match parse(args) {
         Ok(options) => options,
         Err(error) => {
             if error.kind() == clap::error::ErrorKind::DisplayHelp {

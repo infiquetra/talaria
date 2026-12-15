@@ -16,10 +16,19 @@ pub fn command() -> Command {
         .color(ColorChoice::Never)
 }
 
+/// True for the one command line `talaria herdr` still answers: its word and a help flag.
+fn asks_for_help(args: &[String]) -> bool {
+    matches!(args, [_, flag] if matches!(flag.as_str(), "--help" | "-h"))
+}
+
+/// Prints the help a command line asks for and returns the exit code. `None` when the line
+/// asks for anything else.
+pub fn help(args: &[String]) -> Option<std::process::ExitCode> {
+    asks_for_help(args).then(|| run(args).into())
+}
+
 pub fn run(args: &[String]) -> u8 {
-    if let [_, flag] = args
-        && matches!(flag.as_str(), "--help" | "-h")
-    {
+    if asks_for_help(args) {
         print!("{}", crate::args::rendered_help(command(), &[]));
         return 0;
     }

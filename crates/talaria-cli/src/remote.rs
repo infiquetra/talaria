@@ -1239,10 +1239,20 @@ async fn execute(action: Action, home: &Path) -> Result<(), String> {
     }
     Ok(())
 }
-pub fn run(args: &[String]) -> u8 {
-    let parsed = match Arguments::try_parse_from(
+fn parse(args: &[String]) -> Result<Arguments, clap::Error> {
+    Arguments::try_parse_from(
         std::iter::once("talaria remote".to_owned()).chain(args.iter().skip(1).cloned()),
-    ) {
+    )
+}
+
+/// Prints the help a command line asks for and returns the exit code. `None` when the line
+/// asks for anything else.
+pub fn help(args: &[String]) -> Option<std::process::ExitCode> {
+    crate::args::is_help(&parse(args)).then(|| run(args).into())
+}
+
+pub fn run(args: &[String]) -> u8 {
+    let parsed = match parse(args) {
         Ok(a) => a,
         Err(e) => {
             let code = if e.use_stderr() { 2 } else { 0 };

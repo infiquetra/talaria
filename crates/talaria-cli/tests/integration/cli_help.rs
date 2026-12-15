@@ -119,23 +119,88 @@ fn the_command_table_names_the_sixteen_groups() {
     assert_eq!(names, GROUPS);
 }
 
+/// The name of the group a command line runs, as the table finds it.
+fn group_of(args: &[&str]) -> Option<&'static str> {
+    talaria_cli::args::command_group(&words(args)).map(|group| group.name)
+}
+
 #[test]
 fn only_a_leading_word_selects_a_group() {
-    use talaria_cli::args::command_group;
-    assert_eq!(command_group(&[]), None);
+    assert_eq!(group_of(&[]), None);
     for group in GROUPS {
-        assert_eq!(command_group(&words(&[group])), Some(group));
-        assert_eq!(command_group(&words(&[group, "--json"])), Some(group));
+        assert_eq!(group_of(&[group]), Some(group));
+        assert_eq!(group_of(&[group, "--json"]), Some(group));
         // After `--`, and anywhere but first, the word is a prompt.
-        assert_eq!(command_group(&words(&["--", group])), None);
-        assert_eq!(command_group(&words(&["-p", group])), None);
-        assert_eq!(command_group(&words(&[&group.to_uppercase()])), None);
+        assert_eq!(group_of(&["--", group]), None);
+        assert_eq!(group_of(&["-p", group]), None);
+        assert_eq!(group_of(&[&group.to_uppercase()]), None);
         let sentence = format!("{group} of tokens");
-        assert_eq!(command_group(&words(&[&sentence])), None);
+        assert_eq!(group_of(&[&sentence]), None);
     }
     // No word outside the table runs a group, `help` included.
     for word in ["help", "panes", "completion", "man"] {
-        assert_eq!(command_group(&words(&[word])), None);
+        assert_eq!(group_of(&[word]), None);
+    }
+}
+
+#[test]
+fn the_table_alone_decides_which_group_a_command_line_runs() {
+    use talaria_cli::args::command_group;
+    // What comes back is the table's own row, for the bare word and behind launch options.
+    let row = |name: &str| {
+        COMMAND_GROUPS
+            .iter()
+            .find(|group| group.name == name)
+            .expect("the group is in the table")
+    };
+    for group in GROUPS {
+        let found = command_group(&words(&[group])).expect("a group");
+        assert!(std::ptr::eq(found, row(group)), "{group}");
+    }
+    for line in [
+        &["--profile", "work", "configure", "--dry-run", "x"][..],
+        &["--provider=example", "--model", "m", "configure"],
+        &[
+            "--model=m",
+            "--provider",
+            "example",
+            "--profile=work",
+            "configure",
+        ],
+    ] {
+        let found = command_group(&words(line)).expect("configure");
+        assert!(std::ptr::eq(found, row("configure")), "{line:?}");
+        assert!(
+            talaria_cli::configure_cmd::is_command(&words(line)),
+            "{line:?}"
+        );
+    }
+    // The launch options a group may follow are the ones its row lists, and nothing else.
+    assert_eq!(
+        row("configure").behind,
+        ["--profile", "--provider", "--model"]
+    );
+    for group in COMMAND_GROUPS
+        .iter()
+        .filter(|group| group.name != "configure")
+    {
+        assert!(group.behind.is_empty(), "{}", group.name);
+        assert_eq!(group_of(&["--profile", "work", group.name]), None);
+    }
+    for line in [
+        // An option's value is a value, even when it spells the word.
+        &["--profile", "configure"][..],
+        // Only the row's options may stand in front.
+        &["--effort", "high", "configure"],
+        &["--no-ensure", "configure"],
+        &["--profile", "work", "fix", "configure"],
+        &["--", "configure"],
+    ] {
+        assert_eq!(group_of(line), None, "{line:?}");
+        assert!(
+            !talaria_cli::configure_cmd::is_command(&words(line)),
+            "{line:?}"
+        );
     }
 }
 
@@ -429,7 +494,9 @@ fn capabilities_help_shows_the_order_its_parser_takes() {
     let home = tempfile::tempdir().expect("home");
     let help = stdout(&talaria(home.path(), &["capabilities", "--help"]));
     assert!(
-        help.contains("\nUsage: talaria capabilities <LIST> [--json] [--profile <name>]\n"),
+        help.contains(
+            "\nUsage: talaria capabilities <skills|toolsets|plugins> [--json] [--profile <name>]\n"
+        ),
         "{help}"
     );
     let usage_error = talaria_cli::capabilities_cmd::usage_error;
@@ -469,7 +536,10 @@ fn hand_parsed_groups_take_the_launch_options_configure_advertises() {
         ],
     ] {
         let line = words(line);
-        assert_eq!(talaria_cli::args::command_group(&line), Some("configure"));
+        assert_eq!(
+            talaria_cli::args::command_group(&line).map(|group| group.name),
+            Some("configure")
+        );
         assert_eq!(talaria_cli::configure_cmd::usage_error(&line), None);
     }
 }
@@ -579,6 +649,247 @@ fn the_launch_parser_takes_no_command_groups() {
     );
 }
 
+/// Run the binary under another name, with nothing on the search path.
+#[cfg(unix)]
+fn talaria_named(home: &Path, name: &str, args: &[&str]) -> Output {
+    use std::os::unix::process::CommandExt;
+    let mut command = Command::new(env!("CARGO_BIN_EXE_talaria"));
+    command
+        .arg0(name)
+        .args(args)
+        .env_clear()
+        .env("PATH", "")
+        .env("HOME", home)
+        .current_dir(home)
+        .stdin(Stdio::null());
+    if let Some(profile) = crate::support::coverage_profile() {
+        command.env("LLVM_PROFILE_FILE", profile);
+    }
+    command.output().expect("talaria runs")
+}
+
+/// Every command line in the tree that asks for help: the launch's two flags, then each
+/// command's flags and help commands.
+fn every_help_request() -> Vec<Vec<String>> {
+    let mut requests = vec![words(&["--help"]), words(&["-h"])];
+    help_requests(&built_tree(), &[], &mut requests);
+    // `configure` also runs behind the launch options it takes in front of its word.
+    requests.push(words(&["--profile", "work", "configure", "--help"]));
+    requests
+}
+
+#[cfg(unix)]
+#[test]
+fn help_opens_no_settings_file() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Barrier};
+    use std::time::{Duration, Instant};
+
+    let home = tempfile::tempdir().expect("home");
+    let folder = home.path().join(".talaria");
+    std::fs::create_dir(&folder).expect("settings folder");
+    // A named pipe where the settings file goes. Opening a pipe to write waits until some
+    // process opens it to read, so the thread below ends only once the settings were opened.
+    let settings = folder.join("config.toml");
+    let made = Command::new("mkfifo")
+        .arg(&settings)
+        .status()
+        .expect("mkfifo runs");
+    assert!(made.success(), "mkfifo failed");
+    let opened = Arc::new(AtomicBool::new(false));
+    let ready = Arc::new(Barrier::new(2));
+    let watcher = std::thread::spawn({
+        let (opened, ready, settings) = (opened.clone(), ready.clone(), settings.clone());
+        move || {
+            ready.wait();
+            let _pipe = std::fs::OpenOptions::new().write(true).open(settings);
+            opened.store(true, Ordering::SeqCst);
+        }
+    });
+    ready.wait();
+    // The thread is one call from waiting on the pipe. Give it time to get there.
+    std::thread::sleep(Duration::from_millis(200));
+
+    for request in every_help_request() {
+        let args: Vec<&str> = request.iter().map(String::as_str).collect();
+        let output = talaria(home.path(), &args);
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "talaria {}: {}",
+            request.join(" "),
+            stderr(&output)
+        );
+        assert!(
+            !opened.load(Ordering::SeqCst),
+            "talaria {} opened the settings file",
+            request.join(" ")
+        );
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(
+        !opened.load(Ordering::SeqCst),
+        "a help request opened the settings file"
+    );
+
+    // The same pipe catches a command that does read its settings, so the loop above could
+    // have failed.
+    let _ = talaria(home.path(), &["config", "check"]);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !opened.load(Ordering::SeqCst) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(
+        opened.load(Ordering::SeqCst),
+        "talaria config check did not open the settings file, so the pipe catches nothing"
+    );
+    watcher.join().expect("the watching thread ends");
+}
+
+#[test]
+fn help_is_the_same_whatever_the_settings_say() {
+    const REMOTE: &str = "office-gateway-7f3a";
+    const UNREADABLE: &str = "a settings file that cannot be read";
+    let plain = tempfile::tempdir().expect("home");
+    let homes: Vec<(&str, tempfile::TempDir)> = [
+        (
+            "a saved default remote",
+            format!("[hermes]\ndefault_remote = '{REMOTE}'\n"),
+        ),
+        (
+            "a settings file that does not parse",
+            "[hermes\n".to_owned(),
+        ),
+        (UNREADABLE, "[hermes]\n".to_owned()),
+    ]
+    .into_iter()
+    .map(|(what, settings)| {
+        let home = tempfile::tempdir().expect("home");
+        let folder = home.path().join(".talaria");
+        std::fs::create_dir(&folder).expect("settings folder");
+        let file = folder.join("config.toml");
+        std::fs::write(&file, settings).expect("settings");
+        #[cfg(unix)]
+        if what == UNREADABLE {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000))
+                .expect("permissions");
+        }
+        (what, home)
+    })
+    .collect();
+
+    // The saved remote is in force: a command that needs a local gateway is refused by name.
+    let refused = talaria(homes[0].1.path(), &["workflow", "list"]);
+    assert_eq!(refused.status.code(), Some(2), "{}", stderr(&refused));
+    assert!(stderr(&refused).contains(REMOTE), "{}", stderr(&refused));
+
+    for request in every_help_request() {
+        let args: Vec<&str> = request.iter().map(String::as_str).collect();
+        let expected = talaria(plain.path(), &args);
+        assert_eq!(
+            expected.status.code(),
+            Some(0),
+            "talaria {}",
+            request.join(" ")
+        );
+        for (what, home) in &homes {
+            let output = talaria(home.path(), &args);
+            assert_eq!(
+                output.status.code(),
+                Some(0),
+                "talaria {} with {what}: {}",
+                request.join(" "),
+                stderr(&output)
+            );
+            assert_eq!(
+                stderr(&output),
+                "",
+                "talaria {} with {what}",
+                request.join(" ")
+            );
+            assert_eq!(
+                stdout(&output),
+                stdout(&expected),
+                "talaria {} with {what}",
+                request.join(" ")
+            );
+            assert!(
+                !stdout(&output).contains(REMOTE),
+                "talaria {} names the saved remote",
+                request.join(" ")
+            );
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn update_help_does_not_look_at_how_talaria_was_started() {
+    const REFUSAL: &str = "talaria update: Cannot safely replace this executable.\n";
+    let home = tempfile::tempdir().expect("home");
+    // Started under a name that is not on the search path, Talaria cannot tell which file to
+    // replace. Help replaces nothing.
+    for flag in ["--help", "-h"] {
+        let output = talaria_named(home.path(), "talaria-elsewhere", &["update", flag]);
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "update {flag}: {}",
+            stderr(&output)
+        );
+        assert!(
+            stdout(&output).contains("Usage: talaria update"),
+            "update {flag}: {}",
+            stdout(&output)
+        );
+        assert_eq!(stderr(&output), "", "update {flag}");
+    }
+    // Everything else is still refused before its options are read, as it was.
+    for args in [&["update", "--check"][..], &["update", "--no-such-option"]] {
+        let output = talaria_named(home.path(), "talaria-elsewhere", args);
+        assert_eq!(output.status.code(), Some(1), "talaria {}", args.join(" "));
+        assert!(
+            stderr(&output).starts_with(REFUSAL),
+            "talaria {}: {}",
+            args.join(" "),
+            stderr(&output)
+        );
+    }
+}
+
+#[test]
+fn words_that_only_look_like_help_are_refused_as_before() {
+    let home = tempfile::tempdir().expect("home");
+    // After `--` the word is a prompt, not a request for help.
+    let prompt = talaria(home.path(), &["--", "--help"]);
+    assert_eq!(prompt.status.code(), Some(2), "{}", stdout(&prompt));
+    assert_eq!(stdout(&prompt), "");
+    assert!(
+        stderr(&prompt).contains("a prompt on the command line only works with -p"),
+        "{}",
+        stderr(&prompt)
+    );
+    // The replay harness reads the whole command line ahead of the launch and of these groups,
+    // and it has no help.
+    for args in [
+        &["--bench-replay", "session.jsonl", "--help"][..],
+        &["workflow", "--bench-replay", "session.jsonl", "--help"],
+    ] {
+        let output = talaria(home.path(), args);
+        assert_eq!(output.status.code(), Some(2), "talaria {}", args.join(" "));
+        assert_eq!(
+            stderr(&output),
+            "talaria: replay option needs a value\n",
+            "talaria {}",
+            args.join(" ")
+        );
+    }
+    // A group refuses an unknown option ahead of `--help`, as its parser always did.
+    let unknown = talaria(home.path(), &["remote", "--no-such-option", "--help"]);
+    assert_eq!(unknown.status.code(), Some(2), "{}", stdout(&unknown));
+}
+
 /// A file's worth of standard output from `talaria completions <what>`, exit 0 required.
 fn completions(home: &Path, what: &str) -> String {
     let output = talaria(home, &["completions", what]);
@@ -624,7 +935,7 @@ fn completions_print_a_script_for_bash_zsh_and_fish_and_exit_0() {
     assert!(zsh.starts_with("#compdef talaria\n"), "not a zsh script");
     let fish = completions(home.path(), "fish");
     assert!(fish.contains("complete -c talaria"), "not a fish script");
-    for group in COMMAND_GROUPS {
+    for group in &COMMAND_GROUPS {
         let about = group.command().get_about().map(ToString::to_string);
         let about = about.unwrap_or_default();
         let name = group.name;
@@ -1008,4 +1319,381 @@ fn the_scripts_and_the_page_pass_the_checkers_this_machine_has() {
     }
     // bash is on every machine the tests run on.
     assert!(checked.contains(&"bash"), "checked only {checked:?}");
+}
+
+/// Drives a real zsh: starts one on a terminal of its own, loads the completion function from
+/// a folder, types a command line and a Tab, and prints each word zsh would offer on its own
+/// line. It prints `NO-PTY` when this machine gives it no terminal.
+const ZSH_OFFERS: &str = r#"
+zmodload zsh/zpty zsh/zselect 2>/dev/null || { print -r -- 'NO-PTY'; exit 0 }
+typeset -F SECONDS
+local functions_dir=$1 line=$2 answer
+zpty z zsh -f -i 2>/dev/null || { print -r -- 'NO-PTY'; exit 0 }
+
+# One piece of the inner shell's output, or status 1 when none comes in ten seconds.
+next () {
+    local -F deadline=$(( SECONDS + 10 ))
+    until zpty -r -t z answer; do
+        (( SECONDS > deadline )) && return 1
+        zselect -t 1
+    done
+    return 0
+}
+
+() {
+    zpty -w z "source $1"
+    repeat 50; do
+        next || break
+        [[ $answer == ok* ]] && return 0
+    done
+    print -r -- 'NO-SETUP'
+    exit 4
+} =(<<SETUP
+PROMPT=
+fpath=($functions_dir \$fpath)
+autoload -Uz compinit
+compinit -u -D
+bindkey '^M' undefined
+bindkey '^J' undefined
+bindkey '^I' complete-word
+null-line () { print -r -- \$'\\0' }
+compprefuncs=( null-line )
+comppostfuncs=( null-line exit )
+zstyle ':completion:*' list-grouped false
+zstyle ':completion:*' insert-tab false
+compadd () {
+    if [[ \${@[1,(i)(-|--)]} == *-(O|A|D)\\ * ]]; then
+        builtin compadd "\$@"
+        return \$?
+    fi
+    typeset -a __hits
+    builtin compadd -A __hits "\$@"
+    local hit
+    for hit in \$__hits; do print -r -- "\$hit"; done
+}
+print -r -- ok
+SETUP
+)
+zpty -w -n z "$line"$'\t'
+integer inside=0
+while next; do
+    answer=${answer%$'\n'}
+    answer=${answer%$'\r'}
+    if [[ $answer == *$'\0' ]]; then
+        (( inside++ )) && break
+        continue
+    fi
+    (( inside )) && print -r -- "$answer"
+done
+zpty -d z 2>/dev/null
+exit 0
+"#;
+
+/// The words zsh offers when Tab is pressed at the end of `line`. `None` when this machine
+/// cannot give zsh a terminal to run on.
+fn zsh_offers(zsh: &Path, folder: &Path, line: &str) -> Option<Vec<String>> {
+    let driver = folder.join("offers.zsh");
+    std::fs::write(&driver, ZSH_OFFERS).expect("driver");
+    let output = Command::new(zsh)
+        .arg("-f")
+        .arg(&driver)
+        .arg(folder)
+        .arg(line)
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("HOME", folder)
+        .env("TERM", "dumb")
+        .current_dir(folder)
+        .stdin(Stdio::null())
+        .output()
+        .expect("zsh runs");
+    let offered: Vec<String> = stdout(&output)
+        .lines()
+        .map(|word| word.trim().to_owned())
+        .filter(|word| !word.is_empty())
+        .collect();
+    assert!(
+        output.status.success() && !offered.iter().any(|word| word == "NO-SETUP"),
+        "zsh did not load the completion function: {offered:?} {}",
+        stderr(&output)
+    );
+    (!offered.iter().any(|word| word == "NO-PTY")).then_some(offered)
+}
+
+#[test]
+fn zsh_completes_the_words_under_a_command_group() {
+    let Some(zsh) = installed("zsh") else {
+        return;
+    };
+    let home = tempfile::tempdir().expect("home");
+    std::fs::write(
+        home.path().join("_talaria"),
+        completions(home.path(), "zsh"),
+    )
+    .expect("script");
+    // Each line is typed, then Tab: the word that must be offered, and one that must not be.
+    for (line, wanted, unwanted) in [
+        ("talaria wor", "workflow", "run"),
+        ("talaria workflow ru", "run", "workflow"),
+        ("talaria workflow run --det", "--detach", "--days"),
+        ("talaria usage --da", "--days", "--detach"),
+        ("talaria completions ba", "bash", "zsh"),
+        ("talaria remote lo", "login", "list"),
+        (
+            "talaria --profile work configure --dry",
+            "--dry-run",
+            "--days",
+        ),
+    ] {
+        let Some(offered) = zsh_offers(&zsh, home.path(), line) else {
+            eprintln!("zsh has no terminal here: its completion was not run");
+            return;
+        };
+        assert!(
+            offered.iter().any(|word| word == wanted),
+            "{line:?} then Tab offers no {wanted}: {offered:?}"
+        );
+        assert!(
+            !offered.iter().any(|word| word == unwanted),
+            "{line:?} then Tab offers {unwanted}: {offered:?}"
+        );
+    }
+}
+
+/// The long names of the options under `command` that its help hides.
+fn hidden_options(command: &Grammar, names: &mut Vec<String>) {
+    for argument in command.get_arguments() {
+        if let (true, Some(long)) = (argument.is_hide_set(), argument.get_long()) {
+            names.push(format!("--{long}"));
+        }
+    }
+    for subcommand in command.get_subcommands() {
+        hidden_options(subcommand, names);
+    }
+}
+
+#[test]
+fn no_script_offers_an_option_help_hides() {
+    use clap::CommandFactory;
+    // The options a parser hides from its help are the ones a program passes to itself.
+    let parser = talaria_cli::workflow::WorkflowArgs::command();
+    let mut names = Vec::new();
+    hidden_options(&parser, &mut names);
+    names.sort();
+    assert_eq!(
+        names,
+        ["--foreground-child", "--record-append", "--run-dir"],
+        "the options the workflow parser hides"
+    );
+    let home = tempfile::tempdir().expect("home");
+    for what in ["bash", "zsh", "fish", "man"] {
+        let text = completions(home.path(), what);
+        for name in &names {
+            let bare = name.trim_start_matches('-');
+            assert!(!text.contains(bare), "completions {what} names {name}");
+        }
+    }
+    // The parser still takes them: the process that `--detach` starts is given all three.
+    let line = words(&[
+        "workflow",
+        "run",
+        "--foreground-child",
+        "--run-dir",
+        "runs/one",
+        "--record",
+        "frames.jsonl",
+        "--record-append",
+    ]);
+    assert!(talaria_cli::workflow::parse(&line).is_ok());
+}
+
+#[test]
+fn the_command_tree_holds_nothing_a_parser_hides() {
+    // Help, the scripts and the manual page are made from this tree, and a script offers
+    // every option it finds there. A parser that hides one leaves it out of what it gives the
+    // table, as `workflow` does.
+    let mut names = Vec::new();
+    hidden_options(&built_tree(), &mut names);
+    assert_eq!(names, [""; 0]);
+    fn hidden_commands(command: &Grammar, path: &str, found: &mut Vec<String>) {
+        for subcommand in command.get_subcommands() {
+            let below = format!("{path} {}", subcommand.get_name());
+            if subcommand.is_hide_set() {
+                found.push(below.clone());
+            }
+            hidden_commands(subcommand, &below, found);
+        }
+    }
+    let mut commands = Vec::new();
+    hidden_commands(&built_tree(), "talaria", &mut commands);
+    assert_eq!(commands, [""; 0]);
+}
+
+#[test]
+fn workflow_gives_the_table_its_parser_without_the_hidden_options() {
+    use clap::CommandFactory;
+    // One row per option or argument: what a script or a help page is made from.
+    fn rows(command: &Grammar, path: &str, found: &mut Vec<String>) {
+        found.push(format!(
+            "{path}: {}",
+            command
+                .get_about()
+                .map(ToString::to_string)
+                .unwrap_or_default()
+        ));
+        for argument in command.get_arguments().filter(|a| !a.is_hide_set()) {
+            found.push(format!(
+                "{path} {} long={:?} short={:?} values={:?} action={:?} required={} help={}",
+                argument.get_id(),
+                argument.get_long(),
+                argument.get_short(),
+                argument
+                    .get_possible_values()
+                    .iter()
+                    .map(|value| value.get_name().to_owned())
+                    .collect::<Vec<_>>(),
+                argument.get_action(),
+                argument.is_required_set(),
+                argument
+                    .get_help()
+                    .map(ToString::to_string)
+                    .unwrap_or_default(),
+            ));
+        }
+        for subcommand in command.get_subcommands() {
+            rows(
+                subcommand,
+                &format!("{path} {}", subcommand.get_name()),
+                found,
+            );
+        }
+    }
+    let built = |mut command: Grammar| {
+        command.build();
+        command
+    };
+    let (mut parser, mut table) = (Vec::new(), Vec::new());
+    rows(
+        &built(talaria_cli::workflow::WorkflowArgs::command()),
+        "workflow",
+        &mut parser,
+    );
+    rows(
+        &built(talaria_cli::workflow::command()),
+        "workflow",
+        &mut table,
+    );
+    assert!(parser.len() > 100, "{} rows", parser.len());
+    assert_eq!(table, parser);
+}
+
+#[test]
+fn the_scripts_are_made_from_a_tree_without_the_prompt() {
+    let completion = talaria_cli::completions_cmd::completion_tree();
+    let whole = built_tree();
+    // Nothing takes the place of the command word.
+    assert_eq!(completion.get_positionals().count(), 0);
+    assert_eq!(
+        whole.get_positionals().count(),
+        1,
+        "the launch has one prompt"
+    );
+    // Every launch option and every group is still there, in the same order.
+    let options = |command: &Grammar| -> Vec<String> {
+        command
+            .get_arguments()
+            .filter(|argument| !argument.is_positional())
+            .map(|argument| argument.get_id().to_string())
+            .collect()
+    };
+    assert_eq!(options(&completion), options(&whole));
+    let groups: Vec<&str> = completion
+        .get_subcommands()
+        .map(Grammar::get_name)
+        .collect();
+    assert_eq!(groups, GROUPS);
+}
+
+#[test]
+fn bash_selects_a_group_by_the_word_the_binary_would_run() {
+    let home = tempfile::tempdir().expect("home");
+    let script = home.path().join("talaria.bash");
+    std::fs::write(&script, completions(home.path(), "bash")).expect("script");
+    let offers = |line: &[&str]| {
+        let (offered, complaints) = bash_offers(&script, line);
+        assert_eq!(complaints, "", "{line:?}");
+        offered
+    };
+    // A group is its first word.
+    assert_eq!(offers(&["talaria", "usage", "--da"]), ["--days"]);
+    assert_eq!(offers(&["talaria", "workflow", "ru"]), ["run"]);
+    // `workflow` here is the value of `--profile`, and `configure` runs behind that option.
+    assert_eq!(
+        offers(&["talaria", "--profile", "workflow", "configure", "--dry"]),
+        ["--dry-run"]
+    );
+    assert_eq!(
+        offers(&[
+            "talaria",
+            "--provider=example",
+            "--model",
+            "m",
+            "configure",
+            "--dry"
+        ]),
+        ["--dry-run"]
+    );
+    // After `--`, after a prompt word and after any other launch option, a group's name is a
+    // prompt word, so its options are not offered.
+    for line in [
+        &["talaria", "--", "usage", "--da"][..],
+        &["talaria", "fix", "usage", "--da"],
+        &["talaria", "--no-ensure", "usage", "--da"],
+        &["talaria", "--profile", "work", "usage", "--da"],
+        &["talaria", "-p", "configure", "--dry"],
+    ] {
+        assert_eq!(offers(line), [""; 0], "{line:?}");
+    }
+    // The binary agrees with every line above about which group runs.
+    for (line, group) in [
+        (&["usage", "--days", "7"][..], Some("usage")),
+        (
+            &["--profile", "workflow", "configure", "--dry-run", "x"],
+            Some("configure"),
+        ),
+        (
+            &["--provider=example", "--model", "m", "configure"],
+            Some("configure"),
+        ),
+        (&["--", "usage"], None),
+        (&["fix", "usage"], None),
+        (&["--no-ensure", "usage"], None),
+        (&["--profile", "work", "usage"], None),
+        (&["-p", "configure"], None),
+    ] {
+        assert_eq!(group_of(line), group, "{line:?}");
+    }
+}
+
+#[test]
+fn capabilities_completes_its_list_before_its_options() {
+    let home = tempfile::tempdir().expect("home");
+    let script = home.path().join("talaria.bash");
+    std::fs::write(&script, completions(home.path(), "bash")).expect("script");
+    // The parser reads the list first, so that is all the first word offers.
+    let (first, _) = bash_offers(&script, &["talaria", "capabilities", ""]);
+    assert_eq!(first, ["-h", "--help", "skills", "toolsets", "plugins"]);
+    let (options, _) = bash_offers(&script, &["talaria", "capabilities", "skills", "--"]);
+    assert_eq!(options, ["--json", "--profile", "--help"]);
+    for list in ["skills", "toolsets", "plugins"] {
+        let line = words(&["capabilities", list, "--json", "--profile", "work"]);
+        assert_eq!(talaria_cli::capabilities_cmd::usage_error(&line), None);
+        let help = talaria(home.path(), &["capabilities", list, "--help"]);
+        assert_eq!(help.status.code(), Some(0), "{}", stderr(&help));
+        assert!(
+            stdout(&help).contains(&format!("Usage: talaria capabilities {list} [OPTIONS]")),
+            "{}",
+            stdout(&help)
+        );
+    }
 }
