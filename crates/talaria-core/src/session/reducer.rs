@@ -25,7 +25,10 @@ pub fn update(state: &mut SessionState, event: Event) -> Vec<Effect> {
             }
             let name = frame.type_name().unwrap_or("");
             if name == "session.replay_gap" {
+                // What finished before the gap reaches scrollback before the snapshot replaces it.
                 state.needs_resume = true;
+                state.seal_read_run();
+                state.advance_prefix();
                 return Vec::new();
             }
             if let (Some(incoming), Some(current)) =
@@ -33,6 +36,8 @@ pub fn update(state: &mut SessionState, event: Event) -> Vec<Effect> {
                 && incoming != current
             {
                 state.needs_resume = true;
+                state.seal_read_run();
+                state.advance_prefix();
                 return Vec::new();
             }
             if state.cursor.replay_epoch.is_none() {
@@ -119,6 +124,8 @@ pub fn update(state: &mut SessionState, event: Event) -> Vec<Effect> {
         }
         Event::ConnectionOpened { .. } => {
             state.unknown.clear();
+            // A reconnect ends an open read-only run, so no finished call waits on the new link.
+            state.seal_read_run();
             Vec::new()
         }
         Event::Submit {
@@ -142,8 +149,14 @@ pub fn update(state: &mut SessionState, event: Event) -> Vec<Effect> {
             crate::queue::flow::submit_failed(state, submission_id);
             Vec::new()
         }
-        Event::Stop => interrupt(state, true),
-        Event::Interrupt => interrupt(state, false),
+        Event::Stop => {
+            state.seal_read_run();
+            interrupt(state, true)
+        }
+        Event::Interrupt => {
+            state.seal_read_run();
+            interrupt(state, false)
+        }
         Event::InterruptFailed => {
             state.interrupted = false;
             Vec::new()
@@ -657,6 +670,7 @@ fn session(
                 // and can be read while the card waits; text after the answer starts a new cell.
                 state.seal_assistant();
                 state.seal_reasoning();
+                state.seal_read_run();
             }
             let settled_before = if name == "approval.settled" {
                 approval_settled_snapshot(state, payload)
@@ -817,6 +831,8 @@ fn complete(state: &mut SessionState, payload: &Value) {
     if matches!(state.turn, TurnState::Finished(_)) {
         return;
     }
+    // Cells final before this event may already be in scrollback; they never change again.
+    let committed = state.final_prefix;
     if state.interrupted {
         state.seal_all();
         interrupted_notice(state);
@@ -859,7 +875,10 @@ fn complete(state: &mut SessionState, payload: &Value) {
         TurnOutcome::Completed => {
             complete_text(state, payload);
             let start = state.turn_start.min(state.cells.len());
-            super::cell::mark_unanswered_reasoning(&mut state.cells[start..]);
+            super::cell::mark_unanswered_reasoning_after(
+                &mut state.cells[start..],
+                committed.saturating_sub(start),
+            );
         }
         TurnOutcome::Interrupted => interrupted_notice(state),
         TurnOutcome::Failed => {
@@ -928,6 +947,7 @@ fn complete(state: &mut SessionState, payload: &Value) {
         state.notice(NoticeKind::Warning, text.to_owned(), None);
     }
     state.seal_all();
+    state.seal_read_run();
     state.turn = TurnState::Finished(outcome);
     state.end_step();
 }

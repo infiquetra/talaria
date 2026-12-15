@@ -75,6 +75,14 @@ fn arb_session_raw() -> impl Strategy<Value = serde_json::Value> {
                 json!({"usage": {"input": "no"}, "cache_read_tokens": "bad"}),
             )
         }),
+        (1u64..40, arb_tool_payload(), any::<bool>()).prop_map(|(seq, payload, done)| {
+            envelope(
+                seq,
+                if done { "tool.complete" } else { "tool.start" },
+                payload,
+            )
+        }),
+        (1u64..40).prop_map(|seq| envelope(seq, "session.replay_gap", json!({"from_seq": 1}))),
         (1u64..40).prop_map(|seq| envelope(seq, "x.unknown", json!({"text": 1}))),
         (1u64..40).prop_map(|seq| {
             json!({
@@ -87,6 +95,81 @@ fn arb_session_raw() -> impl Strategy<Value = serde_json::Value> {
             })
         }),
     ]
+}
+
+/// A tool call payload: read-only tools that fold, tools that never do, failures and labels.
+fn arb_tool_payload() -> impl Strategy<Value = Value> {
+    (
+        prop::sample::select(vec!["r1", "r2", "r3", "r4"]),
+        prop::sample::select(vec![
+            "read_file",
+            "search_files",
+            "web_search",
+            "skills_list",
+            "terminal",
+            "patch",
+        ]),
+        prop::sample::select(vec![None, Some(true), Some(false)]),
+        any::<bool>(),
+    )
+        .prop_map(|(id, name, is_error, labelled)| {
+            let mut payload = json!({"tool_id": id, "name": name, "args": {"path": "a.rs"}});
+            if let Some(is_error) = is_error {
+                payload["is_error"] = json!(is_error);
+            }
+            if labelled {
+                payload["labels"] = json!([{"text": "Drive"}]);
+            }
+            payload
+        })
+}
+
+/// One step of an interleaved run, with its `seq` given by position.
+#[derive(Clone, Debug)]
+enum Step {
+    Raw(&'static str, Value),
+    Local(Box<Event>),
+}
+
+fn arb_step() -> impl Strategy<Value = Step> {
+    prop_oneof![
+        Just(Step::Raw("message.start", json!({}))),
+        Just(Step::Raw("message.delta", json!({"text": "Hello"}))),
+        Just(Step::Raw("message.delta", json!({"text": null}))),
+        Just(Step::Raw("reasoning.delta", json!({"text": "hmm"}))),
+        Just(Step::Raw("thinking.delta", json!({"text": "reading"}))),
+        Just(Step::Raw("message.complete", json!({"status": "complete"}))),
+        Just(Step::Raw(
+            "message.complete",
+            json!({"status": "interrupted"})
+        )),
+        Just(Step::Raw(
+            "approval.request",
+            json!({"prompt_id": "p1", "choices": ["once"], "execution_generation": 1})
+        )),
+        Just(Step::Raw(
+            "approval.settled",
+            json!({"prompt_id": "p1", "execution_generation": 1})
+        )),
+        Just(Step::Raw("session.replay_gap", json!({"from_seq": 1}))),
+        arb_tool_payload().prop_map(|payload| Step::Raw("tool.start", payload)),
+        arb_tool_payload().prop_map(|payload| Step::Raw("tool.complete", payload)),
+        arb_tool_payload().prop_map(|payload| Step::Raw("tool.complete", payload)),
+        arb_local().prop_map(|event| Step::Local(Box::new(event))),
+    ]
+}
+
+fn sequenced(steps: Vec<Step>) -> Vec<Event> {
+    steps
+        .into_iter()
+        .enumerate()
+        .filter_map(|(index, step)| match step {
+            Step::Raw(type_name, payload) => {
+                try_session_event(&envelope(index as u64 + 1, type_name, payload))
+            }
+            Step::Local(event) => Some(*event),
+        })
+        .collect()
 }
 
 fn arb_local() -> impl Strategy<Value = Event> {
@@ -177,6 +260,40 @@ proptest! {
             prop_assert!(len >= kept.len());
             prop_assert_eq!(&state.cells()[..kept.len()], kept.as_slice());
             kept = state.cells()[..len].to_vec();
+        }
+    }
+
+    #[test]
+    fn final_cells_never_change_when_read_only_runs_meet_every_other_event(
+        steps in prop::collection::vec(arb_step(), 1..40),
+    ) {
+        let mut state = SessionState::empty(SessionId::new(SESSION));
+        let mut kept: Vec<Cell> = Vec::new();
+        for event in sequenced(steps) {
+            let _ = update(&mut state, event);
+            let len = state.final_prefix_len();
+            prop_assert!(len >= kept.len());
+            prop_assert_eq!(&state.cells()[..kept.len()], kept.as_slice());
+            kept = state.cells()[..len].to_vec();
+        }
+    }
+
+    #[test]
+    fn an_open_read_only_run_stays_out_of_the_final_prefix_and_ends_the_transcript(
+        steps in prop::collection::vec(arb_step(), 1..40),
+    ) {
+        use talaria_core::session::tool_view::may_fold;
+        let mut state = SessionState::empty(SessionId::new(SESSION));
+        for event in sequenced(steps) {
+            let _ = update(&mut state, event);
+            if let Some(run) = state.open_read_run() {
+                prop_assert!(run.start >= state.final_prefix_len());
+                prop_assert_eq!(run.end, state.cells().len());
+                prop_assert!(!run.is_empty());
+                for cell in &state.cells()[run] {
+                    prop_assert!(matches!(cell, Cell::Tool(tool) if may_fold(tool)));
+                }
+            }
         }
     }
 

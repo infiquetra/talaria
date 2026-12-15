@@ -228,6 +228,9 @@ pub struct SessionState {
     pub queue: crate::queue::QueueState,
     pub(crate) background: BackgroundWork,
     pub(crate) safety_log: super::safety_log::SafetyLog,
+    /// Calls with a lower cell id never wait in an open read-only run: a seal moved this past
+    /// them. Ids only grow, so insertions and pruning leave it right.
+    pub(crate) read_run_floor: u64,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -320,6 +323,7 @@ impl SessionState {
             queue: crate::queue::QueueState::default(),
             background: BackgroundWork::default(),
             safety_log: super::safety_log::SafetyLog::default(),
+            read_run_floor: 0,
         }
     }
 
@@ -470,6 +474,36 @@ impl SessionState {
     /// Cells after [`Self::final_prefix_len`].
     pub fn live_tail(&self) -> &[Cell] {
         &self.cells[self.final_prefix..]
+    }
+
+    /// The open run of read-only calls that ends the transcript, as a range of [`Self::cells`].
+    ///
+    /// While a turn runs, consecutive calls that may still fold (see
+    /// [`super::tool_view::may_fold`]) wait outside the final prefix, so the run reaches
+    /// scrollback at once as one receipt. Any other cell after them ends the run, and so do an
+    /// approval or clarification, the end of the turn, an interrupt, a reconnect and a replay gap.
+    #[must_use]
+    pub fn open_read_run(&self) -> Option<std::ops::Range<usize>> {
+        if self.turn != TurnState::Running || self.needs_resume {
+            return None;
+        }
+        let waits = |cell: &Cell| {
+            matches!(cell, Cell::Tool(tool)
+                if tool.id.get() >= self.read_run_floor && super::tool_view::may_fold(tool))
+        };
+        let start = self
+            .cells
+            .iter()
+            .rposition(|cell| !waits(cell))
+            .map_or(0, |at| at + 1)
+            .max(self.final_prefix);
+        (start < self.cells.len()).then_some(start..self.cells.len())
+    }
+
+    /// End the open read-only run: its calls commit with the next update, and later calls
+    /// start a new run.
+    pub(crate) fn seal_read_run(&mut self) {
+        self.read_run_floor = self.next_id().get();
     }
 
     /// Idle, running, or finished.
@@ -832,16 +866,20 @@ impl SessionState {
     }
 
     pub(crate) fn advance_prefix(&mut self) {
-        while self
-            .cells
-            .get(self.final_prefix)
-            .is_some_and(Cell::is_final)
+        // An open read-only run waits whole, even where its calls are already final.
+        let held = self.open_read_run().map(|run| run.start);
+        while held != Some(self.final_prefix)
+            && self
+                .cells
+                .get(self.final_prefix)
+                .is_some_and(Cell::is_final)
         {
             self.final_prefix += 1;
         }
     }
 
     pub(crate) fn begin_turn(&mut self) {
+        self.seal_read_run();
         self.dismiss_failure();
         self.observed_from_start = false;
         self.tool_events = 0;

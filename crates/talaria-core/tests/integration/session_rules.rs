@@ -7,6 +7,7 @@ use crate::drive;
 use crate::events;
 use crate::frames;
 
+use std::ops::Range;
 use std::path::PathBuf;
 
 use hermes_contract::events::{EventFrame, Notification};
@@ -3590,4 +3591,260 @@ fn a_fallback_line_repeating_the_warning_before_it_is_committed_once() {
             "the fallback line still names the step"
         );
     }
+}
+
+fn read_event(seq: u64, kind: &str, id: &str, path: &str) -> Event {
+    ev(
+        seq,
+        kind,
+        json!({"tool_id": id, "name": "read_file", "args": {"path": path},
+            "result": "{\"content\": \"1|alpha\", \"total_lines\": 1}"}),
+    )
+}
+
+/// A turn that read `a.rs` and `b.rs` and has not done anything else yet.
+fn two_reads() -> SessionState {
+    let (state, _) = run(vec![
+        start(),
+        read_event(2, "tool.start", "a", "a.rs"),
+        read_event(3, "tool.complete", "a", "a.rs"),
+        read_event(4, "tool.start", "b", "b.rs"),
+        read_event(5, "tool.complete", "b", "b.rs"),
+    ]);
+    state
+}
+
+#[test]
+fn consecutive_reads_wait_out_of_scrollback_and_commit_together_when_the_reply_starts() {
+    use talaria_core::session::tool_view::read_runs;
+    let mut state = two_reads();
+    assert_eq!(state.final_prefix_len(), 0);
+    assert_eq!(state.open_read_run(), Some(0..2));
+    update(&mut state, ev(6, "message.delta", json!({"text": "done"})));
+    assert_eq!(state.final_prefix_len(), 2);
+    assert_eq!(state.open_read_run(), None);
+    assert_eq!(
+        read_runs(&state.cells()[..2]),
+        vec![Range { start: 0, end: 2 }]
+    );
+}
+
+#[test]
+fn every_event_that_ends_a_read_only_run_commits_the_whole_run_at_once() {
+    let sealers: Vec<(&str, Event)> = vec![
+        (
+            "a failed read",
+            ev(
+                6,
+                "tool.complete",
+                json!({"tool_id": "c", "name": "read_file", "is_error": true}),
+            ),
+        ),
+        (
+            "a labelled read",
+            ev(
+                6,
+                "tool.complete",
+                json!({"tool_id": "c", "name": "read_file", "labels": [{"text": "Drive"}]}),
+            ),
+        ),
+        (
+            "a shell call",
+            ev(6, "tool.start", json!({"tool_id": "c", "name": "terminal"})),
+        ),
+        (
+            "an approval card",
+            ev(6, "approval.request", approval_request("p1", 1, &["once"])),
+        ),
+        (
+            "reply text",
+            ev(6, "message.delta", json!({"text": "done"})),
+        ),
+        (
+            "reasoning",
+            ev(6, "reasoning.delta", json!({"text": "thinking"})),
+        ),
+        (
+            "turn completion",
+            ev(6, "message.complete", json!({"status": "complete"})),
+        ),
+        (
+            "a replay gap",
+            ev(6, "session.replay_gap", json!({"from_seq": 1})),
+        ),
+        ("a reconnect", Event::ConnectionOpened { generation: 2 }),
+        ("an interrupt", Event::Interrupt),
+    ];
+    for (name, sealer) in sealers {
+        let mut state = two_reads();
+        update(&mut state, sealer);
+        assert!(state.final_prefix_len() >= 2, "{name}");
+        assert_eq!(state.open_read_run(), None, "{name}");
+        // A sealed run never waits again.
+        let _ = update(&mut state, read_event(20, "tool.start", "d", "d.rs"));
+        let _ = update(&mut state, read_event(21, "tool.complete", "d", "d.rs"));
+        assert!(state.final_prefix_len() >= 2, "{name}");
+    }
+}
+
+#[test]
+fn a_running_read_keeps_its_run_open_and_a_read_after_a_seal_starts_a_new_one() {
+    let (mut state, _) = run(vec![
+        start(),
+        read_event(2, "tool.start", "a", "a.rs"),
+        read_event(3, "tool.start", "b", "b.rs"),
+        read_event(4, "tool.complete", "a", "a.rs"),
+    ]);
+    assert_eq!(state.final_prefix_len(), 0);
+    assert_eq!(state.open_read_run(), Some(0..2));
+    update(&mut state, read_event(5, "tool.complete", "b", "b.rs"));
+    assert_eq!(state.open_read_run(), Some(0..2));
+    update(&mut state, Event::ConnectionOpened { generation: 2 });
+    assert_eq!(state.final_prefix_len(), 2);
+    update(&mut state, read_event(6, "tool.start", "c", "c.rs"));
+    update(&mut state, read_event(7, "tool.complete", "c", "c.rs"));
+    assert_eq!(state.open_read_run(), Some(2..3));
+    assert_eq!(state.final_prefix_len(), 2);
+}
+
+#[test]
+fn fifty_reads_wait_as_one_open_run_and_keep_every_call() {
+    let mut events = vec![start()];
+    for n in 0..50u64 {
+        let id = format!("r{n}");
+        let path = format!("src/file_{n}.rs");
+        events.push(read_event(2 + n * 2, "tool.start", &id, &path));
+        events.push(read_event(3 + n * 2, "tool.complete", &id, &path));
+    }
+    let (mut state, _) = run(events);
+    assert_eq!(state.open_read_run(), Some(0..50));
+    assert_eq!(state.final_prefix_len(), 0);
+    update(
+        &mut state,
+        ev(200, "message.delta", json!({"text": "done"})),
+    );
+    assert_eq!(state.final_prefix_len(), 50);
+    assert_eq!(tools(&state).len(), 50);
+}
+
+#[test]
+fn a_folded_run_keeps_each_call_whole_for_the_transcript() {
+    let mut state = two_reads();
+    update(&mut state, ev(6, "message.delta", json!({"text": "done"})));
+    let calls = tools(&state);
+    assert_eq!(calls.len(), 2);
+    for (call, path) in calls.iter().zip(["a.rs", "b.rs"]) {
+        assert_eq!(call.status, ToolStatus::Succeeded);
+        assert_eq!(call.args.as_ref().unwrap()["path"], path);
+        assert!(call.result.as_deref().unwrap().contains("alpha"));
+    }
+}
+
+#[test]
+fn a_resumed_session_keeps_one_cell_per_call_and_folds_none_without_an_outcome() {
+    use talaria_core::session::tool_view::read_runs;
+    let mut snapshot = crate::snapshot_json::base(SESSION);
+    snapshot["messages"] = json!([
+        {"role": "user", "content": "look around"},
+        {"role": "tool", "tool_call_id": "a", "name": "read_file", "args": {"path": "a.rs"},
+            "content": "{\"content\": \"1|alpha\"}"},
+        {"role": "tool", "tool_call_id": "b", "name": "read_file", "args": {"path": "b.rs"},
+            "content": "{\"error\": \"no such file\"}"},
+        {"role": "assistant", "content": "done"}
+    ]);
+    snapshot["message_count"] = json!(4);
+    let state = SessionState::from_snapshot(crate::snapshot_json::snapshot(snapshot));
+    assert_eq!(tools(&state).len(), 2);
+    assert!(
+        tools(&state)
+            .iter()
+            .all(|call| call.status == ToolStatus::Unknown)
+    );
+    // The stored rows carry no outcome, so a failed read could hide inside a fold.
+    assert!(read_runs(state.cells()).is_empty());
+    assert_eq!(state.open_read_run(), None);
+    assert_eq!(state.final_prefix_len(), state.cells().len());
+}
+
+#[test]
+fn a_replayed_recording_folds_like_the_live_stream_and_commits_its_run_at_once() {
+    use talaria_core::session::tool_view::read_runs;
+    let path =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/frames/tool-diff.jsonl");
+    let log = frames::read_path(&path).expect("tool-diff fixture must parse");
+    let fresh = || match log.initial_snapshot.clone() {
+        Some(snapshot) => SessionState::from_snapshot(snapshot),
+        None => {
+            let session = log
+                .events
+                .iter()
+                .find_map(|event| match event {
+                    Event::Session { session_id, .. } if !session_id.as_str().is_empty() => {
+                        Some(session_id.clone())
+                    }
+                    _ => None,
+                })
+                .expect("the fixture names its session");
+            SessionState::empty(session)
+        }
+    };
+    let mut live = fresh();
+    let mut entered = Vec::new();
+    for event in log.events.clone() {
+        let before = live.final_prefix_len();
+        update(&mut live, event);
+        entered.push(before..live.final_prefix_len());
+    }
+    let runs = read_runs(live.cells());
+    assert_eq!(runs.len(), 1, "{:?}", live.cells());
+    let run = runs[0].clone();
+    let names: Vec<&str> = live.cells()[run.clone()]
+        .iter()
+        .map(|cell| match cell {
+            Cell::Tool(tool) => tool.name.as_str(),
+            _ => "",
+        })
+        .collect();
+    assert_eq!(names, ["search_files", "read_file"]);
+    // The run entered scrollback in one update, never split across two.
+    assert!(
+        entered
+            .iter()
+            .any(|range| range.start <= run.start && run.end <= range.end),
+        "{entered:?}"
+    );
+    // Hermes replays events after a resync; a replayed copy of each sequenced event changes
+    // nothing.
+    let mut replayed = fresh();
+    for event in log.events.clone() {
+        let sequenced = matches!(&event, Event::Session { frame, .. } if frame.seq.is_some());
+        update(&mut replayed, event.clone());
+        if sequenced {
+            update(&mut replayed, event);
+        }
+    }
+    assert_eq!(replayed.cells(), live.cells());
+    assert_eq!(read_runs(replayed.cells()), runs);
+}
+
+#[test]
+fn reasoning_already_in_scrollback_keeps_its_form_when_the_turn_ends_without_a_reply() {
+    // The approval seals the reasoning, so it is final and committed before the turn ends.
+    let (mut state, _) = run(vec![
+        start(),
+        ev(2, "reasoning.delta", json!({"text": "hmm"})),
+        ev(
+            3,
+            "approval.request",
+            json!({"prompt_id": "p1", "execution_generation": 1, "choices": ["once"]}),
+        ),
+    ]);
+    let committed = state.cells()[..state.final_prefix_len()].to_vec();
+    assert!(matches!(committed.as_slice(), [Cell::Reasoning(_), ..]));
+    update(
+        &mut state,
+        ev(4, "message.complete", json!({"status": "complete"})),
+    );
+    assert_eq!(&state.cells()[..committed.len()], committed.as_slice());
+    assert_eq!(unanswered(&state), vec![false]);
 }

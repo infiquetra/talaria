@@ -384,6 +384,7 @@ menu_bar = false
 mouse = false
 reasoning = "collapsed"
 startup_header = "full"
+fold_read_only = true
 [fleet]
 enabled = true
 hot_poll_ms = 2000
@@ -1148,6 +1149,7 @@ false submits unwrapped bodies as plain prompt text. The retired polling keys (`
 | `mouse` | boolean | false | true or false | true |
 | `reasoning` | string | collapsed | collapsed, full | full |
 | `startup_header` | string | full | full, compact, off | compact |
+| `fold_read_only` | boolean | true | true or false | false |
 
 `mouse` enables wheel navigation in the transcript and workflow views. Use
 `/layout mouse` to toggle it in a running client. In a run,
@@ -1181,6 +1183,14 @@ compact band at 16–21 rows or 20–63 columns and hiding below 16 rows or 20 c
 `compact` caps the cockpit to the 2–3 row band; `off` hides it completely. An invalid value
 produces one notice and uses `full`. See [terminal views](terminal-ui.md) for what the
 cockpit shows.
+
+`fold_read_only` draws each run of two or more consecutive successful read-only tool calls,
+such as file reads and searches, as one `Explored` receipt. See
+[terminal views](terminal-ui.md#tool-receipts-and-permissions-log) for the receipt and the
+calls that never fold. `false` keeps one receipt per call. Either way, while a turn is still
+reading, its finished read-only calls wait in the live region and reach scrollback together
+when something else happens, so a run never reaches scrollback half folded. An invalid value
+produces one notice and uses true.
 
 ### `fleet`
 

@@ -1372,3 +1372,233 @@ fn only_the_named_running_tool_waits() {
         "the other tool still ticks"
     );
 }
+
+fn numbered(id: u64, name: &str, status: ToolStatus, args: serde_json::Value) -> ToolCell {
+    let mut call = cell(name, status);
+    call.id = CellId::new(id);
+    call.tool_id = format!("call-{id}");
+    call.args = Some(args);
+    if status == ToolStatus::Succeeded {
+        call.result = Some(json!({"content": "1|alpha", "total_lines": 1}).to_string());
+    }
+    call
+}
+
+fn read(id: u64, path: &str) -> ToolCell {
+    numbered(
+        id,
+        "read_file",
+        ToolStatus::Succeeded,
+        json!({"path": path}),
+    )
+}
+
+fn search(id: u64, pattern: &str) -> ToolCell {
+    numbered(
+        id,
+        "search_files",
+        ToolStatus::Succeeded,
+        json!({"pattern": pattern}),
+    )
+}
+
+fn conversation(width: u16) -> ToolCellLines {
+    ToolCellLines::new(Box::new(PlainCellLines), options(width)).in_conversation()
+}
+
+fn refs(calls: &[ToolCell]) -> Vec<&ToolCell> {
+    calls.iter().collect()
+}
+
+#[test]
+fn an_explored_receipt_names_each_call_when_the_row_has_room() {
+    let calls = [
+        read(1, "/work/src/lib.rs"),
+        read(2, "src/main.rs"),
+        search(3, "fn parse"),
+    ];
+    let lines = conversation(120).explored_lines(&refs(&calls), 120, false);
+    assert_eq!(
+        rows(&lines),
+        [" ✓ Explored · Read lib.rs, main.rs · Search \"fn parse\""]
+    );
+}
+
+#[test]
+fn an_explored_receipt_keeps_every_count_at_eighty_columns() {
+    let mut calls: Vec<ToolCell> = (1..=12)
+        .map(|n| read(n, &format!("src/a_rather_long_module_name_number_{n}.rs")))
+        .collect();
+    calls.extend((13..=15).map(|n| search(n, &format!("pattern number {n}"))));
+    let lines = conversation(80).explored_lines(&refs(&calls), 80, false);
+    assert_eq!(rows(&lines), [" ✓ Explored · 12 files, 3 searches"]);
+    assert!(lines.iter().all(|line| line.width() <= 80));
+}
+
+#[test]
+fn an_explored_receipt_wraps_its_counts_rather_than_cutting_one() {
+    let calls = [
+        read(1, "a.rs"),
+        read(2, "b.rs"),
+        search(3, "x"),
+        numbered(
+            4,
+            "web_extract",
+            ToolStatus::Succeeded,
+            json!({"urls": ["https://example.com/a", "https://example.org/b"]}),
+        ),
+    ];
+    let lines = conversation(26).explored_lines(&refs(&calls), 26, false);
+    let text = rows(&lines);
+    assert!(lines.len() > 1, "{text:?}");
+    assert!(lines.iter().all(|line| line.width() <= 26), "{text:?}");
+    let joined = text.join(" ");
+    for tally in ["2 files", "1 search", "2 pages"] {
+        assert!(joined.contains(tally), "{tally} in {text:?}");
+    }
+}
+
+#[test]
+fn an_open_run_previews_in_one_line_even_for_fifty_reads() {
+    let mut calls: Vec<ToolCell> = (1..=49)
+        .map(|n| read(n, &format!("src/file_{n}.rs")))
+        .collect();
+    calls.push(numbered(
+        50,
+        "search_files",
+        ToolStatus::Running,
+        json!({"pattern": "todo"}),
+    ));
+    for width in [12, 20, 40, 80, 200] {
+        let lines = conversation(width).explored_lines(&refs(&calls), width, true);
+        assert_eq!(lines.len(), 1, "{width}: {:?}", rows(&lines));
+        assert!(lines[0].width() <= usize::from(width), "{width}");
+    }
+    let lines = conversation(80).explored_lines(&refs(&calls), 80, true);
+    assert_eq!(rows(&lines), [" … Exploring · 49 files, 1 search"]);
+}
+
+#[test]
+fn folded_cells_draw_a_run_once_and_leave_every_other_cell_alone() {
+    use talaria_tui::tool_cell::{FoldPlan, FoldedCells};
+    let shell = numbered(
+        3,
+        "terminal",
+        ToolStatus::Succeeded,
+        json!({"command": "ls"}),
+    );
+    let cells = [
+        Cell::Tool(read(1, "a.rs")),
+        Cell::Tool(read(2, "b.rs")),
+        Cell::Tool(shell),
+        Cell::Tool(read(4, "c.rs")),
+    ];
+    let base = conversation(80);
+    let plan = FoldPlan::of(&cells, None);
+    let folded = FoldedCells::new(&base, &base, &plan);
+    assert_eq!(
+        rows(&folded.lines(&cells[0], 80)),
+        [" ✓ Explored · Read a.rs, b.rs"]
+    );
+    assert!(folded.lines(&cells[1], 80).is_empty());
+    for single in &cells[2..] {
+        assert_eq!(
+            rows(&folded.lines(single, 80)),
+            rows(&base.lines(single, 80))
+        );
+    }
+}
+
+#[test]
+fn an_open_run_in_the_plan_shows_one_preview_and_a_single_call_its_own_receipt() {
+    use talaria_tui::tool_cell::{FoldPlan, FoldedCells};
+    let cells = [
+        Cell::Tool(read(1, "a.rs")),
+        Cell::Tool(numbered(
+            2,
+            "read_file",
+            ToolStatus::Running,
+            json!({"path": "b.rs"}),
+        )),
+    ];
+    let base = conversation(80);
+    let plan = FoldPlan::of(&cells, Some(0..2));
+    let folded = FoldedCells::new(&base, &base, &plan);
+    assert_eq!(
+        rows(&folded.lines(&cells[0], 80)),
+        [" … Exploring · 2 files"]
+    );
+    assert!(folded.lines(&cells[1], 80).is_empty());
+    let plan = FoldPlan::of(&cells[..1], Some(0..1));
+    let folded = FoldedCells::new(&base, &base, &plan);
+    assert_eq!(
+        rows(&folded.lines(&cells[0], 80)),
+        rows(&base.lines(&cells[0], 80))
+    );
+}
+
+#[test]
+fn a_plan_that_folds_nothing_draws_every_receipt() {
+    use talaria_tui::tool_cell::{FoldPlan, FoldedCells};
+    let cells = [Cell::Tool(read(1, "a.rs")), Cell::Tool(read(2, "b.rs"))];
+    let base = conversation(80);
+    let plan = FoldPlan::none();
+    let folded = FoldedCells::new(&base, &base, &plan);
+    for cell in &cells {
+        assert_eq!(rows(&folded.lines(cell, 80)), rows(&base.lines(cell, 80)));
+    }
+}
+
+#[test]
+fn a_colourless_explored_receipt_keeps_its_words_and_drops_colour() {
+    let calls = [read(1, "a.rs"), read(2, "b.rs")];
+    let mut plain = options(80);
+    plain.color = false;
+    let render = ToolCellLines::new(Box::new(PlainCellLines), plain).in_conversation();
+    let lines = render.explored_lines(&refs(&calls), 80, false);
+    assert_eq!(rows(&lines), [" ✓ Explored · Read a.rs, b.rs"]);
+    assert!(
+        lines
+            .iter()
+            .flat_map(|line| &line.spans)
+            .all(|span| span.style.fg.is_none() || span.style.fg == Some(Color::Reset))
+    );
+}
+
+#[test]
+fn the_transcript_still_draws_every_call_of_a_folded_run() {
+    use ratatui::{buffer::Buffer, layout::Rect};
+    use talaria_tui::pager::{Details, TranscriptEntry, draw_transcript_body};
+    let cells = [
+        Cell::Tool(read(1, "src/lib.rs")),
+        Cell::Tool(read(2, "src/main.rs")),
+    ];
+    let mut full = options(80);
+    full.detail = Detail::Full;
+    let render = ToolCellLines::new(Box::new(PlainCellLines), full);
+    let entries: Vec<TranscriptEntry<'_>> = cells.iter().map(TranscriptEntry::Cell).collect();
+    let area = Rect::new(0, 0, 80, 30);
+    let mut buffer = Buffer::empty(area);
+    draw_transcript_body(&entries, Details::Expanded, area, &mut buffer, &render);
+    let text: String = buffer.content.iter().map(|cell| cell.symbol()).collect();
+    assert!(text.contains("src/lib.rs"), "{text}");
+    assert!(text.contains("src/main.rs"), "{text}");
+    assert!(!text.contains("Explored"), "{text}");
+}
+
+#[test]
+fn an_explored_receipt_never_draws_an_escape_from_a_path_or_pattern() {
+    let calls = [
+        read(1, "src/\u{1b}[31mred\u{7}.rs"),
+        read(2, "b.rs"),
+        search(3, "\u{1b}]0;title\u{7}x"),
+    ];
+    for open in [false, true] {
+        let lines = conversation(120).explored_lines(&refs(&calls), 120, open);
+        let text = rows(&lines).join("\n");
+        assert!(
+            !text.contains('\u{1b}') && !text.contains('\u{7}'),
+            "{text:?}"
+        );
+    }
+}
