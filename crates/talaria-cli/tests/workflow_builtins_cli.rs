@@ -310,14 +310,14 @@ fn headless_attempts_without_a_budget_starts_no_agent() {
 
 #[test]
 fn headless_attempts_under_a_budget_starts_its_attempters() {
-    // The same run, with the budget named each way an operator can name one. The scratch
-    // folder is no git repository, so each attempter stops at its worktree; what matters here
-    // is that the runner was asked to start them.
+    // The same run, with a token budget named each way an operator can name one, alone and
+    // beside a money budget. The scratch folder is no git repository, so each attempter stops
+    // at its worktree; what matters here is that the runner was asked to start them.
     for (budget, flags) in [
         ("", vec!["--budget-tokens", "200000"]),
-        ("", vec!["--budget-usd", "5"]),
+        ("", vec!["--budget-tokens", "200000", "--budget-usd", "5"]),
         ("[budget]\ntokens = 200000\n", vec![]),
-        ("[budget]\nmoney_usd = 5.0\n", vec![]),
+        ("[budget]\ntokens = 200000\nmoney_usd = 5.0\n", vec![]),
     ] {
         let headless = Headless::new(budget);
         let output = headless.run(&flags);
@@ -330,5 +330,31 @@ fn headless_attempts_under_a_budget_starts_its_attempters() {
         );
         assert_ne!(finished["result"]["status"], "no-budget", "{finished}");
         assert_eq!(finished["result"]["winner"], Value::Null, "{finished}");
+    }
+}
+
+#[test]
+fn headless_attempts_with_only_a_money_budget_starts_no_agent() {
+    // The fixture tiers have no price and the gateway reports no cost, so a money budget
+    // would never see what these agents spend.
+    for (budget, flags) in [
+        ("", vec!["--budget-usd", "5"]),
+        ("[budget]\nmoney_usd = 5.0\n", vec![]),
+    ] {
+        let headless = Headless::new(budget);
+        let output = headless.run(&flags);
+        let finished = finished(&output);
+        assert_eq!(headless.dispatches(), (0, 0), "{}", transcript(&output));
+        assert_eq!(started(&output), [""; 0], "{}", transcript(&output));
+        assert!(output.status.success(), "{}", transcript(&output));
+        let result = &finished["result"];
+        assert_eq!(result["status"], "no-budget", "{finished}");
+        let next = result["next_steps"].as_str().unwrap();
+        assert!(next.starts_with("No agent was started."), "{next}");
+        assert!(
+            next.contains("A money budget alone cannot bound this workflow"),
+            "{next}"
+        );
+        assert!(next.contains("--budget-tokens"), "{next}");
     }
 }

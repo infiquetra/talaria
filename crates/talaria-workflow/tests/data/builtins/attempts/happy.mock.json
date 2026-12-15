@@ -69,6 +69,7 @@
         "object": {
           "fast_forwarded": true,
           "checked_commit": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "branch_commit": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
           "test_command": "cargo test --workspace",
           "suite_completed": true,
           "suite_exit_code": 0,
@@ -89,6 +90,7 @@
         "object": {
           "fast_forwarded": true,
           "checked_commit": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2",
+          "branch_commit": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2",
           "test_command": "cargo test --workspace",
           "suite_completed": true,
           "suite_exit_code": 101,
@@ -111,6 +113,7 @@
         "object": {
           "fast_forwarded": true,
           "checked_commit": "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3",
+          "branch_commit": "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3",
           "test_command": "cargo test --workspace",
           "suite_completed": true,
           "suite_exit_code": 0,

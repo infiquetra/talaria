@@ -6,6 +6,7 @@
       "branch": "talaria/attempt-1",
       "commit": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
       "evidence": {
+        "branch_commit": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
         "checked_commit": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
         "failing": [],
         "fast_forwarded": true,
@@ -36,6 +37,7 @@
       "branch": "talaria/attempt-2",
       "commit": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2",
       "evidence": {
+        "branch_commit": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2",
         "checked_commit": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2",
         "failing": [
           "price::rounds_half_even"
@@ -68,6 +70,7 @@
       "branch": "talaria/attempt-3",
       "commit": "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3",
       "evidence": {
+        "branch_commit": "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3",
         "checked_commit": "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3",
         "failing": [],
         "fast_forwarded": true,
@@ -104,7 +107,7 @@
     "rationale": "Attempt 2 reads best."
   },
   "max_agents": 7,
-  "next_steps": "Nothing was merged or pushed. Review the winning attempt with git log -p ba5eba5eba5eba5eba5eba5eba5eba5eba5eba5e..a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3, then merge its branch if you accept it. The other attempts keep their branches.",
+  "next_steps": "Nothing was merged or pushed. Review the winning attempt with git log -p ba5eba5eba5eba5eba5eba5eba5eba5eba5eba5e..a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3, then merge its branch talaria/attempt-3 if you accept it. The other attempts keep their branches.",
   "ranking": [
     "attempt-3",
     "attempt-1",

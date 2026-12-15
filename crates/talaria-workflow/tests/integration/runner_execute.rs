@@ -67,6 +67,8 @@ struct WireState {
     refuse_resumes: bool,
     /// Subscriptions other clients hold, by session. A detach that names one takes it away.
     viewers: BTreeMap<String, BTreeSet<String>>,
+    /// Final responses by a part of the prompt; a prompt with none of the parts answers `READY`.
+    answers: Vec<(String, String)>,
 }
 #[derive(Clone)]
 struct Session {
@@ -77,6 +79,7 @@ struct Session {
     status: String,
     stopped: bool,
     unknown_resolved: bool,
+    answer: Option<String>,
 }
 struct CountingWire {
     inner: Arc<Mutex<WireState>>,
@@ -91,6 +94,11 @@ impl CountingWireFactory {
     }
     fn release(&self, prompt: &str) {
         self.inner.lock().unwrap().released.insert(prompt.into());
+    }
+    /// A prompt containing `part` ends with `text` as its final response.
+    fn answer(&self, part: &str, text: &str) {
+        let mut state = self.inner.lock().unwrap();
+        state.answers.push((part.into(), text.into()));
     }
     fn unconfirmed(&self) {
         self.inner.lock().unwrap().unconfirmed = true;
@@ -214,7 +222,8 @@ fn receipt(session_id: &str, session: &Session, status: &str, include_result: bo
     let mut value = json!({"admission_id":session.admission,"ref":{"profile_id":"fixture","session_id":session_id},
         "sequence":1,"status":status,"outcome":if terminal {Some(outcome)} else {None},"authority_epoch":1,"execution_generation":1});
     if terminal && include_result && !session.unknown_resolved {
-        value["result"] = json!({"final_response":"READY","completed":!session.stopped,"failed":session.stopped,
+        let answer = session.answer.as_deref().unwrap_or("READY");
+        value["result"] = json!({"final_response":answer,"completed":!session.stopped,"failed":session.stopped,
             "turn_exit_reason":outcome,"estimated_cost_usd":0.2,"cost_status":"estimated","cost_source":"fixture"});
         value["usage"] = json!({"input_tokens":8,"output_tokens":2,"total_tokens":10});
         if overflow {
@@ -293,6 +302,7 @@ impl Wire for CountingWire {
                             status: "started".into(),
                             stopped: false,
                             unknown_resolved: false,
+                            answer: None,
                         };
                         state.sessions.insert(id.clone(), session);
                         state.requests.insert(request_id, id.clone());
@@ -346,8 +356,15 @@ impl Wire for CountingWire {
                 }
                 "prompt.submit" => {
                     let id = params["session_id"].as_str().unwrap();
+                    let text = params["text"].as_str().unwrap();
+                    let answer = state
+                        .answers
+                        .iter()
+                        .find(|(part, _)| text.contains(part.as_str()))
+                        .map(|(_, answer)| answer.clone());
                     let session = state.sessions.get_mut(id).unwrap();
-                    session.prompt = params["text"].as_str().unwrap().into();
+                    session.prompt = text.into();
+                    session.answer = answer;
                     session.status = if session.prompt.contains("queued") {
                         "queued"
                     } else {
@@ -2643,6 +2660,100 @@ fn budget_exhausted_run_resumes_with_a_larger_budget() {
             .count(),
         2
     );
+}
+
+#[test]
+fn attempts_spent_to_the_token_between_two_agents_ends_on_its_budget_and_resumes() {
+    let h = Harness::new("");
+    let attempts = talaria_workflow::builtins::BUILTINS
+        .iter()
+        .find(|b| b.name == "attempts")
+        .unwrap();
+    fs::write(&h.source, attempts.source).unwrap();
+    let repo = h.root.join("source-repo");
+    init_repository(&repo);
+    let commit = |i: usize| format!("a{i}").repeat(20);
+    for i in 1..=3 {
+        h.wire.answer(
+            &format!("You are attempt {i} of 3"),
+            &json!({"status":"done","base_commit":"ba5e".repeat(10),"commit":commit(i),
+                "branch":format!("talaria/attempt-{i}"),"summary":"done"})
+            .to_string(),
+        );
+        h.wire.answer(
+            &format!("git merge --ff-only {}", commit(i)),
+            &json!({"fast_forwarded":true,"checked_commit":commit(i),"branch_commit":commit(i),
+                "test_command":"cargo test","suite_completed":true,"suite_exit_code":0,"failing":[]})
+            .to_string(),
+        );
+    }
+    h.wire.answer(
+        "Rank these attempts",
+        &json!({"ranked":["attempt-2","attempt-3","attempt-1"],"rationale":"the smallest change"})
+            .to_string(),
+    );
+    let submitted = || -> Vec<String> {
+        h.wire
+            .frames()
+            .iter()
+            .filter(|f| f.method == "prompt.submit")
+            .map(|f| f.params["text"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let mut request = h.request();
+    request.cwd = repo.canonicalize().unwrap();
+    request.args = json!({"task":"Add a rounding mode.","testCommand":"cargo test",
+        "tiers":{"attempters":["first"],"verifier":"second","judge":"first"}});
+    // Every agent reports 10 tokens, so 60 are spent exactly as the third verifier finishes:
+    // nothing is stopped, three attempts have passed and the judge is the next agent.
+    request.budget_tokens = Some(60);
+    let worker = Worker::start(Start::New(request), services(&h.wire, true));
+    let folder = run_folder(&worker);
+    let (exit, events) = worker.finish();
+    let finished = events
+        .iter()
+        .find(|e| e["event"] == "run_finished")
+        .unwrap();
+    // The run must end on its budget, not as a finished run: a finished run is replayed on
+    // resume and would never reach its judge.
+    assert_eq!(exit.code, 4, "{:?} {finished}", exit.problems);
+    assert_eq!(finished["outcome"], "budget_exhausted", "{finished}");
+    assert_eq!(finished["spend"]["tokens"], 60, "{finished}");
+    let result = &finished["result"];
+    assert_eq!(result["status"], "budget-exhausted", "{finished}");
+    assert_eq!(result["winner"], Value::Null);
+    for i in 0..3 {
+        assert_eq!(result["attempts"][i]["verified"], "pass", "{finished}");
+        assert_eq!(result["attempts"][i]["commit"], commit(i + 1));
+    }
+    assert_eq!(submitted().len(), 6, "no judge started: {:?}", submitted());
+    assert!(
+        !submitted()
+            .iter()
+            .any(|p| p.contains("Rank these attempts"))
+    );
+
+    let target = folder.file_name().unwrap().to_string_lossy().into_owned();
+    let mut resume = h.resume(&target);
+    resume.budget_tokens = Some(1000);
+    let (exit, events) = Worker::start(Start::Resume(resume), services(&h.wire, true)).finish();
+    let finished = events
+        .iter()
+        .find(|e| e["event"] == "run_finished")
+        .unwrap();
+    assert_eq!(exit.code, 0, "{:?} {finished}", exit.problems);
+    assert_eq!(finished["outcome"], "completed");
+    let result = &finished["result"];
+    assert_eq!(result["status"], "selected", "{finished}");
+    assert_eq!(result["selection"], "judge");
+    assert_eq!(result["winner"], "attempt-2");
+    assert_eq!(
+        result["ranking"],
+        json!(["attempt-2", "attempt-3", "attempt-1"])
+    );
+    // The six finished agents are reused; only the judge reaches Hermes on resume.
+    assert_eq!(submitted().len(), 7, "{:?}", submitted());
+    assert!(submitted()[6].contains("Rank these attempts"));
 }
 
 /// Every file under a run folder with its bytes and modification time.

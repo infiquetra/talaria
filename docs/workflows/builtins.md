@@ -186,14 +186,14 @@ separate verifier run the tests on each committed attempt, and ranks the attempt
 what the verifiers found. Phases: Attempt, Verify, Judge. Nothing is merged or pushed.
 
 ```sh
-talaria workflow run attempts --budget-usd 5 --args '{"task":"Add a rounding mode to the price formatter","testCommand":"cargo test --workspace"}'
+talaria workflow run attempts --budget-tokens 2000000 --args '{"task":"Add a rounding mode to the price formatter","testCommand":"cargo test --workspace"}'
 ```
 
 | Argument | Default and limits |
 | --- | --- |
 | `task` | Required nonblank string, at most 8000 characters |
 | `count` | 3; integer 2–5 |
-| `testCommand` | Optional; otherwise each agent uses the project's suite command |
+| `testCommand` | Optional; otherwise each verifier chooses the project's suite command |
 | `tiers` | Overrides for the roles below |
 
 | Role | Default tiers | Toolsets | Worktree |
@@ -217,31 +217,58 @@ attempters and verifiers have a terminal.
 
 ### Budget
 
-A run starts up to `2 * count + 1` agents, so it runs only under a budget. With
-neither `--budget-tokens` nor `--budget-usd`, and no `[budget]` in the staffing
-file, it starts no agent and returns `status` `no-budget`; `next_steps` names
-those flags. The run itself completes and exits 0, so read `status`. Arguments are
-checked before the budget, so a bad argument is still an error.
+A run starts up to `2 * count + 1` agents, so it runs only under a token budget:
+`--budget-tokens`, or `tokens` under `[budget]` in the staffing file. Without one
+it starts no agent and returns `status` `no-budget`; `next_steps` says how to set
+one. The run itself completes and exits 0, so read `status`. Arguments are checked
+before the budget, so a bad argument is still an error.
 
-When the budget ends a run early, `status` is `budget-exhausted`. Every attempt
+A money budget alone does not admit a run. Money is counted only when an agent's
+turn has settled, and not at all for a tier with no price whose cost Hermes does
+not report (see [Staffing](staffing.md)), so it cannot bound these agents by
+itself. Add `--budget-usd` beside the token budget when you want both limits.
+
+When the budget ends a run early, `status` is `budget-exhausted`, the run is
+recorded as budget exhausted and `talaria workflow run` exits 4. Every attempt
 that had committed keeps its `branch`, `base_commit` and `commit`, every verdict a
-verifier had reached is kept, and `winner` stays null. The script looks at the
-budget before each agent, so it asks for none the budget would refuse.
+verifier had reached is kept, and `winner` stays null. This holds when the budget
+stops a running agent, and also when the budget is spent exactly as one step
+finishes: the next agents are refused without being started. Either way,
+`talaria workflow resume <run-id> --budget-tokens <more>` reuses every finished
+agent and carries on from the first one that did not finish.
 
 ### Verification
 
 An attempter commits on its own branch and reports `base_commit`, `commit` and
-`branch`. Only an attempt with a full commit SHA that differs from its base gets a
-verifier. The verifier brings its own worktree to that commit with
-`git merge --ff-only`, reports the commit it is on and the files the attempt
-changed, and runs the suite once. Each attempt's `verified` is one of:
+`branch`. Only an attempt with a full commit SHA that differs from its base, and a
+branch name you could hand to git, gets a verifier. A usable name is 1–200 letters,
+digits, `.`, `_`, `/` and `-`, starting with a letter or digit, with no `..` or
+`//` and no `/` or `.` at the end. An attempt that committed but named no such
+branch is `no-commit` with the reason `attempter reported no usable branch`, so
+it can never be the winner.
 
-- `pass`: the verifier tested exactly the attempt's commit, and the suite ran to
+The verifier brings its own worktree to that commit with `git merge --ff-only`,
+reports the commit it is on, the commit the attempt's branch points at and the
+files the attempt changed, runs the suite once, and reports the command it ran.
+Each attempt's `verified` is one of:
+
+- `pass`: the verifier tested exactly the attempt's commit, found the attempt's
+  branch at that commit, ran the requested command, and the suite ran to
   completion, exited 0 and named no failing test.
-- `fail`: the suite ran to completion and named failing tests or exited nonzero.
+- `fail`: all of that held except that the suite named failing tests or exited
+  nonzero.
 - `unverified`: anything else. There was no commit, the attempter or the verifier
   failed, the fast-forward failed, the verifier tested a different commit, the
-  suite did not complete, or the budget ended the run first. `reason` says which.
+  branch was missing or pointed elsewhere, the verifier ran another command or
+  reported none, the suite did not complete, or the budget ended the run first.
+  `reason` says which.
+
+With `testCommand`, the command a verifier reports must equal it, compared after
+trimming spaces at both ends. A narrower command, a longer one or none leaves the
+attempt `unverified`, whatever the exit code was. Without `testCommand` each
+verifier chooses the project's suite command and must still report it; it is kept
+in `evidence`, and nothing checks that two verifiers chose the same one, so pass
+`testCommand` when the attempts must be held to one suite.
 
 Nothing an attempter says about its own tests is read for this. A `pass` means the
 suite passed at that commit, including any test the attempt changed, so read the
@@ -271,17 +298,19 @@ The result includes `status` (`selected`, `none-passed`, `budget-exhausted` or
 `no-commit` or `failed`), `verified`, `reason`, `branch`, `base_commit`, `commit`,
 `files_changed`, `test_edited`, `summary`, `blocker` and `evidence`. `branch`,
 `base_commit`, `files_changed`, `test_edited`, `summary` and `blocker` are the
-attempter's own report. `evidence` is null or the verifier's `fast_forwarded`,
-`checked_commit`, `test_command`, `suite_completed`, `suite_exit_code`, `failing`,
-`files_changed` and `output_tail`; its `files_changed` is measured from the commit
-the verifier's own worktree started at.
+attempter's own report, and `branch` is null unless it is a usable name. `evidence`
+is null or the verifier's `fast_forwarded`, `checked_commit`, `branch_commit`,
+`test_command`, `suite_completed`, `suite_exit_code`, `failing`, `files_changed`
+and `output_tail`; its `files_changed` is measured from the commit the verifier's
+own worktree started at.
 Default maximum: **7 agents**; `2 * count + 1`, at most **11**.
 
 ### Inspecting and applying a branch
 
 Attempt branches stay in the run's worktrees until you remove them;
 `talaria workflow worktrees list <run-id>` shows them. Review one with
-`git log -p <base_commit>..<commit>` and merge it yourself if you accept it.
+`git log -p <base_commit>..<commit>` and merge it yourself if you accept it;
+`next_steps` names the winner's branch.
 `talaria workflow result --json <run-id>` returns the result again without
 spending. Its `attempts` entries carry what a results screen needs to compare
 attempts and apply one: `branch`, `base_commit`, `commit`, `verified` and

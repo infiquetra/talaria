@@ -39,8 +39,8 @@ fn attempt(i: usize, change: Value) -> Value {
 /// The verifier of attempt `i` finds a passing suite on that commit, unless `change` says otherwise.
 fn verify(i: usize, change: Value) -> Value {
     let object = with(
-        json!({"fast_forwarded": true, "checked_commit": commit(i), "test_command": "cargo test",
-            "suite_completed": true, "suite_exit_code": 0, "failing": [],
+        json!({"fast_forwarded": true, "checked_commit": commit(i), "branch_commit": commit(i),
+            "test_command": "cargo test", "suite_completed": true, "suite_exit_code": 0, "failing": [],
             "files_changed": ["src/price.rs"], "output_tail": "ok"}),
         change,
     );
@@ -258,14 +258,16 @@ async fn a_run_without_a_budget_starts_no_agent_and_says_how_to_set_one() {
         }
     }
 
-    // A budget of zero is still no agent: the engine refuses the first one.
+    // A budget of zero is still no agent. The script asks, the engine refuses each attempter
+    // without starting it, and those refusals are what end the run as budget exhausted.
     let zero = r#"{"budget":{"tokens_total":0},"default":{"object":{}},"rules":[]}"#;
     let (out, events, backend) = run("attempts", Some(json!({"task": "t"})), zero, false).await;
     let result = completed(out);
     assert!(backend.requests().is_empty());
-    assert!(
-        !format!("{events:?}").contains("AgentRefused"),
-        "the script asks for no agent it knows the budget refuses"
+    assert_eq!(
+        format!("{events:?}").matches("AgentRefused").count(),
+        3,
+        "{events:?}"
     );
     assert_eq!(result["status"], "budget-exhausted");
     assert_eq!(result["winner"], Value::Null);
@@ -276,25 +278,6 @@ async fn a_run_without_a_budget_starts_no_agent_and_says_how_to_set_one() {
             .contains("token budget exhausted (spent 0 of 0)"),
         "{result}"
     );
-
-    // Either kind of budget admits the run.
-    for budget in [
-        json!({"tokens_total": 1_000_000}),
-        json!({"money_total": 5.0}),
-    ] {
-        let rules = json!({"budget": budget, "rules": [
-            attempt(1, json!({})), attempt(2, json!({})), verify(1, json!({})), failing(2)]});
-        let (out, _, backend) = run(
-            "attempts",
-            Some(json!({"task": "t", "count": 2})),
-            &rules.to_string(),
-            false,
-        )
-        .await;
-        let result = completed(out);
-        assert_eq!(result["status"], "selected", "{budget}");
-        assert_eq!(backend.requests().len(), 4, "{budget}");
-    }
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -976,5 +959,298 @@ async fn the_plan_in_the_guide_runs_the_same_shape_with_no_budget_set() {
             request.label
         );
         assert!(request.model.is_some() && request.provider.is_some());
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_verifier_that_ran_another_command_cannot_pass_an_attempt() {
+    // The happy run, except that the third verifier ran a narrower suite than the one asked
+    // for. Its attempt passed before; now nobody has run the requested command on it.
+    let mut narrower: Value = serde_json::from_str(HAPPY).unwrap();
+    for rule in narrower["rules"].as_array_mut().unwrap() {
+        if rule["match"]["label"] == "verify 3" {
+            rule["outcome"]["object"]["test_command"] = json!("cargo test --lib");
+        }
+    }
+    let (out, _, backend) = run("attempts", args(HAPPY_ARGS), &narrower.to_string(), false).await;
+    let result = completed(out);
+    assert_eq!(field(&result, "attempt-3", "verified"), "unverified");
+    assert_eq!(
+        field(&result, "attempt-3", "reason"),
+        "the verifier did not run the requested test command"
+    );
+    assert_eq!(
+        field(&result, "attempt-3", "evidence")["test_command"],
+        "cargo test --lib",
+        "what it did run stays in the evidence"
+    );
+    assert_eq!(result["winner"], "attempt-1");
+    assert_eq!(result["selection"], "only-pass");
+    assert!(!labels(&backend).contains(&"judge".to_owned()));
+    assert_eq!(
+        strings(&result["ranking"]),
+        ["attempt-1", "attempt-3", "attempt-2"]
+    );
+
+    // Every other way the reported command can differ from the requested one.
+    let requested = "cargo test --workspace";
+    let cases = [
+        (json!({"test_command": requested}), "pass"),
+        (json!({"test_command": format!("  {requested}\n")}), "pass"),
+        (json!({"test_command": ""}), "unverified"),
+        (json!({"test_command": null}), "unverified"),
+        (json!({"test_command": "cargo test"}), "unverified"),
+        (
+            json!({"test_command": format!("{requested} -- --skip slow")}),
+            "unverified",
+        ),
+        (
+            json!({"test_command": "CARGO TEST --WORKSPACE"}),
+            "unverified",
+        ),
+        (json!({"test_command": "true"}), "unverified"),
+    ];
+    for (change, expected) in cases {
+        let rules = budgeted(vec![
+            attempt(1, json!({})),
+            attempt(2, json!({})),
+            verify(1, change.clone()),
+            failing(2),
+        ]);
+        let input = json!({"task": "t", "count": 2, "testCommand": requested});
+        let (out, _, _) = run("attempts", Some(input), &rules, false).await;
+        let result = completed(out);
+        assert_eq!(
+            field(&result, "attempt-1", "verified"),
+            expected,
+            "{change}"
+        );
+        if expected == "unverified" {
+            assert_eq!(
+                field(&result, "attempt-1", "reason"),
+                "the verifier did not run the requested test command",
+                "{change}"
+            );
+            assert_eq!(result["status"], "none-passed", "{change}");
+            assert_eq!(result["winner"], Value::Null, "{change}");
+        }
+    }
+    // A verifier whose command was cut from its answer altogether.
+    let mut missing = verify(1, json!({}));
+    missing["outcome"]["object"]
+        .as_object_mut()
+        .unwrap()
+        .remove("test_command");
+    for input in [
+        json!({"task": "t", "count": 2, "testCommand": requested}),
+        // With no command asked for, a pass still has to name the command that was run.
+        json!({"task": "t", "count": 2}),
+    ] {
+        let rules = budgeted(vec![
+            attempt(1, json!({})),
+            attempt(2, json!({})),
+            missing.clone(),
+            failing(2),
+        ]);
+        let (out, _, _) = run("attempts", Some(input.clone()), &rules, false).await;
+        let result = completed(out);
+        assert_eq!(
+            field(&result, "attempt-1", "verified"),
+            "unverified",
+            "{input}"
+        );
+        assert_eq!(result["winner"], Value::Null, "{input}");
+    }
+    // With no command asked for, the verifier's own choice is kept as evidence and can pass.
+    let rules = budgeted(vec![
+        attempt(1, json!({})),
+        attempt(2, json!({})),
+        verify(1, json!({"test_command": "make check"})),
+        failing(2),
+    ]);
+    let (out, _, _) = run(
+        "attempts",
+        Some(json!({"task": "t", "count": 2})),
+        &rules,
+        false,
+    )
+    .await;
+    let result = completed(out);
+    assert_eq!(field(&result, "attempt-1", "verified"), "pass");
+    assert_eq!(
+        field(&result, "attempt-1", "evidence")["test_command"],
+        "make check"
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_money_budget_alone_starts_no_agent() {
+    // The money budget counts a turn only once it has settled, and a model with no price whose
+    // cost Hermes does not report is never counted. Neither mock below ever reports a cost.
+    for budget in [
+        json!({"money_total": 5.0}),
+        json!({"money_total": 5.0, "money_per_agent": 0.0}),
+        json!({"money_total": 5.0, "money_per_agent": 0.25}),
+    ] {
+        let rules = json!({"budget": budget, "default": {"object": {}}, "rules": []});
+        let (out, events, backend) = run(
+            "attempts",
+            Some(json!({"task": "t"})),
+            &rules.to_string(),
+            false,
+        )
+        .await;
+        let result = completed(out);
+        assert!(
+            backend.requests().is_empty(),
+            "{budget}: {:?}",
+            labels(&backend)
+        );
+        assert!(!format!("{events:?}").contains("AgentRefused"), "{budget}");
+        assert_eq!(result["status"], "no-budget", "{budget}");
+        assert_eq!(result["attempts"], json!([]));
+        let next = result["next_steps"].as_str().unwrap();
+        assert!(next.starts_with("No agent was started."), "{next}");
+        assert!(next.contains("--budget-tokens"), "{next}");
+        assert!(
+            next.contains("A money budget alone cannot bound this workflow"),
+            "{next}"
+        );
+    }
+    // A token budget admits the run, with or without a money budget beside it.
+    for budget in [
+        json!({"tokens_total": 1_000_000}),
+        json!({"tokens_total": 1_000_000, "money_total": 5.0}),
+    ] {
+        let rules = json!({"budget": budget, "rules": [
+            attempt(1, json!({})), attempt(2, json!({})), verify(1, json!({})), failing(2)]});
+        let (out, _, backend) = run(
+            "attempts",
+            Some(json!({"task": "t", "count": 2})),
+            &rules.to_string(),
+            false,
+        )
+        .await;
+        assert_eq!(completed(out)["status"], "selected", "{budget}");
+        assert_eq!(backend.requests().len(), 4, "{budget}");
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn an_attempt_without_a_usable_branch_is_no_candidate() {
+    // The happy run, except that the third attempter left out its branch. It was selected
+    // before with a null branch; now it is no candidate, so nobody is asked to verify it.
+    let mut branchless: Value = serde_json::from_str(HAPPY).unwrap();
+    for rule in branchless["rules"].as_array_mut().unwrap() {
+        if rule["match"]["label"] == "attempt 3" {
+            rule["outcome"]["object"]
+                .as_object_mut()
+                .unwrap()
+                .remove("branch");
+        }
+    }
+    let (out, _, backend) = run("attempts", args(HAPPY_ARGS), &branchless.to_string(), false).await;
+    let result = completed(out);
+    assert_eq!(field(&result, "attempt-3", "state"), "no-commit");
+    assert_eq!(
+        field(&result, "attempt-3", "reason"),
+        "attempter reported no usable branch"
+    );
+    assert_eq!(field(&result, "attempt-3", "verified"), "unverified");
+    assert!(!labels(&backend).contains(&"verify 3".to_owned()));
+    assert_eq!(result["winner"], "attempt-1");
+    assert_eq!(field(&result, "attempt-1", "branch"), "talaria/attempt-1");
+
+    // Names git would refuse, or that could be read as something else on a command line.
+    for name in [
+        json!(null),
+        json!(""),
+        json!("   "),
+        json!("-delete"),
+        json!("feat/../main"),
+        json!("feat//x"),
+        json!("feat/x/"),
+        json!("feat x"),
+        json!("feat;id"),
+        json!("feat$(id)"),
+        json!("feat`id`"),
+        json!("x.lock/"),
+        json!("@{-1}"),
+        json!("x".repeat(201)),
+        json!(7),
+    ] {
+        let rules = budgeted(vec![
+            attempt(1, json!({"branch": name})),
+            attempt(2, json!({})),
+            verify(2, json!({})),
+        ]);
+        let (out, _, backend) = run(
+            "attempts",
+            Some(json!({"task": "t", "count": 2})),
+            &rules,
+            false,
+        )
+        .await;
+        let result = completed(out);
+        assert_eq!(field(&result, "attempt-1", "state"), "no-commit", "{name}");
+        assert_eq!(
+            field(&result, "attempt-1", "reason"),
+            "attempter reported no usable branch",
+            "{name}"
+        );
+        assert_eq!(
+            labels(&backend),
+            ["attempt 1", "attempt 2", "verify 2"],
+            "{name}"
+        );
+        assert_eq!(result["winner"], "attempt-2", "{name}");
+    }
+
+    // A name is not enough: the verifier has to find the branch at the commit it tested.
+    for (found, verified) in [
+        (json!(commit(1)), "pass"),
+        (json!(commit(2)), "unverified"),
+        (json!(null), "unverified"),
+        (json!(""), "unverified"),
+    ] {
+        let rules = budgeted(vec![
+            attempt(1, json!({})),
+            attempt(2, json!({})),
+            verify(1, json!({"branch_commit": found})),
+            failing(2),
+        ]);
+        let (out, _, backend) = run(
+            "attempts",
+            Some(json!({"task": "t", "count": 2})),
+            &rules,
+            false,
+        )
+        .await;
+        let result = completed(out);
+        assert_eq!(field(&result, "attempt-1", "verified"), verified, "{found}");
+        if verified == "unverified" {
+            assert_eq!(
+                field(&result, "attempt-1", "reason"),
+                "the reported branch does not point at the commit",
+                "{found}"
+            );
+            assert_eq!(result["winner"], Value::Null, "{found}");
+        } else {
+            // The winner's branch is named where the operator is told what to do next.
+            let next = result["next_steps"].as_str().unwrap();
+            assert!(next.contains("talaria/attempt-1"), "{next}");
+        }
+        let verifier = backend
+            .requests()
+            .into_iter()
+            .find(|r| r.label == "verify 1")
+            .unwrap();
+        assert!(
+            verifier
+                .prompt
+                .contains("git rev-parse --verify --quiet refs/heads/talaria/attempt-1"),
+            "{}",
+            verifier.prompt
+        );
     }
 }
