@@ -1431,10 +1431,28 @@ mod interactive {
         .success()
     }
 
+    /// Commit what is staged in `tree`. The fixture gives git no identity, and git cannot
+    /// work one out by itself on every machine, so the commit names one.
+    fn commit_staged(repo: &GitRepo, tree: &Path) {
+        repo.ok(
+            tree,
+            &[
+                "-c",
+                "user.name=fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+                "commit",
+                "-q",
+                "-m",
+                "work in the tree",
+            ],
+        );
+    }
+
     fn commit_in(repo: &GitRepo, tree: &Path, file: &str) {
         std::fs::write(tree.join(file), "work").expect("a file in the tree");
         repo.ok(tree, &["add", file]);
-        repo.ok(tree, &["commit", "-q", "-m", "work in the tree"]);
+        commit_staged(repo, tree);
     }
 
     fn refuse_create(gateway: &StandaloneGateway) {
@@ -1918,7 +1936,7 @@ mod interactive {
         );
 
         repo.ok(&record.path, &["add", "draft.txt"]);
-        repo.ok(&record.path, &["commit", "-q", "-m", "work in the tree"]);
+        commit_staged(&repo, &record.path);
         assert_eq!(
             state(),
             TreeState::Changed {
