@@ -4,6 +4,7 @@
 //! `talaria`, and running it sends nothing to Hermes. `/help` is the one exception: with an
 //! argument it is Hermes's, see [`forwarded_to_hermes`].
 
+use super::parse::parse_slash_line;
 use crate::connectors::{ConnectorsOpen, ConnectorsTab};
 
 /// What a local command does.
@@ -766,17 +767,17 @@ impl LocalCommandTable {
 ///
 /// Bare `/help` is Talaria's and sends nothing. `/help hermes` is Hermes's own `/help`. `/help`
 /// with any other argument goes to Hermes as it was typed, so `/help skills` and
-/// `/help <text>` keep the meaning Hermes gives them. Every other line is `None`.
+/// `/help <text>` keep the meaning Hermes gives them. Every other line is `None`, and so is a
+/// line the slash grammar reads as prose, such as `//help hermes`.
 #[must_use]
 pub fn forwarded_to_hermes(line: &str) -> Option<String> {
     let typed = line.trim();
-    let (name, argument) = typed.split_once(char::is_whitespace)?;
-    let argument = argument.trim();
-    let command = lookup(name.strip_prefix('/')?)?;
-    if command.action != LocalAction::Help || argument.is_empty() {
+    let parsed = parse_slash_line(typed)?;
+    let command = lookup(&parsed.name)?;
+    if command.action != LocalAction::Help || parsed.arg.is_empty() {
         return None;
     }
-    Some(if argument.eq_ignore_ascii_case("hermes") {
+    Some(if parsed.arg.eq_ignore_ascii_case("hermes") {
         HERMES_HELP.to_owned()
     } else {
         typed.to_owned()
@@ -859,6 +860,12 @@ mod tests {
             ("/quit hermes", None),
             ("/model hermes", None),
             ("help hermes", None),
+            // Two slashes are prose in the shared grammar, so nothing is forwarded.
+            ("//help hermes", None),
+            ("//help skills", None),
+            ("  //help hermes", None),
+            ("/help/hermes x", None),
+            ("/ help hermes", None),
             ("/", None),
             ("", None),
         ] {

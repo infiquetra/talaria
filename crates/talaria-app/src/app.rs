@@ -6698,6 +6698,10 @@ fn local_line(text: &str) -> Option<Result<(LocalAction, String), String>> {
                 LocalAction::Btw | LocalAction::Queue | LocalAction::Steer
             )
         })
+        // Talaria's `/help` follows the slash grammar, where `//help` is prose.
+        .filter(|command| {
+            command.action != LocalAction::Help || parse_slash_line(trimmed).is_some()
+        })
         .map(|_| local::parse(trimmed))
 }
 

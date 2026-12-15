@@ -735,6 +735,35 @@ fn help_opens_talarias_sheet_and_only_its_arguments_reach_hermes() {
     );
 }
 
+/// Two slashes are prose in the slash grammar: the line is a prompt, not Talaria's help and
+/// not a request for Hermes's.
+#[test]
+fn a_double_slash_before_help_is_prose() {
+    for typed in ["//help", "//help hermes", "//help skills", " //help"] {
+        let mut state = opened_state();
+        let effects = submitted(&mut state, typed);
+        assert!(!opens_help(&effects), "{typed:?} opened Talaria's help");
+        assert!(
+            ran_on_hermes(&effects).is_empty(),
+            "{typed:?} ran {:?} on Hermes",
+            ran_on_hermes(&effects)
+        );
+        assert!(
+            effects.iter().any(|effect| matches!(
+                effect,
+                AppEffect::Send(talaria_core::session::Effect::SendPrompt { text, .. })
+                    if text.trim() == typed.trim()
+            )),
+            "{typed:?} is sent as the prompt it is: {effects:?}"
+        );
+        assert_eq!(
+            state.palette.usage.runs("help"),
+            0,
+            "{typed:?} ran no command"
+        );
+    }
+}
+
 /// A submitted slash command counts once, and the bare list opens with the ones run most.
 #[test]
 fn submitted_slash_commands_are_counted_for_the_bare_list() {

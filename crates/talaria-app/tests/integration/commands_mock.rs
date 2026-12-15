@@ -166,6 +166,16 @@ async fn help_is_talarias_and_its_arguments_still_reach_hermes() {
     );
     assert!(gateway.requests("prompt.submit").is_empty());
 
+    // Two slashes are prose, so the command service runs nothing for them.
+    for typed in ["//help", "//help hermes", "//help skills"] {
+        assert_eq!(
+            service.execute(SESSION_ID, typed).await,
+            CommandOutcome::Nothing,
+            "{typed:?}"
+        );
+    }
+    assert_eq!(executed(&gateway).len(), 4);
+
     // A forwarded line is a Hermes command like any other: it needs a session.
     assert_eq!(
         service.execute("", "/help hermes").await,

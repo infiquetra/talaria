@@ -11,15 +11,21 @@ own, common ones first, and moves the commands this workspace has run most to th
 Commands that leave, stop or take work back (`/rewind`, `/rollback`, `/undo`, `/retry`,
 `/stop`, `/clear`, `/quit`) come last in that order, and use never moves them. A typed
 query keeps exact, then prefix, then substring matches, and inside one of those the
-command run more often comes first. The counts are command names only, read from the
+command run more often comes first, before Hermes answers the completion request and
+after it. The counts are command names only, read from the
 saved prompt history for this workspace when Talaria starts and added to as commands run.
 They live in the palette state; the local command table keeps the order its other readers
 use. The list takes up to half the terminal and at most 16 commands, with a heading for
 each group in place of a tag on every row. Typed results keep a third of the terminal,
-eight commands and the tag on each row.
+eight commands and, on a terminal at least 80 columns wide, the tag on each row; narrower
+terminals already left the tag out. Page Up and Page Down move by the commands on screen,
+so the next window starts where this one ends, and a scrolled list of fewer than three
+lines gives none of them to a heading.
 
-**Why.** The list was in table order, so `/quit` was the row Enter ran after a lone `/`,
-and the eight visible rows were whichever the table happened to start with. What a person
+**Why.** The list was in table order, so `/quit` was its first row: the one highlighted
+on a lone `/` and the one Tab completed. Enter runs nothing there until a row is chosen,
+before this change and after it; Tab now completes `/help` when nothing has been run. The
+eight visible rows were whichever the table happened to start with. What a person
 runs most is the best guess at what they want next. A command that cannot be taken back
 should never become the first row because it was used often. The counts come from a file
 Talaria already keeps, so nothing new is stored and nothing leaves the machine.
@@ -29,7 +35,9 @@ the history already holds. Passing the counts through the palette context: three
 callers outside this change build that context, and the counts change when a command
 runs, which is state. Ranking Hermes's own commands and skills by use in the bare list:
 the issue leaves Hermes's categories and skill order alone. Letting use lift `/quit`: one
-habit would put leaving Talaria under Enter.
+habit would make leaving Talaria the first row again, the one Tab completes. Paging by the
+number of lines: headings are lines and are not commands, so a page skipped a command for
+each heading on screen.
 
 **Revisit when.** People turn history saving off and miss the ordering, a pinned or
 hand-set order is asked for, or the list should rank Hermes's commands by use too.
@@ -2216,9 +2224,13 @@ archived rows the resume reply leaves out can be fetched in pages.
 **Amended 2026-12-15 (issue #857).** Inside one match class the command this workspace
 has run more often now comes first; local commands before Hermes's, then name order,
 break a tie as before. With no saved use every count is zero, so the order above,
-including the `/pla` and `/ers` cases, is unchanged. Local rows that come back with a
-`complete.slash` reply follow the same rule; the Hermes rows keep Hermes's order. See
-"The slash list is ordered by use" under 2026-12-15.
+including the `/pla` and `/ers` cases, is unchanged. The same rule holds once the
+`complete.slash` reply arrives: Talaria's matches and the reply's rows are ranked as one
+list by match class, then by use. Where use does not decide, Talaria's rows come before
+the reply's, and the reply's keep the order Hermes gave them. Before this amendment every
+Talaria match, substring ones included, stood above every row of the reply, so a reply
+could put a prefix match under a substring match. See "The slash list is ordered by use"
+under 2026-12-15.
 ### Draft editing, history search and shell suspension have explicit keys
 
 **Decision.** Ctrl+G opens the external editor, with Alt+G as its fallback;

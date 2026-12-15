@@ -27,9 +27,13 @@ group starts with the commands you have run most in this workspace, then a fixed
 with common commands first. Commands that leave, stop or take work back, `/quit` last of
 all, stay at the end however often you run them. The counts are command names from your
 saved prompt history; with `[history] save = false` they cover the running session only.
-Once you type a name the list shows matches instead, in a third of the terminal, with each
-row's source at its right edge: exact names first, then names that start with what you
-typed, then names that contain it, and the more used command first among those.
+Once you type a name the list shows matches instead, in a third of the terminal: exact
+names first, then names that start with what you typed, then names that contain it, and
+the more used command first among those. That order holds for Talaria's commands and
+Hermes's together, before and after Hermes answers. On a terminal at least 80 columns wide
+each match shows its source at the right edge; narrower terminals leave the source out.
+Page Up and Page Down move by the commands on screen, so no command falls between two
+pages.
 
 `/help` opens the key sheet at Talaria's slash commands and sends nothing to Hermes.
 `/help hermes` shows Hermes's own command list, and `/help skills` or any other argument

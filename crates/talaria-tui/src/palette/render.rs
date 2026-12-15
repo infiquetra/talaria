@@ -24,6 +24,8 @@ use crate::theme::surfaces::{ViewStyles, tokens as t};
 const MAX_SELECTABLE: usize = 8;
 /// Selectable rows a window of the bare list may hold.
 const BARE_SELECTABLE: usize = 16;
+/// Lines a scrolled window of the bare list needs before its first one goes to a heading.
+const CARRIED_MIN_LINES: usize = 3;
 /// Widest the name column grows, in cells.
 const NAME_CAP: usize = 28;
 /// Below this width the tag is dropped.
@@ -78,11 +80,7 @@ fn render_palette_inner(
     let window = window(&state.rows, state.selected, limits);
     let name_column = name_column(&state.rows[window.clone()], area.width);
     let style = |token, fallback| views.map_or(fallback, |v| v.inline(token, fallback));
-    let carried = if bare {
-        carried_heading(&state.rows, &window)
-    } else {
-        None
-    };
+    let carried = carried_heading(&state.rows, &window, bare);
     for (offset, index) in window.take(list_lines).enumerate() {
         let y = area.y + u16::try_from(offset).unwrap_or(0);
         if offset == 0
@@ -154,9 +152,70 @@ impl Limits {
     }
 }
 
-/// Number of list rows above the footer for this palette at the current terminal height.
-pub fn page_rows(state: &PaletteState, terminal_rows: u16) -> usize {
-    Limits::of(state, terminal_rows).lines
+/// How many commands Page Down moves the selection by, so that the next window starts with
+/// the command under the last one drawn now. On the last page it reaches the last command.
+pub fn page_down(state: &PaletteState, terminal_rows: u16) -> usize {
+    let limits = Limits::of(state, terminal_rows);
+    let bare = state.browsing();
+    let commands = commands(&state.rows);
+    let Some(at) = commands.iter().position(|&row| row == state.selected) else {
+        return 1;
+    };
+    let (_, last_drawn) = drawn_commands(&state.rows, state.selected, limits, bare);
+    let Some(next) = commands.iter().position(|&row| row > last_drawn) else {
+        return (commands.len() - 1 - at).max(1);
+    };
+    // The furthest command whose own window still starts with the next command or above it.
+    let target = commands
+        .iter()
+        .enumerate()
+        .skip(next)
+        .take_while(|&(_, &row)| drawn_commands(&state.rows, row, limits, bare).0 <= commands[next])
+        .last()
+        .map_or(next, |(place, _)| place);
+    target.saturating_sub(at).max(1)
+}
+
+/// How many commands Page Up moves the selection by, so that the next window ends with the
+/// command above the first one drawn now. On the first page it reaches the first command.
+pub fn page_up(state: &PaletteState, terminal_rows: u16) -> usize {
+    let limits = Limits::of(state, terminal_rows);
+    let commands = commands(&state.rows);
+    let Some(at) = commands.iter().position(|&row| row == state.selected) else {
+        return 1;
+    };
+    let (first_drawn, _) = drawn_commands(&state.rows, state.selected, limits, state.browsing());
+    let above = commands
+        .iter()
+        .rposition(|&row| row < first_drawn)
+        .unwrap_or(0);
+    at.saturating_sub(above).max(1)
+}
+
+/// The rows that can be selected, by their place in the list.
+fn commands(rows: &[PaletteRow]) -> Vec<usize> {
+    rows.iter()
+        .enumerate()
+        .filter_map(|(index, row)| (row.kind == RowKind::Command).then_some(index))
+        .collect()
+}
+
+/// The first and the last command a window with this selection draws, as places in `rows`.
+/// Both are the selection when the window draws no other command.
+fn drawn_commands(
+    rows: &[PaletteRow],
+    selected: usize,
+    limits: Limits,
+    bare: bool,
+) -> (usize, usize) {
+    let window = window(rows, selected, limits);
+    // A carried heading is drawn where the window's first row would be.
+    let hidden = usize::from(carried_heading(rows, &window, bare).is_some());
+    let mut drawn = window
+        .skip(hidden)
+        .filter(|&index| rows[index].kind == RowKind::Command);
+    let first = drawn.next().unwrap_or(selected);
+    (first, drawn.next_back().unwrap_or(first))
 }
 
 /// The run of rows to draw, within `limits`. It starts at the first row, unless the selection
@@ -194,13 +253,18 @@ fn window(rows: &[PaletteRow], selected: usize, limits: Limits) -> Range<usize> 
 /// The heading a scrolled window of the bare list opens with, in place of its first row.
 ///
 /// Rows of the bare list carry no source tag, so a window that starts inside a group would
-/// not say which group its rows belong to. `None` when the window already opens with a
-/// heading, when the first row is the only one of its group in view, and when the window is
-/// too short to give a line away.
-fn carried_heading(rows: &[PaletteRow], window: &Range<usize>) -> Option<PaletteRow> {
+/// not say which group its rows belong to. `None` for typed results, when the window already
+/// opens with a heading, when the first row is the only one of its group in view, and when
+/// the window has fewer than three lines: two commands are worth more there than a heading
+/// and one.
+fn carried_heading(rows: &[PaletteRow], window: &Range<usize>, bare: bool) -> Option<PaletteRow> {
     let first = rows.get(window.start)?;
     let second = rows.get(window.start + 1)?;
-    if window.len() < 2 || first.kind != RowKind::Command || second.kind != RowKind::Command {
+    if !bare
+        || window.len() < CARRIED_MIN_LINES
+        || first.kind != RowKind::Command
+        || second.kind != RowKind::Command
+    {
         return None;
     }
     Some(PaletteRow {

@@ -4804,10 +4804,10 @@ impl<W: io::Write> TuiScreen<W> {
                 {
                     let input = match key.code {
                         KeyCode::PageDown => Some(PaletteInput::PageDown(
-                            talaria_tui::palette::page_rows(view.palette, self.rows),
+                            talaria_tui::palette::page_down(view.palette, self.rows),
                         )),
                         KeyCode::PageUp => Some(PaletteInput::PageUp(
-                            talaria_tui::palette::page_rows(view.palette, self.rows),
+                            talaria_tui::palette::page_up(view.palette, self.rows),
                         )),
                         KeyCode::Home => Some(PaletteInput::Home),
                         KeyCode::End => Some(PaletteInput::End),

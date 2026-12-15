@@ -539,8 +539,10 @@ fn item_name(item: &ReplyItem) -> String {
     format!("/{}", bare(item.text.trim()))
 }
 
-/// Local matches first, the ones run more often first within a tier, then the reply's rows in
-/// its order, with an exact name first.
+/// Talaria's matches and the reply's rows as one list: exact names first, then prefixes, then
+/// substrings, whichever side a row came from. Within a tier the commands run more often come
+/// first; where use does not decide, Talaria's come before the reply's and the reply keeps
+/// the order Hermes gave it.
 fn merged_rows(
     typed: &str,
     items: &[ReplyItem],
@@ -548,11 +550,11 @@ fn merged_rows(
     runs: &Runs,
 ) -> Vec<PaletteRow> {
     let query = typed.to_lowercase();
-    let mut local: Vec<(u8, PaletteRow)> = local_matches(&query, ctx);
-    local.sort_by_key(|(tier, row)| (*tier, Reverse(runs_of(row, runs))));
-    let mut rows: Vec<PaletteRow> = local.into_iter().map(|(_, row)| row).collect();
+    let mut ranked: Vec<(u8, Reverse<u32>, PaletteRow)> = local_matches(&query, ctx)
+        .into_iter()
+        .map(|(tier, row)| (tier, Reverse(runs_of(&row, runs)), row))
+        .collect();
     let canonical = ctx.catalog.and_then(|catalog| catalog.canonical(&query));
-    let mut reply: Vec<PaletteRow> = Vec::new();
     for item in items {
         let name = item_name(item);
         if local_named(ctx.local, &name).is_some() {
@@ -574,29 +576,26 @@ fn merged_rows(
             },
             None => continue,
         };
-        if tier(&row.name, &query).is_none() && canonical != Some(row.name.as_str()) {
+        // An alias the query spells out in full is the command's own name to the person typing.
+        let found = if canonical == Some(row.name.as_str()) {
+            Some(0)
+        } else {
+            tier(&row.name, &query)
+        };
+        let Some(found) = found else {
             continue;
-        }
-        if !rows
+        };
+        if !ranked
             .iter()
-            .chain(&reply)
-            .any(|existing| existing.name.eq_ignore_ascii_case(&row.name))
+            .any(|(_, _, existing)| existing.name.eq_ignore_ascii_case(&row.name))
         {
-            reply.push(row);
+            ranked.push((found, Reverse(runs_of(&row, runs)), row));
         }
     }
-    if let Some(exact) = reply.iter().position(|row| {
-        bare(&row.name).eq_ignore_ascii_case(&query) || canonical == Some(row.name.as_str())
-    }) {
-        let row = reply.remove(exact);
-        let local_exact = rows.first().is_some_and(|row| {
-            local_named(ctx.local, &row.name)
-                .is_some_and(|command| local_tier(command, &query) == Some(0))
-        });
-        let at = usize::from(local_exact);
-        rows.insert(at.min(rows.len()), row);
-    }
-    rows.extend(reply);
+    // The sort is stable, so rows equal in tier and use stay as they were gathered: Talaria's
+    // in table order, then the reply's in its own.
+    ranked.sort_by_key(|(tier, runs, _)| (*tier, *runs));
+    let mut rows: Vec<PaletteRow> = ranked.into_iter().map(|(_, _, row)| row).collect();
     if rows.is_empty() {
         rows.push(no_match_row(typed));
     }

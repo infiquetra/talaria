@@ -521,50 +521,162 @@ fn typed_query_ranks_by_use_inside_a_match_tier() {
     assert_eq!(listed, ["/quit", "/queue"]);
 }
 
-#[test]
-fn completion_reply_keeps_used_talaria_commands_first_in_their_tier() {
-    let world = World::ready(search_catalog());
-    let reply = |state: &mut PaletteState| {
-        let request_id = state.request_id;
-        let _ = world.apply(
-            state,
-            PaletteInput::CompletionArrived {
-                request_id,
-                result: complete(json!({
-                    "items": [{"text": "plan", "display": "/plan", "meta": "Plan a task"}],
-                    "replace_from": 1
-                })),
-            },
-        );
-    };
-    let mut plain = opened_after(&world, &[], "/p");
-    reply(&mut plain);
-    let before = names(&plain);
-    assert_eq!(
-        before[..4],
-        ["/permissions", "/profiles", "/providers", "/processes"]
+/// Hermes answers the pending completion with these names, in this order.
+fn answer(world: &World, state: &mut PaletteState, hermes: &[&str]) {
+    let request_id = state.request_id;
+    let items: Vec<Value> = hermes
+        .iter()
+        .map(|name| json!({"text": name, "display": format!("/{name}"), "meta": ""}))
+        .collect();
+    let _ = world.apply(
+        state,
+        PaletteInput::CompletionArrived {
+            request_id,
+            result: complete(json!({"items": items, "replace_from": 1})),
+        },
     );
-    assert_eq!(before.last().map(String::as_str), Some("/plan"));
+}
 
-    let mut used = opened_after(&world, &["/providers", "/copy", "/copy"], "/p");
-    reply(&mut used);
+/// 0 for the name itself, 1 for a name that starts with the query, 2 for one that holds it.
+fn match_tier(name: &str, query: &str) -> u8 {
+    let name = name.trim_start_matches('/');
+    if name == query {
+        0
+    } else if name.starts_with(query) {
+        1
+    } else {
+        2
+    }
+}
+
+fn assert_tiers_in_order(listed: &[String], query: &str) {
+    let tiers: Vec<u8> = listed.iter().map(|name| match_tier(name, query)).collect();
+    assert!(
+        tiers.windows(2).all(|pair| pair[0] <= pair[1]),
+        "exact, then prefix, then substring for {query:?}: {listed:?}"
+    );
+}
+
+/// Hermes's reply for `/p`, in an order of its own.
+const P_REPLY: &[&str] = &["personality", "plan-fast", "plan"];
+
+#[test]
+fn a_completion_reply_keeps_the_tiers_from_both_sources() {
+    let world = World::ready(search_catalog());
+
+    // Nothing run. Talaria's prefix matches, then Hermes's in Hermes's order, and only then
+    // the names that merely hold the letter.
+    let mut plain = opened_after(&world, &[], "/p");
+    assert_tiers_in_order(&names(&plain), "p");
+    answer(&world, &mut plain, P_REPLY);
+    let listed = names(&plain);
+    assert_tiers_in_order(&listed, "p");
+    assert_eq!(
+        listed[..7],
+        [
+            "/permissions",
+            "/profiles",
+            "/providers",
+            "/processes",
+            "/personality",
+            "/plan-fast",
+            "/plan"
+        ]
+    );
+    assert_eq!(listed[7], "/compact");
+
+    // The reply's order stands where nothing was run more: Hermes ranks its own.
+    let mut plain = opened_after(&world, &[], "/pla");
+    assert_eq!(names(&plain), ["/plan", "/plan-fast"]);
+    answer(&world, &mut plain, &["plan-fast", "plan"]);
+    assert_eq!(names(&plain), ["/plan-fast", "/plan"]);
+
+    // Talaria's substring match stays ahead of Hermes's, as it was.
+    let mut plain = opened_after(&world, &[], "/ers");
+    answer(&world, &mut plain, &["personality", "version"]);
+    assert_eq!(names(&plain), ["/providers", "/personality", "/version"]);
+
+    // An exact name from the reply is first, before Talaria's prefix matches.
+    let mut exact = opened_after(&world, &[], "/plan");
+    answer(&world, &mut exact, &["plan-fast", "plan"]);
+    assert_eq!(names(&exact), ["/plan", "/plan-fast"]);
+}
+
+#[test]
+fn a_completion_reply_keeps_the_order_by_use() {
+    let world = World::ready(search_catalog());
+
+    // A Hermes command run twice leads the prefix matches before the reply and after it.
+    let ran = ["/plan a", "/plan b"];
+    let mut used = opened_after(&world, &ran, "/p");
+    assert_eq!(names(&used)[0], "/plan");
+    answer(&world, &mut used, P_REPLY);
+    let listed = names(&used);
+    assert_eq!(listed[0], "/plan", "{listed:?}");
+    assert_tiers_in_order(&listed, "p");
+    assert!(
+        position(&listed, "/plan") < position(&listed, "/copy"),
+        "a prefix match is never under a substring match: {listed:?}"
+    );
+
+    // The more used of two Hermes prefix matches wins, whatever order the reply has.
+    let ran = ["/plan-fast a", "/plan-fast b"];
+    for reply in [["plan", "plan-fast"], ["plan-fast", "plan"]] {
+        let mut used = opened_after(&world, &ran, "/pla");
+        assert_eq!(names(&used), ["/plan-fast", "/plan"]);
+        answer(&world, &mut used, &reply);
+        assert_eq!(names(&used), ["/plan-fast", "/plan"], "reply {reply:?}");
+    }
+    // Use never beats an exact name.
+    let mut used = opened_after(&world, &ran, "/plan");
+    answer(&world, &mut used, &["plan-fast", "plan"]);
+    assert_eq!(names(&used), ["/plan", "/plan-fast"]);
+
+    // Both sources in one tier: a used Talaria command, a used Hermes one, then the rest.
+    let ran = [
+        "/providers",
+        "/providers",
+        "/plan a",
+        "/copy",
+        "/copy",
+        "/copy",
+    ];
+    let mut used = opened_after(&world, &ran, "/p");
+    let before = names(&used);
+    assert_eq!(before[..3], ["/providers", "/plan", "/permissions"]);
+    answer(&world, &mut used, P_REPLY);
     let after = names(&used);
     assert_eq!(
-        after[..5],
+        after[..7],
         [
             "/providers",
+            "/plan",
             "/permissions",
             "/profiles",
             "/processes",
-            "/copy"
-        ],
-        "a substring match stays behind the prefix matches and leads its own tier"
+            "/personality",
+            "/plan-fast"
+        ]
     );
-    assert_eq!(after.last().map(String::as_str), Some("/plan"));
-    let mut sorted = (before, after);
-    sorted.0.sort();
-    sorted.1.sort();
-    assert_eq!(sorted.0, sorted.1, "use changes the order, never the rows");
+    assert_eq!(
+        after[7], "/copy",
+        "the most used substring match leads its own tier and no other: {after:?}"
+    );
+    assert_tiers_in_order(&after, "p");
+
+    // A used Hermes substring match passes Talaria's unused one, in the same tier.
+    let mut used = opened_after(&world, &["/version"], "/ers");
+    assert_eq!(names(&used)[0], "/version");
+    answer(&world, &mut used, &["personality", "version"]);
+    assert_eq!(names(&used), ["/version", "/providers", "/personality"]);
+
+    // Use changes the order and never the rows.
+    let mut plain = opened_after(&world, &[], "/p");
+    answer(&world, &mut plain, P_REPLY);
+    let (mut with, mut without) = (after, names(&plain));
+    with.sort();
+    without.sort();
+    assert_eq!(with, without);
 }
 
 #[test]

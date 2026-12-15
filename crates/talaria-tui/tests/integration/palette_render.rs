@@ -556,6 +556,235 @@ fn a_scrolled_bare_list_opens_with_the_heading_of_its_first_row() {
     assert!(list_lines(&text)[0].starts_with("  /branch"), "{text}");
 }
 
+/// The names of the commands drawn above the footer, top to bottom.
+fn drawn_commands(state: &PaletteState, width: u16, terminal_rows: u16) -> Vec<String> {
+    let (text, _) = draw(state, width, terminal_rows, terminal_rows);
+    list_lines(&text)
+        .iter()
+        .filter_map(|line| line.strip_prefix("  /"))
+        .map(|rest| format!("/{}", rest.split(' ').next().unwrap_or(rest)))
+        .collect()
+}
+
+/// Where each drawn command sits among all the commands of the list. They must be drawn in
+/// order with none left out between them, and the selected one must be among them.
+fn drawn_positions(state: &PaletteState, width: u16, terminal_rows: u16) -> (usize, usize) {
+    let all: Vec<&str> = state
+        .rows
+        .iter()
+        .filter(|row| row.kind == RowKind::Command)
+        .map(|row| row.name.as_str())
+        .collect();
+    let drawn = drawn_commands(state, width, terminal_rows);
+    assert!(!drawn.is_empty(), "no command is drawn");
+    let positions: Vec<usize> = drawn
+        .iter()
+        .map(|name| {
+            all.iter()
+                .position(|listed| listed == name)
+                .unwrap_or_else(|| panic!("{name} is drawn and is not a row"))
+        })
+        .collect();
+    assert!(
+        positions.windows(2).all(|pair| pair[1] == pair[0] + 1),
+        "a window draws its commands in order with none left out: {drawn:?}"
+    );
+    assert!(
+        drawn.contains(&state.rows[state.selected].name),
+        "the selected command {} is not drawn: {drawn:?}",
+        state.rows[state.selected].name
+    );
+    (positions[0], positions[positions.len() - 1])
+}
+
+/// Page Down to the end of the bare list and Page Up back to its start. No command may fall
+/// between one window and the next in either direction, and every press must move on.
+fn page_through(width: u16, terminal_rows: u16) {
+    let local = LocalCommandTable::builtin();
+    let refused = BTreeSet::new();
+    let ctx = PaletteContext {
+        catalog: None,
+        catalog_status: &CatalogStatus::Ready,
+        local: &local,
+        refused: &refused,
+    };
+    let size = format!("{width}x{terminal_rows}");
+    let mut state = built("/", &[]);
+    let total = state
+        .rows
+        .iter()
+        .filter(|row| row.kind == RowKind::Command)
+        .count();
+
+    let (first, mut bottom) = drawn_positions(&state, width, terminal_rows);
+    assert_eq!(first, 0, "{size}: the list opens at its first command");
+    let mut presses = 0;
+    while bottom + 1 < total {
+        let step = talaria_tui::palette::page_down(&state, terminal_rows);
+        let _ = palette_update(&mut state, PaletteInput::PageDown(step), &ctx);
+        let (top, end) = drawn_positions(&state, width, terminal_rows);
+        assert!(
+            top <= bottom + 1,
+            "{size}: Page Down went from a window ending at command {bottom} to one starting \
+             at {top}, so {} commands were never shown",
+            top - bottom - 1
+        );
+        assert!(
+            end > bottom,
+            "{size}: Page Down did not move on from {bottom}"
+        );
+        bottom = end;
+        presses += 1;
+        assert!(presses <= total, "{size}: Page Down never reaches the end");
+    }
+    assert_eq!(
+        state.rows[state.selected].name,
+        state
+            .rows
+            .iter()
+            .rfind(|row| row.kind == RowKind::Command)
+            .expect("a command")
+            .name,
+        "{size}: the last Page Down selects the last command"
+    );
+
+    let (mut top, _) = drawn_positions(&state, width, terminal_rows);
+    presses = 0;
+    while top > 0 {
+        let step = talaria_tui::palette::page_up(&state, terminal_rows);
+        let _ = palette_update(&mut state, PaletteInput::PageUp(step), &ctx);
+        let (start, end) = drawn_positions(&state, width, terminal_rows);
+        assert!(
+            end + 1 >= top,
+            "{size}: Page Up went from a window starting at command {top} to one ending at \
+             {end}, so {} commands were never shown",
+            top - end - 1
+        );
+        assert!(start < top, "{size}: Page Up did not move on from {top}");
+        top = start;
+        presses += 1;
+        assert!(presses <= total, "{size}: Page Up never reaches the start");
+    }
+}
+
+#[test]
+fn paging_the_bare_list_shows_every_command_in_both_directions() {
+    for (width, terminal_rows) in [(40, 10), (80, 24), (120, 30), (40, 7)] {
+        page_through(width, terminal_rows);
+    }
+}
+
+#[test]
+fn a_page_of_the_bare_list_is_the_commands_on_screen() {
+    let local = LocalCommandTable::builtin();
+    let refused = BTreeSet::new();
+    let ctx = PaletteContext {
+        catalog: None,
+        catalog_status: &CatalogStatus::Ready,
+        local: &local,
+        refused: &refused,
+    };
+    // 80x24: a heading and ten commands. One press shows the next ten, and the one after
+    // starts with the command under the last one shown.
+    let mut state = built("/", &[]);
+    assert_eq!(
+        drawn_commands(&state, 80, 24),
+        [
+            "/help", "/model", "/effort", "/resume", "/fleet", "/agents", "/context", "/usage",
+            "/compact", "/changes"
+        ]
+    );
+    let step = talaria_tui::palette::page_down(&state, 24);
+    let _ = palette_update(&mut state, PaletteInput::PageDown(step), &ctx);
+    assert_eq!(
+        drawn_commands(&state, 80, 24),
+        [
+            "/diff",
+            "/copy",
+            "/btw",
+            "/queue",
+            "/steer",
+            "/bg",
+            "/processes",
+            "/branch",
+            "/rename",
+            "/export"
+        ]
+    );
+    let step = talaria_tui::palette::page_down(&state, 24);
+    let _ = palette_update(&mut state, PaletteInput::PageDown(step), &ctx);
+    assert_eq!(drawn_commands(&state, 80, 24)[0], "/mark");
+    // Page Up brings the page above back whole.
+    let step = talaria_tui::palette::page_up(&state, 24);
+    let _ = palette_update(&mut state, PaletteInput::PageUp(step), &ctx);
+    assert_eq!(
+        drawn_commands(&state, 80, 24).last().map(String::as_str),
+        Some("/export")
+    );
+    assert_eq!(state.rows[state.selected].name, "/export");
+
+    // Typed results have no headings: a page is the rows on screen there too.
+    let mut typed = built("/e", &[]);
+    let shown = drawn_commands(&typed, 80, 24);
+    let step = talaria_tui::palette::page_down(&typed, 24);
+    let _ = palette_update(&mut typed, PaletteInput::PageDown(step), &ctx);
+    let next = drawn_commands(&typed, 80, 24);
+    let all: Vec<String> = typed
+        .rows
+        .iter()
+        .filter(|row| row.kind == RowKind::Command)
+        .map(|row| row.name.clone())
+        .collect();
+    assert!(
+        all.len() > shown.len() * 2,
+        "the query needs more than two pages"
+    );
+    assert_eq!(
+        next[0],
+        all[shown.len()],
+        "typed results page without a gap"
+    );
+
+    // On the first and last pages a press goes to the first and last command.
+    let mut state = built("/", &[]);
+    let _ = palette_update(&mut state, PaletteInput::Next, &ctx);
+    let step = talaria_tui::palette::page_up(&state, 24);
+    let _ = palette_update(&mut state, PaletteInput::PageUp(step), &ctx);
+    assert_eq!(state.rows[state.selected].name, "/help");
+    let _ = palette_update(&mut state, PaletteInput::End, &ctx);
+    let last = state.selected;
+    let step = talaria_tui::palette::page_down(&state, 24);
+    let _ = palette_update(&mut state, PaletteInput::PageDown(step), &ctx);
+    assert_eq!(state.selected, last);
+}
+
+#[test]
+fn a_scrolled_bare_list_on_a_seven_row_terminal_still_shows_two_commands() {
+    let local = LocalCommandTable::builtin();
+    let refused = BTreeSet::new();
+    let ctx = PaletteContext {
+        catalog: None,
+        catalog_status: &CatalogStatus::Ready,
+        local: &local,
+        refused: &refused,
+    };
+    let mut state = built("/", &[]);
+    for _ in 0..4 {
+        let _ = palette_update(&mut state, PaletteInput::Next, &ctx);
+    }
+    // Two lines above the footer: both go to commands, as they did before the list had
+    // headings, and no heading takes one of them.
+    assert_eq!(drawn_commands(&state, 40, 7), ["/resume", "/fleet"]);
+    assert_eq!(
+        drawn_commands(&as_typed(&state), 40, 7),
+        ["/resume", "/fleet"]
+    );
+    // With a third line the heading of the group comes back.
+    let (text, _) = draw(&state, 40, 9, 9);
+    assert_eq!(list_lines(&text)[0].trim_end(), "  Talaria");
+    assert_eq!(drawn_commands(&state, 40, 9), ["/resume", "/fleet"]);
+}
+
 #[test]
 fn bare_list_snapshots_at_three_sizes() {
     let bare = built("/", &[]);
@@ -579,9 +808,8 @@ fn bare_list_snapshots_at_three_sizes() {
         local: &ctx_local,
         refused: &refused,
     };
-    let page = talaria_tui::palette::page_rows(&used, 24);
-    assert_eq!(page, 11);
     for _ in 0..2 {
+        let page = talaria_tui::palette::page_down(&used, 24);
         let _ = palette_update(&mut used, PaletteInput::PageDown(page), &ctx);
     }
     let buffer = expect_picture("bare_paged_80x24.txt", &used, 80, 24, 24);
