@@ -1349,7 +1349,7 @@ fn recall_draft(
     text: String,
     now: Instant,
 ) -> UserAction {
-    composer.load(text);
+    composer.load_recalled(text);
     *reported = (composer.text().to_owned(), composer.caret());
     UserAction::DraftEdited {
         text: reported.0.clone(),
@@ -12772,6 +12772,103 @@ mod tests {
         assert!(up_arrow_walk(&mut composer, &mut state, &mut clock).is_empty());
         assert_eq!(composer.text(), "zzz");
         assert_eq!(composer.caret(), 3);
+    }
+
+    /// Send keys through the screen as the terminal would and apply what they do.
+    fn screen_keys<W: std::io::Write>(
+        screen: &mut TuiScreen<W>,
+        state: &mut AppState,
+        keys: &[KeyEvent],
+    ) {
+        for key in keys {
+            let event = crossterm::event::Event::Key(*key);
+            let actions = screen.terminal_input(event, &state.view(), Instant::now());
+            for action in actions {
+                let _ = update(state, AppMessage::ForegroundKey(action));
+            }
+        }
+    }
+
+    /// A screen whose composer and history search both know `lines`, with `picked` accepted
+    /// from the search opened by its key.
+    fn screen_after_search(
+        home: &tempfile::TempDir,
+        setting: talaria_app::config::UpWalk,
+        lines: &[&str],
+        query: &str,
+    ) -> (TuiScreen<Vec<u8>>, AppState) {
+        let mut screen = test_screen(Vec::new(), home, KeyMap::defaults());
+        screen
+            .composer
+            .set_history_walk(super::history_walk(setting));
+        for line in lines {
+            screen.composer.remember(line);
+            let _ = screen.history.append(line);
+        }
+        let mut state = AppState::new("history-search-walk");
+        let mut keys = vec![KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL)];
+        keys.extend(query.chars().map(|c| KeyEvent::from(KeyCode::Char(c))));
+        screen_keys(&mut screen, &mut state, &keys);
+        assert!(screen.search.is_some(), "the search box is open");
+        screen_keys(&mut screen, &mut state, &[KeyEvent::from(KeyCode::Enter)]);
+        assert!(screen.search.is_none(), "the pick closed it");
+        (screen, state)
+    }
+
+    #[test]
+    fn up_arrow_after_a_history_search_pick_walks_from_the_newest_line() {
+        let lines = ["fix parser", "/model", "newer question"];
+        let up = [KeyEvent::from(KeyCode::Up)];
+        let down = [KeyEvent::from(KeyCode::Down)];
+        let home = tempfile::tempdir().unwrap();
+
+        // The picked line was not typed, so Up does not look for lines that start with it.
+        let (mut screen, mut state) =
+            screen_after_search(&home, talaria_app::config::UpWalk::All, &lines, "fix");
+        assert_eq!(screen.composer.text(), "fix parser");
+        assert_eq!(state.draft, "fix parser");
+        screen_keys(&mut screen, &mut state, &up);
+        assert_eq!(screen.composer.text(), "newer question");
+        screen_keys(&mut screen, &mut state, &up);
+        assert_eq!(screen.composer.text(), "/model");
+        assert!(!state.palette.open);
+        screen_keys(&mut screen, &mut state, &up);
+        assert_eq!(screen.composer.text(), "fix parser");
+        assert_eq!(screen.composer.history_position(), Some((1, 3)));
+        // Down brings the pick back, and it is still not typed text.
+        for expected in ["/model", "newer question", "fix parser"] {
+            screen_keys(&mut screen, &mut state, &down);
+            assert_eq!(screen.composer.text(), expected);
+        }
+        assert_eq!(screen.composer.history_position(), None);
+        screen_keys(&mut screen, &mut state, &up);
+        assert_eq!(screen.composer.text(), "newer question");
+        screen_keys(&mut screen, &mut state, &down);
+        assert_eq!(screen.composer.text(), "fix parser");
+        // Edited, it is typed text: Up looks for lines that start with it.
+        let erase = [KeyEvent::from(KeyCode::Backspace); 3];
+        screen_keys(&mut screen, &mut state, &erase);
+        assert_eq!(screen.composer.text(), "fix par");
+        screen_keys(&mut screen, &mut state, &up);
+        assert_eq!(screen.composer.text(), "fix parser");
+        assert_eq!(screen.composer.history_position(), Some((1, 3)));
+        screen_keys(&mut screen, &mut state, &up);
+        assert_eq!(
+            screen.composer.text(),
+            "fix parser",
+            "nothing older matches"
+        );
+
+        // With `up_walk = "prompts"` the same walk passes over the command.
+        let home = tempfile::tempdir().unwrap();
+        let (mut screen, mut state) =
+            screen_after_search(&home, talaria_app::config::UpWalk::Prompts, &lines, "fix");
+        assert_eq!(screen.composer.text(), "fix parser");
+        screen_keys(&mut screen, &mut state, &up);
+        assert_eq!(screen.composer.text(), "newer question");
+        screen_keys(&mut screen, &mut state, &up);
+        assert_eq!(screen.composer.text(), "fix parser");
+        assert_eq!(screen.composer.history_position(), Some((1, 3)));
     }
 
     #[test]

@@ -309,6 +309,139 @@ fn up_with_no_matching_prompt_leaves_the_draft_and_the_caret() {
 }
 
 #[test]
+fn up_with_no_saved_prompt_leaves_the_caret_in_a_typed_line() {
+    for vim in [false, true] {
+        let mut rig = Rig::new();
+        if vim {
+            rig.composer.set_vim_enabled(true);
+            rig.press("i");
+            assert_eq!(rig.composer.vim_mode(), Some(VimMode::Insert));
+        }
+        rig.press("gamma left left");
+        assert_eq!(rig.press("up"), vec![ComposerOutcome::Unchanged], "{vim}");
+        assert_eq!(rig.composer.text(), "gamma", "{vim}");
+        assert_eq!(rig.composer.caret(), 3, "{vim}");
+        assert!(!rig.composer.last_history_recall(), "{vim}");
+        assert_eq!(rig.composer.history_position(), None, "{vim}");
+        // The next key edits the draft where the caret was.
+        rig.press("X");
+        assert_eq!(rig.composer.text(), "gamXma", "{vim}");
+    }
+}
+
+#[test]
+fn a_saved_prompt_put_in_the_draft_whole_is_not_a_typed_prefix() {
+    let history = ["fix parser", "/model", "newer question"]
+        .map(String::from)
+        .to_vec();
+    for vim in [false, true] {
+        let mut rig = Rig::with_history(history.clone());
+        if vim {
+            rig.composer.set_vim_enabled(true);
+            rig.press("i");
+        }
+        // What history search does with the line picked there.
+        rig.composer.load_recalled("fix parser".to_string());
+        assert_eq!(rig.composer.caret(), "fix parser".len());
+        rig.press("up");
+        assert_eq!(rig.composer.text(), "newer question", "{vim}");
+        rig.press("up");
+        assert_eq!(rig.composer.text(), "/model", "{vim}");
+        assert_eq!(rig.composer.history_position(), Some((2, 3)));
+        // The walk gives the pick back, and it is still not typed text.
+        rig.press("down down");
+        assert_eq!(rig.composer.text(), "fix parser", "{vim}");
+        assert_eq!(rig.composer.history_position(), None);
+        rig.press("up");
+        assert_eq!(rig.composer.text(), "newer question", "{vim}");
+        rig.press("down");
+        assert_eq!(rig.composer.text(), "fix parser", "{vim}");
+        // Edited, it is typed text: Up looks for prompts that start with it.
+        rig.press("backspace backspace backspace");
+        assert_eq!(rig.composer.text(), "fix par", "{vim}");
+        rig.press("up");
+        assert_eq!(rig.composer.text(), "fix parser", "{vim}");
+        assert_eq!(rig.composer.history_position(), Some((1, 3)));
+        assert_eq!(rig.press("up"), vec![ComposerOutcome::Unchanged]);
+    }
+
+    // The setting applies to the walk from a pick as to any other.
+    let mut rig = Rig::with_history(history.clone());
+    rig.composer.set_history_walk(PROMPTS);
+    rig.composer.load_recalled("fix parser".to_string());
+    rig.press("up up");
+    assert_eq!(rig.composer.text(), "fix parser");
+    assert_eq!(rig.composer.history_position(), Some((1, 3)));
+
+    // A plain load is typed text still, as a draft given back after a failed send is.
+    let mut rig = Rig::with_history(history);
+    rig.composer.load("fix parser".to_string());
+    rig.press("up");
+    assert_eq!(rig.composer.text(), "fix parser");
+    assert_eq!(rig.composer.history_position(), Some((1, 3)));
+}
+
+#[test]
+fn edits_and_their_submit_policy_stay_in_the_walk_they_were_made_in() {
+    let history = ["fix one", "other", "fix now"].map(String::from).to_vec();
+
+    let mut rig = Rig::with_history(history.clone());
+    rig.press("fix up");
+    assert_eq!(rig.composer.text(), "fix now");
+    rig.press("home X");
+    assert_eq!(rig.composer.text(), "Xfix now");
+    // The edit is kept while the walk goes on.
+    rig.press("up");
+    assert_eq!(rig.composer.text(), "fix one");
+    rig.press("down");
+    assert_eq!(rig.composer.text(), "Xfix now");
+    rig.press("down");
+    assert_eq!(rig.composer.text(), "fix");
+    // The draft came back and was left alone: the same walk, with its edit.
+    rig.press("up");
+    assert_eq!(rig.composer.text(), "Xfix now");
+    rig.press("down");
+    assert_eq!(rig.composer.text(), "fix");
+    // The draft was changed: a walk of its own, with the prompts as they were saved.
+    rig.press("' n'");
+    assert_eq!(rig.composer.text(), "fix n");
+    rig.press("up");
+    assert_eq!(rig.composer.text(), "fix now");
+    rig.press("down");
+    assert_eq!(rig.composer.text(), "fix n");
+
+    // The same for how an edited prompt would be sent. An envelope pasted over the recalled
+    // prompt makes it literal text; that must not follow the saved prompt into the next walk.
+    let mut rig = Rig::with_history(history);
+    rig.press("fix up");
+    assert_eq!(rig.composer.text(), "fix now");
+    assert!(!rig.composer.is_literal_draft());
+    rig.press("backspace backspace backspace backspace backspace backspace backspace");
+    assert_eq!(rig.composer.text(), "");
+    rig.composer
+        .handle_paste(r#"<hc from="t257">fix now!</hc>"#);
+    assert_eq!(rig.composer.text(), "fix now!");
+    assert!(rig.composer.is_literal_draft());
+    rig.press("up down");
+    assert_eq!(rig.composer.text(), "fix now!");
+    assert!(rig.composer.is_literal_draft(), "kept within the walk");
+    rig.press("down");
+    assert_eq!(rig.composer.text(), "fix");
+    assert!(!rig.composer.is_literal_draft());
+    rig.press("' n'");
+    rig.press("up");
+    assert_eq!(rig.composer.text(), "fix now");
+    assert!(
+        !rig.composer.is_literal_draft(),
+        "a new walk shows the prompt as it was saved, sent as it was saved"
+    );
+    assert_eq!(
+        rig.press("enter"),
+        vec![ComposerOutcome::Submit("fix now".to_string())]
+    );
+}
+
+#[test]
 fn prompts_walk_skips_slash_commands_in_both_directions() {
     let history = [
         "first prompt",

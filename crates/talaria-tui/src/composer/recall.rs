@@ -3,6 +3,10 @@
 //! A walk that starts from one typed line stops only on the entries that start with that line.
 //! The line is fixed at the first step back, so an entry shown on the way never becomes the
 //! thing looked for.
+//!
+//! A walk ends when Down gives the draft back. Edits made to entries on the way are kept for
+//! that walk only: Up from the draft as it came back carries the walk on, and Up from
+//! anything else starts a new one with the entries as they were saved.
 
 use std::collections::BTreeMap;
 
@@ -34,8 +38,14 @@ pub struct Recall {
     prefix: Option<String>,
     /// Which entries any walk stops on.
     walk: HistoryWalk,
-    /// Edited text of recalled entries, by index, for the rest of the browse.
+    /// Edited text of recalled entries, by index, for the rest of the walk.
     edits: BTreeMap<usize, String>,
+    /// The draft the last walk gave back. Up from this same text carries that walk on, edits
+    /// and all.
+    returned: Option<String>,
+    /// A draft that was put in the composer whole, not typed. While the draft is still this
+    /// text, a walk from it looks for no prefix.
+    placed: Option<String>,
     /// Whether the latest `add` pushed an entry.
     just_added: bool,
 }
@@ -98,16 +108,42 @@ impl Recall {
         self.walk = walk;
     }
 
+    /// Say that `text` was put in the composer whole, such as a search result. It is not
+    /// something typed to look for.
+    pub fn placed(&mut self, text: &str) {
+        self.placed = Some(text.to_string());
+    }
+
+    /// Whether Up from `draft` would start a new walk, with none of the edits of the one
+    /// before.
+    #[must_use]
+    pub fn starts_anew(&self, draft: &str) -> bool {
+        self.browsing.is_none() && self.returned.as_deref() != Some(draft)
+    }
+
     /// One step back. `draft` is the text shown now. Returns the text to show, or `None`
     /// when no older entry belongs to the walk; the draft then stays as it is.
     ///
     /// The first step of a walk decides what belongs to it. From one typed line, that is the
     /// entries starting with the line, compared exactly. From an empty draft, a draft of
-    /// several lines or one that starts with `/`, it is every entry.
+    /// several lines, one that starts with `/` or one that was placed whole, it is every
+    /// entry.
     pub fn older(&mut self, draft: &str) -> Option<String> {
         let target = match self.browsing {
             None => {
-                let prefix = typed_prefix(draft);
+                if self.starts_anew(draft) {
+                    self.returned = None;
+                    self.edits.clear();
+                }
+                // Once edited, a placed draft is typed text, also when typed out again.
+                if self.placed.as_deref() != Some(draft) {
+                    self.placed = None;
+                }
+                let prefix = if self.placed.is_some() {
+                    None
+                } else {
+                    typed_prefix(draft)
+                };
                 let target = self.nearest(0..self.entries.len(), prefix, true)?;
                 self.scratch = Some(draft.to_string());
                 self.prefix = prefix.map(str::to_string);
@@ -135,15 +171,19 @@ impl Recall {
         }
         self.browsing = None;
         self.prefix = None;
-        Some(self.scratch.take().unwrap_or_default())
+        let draft = self.scratch.take().unwrap_or_default();
+        self.returned = Some(draft.clone());
+        Some(draft)
     }
 
-    /// End the walk and forget its saved draft and edits.
+    /// End the walk and forget its saved draft and edits, and what was placed.
     pub fn end(&mut self) {
         self.browsing = None;
         self.scratch = None;
         self.prefix = None;
         self.edits.clear();
+        self.returned = None;
+        self.placed = None;
     }
 
     /// The entry of `range` a walk stops on next: the last one going back, the first going
@@ -379,6 +419,70 @@ mod tests {
         recall.set_walk(HistoryWalk::All);
         assert_eq!(recall.older("").as_deref(), Some("/resume"));
         assert_eq!(recall.older("/resume").as_deref(), Some("!ls /tmp"));
+    }
+
+    #[test]
+    fn a_draft_placed_whole_is_no_prefix_until_it_is_edited() {
+        let mut recall = seeded(&["fix parser", "/model", "newer question"]);
+        recall.placed("fix parser");
+        assert_eq!(
+            walk_back(&mut recall, "fix parser"),
+            ["newer question", "/model", "fix parser"]
+        );
+        assert_eq!(recall.newer("fix parser").as_deref(), Some("/model"));
+        assert_eq!(recall.newer("/model").as_deref(), Some("newer question"));
+        assert_eq!(
+            recall.newer("newer question").as_deref(),
+            Some("fix parser")
+        );
+        // Given back by the walk, it is still not typed.
+        assert_eq!(
+            recall.older("fix parser").as_deref(),
+            Some("newer question")
+        );
+        assert_eq!(
+            recall.newer("newer question").as_deref(),
+            Some("fix parser")
+        );
+        // Edited, it is typed text like any other, and stays so when typed out again.
+        assert_eq!(recall.older("fix par").as_deref(), Some("fix parser"));
+        assert_eq!(recall.newer("fix parser").as_deref(), Some("fix par"));
+        assert_eq!(recall.older("fix parser").as_deref(), Some("fix parser"));
+        assert_eq!(recall.older("fix parser"), None);
+
+        // The setting applies to the walk from it.
+        let mut recall = seeded(&["fix parser", "/model", "newer question"]);
+        recall.set_walk(PROMPTS);
+        recall.placed("fix parser");
+        assert_eq!(
+            walk_back(&mut recall, "fix parser"),
+            ["newer question", "fix parser"]
+        );
+
+        // Whatever ends a walk forgets it too.
+        let mut recall = seeded(&["fix parser", "/model", "newer question"]);
+        recall.placed("fix parser");
+        recall.end();
+        assert_eq!(recall.older("fix parser").as_deref(), Some("fix parser"));
+    }
+
+    #[test]
+    fn edits_stay_in_the_walk_they_were_made_in() {
+        let mut recall = seeded(&["fix one", "other", "fix now"]);
+        assert_eq!(recall.older("fix").as_deref(), Some("fix now"));
+        // An edit is kept for the rest of the walk.
+        assert_eq!(recall.older("Xfix now").as_deref(), Some("fix one"));
+        assert_eq!(recall.newer("fix one").as_deref(), Some("Xfix now"));
+        assert_eq!(recall.newer("Xfix now").as_deref(), Some("fix"));
+        // The draft came back and was left alone: the walk carries on with its edit.
+        assert_eq!(recall.older("fix").as_deref(), Some("Xfix now"));
+        assert_eq!(recall.newer("Xfix now").as_deref(), Some("fix"));
+        // The draft was changed: the walk from it is a new one, with the entries as saved.
+        assert_eq!(recall.older("fix n").as_deref(), Some("fix now"));
+        assert_eq!(recall.newer("fix now").as_deref(), Some("fix n"));
+        // The old edit does not come back with the old draft.
+        assert_eq!(recall.older("fix").as_deref(), Some("fix now"));
+        assert_eq!(recall.older("fix now").as_deref(), Some("fix one"));
     }
 
     #[test]

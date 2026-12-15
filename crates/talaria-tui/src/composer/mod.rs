@@ -569,6 +569,13 @@ impl Composer {
         self.load_with(text, SubmitPolicy::Routed);
     }
 
+    /// Replace the draft with a saved entry picked whole, as history search does. Until it is
+    /// edited, Up walks every entry from it: the text was not typed to look for.
+    pub fn load_recalled(&mut self, text: String) {
+        self.load(text);
+        self.recall.placed(self.draft.text());
+    }
+
     /// Replace the draft with `text`, preserving literal plain-text submission policy so a
     /// returned non-command draft cannot execute slash or shell routing on retry.
     pub fn load_literal(&mut self, text: String) {
@@ -1183,13 +1190,14 @@ impl Composer {
         if self.draft.move_up_in(&rows) {
             return false;
         }
-        if self.recall.entries().is_empty() {
-            self.draft.set_caret(0);
-            return false;
-        }
         let current_sender = self.hc_sender.clone();
         let current_policy = self.submit_policy();
-        // No older entry belongs to the walk: the draft and the caret stay as they are.
+        // A new walk shows each entry as it was saved, so it is sent as it was saved too.
+        if self.recall.starts_anew(self.draft.text()) {
+            self.recall_edit_policy.clear();
+        }
+        // No older entry belongs to the walk, or none is saved at all: the draft and the caret
+        // stay as they are.
         let Some(shown) = self.recall.older(self.draft.text()) else {
             return false;
         };
