@@ -5,8 +5,10 @@ turn in print mode, no gateway for `profiles` or `fleet list`, a failed
 `doctor` check, a read failure for `workflow roster` or a settings notice for
 `config check`. A workflow that finishes with failed agents returns **5**.
 
-Three conventions apply across commands.
+Four conventions apply across commands.
 
+- **0** is what `--help` or `-h` returns on every command and subcommand, after
+  printing its options. Nothing else is read or started.
 - **2** usually means a problem with what the person typed. Some commands
   also use it for unreadable settings or a missing confirmation.
 - **130** usually means a Ctrl+C interrupt. It also ends `fleet list --watch`.
@@ -88,6 +90,9 @@ function that selects its status.
 | `capabilities` | 0 | Printed the requested list. | [text_json_and_exit_codes](../../crates/talaria-cli/tests/integration/capabilities_cmd.rs) |
 | `capabilities` | 1 | No gateway, unserved profile or failed request. | [text_json_and_exit_codes](../../crates/talaria-cli/tests/integration/capabilities_cmd.rs) |
 | `capabilities` | 2 | Unknown list or invalid arguments. | [text_json_and_exit_codes](../../crates/talaria-cli/tests/integration/capabilities_cmd.rs) |
+| `completions` | 0 | Printed the completion script for `bash`, `zsh` or `fish`, or the manual page for `man`. | [completions_and_the_manual_page_are_the_same_on_any_machine](../../crates/talaria-cli/tests/integration/cli_help.rs) |
+| `completions` | 1 | The output could not be written. | [completions_exit_1_when_the_output_cannot_be_written](../../crates/talaria-cli/tests/integration/cli_help.rs) |
+| `completions` | 2 | No shell, an unknown shell or another invalid argument. | [completions_refuse_an_unknown_shell_with_exit_2](../../crates/talaria-cli/tests/integration/cli_help.rs) |
 | `usage` | 0 | Printed the report. This includes a gateway that could not be reached: the report then covers the local workflow runs and says the gateway is unavailable. | [an_unreachable_gateway_still_reports_local_workflow_runs](../../crates/talaria-cli/tests/integration/usage_cmd.rs) |
 | `usage` | 1 | Neither the gateway nor the local workflow runs could be read, or the report could not be written. | [neither_source_readable_exits_1](../../crates/talaria-cli/tests/integration/usage_cmd.rs) |
 | `usage` | 2 | Invalid arguments: `--days` outside 1 to 365, `--profile` with `--remote`, or an invalid remote name. | [invalid_arguments_exit_2_before_anything_is_contacted](../../crates/talaria-cli/tests/integration/usage_cmd.rs) |
@@ -100,7 +105,7 @@ function that selects its status.
 | `acp` | 0 | Agent checks passed, no agents were configured or the editor ended its session normally. | [probe_handshakes_without_a_session](../../crates/talaria-cli/tests/integration/acp_cmd.rs) |
 | `acp` | 1 | Missing program, failed probe or connection failure. | [probe_wrong_version_exits_one](../../crates/talaria-cli/tests/integration/acp_cmd.rs) |
 | `acp` | 2 | Invalid arguments or unreadable agent settings. | [unreadable_config_exits_two](../../crates/talaria-cli/tests/integration/acp_cmd.rs) |
-| `herdr` | 2 | The panes command is retired. Use `hc ls --json`. | [retired_panes_exits_2_points_to_hc_and_starts_no_subprocess](../../crates/talaria-cli/tests/integration/herdr_cmd.rs) |
+| `herdr` | 2 | The command is retired, apart from its `--help`. Use `hc ls --json`. | [retired_panes_exits_2_points_to_hc_and_starts_no_subprocess](../../crates/talaria-cli/tests/integration/herdr_cmd.rs) |
 | `workflow list` | 0 | Printed the list, including an empty list. | [workflow_list_stays_an_array_and_doctor_keeps_its_identifier](../../crates/talaria-cli/tests/docs.rs) |
 | `workflow list` | 1 | Could not read the runs directory or write the list. | [workflow_list_stays_an_array_and_doctor_keeps_its_identifier](../../crates/talaria-cli/tests/docs.rs) |
 | `workflow list` | 2 | Invalid arguments or a remote target without a local override. | [workflow_list_stays_an_array_and_doctor_keeps_its_identifier](../../crates/talaria-cli/tests/docs.rs) |

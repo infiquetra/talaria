@@ -20,19 +20,31 @@ pub struct ProfilesArgs {
     pub names: Vec<String>,
 }
 
-fn command() -> Command {
+/// What `talaria profiles` takes.
+pub fn command() -> Command {
     Command::new("talaria profiles")
         .bin_name("talaria profiles")
         .about("List Hermes profiles and explain why the gateway does not serve one")
         .color(ColorChoice::Never)
-        .arg(Arg::new("json").long("json").action(ArgAction::SetTrue))
+        .arg(
+            Arg::new("json")
+                .long("json")
+                .action(ArgAction::SetTrue)
+                .help("Print the list as one JSON object in the talaria.profiles.v1 format"),
+        )
         .arg(
             Arg::new("profile")
                 .long("profile")
                 .value_name("NAME")
-                .default_value("default"),
+                .default_value("default")
+                .help("Hermes profile whose gateway connection reads the list"),
         )
-        .arg(Arg::new("names").value_name("NAME").num_args(0..))
+        .arg(
+            Arg::new("names")
+                .value_name("NAME")
+                .num_args(0..)
+                .help("List only these profiles; an unknown name exits 2"),
+        )
 }
 
 fn parse_with_profile(args: &[String]) -> Result<(ProfilesArgs, String), clap::Error> {
@@ -164,6 +176,12 @@ pub fn render_json(rows: &[ProfileRow], warnings: &[String]) -> String {
 }
 
 /// Run the read-only command without creating a session or ensuring a gateway.
+/// Prints the help a command line asks for and returns the exit code. `None` when the line
+/// asks for anything else.
+pub fn help(args: &[String]) -> Option<ExitCode> {
+    crate::args::is_help(&parse_with_profile(args)).then(|| run(args))
+}
+
 pub fn run(args: &[String]) -> ExitCode {
     let (args, profile) = match parse_with_profile(args) {
         Ok(value) => value,

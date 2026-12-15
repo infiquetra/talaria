@@ -84,6 +84,26 @@ class ArchiveTests(unittest.TestCase):
                     self.assertIsNotNone(extracted, "no archive command")
                     self.assertEqual(extracted.read(), payload, "no archive command")
 
+    def test_archive_holds_only_what_the_self_updater_accepts(self):
+        # `talaria update` unpacks a release archive only when it holds the executable, the
+        # licence and the readme, and refuses one with any other member. Completion scripts
+        # and the manual page are therefore printed by the executable, never packed.
+        with scratch():
+            os.environ["SOURCE_DATE_EPOCH"] = _EPOCH
+            out = Path("out")
+            out.mkdir()
+            result = package.archive(_TARGET, _VERSION, str(_binary()), str(out), str(_root()))
+            with tarfile.open(result.path, "r:gz") as packed:
+                names = packed.getnames()
+            self.assertEqual(len(names), 3, "the self-updater refuses this archive")
+            self.assertEqual(
+                sorted(Path(name).name for name in names),
+                ["LICENSE", "README.md", "talaria"],
+                "the self-updater refuses this archive",
+            )
+            for name in names:
+                self.assertEqual(len(Path(name).parts), 2, "a member in a folder of its own")
+
     def test_archive_bytes_are_reproducible(self):
         with scratch():
             root = _root()

@@ -2,6 +2,7 @@
 
 use std::{process::ExitCode, sync::Arc};
 
+use clap::{Arg, ArgAction, ColorChoice, Command};
 use hermes_client::rest::{NativeHttpMinter, TicketMinter};
 use hermes_client::{DiscoverOptions, EnsurePolicy, discover_with};
 use serde_json::{Value, json};
@@ -33,6 +34,75 @@ fn unknown_list(list: &str) -> String {
         "talaria capabilities: unknown list {}; use skills, toolsets or plugins",
         public_value(list, "", "")
     )
+}
+
+/// The lists, with what each prints.
+const LISTS: [(&str, &str); 3] = [
+    ("skills", "List the profile's skills"),
+    ("toolsets", "List the profile's toolsets"),
+    ("plugins", "List the profile's plugins"),
+];
+
+/// What `talaria capabilities` takes, as help, the shell completions and the manual page show
+/// it. [`parse`] reads the command line and keeps its own messages.
+///
+/// Each list is a command with the two options under it, because `parse` reads the list first
+/// and the options only after it.
+pub fn command() -> Command {
+    let mut command = Command::new("talaria capabilities")
+        .about("List a profile's skills, toolsets or plugins without starting a session")
+        .override_usage(
+            "talaria capabilities <skills|toolsets|plugins> [--json] [--profile <name>]",
+        )
+        .subcommand_required(true)
+        .disable_help_subcommand(true)
+        .color(ColorChoice::Never);
+    for (list, about) in LISTS {
+        command = command.subcommand(
+            Command::new(list)
+                .about(about)
+                .arg(
+                    Arg::new("json")
+                        .long("json")
+                        .action(ArgAction::SetTrue)
+                        .help("Print one JSON document in the talaria.capabilities.v1 format"),
+                )
+                .arg(
+                    Arg::new("profile")
+                        .long("profile")
+                        .value_name("name")
+                        .help("Hermes profile to read (default: default)"),
+                ),
+        );
+    }
+    command
+}
+
+/// True when the command line asks for help: `--help` or `-h` after the command word.
+pub fn asks_for_help(args: &[String]) -> bool {
+    args.iter()
+        .skip(1)
+        .any(|arg| matches!(arg.as_str(), "--help" | "-h"))
+}
+
+/// Prints the help a command line asks for and returns the exit code. `None` when the line
+/// asks for anything else.
+pub fn help(args: &[String]) -> Option<ExitCode> {
+    asks_for_help(args).then(|| {
+        // Behind a list's word, the help is that list's.
+        let list = args.get(1).filter(|word| tab(word).is_some());
+        let path: Vec<&str> = list.map(String::as_str).into_iter().collect();
+        print!("{}", crate::args::rendered_help(command(), &path));
+        ExitCode::SUCCESS
+    })
+}
+
+/// The usage error `talaria capabilities` answers this command line with, if it refuses it.
+pub fn usage_error(args: &[String]) -> Option<String> {
+    if asks_for_help(args) {
+        return None;
+    }
+    parse(args).err()
 }
 
 pub fn parse(args: &[String]) -> Result<CapabilitiesArgs, String> {

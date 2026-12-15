@@ -78,11 +78,6 @@ fn days(value: &str) -> Result<u16, String> {
     parse_days(value).map_err(|error| error.to_string())
 }
 
-/// Whether the command line asks for the report. `talaria -- usage` is a one-word prompt.
-pub fn is_command(args: &[String]) -> bool {
-    args.first().is_some_and(|arg| arg == "usage")
-}
-
 /// What a command line that is not a report asks for instead.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ParseError {
@@ -151,6 +146,12 @@ pub fn usage_target(args: &UsageArgs, env_home: Option<&str>, hermes: &HermesCon
 
 /// Print the report. The exit code is 0 when a report was printed from at least one source,
 /// 1 when neither source could be read, and 2 for invalid arguments.
+/// Prints the help a command line asks for and returns the exit code. `None` when the line
+/// asks for anything else.
+pub fn help(args: &[String]) -> Option<std::process::ExitCode> {
+    matches!(parse(args), Err(ParseError::Help(_))).then(|| run(args).into())
+}
+
 pub fn run(args: &[String]) -> u8 {
     let args = match parse(args) {
         Ok(args) => args,
@@ -559,19 +560,6 @@ mod tests {
             Err(ParseError::Invalid(line)) => line,
             other => panic!("{args:?} gave {other:?}"),
         }
-    }
-
-    #[test]
-    fn only_a_leading_usage_word_is_the_command() {
-        let line = |args: &[&str]| args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>();
-        assert!(is_command(&line(&["usage"])));
-        assert!(is_command(&line(&["usage", "--json"])));
-        // After `--`, and anywhere but first, the word is a prompt.
-        assert!(!is_command(&line(&["--", "usage"])));
-        assert!(!is_command(&line(&["-p", "usage"])));
-        assert!(!is_command(&line(&["Usage"])));
-        assert!(!is_command(&line(&["usage of tokens"])));
-        assert!(!is_command(&line(&[])));
     }
 
     #[test]

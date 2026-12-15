@@ -20,6 +20,8 @@ mod capabilities_cmd;
 mod cli;
 #[path = "integration/cli_args.rs"]
 mod cli_args;
+#[path = "integration/cli_help.rs"]
+mod cli_help;
 #[path = "integration/cli_process.rs"]
 mod cli_process;
 #[path = "integration/cli_sanitizers.rs"]

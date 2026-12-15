@@ -32,23 +32,65 @@ fn main() -> ExitCode {
         }
         true
     });
-    if args.first().is_some_and(|arg| arg == "update") {
+    // A command group runs only when the command table says the command line runs it.
+    let found = talaria_cli::args::command_group(&args);
+    // Help is answered first, by the parser that would read the line: before the settings file
+    // is read, before a recording could start and, for `update`, before Talaria looks at how
+    // it was started.
+    if let Some(exit) = help(found, &args) {
+        return exit;
+    }
+    let group = found.map(|group| group.name);
+    // Completions and the manual page come from the command table alone: no settings file,
+    // no recording and no gateway.
+    if group == Some("completions") {
+        return ExitCode::from(talaria_cli::completions_cmd::run(&args));
+    }
+    if group == Some("update") {
         return ExitCode::from(talaria_cli::update_cmd::run(&args[1..]));
     }
     startup_config::load_and_install(home.as_deref());
-    if args.first().is_some_and(|arg| arg == "flight") {
+    if group == Some("flight") {
         return talaria_cli::flight::run(&args);
     }
-    if args.first().is_some_and(|arg| arg == "config") {
+    if group == Some("config") {
         return ExitCode::from(talaria_cli::config_cmd::run(&args[1..], home.as_deref()));
     }
-    if talaria_cli::args::is_setup_command(&args) {
+    if group == Some("setup") {
         return ExitCode::from(talaria_cli::setup_cmd::run(&args));
     }
     talaria_cli::args::enable_flight_capture(capture);
-    let exit = dispatch(args, started, startup_config::hermes(home.as_deref()));
+    let exit = dispatch(
+        args,
+        group,
+        started,
+        startup_config::hermes(home.as_deref()),
+    );
     talaria_cli::args::finish_flight(exit);
     exit
+}
+
+/// True when the replay harness reads this command line: `--bench-replay` is on it, and the
+/// line runs none of the groups that `main` and [`dispatch`] reach ahead of the harness.
+fn replay_takes(group: Option<&str>, args: &[String]) -> bool {
+    args.iter().any(|arg| arg == "--bench-replay")
+        && !matches!(
+            group,
+            Some("completions" | "update" | "flight" | "config" | "setup" | "remote" | "acp")
+        )
+}
+
+/// Prints the help a command line asks for and returns the exit code. `None` when the line
+/// asks for anything else, which the rest of `main` then runs as before.
+fn help(group: Option<&talaria_cli::args::CommandGroup>, args: &[String]) -> Option<ExitCode> {
+    // The harness takes the command line whole and has no help, so its refusal stands.
+    if replay_takes(group.map(|group| group.name), args) {
+        return None;
+    }
+    match group {
+        Some(group) => group.answer_help(args),
+        None => talaria_cli::args::answer_launch_help(args),
+    }
 }
 
 fn apply_hermes(hermes: &talaria_app::config::HermesConfig) {
@@ -60,16 +102,17 @@ fn apply_hermes(hermes: &talaria_app::config::HermesConfig) {
 
 fn dispatch(
     args: Vec<String>,
+    group: Option<&'static str>,
     started: std::time::Instant,
     hermes: talaria_app::config::HermesConfig,
 ) -> ExitCode {
-    if args.first().is_some_and(|arg| arg == "remote") {
+    if group == Some("remote") {
         return ExitCode::from(talaria_cli::remote::run(&args));
     }
-    if args.first().is_some_and(|arg| arg == "acp") {
+    if group == Some("acp") {
         return ExitCode::from(talaria_cli::acp_cmd::run(&args));
     }
-    if args.iter().any(|arg| arg == "--bench-replay") {
+    if replay_takes(group, &args) {
         match bench_replay::parse_args(&args) {
             Ok(Some(parsed)) => return bench_replay::run(parsed),
             Ok(None) => {}
@@ -79,7 +122,7 @@ fn dispatch(
             }
         }
     }
-    if talaria_cli::args::is_workflow_command(&args) {
+    if group == Some("workflow") {
         if !talaria_cli::setup_cmd::has_explicit_local_override(&args)
             && let Some(remote_name) = hermes.default_remote.as_deref()
         {
@@ -91,11 +134,11 @@ fn dispatch(
         apply_hermes(&hermes);
         return ExitCode::from(talaria_cli::workflow::entry(&args));
     }
-    if talaria_cli::args::is_doctor_command(&args) {
+    if group == Some("doctor") {
         apply_hermes(&hermes);
         return ExitCode::from(talaria_cli::doctor_cmd::run(&args));
     }
-    if args.first().is_some_and(|arg| arg == "capabilities") {
+    if group == Some("capabilities") {
         let parsed = match talaria_cli::capabilities_cmd::parse(&args) {
             Ok(parsed) => parsed,
             Err(error) => {
@@ -116,26 +159,26 @@ fn dispatch(
             }
         };
     }
-    if talaria_cli::usage_cmd::is_command(&args) {
+    if group == Some("usage") {
         apply_hermes(&hermes);
         return ExitCode::from(talaria_cli::usage_cmd::run(&args));
     }
-    if talaria_cli::configure_cmd::is_command(&args) {
+    if group == Some("configure") {
         apply_hermes(&hermes);
         return talaria_cli::configure_cmd::run(&args);
     }
-    if talaria_cli::args::is_attach_command(&args) {
+    if group == Some("attach") {
         apply_hermes(&hermes);
         return talaria_cli::attach_cmd::run(&args);
     }
-    if talaria_cli::args::is_profiles_command(&args) {
+    if group == Some("profiles") {
         apply_hermes(&hermes);
         return talaria_cli::profiles_cmd::run(&args);
     }
-    if args.first().is_some_and(|arg| arg == "herdr") {
+    if group == Some("herdr") {
         return ExitCode::from(talaria_cli::herdr_cmd::run(&args));
     }
-    if talaria_cli::args::is_fleet_command(&args) {
+    if group == Some("fleet") {
         apply_hermes(&hermes);
         return ExitCode::from(talaria_cli::fleet_cmd::run(&args));
     }

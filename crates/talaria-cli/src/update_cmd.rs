@@ -105,6 +105,11 @@ struct Options {
     json: bool,
 }
 
+/// What `talaria update` takes.
+pub fn command() -> clap::Command {
+    <Options as clap::CommandFactory>::command()
+}
+
 /// The binary always selects GitHub. Tests supply a local release service and tools.
 pub struct Origin {
     pub base: Url,
@@ -128,6 +133,26 @@ impl Origin {
             brew: "brew".into(),
             gh: "gh".into(),
         })
+    }
+}
+
+/// The options after the word `update`.
+fn parse(args: &[String]) -> std::result::Result<Options, clap::Error> {
+    Options::try_parse_from(std::iter::once("update").chain(args.iter().map(String::as_str)))
+}
+
+/// Prints the help a command line asks for and returns the exit code. `None` when the line
+/// asks for anything else. `args` begins with the word `update`.
+///
+/// Help replaces nothing, so it is answered without the check [`run`] makes of how Talaria
+/// was started.
+pub fn help(args: &[String]) -> Option<std::process::ExitCode> {
+    match parse(args.get(1..).unwrap_or_default()) {
+        Err(error) if error.kind() == clap::error::ErrorKind::DisplayHelp => {
+            let _ = error.print();
+            Some(std::process::ExitCode::SUCCESS)
+        }
+        _ => None,
     }
 }
 
@@ -159,9 +184,7 @@ fn invocation_path() -> io::Result<PathBuf> {
 }
 
 pub fn run_with_origin(args: &[String], origin: &Origin) -> u8 {
-    let opts = match Options::try_parse_from(
-        std::iter::once("update").chain(args.iter().map(String::as_str)),
-    ) {
+    let opts = match parse(args) {
         Ok(opts) => opts,
         Err(err) if err.kind() == clap::error::ErrorKind::DisplayHelp => {
             let _ = err.print();

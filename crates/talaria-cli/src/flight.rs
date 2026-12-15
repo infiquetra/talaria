@@ -8,7 +8,7 @@ use crate::{
     flight_fork::{self, ForkOptions},
     flight_harness::TalariaFixtureHarness,
 };
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, CommandFactory, Parser, Subcommand};
 use flight_recorder::{
     BundleFiles, EventRecord, FlightError, Manifest, RingPolicy, Severity, fixture, perfetto,
     query::{self, Anchor, Recording, TailOptions, Window},
@@ -82,6 +82,11 @@ struct Flight {
     json: bool,
     #[command(subcommand)]
     command: Command,
+}
+
+/// What `talaria flight` takes.
+pub fn command() -> clap::Command {
+    Flight::command()
 }
 
 #[derive(Args)]
@@ -242,6 +247,7 @@ enum Command {
     Export {
         #[command(flatten)]
         select: Select,
+        /// Write the Chrome Trace format, which Perfetto opens. Always needed.
         #[arg(long, required = true)]
         perfetto: bool,
         /// Write a new file outside the flight store. Defaults to stdout.
@@ -1292,6 +1298,12 @@ fn execute(cli: Flight) -> Result<ExitCode, FlightCmdError> {
     };
     show(&mut out, title, &value, cli.json)?;
     Ok(ExitCode::SUCCESS)
+}
+
+/// Prints the help a command line asks for and returns the exit code. `None` when the line
+/// asks for anything else.
+pub fn help(args: &[String]) -> Option<ExitCode> {
+    crate::args::is_help(&Flight::try_parse_from(args)).then(|| run(args))
 }
 
 pub fn run(args: &[String]) -> ExitCode {

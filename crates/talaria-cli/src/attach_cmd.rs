@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use clap::{ColorChoice, Parser};
+use clap::{ColorChoice, CommandFactory, Parser};
 use hermes_client::discovery::{DiscoverOptions, EnsurePolicy, discover_with};
 use talaria_app::attach::{
     AttachFailure, AttachRequest, ReferenceError, fast_path, find_session, validate_reference,
@@ -22,14 +22,23 @@ use talaria_core::directory::rows::RowKey;
     color = ColorChoice::Never
 )]
 struct Options {
+    /// Look in this Hermes profile only. Without it, the profiles the gateway serves are searched.
     #[arg(long, value_name = "name", value_parser = crate::args::required_text)]
     profile: Option<String>,
+    /// Do not ask Hermes to start a gateway when none is running.
     #[arg(long)]
     no_ensure: bool,
+    /// Write the session's gateway frames to this file, with credentials redacted.
     #[arg(long, value_name = "path", value_parser = crate::args::required_path)]
     record: Option<PathBuf>,
+    /// The session's id, an id prefix of at least four characters, or its title.
     #[arg(value_name = "SESSION")]
     session: String,
+}
+
+/// What `talaria attach` takes.
+pub fn command() -> clap::Command {
+    Options::command()
 }
 
 fn fail(failure: &LaunchFailure) -> ExitCode {
@@ -69,10 +78,20 @@ fn launch(key: RowKey, folder: PathBuf, record: Option<PathBuf>, no_ensure: bool
 }
 
 /// Run the arguments after the program name, including `attach` itself.
-pub fn run(args: &[String]) -> ExitCode {
-    let options = match Options::try_parse_from(
+fn parse(args: &[String]) -> Result<Options, clap::Error> {
+    Options::try_parse_from(
         std::iter::once("talaria attach".to_owned()).chain(args.iter().skip(1).cloned()),
-    ) {
+    )
+}
+
+/// Prints the help a command line asks for and returns the exit code. `None` when the line
+/// asks for anything else.
+pub fn help(args: &[String]) -> Option<ExitCode> {
+    crate::args::is_help(&parse(args)).then(|| run(args))
+}
+
+pub fn run(args: &[String]) -> ExitCode {
+    let options = match parse(args) {
         Ok(options) => options,
         Err(error) => {
             if error.kind() == clap::error::ErrorKind::DisplayHelp {

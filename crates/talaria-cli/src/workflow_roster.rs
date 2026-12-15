@@ -13,12 +13,16 @@ use talaria_workflow::{
 };
 #[derive(Clone, Debug, Args)]
 pub struct RosterArgs {
+    /// Hermes profile whose models and providers are listed.
     #[arg(long, default_value = "default")]
     pub profile: String,
+    /// Staffing table to check, in place of staffing.toml in Talaria's configuration folder.
     #[arg(long)]
     pub staffing: Option<PathBuf>,
+    /// Token limit to report against, as `workflow run` would apply it.
     #[arg(long,value_parser=clap::value_parser!(u64).range(1..))]
     pub budget_tokens: Option<u64>,
+    /// Spending limit in US dollars to report against, as `workflow run` would apply it.
     #[arg(long,value_parser=money)]
     pub budget_usd: Option<f64>,
     /// The model the session runs on; it becomes the roster's current model.
@@ -27,6 +31,7 @@ pub struct RosterArgs {
     /// The provider of `--session-model`.
     #[arg(long, requires = "session_model")]
     pub session_provider: Option<String>,
+    /// Print the report as one JSON object instead of text.
     #[arg(long)]
     pub json: bool,
 }

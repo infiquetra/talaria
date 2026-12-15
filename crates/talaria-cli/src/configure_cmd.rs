@@ -2,6 +2,7 @@
 
 use std::{collections::VecDeque, path::PathBuf, process::ExitCode, sync::Arc, time::Instant};
 
+use clap::{Arg, ArgAction, ColorChoice, Command};
 use hermes_client::{
     channel::Inbound,
     discovery::{DiscoverOptions, EnsurePolicy, default_home, discover_with},
@@ -25,24 +26,63 @@ use talaria_core::{
 
 const PLAN_FORMAT: &str = "talaria.configure-plan.v1";
 
+/// True when the command line runs `configure`. The command table decides: the word comes
+/// first, or behind the launch options its row lists.
 pub fn is_command(args: &[String]) -> bool {
-    let mut args = args.iter();
-    while let Some(arg) = args.next() {
-        match arg.as_str() {
-            "configure" => return true,
-            "--profile" | "--provider" | "--model" => {
-                if args.next().is_none() {
-                    return false;
-                }
-            }
-            value
-                if ["--profile=", "--provider=", "--model="]
-                    .iter()
-                    .any(|prefix| value.starts_with(prefix)) => {}
-            _ => return false,
-        }
+    crate::args::command_group(args).is_some_and(|group| group.name == "configure")
+}
+
+/// Prints the help a command line asks for and returns the exit code. `None` when the line
+/// asks for anything else.
+pub fn help(args: &[String]) -> Option<ExitCode> {
+    asks_for_help(args).then(|| run(args))
+}
+
+/// What `talaria configure` takes after its word, as help, the shell completions and the
+/// manual page show it. [`parse`] reads the command line and keeps its own messages.
+pub fn command() -> Command {
+    Command::new("talaria configure")
+        .about("Propose Hermes gateway settings from a request in plain words")
+        .override_usage(
+            "talaria [--profile NAME] [--provider NAME --model NAME] configure --dry-run [--json] <REQUEST>...",
+        )
+        .after_help(
+            "--profile, and --provider with --model for the model that writes the plan, go before the word configure.\nNothing is applied: to apply a plan, run talaria and type /configure.\nCheck Talaria's local settings with talaria config check.",
+        )
+        .color(ColorChoice::Never)
+        .arg(
+            Arg::new("dry-run")
+                .long("dry-run")
+                .action(ArgAction::SetTrue)
+                .required(true)
+                .help("Print the proposed plan and change nothing; always needed"),
+        )
+        .arg(
+            Arg::new("json")
+                .long("json")
+                .action(ArgAction::SetTrue)
+                .help("Print the plan as one JSON object in the talaria.configure-plan.v1 format"),
+        )
+        .arg(
+            Arg::new("request")
+                .value_name("REQUEST")
+                .num_args(1..)
+                .required(true)
+                .help("What to change, at most 4,000 characters"),
+        )
+}
+
+fn asks_for_help(args: &[String]) -> bool {
+    args.iter()
+        .any(|arg| matches!(arg.as_str(), "-h" | "--help"))
+}
+
+/// The usage error `talaria configure` answers this command line with, if it refuses it.
+pub fn usage_error(args: &[String]) -> Option<String> {
+    if asks_for_help(args) {
+        return None;
     }
-    false
+    parse(args).err().map(str::to_owned)
 }
 
 struct Options {
@@ -118,13 +158,8 @@ fn parse(args: &[String]) -> Result<Options, &'static str> {
 }
 
 pub fn run(args: &[String]) -> ExitCode {
-    if args
-        .iter()
-        .any(|arg| matches!(arg.as_str(), "-h" | "--help"))
-    {
-        println!(
-            "Propose Hermes gateway settings. Check Talaria's local settings with talaria config check.\n\nUsage: talaria [--profile NAME] [--provider NAME --model NAME] configure --dry-run [--json] REQUEST"
-        );
+    if asks_for_help(args) {
+        print!("{}", crate::args::rendered_help(command(), &[]));
         return ExitCode::SUCCESS;
     }
     let options = match parse(args) {

@@ -2,6 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
+use clap::{Arg, ArgAction, ColorChoice, Command};
 use hermes_client::remote::{RemoteDial, RemoteError, RemoteName, TokenStore};
 use talaria_app::acp::{AcpConfig, ServeOptions, ServeOutcome, probe_agent, serve_stdio};
 use talaria_app::connection::ConnectionService;
@@ -11,12 +12,61 @@ const ACP_USAGE: &str = "Usage: talaria acp <agents [--probe] | serve [--profile
 const SERVE_USAGE: &str =
     "Usage: talaria acp serve [--profile <name> | --remote <name>] [--session <id>]";
 
+/// What `talaria acp` takes, as help, the shell completions and the manual page show it.
+/// [`parse_args`] reads the command line and keeps its own messages.
+pub fn command() -> Command {
+    Command::new("talaria acp")
+        .about("Check external ACP agents or bridge an editor to a Hermes gateway")
+        .color(ColorChoice::Never)
+        .disable_help_subcommand(true)
+        .subcommand_required(true)
+        .subcommand(
+            Command::new("agents")
+                .about("Check that the configured external ACP agents can be started")
+                .arg(
+                    Arg::new("probe")
+                        .long("probe")
+                        .action(ArgAction::SetTrue)
+                        .help("Also check each agent's version handshake, without a session"),
+                ),
+        )
+        .subcommand(
+            Command::new("serve")
+                .about("Bridge an editor over stdio to a local or remote Hermes gateway")
+                .arg(
+                    Arg::new("profile")
+                        .long("profile")
+                        .value_name("name")
+                        .conflicts_with("remote")
+                        .help("Local Hermes profile (default: default)"),
+                )
+                .arg(
+                    Arg::new("remote")
+                        .long("remote")
+                        .value_name("name")
+                        .help("Configured remote Hermes gateway"),
+                )
+                .arg(
+                    Arg::new("session")
+                        .long("session")
+                        .value_name("id")
+                        .help("Resume an existing Hermes session on first session/new"),
+                ),
+        )
+}
+
 #[derive(Debug, PartialEq, Eq)]
 enum AcpCommand {
     Help,
+    AgentsHelp,
     ServeHelp,
     Agents { probe: bool },
     Serve(ServeArgs),
+}
+
+/// The usage error `talaria acp` answers this command line with, if it refuses it.
+pub fn usage_error(args: &[String]) -> Option<String> {
+    parse_args(args).err()
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -32,19 +82,26 @@ fn parse_args(args: &[String]) -> Result<AcpCommand, String> {
         [command, flag] if command == "acp" && matches!(flag.as_str(), "--help" | "-h") => {
             Ok(AcpCommand::Help)
         }
-        [command, subcommand] if command == "acp" && subcommand == "agents" => {
-            Ok(AcpCommand::Agents { probe: false })
-        }
-        [command, subcommand, flag]
-            if command == "acp" && subcommand == "agents" && flag == "--probe" =>
-        {
-            Ok(AcpCommand::Agents { probe: true })
+        [command, subcommand, rest @ ..] if command == "acp" && subcommand == "agents" => {
+            parse_agents_args(rest)
         }
         [command, subcommand, rest @ ..] if command == "acp" && subcommand == "serve" => {
             parse_serve_args(rest)
         }
         _ => Err(ACP_USAGE.into()),
     }
+}
+
+fn parse_agents_args(rest: &[String]) -> Result<AcpCommand, String> {
+    let mut probe = false;
+    for flag in rest {
+        match flag.as_str() {
+            "--help" | "-h" => return Ok(AcpCommand::AgentsHelp),
+            "--probe" if !probe => probe = true,
+            _ => return Err(ACP_USAGE.into()),
+        }
+    }
+    Ok(AcpCommand::Agents { probe })
 }
 
 fn parse_serve_args(rest: &[String]) -> Result<AcpCommand, String> {
@@ -115,18 +172,28 @@ fn parse_serve_args(rest: &[String]) -> Result<AcpCommand, String> {
     }))
 }
 
+/// Prints the help a command line asks for and returns the exit code. `None` when the line
+/// asks for anything else.
+pub fn help(args: &[String]) -> Option<std::process::ExitCode> {
+    matches!(
+        parse_args(args),
+        Ok(AcpCommand::Help | AcpCommand::AgentsHelp | AcpCommand::ServeHelp)
+    )
+    .then(|| run(args).into())
+}
+
 pub fn run(args: &[String]) -> u8 {
     match parse_args(args) {
         Ok(AcpCommand::Help) => {
-            println!(
-                "Agent Client Protocol commands.\n\n{ACP_USAGE}\n\nCommands:\n  agents  Check configured external ACP agents\n  serve   Bridge an editor over stdio to a Hermes gateway"
-            );
+            print!("{}", crate::args::rendered_help(command(), &[]));
+            0
+        }
+        Ok(AcpCommand::AgentsHelp) => {
+            print!("{}", crate::args::rendered_help(command(), &["agents"]));
             0
         }
         Ok(AcpCommand::ServeHelp) => {
-            println!(
-                "Bridge an editor over stdio to a local or remote Hermes gateway.\n\n{SERVE_USAGE}\n\nOptions:\n  --profile <name>  Local Hermes profile (default: default)\n  --remote <name>   Configured remote Hermes gateway\n  --session <id>    Resume an existing Hermes session on first session/new"
-            );
+            print!("{}", crate::args::rendered_help(command(), &["serve"]));
             0
         }
         Ok(AcpCommand::Agents { probe }) => run_agents(probe),

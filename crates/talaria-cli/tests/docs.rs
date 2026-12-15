@@ -1012,8 +1012,16 @@ fn check_exit_table(
 fn exit_table_covers_commands_and_cites_tests_with_matching_codes() {
     let mut required = subcommands(&help(&[]));
     assert!(!required.is_empty(), "no commands found in long help");
-    if required.remove("config") {
-        required.insert("config check".into());
+    // A group whose rows name its subcommands has no row under its own name.
+    for (group, row) in [
+        ("config", "config check"),
+        ("configure", "configure --dry-run"),
+        ("fleet", "fleet list"),
+        ("workflow", "workflow run"),
+    ] {
+        if required.remove(group) {
+            required.insert(row.into());
+        }
     }
     // Some commands are dispatched before the main argument parser runs.
     required.extend(
