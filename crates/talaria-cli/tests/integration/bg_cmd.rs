@@ -791,6 +791,66 @@ fn a_worktree_that_cannot_be_prepared_exits_1_without_opening_the_screen() {
     assert!(!home.path().join(".worktrees").exists());
 }
 
+/// A `git` for the front of `PATH` that touches `marker` and then waits when asked to fetch,
+/// and is the real git for everything else.
+fn waiting_fetch_git(dir: &Path, marker: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let found = Command::new("/usr/bin/which")
+        .arg("git")
+        .output()
+        .expect("which");
+    let real = String::from_utf8_lossy(&found.stdout).trim().to_owned();
+    assert!(
+        found.status.success() && !real.is_empty(),
+        "git is not installed"
+    );
+    let body = format!(
+        "#!/bin/sh\nfor arg in \"$@\"; do\n  if [ \"$arg\" = fetch ]; then\n    : > '{}'\n    \
+         i=0\n    while [ $i -lt 300 ]; do sleep 0.1; i=$((i+1)); done\n    break\n  fi\ndone\n\
+         exec '{real}' \"$@\"\n",
+        marker.display()
+    );
+    let script = dir.join("git");
+    std::fs::write(&script, body).expect("the stand-in git");
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("mode");
+}
+
+#[test]
+fn a_signal_while_the_worktree_is_prepared_leaves_no_tree() {
+    let home = tempfile::tempdir().expect("home");
+    let gateway = mock_gateway_start(home.path());
+    let repo = GitRepo::new();
+    let bin = tempfile::tempdir().expect("bin");
+    let marker = bin.path().join("fetching");
+    waiting_fetch_git(bin.path(), &marker);
+
+    let mut terminal = Launch::new(home.path())
+        .cwd(&repo.repo)
+        .path_prefix(bin.path())
+        .args(&["-w", "--no-ensure", "--profile", "fixture"])
+        .size(WIDE.0, WIDE.1)
+        .spawn();
+    let waited = Instant::now();
+    while !marker.exists() && waited.elapsed() < Duration::from_secs(20) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(marker.exists(), "the launch never fetched");
+    support::signal(terminal.pid(), "-TERM");
+    let exit = terminal.wait_exit(Duration::from_secs(20));
+    terminal.settle();
+    let text = terminal.screen_text();
+    assert_eq!(exit.code, Some(143), "{text}");
+    assert!(
+        text.contains("talaria: stopped before the session started; nothing was started."),
+        "{text}"
+    );
+    assert!(!text.contains(COMPOSER_ROW), "{text}");
+    assert!(tree_names(&repo).is_empty(), "{:?}", tree_names(&repo));
+    assert!(!branch_exists(&repo, "talaria/work"));
+    assert_eq!(record_value(&repo, "talaria/work", "path"), None);
+    assert!(gateway.requests("session.create").is_empty());
+}
+
 #[test]
 fn a_worktree_launch_without_a_terminal_makes_no_tree() {
     let home = tempfile::tempdir().expect("home");
