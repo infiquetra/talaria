@@ -501,10 +501,6 @@ pub(crate) fn themed(
     depth: talaria_tui::theme::ColorDepth,
 ) -> talaria_tui::theme::ThemeFileResolution {
     use talaria_app::theme_file::{Base, Chrome, StyleFields, ThemeFile};
-    use talaria_tui::theme::{
-        DepthSource, Motion, MotionSource, Polarity, PolaritySource, TerminalColors, ThemeInputs,
-        resolve_with_theme_file,
-    };
     let file = ThemeFile {
         name: None,
         extends: Base::Dark,
@@ -523,6 +519,24 @@ pub(crate) fn themed(
             .collect(),
         chrome: Chrome::default(),
     };
+    resolved(Some(&file), depth)
+}
+
+/// The dark appearance Talaria draws when no theme file is selected, resolved at `depth`.
+pub(crate) fn automatic(
+    depth: talaria_tui::theme::ColorDepth,
+) -> talaria_tui::theme::ThemeFileResolution {
+    resolved(None, depth)
+}
+
+fn resolved(
+    file: Option<&talaria_app::theme_file::ThemeFile>,
+    depth: talaria_tui::theme::ColorDepth,
+) -> talaria_tui::theme::ThemeFileResolution {
+    use talaria_tui::theme::{
+        DepthSource, Motion, MotionSource, Polarity, PolaritySource, TerminalColors, ThemeInputs,
+        resolve_with_theme_file,
+    };
     let inputs = ThemeInputs {
         skin: None,
         skipped: &[],
@@ -532,11 +546,11 @@ pub(crate) fn themed(
         motion: (Motion::Full, MotionSource::Default),
         terminal: TerminalColors::default(),
     };
-    resolve_with_theme_file(&inputs, Some(&file))
+    resolve_with_theme_file(&inputs, file)
 }
 
 /// A review whose diff has an unchanged row, a one-word edit and an added row that wraps.
-fn review_with_an_edit() -> ReviewState {
+pub(crate) fn review_with_an_edit() -> ReviewState {
     let (mut state, _) = ReviewState::open(target(), 1.0);
     let _ = state.update(ReviewInput::Listed {
         scope: Scope::Uncommitted,

@@ -44,26 +44,31 @@ pub struct DiffTints {
 /// Model notes are not drawn here; the caller places them after any more-lines row.
 #[must_use]
 pub fn diff_lines(model: &DiffModel, options: &DiffRenderOptions) -> (Vec<Line<'static>>, usize) {
-    draw(model, options, DiffTints::default())
+    // Every row is written out, so every row is on show.
+    draw(model, options, DiffTints::default(), &(0..usize::MAX))
 }
 
 /// Draw the diff for a surface that owns the whole screen: as [`diff_lines`], and each added or
 /// removed row carries its tint across the full width. Never use this for scrollback.
 ///
-/// With colour off there are no tints.
+/// `visible` is the range of the returned rows that will reach the screen. Changed words are
+/// compared only for diff rows that reach into it, so a long diff costs what its window costs;
+/// rows outside it are laid out the same, without marks. With colour off there are no tints.
 #[must_use]
 pub fn diff_lines_tinted(
     model: &DiffModel,
     options: &DiffRenderOptions,
     tints: DiffTints,
+    visible: Range<usize>,
 ) -> (Vec<Line<'static>>, usize) {
-    draw(model, options, tints)
+    draw(model, options, tints, &visible)
 }
 
 fn draw(
     model: &DiffModel,
     options: &DiffRenderOptions,
     tints: DiffTints,
+    visible: &Range<usize>,
 ) -> (Vec<Line<'static>>, usize) {
     let tints = if options.color {
         tints
@@ -77,11 +82,11 @@ fn draw(
         .map(|hunk| hunk.rows.len())
         .sum();
     let widest = digits(max_number(model));
-    let mut laid = layout(model, options, tints, widest);
+    let mut laid = layout(model, options, tints, visible, widest);
     if laid.shown < total {
         let narrower = digits(laid.max_number);
         if narrower < widest {
-            laid = layout(model, options, tints, narrower);
+            laid = layout(model, options, tints, visible, narrower);
         }
     }
     let mut lines = laid.lines;
@@ -179,17 +184,26 @@ impl WordMarks {
             return marks;
         }
         let pair = self.pairs.get(index).copied().flatten();
-        let Some((pair, row, other)) = pair
-            .filter(|pair| *pair > index)
-            .and_then(|pair| Some((pair, hunk.rows.get(index)?, hunk.rows.get(pair)?)))
+        let Some((pair, row, other)) =
+            pair.and_then(|pair| Some((pair, hunk.rows.get(index)?, hunk.rows.get(pair)?)))
         else {
             return Vec::new();
         };
+        // The removed row comes first. When it was not on show its added row was not compared
+        // either, so the pair is compared from whichever of the two is asked for.
+        let (removed, added) = if pair > index {
+            (row, other)
+        } else {
+            (other, row)
+        };
         // The ranges are for the text as it is drawn, so the words are compared after
         // sanitizing.
-        let Some(change) = changed_words(&sanitize(&row.text), &sanitize(&other.text)) else {
+        let Some(change) = changed_words(&sanitize(&removed.text), &sanitize(&added.text)) else {
             return Vec::new();
         };
+        if pair < index {
+            return change.added;
+        }
         if let Some(slot) = self.added.get_mut(pair) {
             *slot = Some(change.added);
         }
@@ -201,6 +215,7 @@ fn layout(
     model: &DiffModel,
     options: &DiffRenderOptions,
     tints: DiffTints,
+    visible: &Range<usize>,
     number_width: usize,
 ) -> Laid {
     let width = usize::from(options.width.max(1));
@@ -237,10 +252,24 @@ fn layout(
             }
             let mut words = WordMarks::new(hunk);
             for (row_index, row) in hunk.rows.iter().enumerate() {
-                let marks = words.of(hunk, row_index);
                 let budget = options.max_rows.map(|max| max.saturating_sub(lines.len()));
                 let room = budget.map(|budget| budget.saturating_sub(pending.len()));
-                let (rows, complete) = row_lines(row, &marks, &frame, room.map(|room| room + 1));
+                let limit = room.map(|room| room + 1);
+                // Words are compared only for a row that reaches the screen. A row that starts
+                // above the window is laid out first to learn whether it reaches into it; marks
+                // never change how a row wraps.
+                let first = lines.len() + pending.len();
+                let mut marks = Vec::new();
+                if visible.contains(&first) {
+                    marks = words.of(hunk, row_index);
+                }
+                let (mut rows, mut complete) = row_lines(row, &marks, &frame, limit);
+                if first < visible.start && first + rows.len() > visible.start {
+                    marks = words.of(hunk, row_index);
+                    if !marks.is_empty() {
+                        (rows, complete) = row_lines(row, &marks, &frame, limit);
+                    }
+                }
                 let fits = complete && room.is_none_or(|room| rows.len() <= room);
                 if fits {
                     lines.append(&mut pending);

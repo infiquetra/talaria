@@ -113,15 +113,17 @@ If `tool.shell.operator` is omitted, shell operators use the tool subject style.
 When a removed line is replaced by an added line, the words that changed are drawn with
 `diff.removed.word` and `diff.added.word`, which are bold by default. This applies wherever a
 diff is drawn: in the conversation, in the review (`/changes`) and in the rewind overlay. A run
-of removed lines followed by as many added lines is compared line by line. A line with no
-counterpart is drawn whole. So is a line longer than 512 bytes, and a pair in which more than
-half the words of either line changed. Only the foreground and the attributes of the two word
-names are used.
+of removed lines followed by as many added lines is compared line by line. Only words are
+compared, so a change in spacing alone marks nothing. A line with no counterpart is drawn
+whole. So is a line longer than 512 bytes or with more than 128 words, where every punctuation
+mark counts as a word, and a pair in which more than half the words of either line changed.
+Only the foreground and the attributes of the two word names are used.
 
 The review and the rewind overlay own the whole screen. There each added and removed row also
 has a background from edge to edge: the `bg` of `diff.added.line` and of `diff.removed.line`.
-A diff in the conversation never has a background. The rewind overlay draws its diff rows in
-the selected theme's `diff.*` colours, as the review does.
+A diff in the conversation never has a background. The review and the rewind overlay draw
+their diff rows in the same `diff.*` colours, the ones a background is measured against, also
+when no theme file is selected.
 
 When a theme does not set them, Talaria works the two backgrounds out on a true-colour
 terminal: the overlay's surface is leaned toward the added or the removed colour at the same

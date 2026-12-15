@@ -3,6 +3,8 @@
 //! The draw takes the rewind view, which already carries the diff document. The diff body is
 //! drawn by the diff view of issue 221 and never from a `rendered` field.
 
+use std::ops::Range;
+
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
@@ -83,8 +85,15 @@ pub fn draw_rewind(view: &RewindView<'_>, area: Rect, buf: &mut Buffer, theme: &
         }
         RewindScreen::Diff => match view.diff {
             Some(doc) => {
-                let lines = diff_body(doc, area.width, theme);
+                // Changed words are compared only for the rows on show. Which rows those are
+                // depends on how long the body is when the scroll is past its end, so then the
+                // body is laid out once more for the rows that are really shown.
+                let window = |skip: usize| skip..skip.saturating_add(capacity);
+                let mut lines = diff_body(doc, area.width, theme, window(view.diff_scroll));
                 let skip = view.diff_scroll.min(lines.len().saturating_sub(capacity));
+                if skip != view.diff_scroll {
+                    lines = diff_body(doc, area.width, theme, window(skip));
+                }
                 (lines, skip)
             }
             None => (body_lines(&view.body, view.screen, width, theme), 0),
@@ -281,7 +290,13 @@ fn body_lines(
 }
 
 /// Everything a diff screen scrolls: subtitle, stat, the diff, notes and the cut note.
-fn diff_body(doc: &DiffDoc, width: u16, theme: &RewindTheme) -> Vec<Line<'static>> {
+/// `visible` is the range of the returned rows that will be shown.
+fn diff_body(
+    doc: &DiffDoc,
+    width: u16,
+    theme: &RewindTheme,
+    visible: Range<usize>,
+) -> Vec<Line<'static>> {
     let columns = usize::from(width).saturating_sub(1).max(1);
     let prose = |text: &str, style: Style| -> Vec<Line<'static>> {
         wrap(text, columns)
@@ -324,7 +339,11 @@ fn diff_body(doc: &DiffDoc, width: u16, theme: &RewindTheme) -> Vec<Line<'static
                     theme: theme.diff.clone(),
                     color: true,
                 };
-                out.extend(diff_lines_tinted(&model, &options, theme.tints).0);
+                // The diff starts below the rows already in the body.
+                let above = out.len();
+                let visible =
+                    visible.start.saturating_sub(above)..visible.end.saturating_sub(above);
+                out.extend(diff_lines_tinted(&model, &options, theme.tints, visible).0);
                 for note in &model.notes {
                     let row = fit(&sanitize(note), usize::from(width));
                     out.push(Line::from(Span::styled(row, theme.dim)));

@@ -1,7 +1,8 @@
 //! Diff parser. Issue 221. Expected rows are written out by hand.
 
 use talaria_core::diff::{
-    DiffHunk, DiffModel, RowKind, WORD_MARK_MAX_BYTES, changed_words, parse_diff,
+    DiffHunk, DiffModel, RowKind, WORD_MARK_MAX_BYTES, WORD_MARK_MAX_WORDS, changed_words,
+    parse_diff,
 };
 
 /// source: contract schema, a patch result's `diff` field
@@ -467,6 +468,98 @@ fn a_pair_past_the_length_or_change_limit_has_no_marks() {
     let long = hunk(&[&format!("-{past_limit}"), &format!("+{words}cd")]);
     assert_eq!(long.pairs(), [Some(1), Some(0)]);
     assert!(marked(&long).iter().all(Vec::is_empty));
+}
+
+#[test]
+fn a_change_in_spacing_neither_marks_a_word_nor_hides_an_edit() {
+    // The spaces moved and no word changed: nothing is marked.
+    let moved = changed_words("a  b c", "a b  c").unwrap();
+    assert_eq!((moved.removed, moved.added), (vec![], vec![]));
+    let rows = hunk(&["-a  b c", "+a b  c"]);
+    assert!(marked(&rows).iter().all(Vec::is_empty));
+
+    // The spaces moved and one word changed: that word is marked, where it is in each line.
+    let edited = changed_words("a  b c", "a b  d").unwrap();
+    assert_eq!(
+        (ends(&edited.removed), ends(&edited.added)),
+        (vec![(5, 6)], vec![(5, 6)])
+    );
+    let rows = hunk(&["-a  b c", "+a b  d"]);
+    assert_eq!(marked(&rows), [vec!["c"], vec!["d"]]);
+    let aligned = changed_words("total   = old_value;", "total = new_value;").unwrap();
+    assert_eq!(
+        (ends(&aligned.removed), ends(&aligned.added)),
+        (vec![(10, 19)], vec![(8, 17)])
+    );
+
+    // A line that was only indented again has no marks, and its edit is still found.
+    let indented = changed_words("  return total;", "\t\treturn count;").unwrap();
+    assert_eq!(
+        (ends(&indented.removed), ends(&indented.added)),
+        (vec![(9, 14)], vec![(9, 14)])
+    );
+}
+
+#[test]
+fn a_line_with_too_many_words_is_not_compared() {
+    // Every punctuation mark is a word, so a short line can hold a great many of them.
+    let words = "w ".repeat(WORD_MARK_MAX_WORDS - 1);
+    let at_limit = format!("{words}old");
+    assert!(at_limit.len() < WORD_MARK_MAX_BYTES);
+    let change = changed_words(&at_limit, &format!("{words}new")).unwrap();
+    assert_eq!(
+        ends(&change.removed),
+        [(at_limit.len() - 3, at_limit.len())]
+    );
+    let past_limit = format!("w {words}old");
+    assert_eq!(changed_words(&past_limit, &format!("{words}new")), None);
+    assert_eq!(changed_words(&format!("{words}new"), &past_limit), None);
+    let marks = "!".repeat(WORD_MARK_MAX_WORDS + 1);
+    assert_eq!(changed_words(&marks, &marks), None);
+}
+
+/// Comparing two lines must stay cheap whatever they hold: a diff is compared row by row as
+/// it is drawn. The allowances are many times what the work takes in an unoptimized build.
+#[test]
+fn lines_built_to_be_slow_to_compare_are_settled_quickly() {
+    use std::time::{Duration, Instant};
+
+    // The time for one pair, from the quickest of three runs of `pairs` of them.
+    let time = |old: &str, new: &str, pairs: u32| -> Duration {
+        let run = || {
+            let started = Instant::now();
+            for _ in 0..pairs {
+                assert_eq!(changed_words(old, new), None);
+            }
+            started.elapsed()
+        };
+        [run(), run(), run()].into_iter().min().unwrap_or_default() / pairs
+    };
+    // 512 marks against 512 other marks: more words than a line may have.
+    let long = time(&"!".repeat(512), &"?".repeat(512), 512);
+    // The most words a line may have, and none in common: counting the words settles it.
+    let unlike = time(
+        &"!".repeat(WORD_MARK_MAX_WORDS),
+        &"?".repeat(WORD_MARK_MAX_WORDS),
+        512,
+    );
+    // The same words in the opposite order: only lining them up can tell, and the limit on
+    // words keeps that small.
+    let names: Vec<String> = (0..WORD_MARK_MAX_WORDS).map(|n| format!("{n:x}")).collect();
+    let forward = names.join(" ");
+    let backward = names.iter().rev().cloned().collect::<Vec<_>>().join(" ");
+    assert!(forward.len() <= WORD_MARK_MAX_BYTES);
+    let reordered = time(&forward, &backward, 64);
+    println!("a pair: long {long:?}, unlike {unlike:?}, reordered {reordered:?}");
+    let allowance = Duration::from_millis(2);
+    assert!(long < allowance, "long lines: {long:?} a pair");
+    assert!(unlike < allowance, "unlike lines: {unlike:?} a pair");
+    assert!(reordered < allowance * 5, "reordered: {reordered:?} a pair");
+    // Lines with nothing in common are turned away before they are lined up.
+    assert!(
+        unlike * 4 < reordered,
+        "unlike {unlike:?}, reordered {reordered:?}"
+    );
 }
 
 #[test]

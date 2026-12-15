@@ -8,6 +8,7 @@
 //! pair, [`changed_words`] names the words that differ, as byte ranges, so a renderer can mark
 //! them in the text it draws.
 
+use std::collections::HashMap;
 use std::ops::Range;
 
 use unicode_segmentation::UnicodeSegmentation;
@@ -146,6 +147,9 @@ impl DiffModel {
 /// A line longer than this many bytes is never word-marked.
 pub const WORD_MARK_MAX_BYTES: usize = 512;
 
+/// A line with more words than this is never word-marked. Every punctuation mark is a word.
+pub const WORD_MARK_MAX_WORDS: usize = 128;
+
 /// The words that differ between a removed line and the added line that replaced it.
 ///
 /// Each range is a run of bytes in its own line, in order, and no two ranges touch.
@@ -157,63 +161,102 @@ pub struct WordChange {
     pub added: Vec<Range<usize>>,
 }
 
-/// One line split at Unicode word boundaries: each piece's start, and the piece.
-fn pieces(line: &str) -> (Vec<usize>, Vec<&str>) {
-    line.split_word_bound_indices().unzip()
+/// The words of a line and where each starts, split at Unicode word boundaries. Runs of
+/// spaces are left out, so the spacing of a line never takes part in the comparison. Stops
+/// one past [`WORD_MARK_MAX_WORDS`].
+fn words(line: &str) -> Vec<(usize, &str)> {
+    line.split_word_bound_indices()
+        .filter(|(_, piece)| !piece.chars().all(char::is_whitespace))
+        .take(WORD_MARK_MAX_WORDS + 1)
+        .collect()
 }
 
-/// A piece that holds something to read. Runs of spaces are compared but never marked.
-fn is_word(piece: &str) -> bool {
-    !piece.chars().all(char::is_whitespace)
-}
-
-/// Add the words among `pieces[range]` to `marks` as byte ranges, joined where they touch.
-/// Returns how many words that was.
-fn mark(
-    starts: &[usize],
-    pieces: &[&str],
-    range: Range<usize>,
-    marks: &mut Vec<Range<usize>>,
-) -> usize {
-    let mut words = 0;
-    for (&start, piece) in starts[range.clone()].iter().zip(&pieces[range]) {
-        if !is_word(piece) {
-            continue;
-        }
-        words += 1;
-        let end = start + piece.len();
+/// Add `words` to `marks` as byte ranges, joined where they touch.
+fn mark(words: &[(usize, &str)], marks: &mut Vec<Range<usize>>) {
+    for &(start, word) in words {
+        let end = start + word.len();
         match marks.last_mut() {
             Some(last) if last.end == start => last.end = end,
             _ => marks.push(start..end),
         }
     }
-    words
+}
+
+/// More than half of `words` changed.
+fn mostly_changed(changed: usize, words: usize) -> bool {
+    changed * 2 > words
 }
 
 /// The words that differ between `removed` and the line `added` that replaced it.
 ///
-/// `None` when marks would not help: either line is longer than [`WORD_MARK_MAX_BYTES`], or
-/// more than half the words of either line changed, so the two are better read as whole lines.
-/// Words are split at Unicode word boundaries, so punctuation marks are words of their own.
+/// `None` when marks would not help: either line is longer than [`WORD_MARK_MAX_BYTES`] or
+/// has more than [`WORD_MARK_MAX_WORDS`] words, or more than half the words of either line
+/// changed, so the two are better read as whole lines. Words are split at Unicode word
+/// boundaries, so punctuation marks are words of their own. Only words are compared: a change
+/// in spacing is not a change, and each mark is placed where its word is in its own line.
+///
+/// The limits bound the work as well. A pair that cannot pass the half-the-words limit is
+/// turned away by counting, before the lines are aligned.
 #[must_use]
 pub fn changed_words(removed: &str, added: &str) -> Option<WordChange> {
     if removed.len() > WORD_MARK_MAX_BYTES || added.len() > WORD_MARK_MAX_BYTES {
         return None;
     }
-    let (old_starts, old) = pieces(removed);
-    let (new_starts, new) = pieces(added);
+    let (old, new) = (words(removed), words(added));
+    if old.len() > WORD_MARK_MAX_WORDS || new.len() > WORD_MARK_MAX_WORDS {
+        return None;
+    }
+    // Each distinct word gets a number, so the alignment compares numbers, not text.
+    let mut numbers: HashMap<&str, usize> = HashMap::new();
+    // How many times each numbered word of the removed line has yet to meet a counterpart.
+    let mut waiting: Vec<usize> = Vec::new();
+    let old_numbers: Vec<usize> = old
+        .iter()
+        .map(|&(_, word)| {
+            let next = numbers.len();
+            let number = *numbers.entry(word).or_insert(next);
+            if number == waiting.len() {
+                waiting.push(0);
+            }
+            if let Some(count) = waiting.get_mut(number) {
+                *count += 1;
+            }
+            number
+        })
+        .collect();
+    let mut shared = 0;
+    let new_numbers: Vec<usize> = new
+        .iter()
+        .map(|&(_, word)| {
+            let next = numbers.len();
+            let number = *numbers.entry(word).or_insert(next);
+            if let Some(count) = waiting.get_mut(number).filter(|count| **count > 0) {
+                *count -= 1;
+                shared += 1;
+            }
+            number
+        })
+        .collect();
+    // However the words are ordered, no more than `shared` of them can line up, so at least
+    // the rest of each line changed.
+    if mostly_changed(old.len() - shared, old.len())
+        || mostly_changed(new.len() - shared, new.len())
+    {
+        return None;
+    }
     let mut change = WordChange::default();
     let (mut old_changed, mut new_changed) = (0, 0);
-    for op in similar::capture_diff_slices(similar::Algorithm::Myers, &old, &new) {
+    for op in similar::capture_diff_slices(similar::Algorithm::Myers, &old_numbers, &new_numbers) {
         let (tag, old_range, new_range) = op.as_tag_tuple();
         if tag == similar::DiffTag::Equal {
             continue;
         }
-        old_changed += mark(&old_starts, &old, old_range, &mut change.removed);
-        new_changed += mark(&new_starts, &new, new_range, &mut change.added);
+        old_changed += old_range.len();
+        new_changed += new_range.len();
+        mark(old.get(old_range).unwrap_or_default(), &mut change.removed);
+        mark(new.get(new_range).unwrap_or_default(), &mut change.added);
     }
-    let words = |pieces: &[&str]| pieces.iter().filter(|piece| is_word(piece)).count();
-    if old_changed * 2 > words(&old) || new_changed * 2 > words(&new) {
+    if mostly_changed(old_changed, old.len()) || mostly_changed(new_changed, new.len()) {
         return None;
     }
     Some(change)

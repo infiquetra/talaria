@@ -667,3 +667,247 @@ fn no_row_has_a_background_at_sixteen_colours_or_with_colour_off() {
     let sign = u16::try_from(row_text(&buf, added_row).find('+').unwrap()).unwrap();
     assert_eq!(buf[(sign, added_row)].fg, Color::Green);
 }
+
+/// With no theme file selected, the review and the rewind overlay draw a tinted row in the
+/// same colours: the ones the tint was measured against, so the text reads at 4.5:1 in both.
+#[test]
+fn review_and_rewind_draw_tinted_rows_in_the_same_measured_colours() {
+    use ratatui::style::Color;
+    use talaria_tui::theme::ColorDepth;
+    use talaria_tui::theme::color::{contrast_ratio, rgb_of};
+
+    let resolved = crate::review_render::automatic(ColorDepth::TrueColor);
+    let tints = resolved.theme.views.diff_tints();
+    assert!(matches!(tints.added, Some(Color::Rgb(..))), "{tints:?}");
+    assert!(matches!(tints.removed, Some(Color::Rgb(..))), "{tints:?}");
+
+    let state = crate::review_render::review_with_an_edit();
+    let mut review = Buffer::empty(Rect::new(0, 0, 120, 40));
+    resolved.draw_review(&state.view(), review.area, &mut review);
+    let doc = edit_doc();
+    let mut rewind = Buffer::empty(Rect::new(0, 0, 80, 24));
+    resolved.draw_rewind(&diff_screen(&doc), true, rewind.area, &mut rewind);
+
+    for (needle, sign, word, tint, row_token, word_token) in [
+        (
+            "+ let total = count + 2;",
+            '+',
+            "2;",
+            tints.added,
+            "diff.added",
+            "diff.added.word",
+        ),
+        (
+            "- let total = count + 1;",
+            '-',
+            "1;",
+            tints.removed,
+            "diff.removed",
+            "diff.removed.word",
+        ),
+    ] {
+        let tint = tint.expect("a tint");
+        // The colours of the sign, the changed word and the line number of this row.
+        let colours = |buf: &Buffer| {
+            let y = row_holding(buf, needle);
+            let text = row_text(buf, y);
+            let column = |at: usize| u16::try_from(at).unwrap();
+            let sign = column(text.find(sign).unwrap());
+            let word = column(text.find(word).unwrap());
+            let number = column(text.find(|c: char| c.is_ascii_digit()).unwrap());
+            assert!(number < sign, "{text}");
+            [sign, word, number].map(|x| (buf[(x, y)].fg, buf[(x, y)].bg))
+        };
+        let drawn = colours(&review);
+        assert_eq!(drawn, colours(&rewind), "{needle}");
+        let expected = [row_token, word_token, "diff.line_number"]
+            .map(|token| (resolved.elements[token].fg.unwrap(), tint));
+        assert_eq!(drawn, expected, "{needle}");
+        for (ink, tint) in drawn {
+            assert!(matches!(ink, Color::Rgb(..)), "{needle}: {ink:?}");
+            let ratio = contrast_ratio(rgb_of(ink).unwrap(), rgb_of(tint).unwrap());
+            assert!(
+                ratio >= 4.5,
+                "{needle}: {ink:?} on {tint:?} is {ratio:.2}:1"
+            );
+        }
+    }
+}
+
+fn bold_text(line: &Line<'_>) -> String {
+    line.spans
+        .iter()
+        .filter(|span| {
+            span.style
+                .add_modifier
+                .contains(ratatui::style::Modifier::BOLD)
+        })
+        .map(|span| span.content.as_ref())
+        .collect()
+}
+
+/// Words are compared only for the diff rows that reach the screen. Rows outside the window
+/// are laid out the same, without marks.
+#[test]
+fn changed_words_are_compared_only_for_the_rows_on_show() {
+    use talaria_core::diff::parse_diff;
+    use talaria_tui::diff_view::{DiffRenderOptions, diff_lines, diff_lines_tinted};
+
+    // A run of three replaced rows, then two single replaced rows: one screen row each.
+    let model = parse_diff(
+        "@@ -1,5 +1,5 @@\n-let a = 1;\n-let b = 2;\n-let c = 3;\n+let a = 10;\n+let b = 20;\n+let c = 30;\n-let d = 4;\n+let d = 40;\n-let e = 5;\n+let e = 50;\n",
+    );
+    let options = |width| DiffRenderOptions {
+        width,
+        indent: 1,
+        max_rows: None,
+        theme: ToolTheme::default(),
+        color: true,
+    };
+    let all = diff_lines(&model, &options(100)).0;
+    assert_eq!(
+        all.iter().map(bold_text).collect::<Vec<_>>(),
+        ["1", "2", "3", "10", "20", "30", "4", "40", "5", "50"]
+    );
+    // The window starts inside the run: its added rows are marked though their removed rows
+    // are above the screen.
+    let windowed = diff_lines_tinted(&model, &options(100), DiffTints::default(), 4..8).0;
+    assert_eq!(
+        windowed.iter().map(bold_text).collect::<Vec<_>>(),
+        ["", "", "", "", "20", "30", "4", "40", "", ""]
+    );
+    assert_eq!(windowed[4..8], all[4..8]);
+    for (windowed, all) in windowed.iter().zip(&all) {
+        assert_eq!(windowed.to_string(), all.to_string());
+    }
+    // Nothing on show, nothing compared.
+    for visible in [0..0, 10..40, 3..3] {
+        let none = diff_lines_tinted(&model, &options(100), DiffTints::default(), visible).0;
+        assert!(none.iter().all(|line| bold_text(line).is_empty()));
+    }
+
+    // Each of these two rows wraps onto three screen rows.
+    let model = parse_diff(
+        "@@ -1 +1 @@\n-first second third fourth fifth old_word seventh eighth\n+first second third fourth fifth new_word seventh eighth\n",
+    );
+    let all = diff_lines(&model, &options(30)).0;
+    assert_eq!(all.len(), 6, "{all:?}");
+    assert_eq!(
+        all.iter().map(bold_text).collect::<Vec<_>>(),
+        ["", "old_word", "", "", "new_word", ""]
+    );
+    // A row that starts above the window and reaches into it is marked.
+    let reaching = diff_lines_tinted(&model, &options(30), DiffTints::default(), 1..5).0;
+    assert_eq!(reaching, all);
+    let reaching = diff_lines_tinted(&model, &options(30), DiffTints::default(), 2..4).0;
+    assert_eq!(reaching, all);
+    // A row that ends above the window is not.
+    let below = diff_lines_tinted(&model, &options(30), DiffTints::default(), 3..6).0;
+    assert_eq!(
+        below.iter().map(bold_text).collect::<Vec<_>>(),
+        ["", "", "", "", "new_word", ""]
+    );
+}
+
+/// A long diff on the rewind screen: every replaced row is on show at some scroll position.
+fn long_doc() -> DiffDoc {
+    let mut diff = String::from("--- a/calc.rs\n+++ b/calc.rs\n@@ -1,30 +1,30 @@\n");
+    for n in 0..10 {
+        diff.push_str(&format!(" let kept_{n} = {n};\n"));
+        diff.push_str(&format!(
+            "-let first_{n} = old_{n};\n-let second_{n} = old_{n};\n"
+        ));
+        diff.push_str(&format!(
+            "+let first_{n} = new_{n};\n+let second_{n} = new_{n};\n"
+        ));
+    }
+    DiffDoc::Text {
+        title: "Checkpoint abcd1234 compared with the files now".to_string(),
+        subtitle: Some("Two lines above the diff".to_string()),
+        stat: " calc.rs | 40 ++++----\n 1 file changed".to_string(),
+        diff,
+        stat_only: false,
+        cut_note: Some("The diff was cut.".to_string()),
+    }
+}
+
+/// At every scroll position the rewind screen shows exactly the rows a window tall enough
+/// for the whole diff shows there, marks and tints included.
+#[test]
+fn the_rewind_screen_marks_the_rows_on_show_wherever_it_is_scrolled() {
+    let doc = long_doc();
+    let resolved = crate::review_render::automatic(talaria_tui::theme::ColorDepth::TrueColor);
+    let theme = resolved.rewind_theme(true);
+    let screen = |scroll: usize, height: u16| {
+        let mut view = diff_screen(&doc);
+        view.diff_scroll = scroll;
+        let mut buf = Buffer::empty(Rect::new(0, 0, 60, height));
+        draw_rewind(&view, buf.area, &mut buf, &theme);
+        buf
+    };
+    let whole = screen(0, 80);
+    let body = (1..79)
+        .rev()
+        .find(|y| !row_text(&whole, *y).trim().is_empty())
+        .unwrap();
+    assert_eq!(row_text(&whole, body).trim(), "The diff was cut.");
+    let body = usize::from(body);
+    assert!(body > 50, "{body}");
+    let marked = |buf: &Buffer| {
+        buf.content
+            .iter()
+            .filter(|cell| cell.modifier.contains(ratatui::style::Modifier::BOLD))
+            .count()
+    };
+    assert!(marked(&whole) > 100);
+
+    let height = 9u16;
+    let shown = usize::from(height) - 2;
+    let last = body - shown;
+    for scroll in (0..=last).chain([last + 1, 1000, usize::MAX]) {
+        let buf = screen(scroll, height);
+        let top = scroll.min(last);
+        for y in 1..=shown {
+            for x in 0..60u16 {
+                let (here, there) = (
+                    &buf[(x, u16::try_from(y).unwrap())],
+                    &whole[(x, u16::try_from(top + y).unwrap())],
+                );
+                assert_eq!(here, there, "scroll {scroll}, row {y}, column {x}");
+            }
+        }
+    }
+}
+
+/// A diff built to be slow to compare does not hold up the rewind screen: 512 replaced rows
+/// of 512 marks with none in common. The allowance is many times what an unoptimized build
+/// takes.
+#[test]
+fn a_diff_built_to_be_slow_to_compare_does_not_hold_up_the_rewind_screen() {
+    let mut diff = String::from("--- a/data.txt\n+++ b/data.txt\n@@ -1,512 +1,512 @@\n");
+    for _ in 0..512 {
+        diff.push_str(&format!("-{}\n+{}\n", "!".repeat(512), "?".repeat(512)));
+    }
+    let doc = DiffDoc::Text {
+        title: "Checkpoint abcd1234 compared with the files now".to_string(),
+        subtitle: None,
+        stat: String::new(),
+        diff,
+        stat_only: false,
+        cut_note: None,
+    };
+    let mut view = diff_screen(&doc);
+    let started = std::time::Instant::now();
+    for scroll in [0, 3000, usize::MAX] {
+        view.diff_scroll = scroll;
+        let buf = draw(&view, 80, 24);
+        assert!(
+            rows_of(&buf)
+                .iter()
+                .any(|row| row.contains("!!!!") || row.contains("????"))
+        );
+    }
+    let took = started.elapsed();
+    println!("three draws: {took:?}");
+    assert!(took < std::time::Duration::from_secs(3), "{took:?}");
+}

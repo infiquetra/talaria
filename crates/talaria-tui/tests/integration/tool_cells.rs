@@ -643,6 +643,27 @@ a/calc.rs → b/calc.rs
 }
 
 #[test]
+fn a_change_in_spacing_is_not_marked_and_does_not_hide_a_changed_word() {
+    let spaced = |old: &str, new: &str| {
+        format!("a/calc.rs \u{2192} b/calc.rs\n@@ -1 +1 @@\n-{old}\n+{new}\n")
+    };
+    // Only the spaces moved: no word is bold on either row.
+    let lines = tool_lines(&edit(&spaced("a  b c", "a b  c")), &options(100));
+    assert!(
+        rows(&lines).contains(&"    1 - a  b c".to_string()),
+        "{:?}",
+        rows(&lines)
+    );
+    assert_eq!(spans_of(&lines, "- a  b c", bold), [] as [&str; 0]);
+    assert_eq!(spans_of(&lines, "+ a b  c", bold), [] as [&str; 0]);
+    // The spaces moved and the last word changed: that word is bold, and nothing else.
+    let lines = tool_lines(&edit(&spaced("a  b c", "a b  d")), &options(100));
+    assert_eq!(spans_of(&lines, "- a  b c", bold), ["c"]);
+    assert_eq!(spans_of(&lines, "+ a b  d", bold), ["d"]);
+    assert_no_background(&lines, 100);
+}
+
+#[test]
 fn word_marks_survive_wrapping_cutting_sanitizing_and_colour_off() {
     // A marked word that wraps is marked on both rows, and no row passes the width.
     let wrapped = "\

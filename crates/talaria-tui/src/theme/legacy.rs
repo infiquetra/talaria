@@ -448,9 +448,10 @@ impl crate::theme::surfaces::ViewStyles {
         }
     }
 
-    /// The diff rows of a full-screen view in the selected theme's colours. The text never
-    /// carries a background: the surface owns the fill, and a row tint is drawn separately.
-    fn diff_theme(&self, mut palette: ToolTheme) -> ToolTheme {
+    /// The diff rows of a full-screen view in the resolved theme's colours, over `palette`
+    /// where the theme has none. The text never carries a background: the surface owns the
+    /// fill, and a row tint is drawn separately.
+    pub fn diff_theme(&self, mut palette: ToolTheme) -> ToolTheme {
         macro_rules! bind {
             ($($field:ident => $token:ident),* $(,)?) => { $(
                 palette.$field = Style {
