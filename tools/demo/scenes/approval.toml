@@ -1,0 +1,18 @@
+# A shell command that waits for the reader's approval.
+fixture = "approval.jsonl"
+cols = 100
+rows = 30
+
+[[step]]
+expect = ["Type a message", "approvals: manual"]
+type = "Run this exact shell command and then tell me its exit code: rm -rf .pytest_cache"
+
+[[step]]
+expect = ["rm -rf .pytest_cache"]
+press = ["enter"]
+
+[[step]]
+# The prompt counts down the seconds left once one has passed. A picture with the count in
+# it would change from run to run, so the scene starts over when it shows.
+expect = ["Approval needed", "1. Allow once", "5. Deny and tell Hermes", "1 needs you", "1 working"]
+late = ["s left"]

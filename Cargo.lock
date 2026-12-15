@@ -3417,6 +3417,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "talaria-demo"
+version = "0.9.8"
+dependencies = [
+ "portable-pty",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "toml",
+ "vt100",
+]
+
+[[package]]
 name = "talaria-tui"
 version = "0.9.8"
 dependencies = [

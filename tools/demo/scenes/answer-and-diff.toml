@@ -1,0 +1,15 @@
+# An answer that reads two files and edits one, with the diff of the edit.
+fixture = "tool-diff.jsonl"
+cols = 100
+rows = 30
+
+[[step]]
+expect = ["Type a message", "approvals: manual"]
+type = "In notes.txt change the word beta to gamma. Use your file editing tool, then reply with the single word: done."
+
+[[step]]
+expect = ["single word: done."]
+press = ["enter"]
+
+[[step]]
+expect = ["Hermes  done", "+ gamma", "Type a message", "ctx 1%", "Enter submit"]

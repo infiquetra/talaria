@@ -1,0 +1,15 @@
+# Two subagents sent off in parallel, with the one still working shown above the composer.
+fixture = "subagent-batch.jsonl"
+cols = 100
+rows = 30
+
+[[step]]
+expect = ["Type a message", "approvals: manual"]
+type = "Use the delegate_task tool to run two subagents in parallel: one lists the files in the current directory, the other reads notes.txt. Then summarise both results in one sentence."
+
+[[step]]
+expect = ["summarise both results in one sentence."]
+press = ["enter"]
+
+[[step]]
+expect = ["Subagents · 1 running", "delegating 2 tasks", "terminal(", "Type a message", "ctx 1%", "Enter submit"]
