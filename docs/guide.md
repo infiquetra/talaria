@@ -136,6 +136,10 @@ talaria -p "Explain this project" --output-format json --timeout 60
 
 These calls use the gateway and may incur model costs. The print command exits 0 on completion, 1 on failure or unknown outcome, 2 for usage, 3 when input is required, 4 when the turn did not start, 124 on timeout, and 129, 130 or 143 on a signal. See [print results](formats/print-result-v1.md). A status-line command is described in [configuration](configuration.md).
 
+`talaria usage` prints a spend report: the plan and provider limits of the account, the gateway's token and cost totals, and the workflow runs on this machine. `talaria usage --days 7` narrows the window from the default 30 days (1 to 365 are accepted), `--profile <name>` or `--remote <name>` chooses the gateway, and `--json` writes the [usage report format](formats/usage-report-v1.md). The command only reads and starts no model call. A cost the gateway did not record reads `not recorded`, never `$0.00`, and estimated and actual costs are never added together. Without a reachable gateway the report still covers the local workflow runs, says that the gateway is unavailable and exits 0; see the [exit codes](formats/exit-codes.md). Token and cost totals come from the dashboard of a local gateway, so a remote gateway reports the account without them.
+
+`usage` as the first word is this command. Anywhere else it is still a prompt: `talaria -p "usage"` sends the one word, and after `--`, as in `talaria -- "usage"`, it is read as a prompt and never as the command.
+
 Editors that speak the Agent Client Protocol (Zed, JetBrains IDEs, and Neovim) can attach to local or remote Hermes gateways over stdio through `talaria acp serve`. See the [ACP editor bridge](acp-bridge.md) guide for editor configurations, capability negotiation, and flight recording metadata.
 
 ## When something goes wrong

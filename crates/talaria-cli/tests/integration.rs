@@ -96,6 +96,8 @@ mod stream_args;
 mod stream_process;
 #[path = "integration/update_cmd.rs"]
 mod update_cmd;
+#[path = "integration/usage_cmd.rs"]
+mod usage_cmd;
 #[path = "integration/voice_vim.rs"]
 mod voice_vim;
 #[path = "integration/workflow_authoring.rs"]

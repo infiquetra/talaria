@@ -759,6 +759,7 @@ fn every_format_identifier_has_one_page() {
         "talaria.profiles.v1",
         "talaria.capabilities.v1",
         "talaria.configure-plan.v1",
+        "talaria.usage.v1",
     ] {
         assert!(ids.contains(id), "missing published identifier {id}");
     }
@@ -935,6 +936,7 @@ fn exit_table_covers_commands_and_cites_tests_with_matching_codes() {
             "doctor",
             "profiles",
             "capabilities",
+            "usage",
             "configure --dry-run",
             "fleet list",
             "attach",
