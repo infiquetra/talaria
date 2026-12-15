@@ -50,8 +50,36 @@ PageDown, opens the sheet and leaves closing it to Esc.
 | Workflow next attention | A | Jump to the next agent that needs attention, expanding its branch. | `workflow_next_attention` |
 | Workflow details | D | Open the selected agent’s saved report or details. Up and Down scroll, and Esc returns to the structure. | `workflow_details` |
 | Workflow result | V | Read the workflow’s saved verdict and evidence. Esc returns to the same selection. | `workflow_view_result` |
+| Workflow results | L | Open the results of the run: every agent branch with what it holds, to compare, review or apply. | `workflow_results` |
 | Workflow close | Esc | Close this view. | `workflow_close` |
 | Workflow confirm | Y | Confirm the pending action. | `workflow_confirm` |
+
+## Workflow results screen
+
+L in the run view, or on a run in the run list that `/workflows` opens, shows that run's
+results: one row for each agent worktree branch and one for each branch that holds work
+saved from a worktree. `workflow_results` above is the key that opens the screen and can be
+bound to another key. The keys inside the screen are fixed.
+
+| Key | What it does |
+|---|---|
+| Up, Down | Move the selection, or scroll the diff. |
+| Page Up, Page Down | Move ten rows, or scroll the diff ten rows. |
+| Space | Mark or unmark the selected row. Two rows can be marked; a third replaces the older. |
+| C | Compare the two marked rows: a read-only diff from the first marked to the second. |
+| Enter | Open the review on the selected worktree's folder. Not offered for a saved branch or when the folder is gone. |
+| A | Ask to apply the selected branch to the checkout the run was started from. |
+| Y | On the card that asks: apply. |
+| R | Read the rows again. |
+| Esc | Close the card, the diff or the screen. |
+
+While the run view takes a steering message, shows a report or waits for a confirmation,
+L is not taken as this key. Enter on the card that asks does not apply; only Y does, and
+only while the whole card fits in the window.
+
+The review that Enter opens uses the [review keys](#review-keys), except that pushing and
+opening a pull request are refused there. [Workflow worktrees](workflows/worktrees.md#the-results-screen)
+says what each row shows and what an apply does.
 
 ## Agent session keys
 

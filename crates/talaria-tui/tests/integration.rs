@@ -296,6 +296,8 @@ mod voice_view;
 mod work_panel_content;
 #[path = "integration/workflow_dock.rs"]
 mod workflow_dock;
+#[path = "integration/workflow_results.rs"]
+mod workflow_results;
 #[path = "integration/workflow_view.rs"]
 mod workflow_view;
 #[path = "integration/workspace_keys.rs"]

@@ -35,6 +35,42 @@ fn workflow_view_action_and_default_are_documented() {
 }
 
 #[test]
+fn workflow_results_key_and_the_screens_own_keys_are_documented() {
+    use talaria_tui::keys::KeyContext;
+    let action = Action::from_config_name("workflow_results").expect("configurable results key");
+    assert_eq!(action.context(), KeyContext::WorkflowProgress);
+    assert_eq!(labels(&KeyMap::defaults(), action), ["L"]);
+    let keys = fs::read_to_string(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../docs/keybindings.md"),
+    )
+    .unwrap();
+    assert!(
+        keys.lines()
+            .any(|row| row.starts_with("| Workflow results | L |")
+                && row.contains(action.description())
+                && row.ends_with("| `workflow_results` |")),
+        "keybindings.md has the workflow_results row"
+    );
+    // The screen's own keys are fixed. Each is in the document as the screen has it.
+    let (_, section) = keys
+        .split_once("\n## Workflow results screen\n")
+        .expect("keybindings.md has a section for the results screen");
+    let section = section.split("\n## ").next().unwrap_or_default();
+    for (key, what) in talaria_tui::workflow_results::KEYS {
+        assert!(
+            section.contains(&format!("| {key} | {what} |")),
+            "keybindings.md lists {key}: {what}"
+        );
+    }
+    let listed = section.lines().filter(|row| row.starts_with("| ")).count();
+    assert_eq!(
+        listed,
+        talaria_tui::workflow_results::KEYS.len() + 1,
+        "the section lists the screen's keys and no others"
+    );
+}
+
+#[test]
 fn menu_bar_action_and_default_are_documented() {
     let document = read_document();
     assert!(

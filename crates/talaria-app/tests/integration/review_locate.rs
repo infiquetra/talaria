@@ -19,8 +19,8 @@ use serde_json::{Value, json};
 use talaria_app::bg::{CallFailure, LaunchConn, LaunchLink};
 use talaria_app::review::git_ops::list;
 use talaria_app::review::locate::{
-    KnownRepos, LocateContext, Located, SessionInfoError, SessionInfoReply, SessionInfoSource,
-    locate, locate_folder,
+    KnownRepos, LocateContext, Located, RunWorktrees, SessionInfoError, SessionInfoReply,
+    SessionInfoSource, locate, locate_folder, locate_run_worktree,
 };
 use talaria_app::worktree::GitRunner;
 use talaria_core::directory::rows::RowKey;
@@ -1144,4 +1144,203 @@ async fn review_record_at_ignores_outside_and_symlinked_records() {
         "neither the outside record nor the symlink record attaches: {:?}",
         target.record
     );
+}
+
+/// A workflow run's folder beside the fixture repository, with `count` agent worktrees made
+/// the way the runner makes them.
+fn run_fixture(git: &GitRepo, name: &str, count: u32) -> (PathBuf, Vec<PathBuf>) {
+    let run = git.path().join("runs").join(name);
+    std::fs::create_dir_all(&run).expect("run folder");
+    std::fs::write(
+        run.join("launch.json"),
+        json!({ "cwd": git.repo }).to_string(),
+    )
+    .expect("launch record");
+    let provider =
+        talaria_workflow::worktree::GitWorktrees::new(run.clone(), git.repo.clone(), name.into());
+    let trees = (0..count)
+        .map(|occurrence| {
+            provider
+                .for_call(&"a".repeat(64), occurrence)
+                .expect("an agent worktree")
+        })
+        .collect();
+    (run, trees)
+}
+
+fn not_this_runs(found: &Located) -> bool {
+    matches!(found, Located::NotFound(text) if text.contains("is not a worktree of this workflow run"))
+}
+
+/// A review opened from a run's results shows one of that run's worktrees, on its
+/// canonical path, and the review's own reads accept it.
+#[tokio::test]
+async fn a_runs_worktree_opens_for_review_on_its_canonical_path() {
+    if skip_unless_git() {
+        return;
+    }
+    let git = GitRepo::new();
+    let (run, trees) = run_fixture(&git, "run-a", 2);
+    let runner = GitRunner::from_env();
+    let registered = RunWorktrees::register(&run, &git.repo).expect("registered");
+    assert_eq!(
+        registered.root(),
+        std::fs::canonicalize(run.join("worktrees")).expect("root")
+    );
+    std::fs::write(trees[1].join("new.txt"), "x").expect("a change");
+    let found = locate_run_worktree(&runner, &registered, &trees[1], "reviewer".to_owned()).await;
+    let Located::Found(target) = found else {
+        panic!("a run's own worktree opens: {found:?}");
+    };
+    assert_eq!(
+        target.folder,
+        std::fs::canonicalize(&trees[1]).expect("tree")
+    );
+    assert_eq!(
+        target.main_root,
+        std::fs::canonicalize(&git.repo).expect("main")
+    );
+    assert_eq!(
+        (target.session.as_ref(), target.record.as_ref()),
+        (None, None)
+    );
+    assert_eq!(target.title, "reviewer");
+    let listing = list(&runner, &target, Scope::Uncommitted)
+        .await
+        .expect("the review reads the worktree");
+    let paths: Vec<&str> = listing
+        .files
+        .iter()
+        .map(|file| file.path.as_str())
+        .collect();
+    assert_eq!(paths, ["new.txt"]);
+}
+
+/// Nothing but a direct child of the registered folder is admitted: not the checkout the
+/// run started from, another run's worktree, a path that climbs out, or a symbolic link.
+#[tokio::test]
+async fn a_runs_review_admits_only_its_own_worktree_folders() {
+    if skip_unless_git() {
+        return;
+    }
+    let git = GitRepo::new();
+    let (run, trees) = run_fixture(&git, "run-a", 2);
+    let (_other_run, other_trees) = run_fixture(&git, "run-b", 1);
+    let runner = GitRunner::from_env();
+    let registered = RunWorktrees::register(&run, &git.repo).expect("registered");
+    let root = run.join("worktrees");
+
+    // A session worktree of the same repository, where the review normally looks.
+    let session_tree = git.repo.join(".worktrees").join("session");
+    git.ok(
+        &git.repo,
+        &[
+            "worktree",
+            "add",
+            "--no-track",
+            "-b",
+            "talaria/session",
+            &session_tree.to_string_lossy(),
+            "main",
+        ],
+    );
+    // Symbolic links inside the registered folder: one out to the main checkout, one to a
+    // worktree that would be admitted under its own name.
+    std::os::unix::fs::symlink(&git.repo, root.join("to-main")).expect("link");
+    std::os::unix::fs::symlink(&trees[0], root.join("to-sibling")).expect("link");
+    let inside = trees[0].join("nested");
+    std::fs::create_dir(&inside).expect("nested");
+    let climbing = trees[0]
+        .join("..")
+        .join("..")
+        .join("..")
+        .join("run-b")
+        .join("worktrees")
+        .join(other_trees[0].file_name().expect("name"));
+    assert!(climbing.is_dir(), "the climbing path does reach a worktree");
+
+    for (what, folder) in [
+        ("the checkout the run started from", git.repo.clone()),
+        ("another run's worktree", other_trees[0].clone()),
+        ("a path that climbs to another run", climbing),
+        ("a session worktree", session_tree),
+        ("the registered folder itself", root.clone()),
+        ("the run folder", run.clone()),
+        ("a folder inside a worktree", inside),
+        ("a link to the main checkout", root.join("to-main")),
+        ("a link to a sibling worktree", root.join("to-sibling")),
+        ("a folder that does not exist", root.join("absent")),
+        ("a sidecar file", trees[0].with_extension("json")),
+    ] {
+        assert_eq!(registered.admit(&folder), None, "{what}");
+        let found = locate_run_worktree(&runner, &registered, &folder, String::new()).await;
+        assert!(not_this_runs(&found), "{what} must not open: {found:?}");
+    }
+    assert!(registered.admit(&trees[0]).is_some());
+}
+
+/// A folder in the registered place opens only when Git reports it as a linked worktree
+/// of the repository the run was started from.
+#[tokio::test]
+async fn a_runs_review_refuses_a_folder_git_does_not_report_as_that_repositorys_worktree() {
+    if skip_unless_git() {
+        return;
+    }
+    let git = GitRepo::new();
+    let (run, trees) = run_fixture(&git, "run-a", 1);
+    let runner = GitRunner::from_env();
+    let registered = RunWorktrees::register(&run, &git.repo).expect("registered");
+    let root = run.join("worktrees");
+
+    let plain = root.join("plain");
+    std::fs::create_dir(&plain).expect("plain folder");
+    let separate = root.join("separate");
+    std::fs::create_dir(&separate).expect("separate folder");
+    git.ok(&separate, &["init", "-b", "main"]);
+    // A linked worktree of a different repository, put where this run keeps its own.
+    let foreign = root.join("foreign");
+    git.ok(
+        &git.path().join("other"),
+        &[
+            "worktree",
+            "add",
+            "--no-track",
+            "-b",
+            "talaria/foreign",
+            &foreign.to_string_lossy(),
+            "main",
+        ],
+    );
+    for (what, folder) in [
+        ("a plain folder", plain),
+        ("a separate repository", separate),
+        ("another repository's worktree", foreign),
+    ] {
+        assert!(registered.admit(&folder).is_some(), "{what} is in place");
+        let found = locate_run_worktree(&runner, &registered, &folder, String::new()).await;
+        assert!(not_this_runs(&found), "{what} must not open: {found:?}");
+    }
+    let found = locate_run_worktree(&runner, &registered, &trees[0], String::new()).await;
+    assert!(matches!(found, Located::Found(_)), "{found:?}");
+}
+
+/// A worktrees folder that is a symbolic link, or that is missing, registers nothing.
+#[tokio::test]
+async fn a_runs_worktrees_folder_that_resolves_elsewhere_is_not_registered() {
+    if skip_unless_git() {
+        return;
+    }
+    let git = GitRepo::new();
+    let (run, trees) = run_fixture(&git, "run-a", 1);
+    let (other_run, _) = run_fixture(&git, "run-b", 1);
+    let root = run.join("worktrees");
+    let moved = git.path().join("moved-worktrees");
+    std::fs::rename(&root, &moved).expect("move the folder away");
+    assert!(RunWorktrees::register(&run, &git.repo).is_err(), "missing");
+    std::os::unix::fs::symlink(other_run.join("worktrees"), &root).expect("link");
+    let refused = RunWorktrees::register(&run, &git.repo).expect_err("a linked folder");
+    assert!(refused.contains("outside the run folder"), "{refused}");
+    // Through the link, the old path now reaches the other run's worktree of the same name.
+    assert!(trees[0].is_dir());
+    assert!(RunWorktrees::register(&git.path().join("runs").join("absent"), &git.repo).is_err());
 }

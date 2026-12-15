@@ -9,8 +9,9 @@ pub use report::read_report_file;
 pub(crate) use report::{read_report_bytes, validate_report_option};
 
 pub use git::{
-    CleanupAction, CleanupEntry, GitWorktrees, IgnoredEntry, IgnoredKind, SAVED_SUFFIX, SavedWork,
-    WorktreeInfo, WorktreeReport, save_uncommitted,
+    Applied, ApplyMode, ApplyPlan, ApplyRefused, BranchWork, CleanupAction, CleanupEntry,
+    GitWorktrees, IgnoredEntry, IgnoredKind, SAVED_SUFFIX, SavedBranch, SavedWork, WorktreeInfo,
+    WorktreeReport, save_uncommitted,
 };
 
 use crate::{engine::AgentRequest, hermes::WorktreeProvider};

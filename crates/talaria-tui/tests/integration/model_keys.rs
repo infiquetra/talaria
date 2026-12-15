@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use talaria_tui::keys::{KeyChord, KeyContext, KeyMap, ModelAction};
 struct Action;
 impl Action {
-    const ALL: [(); 220] = [(); talaria_tui::keys::Action::ALL.len()
+    const ALL: [(); 221] = [(); talaria_tui::keys::Action::ALL.len()
         + (10 - talaria_tui::keys::ProvidersAction::ALL.len())];
 }
 
@@ -68,7 +68,7 @@ fn new_actions_resolve_only_inside_the_picker() {
         );
         assert_eq!(map.resolve_model(KeyContext::Composer, &key), None);
     }
-    assert_eq!(Action::ALL.len(), 220);
+    assert_eq!(Action::ALL.len(), 221);
 }
 
 #[test]
@@ -119,7 +119,7 @@ mod independent {
     use talaria_tui::keys::{KeyChord, KeyContext, KeyMap, ModelAction};
     struct Action;
     impl Action {
-        const ALL: [(); 220] = [(); talaria_tui::keys::Action::ALL.len()
+        const ALL: [(); 221] = [(); talaria_tui::keys::Action::ALL.len()
             + (10 - talaria_tui::keys::ProvidersAction::ALL.len())];
     }
 
@@ -128,7 +128,7 @@ mod independent {
         let map = KeyMap::defaults();
         assert_eq!(
             Action::ALL.len(),
-            220,
+            221,
             "model actions must not change the general action count"
         );
         let doc = std::fs::read_to_string(

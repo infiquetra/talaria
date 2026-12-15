@@ -851,6 +851,8 @@ pub enum Action {
     ProgressNextAttention,
     ProgressDetails,
     ProgressViewResult,
+    /// Open the results of the run in view, or of the run selected in the run list.
+    ProgressResults,
     CloseView,
     ProgressConfirm,
 
@@ -1235,7 +1237,7 @@ impl CompletionAction {
 
 impl Action {
     /// Every action, in the order used for conflicts and notices.
-    pub const ALL: [Self; 220] = [
+    pub const ALL: [Self; 221] = [
         Self::ProgressUp,
         Self::ProgressDown,
         Self::ProgressLeft,
@@ -1250,6 +1252,7 @@ impl Action {
         Self::ProgressNextAttention,
         Self::ProgressDetails,
         Self::ProgressViewResult,
+        Self::ProgressResults,
         Self::CloseView,
         Self::ProgressConfirm,
         Self::DoctorUp,
@@ -1476,6 +1479,7 @@ impl Action {
             Self::ProgressNextAttention => "workflow_next_attention",
             Self::ProgressDetails => "workflow_details",
             Self::ProgressViewResult => "workflow_view_result",
+            Self::ProgressResults => "workflow_results",
             Self::CloseView => "workflow_close",
             Self::ProgressConfirm => "workflow_confirm",
 
@@ -1714,6 +1718,9 @@ impl Action {
             }
             Self::ProgressViewResult => {
                 "Read the workflow’s saved verdict and evidence. Esc returns to the same selection."
+            }
+            Self::ProgressResults => {
+                "Open the results of the run: every agent branch with what it holds, to compare, review or apply."
             }
             Self::CloseView => "Close this view.",
             Self::ProgressConfirm => "Confirm the pending action.",
@@ -1983,6 +1990,7 @@ impl Action {
             | Self::ProgressNextAttention
             | Self::ProgressDetails
             | Self::ProgressViewResult
+            | Self::ProgressResults
             | Self::CloseView
             | Self::ProgressConfirm => KeyContext::WorkflowProgress,
             Self::WorkflowAgentBack => KeyContext::AgentSession,
@@ -2204,6 +2212,7 @@ impl Action {
             Self::ProgressNextAttention => &["a"],
             Self::ProgressDetails => &["d"],
             Self::ProgressViewResult => &["v"],
+            Self::ProgressResults => &["l"],
             Self::CloseView => &["esc"],
             Self::ProgressConfirm => &["y"],
 
@@ -3654,7 +3663,7 @@ mod tests {
 
     #[test]
     fn defaults_are_safe_and_unambiguous() {
-        assert_eq!(Action::ALL.len(), 220);
+        assert_eq!(Action::ALL.len(), 221);
         for (index, action) in Action::ALL.iter().enumerate() {
             assert_eq!(action.index(), index, "{}", action.config_name());
         }
@@ -3683,6 +3692,7 @@ mod tests {
                 | Action::ProgressNextAttention
                 | Action::ProgressDetails
                 | Action::ProgressViewResult
+                | Action::ProgressResults
                 | Action::CloseView
                 | Action::ProgressConfirm => KeyContext::WorkflowProgress,
                 Action::WorkflowAgentBack => KeyContext::AgentSession,
@@ -3867,6 +3877,7 @@ mod tests {
                 | Action::ProgressNextAttention
                 | Action::ProgressDetails
                 | Action::ProgressViewResult
+                | Action::ProgressResults
                 | Action::CloseView
                 | Action::ProgressConfirm => KeyContext::WorkflowProgress,
                 Action::WorkflowAgentBack => KeyContext::AgentSession,
@@ -4285,7 +4296,7 @@ mod tests {
             Some(ModelAction::ModelPicker)
         );
         assert_eq!(map.resolve_model(KeyContext::ModelPicker, &open), None);
-        assert_eq!(Action::ALL.len(), 220);
+        assert_eq!(Action::ALL.len(), 221);
     }
 
     #[test]

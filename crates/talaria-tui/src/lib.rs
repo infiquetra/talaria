@@ -48,6 +48,7 @@ pub mod terminal;
 pub mod theme;
 pub mod tool_cell;
 pub mod voice_view;
+pub mod workflow_results;
 pub mod workflow_view;
 pub mod workspace;
 

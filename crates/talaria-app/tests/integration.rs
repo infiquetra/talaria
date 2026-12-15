@@ -470,6 +470,9 @@ mod workflow_progress_resume;
 #[path = "integration/workflow_progress_settlement.rs"]
 mod workflow_progress_settlement;
 
+#[path = "integration/workflow_results.rs"]
+mod workflow_results;
+
 #[path = "integration/workspace_service.rs"]
 mod workspace_service;
 

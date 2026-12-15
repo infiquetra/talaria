@@ -145,6 +145,99 @@ keeps the branch unless forced, and removes the sidecar. A Git or branch-deletio
 failure leaves provenance for recovery. Only a sidecar-backed canonical path can be
 removed; even a Git-known worktree from the same repository is refused without it.
 
+## The results screen
+
+L in the run view, or on a run in the list that `/workflows` opens, shows what the run's
+agents left in Git. The key is `workflow_results` in the key map; the keys inside the screen
+are fixed and listed in [Keybindings](../keybindings.md#workflow-results-screen). The screen
+reads the run's own worktrees and nothing else: a checkout that a Hermes sub-agent worked in
+is not listed. It removes nothing. Cleaning up stays with the commands in the next section.
+
+### What a row shows
+
+There is one row for each agent worktree, and under it one row for each branch that holds
+work saved from that worktree (`…-saved`, `…-saved-2` and so on). A row has:
+
+- the agent's label, or a short form of the worktree's name when the run recorded no label;
+- the first twelve characters of the commit the branch is at;
+- `clean`, the number of uncommitted changes in the folder, `folder missing`, or `saved`;
+- the commits the branch has since the commit the worktree started from, the files those
+  commits changed, and the lines added and removed;
+- a short form of the branch name. The card that asks before an apply shows it whole.
+
+A worktree whose folder has been removed keeps its row for as long as its branch exists.
+It can still be compared and applied. It cannot be reviewed, because the review reads a
+folder.
+
+A folder can be somewhere other than the branch the run recorded for it, because an agent
+checked out another branch or a commit. The row then says `folder is on <branch> at
+<commit>` under the recorded branch's own commit. Comparing and applying always use the
+recorded branch at the commit the row shows, never where the folder happens to be.
+
+### Comparing two rows
+
+Space marks a row, and C opens a read-only diff from the first marked row to the second.
+The diff is between the two commit ids that were on screen when the rows were marked. A
+branch that moves afterwards does not change what is compared. Both commits must be on a
+branch of this run, and anything else is refused. Git's external diff programs and text
+conversion filters are not run. A diff longer than 20,000 lines is cut, and the screen says
+how many lines were left out.
+
+### Reviewing a worktree
+
+Enter opens Talaria's review screen on the selected worktree's folder. The folder is
+admitted only when it is a real directory, not a symbolic link, directly inside the run's
+own `worktrees` folder, and Git lists it as a worktree of the repository the run was
+started from. The run's `worktrees` folder is itself refused when it resolves to anywhere
+outside the run's folder. Every later operation of the review checks the folder again.
+
+The review can stage, unstage, discard and commit in that worktree, which is how
+uncommitted work becomes something that can be applied. It does not push and does not open
+a pull request from there: both keys are refused with a message that names the temporary
+branch. Push from your own checkout after applying.
+
+### Applying a branch to your checkout
+
+A asks to apply the selected branch to the checkout the run was started from. Nothing
+happens until you press Y on a card that names the branch, the full commit id, the branch
+your checkout is on, the folder of that checkout and how the commits would arrive. Enter
+does not confirm, and Esc applies nothing. Y is accepted only while the whole card is on
+screen: in a window too small to show all of it, the screen says so and waits for a larger
+window or Esc.
+
+Only the branch's own commits are applied: the ones made after the commit its worktree
+started from. They arrive in one of two ways.
+
+- **Fast-forward.** When your branch has not moved since the run started, it is moved
+  forward to the agent's commit with `git merge --ff-only`. No commit is made.
+- **Cherry-pick.** Otherwise each of the branch's commits is replayed onto your branch as a
+  new commit with `git cherry-pick`.
+
+Talaria refuses, before it changes anything, when:
+
+- your checkout has any uncommitted change, including an untracked file;
+- a merge, cherry-pick, revert, rebase or bisect is unfinished there;
+- no branch is checked out there;
+- your branch already holds the commit, or the branch has no commit of its own to bring;
+- the branch has moved since the row was shown;
+- the branch is not one of this run's;
+- the commits include a merge commit and a fast-forward is not possible;
+- the commits would be replayed and the repository's own configuration names a merge
+  program, since an agent could have written that program.
+
+The selected row is also turned down, before the checkout is read, when its folder has
+uncommitted changes. Those would be left behind, so commit them in the review first.
+
+When a commit does not apply cleanly, Talaria aborts the cherry-pick and checks that your
+checkout is at the commit it was at, with no changes and nothing unfinished, before it
+reports the refusal. A refusal that you can get past by hand shows the exact Git command to
+run in your checkout.
+
+After you confirm, the checkout and the branch are read again, and the apply goes ahead
+only when they are exactly as the card said. Hooks do not run during an apply, and
+submodules are not updated. Nothing is merged, rebased or pushed. The worktree and its
+branch are kept.
+
 ## Cleaning up from the command line
 
 Nothing removes a run's worktrees or branches automatically. These commands work on request:

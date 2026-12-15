@@ -620,11 +620,11 @@ impl WorkflowView {
 }
 pub use talaria_workflow::progress::text::run_line;
 
-fn clean(text: &str, width: u16) -> String {
+pub(crate) fn clean(text: &str, width: u16) -> String {
     cut_to_width(&sanitize(&text.replace(['\r', '\n', '\t'], " ")), width)
 }
 
-fn put(area: Rect, row: u16, text: &str, style: Style, buf: &mut Buffer) {
+pub(crate) fn put(area: Rect, row: u16, text: &str, style: Style, buf: &mut Buffer) {
     if row < area.height && area.width > 0 {
         buf.set_stringn(
             area.x,
@@ -1296,6 +1296,28 @@ pub fn picker_key_input(map: &crate::keys::KeyMap, key: crate::keys::Key) -> Opt
         _ => None,
     }
 }
+
+/// Whether `key` asks for the results of a run: the bound key, pressed in the run list
+/// (`state` is `None`) or in the run view while that view is not showing evidence, taking a
+/// steering message or waiting for a confirmation. In those three the key means what that
+/// view says it means.
+pub fn opens_results(
+    map: &crate::keys::KeyMap,
+    key: crate::keys::Key,
+    state: Option<&ProgressState>,
+) -> bool {
+    use crate::keys::{Action, KeyContext, KeyKind};
+    if key.kind == KeyKind::Release {
+        return false;
+    }
+    let busy = state.is_some_and(|state| {
+        state.evidence.is_some()
+            || state.steer_input.is_some()
+            || state.confirmation_text().is_some()
+    });
+    !busy && map.resolve(&key, KeyContext::WorkflowProgress) == Some(Action::ProgressResults)
+}
+
 fn node_line(s: &ProgressState, node: &NodeKey) -> String {
     match node {
         NodeKey::Run => run_line(s),
@@ -1471,6 +1493,9 @@ pub fn key_input(
             Action::ProgressViewResult => K::ViewResult,
             Action::CloseView => K::CloseView,
             Action::ProgressConfirm => K::Confirm,
+            // The results key opens nothing while a confirmation waits: like any key that
+            // does not confirm, it cancels.
+            Action::ProgressResults if state.confirmation_text().is_some() => K::CloseView,
             _ => return None,
         },
     )
