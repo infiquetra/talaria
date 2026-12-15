@@ -511,6 +511,205 @@ fn docs_only_fast_path_keeps_the_required_checks_reporting() {
     );
 }
 
+/// Places whose change can alter a screenshot or what draws it.
+const SCREENSHOT_PLACES: &[&str] = &[
+    "crates/talaria-tui",
+    "crates/talaria-cli",
+    "tools/demo",
+    "fixtures/frames",
+    "docs/images",
+];
+
+const SCREENSHOT_CHECK: &str =
+    "cargo run --locked --manifest-path tools/demo/Cargo.toml -- --check";
+
+/// The shell a named step of the `rust-check` job runs, with its indentation removed.
+fn ci_step_script(ci: &str, name: &str) -> String {
+    let (_, rest) = ci
+        .split_once(&format!("\n      - name: {name}\n"))
+        .unwrap_or_else(|| panic!("ci.yml has no step named `{name}`"));
+    let step = rest.split("\n      - name: ").next().unwrap_or_default();
+    let (_, script) = step
+        .split_once("\n        run: |\n")
+        .unwrap_or_else(|| panic!("the step `{name}` has no multi-line run"));
+    script
+        .lines()
+        .take_while(|line| line.is_empty() || line.starts_with("          "))
+        .map(|line| line.strip_prefix("          ").unwrap_or(line))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn git_in(repo: &Path, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(["-c", "user.name=test", "-c", "user.email=test@example.com"])
+        .args(["-c", "commit.gpgsign=false"])
+        .args(args)
+        .output()
+        .unwrap_or_else(|_| panic!("git could not run"));
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout).trim().to_owned()
+}
+
+#[test]
+fn the_screenshot_check_is_decided_inside_the_job_by_what_changed() {
+    let root = workspace_root();
+    let ci = read_repo_file(&root, ".github/workflows/ci.yml");
+
+    // Every pull request starts the workflow, so the required checks always report.
+    assert!(
+        ci.contains("\non:\n  push:\n    branches: [main]\n  pull_request:\n\npermissions:"),
+        "ci.yml must run on every pull request, with no filter on its triggers"
+    );
+    // The check runs only when the step before it says a screenshot could have changed.
+    let (_, check) = ci
+        .split_once("\n      - name: Check the screenshots against the recorded scenes\n")
+        .unwrap_or_else(|| panic!("ci.yml does not check the screenshots"));
+    let check = check.split("\n      - ").next().unwrap_or_default();
+    let check: Vec<&str> = check
+        .lines()
+        .filter(|line| !line.trim_start().starts_with('#'))
+        .collect();
+    // It builds the ordinary binaries this job already has most of, in the ordinary target
+    // directory, and hands them to the tool. A release build of its own cost the job
+    // minutes, and a build in the coverage directory would count in the coverage report.
+    assert_eq!(
+        check.join("\n"),
+        format!(
+            "        if: steps.demo.outputs.changed == 'true'
+        run: |
+          set -euo pipefail
+          cargo build --locked -p talaria-cli --bin talaria -p hermes-client --example mock_gated_gateway
+          {SCREENSHOT_CHECK} \\
+            --talaria target/debug/talaria --gateway target/debug/examples/mock_gated_gateway"
+        ),
+        "the screenshot check must build the two binaries and run the demo tool on them"
+    );
+    // The release gate is the same check.
+    let gates = read_repo_file(&root, "tools/release/gates.tsv");
+    let gate = format!(
+        "demo-scenes\tyes\tci\t{}",
+        SCREENSHOT_CHECK.replace("cargo run ", "cargo run -q ")
+    );
+    assert!(
+        gates.lines().any(|line| line == gate),
+        "tools/release/gates.tsv must hold the row: {gate}"
+    );
+    for place in SCREENSHOT_PLACES {
+        assert!(root.join(place).is_dir(), "{place} is not a directory");
+    }
+
+    // Run the deciding step as the job does, in a repository of its own.
+    let script = ci_step_script(&ci, "Decide whether the screenshots need checking");
+    let work = tempfile::tempdir().unwrap_or_else(|_| panic!("no temporary directory"));
+    let repo = work.path();
+    git_in(repo, &["init", "-q", "-b", "main"]);
+    std::fs::write(repo.join("README.md"), "base\n").unwrap();
+    git_in(repo, &["add", "-A"]);
+    git_in(repo, &["commit", "-q", "-m", "base"]);
+    let base = git_in(repo, &["rev-parse", "HEAD"]);
+    git_in(repo, &["update-ref", "refs/remotes/origin/main", &base]);
+
+    let decide = |base_ref: &str, before: &str| -> String {
+        let answer = work.path().join("answer");
+        let _ = std::fs::remove_file(&answer);
+        let output = Command::new("bash")
+            .arg("-c")
+            .arg(&script)
+            .current_dir(repo)
+            .env("BASE_REF", base_ref)
+            .env("BEFORE_SHA", before)
+            .env("GITHUB_OUTPUT", &answer)
+            .output()
+            .unwrap_or_else(|_| panic!("bash could not run"));
+        assert!(
+            output.status.success(),
+            "the deciding step failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        std::fs::read_to_string(&answer).unwrap_or_default()
+    };
+    let change = |path: &str| {
+        let file = repo.join(path);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "changed\n").unwrap();
+        git_in(repo, &["add", "-A", "--", path]);
+        git_in(repo, &["commit", "-q", "-m", path]);
+    };
+
+    // Changes that cannot alter a screenshot skip the check, including near-miss names.
+    for path in [
+        "docs/guide.md",
+        "crates/talaria-core/src/lib.rs",
+        "crates/talaria-tui-notes/a.rs",
+        "tools/demonstration/a.rs",
+        "docs/images.md",
+        "docs/é.md",
+        "crates/talaria-core/src/a b.rs",
+    ] {
+        change(path);
+        assert_eq!(decide("main", ""), "changed=false\n", "after {path}");
+    }
+    let quiet = git_in(repo, &["rev-parse", "HEAD"]);
+    // A push with nothing to compare against checks; one with a known start compares.
+    assert_eq!(decide("", ""), "changed=true\n");
+    assert_eq!(
+        decide("", "0000000000000000000000000000000000000000"),
+        "changed=true\n"
+    );
+    assert_eq!(decide("", &base), "changed=false\n");
+    // A base the job cannot find checks.
+    assert_eq!(decide("no-such-branch", ""), "changed=true\n");
+
+    for place in SCREENSHOT_PLACES {
+        git_in(repo, &["checkout", "-q", "-B", "work", &quiet]);
+        change(&format!("{place}/deep/file"));
+        assert_eq!(
+            decide("main", ""),
+            "changed=true\n",
+            "after a change in {place}"
+        );
+        assert_eq!(
+            decide("", &quiet),
+            "changed=true\n",
+            "after a push to {place}"
+        );
+    }
+    // A name Git prints in quotes, for a letter outside ASCII or a space, still counts.
+    for path in [
+        "crates/talaria-tui/src/é.rs",
+        "fixtures/frames/日本.jsonl",
+        "docs/images/a b.svg",
+    ] {
+        git_in(repo, &["checkout", "-q", "-B", "work", &quiet]);
+        change(path);
+        assert_eq!(decide("main", ""), "changed=true\n", "after {path}");
+        assert_eq!(
+            decide("", &quiet),
+            "changed=true\n",
+            "after a push of {path}"
+        );
+    }
+
+    // Git is asked about the places themselves. A list of every changed name, searched
+    // afterwards, misses a name Git prints in quotes.
+    let asked = format!("\"$base...HEAD\" -- {} 2>", SCREENSHOT_PLACES.join(" "));
+    assert!(
+        script.contains(&asked),
+        "the deciding step must ask Git about exactly: {asked}"
+    );
+    assert!(
+        !script.contains("grep"),
+        "the deciding step must not search a list of names"
+    );
+}
+
 #[test]
 fn v070_acceptance_evidence_omits_runner_host_suffixes() {
     let root = workspace_root();

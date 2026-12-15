@@ -29,6 +29,17 @@ async fn main() {
             .windows(3)
             .find(|w| w[0] == "--tls")
             .map(|w| (w[1].clone().into(), w[2].clone().into())),
+        replay: args.windows(2).find(|w| w[0] == "--replay").map(|w| {
+            // Only a recording kept in this repository is played, and never through a link.
+            let folder =
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/frames");
+            mock_gated::Replay::open(std::path::Path::new(&w[1]), &folder).unwrap_or_else(
+                |reason| {
+                    eprintln!("mock_gated_gateway: --replay: {reason}");
+                    std::process::exit(2);
+                },
+            )
+        }),
         user_id: Some("fixture-user".into()),
         log_stderr: true,
         ..Default::default()

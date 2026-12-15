@@ -692,6 +692,7 @@ contract-vendor
 contract-pinned-drift
 contract-latest-drift
 bench
+demo-scenes
 no-registry-publish
 no-unattended-flag
 no-attribution-lines
@@ -1065,6 +1066,139 @@ case_gate_scan() {
   ok
 }
 
+# ci.yml without the two steps that check the screenshots, each matched by its whole name.
+# A step ends at the next line indented no deeper than a step starts, which is the next
+# step, named or not, a note above it, or the end of the list.
+without_screenshot_steps() {
+  awk '
+    /[^ ]/ {
+      match($0, /^ */)
+      if (RLENGTH <= 6) {
+        skip = ($0 == "      - name: Decide whether the screenshots need checking" ||
+          $0 == "      - name: Check the screenshots against the recorded scenes")
+      }
+    }
+    !skip
+  '
+}
+
+case_screenshot_steps_only() {
+  begin workflow-exempts-only-the-two-screenshot-steps
+  # Every line marked keep must come through, and no other.
+  given='jobs:
+  one:
+    steps:
+      - name: Before
+        run: keep 1
+      - name: Decide whether the screenshots need checking
+        id: demo
+        run: |
+          drop
+      - name: Check the screenshots against the recorded scenes
+        if: drop
+        run: drop
+      - uses: keep/unnamed@2
+        with:
+          keep: 3
+      - name: Decide whether the screenshots need checking
+        run: drop
+      # keep 4, a note on the step below
+      - name: Unrelated screenshots report
+        run: keep 5
+      - name: Check the screenshots against the recorded scenes too
+        run: keep 6
+      - name: Check the screenshots against the recorded scenes
+        run: drop
+      - run: keep 7
+      - name: Decide whether the screenshots need checking
+        run: drop
+  two:
+    steps:
+      - name: After
+        run: keep 8'
+  want='jobs:
+  one:
+    steps:
+      - name: Before
+        run: keep 1
+      - uses: keep/unnamed@2
+        with:
+          keep: 3
+      # keep 4, a note on the step below
+      - name: Unrelated screenshots report
+        run: keep 5
+      - name: Check the screenshots against the recorded scenes too
+        run: keep 6
+      - run: keep 7
+  two:
+    steps:
+      - name: After
+        run: keep 8'
+  got=$(printf '%s\n' "$given" | without_screenshot_steps)
+  if [ "$got" != "$want" ]; then
+    fail "steps other than the two screenshot steps were left out, or theirs were kept"
+    return
+  fi
+  ok
+}
+
+case_gate_demo_scenes() {
+  begin gate-demo-scenes-checks-the-screenshots
+  row=$(awk -F '\t' '$1 == "demo-scenes" { print $2 " " $3 }' "$GATES")
+  if [ "$row" != "yes ci" ]; then
+    fail "demo-scenes must be a required ci gate"
+    return
+  fi
+  cmd=$(gate_cmd demo-scenes)
+  if [ "$cmd" != "cargo run -q --locked --manifest-path tools/demo/Cargo.toml -- --check" ]; then
+    fail "demo-scenes must check the screenshots with the locked demo tool"
+    return
+  fi
+  # The same check runs in ci.yml, decided by a step and never by a trigger filter.
+  ci=$ROOT/.github/workflows/ci.yml
+  # There it draws with the ordinary binaries the job has already built most of. A release
+  # build of its own took the job minutes.
+  if ! grep -F -x -q -- "          cargo run --locked --manifest-path tools/demo/Cargo.toml -- --check \\" "$ci" ||
+    ! grep -F -x -q -- "            --talaria target/debug/talaria --gateway target/debug/examples/mock_gated_gateway" "$ci" ||
+    ! grep -F -x -q -- "          cargo build --locked -p talaria-cli --bin talaria -p hermes-client --example mock_gated_gateway" "$ci"; then
+    fail "ci.yml does not run the demo-scenes check on the binaries it builds"
+    return
+  fi
+  if grep -E -q -- '^[[:space:]]*paths(-ignore)?:' "$ci"; then
+    fail "ci.yml filters its triggers by path"
+    return
+  fi
+  for place in crates/talaria-tui crates/talaria-cli tools/demo fixtures/frames docs/images; do
+    if [ ! -d "$ROOT/$place" ]; then
+      fail "missing $place"
+      return
+    fi
+    if ! grep -F -q -- "$place" "$ci"; then
+      fail "ci.yml does not check the screenshots when $place changes"
+      return
+    fi
+  done
+  # Every scene the tool lists has its picture and its recording in the repository.
+  scenes=$(cd "$ROOT" && cargo run -q --locked --manifest-path tools/demo/Cargo.toml -- --list 2> /dev/null)
+  count=0
+  for row in $(printf '%s\n' "$scenes" | tr '\t' ':'); do
+    scene=${row%%:*}
+    fixture=${row#*:}
+    for file in "docs/images/$scene.svg" "docs/images/$scene.cast" "fixtures/frames/$fixture"; do
+      if [ ! -f "$ROOT/$file" ]; then
+        fail "missing $file"
+        return
+      fi
+    done
+    count=$((count + 1))
+  done
+  if [ "$count" -lt 3 ]; then
+    fail "the demo tool lists fewer than three scenes"
+    return
+  fi
+  ok
+}
+
 case_workflow() {
   begin workflow-file-shape
   wf=$ROOT/.github/workflows/release-candidate.yml
@@ -1115,7 +1249,11 @@ case_workflow() {
       return
     fi
     mb=$(git -C "$ROOT" merge-base HEAD "$base")
-    if ! git -C "$ROOT" diff --quiet "$mb" HEAD -- .github/workflows/ci.yml; then
+    # The steps that check the screenshots are the demo-scenes gate's own half of ci.yml,
+    # so they may change together with the release tooling. Nothing else may.
+    before=$(git -C "$ROOT" show "$mb:.github/workflows/ci.yml" | without_screenshot_steps)
+    after=$(without_screenshot_steps < "$ROOT/.github/workflows/ci.yml")
+    if [ "$before" != "$after" ]; then
       fail "ci.yml changed since the merge base"
       return
     fi
@@ -1223,15 +1361,17 @@ case_gate_publish
 case_gate_flag
 case_gate_trailer
 case_gate_scan
+case_gate_demo_scenes
+case_screenshot_steps_only
 case_workflow
 case_proof_gates_and_acceptance
 
-if [ "$NRAN" -ne 24 ]; then
+if [ "$NRAN" -ne 26 ]; then
   printf 'RC_TESTS: FAILED (%s failed)\n' "$NFAIL"
   exit 1
 fi
 if [ "$NFAIL" -eq 0 ]; then
-  printf 'RC_TESTS: PASSED (24 cases)\n'
+  printf 'RC_TESTS: PASSED (26 cases)\n'
   exit 0
 fi
 printf 'RC_TESTS: FAILED (%s failed)\n' "$NFAIL"
