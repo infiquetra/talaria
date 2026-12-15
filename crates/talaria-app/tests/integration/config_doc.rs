@@ -101,6 +101,35 @@ fn reasoning_is_in_the_documented_ui_defaults_and_table() {
 }
 
 #[test]
+fn fold_read_only_is_in_the_documented_ui_defaults_and_table() {
+    let document = read_document();
+    assert!(
+        document.contains("fold_read_only = true"),
+        "document the folding default"
+    );
+    assert!(
+        document
+            .lines()
+            .any(|line| line.starts_with('|') && line.contains("`fold_read_only`")),
+        "document the ui setting in the table"
+    );
+}
+
+#[test]
+fn fold_read_only_defaults_on_and_turns_off_cleanly() {
+    assert!(Config::default().ui.fold_read_only);
+    let loaded = parse("[ui]\nfold_read_only = false\n");
+    assert!(loaded.notices.is_empty(), "{:?}", loaded.notices);
+    assert!(!loaded.config.ui.fold_read_only);
+    let loaded = parse("[ui]\nfold_read_only = \"no\"\n");
+    assert!(loaded.config.ui.fold_read_only);
+    assert_eq!(
+        loaded.notices,
+        ["[ui] fold_read_only must be true or false; using true."]
+    );
+}
+
+#[test]
 fn pane_settings_accept_each_option_and_fall_back_independently() {
     use talaria_app::panes::{DirectionSetting, MultiplexerSetting, PaneSettings};
     for (name, expected) in [

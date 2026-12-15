@@ -10,9 +10,10 @@ use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use serde_json::{Map, Value};
+use talaria_core::session::tool_view::{ExploredView, read_runs, tool_receipt};
 use talaria_core::session::{
     AskedQuestion, Cell, CellId, OutcomeView, ToolCell, ToolStatus, ToolView, shorten_middle,
-    tool_view, tool_view::tool_receipt,
+    tool_view,
 };
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
@@ -1396,5 +1397,275 @@ impl LiveSection for DraftingLine<'_> {
         );
         let line = Line::styled(text, self.theme.meta);
         buf.set_line(area.x, area.y, &line, area.width);
+    }
+}
+
+impl ToolCellLines {
+    /// The one receipt that stands for a run of read-only calls, such as
+    /// `✓ Explored · Read lib.rs, main.rs · Search "fn parse"`.
+    ///
+    /// When the names do not fit, the receipt counts every call instead, such as
+    /// `✓ Explored · 12 files, 3 searches`, and wraps the counts rather than cutting one. While
+    /// the run is `open` it is always one row, such as `… Exploring · 2 files, 1 search`, or the
+    /// total, such as `… Exploring · 50 calls`, when the counts by tool do not fit.
+    #[must_use]
+    pub fn explored_lines(
+        &self,
+        calls: &[&ToolCell],
+        width: u16,
+        open: bool,
+    ) -> Vec<Line<'static>> {
+        let theme = &self.options.theme;
+        let indent = usize::from(self.conversation && width >= 12);
+        let width = usize::from(width).saturating_sub(indent).max(1);
+        let view = ExploredView::of(calls);
+        let (mark, glyph, verb) = if open {
+            ('\u{2026}', theme.glyph_running, "Exploring")
+        } else {
+            ('\u{2713}', theme.glyph_ok, "Explored")
+        };
+        let mark = if self.conversation {
+            mark.to_string()
+        } else {
+            GLYPH.to_owned()
+        };
+        let lead = vec![
+            Span::styled(mark, glyph),
+            Span::raw(" "),
+            Span::styled(verb, theme.title),
+            Span::styled(EXPLORED_SEPARATOR, theme.meta),
+        ];
+        let lead_width: usize = lead.iter().map(|span| text_width(&span.content)).sum();
+        let room = width.saturating_sub(lead_width);
+        let tallies: Vec<String> = view.tallies().iter().map(|tally| clean(tally)).collect();
+        let mut lines = if open {
+            let mut row = lead;
+            // The preview is one row: when the counts by tool do not fit, the total does, so no
+            // count is cut.
+            let mut counts = tallies.join(", ");
+            if !fits(&counts, room) {
+                let calls = view.calls();
+                counts = format!("{calls} {}", if calls == 1 { "call" } else { "calls" });
+            }
+            if room >= 2 {
+                row.push(Span::styled(cut_to(&counts, room), theme.meta));
+            } else {
+                row.pop();
+            }
+            vec![Line::from(row)]
+        } else if let Some(row) = explored_detail(&view, lead.clone(), room, theme) {
+            vec![row]
+        } else {
+            explored_counts(lead, &tallies, room, width, theme.meta)
+        };
+        for line in &mut lines {
+            clamp_line(line, width);
+            if indent > 0 && !line.spans.is_empty() {
+                line.spans.insert(0, Span::raw(" "));
+            }
+            if !self.options.color {
+                plain_line(line);
+            }
+        }
+        lines
+    }
+}
+
+/// Between the verb and what follows, and between the groups of an explored receipt.
+const EXPLORED_SEPARATOR: &str = " \u{b7} ";
+
+/// The receipt that names every thing a run acted on, when it fits in `room` columns after the
+/// lead.
+fn explored_detail(
+    view: &ExploredView,
+    mut row: Vec<Span<'static>>,
+    room: usize,
+    theme: &ToolTheme,
+) -> Option<Line<'static>> {
+    let mut used = 0;
+    for (index, group) in view.groups.iter().enumerate() {
+        if index > 0 {
+            used += text_width(EXPLORED_SEPARATOR);
+            row.push(Span::styled(EXPLORED_SEPARATOR, theme.meta));
+        }
+        let detail = group.detail();
+        let named = detail
+            .strip_prefix(group.title.as_str())
+            .unwrap_or(&detail)
+            .trim_start();
+        let title = clean(&group.title);
+        used += text_width(&title);
+        row.push(Span::styled(title, theme.title));
+        if !named.is_empty() {
+            let named = clean(named);
+            used += 1 + text_width(&named);
+            row.push(Span::raw(" "));
+            row.push(Span::styled(named, theme.subject));
+        }
+        if used > room {
+            return None;
+        }
+    }
+    Some(Line::from(row))
+}
+
+/// The receipt that counts every call, wrapped at the counts: a count is never cut while a
+/// row can hold it.
+fn explored_counts(
+    lead: Vec<Span<'static>>,
+    tallies: &[String],
+    room: usize,
+    width: usize,
+    meta: Style,
+) -> Vec<Line<'static>> {
+    const CONTINUATION: usize = 2;
+    let mut lines = Vec::new();
+    let mut row = lead;
+    let mut free = room;
+    let mut first_in_row = true;
+    for (index, tally) in tallies.iter().enumerate() {
+        let piece = if index + 1 < tallies.len() {
+            format!("{tally},")
+        } else {
+            tally.clone()
+        };
+        let needed = text_width(&piece) + usize::from(!first_in_row);
+        if !first_in_row && needed > free {
+            lines.push(Line::from(std::mem::take(&mut row)));
+            let lead = CONTINUATION.min(width.saturating_sub(1));
+            row.push(Span::raw(spaces(lead)));
+            free = width.saturating_sub(lead);
+            first_in_row = true;
+        }
+        let text = if first_in_row {
+            piece
+        } else {
+            format!(" {piece}")
+        };
+        let text = cut_to(&text, free.max(1));
+        free = free.saturating_sub(text_width(&text));
+        row.push(Span::styled(text, meta));
+        first_in_row = false;
+    }
+    lines.push(Line::from(row));
+    lines
+}
+
+/// Which tool cells of a slice of the transcript draw as one explored receipt.
+///
+/// Each run of two or more read-only calls that [`talaria_core::session::tool_view::read_runs`]
+/// finds draws as one receipt on its first call; its other calls draw nothing. An open run
+/// draws its one-row preview the same way, and a single call keeps its own receipt.
+#[derive(Default)]
+pub struct FoldPlan<'a> {
+    leads: HashMap<CellId, (Vec<&'a ToolCell>, bool)>,
+    folded: std::collections::HashSet<CellId>,
+}
+
+impl<'a> FoldPlan<'a> {
+    /// A plan that folds nothing: every call keeps its own receipt.
+    #[must_use]
+    pub fn none() -> Self {
+        Self::default()
+    }
+
+    /// The finished runs among `cells`, and `open`, the ranges of `cells` that still wait, such
+    /// as [`talaria_core::session::SessionState::waiting_read_runs`] gives.
+    #[must_use]
+    pub fn of(cells: &'a [Cell], open: impl IntoIterator<Item = std::ops::Range<usize>>) -> Self {
+        let mut plan = Self::default();
+        let mut open: Vec<std::ops::Range<usize>> = open
+            .into_iter()
+            .filter(|range| range.start <= range.end && range.end <= cells.len())
+            .collect();
+        open.sort_by_key(|range| range.start);
+        let mut from = 0;
+        for range in open {
+            if range.start < from {
+                continue;
+            }
+            plan.add_finished(&cells[from..range.start]);
+            if range.len() >= 2 {
+                plan.add(&cells[range.clone()], true);
+            }
+            from = range.end;
+        }
+        plan.add_finished(&cells[from..]);
+        plan
+    }
+
+    fn add_finished(&mut self, cells: &'a [Cell]) {
+        for run in read_runs(cells) {
+            self.add(&cells[run], false);
+        }
+    }
+
+    fn add(&mut self, run: &'a [Cell], open: bool) {
+        let calls: Vec<&'a ToolCell> = run
+            .iter()
+            .filter_map(|cell| match cell {
+                Cell::Tool(tool) => Some(tool),
+                _ => None,
+            })
+            .collect();
+        let Some((lead, rest)) = calls.split_first() else {
+            return;
+        };
+        self.folded.extend(rest.iter().map(|tool| tool.id));
+        self.leads.insert(lead.id, (calls, open));
+    }
+
+    /// Whether the plan folds no call.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.leads.is_empty()
+    }
+
+    /// The rows the plan gives a cell: the receipt on a run's first call, nothing on its other
+    /// calls, or `None` for a cell the plan leaves to its own renderer.
+    #[must_use]
+    pub fn lines(
+        &self,
+        cell: &Cell,
+        width: u16,
+        tools: &ToolCellLines,
+    ) -> Option<Vec<Line<'static>>> {
+        let Cell::Tool(tool) = cell else {
+            return None;
+        };
+        if let Some((calls, open)) = self.leads.get(&tool.id) {
+            return Some(tools.explored_lines(calls, width, *open));
+        }
+        self.folded.contains(&tool.id).then(Vec::new)
+    }
+}
+
+/// A cell renderer that draws each run of read-only calls in a [`FoldPlan`] as one receipt and
+/// every other cell as `inner` does.
+pub struct FoldedCells<'a> {
+    inner: &'a dyn CellLines,
+    tools: &'a ToolCellLines,
+    plan: &'a FoldPlan<'a>,
+}
+
+impl<'a> FoldedCells<'a> {
+    /// Fold `plan`'s runs with `tools`, and leave the rest to `inner`.
+    #[must_use]
+    pub fn new(inner: &'a dyn CellLines, tools: &'a ToolCellLines, plan: &'a FoldPlan<'a>) -> Self {
+        Self { inner, tools, plan }
+    }
+}
+
+impl CellLines for FoldedCells<'_> {
+    fn lines(&self, cell: &Cell, width: u16) -> Vec<Line<'static>> {
+        self.plan
+            .lines(cell, width, self.tools)
+            .unwrap_or_else(|| self.inner.lines(cell, width))
+    }
+
+    fn continuation_lines(&self, cell: &Cell, width: u16) -> Vec<Line<'static>> {
+        self.plan
+            .lines(cell, width, self.tools)
+            .unwrap_or_else(|| self.inner.continuation_lines(cell, width))
     }
 }

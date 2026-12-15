@@ -3,6 +3,7 @@
 use crate::{bake, events::ev, snapshot_json};
 
 use serde_json::{Value, json};
+use std::ops::Range;
 use std::path::Path;
 use talaria_core::session::tool_view::tool_receipt;
 use talaria_core::session::{
@@ -723,4 +724,149 @@ fn shortening_the_middle_keeps_the_file_name_or_the_end() {
         "\u{2026}here.txt"
     );
     assert_eq!(shorten_middle("abc", 0, one), "");
+}
+
+fn done(name: &str, args: Value) -> ToolCell {
+    let mut tool = cell(name, ToolStatus::Succeeded);
+    tool.args = Some(args);
+    tool
+}
+
+fn as_cells(calls: &[ToolCell]) -> Vec<Cell> {
+    calls.iter().cloned().map(Cell::Tool).collect()
+}
+
+#[test]
+fn two_succeeded_read_only_calls_make_one_run_and_one_call_makes_none() {
+    use talaria_core::session::tool_view::read_runs;
+    let read = done("read_file", json!({"path": "src/lib.rs"}));
+    let search = done("search_files", json!({"pattern": "fn parse"}));
+    assert_eq!(
+        read_runs(&as_cells(&[read.clone(), search])),
+        vec![Range { start: 0, end: 2 }]
+    );
+    assert!(read_runs(&as_cells(std::slice::from_ref(&read))).is_empty());
+}
+
+#[test]
+fn only_the_seven_read_only_tools_fold_and_only_when_they_succeeded_without_labels() {
+    use talaria_core::session::tool_view::{READ_ONLY_TOOLS, folds};
+    assert_eq!(
+        READ_ONLY_TOOLS,
+        [
+            "read_file",
+            "search_files",
+            "web_search",
+            "web_extract",
+            "skill_view",
+            "skills_list",
+            "session_search"
+        ]
+    );
+    for name in READ_ONLY_TOOLS {
+        assert!(folds(&cell(name, ToolStatus::Succeeded)), "{name}");
+        for status in [
+            ToolStatus::Running,
+            ToolStatus::Failed,
+            ToolStatus::Unfinished,
+            ToolStatus::Unknown,
+        ] {
+            assert!(!folds(&cell(name, status)), "{name} {status:?}");
+        }
+        let mut labelled = cell(name, ToolStatus::Succeeded);
+        labelled.labels = vec![json!({"text": "GitHub"})];
+        assert!(!folds(&labelled), "{name} with labels");
+    }
+    for name in [
+        "terminal",
+        "execute_code",
+        "write_file",
+        "patch",
+        "image_generate",
+        "vision_analyze",
+        "connectors__execute",
+        "delegate_task",
+        "memory",
+    ] {
+        assert!(!folds(&cell(name, ToolStatus::Succeeded)), "{name}");
+    }
+}
+
+#[test]
+fn a_failed_labelled_or_writing_call_splits_a_run_and_stands_alone() {
+    use talaria_core::session::tool_view::read_runs;
+    let read = |path: &str| done("read_file", json!({"path": path}));
+    let mut failed_read = read("missing.rs");
+    failed_read.status = ToolStatus::Failed;
+    let mut labelled = read("remote.rs");
+    labelled.labels = vec![json!({"text": "Drive"})];
+    for breaker in [
+        failed_read,
+        labelled,
+        done("patch", json!({"path": "a.rs"})),
+    ] {
+        let cells = as_cells(&[read("a.rs"), breaker.clone(), read("b.rs")]);
+        assert!(read_runs(&cells).is_empty(), "{breaker:?}");
+        let cells = as_cells(&[
+            read("a.rs"),
+            read("b.rs"),
+            breaker,
+            read("c.rs"),
+            read("d.rs"),
+        ]);
+        assert_eq!(read_runs(&cells), [0..2, 3..5]);
+    }
+}
+
+#[test]
+fn an_explored_view_names_each_thing_and_counts_every_call() {
+    use talaria_core::session::tool_view::ExploredView;
+    let calls = [
+        done("read_file", json!({"path": "/work/crates/core/src/lib.rs"})),
+        done("read_file", json!({"path": "src/main.rs"})),
+        done(
+            "search_files",
+            json!({"pattern": "fn parse", "target": "content"}),
+        ),
+    ];
+    let view = ExploredView::of(&calls.iter().collect::<Vec<_>>());
+    assert_eq!(view.detail(), "Read lib.rs, main.rs · Search \"fn parse\"");
+    assert_eq!(view.tallies(), ["2 files", "1 search"]);
+    assert_eq!(view.calls(), 3);
+}
+
+#[test]
+fn an_explored_view_counts_repeats_pages_and_calls_with_nothing_to_name() {
+    use talaria_core::session::tool_view::ExploredView;
+    let calls = [
+        done("read_file", json!({"path": "notes.txt"})),
+        done("read_file", json!({"path": "notes.txt"})),
+        done(
+            "web_extract",
+            json!({"urls": ["https://example.com/a", "https://example.com/b", "https://docs.rs/x"]}),
+        ),
+        done("web_search", json!({"query": "ratatui wrap"})),
+        done("skill_view", json!({"name": "rust-review"})),
+        done("skills_list", json!({})),
+        done("skills_list", json!({})),
+        done("session_search", json!({"query": "fold"})),
+    ];
+    let view = ExploredView::of(&calls.iter().collect::<Vec<_>>());
+    assert_eq!(
+        view.detail(),
+        "Read notes.txt ×2 · Fetch example.com ×2, docs.rs · Web search \"ratatui wrap\" · \
+         Skill rust-review · Skills list ×2 · Session search \"fold\""
+    );
+    assert_eq!(
+        view.tallies(),
+        [
+            "2 files",
+            "3 pages",
+            "1 web search",
+            "1 skill",
+            "2 skill lists",
+            "1 session search"
+        ]
+    );
+    assert_eq!(view.calls(), 8);
 }

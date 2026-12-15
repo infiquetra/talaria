@@ -133,6 +133,9 @@ impl Cell {
     }
 
     /// Whether this cell is final and ready to be committed to scrollback once every earlier cell is also final.
+    ///
+    /// A finished call of an open read-only run is final yet still waits, so its run commits
+    /// whole: see [`super::SessionState::open_read_run`].
     #[must_use]
     pub fn is_final(&self) -> bool {
         match self {
@@ -163,6 +166,12 @@ impl Cell {
 /// turn (a run of cells up to the next one that starts a turn) that wrote no reply text, its
 /// last reasoning block, unless a tool ran after it.
 pub(crate) fn mark_unanswered_reasoning(cells: &mut [Cell]) {
+    mark_unanswered_reasoning_except(cells, &[]);
+}
+
+/// [`mark_unanswered_reasoning`], leaving the blocks named in `kept` as they are: a block that
+/// was already final may be in scrollback or drawn and cached, so it keeps its form.
+pub(crate) fn mark_unanswered_reasoning_except(cells: &mut [Cell], kept: &[CellId]) {
     let mut end = cells.len();
     while end > 0 {
         let start = cells[..end]
@@ -181,6 +190,7 @@ pub(crate) fn mark_unanswered_reasoning(cells: &mut [Cell]) {
                 .iter()
                 .any(|cell| matches!(cell, Cell::Tool(_)))
             && let Cell::Reasoning(reasoning) = &mut turn[last]
+            && !kept.contains(&reasoning.id)
         {
             reasoning.no_reply = true;
         }

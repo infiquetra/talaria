@@ -770,3 +770,269 @@ pub fn format_progress(progress: &ToolProgress) -> Option<String> {
         (None, None) => None,
     }
 }
+
+/// The read-only tools whose consecutive successful calls fold into one receipt, by Hermes name.
+pub const READ_ONLY_TOOLS: [&str; 7] = [
+    "read_file",
+    "search_files",
+    "web_search",
+    "web_extract",
+    "skill_view",
+    "skills_list",
+    "session_search",
+];
+
+/// A listed read-only call with no labels. A label marks a connector or bridged tool, which
+/// keeps its own receipt.
+fn read_only(cell: &ToolCell) -> bool {
+    cell.labels.is_empty() && READ_ONLY_TOOLS.contains(&cell.name.as_str())
+}
+
+/// Whether a finished call joins a run of read-only calls: Hermes reported it succeeded, it
+/// carries no label, and its tool is in [`READ_ONLY_TOOLS`]. A failed call, a restored row
+/// with no outcome, and every other tool keep their own receipt.
+#[must_use]
+pub fn folds(cell: &ToolCell) -> bool {
+    cell.status == ToolStatus::Succeeded && read_only(cell)
+}
+
+/// Whether a call can still join a run: it [`folds`], or it is a listed call still running.
+#[must_use]
+pub fn may_fold(cell: &ToolCell) -> bool {
+    matches!(cell.status, ToolStatus::Succeeded | ToolStatus::Running) && read_only(cell)
+}
+
+/// Every run of two or more consecutive cells among `cells` that [`folds`], in order, as
+/// ranges of `cells`. One such call alone is no run.
+#[must_use]
+pub fn read_runs(cells: &[super::Cell]) -> Vec<std::ops::Range<usize>> {
+    let mut runs = Vec::new();
+    let mut start = None;
+    for (index, cell) in cells.iter().enumerate() {
+        let joins = matches!(cell, super::Cell::Tool(tool) if folds(tool));
+        match (joins, start) {
+            (true, None) => start = Some(index),
+            (false, Some(from)) => {
+                if index - from >= 2 {
+                    runs.push(from..index);
+                }
+                start = None;
+            }
+            _ => {}
+        }
+    }
+    if let Some(from) = start
+        && cells.len() - from >= 2
+    {
+        runs.push(from..cells.len());
+    }
+    runs
+}
+
+/// What the calls of one tool in a run acted on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExploredGroup {
+    /// The tool's title, such as `Read`.
+    pub title: String,
+    /// Each thing named, in first-seen order, with how many calls named it.
+    pub subjects: Vec<(String, usize)>,
+    /// Calls that named nothing.
+    pub unnamed: usize,
+    /// Things counted: one per call, or one per page a fetch asked for.
+    pub count: usize,
+    /// The counted thing, singular and plural.
+    noun: (&'static str, &'static str),
+}
+
+impl ExploredGroup {
+    /// The title and every thing named, such as `Read lib.rs, main.rs ×2`.
+    #[must_use]
+    pub fn detail(&self) -> String {
+        let times = |count: usize| {
+            if count > 1 {
+                format!(" \u{d7}{count}")
+            } else {
+                String::new()
+            }
+        };
+        if self.subjects.is_empty() {
+            return format!("{}{}", self.title, times(self.unnamed));
+        }
+        let mut named: Vec<String> = self
+            .subjects
+            .iter()
+            .map(|(subject, count)| format!("{subject}{}", times(*count)))
+            .collect();
+        if self.unnamed > 0 {
+            named.push(format!("+{} more", self.unnamed));
+        }
+        format!("{} {}", self.title, named.join(", "))
+    }
+
+    /// The count and its noun, such as `3 files`.
+    #[must_use]
+    pub fn tally(&self) -> String {
+        let (one, many) = self.noun;
+        format!(
+            "{} {}",
+            self.count,
+            if self.count == 1 { one } else { many }
+        )
+    }
+}
+
+/// What a run of read-only calls did, for the one receipt that stands for it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ExploredView {
+    /// One group per tool, in the order each tool first ran.
+    pub groups: Vec<ExploredGroup>,
+    calls: usize,
+}
+
+impl ExploredView {
+    /// Group `calls` by tool, keeping every call in a count.
+    #[must_use]
+    pub fn of(calls: &[&ToolCell]) -> Self {
+        let mut view = Self {
+            groups: Vec::new(),
+            calls: calls.len(),
+        };
+        let mut names: Vec<&str> = Vec::new();
+        for call in calls {
+            let at = match names.iter().position(|name| *name == call.name) {
+                Some(at) => at,
+                None => {
+                    names.push(&call.name);
+                    view.groups.push(ExploredGroup {
+                        title: title_of(&call.name),
+                        subjects: Vec::new(),
+                        unnamed: 0,
+                        count: 0,
+                        noun: noun_of(&call.name),
+                    });
+                    names.len() - 1
+                }
+            };
+            let group = &mut view.groups[at];
+            let named = explored_subjects(call);
+            group.count += if call.name == "web_extract" {
+                named.len().max(1)
+            } else {
+                1
+            };
+            if named.is_empty() {
+                group.unnamed += 1;
+            }
+            for subject in named {
+                match group.subjects.iter_mut().find(|(seen, _)| *seen == subject) {
+                    Some((_, count)) => *count += 1,
+                    None => group.subjects.push((subject, 1)),
+                }
+            }
+        }
+        view
+    }
+
+    /// Every group's title and the things it named, joined by ` · `.
+    #[must_use]
+    pub fn detail(&self) -> String {
+        self.groups
+            .iter()
+            .map(ExploredGroup::detail)
+            .collect::<Vec<_>>()
+            .join(" \u{b7} ")
+    }
+
+    /// Every group's count, such as `2 files` and `1 search`.
+    #[must_use]
+    pub fn tallies(&self) -> Vec<String> {
+        self.groups.iter().map(ExploredGroup::tally).collect()
+    }
+
+    /// How many calls the receipt stands for.
+    #[must_use]
+    pub fn calls(&self) -> usize {
+        self.calls
+    }
+}
+
+/// The counted thing for a read-only tool, singular and plural.
+fn noun_of(name: &str) -> (&'static str, &'static str) {
+    match name {
+        "read_file" => ("file", "files"),
+        "search_files" => ("search", "searches"),
+        "web_search" => ("web search", "web searches"),
+        "web_extract" => ("page", "pages"),
+        "skill_view" => ("skill", "skills"),
+        "skills_list" => ("skill list", "skill lists"),
+        "session_search" => ("session search", "session searches"),
+        _ => ("call", "calls"),
+    }
+}
+
+/// A subject longer than this many characters loses its end in an explored receipt.
+const EXPLORED_SUBJECT_CHARS: usize = 48;
+
+fn short(text: &str) -> String {
+    if text.chars().count() <= EXPLORED_SUBJECT_CHARS {
+        return text.to_owned();
+    }
+    let mut cut: String = text.chars().take(EXPLORED_SUBJECT_CHARS - 1).collect();
+    cut.push('\u{2026}');
+    cut
+}
+
+/// The host of a URL, without a scheme, credentials or port.
+fn host_of(url: &str) -> Option<String> {
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    let authority = rest.split(['/', '?', '#']).next()?;
+    let host = authority.rsplit('@').next()?;
+    let host = host.split(':').next()?;
+    one_line(host)
+}
+
+/// What one read-only call acted on, as an explored receipt names it: a file name, a quoted
+/// search, a page's host or a skill. Hermes's own preview stands in when the arguments say
+/// nothing.
+fn explored_subjects(call: &ToolCell) -> Vec<String> {
+    let args = call.args.as_ref();
+    let quoted = |key: &str| first_line_of(args, key).map(|text| format!("\"{}\"", short(&text)));
+    let named = match call.name.as_str() {
+        "read_file" => first_line_of(args, "path").map(|path| {
+            let name = Path::new(&path)
+                .file_name()
+                .map_or_else(|| path.clone(), |name| name.to_string_lossy().into_owned());
+            short(&name)
+        }),
+        "search_files" => quoted("pattern"),
+        "web_search" | "session_search" => quoted("query"),
+        "web_extract" => {
+            let hosts: Vec<String> = args
+                .and_then(|args| args.get("urls"))
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .filter_map(host_of)
+                .map(|host| short(&host))
+                .collect();
+            if !hosts.is_empty() {
+                return hosts;
+            }
+            None
+        }
+        "skill_view" => first_line_of(args, "name").map(|name| short(&name)),
+        _ => None,
+    };
+    let fallback = || {
+        if call.name == "skills_list" {
+            None
+        } else {
+            call.context
+                .as_deref()
+                .and_then(one_line)
+                .map(|text| short(&text))
+        }
+    };
+    named.or_else(fallback).into_iter().collect()
+}

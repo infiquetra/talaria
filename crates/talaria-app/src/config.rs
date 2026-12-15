@@ -354,6 +354,9 @@ pub struct UiConfig {
     pub reduced_motion: bool,
     /// Density of the startup cockpit on an empty conversation. The default is full.
     pub startup_header: StartupHeader,
+    /// Draw each run of consecutive successful read-only tool calls as one `Explored` receipt.
+    /// The default is true; false keeps one receipt per call.
+    pub fold_read_only: bool,
 }
 
 /// A configuration plus the notices produced while reading it.
@@ -478,6 +481,7 @@ impl Default for Config {
                 reasoning: talaria_core::layout::ReasoningDisplay::Collapsed,
                 reduced_motion: false,
                 startup_header: StartupHeader::Full,
+                fold_read_only: true,
             },
             composer: ComposerConfig::default(),
             fleet: crate::fleet::FleetConfig::default(),
@@ -1086,6 +1090,12 @@ fn read_ui(section: &Table, notices: &mut Vec<String>) -> UiConfig {
                     "[ui] startup_header must be \"full\", \"compact\" or \"off\"; using \"full\"."
                         .into(),
                 ),
+            },
+            "fold_read_only" => match value.as_bool() {
+                Some(fold) => ui.fold_read_only = fold,
+                None => {
+                    notices.push("[ui] fold_read_only must be true or false; using true.".into());
+                }
             },
             _ => notices.push(unknown_setting("ui", name)),
         }

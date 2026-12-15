@@ -139,7 +139,8 @@ use talaria_tui::theme::{
     ThemeInputs, ThemeMode,
 };
 use talaria_tui::tool_cell::{
-    Detail, DraftingLine, ToolCellLines, ToolClock, ToolRenderOptions, ToolTheme,
+    Detail, DraftingLine, FoldPlan, FoldedCells, ToolCellLines, ToolClock, ToolRenderOptions,
+    ToolTheme,
 };
 use tokio::sync::mpsc;
 
@@ -1602,12 +1603,80 @@ struct Transcript {
 /// the callback sequence, rather than a cell index, determines its position.
 enum WorkspaceCommit {
     /// A finished cell, with how long it streamed when it is a reasoning block the screen
-    /// timed. The time is kept here because a later session reuses the cell's id.
-    Cell(Box<Cell>, Option<Duration>),
+    /// timed, and its place in a run of read-only calls. Both are kept here because a later
+    /// session reuses the cell's id.
+    Cell(Box<Cell>, Option<Duration>, RunPart),
     Lines(Vec<Line<'static>>),
     /// Local display-only lines (such as `/permissions log`) visible in the workspace
     /// transcript, never recorded to flight cast or screen snapshots.
     UnrecordedLines(Vec<Line<'static>>),
+}
+
+/// Where a committed tool call stands in a run of read-only calls that reached scrollback
+/// together and draws as one receipt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RunPart {
+    /// Not in a run: the cell draws as itself.
+    Alone,
+    /// The first call of a run of this many calls; it draws the run's receipt.
+    Lead(usize),
+    /// A later call of a run; it draws nothing.
+    Member,
+}
+
+/// Each cell's place in the runs of read-only calls among `cells`, which reached scrollback
+/// together. With folding off, every cell is alone.
+fn run_parts(cells: &[Cell], fold: bool) -> Vec<RunPart> {
+    let mut parts = vec![RunPart::Alone; cells.len()];
+    if fold {
+        for run in talaria_core::session::tool_view::read_runs(cells) {
+            parts[run.start] = RunPart::Lead(run.len());
+            for part in &mut parts[run.start + 1..run.end] {
+                *part = RunPart::Member;
+            }
+        }
+    }
+    parts
+}
+
+/// The workspace's one receipt for each run of read-only calls, by entry position: the
+/// committed entries, then the live cells after them, where `open` holds the runs that still
+/// wait, as ranges of `live`. `None` leaves the entry to the transcript renderer; a run's later
+/// calls draw nothing.
+fn workspace_fold_rows(
+    history: &[WorkspaceCommit],
+    live: &[Cell],
+    open: Vec<std::ops::Range<usize>>,
+    fold: bool,
+    tools: &ToolCellLines,
+    width: u16,
+) -> Vec<Option<Vec<Line<'static>>>> {
+    let committed = history.iter().enumerate().map(|(at, entry)| match entry {
+        WorkspaceCommit::Cell(_, _, RunPart::Lead(calls)) => {
+            let run: Vec<&talaria_core::session::ToolCell> = history[at..]
+                .iter()
+                .take(*calls)
+                .filter_map(|entry| match entry {
+                    WorkspaceCommit::Cell(cell, _, _) => match cell.as_ref() {
+                        Cell::Tool(tool) => Some(tool),
+                        _ => None,
+                    },
+                    _ => None,
+                })
+                .collect();
+            Some(tools.explored_lines(&run, width, false))
+        }
+        WorkspaceCommit::Cell(_, _, RunPart::Member) => Some(Vec::new()),
+        _ => None,
+    });
+    let plan = if fold {
+        FoldPlan::of(live, open)
+    } else {
+        FoldPlan::none()
+    };
+    committed
+        .chain(live.iter().map(|cell| plan.lines(cell, width, tools)))
+        .collect()
 }
 
 /// The workspace's one row for each reasoning block that `display` collapses, by entry
@@ -1632,7 +1701,7 @@ fn workspace_reasoning_rows(
     history
         .iter()
         .map(|entry| match entry {
-            WorkspaceCommit::Cell(cell, took) => row(cell, *took),
+            WorkspaceCommit::Cell(cell, took, _) => row(cell, *took),
             WorkspaceCommit::Lines(_) | WorkspaceCommit::UnrecordedLines(_) => None,
         })
         .chain(live.iter().map(|cell| {
@@ -1656,7 +1725,7 @@ fn workspace_entries<'a>(
     history
         .iter()
         .map(|entry| match entry {
-            WorkspaceCommit::Cell(cell, _) => TranscriptEntry::Cell(cell),
+            WorkspaceCommit::Cell(cell, _, _) => TranscriptEntry::Cell(cell),
             WorkspaceCommit::Lines(lines) | WorkspaceCommit::UnrecordedLines(lines) => {
                 TranscriptEntry::Lines(lines)
             }
@@ -6732,11 +6801,23 @@ impl<W: io::Write> Screen for TuiScreen<W> {
                 let cards = &self.prompts;
                 let (reasoning, reasoning_clock) = (self.reasoning, &self.reasoning_clock);
                 let transcript_key = self.keymap.label(Action::TranscriptOpen);
+                // A run of read-only calls draws as one receipt; while it is open, that is one
+                // row however many calls it holds.
+                let live = state.live_tail();
+                let plan = if self.config.ui.fold_read_only {
+                    let offset = state.final_prefix_len();
+                    let open = state
+                        .waiting_read_runs()
+                        .into_iter()
+                        .map(|run| run.start - offset..run.end - offset);
+                    FoldPlan::of(live, open)
+                } else {
+                    FoldPlan::none()
+                };
                 // A long open reply drawn from its last lines only: the cut marker's count is
                 // then a floor.
                 let mut shortened = false;
-                let lines: Vec<Line<'static>> = state
-                    .live_tail()
+                let lines: Vec<Line<'static>> = live
                     .iter()
                     .flat_map(|cell| {
                         // The card on top already shows its question, so the tail skips it.
@@ -6751,6 +6832,9 @@ impl<W: io::Write> Screen for TuiScreen<W> {
                             Some(rest) => (rest, true),
                             None => (cell, false),
                         };
+                        if let Some(folded) = plan.lines(cell, width, tools) {
+                            return folded;
+                        }
                         if matches!(cell, Cell::Tool(_)) {
                             return match preview(cell, limit) {
                                 Some(trimmed) => tools.lines(&trimmed, width),
@@ -7425,7 +7509,7 @@ impl<W: io::Write> Screen for TuiScreen<W> {
                 .get(self.workspace_committed_cells..)
                 .unwrap_or_default();
             let body_width = view.layout.plan(width, self.rows).transcript_columns;
-            let reasoning_rows = workspace_reasoning_rows(
+            let mut reasoning_rows = workspace_reasoning_rows(
                 &self.workspace_history,
                 live,
                 self.reasoning,
@@ -7434,6 +7518,27 @@ impl<W: io::Write> Screen for TuiScreen<W> {
                 self.keymap.label(Action::TranscriptOpen).as_deref(),
                 body_width,
             );
+            let committed = self.workspace_committed_cells;
+            let open: Vec<std::ops::Range<usize>> = view
+                .state
+                .map(SessionState::waiting_read_runs)
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|run| Some(run.start.checked_sub(committed)?..run.end - committed))
+                .collect();
+            let fold_rows = workspace_fold_rows(
+                &self.workspace_history,
+                live,
+                open,
+                self.config.ui.fold_read_only,
+                &self.cells,
+                body_width,
+            );
+            for (row, folded) in reasoning_rows.iter_mut().zip(fold_rows) {
+                if row.is_none() {
+                    *row = folded;
+                }
+            }
             let entries = workspace_entries(&self.workspace_history, live, &reasoning_rows);
             let footer = LiveView { sections };
             let workspace = talaria_tui::workspace::WorkspaceView {
@@ -7604,13 +7709,15 @@ impl<W: io::Write> Screen for TuiScreen<W> {
 
     fn retain_workspace_cells(&mut self, cells: &[Cell]) {
         let now = Instant::now();
-        self.workspace_history.extend(cells.iter().map(|cell| {
-            let took = match cell {
-                Cell::Reasoning(block) => self.reasoning_clock.took(block.id, now),
-                _ => None,
-            };
-            WorkspaceCommit::Cell(Box::new(cell.clone()), took)
-        }));
+        let parts = run_parts(cells, self.config.ui.fold_read_only);
+        self.workspace_history
+            .extend(cells.iter().zip(parts).map(|(cell, part)| {
+                let took = match cell {
+                    Cell::Reasoning(block) => self.reasoning_clock.took(block.id, now),
+                    _ => None,
+                };
+                WorkspaceCommit::Cell(Box::new(cell.clone()), took, part)
+            }));
     }
 
     fn commit_cells(&mut self, cells: &[Cell]) {
@@ -7621,6 +7728,13 @@ impl<W: io::Write> Screen for TuiScreen<W> {
             .in_force
             .cells(&self.captured, transcript_key.as_deref())
             .reasoning(self.reasoning, &self.reasoning_clock, now);
+        // Each run of read-only calls in this commit reaches scrollback as one receipt.
+        let plan = if self.config.ui.fold_read_only {
+            FoldPlan::of(cells, None)
+        } else {
+            FoldPlan::none()
+        };
+        let render = FoldedCells::new(&render, &self.in_force.cells, &plan);
         let (pre_finish, chunks) = plan_committed_zoned_chunks(
             cells,
             &render,
@@ -11091,11 +11205,13 @@ mod tests {
             super::WorkspaceCommit::Cell(
                 Box::new(Cell::Reasoning(reasoning_block(34, true, false))),
                 Some(Duration::from_secs(8)),
+                super::RunPart::Alone,
             ),
             super::WorkspaceCommit::Lines(vec![super::Line::from("local output")]),
             super::WorkspaceCommit::Cell(
                 Box::new(Cell::Reasoning(reasoning_block(5, true, true))),
                 None,
+                super::RunPart::Alone,
             ),
         ];
         let live = vec![Cell::Reasoning(reasoning_block(3, false, false))];
@@ -12895,6 +13011,275 @@ mod tests {
         }
     }
 
+    fn read_call(id: u64, path: &str) -> Cell {
+        Cell::Tool(ToolCell {
+            id: CellId::new(id),
+            tool_id: format!("call-{id}"),
+            name: "read_file".to_string(),
+            context: None,
+            args: Some(json!({"path": path})),
+            labels: Vec::new(),
+            status: ToolStatus::Succeeded,
+            progress: None,
+            summary: None,
+            result: Some(json!({"content": "1|alpha", "total_lines": 1}).to_string()),
+            diff: None,
+            duration_s: Some(0.1),
+            folder: None,
+            approval_origin: None,
+        })
+    }
+
+    #[derive(Clone, Default)]
+    struct FoldBuf(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for FoldBuf {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// What committing `cells` writes to scrollback, with `[ui] fold_read_only` as given.
+    fn committed_reads(fold: bool, cells: &[Cell]) -> String {
+        use talaria_app::app::Screen;
+        let buf = FoldBuf::default();
+        let history = tempfile::tempdir().unwrap();
+        let mut screen = test_screen(buf.clone(), &history, KeyMap::defaults());
+        screen.config.ui.fold_read_only = fold;
+        Screen::commit_cells(&mut screen, cells);
+        String::from_utf8_lossy(&buf.0.lock().unwrap()).into_owned()
+    }
+
+    #[test]
+    fn a_run_of_reads_reaches_scrollback_as_one_explored_receipt() {
+        let cells = [read_call(1, "src/a.rs"), read_call(2, "src/b.rs")];
+        let output = committed_reads(true, &cells);
+        assert_eq!(output.matches("Explored").count(), 1, "{output:?}");
+        assert_eq!(output.matches("Read").count(), 1, "{output:?}");
+        assert!(
+            output.contains("a.rs") && output.contains("b.rs"),
+            "{output:?}"
+        );
+    }
+
+    #[test]
+    fn fold_read_only_off_keeps_one_receipt_per_read() {
+        let cells = [read_call(1, "src/a.rs"), read_call(2, "src/b.rs")];
+        let output = committed_reads(false, &cells);
+        assert!(!output.contains("Explored"), "{output:?}");
+        assert_eq!(output.matches("Read").count(), 2, "{output:?}");
+    }
+
+    #[test]
+    fn the_workspace_draws_a_committed_run_as_its_one_receipt() {
+        use talaria_app::app::Screen;
+        let history = tempfile::tempdir().unwrap();
+        let mut screen = test_screen(Vec::new(), &history, KeyMap::defaults());
+        let mut state = AppState::new("workspace-explored");
+        state.layout.preferences.work_panel = true;
+        Screen::retain_workspace_cells(
+            &mut screen,
+            &[
+                read_call(1, "src/a.rs"),
+                read_call(2, "src/b.rs"),
+                ten_line_tool_with_id(3),
+            ],
+        );
+        screen.draw(&state.view());
+        let output: String = screen
+            .terminal
+            .active_buffer()
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+        assert_eq!(output.matches("Explored").count(), 1, "{output:?}");
+        assert!(output.contains("Read a.rs, b.rs"), "{output:?}");
+        assert!(output.contains("seq 1 10"), "{output:?}");
+    }
+
+    fn ten_line_tool_with_id(id: u64) -> Cell {
+        let Cell::Tool(mut tool) = ten_line_tool() else {
+            unreachable!("a tool cell");
+        };
+        tool.id = CellId::new(id);
+        tool.tool_id = format!("call-{id}");
+        Cell::Tool(tool)
+    }
+
+    #[test]
+    fn an_open_run_of_reads_previews_in_one_live_row() {
+        use talaria_app::app::{AppMessage, Screen, update};
+        use talaria_app::sessions::OpenedSession;
+        use talaria_core::session::{Event, SessionId, update as reduce_session};
+
+        let snapshot: hermes_contract::schemas::CanonicalSnapshot = serde_json::from_value(json!({
+            "session_id": "sess-explore",
+            "stored_session_id": "stored-explore",
+            "messages": [],
+            "message_count": 0,
+            "running": false,
+            "authority_epoch": 1,
+            "replay_epoch": "epoch-1",
+            "last_sequence": 0,
+            "subscription_id": "sub-explore",
+            "revision": 1,
+            "execution_generation": 1,
+            "pending": [],
+            "prompts": [],
+            "info": {"desktop_protocol": "1"},
+        }))
+        .expect("snapshot");
+        let mut opened = OpenedSession::from_snapshot(snapshot);
+        let mut send = |seq: u64, kind: &str, payload: serde_json::Value| {
+            let raw = json!({
+                "session_id": "sess-explore",
+                "replay_epoch": "epoch-1",
+                "seq": seq,
+                "type": kind,
+                "payload": payload,
+            });
+            reduce_session(
+                &mut opened.state,
+                Event::Session {
+                    session_id: SessionId::new("sess-explore"),
+                    frame: hermes_contract::events::EventFrame::from_params(&raw).expect("frame"),
+                    raw,
+                },
+            );
+        };
+        send(1, "message.start", json!({}));
+        let mut seq = 2;
+        for n in 0..50 {
+            for kind in ["tool.start", "tool.complete"] {
+                send(
+                    seq,
+                    kind,
+                    json!({"tool_id": format!("r{n}"), "name": "read_file",
+                        "args": {"path": format!("src/file_{n}.rs")},
+                        "result": "{\"content\": \"1|alpha\", \"total_lines\": 1}"}),
+                );
+                seq += 1;
+            }
+        }
+        assert_eq!(opened.state.open_read_run(), Some(0..50));
+
+        let history = tempfile::tempdir().unwrap();
+        let mut screen = test_screen(Vec::new(), &history, KeyMap::defaults());
+        let mut state = AppState::new("live-explore");
+        let _ = update(
+            &mut state,
+            AppMessage::Opened {
+                opened,
+                notice: None,
+            },
+        );
+        screen.draw(&state.view());
+        let rows: Vec<String> = screen
+            .terminal
+            .active_buffer()
+            .content
+            .chunks(usize::from(screen.terminal.viewport().width))
+            .map(|row| row.iter().map(|cell| cell.symbol()).collect())
+            .collect();
+        let exploring: Vec<&String> = rows
+            .iter()
+            .filter(|row| row.contains("Exploring"))
+            .collect();
+        assert_eq!(exploring.len(), 1, "{rows:#?}");
+        assert!(exploring[0].contains("50 files"), "{rows:#?}");
+        assert!(!rows.iter().any(|row| row.contains("file_49")), "{rows:#?}");
+    }
+
+    /// The live screen's rows after a turn that sent `steps`, each a type and payload.
+    fn live_rows_after(steps: &[(&str, serde_json::Value)]) -> Vec<String> {
+        use talaria_app::app::{AppMessage, Screen, update};
+        use talaria_app::sessions::OpenedSession;
+        use talaria_core::session::{Event, SessionId, update as reduce_session};
+
+        let snapshot: hermes_contract::schemas::CanonicalSnapshot = serde_json::from_value(json!({
+            "session_id": "sess-batch",
+            "stored_session_id": "stored-batch",
+            "messages": [],
+            "message_count": 0,
+            "running": false,
+            "authority_epoch": 1,
+            "replay_epoch": "epoch-1",
+            "last_sequence": 0,
+            "subscription_id": "sub-batch",
+            "revision": 1,
+            "execution_generation": 1,
+            "pending": [],
+            "prompts": [],
+            "info": {"desktop_protocol": "1"},
+        }))
+        .expect("snapshot");
+        let mut opened = OpenedSession::from_snapshot(snapshot);
+        for (seq, (kind, payload)) in steps.iter().enumerate() {
+            let raw = json!({
+                "session_id": "sess-batch",
+                "replay_epoch": "epoch-1",
+                "seq": seq + 1,
+                "type": kind,
+                "payload": payload,
+            });
+            reduce_session(
+                &mut opened.state,
+                Event::Session {
+                    session_id: SessionId::new("sess-batch"),
+                    frame: hermes_contract::events::EventFrame::from_params(&raw).expect("frame"),
+                    raw,
+                },
+            );
+        }
+        let history = tempfile::tempdir().unwrap();
+        let mut screen = test_screen(Vec::new(), &history, KeyMap::defaults());
+        let mut state = AppState::new("live-batch");
+        let _ = update(
+            &mut state,
+            AppMessage::Opened {
+                opened,
+                notice: None,
+            },
+        );
+        screen.draw(&state.view());
+        screen
+            .terminal
+            .active_buffer()
+            .content
+            .chunks(usize::from(screen.terminal.viewport().width))
+            .map(|row| row.iter().map(|cell| cell.symbol()).collect())
+            .collect()
+    }
+
+    #[test]
+    fn two_reads_waiting_beside_a_running_image_call_preview_in_one_live_row() {
+        let read = |id: &str| json!({"tool_id": id, "name": "read_file", "args": {"path": format!("{id}.rs")}});
+        let mut done = read("a");
+        done["result"] = json!("{\"content\": \"1|alpha\", \"total_lines\": 1}");
+        let rows = live_rows_after(&[
+            ("message.start", json!({})),
+            ("tool.start", read("a")),
+            ("tool.start", read("b")),
+            (
+                "tool.start",
+                json!({"tool_id": "v", "name": "vision_analyze"}),
+            ),
+            ("tool.complete", done),
+        ]);
+        let exploring: Vec<&String> = rows
+            .iter()
+            .filter(|row| row.contains("Exploring"))
+            .collect();
+        assert_eq!(exploring.len(), 1, "{rows:#?}");
+        assert!(exploring[0].contains("2 files"), "{rows:#?}");
+        assert!(!rows.iter().any(|row| row.contains("a.rs")), "{rows:#?}");
+    }
+
     #[test]
     fn workspace_render_uses_compact_tool_receipts_in_the_terminal_loop() {
         use talaria_app::app::Screen;
@@ -12905,6 +13290,7 @@ mod tests {
         screen.workspace_history.push(super::WorkspaceCommit::Cell(
             Box::new(ten_line_tool()),
             None,
+            super::RunPart::Alone,
         ));
         screen.draw(&state.view());
         let output: String = screen
