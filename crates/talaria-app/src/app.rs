@@ -262,6 +262,8 @@ pub enum UserAction {
     /// Start or stop gateway-side push-to-talk.
     VoiceRecord,
     Workflow(talaria_workflow::progress::live::ProgressKey),
+    /// A key of the workflow results screen, or the key that opens it.
+    WorkflowResults(ResultsKey),
     /// Input owned by the configuration assistant overlay.
     Configure(Box<talaria_core::configure::ConfigureInput>),
     /// Input owned by the capabilities overlay.
@@ -466,6 +468,8 @@ pub struct View<'a> {
     pub voice: Option<talaria_core::voice::VoiceView>,
     pub workflow_progress: Option<&'a talaria_workflow::progress::live::ProgressState>,
     pub workflow_picker: Option<&'a talaria_workflow::runner::ProgressPicker>,
+    /// The workflow results screen, drawn over the run view or the run list it was opened from.
+    pub workflow_results: Option<&'a WorkflowResults>,
     pub configure: Option<talaria_core::configure::ConfigureView>,
     pub configure_refining: bool,
     pub configure_session: Option<&'a SessionState>,
@@ -980,6 +984,12 @@ pub struct AppState {
     voice_submissions: BTreeMap<String, String>,
     remembered_notes: BTreeMap<String, String>,
     pub workflow_views: crate::workflow_progress::ProgressViews,
+    /// The workflow results screen, while it is open.
+    pub workflow_results: Option<WorkflowResults>,
+    /// Why the review of a workflow run's worktree refused the last key, until the next key.
+    review_refusal: Option<String>,
+    /// How many times the workflow results screen has been opened in this process.
+    results_opened: u64,
     /// The open session, when it belongs to a workflow agent.
     pub(crate) workflow_agent: Option<crate::workflow_agent::WorkflowAgentSession>,
     /// Stored ids of workflow agent sessions the person has been warned about.
@@ -1650,6 +1660,9 @@ impl AppState {
             kanban: None,
             kanban_service: None,
             workflow_views: crate::workflow_progress::ProgressViews::default(),
+            workflow_results: None,
+            review_refusal: None,
+            results_opened: 0,
             workflow_agent: None,
             workflow_agent_warned: HashSet::new(),
             workflow_origin: None,
@@ -1844,6 +1857,7 @@ impl AppState {
                 .as_ref()
                 .and_then(|p| self.workflow_views.states.get(p)),
             workflow_picker: self.workflow_views.picker.as_ref(),
+            workflow_results: self.workflow_results.as_ref(),
             subagents: self.subagents.as_ref(),
             subagents_usage_active: self.subagents_usage_active,
             fleet_snapshot: self.fleet_snapshot.as_deref(),
@@ -1852,7 +1866,19 @@ impl AppState {
             review: self
                 .review_service
                 .as_ref()
-                .and_then(crate::review::ReviewService::view),
+                .and_then(crate::review::ReviewService::view)
+                .map(|mut view| {
+                    if let Some(text) = &self.review_refusal {
+                        view.notice = Some(std::borrow::Cow::Borrowed(text.as_str()));
+                    }
+                    // A read-only review names only the keys it takes.
+                    if self.review_origin == Some(ReviewOrigin::WorkflowResults)
+                        && let Some(keys) = results_review_footer(view.focus, view.scope)
+                    {
+                        view.footer = std::borrow::Cow::Borrowed(keys);
+                    }
+                    view
+                }),
             pull_request: self.review_pr.as_ref().and_then(|pr| {
                 pr.foreground_label()
                     .map(|(status, stale)| talaria_core::review::pr_label(&status, stale))
@@ -2318,6 +2344,8 @@ pub enum AppMessage {
     },
     WorkflowDiscovered(talaria_workflow::runner::ProgressPicker),
     WorkflowOpened(Result<crate::workflow_progress::OpenedRun, String>),
+    /// Git finished a read or an apply the workflow results screen asked for.
+    WorkflowResults(ResultsOutcome),
     WorkflowScoped(PathBuf),
     WorkflowPolled {
         run: PathBuf,
@@ -2764,6 +2792,8 @@ pub enum AppEffect {
         reference: talaria_workflow::progress::BlobRef,
     },
     WorkflowOpen(PathBuf),
+    /// Run git for the workflow results screen, off the event loop.
+    WorkflowResults(ResultsJob),
     /// Read the journal of the run a workflow agent's session belongs to, off the update thread.
     WorkflowAgentRead {
         stored_id: String,
@@ -5277,7 +5307,13 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
             info,
         } => {
             redraw = false;
-            review_located(state, located, origin, info)
+            // The results screen's lookups answer as its own outcomes, matched to the run
+            // and the request that asked. Nothing else opens a review as one of them.
+            if origin == ReviewOrigin::WorkflowResults {
+                Vec::new()
+            } else {
+                review_located(state, located, origin, info)
+            }
         }
         AppMessage::PrStatus(_) => {
             redraw = false;
@@ -5645,6 +5681,7 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
             vec![AppEffect::Redraw]
         }
         AppMessage::WorkflowOpened(result) => workflow_opened(state, result),
+        AppMessage::WorkflowResults(outcome) => workflow_results_settled(state, outcome),
         AppMessage::WorkflowPolled { run, result } => workflow_polled(state, run, result),
         AppMessage::WorkflowAgentRead { stored_id, result } => {
             let changed = state
@@ -9103,6 +9140,7 @@ fn user_action(state: &mut AppState, action: UserAction) -> Vec<AppEffect> {
                 talaria_workflow::progress::live::ProgressInput::Key(key),
             )
         }
+        UserAction::WorkflowResults(key) => workflow_results_input(state, key),
         UserAction::WorkflowAgentBack => workflow_agent_back(state),
         UserAction::WorkflowView => {
             // An agent's own session opens its run's view; the lead session opens the run it
@@ -19673,6 +19711,12 @@ fn apply<S: Screen>(
                     let _ = sender.send(AppMessage::WorkflowOpened(result));
                 });
             }
+            AppEffect::WorkflowResults(job) => {
+                let sender = executor.sender.clone();
+                tokio::spawn(async move {
+                    let _ = sender.send(job.run().await);
+                });
+            }
             AppEffect::WorkflowAgentRead { stored_id, request } => {
                 let sender = executor.sender.clone();
                 tokio::spawn(async move {
@@ -23724,6 +23768,10 @@ pub enum ReviewOrigin {
     Fleet,
     /// `/changes`: the review opens over the screen, and Esc closes it.
     Changes,
+    /// Enter on a row of the workflow results screen: the review shows one of that run's
+    /// worktrees, and Esc returns to the rows. This review never pushes and never opens a
+    /// pull request.
+    WorkflowResults,
 }
 
 /// What `v` shows for a row with no folder, and what `/changes` shows instead.
@@ -23758,12 +23806,35 @@ fn review_effects(
     state: &mut AppState,
     effects: Vec<talaria_core::review::ReviewEffect>,
 ) -> Vec<AppEffect> {
-    use talaria_core::review::ReviewEffect;
+    use talaria_core::review::{GitAction, ReviewEffect, ReviewInput};
     let mut out = Vec::new();
-    for effect in effects {
+    let mut pending: std::collections::VecDeque<ReviewEffect> = effects.into();
+    while let Some(effect) = pending.pop_front() {
         match effect {
             ReviewEffect::Close => out.extend(close_review(state)),
             ReviewEffect::Redraw => out.push(AppEffect::Redraw),
+            // Whatever asked for it, a review of a workflow run's worktree runs no git
+            // action: each is answered as refused and never reaches git.
+            ReviewEffect::Run(action) if review_of_run_worktree(state) => {
+                let text = match action {
+                    GitAction::Push | GitAction::CreatePr { .. } => results_no_push_text(state),
+                    _ => RESULTS_READ_ONLY.to_owned(),
+                };
+                if let Some(service) = state.review_service.as_mut() {
+                    let answered = service.update(ReviewInput::ActionDone {
+                        action,
+                        result: Err(text),
+                    });
+                    pending.extend(answered.into_iter().filter(|effect| {
+                        !matches!(effect, ReviewEffect::Run(_) | ReviewEffect::RefreshPr)
+                    }));
+                }
+            }
+            // Nor does anything but a read of the folder leave the app: no GitHub lookup,
+            // no browser, no draft, and nothing a later change might add.
+            other
+                if review_of_run_worktree(state)
+                    && !matches!(other, ReviewEffect::List(_) | ReviewEffect::LoadDiff { .. }) => {}
             other => out.push(AppEffect::Review(other)),
         }
     }
@@ -23771,6 +23842,48 @@ fn review_effects(
 }
 
 fn review_input(state: &mut AppState, input: talaria_core::review::ReviewInput) -> Vec<AppEffect> {
+    use talaria_core::review::{ReviewInput, ReviewKey};
+    if state.review_service.is_none() {
+        return Vec::new();
+    }
+    if review_of_run_worktree(state) {
+        // Only the keys that move, show a diff, change the scope, read again or close are
+        // taken. Every other key stops here, so the review never opens its commit editor or
+        // its discard question.
+        match &input {
+            ReviewInput::Key(ReviewKey::Push | ReviewKey::PullRequest) => {
+                state.review_refusal = Some(results_no_push_text(state));
+                return vec![AppEffect::Redraw];
+            }
+            ReviewInput::Key(
+                ReviewKey::Up
+                | ReviewKey::Down
+                | ReviewKey::Top
+                | ReviewKey::Bottom
+                | ReviewKey::PageUp
+                | ReviewKey::PageDown
+                | ReviewKey::ShowDiff
+                | ReviewKey::Enter
+                | ReviewKey::Scope
+                | ReviewKey::Refresh
+                | ReviewKey::Esc
+                | ReviewKey::CtrlC,
+            ) => state.review_refusal = None,
+            // Typed and pasted text has no editor to go to.
+            ReviewInput::Key(
+                ReviewKey::Char(_) | ReviewKey::Newline | ReviewKey::Backspace | ReviewKey::Other,
+            )
+            | ReviewInput::Paste(_) => return Vec::new(),
+            // Every other key, the ones there are now and any added later, would change
+            // something: stage, unstage, discard, commit, draft or open a pull request.
+            ReviewInput::Key(_) => {
+                state.review_refusal = Some(RESULTS_READ_ONLY.to_owned());
+                return vec![AppEffect::Redraw];
+            }
+            // Answers and ticks are not keys.
+            _ => {}
+        }
+    }
     let Some(service) = state.review_service.as_mut() else {
         return Vec::new();
     };
@@ -23787,11 +23900,21 @@ fn close_review(state: &mut AppState) -> Vec<AppEffect> {
         .state()
         .map(|review| review.target().main_root.clone());
     service.close();
+    let from_results = review_of_run_worktree(state);
     state.review_origin = None;
-    if let (Some(pr), Some(root)) = (state.review_pr.as_ref(), root) {
+    state.review_refusal = None;
+    // A read-only review never asked for pull-request status, so it has none to give up.
+    if let (Some(pr), Some(root), false) = (state.review_pr.as_ref(), root, from_results) {
         pr.want(crate::review::PrDemand::Review(root, false));
     }
-    vec![AppEffect::Redraw]
+    let mut effects = vec![AppEffect::Redraw];
+    // The folder may have changed while the review was open, so the rows are read again.
+    if let Some(results) = state.workflow_results.as_ref().filter(|_| from_results) {
+        effects.push(AppEffect::WorkflowResults(ResultsJob::Load {
+            run_dir: results.run_dir.clone(),
+        }));
+    }
+    effects
 }
 
 /// A review notice: on the fleet view's notice line while it is open, else the main one.
@@ -23820,7 +23943,13 @@ fn changes_command(state: &mut AppState) -> Vec<AppEffect> {
 
 /// Once a second: due pull-request refreshes, and the review's own clock.
 fn review_tick(state: &mut AppState) -> Vec<AppEffect> {
-    if let Some(pr) = state.review_pr.as_ref() {
+    // While a workflow run's worktree is under review nothing asks GitHub: the review is
+    // local, and the refreshes that fell due wait until it closes.
+    if let Some(pr) = state
+        .review_pr
+        .as_ref()
+        .filter(|_| !review_of_run_worktree(state))
+    {
         pr.tick();
     }
     if state
@@ -23837,6 +23966,10 @@ fn review_tick(state: &mut AppState) -> Vec<AppEffect> {
 /// Labels changed: the review's own label, the fleet column and the status line.
 fn review_pr_changed(state: &mut AppState) -> Vec<AppEffect> {
     let mut effects = Vec::new();
+    if review_of_run_worktree(state) {
+        // A run's temporary branch has no pull request to show.
+        return vec![AppEffect::Redraw];
+    }
     if let (Some(pr), Some((root, branch))) = (state.review_pr.clone(), review_branch(state)) {
         let status = pr.for_branch(&root, &branch).map(|(status, _)| status);
         effects.extend(review_input(
@@ -23892,18 +24025,39 @@ fn review_located(
     use talaria_core::review::ReviewInput;
     let target = match located {
         crate::review::Located::Found(target) => target,
-        crate::review::Located::NotFound(text) => return review_notice(state, text),
+        crate::review::Located::NotFound(text) => {
+            // The results screen is in front, so the reason goes on its own notice line.
+            if origin == ReviewOrigin::WorkflowResults {
+                return match state.workflow_results.as_mut() {
+                    Some(results) => {
+                        results.notice = Some(text);
+                        vec![AppEffect::Redraw]
+                    }
+                    None => Vec::new(),
+                };
+            }
+            return review_notice(state, text);
+        }
     };
+    // The person closed the results screen while the folder was being looked up.
+    if origin == ReviewOrigin::WorkflowResults && state.workflow_results.is_none() {
+        return Vec::new();
+    }
     let Some(pr) = review_pr(state) else {
         return Vec::new();
     };
     let root = target.main_root.clone();
-    // A checkout Git discovered is not enrolled. review_repos holds only folders
-    // the operator selected.
-    pr.know(&root);
-    pr.want(crate::review::PrDemand::Review(root.clone(), true));
-    if let Some(record) = &target.record {
-        pr.note_branch(&root, &record.branch, target.session.clone());
+    // A workflow run's worktree is reviewed read-only and locally: its repository is not
+    // enrolled for pull-request status and no status is asked for.
+    let read_only = origin == ReviewOrigin::WorkflowResults;
+    if !read_only {
+        // A checkout Git discovered is not enrolled. review_repos holds only folders
+        // the operator selected.
+        pr.know(&root);
+        pr.want(crate::review::PrDemand::Review(root.clone(), true));
+        if let Some(record) = &target.record {
+            pr.note_branch(&root, &record.branch, target.session.clone());
+        }
     }
     let working = review_working(state, target.session.as_ref());
     let has_session = target.session.is_some();
@@ -23921,7 +24075,11 @@ fn review_located(
     let Some(service) = state.review_service.as_mut() else {
         return Vec::new();
     };
-    let mut effects = service.open(target, now);
+    let mut effects = if read_only {
+        service.open_read_only(target, now)
+    } else {
+        service.open(target, now)
+    };
     let (model, can_draft) = match info {
         Some(Ok(reply)) => {
             let model = reply.model.filter(|model| !model.is_empty());
@@ -23935,9 +24093,28 @@ fn review_located(
     }
     effects.extend(service.update(ReviewInput::SessionWorking(working)));
     state.review_origin = Some(origin);
+    state.review_refusal = None;
     let mut out = review_effects(state, effects);
     out.extend(review_pr_changed(state));
     out
+}
+
+/// The key hints of a read-only review: the keys it takes and no others. `None` keeps the
+/// review's own hints, which name only keys that read.
+fn results_review_footer(
+    focus: &talaria_core::review::ReviewFocus,
+    scope: talaria_core::review::Scope,
+) -> Option<&'static str> {
+    use talaria_core::review::{ReviewFocus, Scope};
+    match (focus, scope) {
+        (ReviewFocus::List, Scope::Uncommitted) => {
+            Some("Read-only \u{b7} Tab scope \u{b7} r refresh \u{b7} Esc close")
+        }
+        (ReviewFocus::List, Scope::Branch) => {
+            Some("Read-only \u{b7} Tab uncommitted \u{b7} r refresh \u{b7} Esc close")
+        }
+        _ => None,
+    }
 }
 
 /// Everything a folder lookup needs, taken from the app state.
@@ -24128,6 +24305,729 @@ mod review_cwd_trust_tests {
                 .review_repos
                 .iter()
                 .all(|root| root != Path::new("/outside/main"))
+        );
+    }
+}
+
+#[cfg(test)]
+mod workflow_results_review_tests {
+    use super::*;
+    use talaria_core::review::{
+        BranchHead, ChangedFile, FileStatus, GitAction, Listing, ReviewEffect, ReviewFocus,
+        ReviewInput, ReviewKey, ReviewTarget, Scope,
+    };
+
+    const BRANCH: &str = "talaria/wf/run-1/aaaa-0";
+
+    /// Every key of the review that changes the folder, a remote, or what is typed.
+    const WRITE_KEYS: [ReviewKey; 10] = [
+        ReviewKey::StageToggle,
+        ReviewKey::StageAll,
+        ReviewKey::UnstageAll,
+        ReviewKey::Discard,
+        ReviewKey::Commit,
+        ReviewKey::Push,
+        ReviewKey::PullRequest,
+        ReviewKey::OpenPr,
+        ReviewKey::Draft,
+        ReviewKey::Submit,
+    ];
+
+    fn changed(path: &str) -> ChangedFile {
+        ChangedFile {
+            path: path.to_owned(),
+            orig_path: None,
+            status: FileStatus::Untracked,
+            staged: false,
+            unstaged: true,
+            added: Some(1),
+            removed: Some(0),
+            is_dir: false,
+        }
+    }
+
+    fn listing(files: Vec<ChangedFile>) -> Listing {
+        Listing {
+            head: BranchHead {
+                oid: Some("abcdef0123".to_owned()),
+                head: Some(BRANCH.to_owned()),
+                upstream: None,
+                ahead: 1,
+                behind: 0,
+            },
+            total: files.len(),
+            files,
+            base: None,
+            default_branch: Some("main".to_owned()),
+            has_origin: true,
+            hooks: 0,
+        }
+    }
+
+    /// The same review with one changed file under the cursor, for the keys that act on one.
+    fn review_open_on_a_file(origin: ReviewOrigin) -> AppState {
+        let mut state = review_open(origin);
+        let _ = review_input(
+            &mut state,
+            ReviewInput::Listed {
+                scope: Scope::Uncommitted,
+                result: Ok(listing(vec![changed("a.txt")])),
+            },
+        );
+        state
+    }
+
+    fn passed_on(effects: &[AppEffect]) -> Vec<&ReviewEffect> {
+        effects
+            .iter()
+            .filter_map(|effect| match effect {
+                AppEffect::Review(effect) => Some(effect),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn focus(state: &AppState) -> ReviewFocus {
+        state
+            .view()
+            .review
+            .map(|review| review.focus.clone())
+            .expect("the review is open")
+    }
+
+    fn footer(state: &AppState) -> String {
+        state
+            .view()
+            .review
+            .map(|review| review.footer.into_owned())
+            .expect("the review is open")
+    }
+
+    fn run_row(folder: &str) -> ResultsRow {
+        ResultsRow {
+            saved: false,
+            agent: Some("agent".to_owned()),
+            call: "aaaa-0".to_owned(),
+            branch: BRANCH.to_owned(),
+            tip: Some("a".repeat(40)),
+            work: None,
+            folder: PathBuf::from(folder),
+            folder_exists: true,
+            changed_files: 0,
+            folder_branch: None,
+            folder_head: None,
+            problem: None,
+        }
+    }
+
+    /// The results of `run` open, with one row whose folder can be reviewed.
+    fn results_open(state: &mut AppState, run: &str) {
+        state.workflow_views.active = Some(PathBuf::from(run));
+        let _ = workflow_results_input(state, ResultsKey::Open);
+        let _ = update(
+            state,
+            AppMessage::WorkflowResults(ResultsOutcome::Loaded {
+                run_dir: PathBuf::from(run),
+                result: Ok((
+                    PathBuf::from("/operator/repo"),
+                    vec![run_row(&format!("{run}/worktrees/aaaa-0"))],
+                )),
+            }),
+        );
+    }
+
+    fn target_in(run: &str) -> ReviewTarget {
+        ReviewTarget {
+            folder: PathBuf::from(format!("{run}/worktrees/aaaa-0")),
+            main_root: PathBuf::from("/operator/repo"),
+            session: None,
+            record: None,
+            title: "agent".to_owned(),
+        }
+    }
+
+    /// A `gh` that writes down each call and fails it.
+    #[cfg(unix)]
+    fn logging_gh(dir: &Path) -> (PathBuf, PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+        let (program, log) = (dir.join("gh-stub"), dir.join("gh.log"));
+        let script = format!("#!/bin/sh\necho \"$@\" >> '{}'\nexit 1\n", log.display());
+        std::fs::write(&program, script).expect("the stub");
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755))
+            .expect("the stub runs");
+        (program, log)
+    }
+
+    /// Press Enter on the results screen and give back the lookup it asks for.
+    fn ask_for_review(state: &mut AppState) -> (PathBuf, u64, u64) {
+        let effects = workflow_results_input(state, ResultsKey::Review);
+        effects
+            .iter()
+            .find_map(|effect| match effect {
+                AppEffect::WorkflowResults(ResultsJob::Review {
+                    run_dir,
+                    generation,
+                    request,
+                    ..
+                }) => Some((run_dir.clone(), *generation, *request)),
+                _ => None,
+            })
+            .expect("the folder is being looked up")
+    }
+
+    /// The lookup `asked` answers, finding the worktree of `run`.
+    fn answer(state: &mut AppState, asked: &(PathBuf, u64, u64), run: &str) {
+        let _ = update(
+            state,
+            AppMessage::WorkflowResults(ResultsOutcome::Reviewed {
+                run_dir: asked.0.clone(),
+                generation: asked.1,
+                request: asked.2,
+                located: crate::review::Located::Found(target_in(run)),
+            }),
+        );
+    }
+
+    fn results_state(name: &'static str) -> AppState {
+        let mut state = AppState::new(name);
+        let (sender, _received) = mpsc::unbounded_channel();
+        state.sender = Some(sender);
+        state
+    }
+
+    #[test]
+    fn a_review_lookup_answered_after_another_run_was_opened_opens_nothing() {
+        let mut state = results_state("results-stale");
+        results_open(&mut state, "/runs/run-a");
+        let asked = ask_for_review(&mut state);
+        // The person closes run A and opens run B before the lookup answers.
+        let _ = workflow_results_input(&mut state, ResultsKey::Close);
+        results_open(&mut state, "/runs/run-b");
+
+        // Run A's lookup answers now, with run A's folder.
+        answer(&mut state, &asked, "/runs/run-a");
+        assert!(
+            state.view().review.is_none(),
+            "run B's results must not open a review of run A's folder"
+        );
+        // Nor does a located folder that arrives the way other reviews are opened.
+        let _ = update(
+            &mut state,
+            AppMessage::ReviewLocated {
+                located: crate::review::Located::Found(target_in("/runs/run-a")),
+                origin: ReviewOrigin::WorkflowResults,
+                info: None,
+            },
+        );
+        assert!(state.view().review.is_none());
+        assert_eq!(
+            state.view().workflow_results.map(|r| r.run_id.as_str()),
+            Some("run-b")
+        );
+
+        // Run B's own lookup still opens run B's folder, read-only.
+        let asked = ask_for_review(&mut state);
+        answer(&mut state, &asked, "/runs/run-b");
+        let view = state.view();
+        let review = view.review.expect("run B's review is open");
+        assert_eq!(review.folder, Path::new("/runs/run-b/worktrees/aaaa-0"));
+        assert!(review_of_run_worktree(&state));
+        assert!(
+            state
+                .review_service
+                .as_ref()
+                .is_some_and(crate::review::ReviewService::read_only)
+        );
+    }
+
+    #[test]
+    fn a_review_lookup_for_an_earlier_opening_of_the_same_run_opens_nothing() {
+        let mut state = results_state("results-reopened");
+        results_open(&mut state, "/runs/run-a");
+        let first = ask_for_review(&mut state);
+        let _ = workflow_results_input(&mut state, ResultsKey::Close);
+        results_open(&mut state, "/runs/run-a");
+        let second = ask_for_review(&mut state);
+        assert_eq!((&first.0, first.2), (&second.0, second.2));
+        assert_ne!(first.1, second.1, "each opening has a number of its own");
+
+        answer(&mut state, &first, "/runs/run-a");
+        assert!(state.view().review.is_none(), "the first opening is gone");
+        answer(&mut state, &second, "/runs/run-a");
+        assert!(state.view().review.is_some());
+    }
+
+    #[test]
+    fn a_review_lookup_the_person_moved_on_from_opens_nothing() {
+        for moved_on in [ResultsKey::Down, ResultsKey::Mark, ResultsKey::Apply] {
+            let mut state = results_state("results-moved-on");
+            results_open(&mut state, "/runs/run-a");
+            let asked = ask_for_review(&mut state);
+            let _ = workflow_results_input(&mut state, moved_on);
+            answer(&mut state, &asked, "/runs/run-a");
+            assert!(state.view().review.is_none(), "{moved_on:?}");
+        }
+        // Asked twice: only the later request is waited for, and it is answered once.
+        let mut state = results_state("results-asked-twice");
+        results_open(&mut state, "/runs/run-a");
+        let first = ask_for_review(&mut state);
+        let second = ask_for_review(&mut state);
+        assert!(second.2 > first.2, "request numbers only go up");
+        answer(&mut state, &first, "/runs/run-a");
+        assert!(state.view().review.is_none());
+        answer(&mut state, &second, "/runs/run-a");
+        assert!(state.view().review.is_some());
+        let _ = review_input(&mut state, ReviewInput::Key(ReviewKey::Esc));
+        answer(&mut state, &second, "/runs/run-a");
+        assert!(state.view().review.is_none(), "an answer is taken once");
+    }
+
+    #[test]
+    fn a_review_lookup_that_finds_nothing_says_so_only_to_the_screen_that_asked() {
+        let mut state = results_state("results-not-found");
+        results_open(&mut state, "/runs/run-a");
+        let asked = ask_for_review(&mut state);
+        let not_found = |asked: &(PathBuf, u64, u64)| {
+            AppMessage::WorkflowResults(ResultsOutcome::Reviewed {
+                run_dir: asked.0.clone(),
+                generation: asked.1,
+                request: asked.2,
+                located: crate::review::Located::NotFound("no such worktree".to_owned()),
+            })
+        };
+        let _ = workflow_results_input(&mut state, ResultsKey::Close);
+        results_open(&mut state, "/runs/run-b");
+        let _ = update(&mut state, not_found(&asked));
+        let notice = |state: &AppState| {
+            state
+                .workflow_results
+                .as_ref()
+                .and_then(|results| results.notice.clone())
+        };
+        assert_eq!(notice(&state), None, "run B is told nothing about run A");
+
+        let asked = ask_for_review(&mut state);
+        let _ = update(&mut state, not_found(&asked));
+        assert_eq!(notice(&state).as_deref(), Some("no such worktree"));
+        assert!(state.view().review.is_none());
+    }
+
+    /// Outside a workflow run the review stages on the key and discards on the second
+    /// press. This is what a run's worktree must never reach.
+    #[test]
+    fn a_review_opened_elsewhere_stages_and_discards_on_its_keys() {
+        let mut state = review_open_on_a_file(ReviewOrigin::Changes);
+        let effects = review_input(&mut state, ReviewInput::Key(ReviewKey::StageToggle));
+        assert_eq!(
+            runs_git(&effects),
+            [&GitAction::Stage(vec!["a.txt".to_owned()])]
+        );
+
+        let mut state = review_open_on_a_file(ReviewOrigin::Changes);
+        let _ = review_input(&mut state, ReviewInput::Key(ReviewKey::Discard));
+        assert_eq!(
+            focus(&state),
+            ReviewFocus::ConfirmDiscard("a.txt".to_owned())
+        );
+        let effects = review_input(&mut state, ReviewInput::Key(ReviewKey::Discard));
+        assert_eq!(runs_git(&effects), [&GitAction::Discard(changed("a.txt"))]);
+
+        let mut state = review_open_on_a_file(ReviewOrigin::Changes);
+        let _ = review_input(&mut state, ReviewInput::Key(ReviewKey::StageAll));
+        let mut state = review_open_on_a_file(ReviewOrigin::Changes);
+        let _ = review_input(&mut state, ReviewInput::Key(ReviewKey::Commit));
+        assert_eq!(focus(&state), ReviewFocus::Commit);
+    }
+
+    #[test]
+    fn a_review_of_a_runs_worktree_takes_no_key_that_writes() {
+        for key in WRITE_KEYS {
+            let mut state = review_open_on_a_file(ReviewOrigin::WorkflowResults);
+            // Twice: a discard asks on the first press and runs on the second.
+            for press in 1..=2 {
+                let effects = review_input(&mut state, ReviewInput::Key(key));
+                assert!(
+                    passed_on(&effects).is_empty(),
+                    "{key:?}, press {press}: nothing leaves the app"
+                );
+                assert_eq!(
+                    focus(&state),
+                    ReviewFocus::List,
+                    "{key:?}, press {press}: no editor and no question opens"
+                );
+                let said = notice(&state);
+                assert!(
+                    said.contains("read-only")
+                        || said.contains("does not push or open a pull request"),
+                    "{key:?}, press {press}: {said}"
+                );
+            }
+        }
+        // Typing and pasting reach no editor either.
+        let mut state = review_open_on_a_file(ReviewOrigin::WorkflowResults);
+        for input in [
+            ReviewInput::Key(ReviewKey::Char('x')),
+            ReviewInput::Key(ReviewKey::Newline),
+            ReviewInput::Key(ReviewKey::Backspace),
+            ReviewInput::Key(ReviewKey::Other),
+            ReviewInput::Paste("git push".to_owned()),
+        ] {
+            let effects = review_input(&mut state, input);
+            assert!(passed_on(&effects).is_empty());
+            assert_eq!(focus(&state), ReviewFocus::List);
+        }
+    }
+
+    #[test]
+    fn a_review_of_a_runs_worktree_still_reads() {
+        let mut state = review_open_on_a_file(ReviewOrigin::WorkflowResults);
+        let effects = review_input(&mut state, ReviewInput::Key(ReviewKey::Scope));
+        assert_eq!(passed_on(&effects)[0], &ReviewEffect::List(Scope::Branch));
+        let effects = review_input(&mut state, ReviewInput::Key(ReviewKey::Refresh));
+        assert_eq!(passed_on(&effects), [&ReviewEffect::List(Scope::Branch)]);
+        let _ = review_input(&mut state, ReviewInput::Key(ReviewKey::Scope));
+        let _ = review_input(
+            &mut state,
+            ReviewInput::Listed {
+                scope: Scope::Uncommitted,
+                result: Ok(listing(vec![changed("a.txt")])),
+            },
+        );
+        let effects = review_input(&mut state, ReviewInput::Key(ReviewKey::ShowDiff));
+        assert_eq!(focus(&state), ReviewFocus::DiffOnly);
+        assert!(
+            passed_on(&effects)
+                .iter()
+                .all(|effect| matches!(effect, ReviewEffect::LoadDiff { .. }))
+        );
+    }
+
+    /// Whatever key or path produced it, no git action leaves the app for a run's
+    /// worktree, and the review does not stay busy waiting for one.
+    #[test]
+    fn every_git_action_for_a_runs_worktree_is_answered_as_refused_and_never_run() {
+        for action in [
+            GitAction::Stage(vec!["a.txt".to_owned()]),
+            GitAction::Unstage(vec!["a.txt".to_owned()]),
+            GitAction::Discard(changed("a.txt")),
+            GitAction::Commit {
+                message: "m".to_owned(),
+                stage_all: true,
+            },
+            GitAction::Push,
+            GitAction::CreatePr {
+                base: "main".to_owned(),
+                branch: BRANCH.to_owned(),
+            },
+        ] {
+            let mut state = review_open_on_a_file(ReviewOrigin::WorkflowResults);
+            let effects = review_effects(&mut state, vec![ReviewEffect::Run(action.clone())]);
+            assert!(
+                runs_git(&effects).is_empty(),
+                "{action:?} must not reach git"
+            );
+            assert!(
+                passed_on(&effects).iter().all(|effect| matches!(
+                    effect,
+                    ReviewEffect::List(_) | ReviewEffect::LoadDiff { .. }
+                )),
+                "{action:?}: only reads follow the refusal"
+            );
+            let said = notice(&state);
+            assert!(
+                said.contains("read-only") || said.contains("does not push or open a pull request"),
+                "{action:?}: {said}"
+            );
+
+            // The same effect is passed on for a review opened anywhere else.
+            let mut elsewhere = review_open_on_a_file(ReviewOrigin::Changes);
+            let effects = review_effects(&mut elsewhere, vec![ReviewEffect::Run(action.clone())]);
+            assert_eq!(runs_git(&effects), [&action]);
+        }
+    }
+
+    #[test]
+    fn a_review_of_a_runs_worktree_passes_on_only_what_reads_the_folder() {
+        let asked = vec![
+            ReviewEffect::RefreshPr,
+            ReviewEffect::OpenUrl("https://example.invalid/pull/1".to_owned()),
+            ReviewEffect::Draft {
+                seq: 1,
+                avoid: String::new(),
+            },
+            ReviewEffect::List(Scope::Uncommitted),
+            ReviewEffect::LoadDiff {
+                path: "a.txt".to_owned(),
+                scope: Scope::Uncommitted,
+            },
+        ];
+        let mut state = review_open_on_a_file(ReviewOrigin::WorkflowResults);
+        let effects = review_effects(&mut state, asked.clone());
+        assert_eq!(passed_on(&effects), [&asked[3], &asked[4]]);
+
+        let mut elsewhere = review_open_on_a_file(ReviewOrigin::Changes);
+        let effects = review_effects(&mut elsewhere, asked.clone());
+        assert_eq!(passed_on(&effects).len(), asked.len());
+    }
+
+    #[test]
+    fn the_footer_of_a_read_only_review_names_no_key_that_writes() {
+        let written = [
+            "Space stage",
+            "a stage all",
+            "c commit",
+            "p push",
+            "P pull request",
+            "X discard",
+        ];
+        let mut elsewhere = review_open_on_a_file(ReviewOrigin::Changes);
+        let text = footer(&elsewhere);
+        assert!(written.iter().all(|hint| text.contains(hint)), "{text}");
+        let _ = review_input(&mut elsewhere, ReviewInput::Key(ReviewKey::Scope));
+        assert!(footer(&elsewhere).contains("o open pull request"));
+
+        let mut state = review_open_on_a_file(ReviewOrigin::WorkflowResults);
+        for scope in ["uncommitted", "branch"] {
+            let text = footer(&state);
+            assert!(text.starts_with("Read-only"), "{scope}: {text}");
+            assert!(text.contains("Esc close"), "{scope}: {text}");
+            for hint in written.iter().chain(&["o open pull request"]) {
+                assert!(!text.contains(hint), "{scope}: {text}");
+            }
+            let _ = review_input(&mut state, ReviewInput::Key(ReviewKey::Scope));
+        }
+        // The diff alone names only keys that read, so its own hints stay.
+        let _ = review_input(&mut state, ReviewInput::Key(ReviewKey::ShowDiff));
+        assert_eq!(focus(&state), ReviewFocus::DiffOnly);
+        assert!(footer(&state).contains("Esc back to the list"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_review_of_a_runs_worktree_asks_github_nothing() {
+        for (origin, asks) in [
+            (ReviewOrigin::Changes, true),
+            (ReviewOrigin::WorkflowResults, false),
+        ] {
+            let dir = tempfile::tempdir().expect("a folder");
+            let (program, log) = logging_gh(dir.path());
+            let mut state = AppState::new("results-local");
+            let (sender, _received) = mpsc::unbounded_channel();
+            state.sender = Some(sender);
+            let pr = Arc::new(crate::review::PrStatusService::new(
+                crate::review::GhRunner::with_binary(program),
+                crate::worktree::GitRunner::from_env(),
+                Arc::new(Instant::now),
+                |_| {},
+            ));
+            state.review_pr = Some(Arc::clone(&pr));
+            state.workflow_results = Some(WorkflowResults::open(PathBuf::from("/runs/run-1")));
+            let target = ReviewTarget {
+                folder: dir.path().to_path_buf(),
+                main_root: dir.path().to_path_buf(),
+                session: None,
+                record: None,
+                title: "agent".to_owned(),
+            };
+            let _ = review_located(
+                &mut state,
+                crate::review::Located::Found(target),
+                origin,
+                None,
+            );
+            assert!(
+                state.view().review.is_some(),
+                "{origin:?}: the review is open"
+            );
+            for _ in 0..3 {
+                state.now_ms += 1_000;
+                let _ = review_tick(&mut state);
+            }
+            let _ = review_input(&mut state, ReviewInput::Key(ReviewKey::Refresh));
+            let _ = review_pr_changed(&mut state);
+            state.now_ms += 1_000;
+            let _ = review_tick(&mut state);
+
+            let calls = std::fs::read_to_string(&log).unwrap_or_default();
+            assert_eq!(!calls.is_empty(), asks, "{origin:?} ran gh: {calls:?}");
+            if asks {
+                assert!(calls.contains("auth status"), "{calls:?}");
+            }
+        }
+    }
+
+    /// A review open on `folder`, with a listing that would let a push run: a named branch
+    /// that is not the default one, in a repository that has an `origin`.
+    fn review_open(origin: ReviewOrigin) -> AppState {
+        let mut state = AppState::new("results-review");
+        let (sender, _received) = mpsc::unbounded_channel();
+        state.sender = Some(sender);
+        state.workflow_results = Some(WorkflowResults::open(PathBuf::from("/runs/run-1")));
+        let target = talaria_core::review::ReviewTarget {
+            folder: PathBuf::from("/runs/run-1/worktrees/aaaa-0"),
+            main_root: PathBuf::from("/operator/repo"),
+            session: None,
+            record: None,
+            title: "agent".to_owned(),
+        };
+        let _ = review_located(
+            &mut state,
+            crate::review::Located::Found(target),
+            origin,
+            None,
+        );
+        let _ = review_input(
+            &mut state,
+            ReviewInput::Listed {
+                scope: Scope::Uncommitted,
+                result: Ok(listing(Vec::new())),
+            },
+        );
+        assert!(state.view().review.is_some(), "the review is open");
+        state
+    }
+
+    fn runs_git(effects: &[AppEffect]) -> Vec<&GitAction> {
+        effects
+            .iter()
+            .filter_map(|effect| match effect {
+                AppEffect::Review(ReviewEffect::Run(action)) => Some(action),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn notice(state: &AppState) -> String {
+        state
+            .view()
+            .review
+            .and_then(|review| review.notice.map(|text| text.into_owned()))
+            .unwrap_or_default()
+    }
+
+    /// Outside a workflow run, the review pushes on the key alone, with no card. This is
+    /// the behaviour a run's worktree must never reach.
+    #[test]
+    fn a_review_opened_elsewhere_pushes_on_the_key() {
+        let mut state = review_open(ReviewOrigin::Changes);
+        let effects = review_input(&mut state, ReviewInput::Key(ReviewKey::Push));
+        assert_eq!(runs_git(&effects), [&GitAction::Push]);
+    }
+
+    #[test]
+    fn a_review_of_a_runs_worktree_refuses_push_and_pull_request_and_names_the_branch() {
+        for key in [ReviewKey::Push, ReviewKey::PullRequest] {
+            let mut state = review_open(ReviewOrigin::WorkflowResults);
+            let effects = review_input(&mut state, ReviewInput::Key(key));
+            assert!(runs_git(&effects).is_empty(), "{key:?} must not reach git");
+            let said = notice(&state);
+            assert!(
+                said.contains("does not push or open a pull request"),
+                "{said}"
+            );
+            assert!(
+                said.contains(BRANCH),
+                "the refusal names the branch: {said}"
+            );
+            // The next key clears the refusal, and the review still works.
+            let _ = review_input(&mut state, ReviewInput::Key(ReviewKey::Down));
+            assert!(!notice(&state).contains("does not push"));
+            assert!(state.view().review.is_some());
+        }
+    }
+
+    /// Whatever key or path produced it, a push or a pull request never leaves the app
+    /// for a run's worktree, and the review does not stay busy waiting for it.
+    #[test]
+    fn a_push_effect_for_a_runs_worktree_is_answered_as_refused_and_never_run() {
+        for action in [
+            GitAction::Push,
+            GitAction::CreatePr {
+                base: "main".to_owned(),
+                branch: BRANCH.to_owned(),
+            },
+        ] {
+            let mut state = review_open(ReviewOrigin::WorkflowResults);
+            let effects = review_effects(&mut state, vec![ReviewEffect::Run(action.clone())]);
+            assert!(
+                runs_git(&effects).is_empty(),
+                "{action:?} must not reach git"
+            );
+            assert!(
+                !effects
+                    .iter()
+                    .any(|effect| matches!(effect, AppEffect::Review(ReviewEffect::RefreshPr))),
+                "nothing was pushed, so there is no pull request to look for"
+            );
+            assert!(notice(&state).contains("does not push or open a pull request"));
+
+            // The same effect is passed on for a review opened anywhere else.
+            let mut elsewhere = review_open(ReviewOrigin::Changes);
+            let effects = review_effects(&mut elsewhere, vec![ReviewEffect::Run(action.clone())]);
+            assert_eq!(runs_git(&effects), [&action]);
+        }
+    }
+
+    #[test]
+    fn closing_the_review_returns_to_the_rows_and_reads_them_again() {
+        let mut state = review_open(ReviewOrigin::WorkflowResults);
+        let effects = review_input(&mut state, ReviewInput::Key(ReviewKey::Esc));
+        assert!(state.view().review.is_none());
+        assert!(state.view().workflow_results.is_some());
+        assert!(effects.iter().any(|effect| matches!(
+            effect,
+            AppEffect::WorkflowResults(ResultsJob::Load { run_dir })
+                if run_dir == Path::new("/runs/run-1")
+        )));
+        // The guard goes with the review: the next one opened elsewhere is not held by it.
+        assert!(!review_of_run_worktree(&state));
+    }
+
+    #[test]
+    fn a_folder_that_is_not_the_runs_is_said_on_the_results_screen() {
+        let mut state = AppState::new("results-review");
+        state.workflow_results = Some(WorkflowResults::open(PathBuf::from("/runs/run-1")));
+        let effects = review_located(
+            &mut state,
+            crate::review::Located::NotFound("not a worktree of this workflow run".to_owned()),
+            ReviewOrigin::WorkflowResults,
+            None,
+        );
+        assert!(matches!(effects[..], [AppEffect::Redraw]));
+        assert_eq!(
+            state
+                .workflow_results
+                .as_ref()
+                .and_then(|r| r.notice.as_deref()),
+            Some("not a worktree of this workflow run")
+        );
+        assert!(state.view().review.is_none());
+    }
+
+    #[test]
+    fn the_key_opens_the_results_of_the_run_in_view_and_esc_closes_them() {
+        let mut state = AppState::new("results-open");
+        // No run in view and no run list: there is nothing to open.
+        assert!(workflow_results_input(&mut state, ResultsKey::Open).is_empty());
+        assert!(state.view().workflow_results.is_none());
+
+        state.workflow_views.active = Some(PathBuf::from("/runs/run-7"));
+        let effects = workflow_results_input(&mut state, ResultsKey::Open);
+        assert!(effects.iter().any(|effect| matches!(
+            effect,
+            AppEffect::WorkflowResults(ResultsJob::Load { run_dir })
+                if run_dir == Path::new("/runs/run-7")
+        )));
+        let view = state.view();
+        let results = view.workflow_results.expect("the screen is open");
+        assert_eq!((results.run_id.as_str(), results.loaded), ("run-7", false));
+
+        let _ = workflow_results_input(&mut state, ResultsKey::Close);
+        assert!(state.view().workflow_results.is_none());
+        assert_eq!(
+            state.workflow_views.active.as_deref(),
+            Some(Path::new("/runs/run-7")),
+            "the run view underneath is still open"
         );
     }
 }
@@ -25653,6 +26553,828 @@ mod cron_binding_tests {
         );
         assert!(matches!(&effects[..], [AppEffect::CronNotice(text)] if text == "session missing"));
         assert!(!state.switching && !state.session_action && !state.cron.switching_run);
+    }
+}
+
+/// How many lines of a two-branch diff the workflow results screen keeps before it cuts.
+const RESULTS_DIFF_MAX_LINES: usize = 20_000;
+/// How many rows Page Up and Page Down move on the workflow results screen.
+const RESULTS_PAGE: usize = 10;
+/// What a review opened from the workflow results answers to a push or a pull request.
+const RESULTS_NO_PUSH: &str =
+    "Talaria does not push or open a pull request from a workflow run's worktree.";
+/// What that review answers to every other key or action that would change something.
+const RESULTS_READ_ONLY: &str = "This review is read-only: Talaria does not stage, commit or discard in a workflow run's worktree. Close the review to compare or apply the branch.";
+
+/// One branch the workflow results screen lists: an agent's worktree branch, or a branch that
+/// holds work saved from that worktree.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResultsRow {
+    /// Whether this is a branch of saved work and not the worktree's own branch.
+    pub saved: bool,
+    /// The agent's label, when the run recorded one.
+    pub agent: Option<String>,
+    /// The worktree's name in the run folder.
+    pub call: String,
+    pub branch: String,
+    /// The commit the branch was at when the row was read. Comparing and applying use this
+    /// commit and never the branch's name, so a branch that moves later changes nothing.
+    pub tip: Option<String>,
+    /// What the branch holds beyond the commit its worktree started from.
+    pub work: Option<talaria_workflow::worktree::BranchWork>,
+    /// The worktree's folder. A saved branch names the folder its work was saved from.
+    pub folder: PathBuf,
+    pub folder_exists: bool,
+    /// Files in the folder with changes that are not committed. Always 0 for a saved branch.
+    pub changed_files: usize,
+    /// The branch the folder has checked out, when it is not `branch`.
+    pub folder_branch: Option<String>,
+    /// The commit the folder is at, when it is not `tip`.
+    pub folder_head: Option<String>,
+    /// Why the worktree could not be read completely.
+    pub problem: Option<String>,
+}
+
+impl ResultsRow {
+    /// Whether the folder is somewhere other than the branch this row shows.
+    pub fn drifted(&self) -> bool {
+        !self.saved && (self.folder_branch.is_some() || self.folder_head.is_some())
+    }
+
+    /// Where the folder is, when that is not this row's branch at this row's commit.
+    pub fn drift(&self) -> Option<String> {
+        if !self.drifted() {
+            return None;
+        }
+        let at = self
+            .folder_head
+            .as_deref()
+            .or(self.tip.as_deref())
+            .map(|commit| format!(" at {}", short_commit(commit)))
+            .unwrap_or_default();
+        Some(match &self.folder_branch {
+            Some(branch) => format!("folder is on {branch}{at}"),
+            None => format!("folder is{at}, not at this branch's tip"),
+        })
+    }
+}
+
+/// The first twelve characters of a commit id.
+pub fn short_commit(commit: &str) -> &str {
+    commit.get(..12).unwrap_or(commit)
+}
+
+/// The rows the workflow results screen shows for a run's worktrees: each worktree's own
+/// branch, followed by the branches that hold work saved from it.
+pub fn results_rows(reports: &[talaria_workflow::worktree::WorktreeReport]) -> Vec<ResultsRow> {
+    let mut rows = Vec::new();
+    for report in reports {
+        rows.push(ResultsRow {
+            saved: false,
+            agent: report.agent.clone(),
+            call: report.call.clone(),
+            branch: report.branch.clone(),
+            tip: report.branch_tip.clone(),
+            work: report.work.clone(),
+            folder: report.path.clone(),
+            folder_exists: report.folder_exists,
+            changed_files: report.changed_files,
+            folder_branch: report.folder_branch.clone(),
+            folder_head: report.folder_head.clone(),
+            problem: report.problem.clone(),
+        });
+        for saved in &report.saved {
+            rows.push(ResultsRow {
+                saved: true,
+                agent: report.agent.clone(),
+                call: report.call.clone(),
+                branch: saved.branch.clone(),
+                tip: Some(saved.tip.clone()),
+                work: saved.work.clone(),
+                folder: report.path.clone(),
+                folder_exists: report.folder_exists,
+                changed_files: 0,
+                folder_branch: None,
+                folder_head: None,
+                problem: None,
+            });
+        }
+    }
+    rows
+}
+
+/// A branch at one commit: what a marked row, a comparison and an apply are bound to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResultsMark {
+    pub branch: String,
+    /// The full commit id the row showed.
+    pub tip: String,
+}
+
+/// A parsed diff, cut at a line limit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResultsDiff {
+    pub model: talaria_core::diff::DiffModel,
+    /// How many lines past the limit were left out.
+    pub cut: usize,
+}
+
+/// The read-only diff between two marked rows, from the first one marked to the second.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResultsCompare {
+    pub from: ResultsMark,
+    pub to: ResultsMark,
+    /// `None` while git reads it.
+    pub diff: Option<Result<ResultsDiff, String>>,
+    pub scroll: usize,
+}
+
+/// Where a local apply stands. Each of these is a card over the list that takes every key.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ResultsApply {
+    /// Git is reading the checkout to say what the apply would do.
+    Planning(ResultsMark),
+    /// The person is asked. Nothing has changed.
+    Confirm {
+        plan: talaria_workflow::worktree::ApplyPlan,
+        /// Where the worktree's folder is, when that is not the branch being applied.
+        drift: Option<String>,
+    },
+    /// Git is applying the plan the person confirmed.
+    Applying(talaria_workflow::worktree::ApplyPlan),
+    /// Nothing was applied, and why.
+    Refused(talaria_workflow::worktree::ApplyRefused),
+    /// The work is in the checkout.
+    Applied(talaria_workflow::worktree::Applied),
+}
+
+/// A key of the workflow results screen, after the screen decided what the press means.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ResultsKey {
+    /// Open the screen for the run in view, or the run selected in the run list.
+    Open,
+    Up,
+    Down,
+    PageUp,
+    PageDown,
+    /// Show the open diff from this row down. The screen that draws the diff works the row
+    /// out, from how many rows the diff takes at the window's width.
+    Scroll(usize),
+    /// Mark or unmark the selected row for comparing.
+    Mark,
+    /// Compare the two marked rows.
+    Compare,
+    /// Open the review on the selected worktree's folder.
+    Review,
+    /// Ask to apply the selected branch to the checkout the run was started from.
+    Apply,
+    /// Say yes to the apply that is being asked about.
+    Confirm,
+    /// Read the rows again.
+    Refresh,
+    /// Close what is in front: a card, the diff, or the screen.
+    Close,
+}
+
+/// Git work the workflow results screen asks for. Each runs in a task of its own.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ResultsJob {
+    /// Read the run's branches.
+    Load { run_dir: PathBuf },
+    /// Read the diff between two commits.
+    Compare {
+        run_dir: PathBuf,
+        from: ResultsMark,
+        to: ResultsMark,
+    },
+    /// Say what applying a branch would do, changing nothing.
+    Plan { run_dir: PathBuf, mark: ResultsMark },
+    /// Apply a branch as the confirmed plan says.
+    Apply {
+        run_dir: PathBuf,
+        plan: talaria_workflow::worktree::ApplyPlan,
+    },
+    /// Find one of the run's worktrees for the review.
+    Review {
+        run_dir: PathBuf,
+        /// Which opening of the results screen asked, and which of its requests this is.
+        /// The answer carries both back, and one that no longer matches opens nothing.
+        generation: u64,
+        request: u64,
+        /// The checkout the run was started from.
+        source: PathBuf,
+        folder: PathBuf,
+        title: String,
+    },
+}
+
+/// How a [`ResultsJob`] went.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ResultsOutcome {
+    Loaded {
+        run_dir: PathBuf,
+        /// The checkout the run was started from, and the rows.
+        result: Result<(PathBuf, Vec<ResultsRow>), String>,
+    },
+    Compared {
+        run_dir: PathBuf,
+        from: String,
+        to: String,
+        result: Result<ResultsDiff, String>,
+    },
+    Planned {
+        run_dir: PathBuf,
+        mark: ResultsMark,
+        result:
+            Result<talaria_workflow::worktree::ApplyPlan, talaria_workflow::worktree::ApplyRefused>,
+    },
+    Applied {
+        run_dir: PathBuf,
+        result:
+            Result<talaria_workflow::worktree::Applied, talaria_workflow::worktree::ApplyRefused>,
+    },
+    /// A worktree's folder was looked up for the review, for the request named here.
+    Reviewed {
+        run_dir: PathBuf,
+        generation: u64,
+        request: u64,
+        located: crate::review::Located,
+    },
+}
+
+/// What a key or an outcome asks the app to do next.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ResultsRequest {
+    /// Close the screen.
+    Close,
+    Job(ResultsJob),
+    /// Open the read-only review on this worktree of the run.
+    Review(talaria_core::review::ReviewTarget),
+}
+
+/// `text` cut after `limit` lines, and how many lines were left out.
+fn cut_at_lines(text: &str, limit: usize) -> (&str, usize) {
+    let mut offset = 0;
+    for (count, piece) in text.split_inclusive('\n').enumerate() {
+        if count == limit {
+            return (&text[..offset], text[offset..].lines().count());
+        }
+        offset += piece.len();
+    }
+    (text, 0)
+}
+
+/// Run blocking work off the event loop. `None` when the task did not finish.
+async fn results_blocking<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
+    tokio::task::spawn_blocking(work).await.ok()
+}
+
+const RESULTS_TASK_FAILED: &str = "The task that runs git did not finish.";
+
+impl ResultsJob {
+    /// Do the work and say how it went, as the message the app takes.
+    ///
+    /// Every job reads one run folder and the repository that run was started from. Only
+    /// `Apply` changes anything, and only as the plan it carries says.
+    pub async fn run(self) -> AppMessage {
+        use talaria_workflow::worktree::{ApplyRefused, GitWorktrees};
+        let refused = |reason: String| ApplyRefused {
+            reason,
+            manual: None,
+        };
+        let outcome = match self {
+            Self::Load { run_dir } => {
+                let dir = run_dir.clone();
+                let result = results_blocking(move || {
+                    let source = GitWorktrees::of_run(&dir)?.source_root()?;
+                    let reports = talaria_workflow::runner::worktrees::list(&dir)?;
+                    Ok((source, results_rows(&reports)))
+                })
+                .await
+                .unwrap_or_else(|| Err(RESULTS_TASK_FAILED.to_owned()));
+                ResultsOutcome::Loaded { run_dir, result }
+            }
+            Self::Compare { run_dir, from, to } => {
+                let (dir, a, b) = (run_dir.clone(), from.tip.clone(), to.tip.clone());
+                let result = results_blocking(move || {
+                    let patch = GitWorktrees::of_run(&dir)?.compare(&a, &b)?;
+                    let text = String::from_utf8_lossy(&patch);
+                    let (kept, cut) = cut_at_lines(&text, RESULTS_DIFF_MAX_LINES);
+                    Ok(ResultsDiff {
+                        model: talaria_core::diff::parse_diff(kept),
+                        cut,
+                    })
+                })
+                .await
+                .unwrap_or_else(|| Err(RESULTS_TASK_FAILED.to_owned()));
+                ResultsOutcome::Compared {
+                    run_dir,
+                    from: from.tip,
+                    to: to.tip,
+                    result,
+                }
+            }
+            Self::Plan { run_dir, mark } => {
+                let (dir, asked) = (run_dir.clone(), mark.clone());
+                let result = results_blocking(move || {
+                    GitWorktrees::of_run(&dir)
+                        .map_err(refused)?
+                        .plan_apply(&asked.branch, &asked.tip)
+                })
+                .await
+                .unwrap_or_else(|| Err(refused(RESULTS_TASK_FAILED.to_owned())));
+                ResultsOutcome::Planned {
+                    run_dir,
+                    mark,
+                    result,
+                }
+            }
+            Self::Apply { run_dir, plan } => {
+                let dir = run_dir.clone();
+                let result = results_blocking(move || {
+                    GitWorktrees::of_run(&dir)
+                        .map_err(refused)?
+                        .apply_local_branch(&plan)
+                })
+                .await
+                .unwrap_or_else(|| {
+                    Err(refused(format!(
+                        "{RESULTS_TASK_FAILED} Look at the checkout with git status before anything else."
+                    )))
+                });
+                ResultsOutcome::Applied { run_dir, result }
+            }
+            Self::Review {
+                run_dir,
+                generation,
+                request,
+                source,
+                folder,
+                title,
+            } => {
+                let git = crate::worktree::GitRunner::from_env();
+                let located = match crate::review::locate::RunWorktrees::register(&run_dir, &source)
+                {
+                    Ok(run) => {
+                        crate::review::locate::locate_run_worktree(&git, &run, &folder, title).await
+                    }
+                    Err(text) => crate::review::Located::NotFound(text),
+                };
+                ResultsOutcome::Reviewed {
+                    run_dir,
+                    generation,
+                    request,
+                    located,
+                }
+            }
+        };
+        AppMessage::WorkflowResults(outcome)
+    }
+}
+
+/// The workflow results screen: one run's agent branches, with what each holds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkflowResults {
+    pub run_dir: PathBuf,
+    /// The run's name: its folder's name.
+    pub run_id: String,
+    /// The checkout the run was started from, where an apply puts work. `None` until read.
+    pub source: Option<PathBuf>,
+    pub rows: Vec<ResultsRow>,
+    /// Whether the rows have been read at least once.
+    pub loaded: bool,
+    pub selected: usize,
+    /// At most two rows marked for comparing, in the order they were marked.
+    pub marked: Vec<ResultsMark>,
+    pub notice: Option<String>,
+    pub compare: Option<ResultsCompare>,
+    pub apply: Option<ResultsApply>,
+    /// Which opening of the screen this is. The app counts up, so a screen opened again,
+    /// even on the same run, does not take an answer meant for the one before it.
+    pub generation: u64,
+    /// The review lookup that is waited for. Any key pressed meanwhile withdraws it.
+    pub awaiting_review: Option<u64>,
+    /// How many review lookups this screen has asked for.
+    reviews_asked: u64,
+}
+
+impl WorkflowResults {
+    /// The screen for the run kept in `run_dir`, before its rows are read.
+    pub fn open(run_dir: PathBuf) -> Self {
+        let run_id = run_dir
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        Self {
+            run_dir,
+            run_id,
+            source: None,
+            rows: Vec::new(),
+            loaded: false,
+            selected: 0,
+            marked: Vec::new(),
+            notice: None,
+            compare: None,
+            apply: None,
+            generation: 0,
+            awaiting_review: None,
+            reviews_asked: 0,
+        }
+    }
+
+    pub fn selected_row(&self) -> Option<&ResultsRow> {
+        self.rows.get(self.selected)
+    }
+
+    /// Which mark `row` holds: 1 for the first marked, 2 for the second.
+    pub fn mark_of(&self, row: &ResultsRow) -> Option<usize> {
+        let tip = row.tip.as_deref()?;
+        self.marked
+            .iter()
+            .position(|mark| mark.branch == row.branch && mark.tip == tip)
+            .map(|index| index + 1)
+    }
+
+    fn job(&self, job: ResultsJob) -> Vec<ResultsRequest> {
+        vec![ResultsRequest::Job(job)]
+    }
+
+    fn say(&mut self, text: impl Into<String>) -> Vec<ResultsRequest> {
+        self.notice = Some(text.into());
+        Vec::new()
+    }
+
+    /// Take one key. A card takes every key while it is up, then the diff, then the list.
+    pub fn key(&mut self, key: ResultsKey) -> Vec<ResultsRequest> {
+        // The person has moved on from a review they asked for: its answer opens nothing.
+        self.awaiting_review = None;
+        if self.apply.is_some() {
+            return self.apply_key(key);
+        }
+        if let Some(compare) = self.compare.as_mut() {
+            // How far a diff scrolls depends on how its lines wrap, which only the screen
+            // that draws it knows. That screen turns the keys that move into a row to show
+            // from; the keys themselves move nothing here.
+            match key {
+                ResultsKey::Scroll(to) => compare.scroll = to,
+                ResultsKey::Close => self.compare = None,
+                _ => {}
+            }
+            return Vec::new();
+        }
+        self.notice = None;
+        let last = self.rows.len().saturating_sub(1);
+        match key {
+            ResultsKey::Up => self.selected = self.selected.saturating_sub(1),
+            ResultsKey::Down => self.selected = (self.selected + 1).min(last),
+            ResultsKey::PageUp => self.selected = self.selected.saturating_sub(RESULTS_PAGE),
+            ResultsKey::PageDown => self.selected = (self.selected + RESULTS_PAGE).min(last),
+            ResultsKey::Mark => return self.toggle_mark(),
+            ResultsKey::Compare => return self.start_compare(),
+            ResultsKey::Review => return self.start_review(),
+            ResultsKey::Apply => return self.start_apply(),
+            ResultsKey::Refresh => {
+                return self.job(ResultsJob::Load {
+                    run_dir: self.run_dir.clone(),
+                });
+            }
+            ResultsKey::Close => return vec![ResultsRequest::Close],
+            ResultsKey::Confirm | ResultsKey::Open | ResultsKey::Scroll(_) => {}
+        }
+        Vec::new()
+    }
+
+    fn apply_key(&mut self, key: ResultsKey) -> Vec<ResultsRequest> {
+        match (self.apply.take(), key) {
+            (Some(ResultsApply::Confirm { plan, .. }), ResultsKey::Confirm) => {
+                self.apply = Some(ResultsApply::Applying(plan.clone()));
+                self.job(ResultsJob::Apply {
+                    run_dir: self.run_dir.clone(),
+                    plan,
+                })
+            }
+            (Some(ResultsApply::Confirm { .. } | ResultsApply::Planning(_)), ResultsKey::Close) => {
+                self.say("Nothing was applied.")
+            }
+            (
+                Some(ResultsApply::Refused(_) | ResultsApply::Applied(_)),
+                ResultsKey::Close | ResultsKey::Confirm | ResultsKey::Review,
+            ) => Vec::new(),
+            // Git is applying, or the key means nothing here: the card stays as it is.
+            (card, _) => {
+                self.apply = card;
+                Vec::new()
+            }
+        }
+    }
+
+    fn toggle_mark(&mut self) -> Vec<ResultsRequest> {
+        let Some(row) = self.selected_row() else {
+            return Vec::new();
+        };
+        let Some(tip) = row.tip.clone() else {
+            return self.say("This branch is gone, so there is nothing to compare.");
+        };
+        let mark = ResultsMark {
+            branch: row.branch.clone(),
+            tip,
+        };
+        if let Some(index) = self.marked.iter().position(|held| *held == mark) {
+            self.marked.remove(index);
+        } else {
+            // A third mark replaces the older of the two.
+            if self.marked.len() == 2 {
+                self.marked.remove(0);
+            }
+            self.marked.push(mark);
+        }
+        Vec::new()
+    }
+
+    fn start_compare(&mut self) -> Vec<ResultsRequest> {
+        let [from, to] = self.marked.as_slice() else {
+            return self.say("Mark two rows with Space, then press C to compare them.");
+        };
+        let (from, to) = (from.clone(), to.clone());
+        self.compare = Some(ResultsCompare {
+            from: from.clone(),
+            to: to.clone(),
+            diff: None,
+            scroll: 0,
+        });
+        self.job(ResultsJob::Compare {
+            run_dir: self.run_dir.clone(),
+            from,
+            to,
+        })
+    }
+
+    fn start_review(&mut self) -> Vec<ResultsRequest> {
+        let Some(row) = self.selected_row() else {
+            return Vec::new();
+        };
+        if row.saved {
+            return self.say(
+                "A saved branch has no folder to review. Mark it and another row with Space, then press C to compare them.",
+            );
+        }
+        if !row.folder_exists {
+            return self.say(
+                "This worktree's folder is gone, so there is nothing to review. Its branch is still there: mark it and another row with Space, then press C.",
+            );
+        }
+        let Some(source) = self.source.clone() else {
+            return self.say("The run's checkout has not been read yet. Press R to read it again.");
+        };
+        let title = row.agent.clone().unwrap_or_else(|| {
+            row.branch
+                .rsplit('/')
+                .next()
+                .map(|name| short_commit(name).to_owned())
+                .unwrap_or_default()
+        });
+        let folder = row.folder.clone();
+        self.reviews_asked += 1;
+        self.awaiting_review = Some(self.reviews_asked);
+        self.job(ResultsJob::Review {
+            run_dir: self.run_dir.clone(),
+            generation: self.generation,
+            request: self.reviews_asked,
+            source,
+            folder,
+            title,
+        })
+    }
+
+    fn start_apply(&mut self) -> Vec<ResultsRequest> {
+        let Some(row) = self.selected_row() else {
+            return Vec::new();
+        };
+        let Some(tip) = row.tip.clone() else {
+            return self.say("This branch is gone, so there is nothing to apply.");
+        };
+        if let Some(problem) = &row.problem {
+            let text = format!(
+                "Talaria could not read this worktree completely, so it does not offer to apply it: {problem}"
+            );
+            return self.say(text);
+        }
+        if row.changed_files > 0 {
+            let text = format!(
+                "This worktree has {} uncommitted {}, which an apply would leave behind. Commit {} in the worktree's folder with git first. Enter shows what is there, read-only.",
+                row.changed_files,
+                if row.changed_files == 1 {
+                    "change"
+                } else {
+                    "changes"
+                },
+                if row.changed_files == 1 { "it" } else { "them" },
+            );
+            return self.say(text);
+        }
+        if row.work.as_ref().is_some_and(|work| work.commits == 0) {
+            return self.say(
+                "This branch has no commits beyond where it started, so there is nothing to apply.",
+            );
+        }
+        let mark = ResultsMark {
+            branch: row.branch.clone(),
+            tip,
+        };
+        self.apply = Some(ResultsApply::Planning(mark.clone()));
+        self.job(ResultsJob::Plan {
+            run_dir: self.run_dir.clone(),
+            mark,
+        })
+    }
+
+    /// Take what a job found. An answer for another run, or for a question that is no longer
+    /// being asked, changes nothing.
+    pub fn settle(&mut self, outcome: ResultsOutcome) -> Vec<ResultsRequest> {
+        match outcome {
+            ResultsOutcome::Loaded { run_dir, result } if run_dir == self.run_dir => {
+                self.loaded = true;
+                match result {
+                    Ok((source, rows)) => self.take_rows(source, rows),
+                    Err(error) => self.notice = Some(error),
+                }
+            }
+            ResultsOutcome::Compared {
+                run_dir,
+                from,
+                to,
+                result,
+            } if run_dir == self.run_dir => {
+                if let Some(compare) = self
+                    .compare
+                    .as_mut()
+                    .filter(|compare| compare.from.tip == from && compare.to.tip == to)
+                {
+                    compare.diff = Some(result);
+                    compare.scroll = 0;
+                }
+            }
+            ResultsOutcome::Planned {
+                run_dir,
+                mark,
+                result,
+            } if run_dir == self.run_dir => {
+                if self.apply == Some(ResultsApply::Planning(mark.clone())) {
+                    self.apply = Some(match result {
+                        Ok(plan) => ResultsApply::Confirm {
+                            drift: self
+                                .rows
+                                .iter()
+                                .find(|row| row.branch == mark.branch)
+                                .and_then(ResultsRow::drift),
+                            plan,
+                        },
+                        Err(refused) => ResultsApply::Refused(refused),
+                    });
+                }
+            }
+            ResultsOutcome::Applied { run_dir, result } if run_dir == self.run_dir => {
+                if matches!(self.apply, Some(ResultsApply::Applying(_))) {
+                    self.apply = Some(match result {
+                        Ok(applied) => ResultsApply::Applied(applied),
+                        Err(refused) => ResultsApply::Refused(refused),
+                    });
+                    return self.job(ResultsJob::Load { run_dir });
+                }
+            }
+            // Only the answer to the lookup this screen is waiting for opens a review. One
+            // for another run, for an earlier opening of the screen or for a request the
+            // person has moved on from falls through and changes nothing.
+            ResultsOutcome::Reviewed {
+                run_dir,
+                generation,
+                request,
+                located,
+            } if run_dir == self.run_dir
+                && generation == self.generation
+                && self.awaiting_review == Some(request) =>
+            {
+                self.awaiting_review = None;
+                match located {
+                    crate::review::Located::Found(target) => {
+                        return vec![ResultsRequest::Review(target)];
+                    }
+                    crate::review::Located::NotFound(text) => self.notice = Some(text),
+                }
+            }
+            _ => {}
+        }
+        Vec::new()
+    }
+
+    /// Replace the rows, keeping the selection on its branch and dropping a mark whose
+    /// branch is no longer at the commit that was marked.
+    fn take_rows(&mut self, source: PathBuf, rows: Vec<ResultsRow>) {
+        let held = self.selected_row().map(|row| row.branch.clone());
+        self.source = Some(source);
+        self.rows = rows;
+        self.selected = held
+            .and_then(|branch| self.rows.iter().position(|row| row.branch == branch))
+            .unwrap_or(self.selected)
+            .min(self.rows.len().saturating_sub(1));
+        let before = self.marked.len();
+        let rows = &self.rows;
+        self.marked.retain(|mark| {
+            rows.iter()
+                .any(|row| row.branch == mark.branch && row.tip.as_deref() == Some(&mark.tip))
+        });
+        if self.marked.len() < before {
+            self.notice = Some(
+                "A marked branch has moved since it was marked, so its mark was removed. Mark it again to compare what it holds now."
+                    .to_owned(),
+            );
+        }
+    }
+}
+
+/// A key of the workflow results screen, or the key that opens it.
+fn workflow_results_input(state: &mut AppState, key: ResultsKey) -> Vec<AppEffect> {
+    if key == ResultsKey::Open {
+        if state.workflow_results.is_some() {
+            return Vec::new();
+        }
+        // The run list's selected run, or the run whose view is open.
+        let run = match state.workflow_views.picker.as_ref() {
+            Some(picker) => picker.selected().map(|row| PathBuf::from(&row.run_dir)),
+            None => state.workflow_views.active.clone(),
+        };
+        let Some(run_dir) = run else {
+            return Vec::new();
+        };
+        let mut results = WorkflowResults::open(run_dir.clone());
+        state.results_opened += 1;
+        results.generation = state.results_opened;
+        state.workflow_results = Some(results);
+        return vec![
+            AppEffect::WorkflowResults(ResultsJob::Load { run_dir }),
+            AppEffect::Redraw,
+        ];
+    }
+    let Some(results) = state.workflow_results.as_mut() else {
+        return Vec::new();
+    };
+    let requests = results.key(key);
+    workflow_results_requests(state, requests)
+}
+
+/// Git answered the workflow results screen.
+fn workflow_results_settled(state: &mut AppState, outcome: ResultsOutcome) -> Vec<AppEffect> {
+    let Some(results) = state.workflow_results.as_mut() else {
+        return Vec::new();
+    };
+    let requests = results.settle(outcome);
+    workflow_results_requests(state, requests)
+}
+
+fn workflow_results_requests(
+    state: &mut AppState,
+    requests: Vec<ResultsRequest>,
+) -> Vec<AppEffect> {
+    let mut effects = Vec::new();
+    for request in requests {
+        match request {
+            ResultsRequest::Close => state.workflow_results = None,
+            ResultsRequest::Job(job) => effects.push(AppEffect::WorkflowResults(job)),
+            ResultsRequest::Review(target) => effects.extend(review_located(
+                state,
+                crate::review::Located::Found(target),
+                ReviewOrigin::WorkflowResults,
+                None,
+            )),
+        }
+    }
+    effects.push(AppEffect::Redraw);
+    effects
+}
+
+/// Whether the open review shows a workflow run's worktree.
+fn review_of_run_worktree(state: &AppState) -> bool {
+    state.review_origin == Some(ReviewOrigin::WorkflowResults)
+}
+
+/// Why the review of a run's worktree does not push or open a pull request, naming the
+/// branch the worktree is on.
+fn results_no_push_text(state: &AppState) -> String {
+    let branch = state
+        .review_service
+        .as_ref()
+        .and_then(|service| service.state())
+        .and_then(|review| review.listing())
+        .and_then(|listing| listing.head.head.clone());
+    match branch {
+        Some(branch) => format!(
+            "{RESULTS_NO_PUSH} Its branch, {branch}, is a temporary one: close the review, apply the branch to your checkout with A, and push from there."
+        ),
+        None => format!(
+            "{RESULTS_NO_PUSH} Close the review, apply the branch to your checkout with A, and push from there."
+        ),
     }
 }
 

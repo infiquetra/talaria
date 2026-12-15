@@ -411,6 +411,34 @@ fn format_size(bytes: u64) -> String {
     format!("{mib:.1} MiB")
 }
 
+/// What a review may do in the folder it shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Access {
+    /// Stage, unstage, commit, discard, push and open a pull request.
+    #[default]
+    Write,
+    /// Read the changes and nothing else. A workflow run's worktree is reviewed this way.
+    ReadOnly,
+}
+
+/// What a read-only review answers to an action.
+pub const READ_ONLY: &str =
+    "This review is read-only: Talaria does not stage, commit, discard or push here.";
+
+/// Run one git action as far as `access` allows. A read-only review runs none: the action
+/// is refused before the folder is looked at, so no git process starts.
+pub async fn run_action_as(
+    git: &GitRunner,
+    target: &ReviewTarget,
+    action: &GitAction,
+    access: Access,
+) -> Result<String, String> {
+    match access {
+        Access::ReadOnly => Err(READ_ONLY.to_owned()),
+        Access::Write => run_action(git, target, action).await,
+    }
+}
+
 /// Run one git action. The fail-closed push and pull-request guards live here.
 ///
 /// An empty path list in `Stage` or `Unstage` means every file.

@@ -50,8 +50,41 @@ PageDown, opens the sheet and leaves closing it to Esc.
 | Workflow next attention | A | Jump to the next agent that needs attention, expanding its branch. | `workflow_next_attention` |
 | Workflow details | D | Open the selected agent’s saved report or details. Up and Down scroll, and Esc returns to the structure. | `workflow_details` |
 | Workflow result | V | Read the workflow’s saved verdict and evidence. Esc returns to the same selection. | `workflow_view_result` |
+| Workflow results | L | Open the results of the run: every agent branch with what it holds, to compare, review or apply. | `workflow_results` |
 | Workflow close | Esc | Close this view. | `workflow_close` |
 | Workflow confirm | Y | Confirm the pending action. | `workflow_confirm` |
+
+## Workflow results screen
+
+L in the run view, or on a run in the run list that `/workflows` opens, shows that run's
+results: one row for each agent worktree branch and one for each branch that holds work
+saved from a worktree. `workflow_results` above is the key that opens the screen and can be
+bound to another key. The keys inside the screen are fixed.
+
+| Key | What it does |
+|---|---|
+| Up, Down | Move the selection, or scroll the diff one row. |
+| Page Up, Page Down | Move ten rows, or scroll the diff one page. |
+| Space | Mark or unmark the selected row. Two rows can be marked; a third replaces the older. |
+| C | Compare the two marked rows: a read-only diff from the first marked to the second. |
+| Enter | Open a read-only review of the selected worktree's folder. Not offered for a saved branch or when the folder is gone. |
+| A | Ask to apply the selected branch to the checkout the run was started from. |
+| Y | On the card that asks: apply. Taken only while the window shows the whole card. |
+| N | On the card that asks: cancel. Nothing is applied. |
+| R | Read the rows again. |
+| Esc | Close the card, the diff or the screen. |
+
+While the run view takes a steering message, shows a report or waits for a confirmation,
+L is not taken as this key. Enter on the card that asks does not apply; only Y does, and
+only while the whole card is in the window: every row of it, none cut at the right, with
+at least 52 columns so that the commit id is on one row. N and Esc cancel. The diff scrolls
+by the rows it is drawn in, so a long line that wraps takes as many presses as it has rows.
+
+The review that Enter opens is read-only. Of the [review keys](#review-keys) it takes the
+ones that move, show a diff, change the scope, read again and close. The keys that stage,
+unstage, discard, commit, push or open a pull request are refused there, and its last line
+names only the keys it takes. [Workflow worktrees](workflows/worktrees.md#the-results-screen)
+says what each row shows and what an apply does.
 
 ## Agent session keys
 

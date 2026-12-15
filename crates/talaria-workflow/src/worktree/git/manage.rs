@@ -51,7 +51,537 @@ pub struct WorktreeReport {
     pub folder_branch: Option<String>,
     /// Why this worktree could not be examined completely, when that happened.
     pub problem: Option<String>,
+    /// The commit the worktree started from, as its record names it.
+    pub base_commit: String,
+    /// What the branch holds beyond `base_commit`. `None` when the branch is gone or could not
+    /// be read. Work that is not committed is never counted here: see `changed_files`.
+    pub work: Option<BranchWork>,
+    /// The branches that hold work saved from this worktree, in the order they were made.
+    pub saved: Vec<SavedBranch>,
 }
+
+/// What a branch holds beyond the commit its worktree started from.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct BranchWork {
+    /// Commits on the branch that the starting commit does not contain.
+    pub commits: usize,
+    /// Files that differ between the starting commit and the branch tip.
+    pub files: usize,
+    /// Lines the tip has and the starting commit lacks. A binary file counts no lines.
+    pub lines_added: usize,
+    /// Lines the starting commit has and the tip lacks.
+    pub lines_removed: usize,
+}
+
+/// A branch that holds work saved from a worktree: the worktree's own branch name with
+/// `-saved`, `-saved-2` and so on.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct SavedBranch {
+    pub branch: String,
+    pub tip: String,
+    /// What the saved commit holds beyond the worktree's starting commit.
+    pub work: Option<BranchWork>,
+}
+
+/// How a branch of a run reaches the checkout the run was started from. Either way the
+/// checkout gains the commits the branch made after its worktree's starting commit, and no
+/// others.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ApplyMode {
+    /// The checkout's branch moves forward to the commit. No commit is made.
+    FastForward,
+    /// The commits are replayed onto the checkout's branch, each as a new commit. This is the
+    /// way when that branch has commits the run's branch lacks, or lacks the starting commit.
+    CherryPick,
+}
+
+/// What applying a branch would do to the checkout a run was started from, as that checkout
+/// is now. Making a plan changes nothing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ApplyPlan {
+    /// The run's branch the work comes from.
+    pub source_branch: String,
+    /// The commit that is applied: the branch's tip when the plan was made.
+    pub source_commit: String,
+    /// The commit the branch's worktree started from.
+    pub source_base: String,
+    /// The checkout that receives the work.
+    pub target_root: PathBuf,
+    /// The branch that checkout has checked out.
+    pub target_branch: String,
+    /// The commit that branch is at.
+    pub target_head: String,
+    /// How many commits that branch gains.
+    pub commits: usize,
+    pub mode: ApplyMode,
+}
+
+impl ApplyPlan {
+    /// The git command that does by hand what the plan does.
+    pub fn manual_command(&self) -> String {
+        let root = shell_word(&self.target_root.to_string_lossy());
+        match self.mode {
+            ApplyMode::FastForward => {
+                format!("git -C {root} merge --ff-only {}", self.source_commit)
+            }
+            ApplyMode::CherryPick => format!(
+                "git -C {root} cherry-pick ^{} ^{} {}",
+                self.target_head, self.source_base, self.source_commit
+            ),
+        }
+    }
+}
+
+/// What an apply did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Applied {
+    pub plan: ApplyPlan,
+    /// The commit the checkout's branch is at now.
+    pub new_head: String,
+}
+
+/// Why nothing was applied.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ApplyRefused {
+    pub reason: String,
+    /// The git command that applies the work by hand, when one would.
+    pub manual: Option<String>,
+}
+
+impl std::fmt::Display for ApplyRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.reason)?;
+        match &self.manual {
+            Some(manual) => write!(f, " By hand: {manual}"),
+            None => Ok(()),
+        }
+    }
+}
+
+impl std::error::Error for ApplyRefused {}
+
+impl ApplyRefused {
+    fn because(reason: impl Into<String>) -> Self {
+        Self {
+            reason: reason.into(),
+            manual: None,
+        }
+    }
+}
+
+/// The files Git keeps while an operation is unfinished, and what each operation is called.
+const IN_PROGRESS: &[(&str, &str)] = &[
+    ("MERGE_HEAD", "a merge"),
+    ("CHERRY_PICK_HEAD", "a cherry-pick"),
+    ("REVERT_HEAD", "a revert"),
+    // Left behind when one commit of several was finished by hand: the rest still wait.
+    ("sequencer", "a cherry-pick or revert of several commits"),
+    ("rebase-merge", "a rebase"),
+    ("rebase-apply", "a rebase"),
+    ("BISECT_LOG", "a bisect"),
+];
+
+/// How much of a commit id a message shows.
+const SHORT_ID: usize = 12;
+
+fn short(commit: &str) -> &str {
+    commit.get(..SHORT_ID).unwrap_or(commit)
+}
+
+/// `text` as one word of a shell command.
+fn shell_word(text: &str) -> String {
+    let plain = !text.is_empty()
+        && text
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "/._-+=:@%".contains(c));
+    if plain {
+        text.to_owned()
+    } else {
+        format!("'{}'", text.replace('\'', "'\\''"))
+    }
+}
+
+/// `text` when it is a full commit id. Nothing else names a commit here: a branch name could
+/// point somewhere else by the time it is used, and a word that starts with `-` is an option.
+fn full_commit(text: &str) -> Result<&str, String> {
+    if valid_commit(text) {
+        Ok(text)
+    } else {
+        Err("a commit is named by its full commit id, 40 or 64 hexadecimal digits".into())
+    }
+}
+
+/// What `tip` holds beyond `base`.
+fn branch_work(repo: &Path, base: &str, tip: &str) -> Result<BranchWork, String> {
+    let range = format!("{base}..{tip}");
+    let commits = text(
+        repo,
+        &[
+            "rev-list".as_ref(),
+            "--count".as_ref(),
+            range.as_ref(),
+            "--".as_ref(),
+        ],
+    )
+    .and_then(|n| n.parse::<usize>().map_err(|e| e.to_string()))?;
+    let stat = checked(
+        repo,
+        &[
+            "diff".as_ref(),
+            "--no-ext-diff".as_ref(),
+            "--no-textconv".as_ref(),
+            // One record for each file, so a rename is the file it left and the file it made.
+            "--no-renames".as_ref(),
+            "--numstat".as_ref(),
+            "-z".as_ref(),
+            base.as_ref(),
+            tip.as_ref(),
+            "--".as_ref(),
+        ],
+    )?;
+    let mut work = BranchWork {
+        commits,
+        ..BranchWork::default()
+    };
+    // `<added>\t<removed>\t<path>`, ended by NUL. A binary file has `-` for both counts.
+    for record in stat.split(|&b| b == 0).filter(|record| !record.is_empty()) {
+        let mut fields = record.splitn(3, |&b| b == b'\t');
+        let mut count = || {
+            fields
+                .next()
+                .and_then(|field| std::str::from_utf8(field).ok())
+                .and_then(|field| field.parse::<usize>().ok())
+                .unwrap_or(0)
+        };
+        work.lines_added += count();
+        work.lines_removed += count();
+        work.files += 1;
+    }
+    Ok(work)
+}
+
+/// Whether `name` is a branch that holds work saved from the worktree whose branch is `branch`.
+fn is_saved_name(branch: &str, name: &str) -> bool {
+    name.strip_prefix(branch)
+        .and_then(|rest| rest.strip_prefix(SAVED_SUFFIX))
+        .is_some_and(|rest| {
+            rest.is_empty()
+                || rest
+                    .strip_prefix('-')
+                    .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        })
+}
+
+/// How many entries `git status` reports in `folder`: changed, staged and new files.
+fn uncommitted(folder: &Path) -> Result<usize, String> {
+    let out = checked(
+        folder,
+        &[
+            "status".as_ref(),
+            "--porcelain".as_ref(),
+            "-z".as_ref(),
+            "--untracked-files=normal".as_ref(),
+            "--ignore-submodules=all".as_ref(),
+        ],
+    )?;
+    let mut count = 0;
+    let mut fields = out.split(|&b| b == 0).filter(|field| !field.is_empty());
+    while let Some(field) = fields.next() {
+        count += 1;
+        // A rename or copy entry is followed by a second field holding the old path.
+        if field.iter().take(2).any(|&b| b == b'R' || b == b'C') {
+            fields.next();
+        }
+    }
+    Ok(count)
+}
+
+/// The operation Git has left unfinished in `repo`, when there is one.
+fn unfinished_operation(repo: &Path) -> Result<Option<&'static str>, String> {
+    for (name, what) in IN_PROGRESS {
+        let path = text(
+            repo,
+            &[
+                "rev-parse".as_ref(),
+                "--path-format=absolute".as_ref(),
+                "--git-path".as_ref(),
+                name.as_ref(),
+            ],
+        )?;
+        if present(Path::new(&path)) {
+            return Ok(Some(what));
+        }
+    }
+    Ok(None)
+}
+
+/// The commit a cherry-pick in `repo` has stopped on, when one has.
+fn picking(repo: &Path) -> Option<String> {
+    let path = text(
+        repo,
+        &[
+            "rev-parse".as_ref(),
+            "--path-format=absolute".as_ref(),
+            "--git-path".as_ref(),
+            "CHERRY_PICK_HEAD".as_ref(),
+        ],
+    )
+    .ok()?;
+    let id = std::fs::read_to_string(path).ok()?;
+    let id = id.trim();
+    valid_commit(id).then(|| id.to_owned())
+}
+
+/// The commits a cherry-pick of several in `repo` still has to replay, as its list names
+/// them: shortened ids. `None` when no such list is there.
+fn queued(repo: &Path) -> Option<Vec<String>> {
+    let path = text(
+        repo,
+        &[
+            "rev-parse".as_ref(),
+            "--path-format=absolute".as_ref(),
+            "--git-path".as_ref(),
+            "sequencer/todo".as_ref(),
+        ],
+    )
+    .ok()?;
+    let list = std::fs::read_to_string(path).ok()?;
+    Some(
+        list.lines()
+            .filter(|line| !line.trim().is_empty() && !line.starts_with('#'))
+            .map(|line| {
+                line.split_whitespace()
+                    .nth(1)
+                    .unwrap_or_default()
+                    .to_owned()
+            })
+            .collect(),
+    )
+}
+
+/// Whether the cherry-pick left in `repo` is one that replays `commits` and nothing else:
+/// it has stopped on one of them, or every commit it still lists is one of them. Only then
+/// is it the one an apply started, and only then may the apply undo it. A cherry-pick the
+/// person started is never theirs to lose.
+fn started_here(repo: &Path, commits: &[String]) -> bool {
+    if let Some(id) = picking(repo) {
+        return commits.contains(&id);
+    }
+    queued(repo).is_some_and(|ids| {
+        !ids.is_empty()
+            && ids.iter().all(|short| {
+                short.len() >= 4
+                    && commits
+                        .iter()
+                        .any(|commit| commit.starts_with(short.as_str()))
+            })
+    })
+}
+
+/// One path as Git writes it: bytes, with `/` between its parts.
+fn folder_path(bytes: &[u8]) -> PathBuf {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        PathBuf::from(OsStr::from_bytes(bytes))
+    }
+    #[cfg(not(unix))]
+    {
+        PathBuf::from(String::from_utf8_lossy(bytes).into_owned())
+    }
+}
+
+/// The paths `plan` writes in the checkout when it is applied. A fast-forward goes straight
+/// to the branch's files, so those are the paths that differ. A cherry-pick writes each
+/// commit in turn, so a file one commit adds and a later one removes is written on the way.
+fn incoming_paths(
+    repo: &Path,
+    plan: &ApplyPlan,
+    commits: &[String],
+) -> Result<Vec<Vec<u8>>, String> {
+    let names = |args: &[&OsStr]| -> Result<Vec<Vec<u8>>, String> {
+        let mut all: Vec<&OsStr> = vec![
+            "diff-tree".as_ref(),
+            "-r".as_ref(),
+            "--root".as_ref(),
+            "--no-commit-id".as_ref(),
+            "--name-only".as_ref(),
+            "--no-renames".as_ref(),
+            "-z".as_ref(),
+        ];
+        all.extend(args);
+        all.push("--".as_ref());
+        Ok(checked(repo, &all)?
+            .split(|&b| b == 0)
+            .filter(|name| !name.is_empty())
+            .map(<[u8]>::to_vec)
+            .collect())
+    };
+    let mut paths = match plan.mode {
+        ApplyMode::FastForward => names(&[plan.target_head.as_ref(), plan.source_commit.as_ref()])?,
+        ApplyMode::CherryPick => {
+            let mut paths = Vec::new();
+            for commit in commits {
+                paths.extend(names(&[commit.as_ref()])?);
+            }
+            paths
+        }
+    };
+    paths.sort();
+    paths.dedup();
+    Ok(paths)
+}
+
+/// Something in the checkout that Git does not track there and that writing `incoming`
+/// would write over or remove: a file at one of the paths, a folder where one of them puts a
+/// file, or a file where one of them needs a folder. `git status` does not list an ignored
+/// file, and Git treats one as free to overwrite, so the checkout is looked at directly.
+/// What is in the way is returned as the path to name to the person.
+fn in_the_way(repo: &Path, incoming: &[Vec<u8>]) -> Result<Option<String>, String> {
+    let listed = checked(repo, &["ls-files".as_ref(), "-z".as_ref()])?;
+    let tracked: std::collections::HashSet<&[u8]> = listed
+        .split(|&b| b == 0)
+        .filter(|name| !name.is_empty())
+        .collect();
+    for path in incoming {
+        let parts: Vec<&[u8]> = path.split(|&b| b == b'/').collect();
+        let outside = |part: &&[u8]| part.is_empty() || *part == b"." || *part == b"..";
+        if parts.iter().any(outside) {
+            return Err(format!(
+                "a commit names a path that is not inside the checkout: {}",
+                String::from_utf8_lossy(path)
+            ));
+        }
+        let mut end = 0;
+        for (index, part) in parts.iter().enumerate() {
+            end += part.len() + usize::from(index > 0);
+            let here = &path[..end];
+            let found = match repo.join(folder_path(here)).symlink_metadata() {
+                Ok(found) => found,
+                // Nothing is there, so nothing is further down either.
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
+                Err(error) => {
+                    return Err(format!(
+                        "cannot look at {}: {error}",
+                        String::from_utf8_lossy(here)
+                    ));
+                }
+            };
+            let last = index + 1 == parts.len();
+            if tracked.contains(here) {
+                // Git tracks a file here, and the clean check says it is as committed.
+                break;
+            }
+            if !found.is_dir() {
+                return Ok(Some(String::from_utf8_lossy(here).into_owned()));
+            }
+            // A folder where the commits put a file. Git removes the tracked files in it as
+            // part of the same change, and takes any ignored file in it along.
+            if last {
+                let mut inside = OsString::from(":(literal)");
+                inside.push(folder_path(here));
+                let others = checked(
+                    repo,
+                    &[
+                        "ls-files".as_ref(),
+                        "-z".as_ref(),
+                        "--others".as_ref(),
+                        "--".as_ref(),
+                        inside.as_os_str(),
+                    ],
+                )?;
+                if let Some(other) = others.split(|&b| b == 0).find(|name| !name.is_empty()) {
+                    return Ok(Some(String::from_utf8_lossy(other).into_owned()));
+                }
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// Whether the commit `ancestor` is `descendant` or one of the commits it is built on.
+fn is_ancestor(repo: &Path, ancestor: &str, descendant: &str) -> Result<bool, String> {
+    let output = run(
+        repo,
+        &[
+            "merge-base".as_ref(),
+            "--is-ancestor".as_ref(),
+            ancestor.as_ref(),
+            descendant.as_ref(),
+        ],
+    )?;
+    match output.status.code() {
+        Some(0) => Ok(true),
+        Some(1) => Ok(false),
+        _ => Err(reason(&output)),
+    }
+}
+
+/// The merge programs the repository's own configuration names (`merge.<name>.driver`).
+/// Those of the user's own configuration are not listed: they are the user's programs.
+fn repository_merge_programs(repo: &Path) -> Result<Vec<String>, String> {
+    let output = run_with(
+        repo,
+        &[
+            "config".as_ref(),
+            "--show-scope".as_ref(),
+            "-z".as_ref(),
+            "--get-regexp".as_ref(),
+            r"^merge\..*\.driver$".as_ref(),
+        ],
+        &[("LC_ALL", OsStr::new("C"))],
+    )?;
+    // Exit status 1 means no matching setting.
+    if !output.status.success() && output.status.code() != Some(1) {
+        return Err(format!(
+            "cannot read the repository's merge settings: {}",
+            reason(&output)
+        ));
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    let fields: Vec<&str> = text.split('\0').collect();
+    let mut names = Vec::new();
+    for pair in fields.chunks(2) {
+        let [scope, entry] = pair else { continue };
+        if matches!(*scope, "global" | "system" | "command") {
+            continue;
+        }
+        let key = entry.split('\n').next().unwrap_or_default().to_owned();
+        if !names.contains(&key) {
+            names.push(key);
+        }
+    }
+    Ok(names)
+}
+
+/// What Git said went wrong: its first `error:` or `fatal:` line, or its first line.
+fn complaint(output: &Output) -> String {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let lines = || {
+        stderr
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+    };
+    lines()
+        .find_map(|line| {
+            line.strip_prefix("error: ")
+                .or_else(|| line.strip_prefix("fatal: "))
+        })
+        .or_else(|| lines().next())
+        .map_or_else(
+            || format!("git exited with {}", output.status),
+            str::to_owned,
+        )
+}
+
+/// What every command that changes the checkout runs with: no editor, no question on the
+/// terminal, and messages in the wording the checks here read.
+const APPLY_ENV: [(&str, &str); 3] = [
+    ("GIT_EDITOR", ":"),
+    ("GIT_TERMINAL_PROMPT", "0"),
+    ("LC_ALL", "C"),
+];
 
 /// How one ignored entry in a worktree was classified.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -488,6 +1018,9 @@ impl GitWorktrees {
             folder_head: None,
             folder_branch: None,
             problem: None,
+            base_commit: side.base_commit.clone(),
+            work: None,
+            saved: Vec::new(),
         };
         if !contained {
             report.problem = Some(match resolved {
@@ -507,6 +1040,13 @@ impl GitWorktrees {
                 let reference = format!("refs/heads/{}", side.branch);
                 match text(repo, &["rev-parse".as_ref(), reference.as_ref()]) {
                     Ok(tip) => {
+                        match branch_work(repo, &side.base_commit, &tip) {
+                            Ok(work) => report.work = Some(work),
+                            Err(error) => {
+                                problems
+                                    .push(format!("cannot read what the branch holds: {error}"));
+                            }
+                        }
                         report.branch_tip = Some(tip);
                         tips.push(reference);
                     }
@@ -515,6 +1055,10 @@ impl GitWorktrees {
             }
             Ok(false) => {}
             Err(error) => problems.push(format!("cannot look up the branch: {error}")),
+        }
+        match self.saved_branches(repo, side) {
+            Ok(saved) => report.saved = saved,
+            Err(error) => problems.push(format!("cannot list the saved branches: {error}")),
         }
         if report.folder_exists {
             match folder_status(&report.path) {
@@ -571,6 +1115,407 @@ impl GitWorktrees {
             .iter()
             .map(|(_, side)| self.examine(&repo, &root, side).0)
             .collect())
+    }
+
+    /// The provider of the run kept in `run_dir`: its `launch.json` names the checkout the run
+    /// was started from, and the folder's own name is the run's id.
+    pub fn of_run(run_dir: &Path) -> Result<Self, String> {
+        #[derive(serde::Deserialize)]
+        struct Launch {
+            cwd: PathBuf,
+        }
+        let launch: Launch = fs::read(run_dir.join("launch.json"))
+            .map_err(|e| e.to_string())
+            .and_then(|bytes| serde_json::from_slice(&bytes).map_err(|e| e.to_string()))
+            .map_err(|e| format!("cannot read launch.json: {e}"))?;
+        let id = run_dir
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or("the run folder has no usable name")?;
+        Ok(Self::new(run_dir.to_path_buf(), launch.cwd, id.to_owned()))
+    }
+
+    /// The checkout this run was started from: where an apply puts a branch's work.
+    pub fn source_root(&self) -> Result<PathBuf, String> {
+        let mut state = self.lock();
+        self.repo(&mut state)
+    }
+
+    /// Where this run's branches live.
+    fn branch_prefix(&self) -> String {
+        format!("refs/heads/talaria/wf/{}", self.run_id)
+    }
+
+    /// The branches that hold work saved from the worktree `side` records, in the order they
+    /// were made.
+    fn saved_branches(&self, repo: &Path, side: &Sidecar) -> Result<Vec<SavedBranch>, String> {
+        let listed = text(
+            repo,
+            &[
+                "for-each-ref".as_ref(),
+                "--format=%(refname) %(objectname)".as_ref(),
+                self.branch_prefix().as_ref(),
+            ],
+        )?;
+        let mut saved: Vec<SavedBranch> = listed
+            .lines()
+            .filter_map(|line| line.strip_prefix("refs/heads/")?.split_once(' '))
+            .filter(|(name, _)| is_saved_name(&side.branch, name))
+            .map(|(name, tip)| SavedBranch {
+                branch: name.to_owned(),
+                tip: tip.to_owned(),
+                work: branch_work(repo, &side.base_commit, tip).ok(),
+            })
+            .collect();
+        // `-saved`, then `-saved-2`, `-saved-3` and on past `-saved-10`.
+        saved.sort_by(|a, b| (a.branch.len(), &a.branch).cmp(&(b.branch.len(), &b.branch)));
+        Ok(saved)
+    }
+
+    /// A patch from one commit to another, for reading. Both are full commit ids that one of
+    /// this run's branches holds, so what is compared is what was shown, wherever a branch
+    /// has moved to since.
+    pub fn compare(&self, from: &str, to: &str) -> Result<Vec<u8>, String> {
+        let (from, to) = (full_commit(from)?, full_commit(to)?);
+        let mut state = self.lock();
+        let repo = self.repo(&mut state)?;
+        for commit in [from, to] {
+            let holder = text(
+                &repo,
+                &[
+                    "for-each-ref".as_ref(),
+                    "--count=1".as_ref(),
+                    "--format=%(refname)".as_ref(),
+                    "--contains".as_ref(),
+                    commit.as_ref(),
+                    self.branch_prefix().as_ref(),
+                ],
+            )
+            .unwrap_or_default();
+            if holder.is_empty() {
+                return Err(format!("{} is not on a branch of this run", short(commit)));
+            }
+        }
+        checked(
+            &repo,
+            &[
+                "diff".as_ref(),
+                "--no-ext-diff".as_ref(),
+                "--no-textconv".as_ref(),
+                "--no-color".as_ref(),
+                from.as_ref(),
+                to.as_ref(),
+                "--".as_ref(),
+            ],
+        )
+    }
+
+    /// What applying `branch`, at `commit`, would do to the checkout the run was started
+    /// from. Nothing is changed. `branch` is one of this run's own branches or a branch that
+    /// holds work saved from one, and `commit` is the full id it was shown at: a branch that
+    /// has moved since is refused, so what is applied is what was looked at.
+    pub fn plan_apply(&self, branch: &str, commit: &str) -> Result<ApplyPlan, ApplyRefused> {
+        let mut state = self.lock();
+        let repo = self.repo(&mut state).map_err(ApplyRefused::because)?;
+        self.plan_in(&repo, branch, commit)
+    }
+
+    fn plan_in(&self, repo: &Path, branch: &str, commit: &str) -> Result<ApplyPlan, ApplyRefused> {
+        let refuse = ApplyRefused::because;
+        let commit = full_commit(commit).map_err(refuse)?;
+        let side = self
+            .owned(repo)
+            .into_iter()
+            .map(|(_, side)| side)
+            .find(|side| side.branch == branch || is_saved_name(&side.branch, branch))
+            .ok_or_else(|| refuse(format!("{branch} is not a branch of this run")))?;
+        if !Self::branch_exists(repo, branch).map_err(refuse)? {
+            return Err(refuse(format!("the branch {branch} no longer exists")));
+        }
+        let reference = format!("refs/heads/{branch}");
+        let now = text(repo, &["rev-parse".as_ref(), reference.as_ref()]).map_err(refuse)?;
+        if now != commit {
+            return Err(refuse(format!(
+                "{branch} has moved since it was shown: it is at {} now, not {}. Nothing was applied.",
+                short(&now),
+                short(commit)
+            )));
+        }
+        let target_branch =
+            text(repo, &["branch".as_ref(), "--show-current".as_ref()]).map_err(refuse)?;
+        if target_branch.is_empty() {
+            return Err(refuse(format!(
+                "{} has no branch checked out, so there is no branch to apply to. Nothing was applied.",
+                repo.display()
+            )));
+        }
+        let target_head = head_of(repo).map_err(refuse)?;
+        if is_ancestor(repo, commit, &target_head).map_err(refuse)? {
+            return Err(refuse(format!(
+                "{target_branch} already holds {}: there is nothing to apply.",
+                short(commit)
+            )));
+        }
+        let (not_target, not_base) = (format!("^{target_head}"), format!("^{}", side.base_commit));
+        let count = |merges_only: bool| {
+            let mut args: Vec<&OsStr> = vec!["rev-list".as_ref(), "--count".as_ref()];
+            if merges_only {
+                args.push("--merges".as_ref());
+            }
+            args.extend([
+                OsStr::new(commit),
+                not_target.as_ref(),
+                not_base.as_ref(),
+                "--".as_ref(),
+            ]);
+            text(repo, &args)
+                .and_then(|n| n.parse::<usize>().map_err(|e| e.to_string()))
+                .map_err(refuse)
+        };
+        let commits = count(false)?;
+        if commits == 0 {
+            return Err(refuse(format!(
+                "{branch} holds no commit of its own that {target_branch} lacks: there is nothing to apply."
+            )));
+        }
+        // A fast-forward that would also bring in commits from before the worktree's starting
+        // commit is not offered: only the branch's own commits are applied.
+        let fast_forward = is_ancestor(repo, &target_head, commit).map_err(refuse)?
+            && is_ancestor(repo, &side.base_commit, &target_head).map_err(refuse)?;
+        let plan = ApplyPlan {
+            source_branch: branch.to_owned(),
+            source_commit: commit.to_owned(),
+            source_base: side.base_commit,
+            target_root: repo.to_path_buf(),
+            target_branch,
+            target_head,
+            commits,
+            mode: if fast_forward {
+                ApplyMode::FastForward
+            } else {
+                ApplyMode::CherryPick
+            },
+        };
+        if plan.mode == ApplyMode::CherryPick {
+            if count(true)? > 0 {
+                return Err(ApplyRefused {
+                    reason: format!(
+                        "{branch} holds a merge commit, which cannot be replayed onto {}. Nothing was applied.",
+                        plan.target_branch
+                    ),
+                    manual: Some(format!(
+                        "git -C {} merge {commit}",
+                        shell_word(&repo.to_string_lossy())
+                    )),
+                });
+            }
+            let programs = repository_merge_programs(repo).map_err(refuse)?;
+            if !programs.is_empty() {
+                return Err(ApplyRefused {
+                    reason: format!(
+                        "The repository's configuration names a merge program ({}), and an agent could have written it. Talaria does not run it, so it does not replay commits here. Nothing was applied.",
+                        programs.join(", ")
+                    ),
+                    manual: Some(plan.manual_command()),
+                });
+            }
+        }
+        let by_hand = |reason: String| ApplyRefused {
+            reason,
+            manual: Some(plan.manual_command()),
+        };
+        if let Some(operation) = unfinished_operation(repo).map_err(refuse)? {
+            return Err(by_hand(format!(
+                "{operation} is not finished in {}. Finish or abort it first. Nothing was applied.",
+                repo.display()
+            )));
+        }
+        match uncommitted(repo) {
+            Ok(0) => {}
+            Ok(count) => {
+                return Err(by_hand(format!(
+                    "{} has {count} uncommitted change{}. Commit or stash {} first. Nothing was applied.",
+                    repo.display(),
+                    if count == 1 { "" } else { "s" },
+                    if count == 1 { "it" } else { "them" },
+                )));
+            }
+            Err(error) => {
+                return Err(by_hand(format!(
+                    "Talaria cannot tell whether {} is clean: {error}. Nothing was applied.",
+                    repo.display()
+                )));
+            }
+        }
+        // Last, because it relies on the checkout being clean: every tracked file is then as
+        // committed, so anything else at a path the commits write is the person's own.
+        let blocked = Self::replayed(repo, &plan)
+            .and_then(|commits| incoming_paths(repo, &plan, &commits))
+            .and_then(|incoming| in_the_way(repo, &incoming));
+        match blocked {
+            Ok(None) => Ok(plan),
+            // No command to run by hand is given: run by hand, it would overwrite the file.
+            Ok(Some(path)) => Err(refuse(format!(
+                "{} has {path} on disk, which Git does not track there, and applying {branch} would write over it. Git overwrites an ignored file without a warning. Move it out of the way, then apply again. Nothing was applied.",
+                repo.display()
+            ))),
+            Err(error) => Err(refuse(format!(
+                "Talaria cannot tell whether applying would write over a file Git does not track in {}: {error}. Nothing was applied.",
+                repo.display()
+            ))),
+        }
+    }
+
+    /// The commits a cherry-pick of `plan` replays, by full id. A fast-forward replays none.
+    fn replayed(repo: &Path, plan: &ApplyPlan) -> Result<Vec<String>, String> {
+        if plan.mode == ApplyMode::FastForward {
+            return Ok(Vec::new());
+        }
+        let (not_target, not_base) = (
+            format!("^{}", plan.target_head),
+            format!("^{}", plan.source_base),
+        );
+        let listed = text(
+            repo,
+            &[
+                "rev-list".as_ref(),
+                plan.source_commit.as_ref(),
+                not_target.as_ref(),
+                not_base.as_ref(),
+                "--".as_ref(),
+            ],
+        )?;
+        Ok(listed.lines().map(str::to_owned).collect())
+    }
+
+    /// Apply a branch of this run to the checkout the run was started from, as `confirmed`
+    /// says: the plan the person was shown and agreed to.
+    ///
+    /// The plan is made again first and must come out the same, so a checkout or a branch that
+    /// changed after the plan was shown is refused. A fast-forward moves the checkout's branch
+    /// and makes no commit. Otherwise the branch's commits are replayed, and when one of them
+    /// does not apply the attempt is undone before this returns. Nothing is merged, rebased,
+    /// pushed, pruned or deleted, and no worktree of the run is touched.
+    pub fn apply_local_branch(&self, confirmed: &ApplyPlan) -> Result<Applied, ApplyRefused> {
+        let mut state = self.lock();
+        let repo = self.repo(&mut state).map_err(ApplyRefused::because)?;
+        let plan = self.plan_in(&repo, &confirmed.source_branch, &confirmed.source_commit)?;
+        if plan != *confirmed {
+            return Err(ApplyRefused::because(format!(
+                "{} changed since this was confirmed: it is {} at {} now. Nothing was applied.",
+                repo.display(),
+                plan.target_branch,
+                short(&plan.target_head)
+            )));
+        }
+        let env: Vec<(&str, &OsStr)> = APPLY_ENV
+            .iter()
+            .map(|(name, value)| (*name, OsStr::new(*value)))
+            .collect();
+        let refused = |reason: String| ApplyRefused {
+            reason,
+            manual: Some(plan.manual_command()),
+        };
+        let commits = Self::replayed(&repo, &plan).map_err(&refused)?;
+        // Looked at again here, as the last thing before Git is run.
+        let clear = unfinished_operation(&repo) == Ok(None);
+        // Only this checkout's own files change: a submodule's are left to the person. And a
+        // cherry-pick writes only the paths its commits name: it does not follow a renamed
+        // folder to move other files, which the check for files in the way did not look at.
+        let own_files: [&OsStr; 4] = [
+            "-c".as_ref(),
+            "submodule.recurse=false".as_ref(),
+            "-c".as_ref(),
+            "merge.directoryRenames=false".as_ref(),
+        ];
+        let output = match plan.mode {
+            // A worktree shares its repository's configuration, and `branch.<name>.mergeoptions`
+            // there is read before these options. `--squash` from it would stage the changes
+            // and leave the branch where it was, so it is turned off here.
+            ApplyMode::FastForward => run_with(
+                &repo,
+                &[
+                    own_files[0],
+                    own_files[1],
+                    own_files[2],
+                    own_files[3],
+                    "merge".as_ref(),
+                    "--ff-only".as_ref(),
+                    "--no-squash".as_ref(),
+                    plan.source_commit.as_ref(),
+                ],
+                &env,
+            ),
+            ApplyMode::CherryPick => {
+                let (not_target, not_base) = (
+                    format!("^{}", plan.target_head),
+                    format!("^{}", plan.source_base),
+                );
+                run_with(
+                    &repo,
+                    &[
+                        own_files[0],
+                        own_files[1],
+                        own_files[2],
+                        own_files[3],
+                        "cherry-pick".as_ref(),
+                        not_target.as_ref(),
+                        not_base.as_ref(),
+                        plan.source_commit.as_ref(),
+                    ],
+                    &env,
+                )
+            }
+        }
+        .map_err(&refused)?;
+        if !output.status.success() {
+            let conflict = String::from_utf8_lossy(&output.stdout)
+                .lines()
+                .map(str::trim)
+                .find(|line| line.starts_with("CONFLICT"))
+                .map(str::to_owned);
+            let why = match (plan.mode, conflict) {
+                (ApplyMode::FastForward, _) => format!(
+                    "Git would not fast-forward {}: {}.",
+                    plan.target_branch,
+                    complaint(&output)
+                ),
+                (ApplyMode::CherryPick, Some(conflict)) => format!(
+                    "{} does not apply cleanly onto {}: {conflict}.",
+                    plan.source_branch, plan.target_branch
+                ),
+                (ApplyMode::CherryPick, None) => format!(
+                    "Git could not replay {} onto {}: {}.",
+                    plan.source_branch,
+                    plan.target_branch,
+                    complaint(&output)
+                ),
+            };
+            // Undo only a cherry-pick this attempt started: nothing was under way when it
+            // began, and what stopped is replaying this plan's commits. When Git would not
+            // start, because the person has one of their own, theirs is left exactly as it is.
+            let ours = plan.mode == ApplyMode::CherryPick && clear && started_here(&repo, &commits);
+            if ours {
+                let _ = run_with(&repo, &["cherry-pick".as_ref(), "--abort".as_ref()], &env);
+            }
+            let as_it_was = head_of(&repo).as_deref() == Ok(plan.target_head.as_str())
+                && uncommitted(&repo) == Ok(0)
+                && unfinished_operation(&repo) == Ok(None);
+            return Err(refused(if as_it_was {
+                format!("{why} The checkout is as it was.")
+            } else if !ours && unfinished_operation(&repo).is_ok_and(|found| found.is_some()) {
+                format!(
+                    "{why} Another Git operation is under way in the checkout, and Talaria left it alone. Nothing was applied."
+                )
+            } else {
+                format!(
+                    "{why} Git could not undo the attempt: look at `git -C {} status` before anything else.",
+                    shell_word(&repo.to_string_lossy())
+                )
+            }));
+        }
+        let new_head = head_of(&repo).map_err(&refused)?;
+        Ok(Applied { plan, new_head })
     }
 
     /// Remove this run's worktrees, their branches and their provenance records.
@@ -2299,5 +3244,1138 @@ mod tests {
             "this run's entry is gone: {after}"
         );
         assert!(!f.has_branch(0) && !f.sidecar(0).exists());
+    }
+
+    /// A commit in `repo` that leaves `text` in the file `name`.
+    fn write_commit(repo: &Path, name: &str, text: &str) {
+        fs::write(repo.join(name), text).unwrap();
+        git(repo, &["add", "--", name]);
+        git(
+            repo,
+            &[
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.invalid",
+                "commit",
+                "-m",
+                name,
+            ],
+        );
+    }
+
+    /// Who commits in `repo`, for the commits an apply makes there.
+    fn identity(repo: &Path) {
+        git(repo, &["config", "user.name", "Test"]);
+        git(repo, &["config", "user.email", "test@example.invalid"]);
+    }
+
+    fn head(repo: &Path) -> String {
+        git(repo, &["rev-parse", "HEAD"])
+    }
+
+    fn tip(f: &Fixture, branch: &str) -> String {
+        git(&f.repo, &["rev-parse", &format!("refs/heads/{branch}")])
+    }
+
+    fn status(repo: &Path) -> String {
+        git(repo, &["status", "--porcelain", "--untracked-files=normal"])
+    }
+
+    /// The names of the operations Git has left unfinished in `repo`.
+    fn unfinished(repo: &Path) -> Vec<&'static str> {
+        IN_PROGRESS
+            .iter()
+            .map(|(name, _)| *name)
+            .filter(|name| {
+                let path = git(
+                    repo,
+                    &["rev-parse", "--path-format=absolute", "--git-path", name],
+                );
+                Path::new(&path).exists()
+            })
+            .collect()
+    }
+
+    fn work(commits: usize, files: usize, lines_added: usize, lines_removed: usize) -> BranchWork {
+        BranchWork {
+            commits,
+            files,
+            lines_added,
+            lines_removed,
+        }
+    }
+
+    #[test]
+    fn inspect_counts_the_commits_files_and_lines_a_branch_adds_to_its_base() {
+        let f = fixture();
+        let tree = f.tree(0);
+        let fresh = f.provider.inspect().unwrap().remove(0);
+        assert_eq!(fresh.base_commit, head(&f.repo));
+        assert_eq!(fresh.work, Some(work(0, 0, 0, 0)));
+        assert!(fresh.saved.is_empty());
+
+        write_commit(&tree, "one.txt", "a\nb\nc\n");
+        // `base.txt` held one line without a line end.
+        write_commit(&tree, "base.txt", "rewritten\n");
+        let report = f.provider.inspect().unwrap().remove(0);
+        assert_eq!(report.work, Some(work(2, 2, 4, 1)), "{report:?}");
+        assert_eq!(report.changed_files, 0);
+        assert_eq!(report.branch_tip, Some(head(&tree)));
+
+        // Work that is not committed is the folder's dirty state, never the branch's work.
+        fs::write(tree.join("loose.txt"), "x\n").unwrap();
+        fs::write(tree.join("one.txt"), "a\n").unwrap();
+        let dirty = f.provider.inspect().unwrap().remove(0);
+        assert_eq!(dirty.changed_files, 2);
+        assert_eq!(dirty.work, report.work);
+    }
+
+    #[test]
+    fn a_binary_file_counts_as_a_changed_file_with_no_lines() {
+        let f = fixture();
+        let tree = f.tree(0);
+        fs::write(tree.join("blob.bin"), [0_u8, 159, 146, 150, 0, 1]).unwrap();
+        git(&tree, &["add", "--", "blob.bin"]);
+        git(
+            &tree,
+            &[
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.invalid",
+                "commit",
+                "-m",
+                "blob",
+            ],
+        );
+        let report = f.provider.inspect().unwrap().remove(0);
+        assert_eq!(report.work, Some(work(1, 1, 0, 0)), "{report:?}");
+    }
+
+    #[test]
+    fn a_file_name_with_a_tab_or_a_line_end_is_one_changed_file() {
+        let f = fixture();
+        let tree = f.tree(0);
+        write_commit(&tree, "odd\tname\nhere.txt", "a\nb\n");
+        let report = f.provider.inspect().unwrap().remove(0);
+        assert_eq!(report.work, Some(work(1, 1, 2, 0)), "{report:?}");
+    }
+
+    #[test]
+    fn inspect_lists_the_branches_that_hold_saved_work_with_what_each_holds() {
+        let f = fixture();
+        let tree = f.tree(0);
+        let other = f.tree(1);
+        write_commit(&tree, "one.txt", "a\n");
+        fs::write(tree.join("loose.txt"), "x\ny\n").unwrap();
+        let name = format!("{}{SAVED_SUFFIX}", f.branch(0));
+        let first = save_uncommitted(&tree, &name, "saved").unwrap();
+        assert_eq!(first.branch.as_deref(), Some(name.as_str()));
+        fs::write(tree.join("loose.txt"), "x\ny\nz\n").unwrap();
+        let second = save_uncommitted(&tree, &name, "saved again").unwrap();
+        assert_eq!(second.branch, Some(format!("{name}-2")));
+
+        let rows = f.provider.inspect().unwrap();
+        let report = &rows[0];
+        // The worktree's own branch does not hold the saved commits.
+        assert_eq!(report.work, Some(work(1, 1, 1, 0)));
+        assert_eq!(report.changed_files, 1, "the folder is left as it was");
+        let saved: Vec<(&str, &str, Option<BranchWork>)> = report
+            .saved
+            .iter()
+            .map(|saved| {
+                (
+                    saved.branch.as_str(),
+                    saved.tip.as_str(),
+                    saved.work.clone(),
+                )
+            })
+            .collect();
+        let (one, two) = (tip(&f, &name), tip(&f, &format!("{name}-2")));
+        assert_eq!(
+            saved,
+            [
+                (name.as_str(), one.as_str(), Some(work(2, 2, 3, 0))),
+                (
+                    format!("{name}-2").as_str(),
+                    two.as_str(),
+                    Some(work(2, 2, 4, 0))
+                ),
+            ]
+        );
+        // Another worktree of the run has no saved work of its own.
+        assert_eq!(rows[1].path, other);
+        assert!(rows[1].saved.is_empty(), "{:?}", rows[1].saved);
+    }
+
+    #[test]
+    fn a_removed_folder_keeps_its_branchs_work_and_its_saved_branches() {
+        let f = fixture();
+        let tree = f.tree(0);
+        write_commit(&tree, "one.txt", "a\n");
+        fs::write(tree.join("loose.txt"), "x\n").unwrap();
+        let name = format!("{}{SAVED_SUFFIX}", f.branch(0));
+        save_uncommitted(&tree, &name, "saved").unwrap();
+        fs::remove_dir_all(&tree).unwrap();
+        let report = f.provider.inspect().unwrap().remove(0);
+        assert!(!report.folder_exists && report.branch_exists, "{report:?}");
+        assert_eq!(report.work, Some(work(1, 1, 1, 0)));
+        assert_eq!(report.changed_files, 0);
+        assert_eq!(report.saved.len(), 1);
+        assert_eq!(report.problem, None);
+    }
+
+    #[test]
+    fn a_switched_folder_is_reported_beside_the_recorded_branchs_own_work() {
+        let f = fixture();
+        let tree = f.tree(0);
+        write_commit(&tree, "one.txt", "a\n");
+        let recorded = head(&tree);
+        git(&tree, &["switch", "-c", "agent/own"]);
+        write_commit(&tree, "two.txt", "b\n");
+        let report = f.provider.inspect().unwrap().remove(0);
+        assert_eq!(report.folder_branch.as_deref(), Some("agent/own"));
+        assert_eq!(report.folder_head, Some(head(&tree)));
+        assert_eq!(report.branch_tip, Some(recorded));
+        assert_eq!(report.work, Some(work(1, 1, 1, 0)), "the recorded branch");
+    }
+
+    #[test]
+    fn a_runs_provider_is_made_from_its_launch_record() {
+        let f = fixture();
+        f.tree(0);
+        let missing = GitWorktrees::of_run(&f.run).err().unwrap();
+        assert!(missing.contains("launch.json"), "{missing}");
+        fs::write(
+            f.run.join("launch.json"),
+            serde_json::json!({"cwd": f.repo, "script": "ignored"}).to_string(),
+        )
+        .unwrap();
+        let provider = GitWorktrees::of_run(&f.run).unwrap();
+        assert_eq!(provider.source_root().unwrap(), f.repo);
+        let rows = provider.inspect().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].run_id, "run1");
+    }
+
+    #[test]
+    fn compare_gives_the_patch_between_two_commits_of_the_runs_branches() {
+        let f = fixture();
+        let (a, b) = (f.tree(0), f.tree(1));
+        write_commit(&a, "shared.txt", "from a\n");
+        write_commit(&b, "shared.txt", "from b\n");
+        let (tip_a, tip_b) = (tip(&f, &f.branch(0)), tip(&f, &f.branch(1)));
+        let patch = f.provider.compare(&tip_a, &tip_b).unwrap();
+        let text = String::from_utf8(patch.clone()).unwrap();
+        assert!(
+            text.contains("-from a") && text.contains("+from b"),
+            "{text}"
+        );
+
+        // The patch is bound to the two commits, so a branch that moves on changes nothing.
+        write_commit(&a, "later.txt", "x\n");
+        assert_eq!(f.provider.compare(&tip_a, &tip_b).unwrap(), patch);
+
+        // Only full commit ids are taken: never a name, an abbreviation or an option.
+        let branch = f.branch(0);
+        for bad in [
+            "main",
+            "HEAD",
+            branch.as_str(),
+            &tip_a[..12],
+            "--output=leak.txt",
+            "",
+        ] {
+            let refused = f.provider.compare(bad, &tip_b).unwrap_err();
+            assert!(refused.contains("full commit id"), "{bad}: {refused}");
+            assert!(f.provider.compare(&tip_b, bad).is_err(), "{bad}");
+        }
+        assert!(!f.repo.join("leak.txt").exists());
+
+        // A commit that is on none of this run's branches is refused.
+        commit(&f.repo, "main-only.txt");
+        let outside = head(&f.repo);
+        let refused = f.provider.compare(&outside, &tip_b).unwrap_err();
+        assert!(refused.contains("not on a branch of this run"), "{refused}");
+    }
+
+    #[test]
+    fn a_branch_ahead_of_the_checkout_is_applied_by_fast_forward() {
+        let f = fixture();
+        let tree = f.tree(0);
+        write_commit(&tree, "work.txt", "w\n");
+        let (before, source) = (head(&f.repo), tip(&f, &f.branch(0)));
+
+        let plan = f.provider.plan_apply(&f.branch(0), &source).unwrap();
+        assert_eq!(plan.source_branch, f.branch(0));
+        assert_eq!(plan.source_commit, source);
+        assert_eq!(plan.target_root, f.repo);
+        assert_eq!(plan.target_branch, "main");
+        assert_eq!(plan.target_head, before);
+        assert_eq!((plan.mode, plan.commits), (ApplyMode::FastForward, 1));
+        assert_eq!(
+            plan.manual_command(),
+            format!(
+                "git -C {} merge --ff-only {source}",
+                f.repo.to_string_lossy()
+            )
+        );
+        assert_eq!(head(&f.repo), before, "a plan changes nothing");
+
+        let applied = f.provider.apply_local_branch(&plan).unwrap();
+        assert_eq!(applied.new_head, source);
+        assert_eq!(head(&f.repo), source);
+        assert_eq!(git(&f.repo, &["branch", "--show-current"]), "main");
+        assert!(f.repo.join("work.txt").exists());
+        assert_eq!(status(&f.repo), "");
+        // The worktree, its branch and its record are all still there.
+        assert!(tree.exists() && f.has_branch(0) && f.sidecar(0).exists());
+        assert_eq!(tip(&f, &f.branch(0)), source);
+    }
+
+    #[test]
+    fn a_fast_forward_is_not_turned_into_a_squash_by_the_repositorys_merge_options() {
+        let f = fixture();
+        let tree = f.tree(0);
+        write_commit(&tree, "work.txt", "w\n");
+        let source = tip(&f, &f.branch(0));
+        // A worktree shares its repository's configuration, so an agent can write this.
+        git(
+            &tree,
+            &["config", "branch.main.mergeoptions", "--squash --no-ff"],
+        );
+
+        let plan = f.provider.plan_apply(&f.branch(0), &source).unwrap();
+        assert_eq!(plan.mode, ApplyMode::FastForward);
+        let applied = f.provider.apply_local_branch(&plan).unwrap();
+        assert_eq!(applied.new_head, source);
+        assert_eq!(
+            head(&f.repo),
+            source,
+            "the branch moved to the agent's commit"
+        );
+        assert_eq!(status(&f.repo), "", "nothing is left staged");
+        assert!(
+            !Path::new(&git(
+                &f.repo,
+                &[
+                    "rev-parse",
+                    "--path-format=absolute",
+                    "--git-path",
+                    "SQUASH_MSG"
+                ]
+            ))
+            .exists()
+        );
+    }
+
+    #[test]
+    fn a_branch_beside_the_checkouts_own_commits_is_applied_by_cherry_pick() {
+        let f = fixture();
+        identity(&f.repo);
+        let tree = f.tree(0);
+        write_commit(&tree, "work.txt", "w\n");
+        write_commit(&tree, "more.txt", "m\n");
+        commit(&f.repo, "main-only.txt");
+        let (before, source) = (head(&f.repo), tip(&f, &f.branch(0)));
+        let base = f.provider.inspect().unwrap()[0].base_commit.clone();
+
+        let plan = f.provider.plan_apply(&f.branch(0), &source).unwrap();
+        assert_eq!((plan.mode, plan.commits), (ApplyMode::CherryPick, 2));
+        assert_eq!(
+            plan.manual_command(),
+            format!(
+                "git -C {} cherry-pick ^{before} ^{base} {source}",
+                f.repo.to_string_lossy()
+            )
+        );
+        let applied = f.provider.apply_local_branch(&plan).unwrap();
+        assert_eq!(applied.new_head, head(&f.repo));
+        assert_ne!(
+            applied.new_head, source,
+            "the commits are replayed, not merged"
+        );
+        assert_eq!(
+            git(
+                &f.repo,
+                &["rev-list", "--count", &format!("{before}..HEAD")]
+            ),
+            "2"
+        );
+        assert_eq!(
+            git(&f.repo, &["rev-list", "--merges", "--count", "HEAD"]),
+            "0"
+        );
+        for name in ["work.txt", "more.txt", "main-only.txt"] {
+            assert!(f.repo.join(name).exists(), "{name}");
+        }
+        assert_eq!(status(&f.repo), "");
+        assert_eq!(unfinished(&f.repo), [""; 0]);
+        assert_eq!(
+            tip(&f, &f.branch(0)),
+            source,
+            "the source branch is not moved"
+        );
+    }
+
+    #[test]
+    fn a_checkout_behind_the_starting_commit_gains_only_the_branchs_own_commits() {
+        let f = fixture();
+        identity(&f.repo);
+        commit(&f.repo, "second.txt");
+        let tree = f.tree(0);
+        write_commit(&tree, "work.txt", "w\n");
+        let source = tip(&f, &f.branch(0));
+        // The person moves the checkout to a branch that lacks the run's starting commit. A
+        // fast-forward from there would bring `second.txt` along with the agent's work.
+        git(&f.repo, &["switch", "-c", "older", "HEAD~1"]);
+        let before = head(&f.repo);
+
+        let plan = f.provider.plan_apply(&f.branch(0), &source).unwrap();
+        assert_eq!((plan.mode, plan.commits), (ApplyMode::CherryPick, 1));
+        assert_eq!(plan.target_branch, "older");
+        f.provider.apply_local_branch(&plan).unwrap();
+        assert_eq!(
+            git(
+                &f.repo,
+                &["rev-list", "--count", &format!("{before}..HEAD")]
+            ),
+            "1"
+        );
+        assert!(f.repo.join("work.txt").exists());
+        assert!(!f.repo.join("second.txt").exists());
+        assert_eq!(status(&f.repo), "");
+    }
+
+    #[test]
+    fn a_dirty_checkout_is_refused_before_anything_changes() {
+        let f = fixture();
+        let tree = f.tree(0);
+        write_commit(&tree, "work.txt", "w\n");
+        let (before, source) = (head(&f.repo), tip(&f, &f.branch(0)));
+        let clean_plan = f.provider.plan_apply(&f.branch(0), &source).unwrap();
+
+        for (file, text, what) in [
+            ("base.txt", "edited by the operator", "a changed file"),
+            ("notes.txt", "untracked", "a new file"),
+        ] {
+            let kept = fs::read(f.repo.join(file)).ok();
+            fs::write(f.repo.join(file), text).unwrap();
+            let refused = f.provider.plan_apply(&f.branch(0), &source).unwrap_err();
+            assert!(
+                refused.reason.contains("1 uncommitted change"),
+                "{what}: {}",
+                refused.reason
+            );
+            assert_eq!(refused.manual, Some(clean_plan.manual_command()), "{what}");
+            // A plan made while the checkout was clean is checked again before it is used.
+            let late = f.provider.apply_local_branch(&clean_plan).unwrap_err();
+            assert!(
+                late.reason.contains("1 uncommitted change"),
+                "{}",
+                late.reason
+            );
+            assert_eq!(head(&f.repo), before, "{what}");
+            assert_eq!(fs::read_to_string(f.repo.join(file)).unwrap(), text);
+            assert!(!f.repo.join("work.txt").exists(), "{what}");
+            match kept {
+                Some(bytes) => fs::write(f.repo.join(file), bytes).unwrap(),
+                None => fs::remove_file(f.repo.join(file)).unwrap(),
+            }
+        }
+        assert_eq!(status(&f.repo), "");
+        assert!(f.provider.apply_local_branch(&clean_plan).is_ok());
+    }
+
+    #[test]
+    fn a_conflicting_branch_is_refused_and_leaves_no_cherry_pick_behind() {
+        let f = fixture();
+        identity(&f.repo);
+        let tree = f.tree(0);
+        write_commit(&tree, "fine.txt", "applies cleanly\n");
+        write_commit(&tree, "base.txt", "the agent's line\n");
+        write_commit(&f.repo, "base.txt", "the operator's line\n");
+        let (before, source) = (head(&f.repo), tip(&f, &f.branch(0)));
+
+        let plan = f.provider.plan_apply(&f.branch(0), &source).unwrap();
+        assert_eq!((plan.mode, plan.commits), (ApplyMode::CherryPick, 2));
+        let refused = f.provider.apply_local_branch(&plan).unwrap_err();
+        assert!(
+            refused.reason.contains("does not apply cleanly"),
+            "{}",
+            refused.reason
+        );
+        assert_eq!(refused.manual, Some(plan.manual_command()));
+        // The first commit applied before the second met the conflict; both are undone.
+        assert_eq!(head(&f.repo), before);
+        assert_eq!(status(&f.repo), "");
+        assert_eq!(unfinished(&f.repo), [""; 0]);
+        assert_eq!(
+            fs::read_to_string(f.repo.join("base.txt")).unwrap(),
+            "the operator's line\n"
+        );
+        assert!(!f.repo.join("fine.txt").exists());
+        assert_eq!(tip(&f, &f.branch(0)), source);
+    }
+
+    #[test]
+    fn apply_takes_only_this_runs_branches_at_the_commit_that_was_shown() {
+        let f = fixture();
+        let tree = f.tree(0);
+        write_commit(&tree, "work.txt", "w\n");
+        let (before, shown) = (head(&f.repo), tip(&f, &f.branch(0)));
+        let plan = f.provider.plan_apply(&f.branch(0), &shown).unwrap();
+
+        // The branch moves on after the plan was shown.
+        write_commit(&tree, "later.txt", "l\n");
+        for refused in [
+            f.provider.apply_local_branch(&plan).unwrap_err(),
+            f.provider.plan_apply(&f.branch(0), &shown).unwrap_err(),
+        ] {
+            assert!(refused.reason.contains("has moved"), "{}", refused.reason);
+            assert!(
+                refused.reason.contains(&tip(&f, &f.branch(0))[..12]),
+                "{}",
+                refused.reason
+            );
+        }
+        assert_eq!(head(&f.repo), before);
+
+        // Branches that are not this run's, and things that are not commit ids.
+        git(&f.repo, &["branch", "talaria/wf/other/x", &shown]);
+        git(&f.repo, &["branch", "side", &shown]);
+        let moved = tip(&f, &f.branch(0));
+        for (branch, commit) in [
+            ("main", before.as_str()),
+            ("side", shown.as_str()),
+            ("talaria/wf/other/x", shown.as_str()),
+            ("../main", shown.as_str()),
+            ("--force", shown.as_str()),
+            (f.branch(0).as_str(), "HEAD"),
+            (f.branch(0).as_str(), "--upload-pack=x"),
+            (f.branch(0).as_str(), &moved[..12]),
+        ] {
+            let refused = f.provider.plan_apply(branch, commit).unwrap_err();
+            assert_eq!(refused.manual, None, "{branch} {commit}");
+            assert_eq!(head(&f.repo), before, "{branch} {commit}");
+        }
+
+        // The checkout moves on after a plan was confirmed.
+        let plan = f.provider.plan_apply(&f.branch(0), &moved).unwrap();
+        commit(&f.repo, "main-only.txt");
+        let after = head(&f.repo);
+        let refused = f.provider.apply_local_branch(&plan).unwrap_err();
+        assert!(
+            refused.reason.contains("changed since"),
+            "{}",
+            refused.reason
+        );
+        assert_eq!(head(&f.repo), after);
+    }
+
+    #[test]
+    fn saved_work_is_applied_like_any_other_branch_of_the_run() {
+        let f = fixture();
+        let tree = f.tree(0);
+        fs::write(tree.join("loose.txt"), "saved\n").unwrap();
+        let name = format!("{}{SAVED_SUFFIX}", f.branch(0));
+        save_uncommitted(&tree, &name, "saved").unwrap();
+        let source = tip(&f, &name);
+        let plan = f.provider.plan_apply(&name, &source).unwrap();
+        assert_eq!(plan.mode, ApplyMode::FastForward);
+        f.provider.apply_local_branch(&plan).unwrap();
+        assert_eq!(head(&f.repo), source);
+        assert_eq!(
+            fs::read_to_string(f.repo.join("loose.txt")).unwrap(),
+            "saved\n"
+        );
+        // The folder still holds its own copy, uncommitted.
+        assert_eq!(status(&tree), "?? loose.txt");
+    }
+
+    #[test]
+    fn nothing_is_applied_to_a_checkout_with_no_branch_or_nothing_to_gain() {
+        let f = fixture();
+        let tree = f.tree(0);
+        let unchanged = tip(&f, &f.branch(0));
+        let refused = f.provider.plan_apply(&f.branch(0), &unchanged).unwrap_err();
+        assert!(
+            refused.reason.contains("already holds"),
+            "{}",
+            refused.reason
+        );
+        assert_eq!(refused.manual, None);
+
+        write_commit(&tree, "work.txt", "w\n");
+        let source = tip(&f, &f.branch(0));
+        git(&f.repo, &["checkout", "--detach"]);
+        let before = head(&f.repo);
+        let refused = f.provider.plan_apply(&f.branch(0), &source).unwrap_err();
+        assert!(refused.reason.contains("no branch"), "{}", refused.reason);
+        assert_eq!(head(&f.repo), before);
+    }
+
+    #[test]
+    fn an_unfinished_operation_in_the_checkout_refuses_an_apply() {
+        let f = fixture();
+        let tree = f.tree(0);
+        write_commit(&tree, "work.txt", "w\n");
+        let (before, source) = (head(&f.repo), tip(&f, &f.branch(0)));
+        // A bisect leaves the files as they are, so only its own record shows it.
+        git(&f.repo, &["bisect", "start"]);
+        assert_eq!(status(&f.repo), "");
+        let refused = f.provider.plan_apply(&f.branch(0), &source).unwrap_err();
+        assert!(
+            refused.reason.contains("a bisect is not finished"),
+            "{}",
+            refused.reason
+        );
+        assert_eq!(head(&f.repo), before);
+        git(&f.repo, &["bisect", "reset"]);
+        assert!(f.provider.plan_apply(&f.branch(0), &source).is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_repositorys_hooks_do_not_run_during_an_apply() {
+        use std::os::unix::fs::PermissionsExt;
+        let f = fixture();
+        identity(&f.repo);
+        let (first, second) = (f.tree(0), f.tree(1));
+        write_commit(&first, "work.txt", "w\n");
+        write_commit(&second, "more.txt", "m\n");
+        // Every worktree shares the repository's hooks folder, so an agent can write these.
+        let marker = f.run.join("hook-ran");
+        let hooks = PathBuf::from(git(
+            &f.repo,
+            &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+        ))
+        .join("hooks");
+        fs::create_dir_all(&hooks).unwrap();
+        for name in [
+            "pre-commit",
+            "pre-merge-commit",
+            "prepare-commit-msg",
+            "commit-msg",
+            "post-commit",
+            "post-merge",
+            "post-checkout",
+            "post-rewrite",
+            "reference-transaction",
+        ] {
+            let hook = hooks.join(name);
+            let script = format!("#!/bin/sh\ntouch '{}'\n", marker.to_string_lossy());
+            fs::write(&hook, script).unwrap();
+            fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+
+        let plan = f
+            .provider
+            .plan_apply(&f.branch(0), &tip(&f, &f.branch(0)))
+            .unwrap();
+        assert_eq!(plan.mode, ApplyMode::FastForward);
+        f.provider.apply_local_branch(&plan).unwrap();
+        // The checkout has moved, so the second branch is replayed onto it.
+        let plan = f
+            .provider
+            .plan_apply(&f.branch(1), &tip(&f, &f.branch(1)))
+            .unwrap();
+        assert_eq!(plan.mode, ApplyMode::CherryPick);
+        f.provider.apply_local_branch(&plan).unwrap();
+
+        assert!(f.repo.join("work.txt").exists() && f.repo.join("more.txt").exists());
+        assert!(!marker.exists(), "no hook may run");
+        // The hooks are real: git run the ordinary way in the same checkout runs one.
+        fs::write(f.repo.join("plain.txt"), "p\n").unwrap();
+        let plain = |args: &[&str]| {
+            std::process::Command::new("git")
+                .arg("-C")
+                .arg(&f.repo)
+                .args(args)
+                .output()
+                .unwrap()
+        };
+        plain(&["add", "--", "plain.txt"]);
+        plain(&["commit", "-m", "plain"]);
+        assert!(marker.exists(), "the fixture's hooks must be able to run");
+    }
+
+    /// Git run the ordinary way, for what a person does in their own checkout. It may fail.
+    fn by_hand(repo: &Path, args: &[&str]) -> std::process::Output {
+        std::process::Command::new("git")
+            .arg("-C")
+            .arg(repo)
+            .args([
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.invalid",
+                "-c",
+                "commit.gpgSign=false",
+            ])
+            .env("GIT_EDITOR", "true")
+            .args(args)
+            .output()
+            .unwrap()
+    }
+
+    /// Commit a file that an ignore rule covers, as an agent can with `git add -f`.
+    fn force_commit(repo: &Path, name: &str, text: &str) {
+        if let Some(parent) = repo.join(name).parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        fs::write(repo.join(name), text).unwrap();
+        git(repo, &["add", "-f", "--", name]);
+        git(
+            repo,
+            &[
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.invalid",
+                "commit",
+                "-m",
+                name,
+            ],
+        );
+    }
+
+    /// Ignore `patterns` in every worktree of the fixture's repository, committing nothing.
+    fn ignore(f: &Fixture, patterns: &str) {
+        let exclude = PathBuf::from(git(
+            &f.repo,
+            &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+        ))
+        .join("info")
+        .join("exclude");
+        fs::create_dir_all(exclude.parent().unwrap()).unwrap();
+        fs::write(exclude, patterns).unwrap();
+    }
+
+    /// Plan an apply of the fixture's worktree `occurrence` and, when it is offered, apply it.
+    fn plan_and_apply(f: &Fixture, occurrence: u32) -> Result<Applied, ApplyRefused> {
+        let branch = f.branch(occurrence);
+        f.provider
+            .plan_apply(&branch, &tip(f, &branch))
+            .and_then(|plan| f.provider.apply_local_branch(&plan))
+    }
+
+    #[test]
+    fn an_ignored_file_in_the_way_is_kept_when_a_later_commit_conflicts() {
+        let f = fixture();
+        identity(&f.repo);
+        ignore(&f, "*.tmp\n");
+        let tree = f.tree(0);
+        force_commit(&tree, "cache.tmp", "the agent's cache\n");
+        write_commit(&tree, "base.txt", "the agent's line\n");
+        write_commit(&f.repo, "base.txt", "the operator's line\n");
+        // The operator's own file. Git does not list it, so the checkout reads as clean.
+        let mine = b"mine\0and not to be lost\n";
+        fs::write(f.repo.join("cache.tmp"), mine).unwrap();
+        assert_eq!(status(&f.repo), "");
+        let before = head(&f.repo);
+
+        let refused = plan_and_apply(&f, 0).unwrap_err();
+        assert_eq!(
+            fs::read(f.repo.join("cache.tmp")).unwrap(),
+            mine,
+            "the ignored file is kept byte for byte"
+        );
+        assert!(refused.reason.contains("cache.tmp"), "{}", refused.reason);
+        assert!(
+            refused.reason.contains("Nothing was applied"),
+            "{}",
+            refused.reason
+        );
+        // Run by hand, the command would overwrite the file, so none is offered.
+        assert_eq!(refused.manual, None);
+        assert_eq!(head(&f.repo), before);
+        assert_eq!(status(&f.repo), "");
+        assert!(unfinished(&f.repo).is_empty());
+    }
+
+    #[test]
+    fn an_ignored_file_in_the_way_refuses_a_clean_fast_forward_and_a_clean_cherry_pick() {
+        for beside in [false, true] {
+            let f = fixture();
+            identity(&f.repo);
+            ignore(&f, "*.tmp\n");
+            let tree = f.tree(0);
+            write_commit(&tree, "work.txt", "w\n");
+            force_commit(&tree, "cache.tmp", "the agent's cache\n");
+            if beside {
+                write_commit(&f.repo, "main-only.txt", "m\n");
+            }
+            let mine = b"mine\n";
+            fs::write(f.repo.join("cache.tmp"), mine).unwrap();
+            let before = head(&f.repo);
+
+            let refused = plan_and_apply(&f, 0).unwrap_err();
+            assert_eq!(
+                fs::read(f.repo.join("cache.tmp")).unwrap(),
+                mine,
+                "cherry-pick {beside}: the ignored file is kept"
+            );
+            assert!(refused.reason.contains("cache.tmp"), "{}", refused.reason);
+            assert_eq!(head(&f.repo), before, "cherry-pick {beside}");
+            assert!(!f.repo.join("work.txt").exists(), "nothing was written");
+
+            // Moved out of the way, the same branch applies.
+            fs::rename(f.repo.join("cache.tmp"), f.run.join("kept.tmp")).unwrap();
+            let applied = plan_and_apply(&f, 0).unwrap();
+            assert_eq!(
+                applied.plan.mode,
+                if beside {
+                    ApplyMode::CherryPick
+                } else {
+                    ApplyMode::FastForward
+                }
+            );
+            assert_eq!(
+                fs::read_to_string(f.repo.join("cache.tmp")).unwrap(),
+                "the agent's cache\n"
+            );
+        }
+    }
+
+    #[test]
+    fn an_ignored_file_or_folder_where_a_path_is_needed_refuses_an_apply() {
+        // (what the agent commits, what the operator has, ignored, where the collision is)
+        let cases: [(&str, &str, &str, &str); 4] = [
+            // A file where the branch needs a folder.
+            ("build/out.txt", "build", "build\n", "build"),
+            // A folder, with a file in it, where the branch puts a file.
+            ("gen", "gen/local.bin", "gen\n", "gen"),
+            // A file inside a folder that is ignored whole.
+            (
+                "out/report.txt",
+                "out/report.txt",
+                "out/\n",
+                "out/report.txt",
+            ),
+            // A file put there and removed again by a later commit is still written on the way.
+            ("scratch.tmp", "scratch.tmp", "*.tmp\n", "scratch.tmp"),
+        ];
+        for (theirs, mine, pattern, named) in cases {
+            for beside in [false, true] {
+                let f = fixture();
+                identity(&f.repo);
+                ignore(&f, pattern);
+                let tree = f.tree(0);
+                force_commit(&tree, theirs, "theirs\n");
+                if theirs == "scratch.tmp" {
+                    git(&tree, &["rm", "-q", "--", theirs]);
+                    git(
+                        &tree,
+                        &[
+                            "-c",
+                            "user.name=Test",
+                            "-c",
+                            "user.email=test@example.invalid",
+                            "commit",
+                            "-m",
+                            "remove it again",
+                        ],
+                    );
+                    write_commit(&tree, "kept.txt", "k\n");
+                }
+                if beside {
+                    write_commit(&f.repo, "main-only.txt", "m\n");
+                }
+                let path = f.repo.join(mine);
+                fs::create_dir_all(path.parent().unwrap()).unwrap();
+                fs::write(&path, b"mine\n").unwrap();
+                assert_eq!(status(&f.repo), "", "{theirs}: git lists nothing");
+                let before = head(&f.repo);
+
+                // A branch that is fast-forwarded never writes the file it added and removed.
+                let passes = theirs == "scratch.tmp" && !beside;
+                match plan_and_apply(&f, 0) {
+                    Ok(_) if passes => {}
+                    Ok(applied) => panic!("{theirs} beside {beside}: applied {applied:?}"),
+                    Err(refused) => {
+                        assert!(!passes, "{}", refused.reason);
+                        assert!(
+                            refused.reason.contains(named),
+                            "{theirs} beside {beside}: {}",
+                            refused.reason
+                        );
+                        assert_eq!(head(&f.repo), before, "{theirs} beside {beside}");
+                    }
+                }
+                assert_eq!(
+                    fs::read(&path).unwrap(),
+                    b"mine\n",
+                    "{theirs} beside {beside}: the operator's file is kept"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_tracked_folder_that_becomes_a_file_applies_unless_it_holds_an_untracked_file() {
+        for (beside, local) in [(false, false), (true, false), (false, true), (true, true)] {
+            let f = fixture();
+            identity(&f.repo);
+            ignore(&f, "*.tmp\n");
+            let tree = f.tree(0);
+            force_commit(&tree, "pkg/a.txt", "a\n");
+            plan_and_apply(&f, 0).unwrap();
+            assert!(f.repo.join("pkg/a.txt").exists());
+            // The branch now replaces the folder with a file of the same name.
+            git(&tree, &["rm", "-q", "-r", "--", "pkg"]);
+            write_commit(&tree, "pkg", "a file now\n");
+            if beside {
+                write_commit(&f.repo, "main-only.txt", "m\n");
+            }
+            if local {
+                fs::write(f.repo.join("pkg/local.tmp"), "mine\n").unwrap();
+            }
+            assert_eq!(status(&f.repo), "");
+            let before = head(&f.repo);
+
+            let outcome = plan_and_apply(&f, 0);
+            if local {
+                let refused = outcome.unwrap_err();
+                assert!(refused.reason.contains("pkg"), "{}", refused.reason);
+                assert_eq!(
+                    fs::read_to_string(f.repo.join("pkg/local.tmp")).unwrap(),
+                    "mine\n",
+                    "beside {beside}"
+                );
+                assert_eq!(head(&f.repo), before);
+            } else {
+                outcome.unwrap_or_else(|refused| panic!("beside {beside}: {}", refused.reason));
+                assert_eq!(
+                    fs::read_to_string(f.repo.join("pkg")).unwrap(),
+                    "a file now\n"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn an_ignored_file_that_is_not_in_the_way_does_not_stop_an_apply() {
+        let f = fixture();
+        identity(&f.repo);
+        ignore(&f, "*.tmp\nlocal/\n");
+        let tree = f.tree(0);
+        write_commit(&tree, "work.txt", "w\n");
+        force_commit(&tree, "src/deep/new.txt", "n\n");
+        fs::write(f.repo.join("cache.tmp"), "mine\n").unwrap();
+        fs::create_dir_all(f.repo.join("local")).unwrap();
+        fs::write(f.repo.join("local/notes.txt"), "mine\n").unwrap();
+        fs::create_dir_all(f.repo.join("src")).unwrap();
+        fs::write(f.repo.join("src/build.tmp"), "mine\n").unwrap();
+
+        let applied = plan_and_apply(&f, 0).unwrap();
+        assert_eq!(applied.plan.mode, ApplyMode::FastForward);
+        assert!(f.repo.join("src/deep/new.txt").exists());
+        for kept in ["cache.tmp", "local/notes.txt", "src/build.tmp"] {
+            assert_eq!(fs::read_to_string(f.repo.join(kept)).unwrap(), "mine\n");
+        }
+    }
+
+    #[test]
+    fn a_file_git_was_told_to_leave_alone_is_not_overwritten() {
+        for flag in ["--assume-unchanged", "--skip-worktree"] {
+            for beside in [false, true] {
+                let f = fixture();
+                identity(&f.repo);
+                let tree = f.tree(0);
+                write_commit(&tree, "base.txt", "the agent's line\n");
+                if beside {
+                    write_commit(&f.repo, "main-only.txt", "m\n");
+                }
+                // Git no longer looks at the file, so the operator's edit does not show. Git
+                // itself refuses to write over such a file; this pins that it stays so.
+                git(&f.repo, &["update-index", flag, "--", "base.txt"]);
+                fs::write(f.repo.join("base.txt"), "the operator's edit\n").unwrap();
+                assert_eq!(status(&f.repo), "", "{flag}");
+                let before = head(&f.repo);
+
+                let outcome = plan_and_apply(&f, 0);
+                assert_eq!(
+                    fs::read_to_string(f.repo.join("base.txt")).unwrap(),
+                    "the operator's edit\n",
+                    "{flag} beside {beside}: {outcome:?}"
+                );
+                let refused = outcome.unwrap_err();
+                assert!(
+                    refused.reason.contains("The checkout is as it was"),
+                    "{flag} beside {beside}: {}",
+                    refused.reason
+                );
+                assert_eq!(head(&f.repo), before, "{flag} beside {beside}");
+                assert!(unfinished(&f.repo).is_empty(), "{flag} beside {beside}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_cherry_pick_sequence_the_operator_left_open_is_refused_and_left_alone() {
+        let f = fixture();
+        identity(&f.repo);
+        let tree = f.tree(0);
+        write_commit(&tree, "work.txt", "w\n");
+        // The operator picks two commits of their own. The first conflicts.
+        git(&f.repo, &["checkout", "-q", "-b", "side"]);
+        write_commit(&f.repo, "base.txt", "side\n");
+        write_commit(&f.repo, "second.txt", "s\n");
+        git(&f.repo, &["checkout", "-q", "main"]);
+        write_commit(&f.repo, "base.txt", "main\n");
+        assert!(
+            !by_hand(&f.repo, &["cherry-pick", "side~1", "side"])
+                .status
+                .success()
+        );
+        // They resolve it and commit by hand, which leaves the rest of the sequence waiting.
+        fs::write(f.repo.join("base.txt"), "resolved\n").unwrap();
+        assert!(
+            by_hand(&f.repo, &["add", "--", "base.txt"])
+                .status
+                .success()
+        );
+        assert!(
+            by_hand(&f.repo, &["commit", "-m", "resolved"])
+                .status
+                .success()
+        );
+        let sequencer = PathBuf::from(git(
+            &f.repo,
+            &[
+                "rev-parse",
+                "--path-format=absolute",
+                "--git-path",
+                "sequencer",
+            ],
+        ));
+        let todo = fs::read(sequencer.join("todo")).unwrap();
+        assert!(!todo.is_empty(), "one commit is still to be picked");
+        assert_eq!(status(&f.repo), "", "the checkout reads as clean");
+        assert!(unfinished(&f.repo).iter().all(|name| *name == "sequencer"));
+        let before = head(&f.repo);
+
+        let refused = plan_and_apply(&f, 0).unwrap_err();
+        assert_eq!(
+            fs::read(sequencer.join("todo")).ok(),
+            Some(todo),
+            "the operator's sequence is still there: {}",
+            refused.reason
+        );
+        assert!(refused.reason.contains("cherry-pick"), "{}", refused.reason);
+        assert!(
+            refused.reason.contains("Nothing was applied"),
+            "{}",
+            refused.reason
+        );
+        assert_eq!(head(&f.repo), before);
+        // The operator can still finish what they started.
+        assert!(
+            by_hand(&f.repo, &["cherry-pick", "--continue"])
+                .status
+                .success()
+        );
+        assert!(f.repo.join("second.txt").exists());
+    }
+
+    #[test]
+    fn only_a_cherry_pick_this_apply_started_is_undone() {
+        let f = fixture();
+        identity(&f.repo);
+        git(&f.repo, &["checkout", "-q", "-b", "side"]);
+        write_commit(&f.repo, "base.txt", "side\n");
+        let theirs = head(&f.repo);
+        git(&f.repo, &["checkout", "-q", "main"]);
+        write_commit(&f.repo, "base.txt", "main\n");
+        assert_eq!(picking(&f.repo), None);
+        // The operator's own pick stops on a conflict.
+        assert!(!by_hand(&f.repo, &["cherry-pick", "side"]).status.success());
+        assert_eq!(picking(&f.repo), Some(theirs.clone()));
+        let ours = "1".repeat(40);
+        assert!(!started_here(&f.repo, std::slice::from_ref(&ours)));
+        assert!(started_here(&f.repo, &[ours.clone(), theirs.clone()]));
+        assert!(
+            by_hand(&f.repo, &["cherry-pick", "--abort"])
+                .status
+                .success()
+        );
+        assert!(
+            !started_here(&f.repo, std::slice::from_ref(&ours)),
+            "nothing is under way"
+        );
+
+        // A sequence of several, with its first commit finished by hand: it has stopped on
+        // nothing, and what it still lists says whose it is.
+        git(&f.repo, &["checkout", "-q", "side"]);
+        write_commit(&f.repo, "second.txt", "s\n");
+        let second = head(&f.repo);
+        git(&f.repo, &["checkout", "-q", "main"]);
+        assert!(
+            !by_hand(&f.repo, &["cherry-pick", "side~1", "side"])
+                .status
+                .success()
+        );
+        fs::write(f.repo.join("base.txt"), "resolved\n").unwrap();
+        assert!(
+            by_hand(&f.repo, &["add", "--", "base.txt"])
+                .status
+                .success()
+        );
+        assert!(
+            by_hand(&f.repo, &["commit", "-m", "resolved"])
+                .status
+                .success()
+        );
+        assert_eq!(picking(&f.repo), None);
+        // Git keeps the commit it stopped on in the list until the sequence is continued.
+        assert_eq!(queued(&f.repo).map(|ids| ids.len()), Some(2));
+        assert!(!started_here(&f.repo, std::slice::from_ref(&ours)));
+        // Sharing one commit with the list is not enough: all of it has to be this apply's.
+        assert!(!started_here(&f.repo, &[ours.clone(), second.clone()]));
+        assert!(started_here(&f.repo, &[ours, theirs, second]));
+    }
+
+    #[test]
+    fn a_merge_program_the_repository_names_is_never_run() {
+        let f = fixture();
+        identity(&f.repo);
+        let tree = f.tree(0);
+        let marker = f.run.join("merge-program-ran");
+        // An agent can write both of these: the attribute in its branch and the program in the
+        // configuration every worktree of the repository shares.
+        write_commit(&tree, ".gitattributes", "* merge=planted\n");
+        write_commit(&tree, "base.txt", "the agent's line\n");
+        git(
+            &tree,
+            &[
+                "config",
+                "merge.planted.driver",
+                &format!("touch '{}'", marker.to_string_lossy()),
+            ],
+        );
+        write_commit(&f.repo, "base.txt", "the operator's line\n");
+        let (before, source) = (head(&f.repo), tip(&f, &f.branch(0)));
+
+        let refused = f.provider.plan_apply(&f.branch(0), &source).unwrap_err();
+        assert!(
+            refused.reason.contains("merge.planted.driver"),
+            "{}",
+            refused.reason
+        );
+        assert!(refused.manual.is_some());
+        assert!(!marker.exists(), "the program must not run");
+        assert_eq!(head(&f.repo), before);
+        assert_eq!(status(&f.repo), "");
+
+        // A fast-forward merges nothing, so it is still offered.
+        let g = fixture();
+        let tree = g.tree(0);
+        write_commit(&tree, "work.txt", "w\n");
+        git(&tree, &["config", "merge.planted.driver", "false"]);
+        let source = tip(&g, &g.branch(0));
+        let plan = g.provider.plan_apply(&g.branch(0), &source).unwrap();
+        assert_eq!(plan.mode, ApplyMode::FastForward);
     }
 }

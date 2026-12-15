@@ -238,18 +238,24 @@ pub(crate) async fn validated_worktree_root(
     if folder.parent() != Some(main.join(".worktrees").as_path()) {
         return None;
     }
+    linked_worktree_root(git, &main, folder).await
+}
+
+/// `folder` when Git reports it as a work tree root and as a linked worktree of `main`.
+/// Both paths are already canonical. Where the folder may sit is the caller's check.
+async fn linked_worktree_root(git: &GitRunner, main: &Path, folder: PathBuf) -> Option<PathBuf> {
     let toplevel = git_text(git, &folder, &["rev-parse", "--show-toplevel"]).await?;
     if std::fs::canonicalize(toplevel).ok()? != folder {
         return None;
     }
-    let main_git = git_text(git, &main, &["rev-parse", "--absolute-git-dir"]).await?;
+    let main_git = git_text(git, main, &["rev-parse", "--absolute-git-dir"]).await?;
     let tree_git = git_text(git, &folder, &["rev-parse", "--absolute-git-dir"]).await?;
     let main_git = std::fs::canonicalize(main_git).ok()?;
     let tree_git = std::fs::canonicalize(tree_git).ok()?;
     if !worktree_admin_matches(&main_git, &tree_git, &folder) {
         return None;
     }
-    let listing = git_stdout(git, &main, &["worktree", "list", "--porcelain"]).await?;
+    let listing = git_stdout(git, main, &["worktree", "list", "--porcelain"]).await?;
     listing
         .lines()
         .filter_map(|line| line.strip_prefix("worktree "))
@@ -375,6 +381,116 @@ pub async fn locate_folder(
         }
         refused @ Located::NotFound(_) => refused,
     }
+}
+
+/// The worktrees of one workflow run: the only folders a review opened from that run's
+/// results may show.
+///
+/// A run keeps its agents' worktrees as the direct children of `<run folder>/worktrees`.
+/// Registering a run does not add that folder, or the checkout the run was started from, to
+/// the folders any other review may open: the registration is used for one lookup and is
+/// never put into [`KnownRepos`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunWorktrees {
+    /// The canonical `<run folder>/worktrees`.
+    root: PathBuf,
+    /// The checkout the run was started from.
+    source: PathBuf,
+}
+
+impl RunWorktrees {
+    /// Register the worktrees folder of the run kept in `run_dir`, which was started from
+    /// the checkout `source`.
+    ///
+    /// Refused when the folder is missing, or when it resolves outside the run folder, which
+    /// is what a symbolic link put in its place does.
+    pub fn register(run_dir: &Path, source: &Path) -> Result<Self, String> {
+        let run = std::fs::canonicalize(run_dir).map_err(|_| {
+            format!(
+                "The run folder {} does not exist on this machine.",
+                run_dir.to_string_lossy()
+            )
+        })?;
+        let named = run.join("worktrees");
+        let root = std::fs::canonicalize(&named)
+            .map_err(|_| "This workflow run has no worktrees folder.".to_owned())?;
+        if root != named {
+            return Err(
+                "This workflow run's worktrees folder resolves outside the run folder, so nothing in it is opened."
+                    .to_owned(),
+            );
+        }
+        Ok(Self {
+            root,
+            source: source.to_path_buf(),
+        })
+    }
+
+    /// The registered folder, canonical.
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// The canonical path of `folder` when it is where this run keeps a worktree: a real
+    /// directory, not a symbolic link, that sits directly inside the registered folder once
+    /// every `..` and link on the way to it is resolved.
+    pub fn admit(&self, folder: &Path) -> Option<PathBuf> {
+        let meta = std::fs::symlink_metadata(folder).ok()?;
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            return None;
+        }
+        let canon = std::fs::canonicalize(folder).ok()?;
+        (canon.parent() == Some(self.root.as_path())).then_some(canon)
+    }
+}
+
+/// Open the review on one of a workflow run's worktrees.
+///
+/// The folder must be admitted by `run`, and Git must report it as a work tree root and as a
+/// linked worktree of the repository the run was started from. The target carries no session
+/// and no worktree record, so every later read and write of the review checks again that the
+/// folder is still that checkout.
+pub async fn locate_run_worktree(
+    git: &GitRunner,
+    run: &RunWorktrees,
+    folder: &Path,
+    title: String,
+) -> Located {
+    let refused = || {
+        Located::NotFound(format!(
+            "{} is not a worktree of this workflow run.",
+            folder.to_string_lossy()
+        ))
+    };
+    let Some(canon) = run.admit(folder) else {
+        return refused();
+    };
+    let Ok(source_main) = main_root_of(git, &run.source).await else {
+        return Located::NotFound(format!(
+            "The checkout this workflow run was started from, {}, is not a git repository any more.",
+            run.source.to_string_lossy()
+        ));
+    };
+    let Ok(main_root) = std::fs::canonicalize(source_main) else {
+        return refused();
+    };
+    let Some(validated) = linked_worktree_root(git, &main_root, canon).await else {
+        return refused();
+    };
+    let title = if title.is_empty() {
+        validated
+            .file_name()
+            .map_or_else(String::new, |name| name.to_string_lossy().into_owned())
+    } else {
+        title
+    };
+    Located::Found(ReviewTarget {
+        folder: validated,
+        main_root,
+        session: None,
+        record: None,
+        title,
+    })
 }
 
 /// Folders this Talaria may review.

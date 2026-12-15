@@ -2516,6 +2516,7 @@ impl<W: io::Write> TuiScreen<W> {
             || view.fleet.is_some()
             || view.workflow_picker.is_some()
             || view.workflow_progress.is_some()
+            || view.workflow_results.is_some()
             || view.pager_open
             || view.rewind.is_some()
             || self.selector_takes_keys(view)
@@ -3727,7 +3728,12 @@ impl<W: io::Write> TuiScreen<W> {
             _ if view.fleet.is_some() => "fleet",
             _ if view.pager_open => "transcript",
             _ if view.rewind.is_some() => "rewind",
-            _ if view.workflow_picker.is_some() || view.workflow_progress.is_some() => "workflow",
+            _ if view.workflow_picker.is_some()
+                || view.workflow_progress.is_some()
+                || view.workflow_results.is_some() =>
+            {
+                "workflow"
+            }
             _ if self.overlay != Overlay::Live => self.overlay.flight_name(),
             _ if Self::menu_takes_keys(view) => "menu",
             _ if view.layout.panel == talaria_core::layout::PanelVisibility::OverlayOpen => {
@@ -3986,6 +3992,7 @@ impl<W: io::Write> TuiScreen<W> {
             || view.kanban.is_some()
             || view.workflow_picker.is_some()
             || view.workflow_progress.is_some()
+            || view.workflow_results.is_some()
             || view.configure.is_some()
             || view.connectors.is_some()
             || view.memory.is_some()
@@ -4472,7 +4479,25 @@ impl<W: io::Write> TuiScreen<W> {
                 if let Some(fleet) = view.fleet {
                     return self.fleet_key(Key::from(raw), fleet, view, now);
                 }
+                // The results of a run have every key while they are open. Their review is
+                // routed above, with every other review.
+                if let Some(results) = view.workflow_results {
+                    return talaria_tui::workflow_results::route_key(
+                        Key::from(raw),
+                        results,
+                        self.terminal.screen_area(),
+                    )
+                    .map(UserAction::WorkflowResults)
+                    .into_iter()
+                    .collect();
+                }
                 if view.workflow_picker.is_some() {
+                    if talaria_tui::workflow_view::opens_results(&self.keymap, Key::from(raw), None)
+                    {
+                        return vec![UserAction::WorkflowResults(
+                            talaria_app::app::ResultsKey::Open,
+                        )];
+                    }
                     return talaria_tui::workflow_view::picker_key_input(
                         &self.keymap,
                         Key::from(raw),
@@ -4482,6 +4507,15 @@ impl<W: io::Write> TuiScreen<W> {
                     .collect();
                 }
                 if let Some(progress) = view.workflow_progress {
+                    if talaria_tui::workflow_view::opens_results(
+                        &self.keymap,
+                        Key::from(raw),
+                        Some(progress),
+                    ) {
+                        return vec![UserAction::WorkflowResults(
+                            talaria_app::app::ResultsKey::Open,
+                        )];
+                    }
                     return talaria_tui::workflow_view::key_input(
                         &self.keymap,
                         Key::from(raw),
@@ -5048,6 +5082,9 @@ impl<W: io::Write> TuiScreen<W> {
                         now,
                     );
                 }
+                if view.workflow_results.is_some() {
+                    return vec![];
+                }
                 if let Some(progress) = view.workflow_progress {
                     if progress.steer_input.is_some() {
                         return text
@@ -5422,6 +5459,27 @@ impl<W: io::Write> TuiScreen<W> {
                 _ => None,
             };
             return action.into_iter().collect();
+        }
+        if self.overlay == Overlay::WorkflowProgress && view.workflow_results.is_some() {
+            use talaria_app::app::ResultsKey;
+            // The review of a worktree and a card that asks take no pointer input.
+            if view.review.is_some() || view.workflow_results.is_some_and(|r| r.apply.is_some()) {
+                return Vec::new();
+            }
+            let key = match mouse.kind {
+                MouseEventKind::ScrollUp => Some(ResultsKey::Up),
+                MouseEventKind::ScrollDown => Some(ResultsKey::Down),
+                _ => None,
+            };
+            // The wheel moves what the arrow keys move: a row of the list, or of the diff
+            // as it is wrapped in this window.
+            let routed = view.workflow_results.zip(key).and_then(|(results, key)| {
+                talaria_tui::workflow_results::route(key, results, self.terminal.screen_area())
+            });
+            return routed
+                .map(UserAction::WorkflowResults)
+                .into_iter()
+                .collect();
         }
         if self.overlay == Overlay::WorkflowProgress {
             let progress = view.workflow_progress;
@@ -6387,6 +6445,44 @@ impl<W: io::Write> Screen for TuiScreen<W> {
             return;
         }
         self.close_overlay(Overlay::HivecodePlan);
+        // The results of a run draw over the run list or the run view they were opened from,
+        // and the review of one of the run's worktrees draws over the results.
+        if let Some(results) = view.workflow_results {
+            self.open_overlay(Overlay::WorkflowProgress);
+            let diff = &self.tool_theme;
+            if let Some(review) = &view.review {
+                let _ = self.terminal.draw_overlay(|area, buf| {
+                    draw_review_themed(review, diff, area, buf, &self.theme.views);
+                    self.theme.views.finish(
+                        area,
+                        buf,
+                        talaria_tui::theme::surfaces::tokens::DIALOG_BACKGROUND,
+                        true,
+                    );
+                });
+                return;
+            }
+            let theme = self.theme.views.workflow_theme();
+            let _ = self
+                .terminal
+                .draw_navigation_overlay(view.layout.mouse, |area, buf| {
+                    talaria_tui::workflow_results::ResultsView::render_themed(
+                        area,
+                        buf,
+                        results,
+                        &theme,
+                        diff,
+                        &self.theme.views,
+                    );
+                    self.theme.views.finish(
+                        area,
+                        buf,
+                        talaria_tui::theme::surfaces::tokens::LIST_BACKGROUND,
+                        true,
+                    )
+                });
+            return;
+        }
         if let Some(picker) = view.workflow_picker {
             self.open_overlay(Overlay::WorkflowProgress);
             let theme = self.theme.views.workflow_theme();
@@ -12014,18 +12110,188 @@ mod tests {
             KeyCode::PageDown,
         );
         let _ = key_sheet_press(&mut screen, &state, plain(KeyCode::Esc), now);
-        assert!(key_sheet_rows(&screen)[0].ends_with(" 1/419"));
+        assert!(key_sheet_rows(&screen)[0].ends_with(" 1/420"));
         assert!(key_sheet_press(&mut screen, &state, plain(KeyCode::PageDown), now).is_empty());
         assert!(screen.overlay == super::Overlay::FocusHelp);
         let header = key_sheet_rows(&screen)[0].clone();
         assert!(
-            !header.ends_with(" 1/419") && header.ends_with("/419"),
+            !header.ends_with(" 1/420") && header.ends_with("/420"),
             "PageDown moved the selection: {header:?}"
         );
         // A help key the sheet has no use for of its own still closes it.
         assert!(key_sheet_press(&mut screen, &state, plain(KeyCode::F(3)), now).is_empty());
         assert!(screen.overlay == super::Overlay::Live);
         assert!(screen.key_sheet.is_none());
+    }
+
+    #[test]
+    fn the_results_key_opens_a_runs_results_and_the_open_screen_takes_every_key() {
+        use talaria_app::app::{ResultsKey, Screen, WorkflowResults};
+        use talaria_workflow::progress::RunProgress;
+        use talaria_workflow::progress::live::ProgressState;
+        let state = opened_fixture(|snapshot| snapshot["running"] = json!(false));
+        let home = tempfile::tempdir().unwrap();
+        let mut screen = test_screen(Vec::new(), &home, KeyMap::defaults());
+        let now = Instant::now();
+        let key = |code| {
+            super::ScreenInput::Terminal(crossterm::event::Event::Key(KeyEvent::new(
+                code,
+                KeyModifiers::NONE,
+            )))
+        };
+        let progress = ProgressState::new(RunProgress::empty("sample".to_owned()));
+        let picker = talaria_workflow::runner::ProgressPicker::load(home.path());
+        let results = WorkflowResults::open(std::path::PathBuf::from("/runs/run-1"));
+
+        // In the run view and in the run list, L asks for the results. The view keeps its keys.
+        let mut view = state.view();
+        view.workflow_progress = Some(&progress);
+        assert!(matches!(
+            screen.input(key(KeyCode::Char('l')), &view, now)[..],
+            [UserAction::WorkflowResults(ResultsKey::Open)]
+        ));
+        assert!(matches!(
+            screen.input(key(KeyCode::Down), &view, now)[..],
+            [UserAction::Workflow(_)]
+        ));
+        view.workflow_progress = None;
+        view.workflow_picker = Some(&picker);
+        assert!(matches!(
+            screen.input(key(KeyCode::Char('l')), &view, now)[..],
+            [UserAction::WorkflowResults(ResultsKey::Open)]
+        ));
+
+        // Open, the results take every key, over the list or the view they were opened from.
+        view.workflow_results = Some(&results);
+        for under in [false, true] {
+            view.workflow_progress = under.then_some(&progress);
+            view.workflow_picker = (!under).then_some(&picker);
+            assert!(matches!(
+                screen.input(key(KeyCode::Char('a')), &view, now)[..],
+                [UserAction::WorkflowResults(ResultsKey::Apply)]
+            ));
+            assert!(matches!(
+                screen.input(key(KeyCode::Esc), &view, now)[..],
+                [UserAction::WorkflowResults(ResultsKey::Close)]
+            ));
+            // L and the view's own keys mean nothing on the list of branches.
+            assert!(screen.input(key(KeyCode::Char('l')), &view, now).is_empty());
+            assert!(screen.input(key(KeyCode::Char('p')), &view, now).is_empty());
+            assert!(
+                screen
+                    .input(
+                        super::ScreenInput::Terminal(crossterm::event::Event::Paste("y".into())),
+                        &view,
+                        now
+                    )
+                    .is_empty()
+            );
+        }
+        screen.draw(&view);
+        assert!(screen.overlay == super::Overlay::WorkflowProgress);
+        let rows = key_sheet_rows(&screen).join("\n");
+        assert!(
+            rows.contains("Workflow results") && rows.contains("run-1"),
+            "{rows}"
+        );
+    }
+
+    #[test]
+    fn a_diff_in_the_results_scrolls_by_drawn_rows_from_the_keys_and_the_wheel() {
+        use crossterm::event::{MouseEvent, MouseEventKind};
+        use talaria_app::app::{
+            ResultsDiff, ResultsKey, ResultsOutcome, ResultsRow, Screen, WorkflowResults,
+        };
+        use talaria_workflow::progress::RunProgress;
+        use talaria_workflow::progress::live::ProgressState;
+        let state = opened_fixture(|snapshot| snapshot["running"] = json!(false));
+        let home = tempfile::tempdir().unwrap();
+        let mut screen = test_screen(Vec::new(), &home, KeyMap::defaults());
+        let now = Instant::now();
+        let run = std::path::PathBuf::from("/runs/run-1");
+        let commit = |digit: char| digit.to_string().repeat(40);
+        let row = |digit: char| ResultsRow {
+            saved: false,
+            agent: None,
+            call: format!("{digit}-0"),
+            branch: format!("talaria/wf/run-1/{digit}-0"),
+            tip: Some(commit(digit)),
+            work: None,
+            folder: run.join("worktrees").join(format!("{digit}-0")),
+            folder_exists: true,
+            changed_files: 0,
+            folder_branch: None,
+            folder_head: None,
+            problem: None,
+        };
+        // Two rows compared: one line far wider than the window, then a second line.
+        let mut results = WorkflowResults::open(run.clone());
+        let _ = results.settle(ResultsOutcome::Loaded {
+            run_dir: run.clone(),
+            result: Ok((std::path::PathBuf::from("/repo"), vec![row('a'), row('b')])),
+        });
+        for key in [
+            ResultsKey::Mark,
+            ResultsKey::Down,
+            ResultsKey::Mark,
+            ResultsKey::Compare,
+        ] {
+            let _ = results.key(key);
+        }
+        let patch = format!(
+            "diff --git a/big.txt b/big.txt\nnew file mode 100644\n--- /dev/null\n+++ b/big.txt\n@@ -0,0 +1,2 @@\n+{}\n+second\n",
+            "x".repeat(4000)
+        );
+        let _ = results.settle(ResultsOutcome::Compared {
+            run_dir: run,
+            from: commit('a'),
+            to: commit('b'),
+            result: Ok(ResultsDiff {
+                model: talaria_core::diff::parse_diff(&patch),
+                cut: 0,
+            }),
+        });
+        assert!(results.compare.as_ref().is_some_and(|c| c.diff.is_some()));
+
+        let progress = ProgressState::new(RunProgress::empty("sample".to_owned()));
+        let layout = talaria_core::layout::LayoutState {
+            mouse: true,
+            ..*state.view().layout
+        };
+        let mut view = state.view();
+        view.workflow_progress = Some(&progress);
+        view.workflow_results = Some(&results);
+        view.layout = &layout;
+        screen.draw(&view);
+        assert!(screen.overlay == super::Overlay::WorkflowProgress);
+
+        // A page is counted in rows as they are drawn: more than the file's two lines.
+        let key = super::ScreenInput::Terminal(crossterm::event::Event::Key(KeyEvent::new(
+            KeyCode::PageDown,
+            KeyModifiers::NONE,
+        )));
+        let paged = screen.input(key, &view, now);
+        let [UserAction::WorkflowResults(ResultsKey::Scroll(to))] = paged[..] else {
+            panic!("Page Down asks for a row to scroll to");
+        };
+        assert!(to > 2, "{to}");
+        // The wheel moves one drawn row, the way the arrow keys do.
+        let wheel = |kind| {
+            super::ScreenInput::Terminal(crossterm::event::Event::Mouse(MouseEvent {
+                kind,
+                column: 1,
+                row: 1,
+                modifiers: KeyModifiers::NONE,
+            }))
+        };
+        assert!(matches!(
+            screen.input(wheel(MouseEventKind::ScrollDown), &view, now)[..],
+            [UserAction::WorkflowResults(ResultsKey::Scroll(1))]
+        ));
+        assert!(matches!(
+            screen.input(wheel(MouseEventKind::ScrollUp), &view, now)[..],
+            [UserAction::WorkflowResults(ResultsKey::Scroll(0))]
+        ));
     }
 
     #[test]
