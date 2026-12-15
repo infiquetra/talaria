@@ -1,0 +1,30 @@
+Keys  Filter: type to filter                                                                                       1/418
+Composer
+> Submit the draft.                                        Enter                           submit
+  Bookmark and keep the local flight. Use /mark [note] t…  Alt+M                           flight_mark
+  Insert a newline.                                        Shift+Enter, Alt+Enter, Ctrl+J  newline
+  Interrupt the running turn. Press it twice within two …  Esc                             interrupt
+  In the composer, clear the draft, interrupt, or exit o…  Ctrl+C                          cancel
+  Edit the draft in an external editor.                    Ctrl+G, Alt+G                   open_editor
+  Search saved prompt history.                             Ctrl+R                          history_search
+  Suspend Talaria to the shell.                            Ctrl+Z                          suspend
+  Attach an image from the clipboard.                      Ctrl+V, Alt+V                   attach_clipboard_image
+  Open or close the transcript pager, where reasoning sh…  Ctrl+O                          transcript_open
+  Show or hide the task checklist.                         Ctrl+T                          toggle_tasks
+  Open the key sheet: every action with its current key,…  F3                              focus_help
+  Toggle the work panel, or reopen its dismissed overlay.  Alt+D                           layout_panel
+  Toggle and focus the menu bar.                           Alt+I                           toggle_menu_bar
+  Toggle this session’s approval bypass.                   Shift+Tab                       approvals_toggle
+  Select the newest queued prompt.                         Alt+Up                          queue_select
+  Stop the current turn and send the draft immediately.    Ctrl+Enter                      composer_send_now
+  Steer the active turn with the draft.                    Alt+K                           composer_steer
+  Open the session picker.                                 unbound                         session_picker_open
+  List live sessions and keep the current draft.           Alt+L                           fleet_view_open
+  Open the subagent panel.                                 Alt+S                           agents_panel
+  Open the latest workflow run this window saw start aft…  Alt+W                           workflow_view
+  Start with the oldest waiting background request.        Alt+A                           attention_next
+  Start or stop push-to-talk; in fleet view, record for …  Alt+R                           voice_record
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+submit · Enter · Submit the draft.
+
+Esc close   ↑/↓ move   PgUp/PgDn page   Type to filter

@@ -2,9 +2,21 @@
 
 These are the built-in bindings. Configure them in [configuration](configuration.md); contexts keep the same key available for different actions.
 
-Press **F3** for the keys available in the composer, a prompt card, the message queue,
-Vim editing, or a model confirmation. Press **Esc** to return to the same focus. To
-change the help key, set `focus_help` in the keymap.
+Press **F3** in the conversation to open the key sheet: every action below with the key it
+has now, read from your key map, so a rebound action shows its new key and an action with no
+key says `unbound`. What has the keyboard comes first: the composer's keys, or the help for a
+prompt card, the message queue, Vim editing or a model confirmation, followed by the keys of
+the composer (of the queue, for a queued message). The other sections follow in the order of
+this page, and the last one lists Talaria's own slash commands.
+
+In the sheet, type to filter by what a key does, by a key such as `alt+w`, or by a
+configuration name. Backspace edits the filter. Up, Down, PageUp, PageDown, Home and End move
+the selection, and the row under the list shows the selected action in full. Esc clears the
+filter, and Esc with an empty filter closes the sheet and returns to the same focus; F3 closes
+it too. While the sheet is open it takes every key, so nothing reaches a prompt card or the
+draft; Ctrl+C still interrupts the turn and Ctrl+Z still suspends Talaria, as they do from
+every overlay. The sheet shows bindings and does not change them. To change the help key, set
+`focus_help` in the keymap.
 
 ## Workflow progress keys
 
@@ -56,8 +68,28 @@ change the help key, set `focus_help` in the keymap.
 | Submit | Enter | Submit the draft. | `submit` |
 | Mark flight | Alt+M | Bookmark and keep the local flight. Use `/mark [note]` to include a note. | `flight_mark` |
 | Newline | Shift+Enter, Alt+Enter, Ctrl+J | Insert a newline. | `newline` |
-| Interrupt | Esc | Interrupt the running turn. Press it twice within two seconds: the first press only asks for confirmation, and the turn is interrupted a moment (110 ms) after the second press if no further press follows, so holding the key does not interrupt (a hold that starts within two seconds of a tap counts as that tap's second press). Ctrl+C interrupts on one press. | `interrupt` |
+| Interrupt | Esc | Interrupt the running turn. Press it twice within two seconds; Cancel interrupts on one press. | `interrupt` |
 | Cancel | Ctrl+C | In the composer, clear the draft, interrupt, or exit on a second press. In an overlay, interrupt the foreground turn and keep the current field open. | `cancel` |
+| Open editor | Ctrl+G, Alt+G | Edit the draft in an external editor. | `open_editor` |
+| History search | Ctrl+R | Search saved prompt history. | `history_search` |
+| Suspend | Ctrl+Z | Suspend Talaria to the shell. | `suspend` |
+| Attach clipboard image | Ctrl+V, Alt+V | Attach an image from the clipboard. | `attach_clipboard_image` |
+| Transcript open | Ctrl+O | Open or close the transcript pager, where reasoning shows in full. | `transcript_open` |
+| Toggle tasks | Ctrl+T | Show or hide the task checklist. | `toggle_tasks` |
+| Focus help | F3 | Open the key sheet: every action with its current key, searchable by typing. Esc returns to the same focus. | `focus_help` |
+| Layout panel | Alt+D | Toggle the work panel, or reopen its dismissed overlay. | `layout_panel` |
+| Toggle menu bar | Alt+I | Toggle and focus the menu bar. | `toggle_menu_bar` |
+| Approvals toggle | Shift+Tab | Toggle this session’s approval bypass. | `approvals_toggle` |
+| Queue select | Alt+Up | Select the newest queued prompt. | `queue_select` |
+| Composer send now | Ctrl+Enter | Stop the current turn and send the draft immediately. | `composer_send_now` |
+| Composer steer | Alt+K | Steer the active turn with the draft. | `composer_steer` |
+| Session picker open | none | Open the session picker. | `session_picker_open` |
+| Fleet view open | Alt+L | List live sessions and keep the current draft. | `fleet_view_open` |
+| Agents panel | Alt+S | Open the subagent panel. | `agents_panel` |
+| Workflow view | Alt+W | Open the latest workflow run this window saw start after a Hivecode-routed prompt in the foreground session, or the run list when it saw none. | `workflow_view` |
+| Attention next | Alt+A | Start with the oldest waiting background request. | `attention_next` |
+| Voice record | Alt+R | Start or stop push-to-talk; in fleet view, record for the selected row and press Enter to send. | `voice_record` |
+| Toggle Vim editing | none | Turn Vim editing on or off in the composer. | `toggle_vim` |
 | Move left | Left | Move the caret left. | `move_left` |
 | Move right | Right | Move the caret right. | `move_right` |
 | Move up | Up | Move the caret up. On the first row, recall an older prompt. | `move_up` |
@@ -74,26 +106,10 @@ change the help key, set `focus_help` in the keymap.
 | Kill to line end | Ctrl+K | Cut to the end of the line. | `kill_to_line_end` |
 | Kill to line start | Ctrl+U | Cut to the start of the line. | `kill_to_line_start` |
 | Yank | Ctrl+Y | Insert the last cut text. | `yank` |
-| Open editor | Ctrl+G, Alt+G | Edit the draft in an external editor. | `open_editor` |
-| History search | Ctrl+R | Search saved prompt history. | `history_search` |
-| Suspend | Ctrl+Z | Suspend Talaria to the shell. | `suspend` |
-| Attach clipboard image | Ctrl+V, Alt+V | Attach an image from the clipboard. | `attach_clipboard_image` |
-| Transcript open | Ctrl+O | Open or close the transcript pager, where reasoning shows in full. | `transcript_open` |
-| Toggle tasks | Ctrl+T | Show or hide the task checklist. | `toggle_tasks` |
-| Focus help | F3 | Show the keys for the current conversation focus. Esc returns to it. | `focus_help` |
-| Layout panel | Alt+D | Toggle the work panel, or reopen its dismissed overlay. | `layout_panel` |
-| Toggle menu bar | Alt+I | Toggle and focus the menu bar. | `toggle_menu_bar` |
-| Approvals toggle | Shift+Tab | Toggle this session’s approval bypass. | `approvals_toggle` |
-| Queue select | Alt+Up | Select the newest queued prompt. | `queue_select` |
-| Composer send now | Ctrl+Enter | Stop the current turn and send the draft immediately. | `composer_send_now` |
-| Composer steer | Alt+K | Steer the active turn with the draft. | `composer_steer` |
-| Session picker open | none | Open the session picker. | `session_picker_open` |
-| Fleet view open | Alt+L | List live sessions and keep the current draft. | `fleet_view_open` |
-| Agents panel | Alt+S | Open the subagent panel. | `agents_panel` |
-| Workflow view | Alt+W | Open the latest workflow run this window saw start after a Hivecode-routed prompt in the foreground session, or the run list when it saw none. | `workflow_view` |
-| Attention next | Alt+A | Start with the oldest waiting background request. | `attention_next` |
-| Voice record | Alt+R | Start or stop push-to-talk; in fleet view, record for the selected row and press Enter to send. | `voice_record` |
-| Toggle Vim editing | none | Turn Vim editing on or off in the composer. | `toggle_vim` |
+
+Interrupt takes two presses within two seconds: the first press only asks for confirmation, and the turn is interrupted a moment (110 ms) after the second press if no further press follows, so holding the key does not interrupt (a hold that starts within two seconds of a tap counts as that tap's second press). Cancel (Ctrl+C) interrupts on one press.
+
+The keys that move the caret and delete text come last in the table, as they do in the key sheet.
 
 When the terminal confirms both Kitty keyboard disambiguation (`CSI u`) and bracketed paste at startup, fast typing and immediate `Enter` bypass the legacy paste-burst fallback by default (`[terminal] paste_burst = "auto"`). See [configuration](configuration.md#terminal) to force the heuristic on (`"always"`) or off (`"off"`).
 
@@ -128,8 +144,8 @@ Typing `/` in the composer opens the slash command palette under the composer. A
 
 | Action | Default keys | What it does | Config name |
 |---|---|---|---|
-| Pager line up | Up, K | Move the selection up. | `pager_line_up` |
-| Pager line down | Down, J | Move the selection down. | `pager_line_down` |
+| Pager line up | Up, K | Scroll up one line. | `pager_line_up` |
+| Pager line down | Down, J | Scroll down one line. | `pager_line_down` |
 | Pager page up | PageUp, B | Move up one page. | `pager_page_up` |
 | Pager page down | PageDown, Space | Move down one page. | `pager_page_down` |
 | Pager half up | Ctrl+U | Move up half a page. | `pager_half_up` |
@@ -141,8 +157,8 @@ Typing `/` in the composer opens the slash command palette under the composer. A
 | Pager search | / | Start a transcript search. | `pager_search` |
 | Pager next match | N | Go to the next match. | `pager_next_match` |
 | Pager prev match | Shift+N | Go to the previous match. | `pager_prev_match` |
-| Pager details | T | Toggle details. | `pager_details` |
-| Pager close | Q | Close this view. | `pager_close` |
+| Pager details | T | Switch between expanded and compact cells. | `pager_details` |
+| Pager close | Q | Close the transcript. | `pager_close` |
 | Pager copy | Y | Copy the finished reply at or below the top of the pager. | `pager_copy` |
 
 ## Queue selection keys
@@ -167,14 +183,14 @@ On Hermes 1.0.0 or newer, Stop holds the queue until you press Alt+Up then R, ty
 |---|---|---|---|
 | Picker up | Up, K | Move the selection up. | `picker_up` |
 | Picker down | Down, J | Move the selection down. | `picker_down` |
-| Picker page up | PageUp | Move the selection up. | `picker_page_up` |
-| Picker page down | PageDown | Move the selection down. | `picker_page_down` |
+| Picker page up | PageUp | Move up one page. | `picker_page_up` |
+| Picker page down | PageDown | Move down one page. | `picker_page_down` |
 | Picker top | Home, G | Go to the first item. | `picker_top` |
 | Picker bottom | End, Shift+G | Go to the last item. | `picker_bottom` |
 | Picker open | Enter | Open the selected item. | `picker_open` |
-| Picker rename | R | Use picker rename. | `picker_rename` |
-| Picker branch | B | Use picker branch. | `picker_branch` |
-| Picker export | E | Use picker export. | `picker_export` |
+| Picker rename | R | Rename the selected session. | `picker_rename` |
+| Picker branch | B | Branch the current session. | `picker_branch` |
+| Picker export | E | Open the export dialog for the selected session. | `picker_export` |
 | Picker search | / | Search the list. | `picker_search` |
 | Picker profile next | Tab | Move to the next item. | `picker_profile_next` |
 | Picker profile prev | Shift+Tab | Move to the previous item. | `picker_profile_prev` |
@@ -187,10 +203,10 @@ When Hermes supports folder filtering, Right shows all folders and Left returns 
 
 | Action | Default keys | What it does | Config name |
 |---|---|---|---|
-| Picker format markdown | M | Use picker format markdown. | `picker_format_markdown` |
-| Picker format json | J | Use picker format json. | `picker_format_json` |
-| Picker format html | H | Use picker format html. | `picker_format_html` |
-| Picker toggle redact | X | Use picker toggle redact. | `picker_toggle_redact` |
+| Picker format markdown | M | Export as Markdown. | `picker_format_markdown` |
+| Picker format json | J | Export as JSON. | `picker_format_json` |
+| Picker format html | H | Export as HTML. | `picker_format_html` |
+| Picker toggle redact | X | Switch secret redaction for the export. | `picker_toggle_redact` |
 
 ## Fleet keys
 
@@ -198,8 +214,8 @@ When Hermes supports folder filtering, Right shows all folders and Left returns 
 |---|---|---|---|
 | Fleet up | Up, K | Move the selection up. | `fleet_up` |
 | Fleet down | Down, J | Move the selection down. | `fleet_down` |
-| Fleet page up | PageUp | Move the selection up. | `fleet_page_up` |
-| Fleet page down | PageDown | Move the selection down. | `fleet_page_down` |
+| Fleet page up | PageUp | Move up one page. | `fleet_page_up` |
+| Fleet page down | PageDown | Move down one page. | `fleet_page_down` |
 | Fleet top | Home, G | Go to the first item. | `fleet_top` |
 | Fleet bottom | End, Shift+G | Go to the last item. | `fleet_bottom` |
 | Fleet open | Enter | Open the selected item. | `fleet_open` |
@@ -223,20 +239,20 @@ During a triage pass started with Alt+A (or A in the fleet list when no card is 
 |---|---|---|---|
 | Agents up | Up, K | Move the selection up. | `agents_up` |
 | Agents down | Down, J | Move the selection down. | `agents_down` |
-| Agents tail | Enter | Use agents tail. | `agents_tail` |
-| Agents detail | D, Right | Use agents detail. | `agents_detail` |
+| Agents tail | Enter | Open the tail view for the selected row. | `agents_tail` |
+| Agents detail | D, Right | Open the detail view for the selected row. | `agents_detail` |
 | Agents back | Esc, Left | Return to the previous view. | `agents_back` |
 | Agents close | Q | Close this view. | `agents_close` |
-| Agents steer | E | Use agents steer. | `agents_steer` |
+| Agents steer | E | Steer the selected row. | `agents_steer` |
 | Agents stop | X | Stop the selected operation. | `agents_stop` |
-| Agents stop all | Shift+X | Use agents stop all. | `agents_stop_all` |
-| Agents pause | P | Use agents pause. | `agents_pause` |
-| Agents next session | Tab | Use agents next session. | `agents_next_session` |
-| Agents page up | PageUp | Move the selection up. | `agents_page_up` |
-| Agents page down | PageDown | Move the selection down. | `agents_page_down` |
+| Agents stop all | Shift+X | Stop every running row, after a confirmation. | `agents_stop_all` |
+| Agents pause | P | Pause spawning, or resume when paused. | `agents_pause` |
+| Agents next session | Tab | Move the panel to the next attached session. | `agents_next_session` |
+| Agents page up | PageUp | Move up one page. | `agents_page_up` |
+| Agents page down | PageDown | Move down one page. | `agents_page_down` |
 | Agents top | G, Home | Go to the first item. | `agents_top` |
 | Agents bottom | Shift+G, End | Go to the last item. | `agents_bottom` |
-| Agents open in pane | O | Use agents open in pane. | `agents_open_in_pane` |
+| Agents open in pane | O | Open the selected row's session in another pane. | `agents_open_in_pane` |
 
 ## Review keys
 
@@ -246,18 +262,18 @@ During a triage pass started with Alt+A (or A in the fleet list when no card is 
 | Review down | Down, J | Move the selection down. | `review_down` |
 | Review top | Home, G | Go to the first item. | `review_top` |
 | Review bottom | End, Shift+G | Go to the last item. | `review_bottom` |
-| Review show diff | Enter | Use review show diff. | `review_show_diff` |
-| Review diff page up | PageUp | Move the selection up. | `review_diff_page_up` |
-| Review diff page down | PageDown | Move the selection down. | `review_diff_page_down` |
-| Review scope | Tab | Use review scope. | `review_scope` |
-| Review stage | Space | Use review stage. | `review_stage` |
-| Review stage all | A | Use review stage all. | `review_stage_all` |
-| Review unstage all | Shift+A | Use review unstage all. | `review_unstage_all` |
-| Review discard | Shift+X | Use review discard. | `review_discard` |
-| Review commit | C | Use review commit. | `review_commit` |
-| Review push | P | Use review push. | `review_push` |
-| Review pull request | Shift+P | Use review pull request. | `review_pull_request` |
-| Review open pr | O | Use review open pr. | `review_open_pr` |
+| Review show diff | Enter | Show the selected file's diff in place of the list. | `review_show_diff` |
+| Review diff page up | PageUp | Scroll the diff up one page. | `review_diff_page_up` |
+| Review diff page down | PageDown | Scroll the diff down one page. | `review_diff_page_down` |
+| Review scope | Tab | Switch between the Uncommitted and Branch scopes. | `review_scope` |
+| Review stage | Space | Stage or unstage the selected file. | `review_stage` |
+| Review stage all | A | Stage every file. | `review_stage_all` |
+| Review unstage all | Shift+A | Unstage every file. | `review_unstage_all` |
+| Review discard | Shift+X | Discard the selected file's changes, after a second press. | `review_discard` |
+| Review commit | C | Open the commit message editor. | `review_commit` |
+| Review push | P | Push the branch. | `review_push` |
+| Review pull request | Shift+P | Open a draft pull request. | `review_pull_request` |
+| Review open pr | O | Open the known pull request in the browser. | `review_open_pr` |
 | Review refresh | R | Refresh the view. | `review_refresh` |
 
 ## Commit message keys
@@ -273,19 +289,19 @@ During a triage pass started with Alt+A (or A in the fleet list when no card is 
 |---|---|---|---|
 | Profiles up | Up | Move the selection up. | `profiles_up` |
 | Profiles down | Down | Move the selection down. | `profiles_down` |
-| Profiles page up | PageUp | Move the selection up. | `profiles_page_up` |
-| Profiles page down | PageDown | Move the selection down. | `profiles_page_down` |
-| Profiles first | Home | Use profiles first. | `profiles_first` |
-| Profiles last | End | Use profiles last. | `profiles_last` |
+| Profiles page up | PageUp | Move up one page. | `profiles_page_up` |
+| Profiles page down | PageDown | Move down one page. | `profiles_page_down` |
+| Profiles first | Home | Go to the first profile. | `profiles_first` |
+| Profiles last | End | Go to the last profile. | `profiles_last` |
 | Profiles open | Enter | Open the selected profile's models page, as M does; in a narrow window the first press shows the profile's details. | `profiles_open` |
 | Profiles filter | / | Filter the list. | `profiles_filter` |
 | Profiles refresh | R | Refresh the view. | `profiles_refresh` |
-| Profiles rescan | Shift+R | Use profiles rescan. | `profiles_rescan` |
-| Profiles new | N | Use profiles new. | `profiles_new` |
+| Profiles rescan | Shift+R | Rescan profiles, after a confirmation. | `profiles_rescan` |
+| Profiles new | N | Open the form that creates a profile. | `profiles_new` |
 | Profiles delete | D | Delete the selected profile after you type its name. | `profiles_delete` |
 | Profiles rename | Shift+N | Rename the selected profile. | `profiles_rename` |
-| Profiles description | E | Use profiles description. | `profiles_description` |
-| Profiles soul | S | Use profiles soul. | `profiles_soul` |
+| Profiles description | E | Edit the selected profile's description. | `profiles_description` |
+| Profiles soul | S | Edit the selected profile's soul. | `profiles_soul` |
 | Profiles models | M | Open the selected profile's models page; Enter does the same. | `profiles_models` |
 | Profiles connect | C | Start a session on the selected profile, after a confirmation. | `profiles_connect` |
 | Profiles back | Esc | Return to the previous view. | `profiles_back` |
@@ -294,35 +310,35 @@ During a triage pass started with Alt+A (or A in the fleet list when no card is 
 
 | Action | Default keys | What it does | Config name |
 |---|---|---|---|
-| Providers next tab | Tab | Use providers next tab. | `providers_next_tab` |
-| Providers prev tab | Shift+Tab | Use providers prev tab. | `providers_prev_tab` |
+| Providers next tab | Tab | Switch to the next providers tab. | `providers_next_tab` |
+| Providers prev tab | Shift+Tab | Switch to the previous providers tab. | `providers_prev_tab` |
 | Providers reload | Ctrl+R | Reload the current data. | `providers_reload` |
 | Providers remove | Ctrl+D | Remove the selected item. | `providers_remove` |
-| Providers test | Ctrl+T | Use providers test. | `providers_test` |
+| Providers test | Ctrl+T | Check the endpoint's address and key before saving it. | `providers_test` |
 | Providers save | Ctrl+S | Save the provider form. | `providers_save` |
-| Providers clear key | Ctrl+X | Use providers clear key. | `providers_clear_key` |
-| Providers open link | O | Use providers open link. | `providers_open_link` |
-| Providers copy | C | Use providers copy. | `providers_copy` |
+| Providers clear key | Ctrl+X | Clear the saved API key on the endpoint form. | `providers_clear_key` |
+| Providers open link | O | Open the sign-in link in the browser. | `providers_open_link` |
+| Providers copy | C | Copy the sign-in code or the setup command. | `providers_copy` |
 | Providers details | F2, Ctrl+E | Open full provider details. | `providers_details` |
 
 ## Mcp keys
 
 | Action | Default keys | What it does | Config name |
 |---|---|---|---|
-| Mcp next tab | Tab | Use mcp next tab. | `mcp_next_tab` |
-| Mcp prev tab | Shift+Tab | Use mcp prev tab. | `mcp_prev_tab` |
-| Mcp reload | Ctrl+R | Reload the current data. | `mcp_reload` |
-| Mcp add | Ctrl+N | Add an item. | `mcp_add` |
-| Mcp test | Ctrl+T | Use mcp test. | `mcp_test` |
-| Mcp toggle | Ctrl+E | Toggle the selected option. | `mcp_toggle` |
-| Mcp set key | Ctrl+K | Use mcp set key. | `mcp_set_key` |
-| Mcp sign in | Ctrl+O | Use mcp sign in. | `mcp_sign_in` |
-| Mcp remove | Ctrl+D | Remove the selected item. | `mcp_remove` |
-| Mcp apply | Ctrl+Y | Use mcp apply. | `mcp_apply` |
-| Mcp save | Ctrl+S | Save the server form. | `mcp_save` |
-| Mcp open link | O | Use mcp open link. | `mcp_open_link` |
-| Mcp copy | C | Use mcp copy. | `mcp_copy` |
-| Mcp paste redirect | P | Use mcp paste redirect. | `mcp_paste_redirect` |
+| Mcp next tab | Tab | Switch between the Servers and Catalogue tabs. | `mcp_next_tab` |
+| Mcp prev tab | Shift+Tab | Switch between the Catalogue and Servers tabs. | `mcp_prev_tab` |
+| Mcp reload | Ctrl+R | Reload the server list, and the catalogue on that tab, from Hermes. | `mcp_reload` |
+| Mcp add | Ctrl+N | Open the form to add a remote or local MCP server. | `mcp_add` |
+| Mcp test | Ctrl+T | Test the selected server's connection and list its tools. | `mcp_test` |
+| Mcp toggle | Ctrl+E | Enable or disable the selected server. | `mcp_toggle` |
+| Mcp set key | Ctrl+K | Save an API key or environment value for the selected server. | `mcp_set_key` |
+| Mcp sign in | Ctrl+O | Start browser sign-in for the selected OAuth server. | `mcp_sign_in` |
+| Mcp remove | Ctrl+D | Remove the selected server, after asking. | `mcp_remove` |
+| Mcp apply | Ctrl+Y | Apply saved MCP changes to the current session, after a warning. | `mcp_apply` |
+| Mcp save | Ctrl+S | Save the new server form, or the key being entered. | `mcp_save` |
+| Mcp open link | O | Open the sign-in link in the browser. | `mcp_open_link` |
+| Mcp copy | C | Copy the sign-in link, login command or install command. | `mcp_copy` |
+| Mcp paste redirect | P | Paste the browser's redirect address to finish a remote sign-in. | `mcp_paste_redirect` |
 
 ## Approval card controls
 
@@ -330,9 +346,10 @@ When a command approval card has focus (with an empty composer draft and after i
 
 ## Per-screen bindings
 
-For capabilities, cron, connectors, settings, model roles, route picker, memory,
-configure and model picker, see the [key settings](configuration.md#keys) for
-the action names and their default bindings.
+The key sheet also lists the keys of capabilities, scheduled jobs, connectors, settings,
+model roles, the route picker, memory, configure and the model picker, each with what it
+does and the key it has now. See the [key settings](configuration.md#keys) for the action
+names and their default bindings.
 
 ## Keys that do not reach Talaria
 

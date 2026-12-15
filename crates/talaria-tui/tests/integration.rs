@@ -104,6 +104,8 @@ mod injected_notice;
 mod inline_setup;
 #[path = "integration/kanban_view.rs"]
 mod kanban_view;
+#[path = "integration/key_sheet.rs"]
+mod key_sheet;
 #[path = "integration/keymap_doc.rs"]
 mod keymap_doc;
 #[path = "integration/keys_approvals.rs"]
