@@ -13,36 +13,49 @@ pub struct SkillArgs {
 }
 #[derive(Clone, Debug, Subcommand)]
 pub enum SkillCommand {
+    /// Install the workflow skill into a Hermes profile, or replace an outdated copy.
     Install(InstallArgs),
+    /// Report whether a profile's copy is current, outdated, modified, foreign or missing.
     Status(StatusArgs),
+    /// Remove the workflow skill from a Hermes profile.
     Uninstall(UninstallArgs),
 }
 #[derive(Clone, Debug, Args)]
 pub struct InstallArgs {
+    /// Hermes profile to install the skill into.
     #[arg(long, default_value = "default")]
     pub profile: String,
+    /// The command the installed skill tells Hermes to run Talaria with.
     #[arg(long, default_value = "talaria")]
     pub command: String,
+    /// Back up and replace a copy that was modified or that Talaria did not install.
     #[arg(long)]
     pub force: bool,
+    /// Report what would change and write nothing.
     #[arg(long)]
     pub dry_run: bool,
+    /// Print one JSON object instead of text.
     #[arg(long)]
     pub json: bool,
 }
 #[derive(Clone, Debug, Args)]
 pub struct StatusArgs {
+    /// Hermes profile to inspect.
     #[arg(long, default_value = "default")]
     pub profile: String,
+    /// Print one JSON object instead of text.
     #[arg(long)]
     pub json: bool,
 }
 #[derive(Clone, Debug, Args)]
 pub struct UninstallArgs {
+    /// Hermes profile to remove the skill from.
     #[arg(long, default_value = "default")]
     pub profile: String,
+    /// Back up and remove a copy that was modified or that Talaria did not install.
     #[arg(long)]
     pub force: bool,
+    /// Print one JSON object instead of text.
     #[arg(long)]
     pub json: bool,
 }

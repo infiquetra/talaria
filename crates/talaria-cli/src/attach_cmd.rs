@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use clap::{ColorChoice, Parser};
+use clap::{ColorChoice, CommandFactory, Parser};
 use hermes_client::discovery::{DiscoverOptions, EnsurePolicy, discover_with};
 use talaria_app::attach::{
     AttachFailure, AttachRequest, ReferenceError, fast_path, find_session, validate_reference,
@@ -22,14 +22,23 @@ use talaria_core::directory::rows::RowKey;
     color = ColorChoice::Never
 )]
 struct Options {
+    /// Look in this Hermes profile only. Without it, the profiles the gateway serves are searched.
     #[arg(long, value_name = "name", value_parser = crate::args::required_text)]
     profile: Option<String>,
+    /// Do not ask Hermes to start a gateway when none is running.
     #[arg(long)]
     no_ensure: bool,
+    /// Write the session's gateway frames to this file, with credentials redacted.
     #[arg(long, value_name = "path", value_parser = crate::args::required_path)]
     record: Option<PathBuf>,
+    /// The session's id, an id prefix of at least four characters, or its title.
     #[arg(value_name = "SESSION")]
     session: String,
+}
+
+/// What `talaria attach` takes.
+pub fn command() -> clap::Command {
+    Options::command()
 }
 
 fn fail(failure: &LaunchFailure) -> ExitCode {

@@ -49,56 +49,60 @@ pub struct FleetArgs {
     pub for_seconds: Option<u64>,
 }
 
-fn command() -> Command {
-    Command::new("talaria")
-        .bin_name("talaria")
+/// What `talaria fleet` takes.
+pub fn command() -> Command {
+    Command::new("fleet")
+        .about("Every Hermes session across served profiles, and what waits for you")
         .subcommand_required(true)
         .subcommand(
-            Command::new("fleet")
-                .about("Every Hermes session across served profiles, and what waits for you")
-                .subcommand_required(true)
-                .subcommand(
-                    Command::new("list")
-                        .about("List live sessions grouped by state")
-                        .arg(
-                            Arg::new("json")
-                                .long("json")
-                                .action(ArgAction::SetTrue)
-                                .help("Print talaria.fleet.v1 JSON"),
-                        )
-                        .arg(
-                            Arg::new("profile")
-                                .long("profile")
-                                .value_name("name")
-                                .help("Only this profile"),
-                        )
-                        .arg(
-                            Arg::new("watch")
-                                .long("watch")
-                                .action(ArgAction::SetTrue)
-                                .help("Keep printing one line per change"),
-                        )
-                        .arg(
-                            Arg::new("for")
-                                .long("for")
-                                .value_name("seconds")
-                                .requires("watch")
-                                .value_parser(value_parser!(u64).range(1..=3600))
-                                .help("Stop watching after this many seconds"),
-                        ),
+            Command::new("list")
+                .about("List live sessions grouped by state")
+                .arg(
+                    Arg::new("json")
+                        .long("json")
+                        .action(ArgAction::SetTrue)
+                        .help("Print talaria.fleet.v1 JSON"),
+                )
+                .arg(
+                    Arg::new("profile")
+                        .long("profile")
+                        .value_name("name")
+                        .help("Only this profile"),
+                )
+                .arg(
+                    Arg::new("watch")
+                        .long("watch")
+                        .action(ArgAction::SetTrue)
+                        .help("Keep printing one line per change"),
+                )
+                .arg(
+                    Arg::new("for")
+                        .long("for")
+                        .value_name("seconds")
+                        .requires("watch")
+                        .value_parser(value_parser!(u64).range(1..=3600))
+                        .help("Stop watching after this many seconds"),
                 ),
         )
 }
 
+/// The parser: `talaria` with `fleet` as its one command, as the arguments arrive.
+fn parser() -> Command {
+    Command::new("talaria")
+        .bin_name("talaria")
+        .subcommand_required(true)
+        .subcommand(command())
+}
+
 /// Parse `fleet ...` (the arguments after the program name).
 pub fn parse(args: &[String]) -> Result<FleetArgs, clap::Error> {
-    let matches = command()
+    let matches = parser()
         .try_get_matches_from(std::iter::once("talaria".to_owned()).chain(args.iter().cloned()))?;
     let list = matches
         .subcommand_matches("fleet")
         .and_then(|fleet| fleet.subcommand_matches("list"));
     let Some(list) = list else {
-        return Err(command().error(
+        return Err(parser().error(
             clap::error::ErrorKind::MissingSubcommand,
             "talaria fleet needs a command: list",
         ));

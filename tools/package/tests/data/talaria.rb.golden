@@ -27,6 +27,8 @@ class Talaria < Formula
 
   def install
     bin.install "talaria"
+    generate_completions_from_executable(bin/"talaria", "completions")
+    (man1/"talaria.1").write Utils.safe_popen_read(bin/"talaria", "completions", "man")
   end
 
   def caveats
@@ -38,5 +40,9 @@ class Talaria < Formula
 
   test do
     assert_equal "talaria #{version}", shell_output("#{bin}/talaria --version").lines.first&.strip
+    assert_match "complete -F _talaria", (bash_completion/"talaria").read
+    assert_match "#compdef talaria", (zsh_completion/"_talaria").read
+    assert_match "complete -c talaria", (fish_completion/"talaria.fish").read
+    assert_match ".TH TALARIA 1", (man1/"talaria.1").read
   end
 end

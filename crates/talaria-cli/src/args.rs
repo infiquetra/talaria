@@ -115,31 +115,40 @@ fn reject_bench(value: &str) -> Result<String, String> {
     version,
     about = "Talk to a Hermes session from the terminal.",
     color = ColorChoice::Never,
-    after_long_help = "Commands:\n  config check [--json]  Check local Talaria settings without writing files\n  setup   Configure local Hermes, adopt an existing home or pair a remote gateway\n  update  Check for a release or update Talaria (see update --help)\n  flight  Inspect, export or purge local flight recordings\n\nPrint mode runs one finite prompt without a screen. -p takes a prompt, not a profile name.\nPass < /dev/null when standard input is an open pipe you do not mean to send.\nWithout --timeout, talaria -p waits as long as the turn runs; set --timeout in automated jobs.\nPrint exits: 0 completed, 1 failed or unknown, 2 usage, 3 input required, 4 not started,\n124 timed out, 129 hangup, 130 interrupted, 143 terminated.\nJSON format: docs/formats/print-result-v1.md\nStreaming JSON format: docs/formats/stream-v1.md (stream-json input and output).\n\n--bg starts a new session in the background and returns once Hermes has accepted the prompt.\nGive the prompt as an argument or on standard input, as for -p.\n--worktree (-w) first creates a git worktree for a new session: a second checkout on a new\nbranch talaria/<name>, under .worktrees/ in the main checkout, cut from a freshly fetched\norigin. Folders listed in .worktreeinclude are shared with the main checkout by a link, so\nedits inside them reach the main checkout. Uncommitted changes in the main checkout are not\ncarried into the tree. --name sets the worktree's name and needs --worktree.\ntalaria -w opens an interactive session in that worktree and takes no prompt; --bg -w starts\nthe session in the background. -w cannot be combined with -c, --resume, -p, --remote or --cwd.\nTalaria never removes a worktree a session opened in: after a quit it prints what the worktree\nholds and the command that removes it, git worktree remove <path>.\ntalaria -w opens the session only once Hermes confirms that it works in the worktree. If Hermes\nreports another folder or none, nothing typed is sent, the empty session is closed, the worktree\nis removed and the exit is 1. A launch that ends before Hermes answers keeps its worktree,\nbecause a session may exist in it.\nBackground exits: 0 launched, 1 unknown (the prompt may have started), 2 usage, 4 not started,\n130 interrupted before the prompt was sent.\nJSON format: docs/formats/bg-result-v1.md\n\nResume a session by its identifier. `talaria -c` reopens the most recent session for this folder."
+    after_long_help = "talaria <command> --help shows the options of one command.\n\nPrint mode runs one finite prompt without a screen. -p takes a prompt, not a profile name.\nPass < /dev/null when standard input is an open pipe you do not mean to send.\nWithout --timeout, talaria -p waits as long as the turn runs; set --timeout in automated jobs.\nPrint exits: 0 completed, 1 failed or unknown, 2 usage, 3 input required, 4 not started,\n124 timed out, 129 hangup, 130 interrupted, 143 terminated.\nJSON format: docs/formats/print-result-v1.md\nStreaming JSON format: docs/formats/stream-v1.md (stream-json input and output).\n\n--bg starts a new session in the background and returns once Hermes has accepted the prompt.\nGive the prompt as an argument or on standard input, as for -p.\n--worktree (-w) first creates a git worktree for a new session: a second checkout on a new\nbranch talaria/<name>, under .worktrees/ in the main checkout, cut from a freshly fetched\norigin. Folders listed in .worktreeinclude are shared with the main checkout by a link, so\nedits inside them reach the main checkout. Uncommitted changes in the main checkout are not\ncarried into the tree. --name sets the worktree's name and needs --worktree.\ntalaria -w opens an interactive session in that worktree and takes no prompt; --bg -w starts\nthe session in the background. -w cannot be combined with -c, --resume, -p, --remote or --cwd.\nTalaria never removes a worktree a session opened in: after a quit it prints what the worktree\nholds and the command that removes it, git worktree remove <path>.\ntalaria -w opens the session only once Hermes confirms that it works in the worktree. If Hermes\nreports another folder or none, nothing typed is sent, the empty session is closed, the worktree\nis removed and the exit is 1. A launch that ends before Hermes answers keeps its worktree,\nbecause a session may exist in it.\nBackground exits: 0 launched, 1 unknown (the prompt may have started), 2 usage, 4 not started,\n130 interrupted before the prompt was sent.\nJSON format: docs/formats/bg-result-v1.md\n\nResume a session by its identifier. `talaria -c` reopens the most recent session for this folder."
 )]
 pub struct Cli {
     /// Skip the local flight recording for this invocation.
     #[arg(long)]
     pub no_flight: bool,
+    /// Reopen the most recent session for this folder.
     #[arg(short = 'c', long = "continue", conflicts_with = "resume")]
     pub continue_session: bool,
     /// Resume a session by its identifier. `talaria -c` reopens the most recent session for this folder.
     #[arg(long, num_args = 0..=1, value_name = "ID", value_parser = required_text, verbatim_doc_comment)]
     pub resume: Option<Option<String>>,
+    /// Model for a new session, in place of the saved default.
     #[arg(long, value_parser = required_text)]
     pub model: Option<String>,
+    /// Provider of the model for a new session.
     #[arg(long, value_parser = required_text)]
     pub provider: Option<String>,
+    /// Reasoning effort for a new session: none, minimal, low, medium, high, xhigh, max or ultra.
     #[arg(long, value_parser = required_text)]
     pub effort: Option<String>,
+    /// Hermes profile the session uses.
     #[arg(long, value_parser = required_text, default_value = "default")]
     pub profile: String,
+    /// Run one prompt without a screen, print the reply and exit.
     #[arg(short = 'p', long = "print")]
     pub print: bool,
+    /// Write the session's gateway frames to this file, with credentials redacted.
     #[arg(long, value_name = "PATH", value_parser = required_path)]
     pub record: Option<PathBuf>,
+    /// Do not ask Hermes to start a gateway when none is running.
     #[arg(long)]
     pub no_ensure: bool,
+    /// Connect to a saved remote gateway by its name (see talaria remote).
     #[arg(long)]
     pub remote: Option<String>,
     /// A folder on the remote gateway's machine: where a new session works, or where `-c`
@@ -164,18 +173,25 @@ pub struct Cli {
     /// Name for the worktree. Needs `--worktree`.
     #[arg(long)]
     pub name: Option<String>,
+    /// The prompt for -p or --bg. Without one it is read from standard input.
     #[arg(value_name = "PROMPT")]
     pub prompt: Option<String>,
+    /// With -p, how standard input is read: text or stream-json.
     #[arg(long = "input-format")]
     pub input_format: Option<String>,
+    /// What -p prints: text, json or stream-json. With --bg, json prints the launch result.
     #[arg(long = "output-format")]
     pub output_format: Option<String>,
+    /// With -p, give up after this many seconds, from 1 to 86400.
     #[arg(long = "timeout", allow_hyphen_values = true)]
     pub timeout: Option<String>,
+    /// For the performance harness: replay a recorded session from this fixture.
     #[arg(long = "bench-replay", value_name = "FIXTURE", value_parser = reject_bench)]
     pub bench_replay: Option<String>,
+    /// With --bench-replay, the replay speed: instant, recorded or a positive factor.
     #[arg(long = "bench-speed", value_name = "SPEED", value_parser = reject_bench)]
     pub bench_speed: Option<String>,
+    /// With --bench-replay, write the measurements to this file.
     #[arg(long = "bench-report", value_name = "PATH", value_parser = reject_bench)]
     pub bench_report: Option<String>,
 }
@@ -242,7 +258,7 @@ pub fn render_usage(error: &clap::Error) -> (String, u8) {
             )
         }
         ErrorKind::DisplayHelp => {
-            let mut command = Cli::command();
+            let mut command = command_tree();
             let mut text = Vec::new();
             command.write_long_help(&mut text).expect("help");
             if !text.ends_with(b"\n") {
@@ -258,6 +274,16 @@ pub fn render_usage(error: &clap::Error) -> (String, u8) {
             2,
         ),
     }
+}
+
+/// Help for a group that reads its command line by hand: the text clap renders for `command`,
+/// or for the subcommand under it that `path` names. Empty when `path` names none.
+pub(crate) fn rendered_help(mut command: clap::Command, path: &[&str]) -> String {
+    command.build();
+    path.iter()
+        .try_fold(&command, |command, word| command.find_subcommand(word))
+        .map(|command| command.clone().render_help().to_string())
+        .unwrap_or_default()
 }
 
 /// The rendered error with the refused value's control characters written as escapes, so a
@@ -282,33 +308,129 @@ fn escape_invalid_value(error: &clap::Error, rendered: String) -> String {
     }
 }
 
-/// True when the first argument is the fleet command.
-pub fn is_fleet_command(args: &[String]) -> bool {
-    args.first().is_some_and(|arg| arg == "fleet")
+/// One command group: the word that selects it and the grammar its own parser takes.
+pub struct CommandGroup {
+    /// The first word of a command line that runs the group.
+    pub name: &'static str,
+    grammar: fn() -> clap::Command,
 }
 
-/// True when the first argument is the attach command.
-pub fn is_attach_command(args: &[String]) -> bool {
-    args.first().is_some_and(|arg| arg == "attach")
+impl CommandGroup {
+    /// The group as a subcommand of `talaria`: its options, arguments and subcommands, each
+    /// with its description. The `about` line is the group's description wherever one shows.
+    pub fn command(&self) -> clap::Command {
+        let mut command = (self.grammar)()
+            .name(self.name)
+            .bin_name(format!("talaria {}", self.name));
+        // Built on its own, as its parser builds it, so that it holds the `help` command clap
+        // gives a group with subcommands. Under `talaria` none would be added, because
+        // `talaria help` is a prompt and the tree lists no help command at its root.
+        command.build();
+        command
+    }
 }
 
-/// True when the first argument is the diagnostics command.
-pub fn is_doctor_command(args: &[String]) -> bool {
-    args.first().is_some_and(|arg| arg == "doctor")
+/// Every command group, in the order help lists them.
+///
+/// `talaria --help`, the shell completions and the manual page are all built from this table,
+/// and the binary runs a group only when [`command_group`] finds its word here. A group
+/// therefore cannot be reachable and missing from help, or listed and unreachable without a
+/// test failing.
+pub const COMMAND_GROUPS: [CommandGroup; 16] = [
+    CommandGroup {
+        name: "acp",
+        grammar: crate::acp_cmd::command,
+    },
+    CommandGroup {
+        name: "attach",
+        grammar: crate::attach_cmd::command,
+    },
+    CommandGroup {
+        name: "capabilities",
+        grammar: crate::capabilities_cmd::command,
+    },
+    CommandGroup {
+        name: "completions",
+        grammar: crate::completions_cmd::command,
+    },
+    CommandGroup {
+        name: "config",
+        grammar: crate::config_cmd::command,
+    },
+    CommandGroup {
+        name: "configure",
+        grammar: crate::configure_cmd::command,
+    },
+    CommandGroup {
+        name: "doctor",
+        grammar: <crate::doctor_cmd::DoctorArgs as CommandFactory>::command,
+    },
+    CommandGroup {
+        name: "fleet",
+        grammar: crate::fleet_cmd::command,
+    },
+    CommandGroup {
+        name: "flight",
+        grammar: crate::flight::command,
+    },
+    CommandGroup {
+        name: "herdr",
+        grammar: crate::herdr_cmd::command,
+    },
+    CommandGroup {
+        name: "profiles",
+        grammar: crate::profiles_cmd::command,
+    },
+    CommandGroup {
+        name: "remote",
+        grammar: crate::remote::command,
+    },
+    CommandGroup {
+        name: "setup",
+        grammar: <crate::setup_cmd::SetupArgs as CommandFactory>::command,
+    },
+    CommandGroup {
+        name: "update",
+        grammar: crate::update_cmd::command,
+    },
+    CommandGroup {
+        name: "usage",
+        grammar: <crate::usage_cmd::UsageArgs as CommandFactory>::command,
+    },
+    CommandGroup {
+        name: "workflow",
+        grammar: <crate::workflow::WorkflowArgs as CommandFactory>::command,
+    },
+];
+
+/// The command group a command line runs, if it runs one: the group its first word names, or
+/// `configure` behind the launch options it takes in front of its word.
+pub fn command_group(args: &[String]) -> Option<&'static str> {
+    if crate::configure_cmd::is_command(args) {
+        return Some("configure");
+    }
+    let first = args.first()?;
+    COMMAND_GROUPS
+        .iter()
+        .map(|group| group.name)
+        .find(|name| name == first)
 }
 
-/// True when the first argument is the guided setup command.
-pub fn is_setup_command(args: &[String]) -> bool {
-    args.first().is_some_and(|arg| arg == "setup")
-}
-
-/// True when the first argument is the profiles command.
-pub fn is_profiles_command(args: &[String]) -> bool {
-    args.first().is_some_and(|arg| arg == "profiles")
-}
-
-pub fn is_workflow_command(args: &[String]) -> bool {
-    args.first().is_some_and(|arg| arg == "workflow")
+/// The whole command line as one tree: the launch options and every command group under them.
+///
+/// Help, the shell completions and the manual page read this tree. Nothing is parsed with it:
+/// the launch keeps [`Cli`], and each group keeps its own parser, errors and exit codes.
+pub fn command_tree() -> clap::Command {
+    let mut tree = Cli::command()
+        // `talaria help` is a prompt, so no help command is listed.
+        .disable_help_subcommand(true)
+        .args_conflicts_with_subcommands(true)
+        // The launch options stay with the launch: no group takes `--hivecode`.
+        .mut_arg("hivecode", |arg| arg.global(false));
+    for group in &COMMAND_GROUPS {
+        tree = tree.subcommand(group.command());
+    }
+    tree
 }
 
 pub fn write_usage(error: &clap::Error) -> u8 {

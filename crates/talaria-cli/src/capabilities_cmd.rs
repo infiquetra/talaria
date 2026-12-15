@@ -2,6 +2,7 @@
 
 use std::{process::ExitCode, sync::Arc};
 
+use clap::{Arg, ArgAction, ColorChoice, Command};
 use hermes_client::rest::{NativeHttpMinter, TicketMinter};
 use hermes_client::{DiscoverOptions, EnsurePolicy, discover_with};
 use serde_json::{Value, json};
@@ -33,6 +34,55 @@ fn unknown_list(list: &str) -> String {
         "talaria capabilities: unknown list {}; use skills, toolsets or plugins",
         public_value(list, "", "")
     )
+}
+
+/// What `talaria capabilities` takes, as help, the shell completions and the manual page show
+/// it. [`parse`] reads the command line and keeps its own messages.
+pub fn command() -> Command {
+    Command::new("talaria capabilities")
+        .about("List a profile's skills, toolsets or plugins without starting a session")
+        // The list comes first: `parse` reads the options only after it.
+        .override_usage("talaria capabilities <LIST> [--json] [--profile <name>]")
+        .color(ColorChoice::Never)
+        .arg(
+            Arg::new("list")
+                .value_name("LIST")
+                .required(true)
+                .value_parser(["skills", "toolsets", "plugins"])
+                .help("The list to print"),
+        )
+        .arg(
+            Arg::new("json")
+                .long("json")
+                .action(ArgAction::SetTrue)
+                .help("Print one JSON document in the talaria.capabilities.v1 format"),
+        )
+        .arg(
+            Arg::new("profile")
+                .long("profile")
+                .value_name("name")
+                .help("Hermes profile to read (default: default)"),
+        )
+}
+
+/// True when the command line asks for help: `--help` or `-h` after the command word.
+pub fn asks_for_help(args: &[String]) -> bool {
+    args.iter()
+        .skip(1)
+        .any(|arg| matches!(arg.as_str(), "--help" | "-h"))
+}
+
+/// The help `talaria capabilities --help` prints.
+pub fn help() -> String {
+    crate::args::rendered_help(command(), &[])
+}
+
+/// The usage error `talaria capabilities` answers this command line with, if it refuses it.
+pub fn usage_error(args: &[String]) -> Option<String> {
+    if asks_for_help(args) {
+        return None;
+    }
+    parse(args).err()
 }
 
 pub fn parse(args: &[String]) -> Result<CapabilitiesArgs, String> {

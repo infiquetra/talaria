@@ -32,21 +32,33 @@ fn main() -> ExitCode {
         }
         true
     });
-    if args.first().is_some_and(|arg| arg == "update") {
+    // A command group runs only by the name the command table gives it.
+    let group = talaria_cli::args::command_group(&args);
+    // Completions and the manual page come from the command table alone: no settings file,
+    // no recording and no gateway.
+    if group == Some("completions") {
+        return ExitCode::from(talaria_cli::completions_cmd::run(&args));
+    }
+    if group == Some("update") {
         return ExitCode::from(talaria_cli::update_cmd::run(&args[1..]));
     }
     startup_config::load_and_install(home.as_deref());
-    if args.first().is_some_and(|arg| arg == "flight") {
+    if group == Some("flight") {
         return talaria_cli::flight::run(&args);
     }
-    if args.first().is_some_and(|arg| arg == "config") {
+    if group == Some("config") {
         return ExitCode::from(talaria_cli::config_cmd::run(&args[1..], home.as_deref()));
     }
-    if talaria_cli::args::is_setup_command(&args) {
+    if group == Some("setup") {
         return ExitCode::from(talaria_cli::setup_cmd::run(&args));
     }
     talaria_cli::args::enable_flight_capture(capture);
-    let exit = dispatch(args, started, startup_config::hermes(home.as_deref()));
+    let exit = dispatch(
+        args,
+        group,
+        started,
+        startup_config::hermes(home.as_deref()),
+    );
     talaria_cli::args::finish_flight(exit);
     exit
 }
@@ -60,13 +72,14 @@ fn apply_hermes(hermes: &talaria_app::config::HermesConfig) {
 
 fn dispatch(
     args: Vec<String>,
+    group: Option<&'static str>,
     started: std::time::Instant,
     hermes: talaria_app::config::HermesConfig,
 ) -> ExitCode {
-    if args.first().is_some_and(|arg| arg == "remote") {
+    if group == Some("remote") {
         return ExitCode::from(talaria_cli::remote::run(&args));
     }
-    if args.first().is_some_and(|arg| arg == "acp") {
+    if group == Some("acp") {
         return ExitCode::from(talaria_cli::acp_cmd::run(&args));
     }
     if args.iter().any(|arg| arg == "--bench-replay") {
@@ -79,7 +92,7 @@ fn dispatch(
             }
         }
     }
-    if talaria_cli::args::is_workflow_command(&args) {
+    if group == Some("workflow") {
         if !talaria_cli::setup_cmd::has_explicit_local_override(&args)
             && let Some(remote_name) = hermes.default_remote.as_deref()
         {
@@ -91,11 +104,15 @@ fn dispatch(
         apply_hermes(&hermes);
         return ExitCode::from(talaria_cli::workflow::entry(&args));
     }
-    if talaria_cli::args::is_doctor_command(&args) {
+    if group == Some("doctor") {
         apply_hermes(&hermes);
         return ExitCode::from(talaria_cli::doctor_cmd::run(&args));
     }
-    if args.first().is_some_and(|arg| arg == "capabilities") {
+    if group == Some("capabilities") {
+        if talaria_cli::capabilities_cmd::asks_for_help(&args) {
+            print!("{}", talaria_cli::capabilities_cmd::help());
+            return ExitCode::SUCCESS;
+        }
         let parsed = match talaria_cli::capabilities_cmd::parse(&args) {
             Ok(parsed) => parsed,
             Err(error) => {
@@ -116,26 +133,26 @@ fn dispatch(
             }
         };
     }
-    if talaria_cli::usage_cmd::is_command(&args) {
+    if group == Some("usage") {
         apply_hermes(&hermes);
         return ExitCode::from(talaria_cli::usage_cmd::run(&args));
     }
-    if talaria_cli::configure_cmd::is_command(&args) {
+    if group == Some("configure") {
         apply_hermes(&hermes);
         return talaria_cli::configure_cmd::run(&args);
     }
-    if talaria_cli::args::is_attach_command(&args) {
+    if group == Some("attach") {
         apply_hermes(&hermes);
         return talaria_cli::attach_cmd::run(&args);
     }
-    if talaria_cli::args::is_profiles_command(&args) {
+    if group == Some("profiles") {
         apply_hermes(&hermes);
         return talaria_cli::profiles_cmd::run(&args);
     }
-    if args.first().is_some_and(|arg| arg == "herdr") {
+    if group == Some("herdr") {
         return ExitCode::from(talaria_cli::herdr_cmd::run(&args));
     }
-    if talaria_cli::args::is_fleet_command(&args) {
+    if group == Some("fleet") {
         apply_hermes(&hermes);
         return ExitCode::from(talaria_cli::fleet_cmd::run(&args));
     }

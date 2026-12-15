@@ -8,7 +8,7 @@ use crate::{
     flight_fork::{self, ForkOptions},
     flight_harness::TalariaFixtureHarness,
 };
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, CommandFactory, Parser, Subcommand};
 use flight_recorder::{
     BundleFiles, EventRecord, FlightError, Manifest, RingPolicy, Severity, fixture, perfetto,
     query::{self, Anchor, Recording, TailOptions, Window},
@@ -82,6 +82,11 @@ struct Flight {
     json: bool,
     #[command(subcommand)]
     command: Command,
+}
+
+/// What `talaria flight` takes.
+pub fn command() -> clap::Command {
+    Flight::command()
 }
 
 #[derive(Args)]
@@ -242,6 +247,7 @@ enum Command {
     Export {
         #[command(flatten)]
         select: Select,
+        /// Write the Chrome Trace format, which Perfetto opens. Always needed.
         #[arg(long, required = true)]
         perfetto: bool,
         /// Write a new file outside the flight store. Defaults to stdout.

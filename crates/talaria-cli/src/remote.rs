@@ -1040,38 +1040,62 @@ pub async fn check_remote_readonly(home: &Path, name: &str) -> RemoteCheckReport
     }
 }
 #[derive(Parser)]
-#[command(name = "talaria remote")]
+#[command(
+    name = "talaria remote",
+    about = "Save, sign in to and remove remote Hermes gateways"
+)]
 struct Arguments {
     #[command(subcommand)]
     command: Action,
 }
 #[derive(Subcommand)]
 enum Action {
+    /// Save a remote gateway under a name.
     Add {
+        /// Name for the gateway: lowercase letters, digits and hyphens, at most 32 characters.
         name: String,
+        /// The gateway's HTTPS address. A path prefix is kept.
         url: String,
+        /// Sign-in provider to ask the gateway for.
         #[arg(long)]
         provider: Option<String>,
+        /// Save the gateway without first checking that the address offers sign-in.
         #[arg(long)]
         no_check: bool,
     },
+    /// List the saved gateways and their sign-in state, without a network request.
     List,
+    /// Forget a saved gateway and delete its credentials.
     Remove {
+        /// A saved gateway's name.
         name: String,
     },
+    /// Sign in to a saved gateway through a browser.
     Login {
+        /// A saved gateway's name.
         name: String,
+        /// Print the sign-in address instead of opening a browser.
         #[arg(long)]
         no_browser: bool,
+        /// Read the address the browser was redirected to from this terminal, for a machine
+        /// without a browser.
         #[arg(long)]
         paste: bool,
     },
+    /// Delete the local credentials of a saved gateway.
     Logout {
+        /// A saved gateway's name.
         name: String,
     },
+    /// Show a saved gateway's signed-in user, provider and sign-in expiry.
     Status {
+        /// A saved gateway's name.
         name: String,
     },
+}
+/// What `talaria remote` takes.
+pub fn command() -> clap::Command {
+    <Arguments as clap::CommandFactory>::command()
 }
 impl Action {
     fn name(&self) -> Option<&str> {

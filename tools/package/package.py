@@ -382,13 +382,23 @@ def formula(version, sums_path, base_url=None):
         '    end\n  end\n\n  on_linux do\n    on_arm do\n' + stanza("aarch64-unknown-linux-musl") +
         '    end\n    on_intel do\n' + stanza("x86_64-unknown-linux-musl") +
         '    end\n  end\n\n'
-        '  def install\n    bin.install "talaria"\n  end\n\n'
+        # The archive holds the executable, the licence and the readme, and nothing else: the
+        # self-updater refuses an archive with any other member. The completion scripts and
+        # the manual page are printed by the installed executable instead.
+        '  def install\n    bin.install "talaria"\n'
+        '    generate_completions_from_executable(bin/"talaria", "completions")\n'
+        '    (man1/"talaria.1").write Utils.safe_popen_read(bin/"talaria", "completions", "man")\n'
+        '  end\n\n'
         '  def caveats\n    <<~EOS\n'
         '      Talaria needs a running Hermes gateway, v0.22.3 or newer.\n'
         '      Run `talaria doctor` to check the connection and versions.\n'
         '    EOS\n  end\n\n'
         '  test do\n'
         '    assert_equal "talaria #{version}", shell_output("#{bin}/talaria --version").lines.first&.strip\n'
+        '    assert_match "complete -F _talaria", (bash_completion/"talaria").read\n'
+        '    assert_match "#compdef talaria", (zsh_completion/"_talaria").read\n'
+        '    assert_match "complete -c talaria", (fish_completion/"talaria.fish").read\n'
+        '    assert_match ".TH TALARIA 1", (man1/"talaria.1").read\n'
         '  end\nend\n'
     )
     return Result(ok=True, stdout=text)

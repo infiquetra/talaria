@@ -105,6 +105,11 @@ struct Options {
     json: bool,
 }
 
+/// What `talaria update` takes.
+pub fn command() -> clap::Command {
+    <Options as clap::CommandFactory>::command()
+}
+
 /// The binary always selects GitHub. Tests supply a local release service and tools.
 pub struct Origin {
     pub base: Url,

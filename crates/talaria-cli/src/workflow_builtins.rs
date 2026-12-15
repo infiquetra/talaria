@@ -26,27 +26,41 @@ pub struct BuiltinArgs {
 }
 #[derive(Clone, Debug, Subcommand)]
 enum Action {
+    /// List the built-in workflows with their phases and roles, and whether each is installed.
     List {
+        /// Print the list as JSON instead of text.
         #[arg(long)]
         json: bool,
+        /// Folder to look for installed copies in, in place of workflows/ in Talaria's
+        /// configuration folder.
         #[arg(long)]
         workflows_dir: Option<PathBuf>,
     },
+    /// Print the source of one built-in workflow.
     Show {
+        /// A built-in workflow's name, as builtins list shows it.
         name: String,
     },
+    /// Copy the built-in workflows into the workflows folder. Files that were changed are kept.
     Install {
+        /// Replace changed files too, after backing each one up.
         #[arg(long)]
         force: bool,
+        /// Print what was done as JSON instead of text.
         #[arg(long)]
         json: bool,
+        /// Folder to install into, in place of workflows/ in Talaria's configuration folder.
         #[arg(long)]
         workflows_dir: Option<PathBuf>,
     },
+    /// Check that the staffing table defines every tier a built-in workflow uses.
     Check {
+        /// A built-in workflow's name, as builtins list shows it.
         name: String,
+        /// The arguments a run would get, as JSON. They can change which tiers are used.
         #[arg(long)]
         args: Option<String>,
+        /// Staffing table to check, in place of staffing.toml in Talaria's configuration folder.
         #[arg(long)]
         staffing: Option<PathBuf>,
     },

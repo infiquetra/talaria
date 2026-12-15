@@ -2,6 +2,7 @@
 
 use std::path::Path;
 
+use clap::{Arg, ArgAction, ColorChoice, Command};
 use serde_json::{Value, json};
 use talaria_app::config::{FileProblem, LoadedConfig, SettingsSource};
 
@@ -9,20 +10,69 @@ use crate::startup_config;
 
 const USAGE: &str = "Usage: talaria config check [--json]";
 
+/// What `talaria config` takes, as help, the shell completions and the manual page show it.
+/// [`run`] reads the command line and keeps its own usage message.
+pub fn command() -> Command {
+    const SEE_ALSO: &str = "Use talaria configure to propose Hermes gateway changes.";
+    Command::new("talaria config")
+        .about("Check local Talaria settings: talaria config check [--json]")
+        .after_help(SEE_ALSO)
+        .color(ColorChoice::Never)
+        .disable_help_subcommand(true)
+        .subcommand_required(true)
+        .subcommand(
+            Command::new("check")
+                .about("Check Talaria's local settings without writing files or contacting Hermes")
+                .after_help(SEE_ALSO)
+                .arg(
+                    Arg::new("json")
+                        .long("json")
+                        .action(ArgAction::SetTrue)
+                        .help("Print one JSON object in the talaria.config_check.v1 format"),
+                ),
+        )
+}
+
+/// What a command line after the `config` word asks for.
+enum Request {
+    Check { json: bool },
+    Help { of_check: bool },
+}
+
+fn parse(args: &[String]) -> Option<Request> {
+    match args {
+        [flag] if matches!(flag.as_str(), "-h" | "--help") => {
+            Some(Request::Help { of_check: false })
+        }
+        [cmd, flags @ ..] if cmd == "check" => {
+            let mut json = false;
+            for flag in flags {
+                match flag.as_str() {
+                    "-h" | "--help" => return Some(Request::Help { of_check: true }),
+                    "--json" if !json => json = true,
+                    _ => return None,
+                }
+            }
+            Some(Request::Check { json })
+        }
+        _ => None,
+    }
+}
+
+/// The usage error `talaria config` answers the words after `config` with, if it refuses them.
+pub fn usage_error(args: &[String]) -> Option<String> {
+    parse(args).is_none().then(|| USAGE.to_owned())
+}
+
 pub fn run(args: &[String], home: Option<&Path>) -> u8 {
-    let json = match args {
-        [cmd] if cmd == "check" => false,
-        [cmd, flag] if cmd == "check" && flag == "--json" => true,
-        [flag] | [_, flag]
-            if matches!(flag.as_str(), "-h" | "--help")
-                && (args.len() == 1 || args[0] == "check") =>
-        {
-            println!(
-                "Check Talaria's local settings without writing files or contacting Hermes.\nUse talaria configure to propose Hermes gateway changes.\n\n{USAGE}\n\n  --json  Print one JSON object\n  -h, --help  Show this help"
-            );
+    let json = match parse(args) {
+        Some(Request::Check { json }) => json,
+        Some(Request::Help { of_check }) => {
+            let path: &[&str] = if of_check { &["check"] } else { &[] };
+            print!("{}", crate::args::rendered_help(command(), path));
             return 0;
         }
-        _ => {
+        None => {
             eprintln!("{USAGE}");
             return 2;
         }

@@ -180,13 +180,17 @@ pub enum WorkflowCommand {
     Result(ResultArgs),
     /// Validate a saved file against a finished worker's original schema and keep it with the failed attempt.
     RecoverReport {
+        /// The run's id, as workflow list shows it, or the path of its folder.
         #[arg(value_name = "RUN", value_parser = required_text)]
         target: String,
+        /// The failed worker's label or key.
         #[arg(long, value_parser = required_text)]
         agent: String,
         /// Path relative to this worker's isolated worktree.
         #[arg(long, value_parser = required_text)]
         file: String,
+        /// Folder that holds the run folders, in place of TALARIA_RUNS_DIR or runs/ in Talaria's
+        /// configuration folder.
         #[arg(long, value_parser = required_path)]
         runs_dir: Option<PathBuf>,
     },
@@ -203,20 +207,29 @@ pub enum WorkflowCommand {
 }
 #[derive(Clone, Debug, Args)]
 pub struct CompileArgs {
+    /// The workflow script whose agent calls become cards.
     #[arg(value_name = "SCRIPT", value_parser = required_path)]
     pub script: PathBuf,
+    /// The kanban board the cards go to.
     #[arg(long, default_value = "default", value_parser = required_text)]
     pub board: String,
+    /// Tenant to record on each card.
     #[arg(long, value_parser = required_text)]
     pub tenant: Option<String>,
+    /// The script's arguments, as a JSON object.
     #[arg(long)]
     pub args: Option<String>,
+    /// Hermes profile whose gateway holds the board. Without it, the profile the script names,
+    /// then default.
     #[arg(long, value_parser = required_text)]
     pub profile: Option<String>,
+    /// The git repository that calls using a worktree are tied to.
     #[arg(long, value_parser = required_path)]
     pub repo: Option<PathBuf>,
+    /// Print what would be created and create nothing.
     #[arg(long)]
     pub dry_run: bool,
+    /// Create the cards without asking the board's dispatcher to start them.
     #[arg(long)]
     pub no_dispatch: bool,
 }
@@ -231,16 +244,23 @@ pub struct RunArgs {
     /// Reuse verified completed assignments from this Hivecode run.
     #[arg(long, value_name = "RUN-ID", value_parser = required_text, requires = "from_node", conflicts_with = "foreground_child")]
     pub prior_run: Option<String>,
+    /// A script file, the name of a workflow in the workflows folder, or a reviewed
+    /// .plan.json file.
     #[arg(value_name="SCRIPT",value_parser=required_path,required_unless_present="foreground_child",conflicts_with="foreground_child")]
     pub script: Option<PathBuf>,
+    /// Start the run in the background and return once it has started.
     #[arg(long, conflicts_with = "foreground_child")]
     pub detach: bool,
+    /// Print each event as one JSON object on its own line instead of text.
     #[arg(long)]
     pub json: bool,
+    /// The script's arguments, as JSON.
     #[arg(long, conflicts_with = "args_file")]
     pub args: Option<String>,
+    /// Read the script's arguments, as JSON, from this file.
     #[arg(long,value_parser=required_path)]
     pub args_file: Option<PathBuf>,
+    /// Hermes profile the run's agents use.
     #[arg(long,default_value="default",value_parser=required_text)]
     pub profile: String,
     /// The model the session runs on; calls that name no model or tier use it.
@@ -249,90 +269,133 @@ pub struct RunArgs {
     /// The provider of `--session-model`.
     #[arg(long, value_parser = required_text, requires = "session_model", conflicts_with = "foreground_child")]
     pub session_provider: Option<String>,
+    /// Staffing table to use, in place of staffing.toml in Talaria's configuration folder.
     #[arg(long,value_parser=required_path)]
     pub staffing: Option<PathBuf>,
+    /// Folder the agents work in, in place of the current folder.
     #[arg(long,value_parser=required_path)]
     pub cwd: Option<PathBuf>,
+    /// Token limit for the run. Cache reads are not counted. Agents past it are refused or
+    /// stopped.
     #[arg(long,value_parser=clap::value_parser!(u64).range(1..))]
     pub budget_tokens: Option<u64>,
+    /// Spending limit for the run, in US dollars. Agents past it are refused or stopped.
     #[arg(long,value_parser=positive_money)]
     pub budget_usd: Option<f64>,
+    /// What happens to an agent call whose outcome is unknown: wait for `workflow resolve`, or
+    /// fail it.
     #[arg(long,default_value="wait",value_parser=["wait","fail"])]
     pub on_unknown: String,
+    /// Write the run's gateway frames to this file.
     #[arg(long,value_parser=required_path)]
     pub record: Option<PathBuf>,
+    /// Folder that holds the run folders, in place of TALARIA_RUNS_DIR or runs/ in Talaria's
+    /// configuration folder.
     #[arg(long,value_parser=required_path)]
     pub runs_dir: Option<PathBuf>,
+    /// Folder that named workflows are looked up in, in place of workflows/ in Talaria's
+    /// configuration folder.
     #[arg(long,value_parser=required_path)]
     pub workflows_dir: Option<PathBuf>,
+    /// Internal: run as the process that `--detach` starts.
     #[arg(long, hide = true, requires = "run_dir")]
     pub foreground_child: bool,
+    /// Internal: add to the `--record` file instead of starting it.
     #[arg(long, hide = true, requires_all = ["foreground_child", "record"])]
     pub record_append: bool,
+    /// Internal: the run folder the process that `--detach` starts works from.
     #[arg(long,hide=true,value_parser=required_path,requires="foreground_child")]
     pub run_dir: Option<PathBuf>,
 }
 #[derive(Clone, Debug, Args)]
 pub struct ResumeArgs {
+    /// The run's id, as workflow list shows it, or the path of its folder.
     #[arg(value_name="RUN",value_parser=required_text)]
     pub target: String,
+    /// Continue with this script, in place of the one the run saved.
     #[arg(long,value_parser=required_path)]
     pub script: Option<PathBuf>,
+    /// Staffing table to use, in place of staffing.toml in Talaria's configuration folder.
     #[arg(long,value_parser=required_path)]
     pub staffing: Option<PathBuf>,
+    /// Folder the agents work in, in place of the one the run started with.
     #[arg(long,value_parser=required_path)]
     pub cwd: Option<PathBuf>,
+    /// Token limit for the run. Cache reads are not counted. Agents past it are refused or
+    /// stopped.
     #[arg(long,value_parser=clap::value_parser!(u64).range(1..))]
     pub budget_tokens: Option<u64>,
+    /// Spending limit for the run, in US dollars. Agents past it are refused or stopped.
     #[arg(long,value_parser=positive_money)]
     pub budget_usd: Option<f64>,
+    /// Write the run's gateway frames to this file.
     #[arg(long,value_parser=required_path)]
     pub record: Option<PathBuf>,
+    /// Print each event as one JSON object on its own line instead of text.
     #[arg(long)]
     pub json: bool,
+    /// Folder that holds the run folders, in place of TALARIA_RUNS_DIR or runs/ in Talaria's
+    /// configuration folder.
     #[arg(long,value_parser=required_path)]
     pub runs_dir: Option<PathBuf>,
+    /// Folder that named workflows are looked up in, in place of workflows/ in Talaria's
+    /// configuration folder.
     #[arg(long,value_parser=required_path)]
     pub workflows_dir: Option<PathBuf>,
 }
 #[derive(Clone, Debug, Args)]
 pub struct ListArgs {
+    /// Print the rows as one JSON array on one line (docs/formats/workflow-list-v1.md).
     #[arg(long)]
     pub json: bool,
+    /// Folder that holds the run folders, in place of TALARIA_RUNS_DIR or runs/ in Talaria's
+    /// configuration folder.
     #[arg(long,value_parser=required_path)]
     pub runs_dir: Option<PathBuf>,
+    /// The most runs to list.
     #[arg(long, default_value_t = 20)]
     pub limit: u64,
 }
 #[derive(Clone, Debug, Args)]
 pub struct StopArgs {
+    /// The run's id, as workflow list shows it, or the path of its folder.
     #[arg(value_name="RUN",value_parser=required_text)]
     pub target: String,
+    /// Folder that holds the run folders, in place of TALARIA_RUNS_DIR or runs/ in Talaria's
+    /// configuration folder.
     #[arg(long,value_parser=required_path)]
     pub runs_dir: Option<PathBuf>,
+    /// Seconds to wait for the stop to be confirmed.
     #[arg(long, default_value_t = 35)]
     pub timeout: u64,
 }
 #[derive(Clone, Debug, Args)]
 pub struct GateArgs {
+    /// The run's id, as workflow list shows it, or the path of its folder.
     #[arg(value_name = "RUN", value_parser = required_text)]
     pub target: String,
     /// Print one JSON object instead of text.
     #[arg(long)]
     pub json: bool,
+    /// Folder that holds the run folders, in place of TALARIA_RUNS_DIR or runs/ in Talaria's
+    /// configuration folder.
     #[arg(long, value_parser = required_path)]
     pub runs_dir: Option<PathBuf>,
 }
 #[derive(Clone, Copy, Debug, ValueEnum)]
 pub enum ResolutionArg {
+    /// The call fails, and the script gets null for it.
     Fail,
+    /// The call runs again as a new paid attempt.
     Rerun,
+    /// The execution ends.
     Abort,
     /// For an agent that was stopped: its session's next reply becomes its result.
     UseReply,
 }
 #[derive(Clone, Debug, Args)]
 pub struct RestartArgs {
+    /// The run's id, as workflow list shows it, or the path of its folder.
     #[arg(value_name = "RUN", value_parser = required_text)]
     pub target: String,
     /// The failed agent's label or key.
@@ -341,35 +404,49 @@ pub struct RestartArgs {
     /// Ask for every failed agent of the run.
     #[arg(long)]
     pub all_failed: bool,
+    /// Print one JSON object instead of text.
     #[arg(long)]
     pub json: bool,
+    /// Folder that holds the run folders, in place of TALARIA_RUNS_DIR or runs/ in Talaria's
+    /// configuration folder.
     #[arg(long, value_parser = required_path)]
     pub runs_dir: Option<PathBuf>,
 }
 #[derive(Clone, Debug, Args)]
 pub struct ResultArgs {
+    /// The run's id, as workflow list shows it, or the path of its folder.
     #[arg(value_name = "RUN", value_parser = required_text)]
     pub target: String,
     /// The agent's label or key. Omit to read the run's own result.
     #[arg(long, value_parser = required_text)]
     pub agent: Option<String>,
+    /// Print one JSON document instead of text.
     #[arg(long)]
     pub json: bool,
+    /// Folder that holds the run folders, in place of TALARIA_RUNS_DIR or runs/ in Talaria's
+    /// configuration folder.
     #[arg(long, value_parser = required_path)]
     pub runs_dir: Option<PathBuf>,
 }
 #[derive(Clone, Debug, Args)]
 pub struct ResolveArgs {
+    /// The run's id, as workflow list shows it, or the path of its folder.
     #[arg(value_name="RUN",value_parser=required_text)]
     pub target: String,
+    /// Folder that holds the run folders, in place of TALARIA_RUNS_DIR or runs/ in Talaria's
+    /// configuration folder.
     #[arg(long,value_parser=required_path)]
     pub runs_dir: Option<PathBuf>,
+    /// The parked call's key, as the run's `needs operator` line gives it.
     #[arg(long,value_parser=required_text)]
     pub key: String,
+    /// The parked call's attempt number, from the same line.
     #[arg(long)]
     pub attempt: u32,
+    /// The parked call's episode number, from the same line.
     #[arg(long)]
     pub episode: u32,
+    /// What happens to the parked call.
     #[arg(long, value_enum)]
     pub resolution: ResolutionArg,
 }

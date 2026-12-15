@@ -18,14 +18,19 @@ use talaria_core::doctor::{
     about = "Check the link to the Hermes gateway"
 )]
 pub struct DoctorArgs {
+    /// Hermes profile to check (default: default).
     #[arg(long, value_name = "NAME", value_parser = crate::args::required_text)]
     pub profile: Option<String>,
+    /// Check this saved remote gateway instead of local Hermes.
     #[arg(long, value_name = "NAME", value_parser = crate::args::required_text)]
     pub remote: Option<String>,
+    /// Print the report as one JSON object on one line (docs/formats/doctor-v1.md).
     #[arg(long)]
     pub json: bool,
+    /// Restart the gateway, after asking for confirmation.
     #[arg(long)]
     pub restart: bool,
+    /// Confirm the restart without asking; for scripts.
     #[arg(long, requires = "restart")]
     pub yes: bool,
 }

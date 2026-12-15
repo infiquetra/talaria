@@ -108,6 +108,51 @@ download` or `curl` do not add that mark. If you used a browser, verify the
 checksum and attestation first, then remove the mark from the one program with
 `xattr -d com.apple.quarantine talaria`.
 
+## Shell completions and the manual page
+
+`talaria completions bash`, `talaria completions zsh` and `talaria completions fish`
+each print a Tab-completion script for that shell. `talaria completions man` prints
+the `talaria(1)` manual page. All four are built into the program, so they always
+match the version that printed them. The command reads no settings file and
+contacts no gateway.
+
+**Homebrew** writes all four when it installs or upgrades Talaria. Nothing more
+is needed if your shell already loads Homebrew's completions; `man talaria` works
+at once.
+
+A **standalone** installation, or a **source build**, has only the program: a
+release archive holds the program, the licence and the readme. Write the files
+you want yourself, and write them again after `talaria update` so that they match
+the new version.
+
+```bash
+# bash, with the bash-completion package installed
+mkdir -p ~/.local/share/bash-completion/completions
+talaria completions bash > ~/.local/share/bash-completion/completions/talaria
+
+# zsh
+mkdir -p ~/.zfunc
+talaria completions zsh > ~/.zfunc/_talaria
+
+# fish
+mkdir -p ~/.config/fish/completions
+talaria completions fish > ~/.config/fish/completions/talaria.fish
+
+# the manual page
+mkdir -p ~/.local/share/man/man1
+talaria completions man > ~/.local/share/man/man1/talaria.1
+```
+
+- **bash** without the bash-completion package: add the line
+  `eval "$(talaria completions bash)"` to `~/.bashrc` instead.
+- **zsh** reads `~/.zfunc` only when it is on `fpath`. Put `fpath=(~/.zfunc $fpath)`
+  in `~/.zshrc` above the line that runs `compinit`.
+- **fish** loads the file the next time you type `talaria`.
+- **The manual page** is found by `man talaria` when `~/.local/bin` is on your
+  path. `man ~/.local/share/man/man1/talaria.1` opens the file directly.
+
+An unknown shell name exits 2. See the [exit codes](formats/exit-codes.md).
+
 ## Build from source
 
 Install Rust with rustup; `rust-toolchain.toml` selects the required toolchain.

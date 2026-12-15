@@ -46,6 +46,36 @@ class FormulaTests(unittest.TestCase):
                     self.assertTrue(prerelease.ok)
                     self.assertIn(f'  version "{version}"\n', prerelease.stdout)
 
+    def test_formula_installs_completions_and_the_manual_page(self):
+        with scratch():
+            Path("SHA256SUMS").write_text(_sums("0.7.1"), encoding="utf-8")
+            text = package.formula("0.7.1", "SHA256SUMS").stdout
+            install = text.split("  def install\n", 1)[1].split("  end\n", 1)[0]
+            self.assertEqual(
+                install.splitlines(),
+                [
+                    '    bin.install "talaria"',
+                    # Homebrew asks for bash, zsh and fish unless told otherwise, and its
+                    # audit refuses a formula that names those three again.
+                    '    generate_completions_from_executable(bin/"talaria", "completions")',
+                    '    (man1/"talaria.1").write '
+                    'Utils.safe_popen_read(bin/"talaria", "completions", "man")',
+                ],
+                "the formula does not install the completions and the manual page",
+            )
+            self.assertNotIn("shells:", text, "the audit refuses the default shells")
+            # Nothing is installed from the archive but the executable: the files are printed
+            # by it, so the archive keeps the three members the self-updater accepts.
+            self.assertEqual(text.count(".install "), 1, "a file is installed from the archive")
+            test = text.split("  test do\n", 1)[1].split("  end\n", 1)[0]
+            for installed in (
+                '(bash_completion/"talaria").read',
+                '(zsh_completion/"_talaria").read',
+                '(fish_completion/"talaria.fish").read',
+                '(man1/"talaria.1").read',
+            ):
+                self.assertIn(installed, test, "brew test does not read an installed file")
+
     def test_formula_refuses_bad_inputs(self):
         with scratch():
             kept = [item for item in _TARGETS if item[0] != "aarch64-unknown-linux-musl"]

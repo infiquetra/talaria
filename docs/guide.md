@@ -166,6 +166,10 @@ These calls use the gateway and may incur model costs. The print command exits 0
 
 `usage` as the first word is this command. Anywhere else it is still a prompt: `talaria -p "usage"` sends the one word, and after `--`, as in `talaria -- "usage"`, it is read as a prompt and never as the command.
 
+Every command and subcommand answers `--help` or `-h` with its options and exits 0, for example `talaria workflow run --help`. `talaria completions bash`, `talaria completions zsh` and `talaria completions fish` print a Tab-completion script for that shell, and `talaria completions man` prints the manual page. All four come from the same list of commands as the help, so they match the installed version. The command reads no settings file and contacts no gateway. Homebrew installs them with the program; for any other installation, [install.md](install.md#shell-completions-and-the-manual-page) says where each file goes.
+
+`completions` as the first word is this command. Anywhere else it is still a prompt: `talaria -p "completions"` sends the one word.
+
 Editors that speak the Agent Client Protocol (Zed, JetBrains IDEs, and Neovim) can attach to local or remote Hermes gateways over stdio through `talaria acp serve`. See the [ACP editor bridge](acp-bridge.md) guide for editor configurations, capability negotiation, and flight recording metadata.
 
 ## When something goes wrong

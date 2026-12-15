@@ -78,11 +78,6 @@ fn days(value: &str) -> Result<u16, String> {
     parse_days(value).map_err(|error| error.to_string())
 }
 
-/// Whether the command line asks for the report. `talaria -- usage` is a one-word prompt.
-pub fn is_command(args: &[String]) -> bool {
-    args.first().is_some_and(|arg| arg == "usage")
-}
-
 /// What a command line that is not a report asks for instead.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ParseError {
@@ -559,19 +554,6 @@ mod tests {
             Err(ParseError::Invalid(line)) => line,
             other => panic!("{args:?} gave {other:?}"),
         }
-    }
-
-    #[test]
-    fn only_a_leading_usage_word_is_the_command() {
-        let line = |args: &[&str]| args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>();
-        assert!(is_command(&line(&["usage"])));
-        assert!(is_command(&line(&["usage", "--json"])));
-        // After `--`, and anywhere but first, the word is a prompt.
-        assert!(!is_command(&line(&["--", "usage"])));
-        assert!(!is_command(&line(&["-p", "usage"])));
-        assert!(!is_command(&line(&["Usage"])));
-        assert!(!is_command(&line(&["usage of tokens"])));
-        assert!(!is_command(&line(&[])));
     }
 
     #[test]
