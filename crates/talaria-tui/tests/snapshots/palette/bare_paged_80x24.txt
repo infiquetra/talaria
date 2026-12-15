@@ -1,0 +1,12 @@
+  Talaria
+  /export       Export a session to a file
+  /mark         Bookmark and keep this flight
+  /cd           Show or move the session's working folder
+  /permissions  Show approval rules or change the approval tiers
+  /thinking     Show reasoning as one line per block or in full in this view
+  /layout       Change the workspace layout
+  /theme        Show appearance, select or reload a theme file, or set the back…
+  /skin         Show or change the Hermes skin
+  /voice        Control push-to-talk and read-aloud
+  /config       Show and change Hermes settings for this profile
+↑↓ choose · Tab complete · Enter run · Esc close                        55 of 55

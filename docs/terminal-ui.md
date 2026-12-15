@@ -18,7 +18,28 @@ that focus. While the sheet is open it takes every key, so none reaches the card
 draft under it. At 80 columns the sheet drops the configuration names, and on a small screen
 it shortens the keys column; the lines under the list show the selected action in full, and
 Left and Right move through them when they do not all fit. See [keybindings](keybindings.md).
-Typing `?` in a message still enters a question mark. In slash command results,
+Typing `?` in a message still enters a question mark.
+
+Type `/` to open the slash list. With nothing after the `/` it takes up to half the
+terminal and shows at most 16 commands under a heading for each group: Talaria, then
+Hermes's categories in Hermes's order, then your own commands, plugins and skills. Talaria's
+group starts with the commands you have run most in this workspace, then a fixed order
+with common commands first. Commands that leave, stop or take work back, `/quit` last of
+all, stay at the end however often you run them. The counts are command names from your
+saved prompt history; with `[history] save = false` they cover the running session only.
+Once you type a name the list shows matches instead, in a third of the terminal: exact
+names first, then names that start with what you typed, then names that contain it, and
+the more used command first among those. That order holds for Talaria's commands and
+Hermes's together, before and after Hermes answers. On a terminal at least 80 columns wide
+each match shows its source at the right edge; narrower terminals leave the source out.
+Page Up and Page Down move by the commands on screen, so no command falls between two
+pages.
+
+`/help` opens the key sheet at Talaria's slash commands and sends nothing to Hermes.
+`/help hermes` shows Hermes's own command list, and `/help skills` or any other argument
+goes to Hermes as you typed it.
+
+In slash command results,
 Page Up and Page Down move by a page. Home and End select the first and last command.
 Esc closes the list and clears a lone `/`. A longer command stays in the composer,
 and editing it opens the list again. When a built-in command and a Hermes skill

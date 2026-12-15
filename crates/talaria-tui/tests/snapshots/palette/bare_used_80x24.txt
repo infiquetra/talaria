@@ -1,0 +1,12 @@
+  Talaria
+  /fleet    Show every live session and peek, reply, stop or open one
+  /doctor   Check the link to the Hermes gateway
+  /help     Show Talaria's keys and commands; /help hermes shows Hermes's list
+  /model    Choose the model of this session
+  /effort   Choose the reasoning level of this session
+  /resume   Open the session picker, or switch to one session
+  /agents   Show the session's subagents; `pause` and `resume` switch spawning
+  /context  Show what fills the model's context window
+  /usage    Show this session's tokens, calls and cost
+  /compact  Summarize earlier conversation to free context
+↑↓ choose · Tab complete · Enter run · Esc close                        55 of 55

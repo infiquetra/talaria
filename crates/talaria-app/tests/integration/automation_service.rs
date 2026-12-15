@@ -605,7 +605,14 @@ fn presented_outcomes_map_to_automation_actions() {
         "a refusal keeps the existing path"
     );
 
-    for typed in ["/new", "/help", "/version", "/"] {
+    for typed in [
+        "/new",
+        "/help",
+        "/help hermes",
+        "/help skills",
+        "/version",
+        "/",
+    ] {
         let outcome = CommandOutcome::Output {
             line: typed.to_owned(),
             text: "something".to_owned(),
@@ -654,6 +661,161 @@ fn opened_cells(state: &AppState) -> &[Cell] {
         .expect("an opened session")
         .state
         .cells()
+}
+
+fn submitted(state: &mut AppState, text: &str) -> Vec<AppEffect> {
+    app::update(
+        state,
+        AppMessage::User(app::UserAction::Submit(text.to_owned())),
+    )
+}
+
+/// The slash lines the application asked the gateway to run.
+fn ran_on_hermes(effects: &[AppEffect]) -> Vec<&str> {
+    effects
+        .iter()
+        .filter_map(|effect| match effect {
+            AppEffect::RunCommand { typed, .. } => Some(typed.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn opens_help(effects: &[AppEffect]) -> bool {
+    effects
+        .iter()
+        .any(|effect| matches!(effect, AppEffect::OpenHelp))
+}
+
+/// Bare `/help` opens Talaria's own sheet and asks the gateway for nothing. With an argument
+/// the line is Hermes's: `hermes` asks for Hermes's `/help`, anything else goes as typed.
+#[test]
+fn help_opens_talarias_sheet_and_only_its_arguments_reach_hermes() {
+    for typed in ["/help", "/help  ", "/HELP"] {
+        let mut state = opened_state();
+        let effects = submitted(&mut state, typed);
+        assert!(opens_help(&effects), "{typed:?}: {effects:?}");
+        assert!(ran_on_hermes(&effects).is_empty(), "{typed:?}: {effects:?}");
+        assert!(
+            !effects
+                .iter()
+                .any(|effect| matches!(effect, AppEffect::Send(_))),
+            "{typed:?} sends nothing"
+        );
+    }
+
+    // Talaria's help needs no session and no link.
+    let mut state = AppState::new("red-run");
+    let effects = submitted(&mut state, "/help");
+    assert!(opens_help(&effects), "{effects:?}");
+
+    for (typed, sent) in [
+        ("/help hermes", "/help"),
+        ("/help Hermes ", "/help"),
+        ("/help skills", "/help skills"),
+        ("/help resume a session", "/help resume a session"),
+    ] {
+        let mut state = opened_state();
+        let effects = submitted(&mut state, typed);
+        assert_eq!(ran_on_hermes(&effects), [sent], "{typed:?}");
+        assert!(!opens_help(&effects), "{typed:?} opens nothing");
+    }
+
+    // Without a session a forwarded line says so, as any Hermes command does.
+    let mut state = AppState::new("red-run");
+    let effects = submitted(&mut state, "/help hermes");
+    assert!(ran_on_hermes(&effects).is_empty() && !opens_help(&effects));
+    assert!(
+        effects.iter().any(|effect| matches!(
+            effect,
+            AppEffect::CommitLines(lines)
+                if lines.iter().any(|line| line.contains("so /help cannot run"))
+        )),
+        "{effects:?}"
+    );
+}
+
+/// Two slashes are prose in the slash grammar: the line is a prompt, not Talaria's help and
+/// not a request for Hermes's.
+#[test]
+fn a_double_slash_before_help_is_prose() {
+    for typed in ["//help", "//help hermes", "//help skills", " //help"] {
+        let mut state = opened_state();
+        let effects = submitted(&mut state, typed);
+        assert!(!opens_help(&effects), "{typed:?} opened Talaria's help");
+        assert!(
+            ran_on_hermes(&effects).is_empty(),
+            "{typed:?} ran {:?} on Hermes",
+            ran_on_hermes(&effects)
+        );
+        assert!(
+            effects.iter().any(|effect| matches!(
+                effect,
+                AppEffect::Send(talaria_core::session::Effect::SendPrompt { text, .. })
+                    if text.trim() == typed.trim()
+            )),
+            "{typed:?} is sent as the prompt it is: {effects:?}"
+        );
+        assert_eq!(
+            state.palette.usage.runs("help"),
+            0,
+            "{typed:?} ran no command"
+        );
+    }
+}
+
+/// A submitted slash command counts once, and the bare list opens with the ones run most.
+#[test]
+fn submitted_slash_commands_are_counted_for_the_bare_list() {
+    use talaria_core::commands::{CommandSource, PaletteInput};
+
+    let mut state = opened_state();
+    for text in [
+        "/doctor",
+        "/usage",
+        "hello /fleet",
+        "/doctor",
+        "/help hermes",
+    ] {
+        let _ = submitted(&mut state, text);
+    }
+    assert_eq!(state.palette.usage.runs("doctor"), 2);
+    assert_eq!(state.palette.usage.runs("usage"), 1);
+    assert_eq!(state.palette.usage.runs("help"), 1);
+    assert_eq!(state.palette.usage.runs("fleet"), 0, "prose runs nothing");
+
+    let _ = app::update(
+        &mut state,
+        AppMessage::User(app::UserAction::Palette(PaletteInput::DraftChanged {
+            text: "/".into(),
+            caret: 1,
+        })),
+    );
+    let talaria: Vec<&str> = state
+        .palette
+        .rows
+        .iter()
+        .filter(|row| row.source == Some(CommandSource::Talaria))
+        .map(|row| row.name.as_str())
+        .collect();
+    assert_eq!(talaria[..4], ["/doctor", "/help", "/usage", "/model"]);
+
+    // A row chosen in the list is counted too, as the line that ran.
+    let mut state = opened_state();
+    for input in [
+        PaletteInput::DraftChanged {
+            text: "/doc".into(),
+            caret: 4,
+        },
+        PaletteInput::Enter,
+    ] {
+        let _ = app::update(
+            &mut state,
+            AppMessage::User(app::UserAction::Palette(input)),
+        );
+    }
+    assert_eq!(state.palette.usage.runs("doctor"), 1);
+    assert_eq!(state.palette.usage.runs("doc"), 0);
 }
 
 /// A finished presented command lands as a command cell; a queued turn still

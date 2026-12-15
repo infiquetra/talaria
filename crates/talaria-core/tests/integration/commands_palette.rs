@@ -1,13 +1,14 @@
 //! Palette keystrokes. Issue #223.
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::{Value, json};
 use talaria_core::commands::{
-    CatalogResult, CatalogStatus, CommandCatalog, CompleteResult, LocalCommandTable,
+    CatalogResult, CatalogStatus, CommandCatalog, CommandSource, CompleteResult, LocalCommandTable,
     PaletteContext, PaletteEffect, PaletteInput, PaletteStage, PaletteState, RowKind,
-    palette_update as update,
+    palette_update as update, state::CommandUsage,
 };
 
 fn decode_catalog(value: Value) -> CommandCatalog {
@@ -276,6 +277,459 @@ fn browse_order_groups_and_hides_unused_bundled() {
     assert!(names(&state).iter().any(|name| name == "/quit"));
 }
 
+/// The palette as it opens for `text` after these lines were run in this workspace.
+fn opened_after(world: &World, ran: &[&str], text: &str) -> PaletteState {
+    let mut state = PaletteState::closed();
+    state.usage = Arc::new(CommandUsage::from_lines(ran.iter().copied()));
+    let _ = world.apply(&mut state, draft(text, text.len()));
+    state
+}
+
+fn talaria_names(state: &PaletteState) -> Vec<String> {
+    state
+        .rows
+        .iter()
+        .filter(|row| row.source == Some(CommandSource::Talaria))
+        .map(|row| row.name.clone())
+        .collect()
+}
+
+fn position(names: &[String], name: &str) -> usize {
+    names
+        .iter()
+        .position(|listed| listed == name)
+        .unwrap_or_else(|| panic!("{name} is not listed in {names:?}"))
+}
+
+/// The commands that leave, stop or take work back, in the order the bare list ends with.
+const ENDING: [&str; 7] = [
+    "/rewind",
+    "/rollback",
+    "/undo",
+    "/retry",
+    "/stop",
+    "/clear",
+    "/quit",
+];
+
+#[test]
+fn bare_list_puts_common_commands_first_and_ending_ones_last() {
+    let world = World::ready(search_catalog());
+    let listed = talaria_names(&opened_after(&world, &[], "/"));
+    assert_eq!(listed.first().map(String::as_str), Some("/help"));
+    assert_eq!(listed.last().map(String::as_str), Some("/quit"));
+    assert_eq!(listed[listed.len() - ENDING.len()..], ENDING);
+    // The first screen at 120 by 30 holds a heading and thirteen commands.
+    assert_eq!(
+        listed[..13],
+        [
+            "/help", "/model", "/effort", "/resume", "/fleet", "/agents", "/context", "/usage",
+            "/compact", "/changes", "/diff", "/copy", "/btw",
+        ]
+    );
+    // The order is a different reading of the same table: nothing is added or left out.
+    let mut sorted = listed.clone();
+    sorted.sort();
+    let mut table: Vec<String> = world
+        .local
+        .iter()
+        .map(|command| format!("/{}", command.name))
+        .collect();
+    table.sort();
+    assert_eq!(sorted, table);
+}
+
+#[test]
+fn bare_list_opens_with_the_commands_used_most() {
+    let world = World::ready(search_catalog());
+    let ran = [
+        "/fleet",
+        "/fleet",
+        "/Fleet",
+        "/usage",
+        "/cost",
+        "/mark before the refactor",
+        "/quit",
+        "/quit",
+        "/quit",
+        "/quit",
+        "/exit",
+        "/undo 2",
+        "a prompt that names /fleet and /quit",
+        "!ls /usage",
+    ];
+    let state = opened_after(&world, &ran, "/");
+    let listed = talaria_names(&state);
+    // Most used first, an alias counted for its command, then the fixed order.
+    assert_eq!(
+        listed[..5],
+        ["/fleet", "/usage", "/mark", "/help", "/model"]
+    );
+    // The commands that end something stay last however often they are run.
+    assert_eq!(listed[listed.len() - ENDING.len()..], ENDING);
+    assert_eq!(
+        state.rows[state.selected].name, "/fleet",
+        "the list opens with the first row selected"
+    );
+
+    // One run is enough to lift a command over the fixed order, and a tie keeps that order.
+    let listed = talaria_names(&opened_after(&world, &["/doctor", "/context"], "/"));
+    assert_eq!(listed[..3], ["/context", "/doctor", "/help"]);
+}
+
+#[test]
+fn bare_list_headings_run_talaria_hermes_user_plugin_skills() {
+    let world = World::ready(decode_catalog(json!({
+        "pairs": [
+            ["/new", "Start a new session"],
+            ["/version", "Show the Hermes version"],
+            ["/fixture-user-1", "Fixture user command 1"],
+            ["/fixture-plugin-1", "Fixture plugin 1"]
+        ],
+        "categories": [
+            {"name": "Session", "pairs": [["/new", "Start a new session"]]},
+            {"name": "Info", "pairs": [["/version", "Show the Hermes version"]]},
+            {"name": "User commands", "pairs": [["/fixture-user-1", "Fixture user command 1"]]},
+            {"name": "Plugin commands", "pairs": [["/fixture-plugin-1", "Fixture plugin 1"]]}
+        ],
+        "commands": {"/new": {}, "/version": {}},
+        "plugin_commands": {"fixture-plugin-1": "Fixture plugin 1"},
+        "skills": {"/fixture-skill-1": {"usage": 2, "origin": "local"}}
+    })));
+    for ran in [
+        &[][..],
+        &["/version", "/fixture-skill-1 tidy", "/fleet"][..],
+    ] {
+        let state = opened_after(&world, ran, "/");
+        let headings: Vec<&str> = state
+            .rows
+            .iter()
+            .filter(|row| row.kind == RowKind::Header)
+            .map(|row| row.name.as_str())
+            .collect();
+        assert_eq!(
+            headings,
+            [
+                "Talaria",
+                "Session",
+                "Info",
+                "User commands",
+                "Plugin commands",
+                "Skills"
+            ],
+            "after {ran:?}"
+        );
+        // Every command row sits under the heading of its own group.
+        let mut heading = "";
+        for row in &state.rows {
+            match row.kind {
+                RowKind::Header => heading = &row.name,
+                RowKind::Command => assert_eq!(row.group.as_deref(), Some(heading), "{}", row.name),
+                _ => {}
+            }
+        }
+        // Use reorders Talaria's group only: Hermes's own order is Hermes's.
+        assert_eq!(
+            names(&state)
+                .iter()
+                .filter(|name| !talaria_names(&state).contains(name))
+                .collect::<Vec<_>>(),
+            [
+                "/new",
+                "/version",
+                "/fixture-user-1",
+                "/fixture-plugin-1",
+                "/fixture-skill-1"
+            ]
+        );
+    }
+}
+
+#[test]
+fn typed_query_ranks_by_use_inside_a_match_tier() {
+    let world = World::ready(search_catalog());
+
+    // With nothing run, the order is the one the decision table protects.
+    assert_eq!(
+        names(&opened_after(&world, &[], "/pla")),
+        ["/plan", "/plan-fast"]
+    );
+    assert_eq!(
+        names(&opened_after(&world, &[], "/p")),
+        [
+            "/permissions",
+            "/processes",
+            "/profiles",
+            "/providers",
+            "/personality",
+            "/plan",
+            "/plan-fast",
+            "/capabilities",
+            "/compact",
+            "/copy",
+            "/export",
+            "/help",
+            "/mcp",
+            "/rewind",
+            "/stop",
+        ]
+    );
+
+    // A prefix match that was run more comes first among the prefix matches.
+    let ran = ["/plan-fast a", "/plan-fast b", "/plan c"];
+    assert_eq!(
+        names(&opened_after(&world, &ran, "/pla")),
+        ["/plan-fast", "/plan"]
+    );
+    // The exact name still comes before a prefix match that was run more.
+    assert_eq!(
+        names(&opened_after(&world, &ran, "/plan")),
+        ["/plan", "/plan-fast"]
+    );
+
+    // A used Hermes command comes before a Talaria command that was not run, in its tier.
+    let listed = names(&opened_after(
+        &world,
+        &["/plan x", "/copy", "/copy", "/copy"],
+        "/p",
+    ));
+    assert_eq!(
+        listed[..5],
+        [
+            "/plan",
+            "/permissions",
+            "/processes",
+            "/profiles",
+            "/providers"
+        ]
+    );
+    // A substring match never passes a prefix match, however often it was run.
+    assert!(position(&listed, "/plan-fast") < position(&listed, "/copy"));
+    assert_eq!(
+        listed[7], "/copy",
+        "the most used substring match leads the substring matches: {listed:?}"
+    );
+
+    // An alias counts for the command it names.
+    let listed = names(&opened_after(&world, &["/exit", "/q later"], "/qu"));
+    assert_eq!(listed, ["/queue", "/quit"]);
+    let listed = names(&opened_after(
+        &world,
+        &["/exit", "/exit", "/q later"],
+        "/qu",
+    ));
+    assert_eq!(listed, ["/quit", "/queue"]);
+}
+
+/// Hermes answers the pending completion with these names, in this order.
+fn answer(world: &World, state: &mut PaletteState, hermes: &[&str]) {
+    let request_id = state.request_id;
+    let items: Vec<Value> = hermes
+        .iter()
+        .map(|name| json!({"text": name, "display": format!("/{name}"), "meta": ""}))
+        .collect();
+    let _ = world.apply(
+        state,
+        PaletteInput::CompletionArrived {
+            request_id,
+            result: complete(json!({"items": items, "replace_from": 1})),
+        },
+    );
+}
+
+/// 0 for the name itself, 1 for a name that starts with the query, 2 for one that holds it.
+fn match_tier(name: &str, query: &str) -> u8 {
+    let name = name.trim_start_matches('/');
+    if name == query {
+        0
+    } else if name.starts_with(query) {
+        1
+    } else {
+        2
+    }
+}
+
+fn assert_tiers_in_order(listed: &[String], query: &str) {
+    let tiers: Vec<u8> = listed.iter().map(|name| match_tier(name, query)).collect();
+    assert!(
+        tiers.windows(2).all(|pair| pair[0] <= pair[1]),
+        "exact, then prefix, then substring for {query:?}: {listed:?}"
+    );
+}
+
+/// Hermes's reply for `/p`, in an order of its own.
+const P_REPLY: &[&str] = &["personality", "plan-fast", "plan"];
+
+#[test]
+fn a_completion_reply_keeps_the_tiers_from_both_sources() {
+    let world = World::ready(search_catalog());
+
+    // Nothing run. Talaria's prefix matches, then Hermes's in Hermes's order, and only then
+    // the names that merely hold the letter.
+    let mut plain = opened_after(&world, &[], "/p");
+    assert_tiers_in_order(&names(&plain), "p");
+    answer(&world, &mut plain, P_REPLY);
+    let listed = names(&plain);
+    assert_tiers_in_order(&listed, "p");
+    assert_eq!(
+        listed[..7],
+        [
+            "/permissions",
+            "/profiles",
+            "/providers",
+            "/processes",
+            "/personality",
+            "/plan-fast",
+            "/plan"
+        ]
+    );
+    assert_eq!(listed[7], "/compact");
+
+    // The reply's order stands where nothing was run more: Hermes ranks its own.
+    let mut plain = opened_after(&world, &[], "/pla");
+    assert_eq!(names(&plain), ["/plan", "/plan-fast"]);
+    answer(&world, &mut plain, &["plan-fast", "plan"]);
+    assert_eq!(names(&plain), ["/plan-fast", "/plan"]);
+
+    // Talaria's substring match stays ahead of Hermes's, as it was.
+    let mut plain = opened_after(&world, &[], "/ers");
+    answer(&world, &mut plain, &["personality", "version"]);
+    assert_eq!(names(&plain), ["/providers", "/personality", "/version"]);
+
+    // An exact name from the reply is first, before Talaria's prefix matches.
+    let mut exact = opened_after(&world, &[], "/plan");
+    answer(&world, &mut exact, &["plan-fast", "plan"]);
+    assert_eq!(names(&exact), ["/plan", "/plan-fast"]);
+}
+
+#[test]
+fn a_completion_reply_keeps_the_order_by_use() {
+    let world = World::ready(search_catalog());
+
+    // A Hermes command run twice leads the prefix matches before the reply and after it.
+    let ran = ["/plan a", "/plan b"];
+    let mut used = opened_after(&world, &ran, "/p");
+    assert_eq!(names(&used)[0], "/plan");
+    answer(&world, &mut used, P_REPLY);
+    let listed = names(&used);
+    assert_eq!(listed[0], "/plan", "{listed:?}");
+    assert_tiers_in_order(&listed, "p");
+    assert!(
+        position(&listed, "/plan") < position(&listed, "/copy"),
+        "a prefix match is never under a substring match: {listed:?}"
+    );
+
+    // The more used of two Hermes prefix matches wins, whatever order the reply has.
+    let ran = ["/plan-fast a", "/plan-fast b"];
+    for reply in [["plan", "plan-fast"], ["plan-fast", "plan"]] {
+        let mut used = opened_after(&world, &ran, "/pla");
+        assert_eq!(names(&used), ["/plan-fast", "/plan"]);
+        answer(&world, &mut used, &reply);
+        assert_eq!(names(&used), ["/plan-fast", "/plan"], "reply {reply:?}");
+    }
+    // Use never beats an exact name.
+    let mut used = opened_after(&world, &ran, "/plan");
+    answer(&world, &mut used, &["plan-fast", "plan"]);
+    assert_eq!(names(&used), ["/plan", "/plan-fast"]);
+
+    // Both sources in one tier: a used Talaria command, a used Hermes one, then the rest.
+    let ran = [
+        "/providers",
+        "/providers",
+        "/plan a",
+        "/copy",
+        "/copy",
+        "/copy",
+    ];
+    let mut used = opened_after(&world, &ran, "/p");
+    let before = names(&used);
+    assert_eq!(before[..3], ["/providers", "/plan", "/permissions"]);
+    answer(&world, &mut used, P_REPLY);
+    let after = names(&used);
+    assert_eq!(
+        after[..7],
+        [
+            "/providers",
+            "/plan",
+            "/permissions",
+            "/profiles",
+            "/processes",
+            "/personality",
+            "/plan-fast"
+        ]
+    );
+    assert_eq!(
+        after[7], "/copy",
+        "the most used substring match leads its own tier and no other: {after:?}"
+    );
+    assert_tiers_in_order(&after, "p");
+
+    // A used Hermes substring match passes Talaria's unused one, in the same tier.
+    let mut used = opened_after(&world, &["/version"], "/ers");
+    assert_eq!(names(&used)[0], "/version");
+    answer(&world, &mut used, &["personality", "version"]);
+    assert_eq!(names(&used), ["/version", "/providers", "/personality"]);
+
+    // Use changes the order and never the rows.
+    let mut plain = opened_after(&world, &[], "/p");
+    answer(&world, &mut plain, P_REPLY);
+    let (mut with, mut without) = (after, names(&plain));
+    with.sort();
+    without.sort();
+    assert_eq!(with, without);
+}
+
+#[test]
+fn a_run_is_counted_by_name_and_outlives_the_list() {
+    let usage = CommandUsage::from_lines([
+        "/fleet",
+        "/FLEET",
+        "/fleet  with an argument",
+        " /fleet",
+        "tell me about /fleet",
+        "/usr/local/bin",
+        "/",
+        "/ fleet",
+        "!fleet",
+        "",
+    ]);
+    assert_eq!(usage.runs("fleet"), 3);
+    assert_eq!(usage.runs("/Fleet"), 3);
+    assert_eq!(usage.runs("usr"), 0);
+    assert_eq!(
+        usage.iter().collect::<Vec<_>>(),
+        [("fleet", 3)],
+        "a name is kept and nothing else is"
+    );
+    assert!(!usage.is_empty());
+    assert!(CommandUsage::default().is_empty());
+
+    let world = World::ready(search_catalog());
+    let mut state = PaletteState::closed();
+    let _ = world.apply(&mut state, draft("/", 1));
+    assert_eq!(talaria_names(&state)[0], "/help");
+    for line in ["/doctor", "hello", "/doctor"] {
+        let effects = world.apply(&mut state, PaletteInput::Ran { line: line.into() });
+        assert!(effects.is_empty(), "counting a run asks for nothing");
+    }
+    assert_eq!(state.usage.runs("doctor"), 2);
+    let _ = world.apply(&mut state, PaletteInput::Escape);
+    let _ = world.apply(&mut state, draft("", 0));
+    let _ = world.apply(&mut state, draft("/", 1));
+    assert_eq!(talaria_names(&state)[0], "/doctor");
+}
+
+#[test]
+fn only_a_lone_slash_is_the_bare_list() {
+    let world = World::ready(search_catalog());
+    let mut state = PaletteState::closed();
+    assert!(!state.browsing());
+    for (text, bare) in [("/", true), ("/p", false), ("/plan x", false), ("/", true)] {
+        let _ = world.apply(&mut state, draft(text, text.len()));
+        assert_eq!(state.browsing(), bare, "{text}");
+    }
+}
+
 #[test]
 fn query_filters_locally_then_requests_completion() {
     let world = World::ready(search_catalog());
@@ -406,11 +860,12 @@ fn next_prev_wrap_and_tab_accepts() {
         PaletteEffect::ReplaceDraft { text } if text == "/plan "
     )));
 
+    // The bare list opens on Talaria's help, which takes an optional argument.
     let _ = world.apply(&mut state, draft("/", 1));
     let accepted = world.apply(&mut state, PaletteInput::Accept);
     assert!(accepted.iter().any(|effect| matches!(
         effect,
-        PaletteEffect::ReplaceDraft { text } if text == "/quit"
+        PaletteEffect::ReplaceDraft { text } if text == "/help "
     )));
 
     state.rows.clear();

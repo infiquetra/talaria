@@ -478,13 +478,18 @@ impl CommandService {
     /// submitted here, with a fresh `submission_id`. The application never calls this; it
     /// dispatches with a [`CommandRunner`] and submits through the session reducer.
     pub async fn execute(&mut self, session_id: &str, typed: &str) -> CommandOutcome {
+        // `/help` with an argument is Hermes's although Talaria answers the bare name.
+        let forwarded = talaria_core::commands::local::forwarded_to_hermes(typed);
+        let typed = forwarded.as_deref().unwrap_or(typed);
         let Some(line) = parse_slash_line(typed) else {
             return CommandOutcome::Nothing;
         };
         if line.name.is_empty() {
             return CommandOutcome::Nothing;
         }
-        if let Some(command) = self.local.find(&line.name) {
+        if forwarded.is_none()
+            && let Some(command) = self.local.find(&line.name)
+        {
             if !command.takes_argument && !line.arg.is_empty() {
                 return CommandOutcome::Failed {
                     message: format!("/{} does not take an argument.", line.name),

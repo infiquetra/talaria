@@ -1,0 +1,15 @@
+  Talaria
+  /help     Show Talaria's keys and commands; /help hermes shows Hermes's list
+  /model    Choose the model of this session
+  /effort   Choose the reasoning level of this session
+  /resume   Open the session picker, or switch to one session
+  /fleet    Show every live session and peek, reply, stop or open one
+  /agents   Show the session's subagents; `pause` and `resume` switch spawning
+  /context  Show what fills the model's context window
+  /usage    Show this session's tokens, calls and cost
+  /compact  Summarize earlier conversation to free context
+  /changes  Review the foreground session's changed files
+  /diff     Show what changed since Hermes's oldest kept checkpoint
+  /copy     Copy a finished assistant reply
+  /btw      Ask a side question; it is not added to the conversation
+↑↓ choose · Tab complete · Enter run · Esc close                                                                55 of 55

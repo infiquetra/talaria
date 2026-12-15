@@ -1,10 +1,8 @@
-  /resume           Resume a session (usage: /resume <id>)                                   hermes
-  /title            Set the title (usage: /title <text>)                                     hermes
   Info
-  /help             Show available commands (usage: /help [filter])                          hermes
-  /version          Show the Hermes version                                                  hermes
-  /plan             Plan a task (usage: /plan <task>)                                        hermes
-  /usage            Show token usage                                                         hermes
+  /help             Show available commands (usage: /help [filter])
+  /version          Show the Hermes version
+  /plan             Plan a task (usage: /plan <task>)
+  /usage            Show token usage
   Skills
-  /fixture-skill-1  Fixture skill 1                                                   skill · local
+  /fixture-skill-1  Fixture skill 1
 ↑↓ choose · Tab complete · Enter run · Esc close                                            12 of 12

@@ -3,13 +3,15 @@
 //! The palette reacts to every draft change from local data at once, then refines the rows
 //! with a `complete.slash` reply. It never fetches: the application runs the effects.
 
-use std::collections::BTreeSet;
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 use std::time::Duration;
 
 use super::catalog::{CatalogEntry, CommandCatalog, CommandSource, SkillOrigin};
 use super::local::{LocalCommand, LocalCommandTable, slash_allows_mentions};
 use super::parse::parse_slash_line;
-use super::state::CatalogStatus;
+use super::state::{CatalogStatus, CommandUsage};
 
 /// A `complete.slash` result.
 pub type CompleteResult = hermes_contract::methods::legacy::complete_slash::Result;
@@ -86,6 +88,9 @@ pub struct PaletteState {
     pub reply: Option<Vec<ReplyItem>>,
     /// Why the last completion failed. It wins over the catalogue warning in the footer.
     pub completion_failure: Option<String>,
+    /// How often each command has been run in this workspace. The rows are ordered by it, and
+    /// closing the palette keeps it.
+    pub usage: Arc<CommandUsage>,
 }
 
 /// One `complete.slash` item, as the palette keeps it.
@@ -126,7 +131,14 @@ impl PaletteState {
             item_texts: Vec::new(),
             reply: None,
             completion_failure: None,
+            usage: Arc::default(),
         }
+    }
+
+    /// True for the bare list: the draft is a lone `/`, so nothing has been typed to filter by.
+    #[must_use]
+    pub fn browsing(&self) -> bool {
+        self.stage == PaletteStage::Command && self.draft == "/"
     }
 }
 
@@ -167,6 +179,8 @@ pub enum PaletteInput {
     Escape,
     /// Close the palette without editing the draft.
     Close,
+    /// This line was submitted. A slash command in it counts as one more run.
+    Ran { line: String },
 }
 
 /// What the application should do after one input.
@@ -209,6 +223,9 @@ const TALARIA_GROUP: &str = "Talaria";
 const SKILLS_GROUP: &str = "Skills";
 const OTHER_GROUP: &str = "Other commands";
 const META_GLYPHS: [&str; 3] = ["\u{26a1} ", "\u{25a3} ", "\u{1f50c} "];
+
+/// Runs of a command, by the name of its row.
+type Runs = BTreeMap<String, u32>;
 
 fn cut(text: &str, chars: usize) -> String {
     text.chars().take(chars).collect()
@@ -354,10 +371,51 @@ fn browse_total(ctx: &PaletteContext<'_>) -> usize {
     ctx.local.iter().count() + listed
 }
 
+/// Runs of each command by the name its row has, an alias counted for the command it names.
+/// Empty when nothing has been run, which leaves every order as it is without use.
+fn runs_by_row(usage: &CommandUsage, ctx: &PaletteContext<'_>) -> Runs {
+    let mut runs = Runs::new();
+    for (typed, count) in usage.iter() {
+        let row = match local_named(ctx.local, typed) {
+            Some(command) => format!("/{}", command.name),
+            None => match ctx.catalog.and_then(|catalog| catalog.lookup(typed)) {
+                Some(entry) => entry.name.clone(),
+                None => continue,
+            },
+        };
+        let total: &mut u32 = runs.entry(row).or_default();
+        *total = total.saturating_add(count);
+    }
+    runs
+}
+
+fn runs_of(row: &PaletteRow, runs: &Runs) -> u32 {
+    runs.get(&row.name).copied().unwrap_or(0)
+}
+
 /// The bare `/` list: the Talaria group, each category in Hermes's order, then skills.
-fn browse_rows(ctx: &PaletteContext<'_>) -> Vec<PaletteRow> {
+///
+/// The Talaria group opens with the commands run most in this workspace, then keeps the order
+/// of [`LocalCommandTable::listed`]. A command that leaves, stops or takes work back stays at
+/// the end of the group however often it is run. Hermes's groups keep Hermes's order.
+fn browse_rows(ctx: &PaletteContext<'_>, runs: &Runs) -> Vec<PaletteRow> {
     let mut rows = vec![header(TALARIA_GROUP)];
-    rows.extend(ctx.local.iter().map(local_row));
+    let mut local: Vec<(u32, PaletteRow)> = ctx
+        .local
+        .listed()
+        .map(|command| {
+            let row = local_row(command);
+            let lift = if command.listed_last() {
+                0
+            } else {
+                runs_of(&row, runs)
+            };
+            (lift, row)
+        })
+        .collect();
+    // The sort is stable: commands run equally often, or never, keep the listed order.
+    local.sort_by_key(|(lift, _)| Reverse(*lift));
+    rows.extend(local.into_iter().map(|(_, row)| row));
     let Some(catalog) = ctx.catalog else {
         match ctx.catalog_status {
             CatalogStatus::Failed(reason) => rows.push(plain(
@@ -424,9 +482,10 @@ fn no_match_row(typed: &str) -> PaletteRow {
     )
 }
 
-/// The local filter for `/query`: exact names first, then prefixes, then substrings;
-/// local commands before catalogue ones within a tier, then by name.
-fn search_rows(typed: &str, ctx: &PaletteContext<'_>) -> Vec<PaletteRow> {
+/// The local filter for `/query`: exact names first, then prefixes, then substrings. Within a
+/// tier the commands run more often come first, then local commands before catalogue ones,
+/// then names in order.
+fn search_rows(typed: &str, ctx: &PaletteContext<'_>, runs: &Runs) -> Vec<PaletteRow> {
     let query = typed.to_lowercase();
     let mut ranked: Vec<(u8, bool, PaletteRow)> = local_matches(&query, ctx)
         .into_iter()
@@ -451,12 +510,17 @@ fn search_rows(typed: &str, ctx: &PaletteContext<'_>) -> Vec<PaletteRow> {
             }
         }
     }
+    // With nothing run every count is zero and this is the order it was before use counted.
+    let mut ranked: Vec<(u8, Reverse<u32>, bool, PaletteRow)> = ranked
+        .into_iter()
+        .map(|(tier, from_catalog, row)| (tier, Reverse(runs_of(&row, runs)), from_catalog, row))
+        .collect();
     ranked.sort_by(|left, right| {
-        (left.0, left.1)
-            .cmp(&(right.0, right.1))
-            .then_with(|| left.2.name.cmp(&right.2.name))
+        (left.0, left.1, left.2)
+            .cmp(&(right.0, right.1, right.2))
+            .then_with(|| left.3.name.cmp(&right.3.name))
     });
-    let mut rows: Vec<PaletteRow> = ranked.into_iter().map(|(_, _, row)| row).collect();
+    let mut rows: Vec<PaletteRow> = ranked.into_iter().map(|(_, _, _, row)| row).collect();
     if rows.is_empty() {
         rows.push(no_match_row(typed));
     }
@@ -475,14 +539,22 @@ fn item_name(item: &ReplyItem) -> String {
     format!("/{}", bare(item.text.trim()))
 }
 
-/// Local matches first, then the reply's rows in its order, with an exact name first.
-fn merged_rows(typed: &str, items: &[ReplyItem], ctx: &PaletteContext<'_>) -> Vec<PaletteRow> {
+/// Talaria's matches and the reply's rows as one list: exact names first, then prefixes, then
+/// substrings, whichever side a row came from. Within a tier the commands run more often come
+/// first; where use does not decide, Talaria's come before the reply's and the reply keeps
+/// the order Hermes gave it.
+fn merged_rows(
+    typed: &str,
+    items: &[ReplyItem],
+    ctx: &PaletteContext<'_>,
+    runs: &Runs,
+) -> Vec<PaletteRow> {
     let query = typed.to_lowercase();
-    let mut local: Vec<(u8, PaletteRow)> = local_matches(&query, ctx);
-    local.sort_by_key(|(tier, _)| *tier);
-    let mut rows: Vec<PaletteRow> = local.into_iter().map(|(_, row)| row).collect();
+    let mut ranked: Vec<(u8, Reverse<u32>, PaletteRow)> = local_matches(&query, ctx)
+        .into_iter()
+        .map(|(tier, row)| (tier, Reverse(runs_of(&row, runs)), row))
+        .collect();
     let canonical = ctx.catalog.and_then(|catalog| catalog.canonical(&query));
-    let mut reply: Vec<PaletteRow> = Vec::new();
     for item in items {
         let name = item_name(item);
         if local_named(ctx.local, &name).is_some() {
@@ -504,29 +576,26 @@ fn merged_rows(typed: &str, items: &[ReplyItem], ctx: &PaletteContext<'_>) -> Ve
             },
             None => continue,
         };
-        if tier(&row.name, &query).is_none() && canonical != Some(row.name.as_str()) {
+        // An alias the query spells out in full is the command's own name to the person typing.
+        let found = if canonical == Some(row.name.as_str()) {
+            Some(0)
+        } else {
+            tier(&row.name, &query)
+        };
+        let Some(found) = found else {
             continue;
-        }
-        if !rows
+        };
+        if !ranked
             .iter()
-            .chain(&reply)
-            .any(|existing| existing.name.eq_ignore_ascii_case(&row.name))
+            .any(|(_, _, existing)| existing.name.eq_ignore_ascii_case(&row.name))
         {
-            reply.push(row);
+            ranked.push((found, Reverse(runs_of(&row, runs)), row));
         }
     }
-    if let Some(exact) = reply.iter().position(|row| {
-        bare(&row.name).eq_ignore_ascii_case(&query) || canonical == Some(row.name.as_str())
-    }) {
-        let row = reply.remove(exact);
-        let local_exact = rows.first().is_some_and(|row| {
-            local_named(ctx.local, &row.name)
-                .is_some_and(|command| local_tier(command, &query) == Some(0))
-        });
-        let at = usize::from(local_exact);
-        rows.insert(at.min(rows.len()), row);
-    }
-    rows.extend(reply);
+    // The sort is stable, so rows equal in tier and use stay as they were gathered: Talaria's
+    // in table order, then the reply's in its own.
+    ranked.sort_by_key(|(tier, runs, _)| (*tier, *runs));
+    let mut rows: Vec<PaletteRow> = ranked.into_iter().map(|(_, _, row)| row).collect();
     if rows.is_empty() {
         rows.push(no_match_row(typed));
     }
@@ -568,12 +637,13 @@ fn rebuild(state: &mut PaletteState, ctx: &PaletteContext<'_>) {
     match state.stage {
         PaletteStage::Command => {
             let typed = typed_name(&state.draft).to_owned();
+            let runs = runs_by_row(&state.usage, ctx);
             state.rows = if typed.is_empty() {
-                browse_rows(ctx)
+                browse_rows(ctx, &runs)
             } else {
                 match &state.reply {
-                    Some(items) => merged_rows(&typed, items, ctx),
-                    None => search_rows(&typed, ctx),
+                    Some(items) => merged_rows(&typed, items, ctx, &runs),
+                    None => search_rows(&typed, ctx, &runs),
                 }
             };
             state.total = browse_total(ctx);
@@ -1048,5 +1118,9 @@ pub fn update(
             effects
         }
         PaletteInput::Close => close(state),
+        PaletteInput::Ran { line } => {
+            Arc::make_mut(&mut state.usage).record(&line);
+            Vec::new()
+        }
     }
 }

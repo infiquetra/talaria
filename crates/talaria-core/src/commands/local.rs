@@ -1,8 +1,10 @@
 //! Commands Talaria handles itself. Issue #223. Later units append entries.
 //!
 //! A local command wins over a Hermes command of the same name: it is listed first, tagged
-//! `talaria`, and running it sends nothing to Hermes.
+//! `talaria`, and running it sends nothing to Hermes. `/help` is the one exception: with an
+//! argument it is Hermes's, see [`forwarded_to_hermes`].
 
+use super::parse::parse_slash_line;
 use crate::connectors::{ConnectorsOpen, ConnectorsTab};
 
 /// What a local command does.
@@ -107,6 +109,8 @@ pub enum LocalAction {
     Kanban,
     /// Microphone push-to-talk and read-aloud for the focused session.
     Voice,
+    /// Open Talaria's key and command sheet at its commands.
+    Help,
 }
 
 /// One local command.
@@ -134,9 +138,28 @@ impl LocalCommand {
     pub fn answers_to(&self, name: &str) -> bool {
         self.name == name || self.aliases.contains(&name)
     }
+
+    /// True for a command that leaves, stops, or takes work back.
+    ///
+    /// The bare list keeps these at the end of Talaria's group however often they are run, so
+    /// its first rows never end something.
+    #[must_use]
+    pub fn listed_last(&self) -> bool {
+        matches!(
+            self.action,
+            LocalAction::Rewind
+                | LocalAction::Rollback
+                | LocalAction::Undo
+                | LocalAction::Retry
+                | LocalAction::Stop
+                | LocalAction::Clear
+                | LocalAction::Quit
+        )
+    }
 }
 
-/// The one table, in the order the palette lists it.
+/// The one table. Lookups and the key sheet read it in this order; the bare list reads it in
+/// the order of [`LISTED`].
 const BUILTIN: &[LocalCommand] = &[
     LocalCommand {
         name: "quit",
@@ -500,6 +523,15 @@ const BUILTIN: &[LocalCommand] = &[
         action: LocalAction::Mark,
         tag: "talaria",
     },
+    LocalCommand {
+        name: "help",
+        aliases: &[],
+        summary: "Show Talaria's keys and commands; /help hermes shows Hermes's list",
+        args_hint: "[hermes|skills|<text>]",
+        takes_argument: true,
+        action: LocalAction::Help,
+        tag: "talaria",
+    },
 ];
 
 /// The five rewind commands, in table order. Issue #233.
@@ -591,10 +623,73 @@ const BACKGROUND_COMMANDS: &[LocalCommand] = &[
     },
 ];
 
+/// The order the bare list shows the table in: the commands reached for in a conversation,
+/// then the ones that set Talaria or Hermes up, then the ones that leave, stop or take work
+/// back (see [`LocalCommand::listed_last`]), with `quit` last.
+///
+/// A command that is missing here follows the listed ones of its kind, in table order.
+const LISTED: &[&str] = &[
+    "help",
+    "model",
+    "effort",
+    "resume",
+    "fleet",
+    "agents",
+    "context",
+    "usage",
+    "compact",
+    "changes",
+    "diff",
+    "copy",
+    "btw",
+    "queue",
+    "steer",
+    "bg",
+    "processes",
+    "branch",
+    "rename",
+    "export",
+    "mark",
+    "cd",
+    "permissions",
+    "thinking",
+    "layout",
+    "theme",
+    "skin",
+    "voice",
+    "config",
+    "configure",
+    "models",
+    "providers",
+    "profiles",
+    "mcp",
+    "capabilities",
+    "connectors",
+    "messaging",
+    "memory-settings",
+    "cron",
+    "kanban",
+    "workflows",
+    "hivecode",
+    "doctor",
+    "rewind",
+    "rollback",
+    "undo",
+    "retry",
+    "stop",
+    "clear",
+    "quit",
+];
+
+/// What Hermes runs for `/help hermes`.
+const HERMES_HELP: &str = "/help";
+
 /// The ordered local table.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LocalCommandTable {
     commands: Vec<LocalCommand>,
+    /// Positions in `commands`, in the order the bare list shows them.
+    listed: Vec<usize>,
 }
 
 fn builtin_commands() -> impl Iterator<Item = &'static LocalCommand> {
@@ -631,9 +726,19 @@ impl LocalCommandTable {
     /// The built-in table, in the order the palette lists it.
     #[must_use]
     pub fn builtin() -> Self {
-        Self {
-            commands: builtin_commands().cloned().collect(),
-        }
+        let commands: Vec<LocalCommand> = builtin_commands().cloned().collect();
+        let mut listed: Vec<usize> = (0..commands.len()).collect();
+        // The sort is stable, so commands with the same key keep table order.
+        listed.sort_by_cached_key(|index| {
+            let command = &commands[*index];
+            let place = LISTED.iter().position(|name| *name == command.name);
+            (
+                command.listed_last(),
+                command.action == LocalAction::Quit,
+                place.unwrap_or(LISTED.len()),
+            )
+        });
+        Self { commands, listed }
     }
 
     /// Find by name or alias. The slash is optional. Case does not matter.
@@ -649,6 +754,34 @@ impl LocalCommandTable {
     pub fn iter(&self) -> impl Iterator<Item = &LocalCommand> {
         self.commands.iter()
     }
+
+    /// Entries in the order the bare list shows them: common commands first, and the ones
+    /// that leave, stop or take work back last.
+    pub fn listed(&self) -> impl Iterator<Item = &LocalCommand> {
+        self.listed.iter().map(|index| &self.commands[*index])
+    }
+}
+
+/// The line Hermes should run, when a typed line names a command Talaria answers but its
+/// argument asks for Hermes's.
+///
+/// Bare `/help` is Talaria's and sends nothing. `/help hermes` is Hermes's own `/help`. `/help`
+/// with any other argument goes to Hermes as it was typed, so `/help skills` and
+/// `/help <text>` keep the meaning Hermes gives them. Every other line is `None`, and so is a
+/// line the slash grammar reads as prose, such as `//help hermes`.
+#[must_use]
+pub fn forwarded_to_hermes(line: &str) -> Option<String> {
+    let typed = line.trim();
+    let parsed = parse_slash_line(typed)?;
+    let command = lookup(&parsed.name)?;
+    if command.action != LocalAction::Help || parsed.arg.is_empty() {
+        return None;
+    }
+    Some(if parsed.arg.eq_ignore_ascii_case("hermes") {
+        HERMES_HELP.to_owned()
+    } else {
+        typed.to_owned()
+    })
 }
 
 /// Find a local command by name or alias, without the leading slash.
@@ -693,4 +826,103 @@ pub fn parse(line: &str) -> Result<(LocalAction, String), String> {
         command.action.clone()
     };
     Ok((action, argument.to_owned()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn help_is_talarias_and_takes_an_argument_for_hermes() {
+        let table = LocalCommandTable::builtin();
+        let help = table.find("/help").expect("/help");
+        assert_eq!(help.action, LocalAction::Help);
+        assert!(help.takes_argument);
+        assert!(help.aliases.is_empty());
+        assert!(help.summary.contains("/help hermes"), "{}", help.summary);
+        assert_eq!(help.args_hint, "[hermes|skills|<text>]");
+        assert_eq!(parse("/help"), Ok((LocalAction::Help, String::new())));
+    }
+
+    #[test]
+    fn only_help_with_an_argument_is_forwarded() {
+        for (typed, sent) in [
+            ("/help hermes", Some("/help")),
+            ("/help  Hermes  ", Some("/help")),
+            ("  /HELP hermes", Some("/help")),
+            ("/help skills", Some("/help skills")),
+            ("/help  resume a session ", Some("/help  resume a session")),
+            ("/help hermes skills", Some("/help hermes skills")),
+            ("/Help Skills", Some("/Help Skills")),
+            ("/help", None),
+            ("  /help  ", None),
+            ("/helpful hermes", None),
+            ("/quit hermes", None),
+            ("/model hermes", None),
+            ("help hermes", None),
+            // Two slashes are prose in the shared grammar, so nothing is forwarded.
+            ("//help hermes", None),
+            ("//help skills", None),
+            ("  //help hermes", None),
+            ("/help/hermes x", None),
+            ("/ help hermes", None),
+            ("/", None),
+            ("", None),
+        ] {
+            assert_eq!(forwarded_to_hermes(typed).as_deref(), sent, "{typed:?}");
+        }
+    }
+
+    #[test]
+    fn every_command_has_a_place_in_the_bare_list() {
+        let table = LocalCommandTable::builtin();
+        let listed: Vec<&str> = table.listed().map(|command| command.name).collect();
+        let mut sorted = listed.clone();
+        sorted.sort_unstable();
+        let mut names: Vec<&str> = table.iter().map(|command| command.name).collect();
+        names.sort_unstable();
+        assert_eq!(sorted, names, "the bare list holds the table, once each");
+        for command in table.iter() {
+            assert!(
+                LISTED.contains(&command.name),
+                "/{} has no place in LISTED",
+                command.name
+            );
+        }
+        assert_eq!(
+            LISTED.len(),
+            names.len(),
+            "LISTED names a command twice or one that is gone"
+        );
+
+        // The commands that end something come after every other one, with quit last.
+        let first_ending = listed
+            .iter()
+            .position(|name| table.find(name).is_some_and(LocalCommand::listed_last))
+            .expect("an ending command");
+        let ending = &listed[first_ending..];
+        assert_eq!(
+            ending,
+            [
+                "rewind", "rollback", "undo", "retry", "stop", "clear", "quit"
+            ]
+        );
+        assert!(
+            ending
+                .iter()
+                .all(|name| table.find(name).is_some_and(LocalCommand::listed_last))
+        );
+        assert_eq!(listed.first(), Some(&"help"));
+    }
+
+    #[test]
+    fn table_order_is_not_the_bare_list_order() {
+        // Lookups and the key sheet read the table as it is written; only the bare list reads
+        // it in `LISTED` order.
+        let table = LocalCommandTable::builtin();
+        assert_eq!(
+            table.iter().next().map(|command| command.name),
+            Some("quit")
+        );
+    }
 }

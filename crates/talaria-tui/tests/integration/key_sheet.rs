@@ -11,8 +11,8 @@ use ratatui::layout::Rect;
 use ratatui::style::Modifier;
 use talaria_core::commands::LocalCommandTable;
 use talaria_tui::key_sheet::{
-    COMMANDS_TITLE, CONTEXT_ORDER, FocusNote, KeySheet, RowKind, SheetFocus, SheetKey, SheetRow,
-    UNBOUND, context_title,
+    COMMANDS_TITLE, CONTEXT_ORDER, FocusNote, HERMES_HELP_LINE, KeySheet, RowKind, SheetFocus,
+    SheetKey, SheetRow, UNBOUND, context_title,
 };
 use talaria_tui::keys::{Key, KeyCode, KeyContext, KeyKind, KeyMap, Mods};
 use talaria_tui::theme::surfaces::ViewStyles;
@@ -567,6 +567,90 @@ fn the_last_section_lists_talarias_own_slash_commands_with_their_summaries() {
     let mut sheet = default_sheet();
     type_text(&mut sheet, "/checkpoint", size);
     assert_eq!(sheet.selected().expect("a row").keys_text(), "/rewind");
+}
+
+#[test]
+fn opened_at_the_commands_the_sheet_starts_on_their_heading_and_says_where_hermes_lists_its_own() {
+    assert_eq!(HERMES_HELP_LINE, "/help hermes shows Hermes's own list.");
+    for (width, height) in [(120, 30), (80, 24), (40, 10)] {
+        let sheet = default_sheet().at_commands();
+        let drawn = screen(&sheet, width, height);
+        assert_eq!(drawn[1], COMMANDS_TITLE, "{width}x{height}: {drawn:#?}");
+        assert_eq!(
+            drawn[2],
+            format!("> {HERMES_HELP_LINE}"),
+            "the line about Hermes is selected, on one line, at {width}x{height}"
+        );
+        // Talaria's commands follow, in the table's order.
+        assert!(
+            drawn[3].ends_with("/quit"),
+            "{width}x{height}: {:?}",
+            drawn[3]
+        );
+        assert!(
+            drawn[4].ends_with("/btw"),
+            "{width}x{height}: {:?}",
+            drawn[4]
+        );
+        assert!(
+            drawn[0].starts_with("Keys  Filter: type to filter"),
+            "{:?}",
+            drawn[0]
+        );
+    }
+
+    // The keys are still there, above: Up leaves the commands for the last key.
+    let mut sheet = default_sheet().at_commands();
+    let size = area(120, 30);
+    assert_eq!(sheet.selected().map(|row| row.kind), Some(RowKind::Note));
+    assert_eq!(sheet.handle_key(&press(KeyCode::Up), size), SheetKey::Open);
+    assert_eq!(sheet.selected().map(|row| row.kind), Some(RowKind::Binding));
+    assert_eq!(
+        sheet.handle_key(&press(KeyCode::Down), size),
+        SheetKey::Open
+    );
+    assert_eq!(
+        sheet.handle_key(&press(KeyCode::Down), size),
+        SheetKey::Open
+    );
+    assert_eq!(sheet.selected().expect("a row").keys_text(), "/quit");
+    // The filter searches the whole sheet from here, and Esc closes as it always does.
+    type_text(&mut sheet, "interrupt", size);
+    assert!(names(&sheet).contains(&"interrupt".to_owned()));
+    assert_eq!(sheet.handle_key(&press(KeyCode::Esc), size), SheetKey::Open);
+    assert_eq!(
+        sheet.handle_key(&press(KeyCode::Esc), size),
+        SheetKey::Close
+    );
+
+    // The sheet the help key opens is not changed by any of this.
+    let plain = default_sheet();
+    assert_eq!(screen(&plain, 120, 30)[1], "Composer");
+    assert!(
+        plain
+            .sections()
+            .iter()
+            .flat_map(|section| &section.rows)
+            .all(|row| row.description != HERMES_HELP_LINE)
+    );
+    let at_commands = default_sheet().at_commands();
+    assert_eq!(
+        at_commands.visible().len(),
+        plain.visible().len() + 1,
+        "one line is added and nothing is taken away"
+    );
+    // A sheet with a focus note still opens at the commands.
+    let note = FocusNote {
+        title: "Prompt card keys".to_owned(),
+        lines: vec!["Enter answers".to_owned()],
+    };
+    let focus = SheetFocus {
+        context: KeyContext::Composer,
+        note: Some(note),
+    };
+    let drawn = screen(&sheet_of(&KeyMap::defaults(), focus).at_commands(), 80, 24);
+    assert_eq!(drawn[1], COMMANDS_TITLE);
+    assert_eq!(drawn[2], format!("> {HERMES_HELP_LINE}"));
 }
 
 #[test]

@@ -722,6 +722,13 @@ fn required_statements_are_present() {
             );
         }
     }
+    // Talaria answers a bare `/help` itself, so both pages say how to reach Hermes's list.
+    for file in [GUIDE, "docs/terminal-ui.md"] {
+        assert!(
+            read(&root, file).contains("`/help hermes`"),
+            "{file}:1: `/help hermes`, the way to Hermes's own command list, is missing"
+        );
+    }
     let migration = read(&root, MIGRATION);
     let status =
         section_until_next_h2(&migration, "## Your status-line command").unwrap_or_default();

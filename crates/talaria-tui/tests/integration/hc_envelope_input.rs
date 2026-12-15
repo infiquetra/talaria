@@ -66,9 +66,12 @@ fn prompt_text(effects: &[AppEffect]) -> Option<&str> {
     })
 }
 
+/// The slash command a submission was routed as. A bare `/help` is Talaria's own and opens
+/// its help; that is the command running, where a literal draft would send it as a prompt.
 fn command_text(effects: &[AppEffect]) -> Option<&str> {
     effects.iter().find_map(|effect| match effect {
         AppEffect::RunCommand { typed, .. } => Some(typed.as_str()),
+        AppEffect::OpenHelp => Some("/help"),
         _ => None,
     })
 }
