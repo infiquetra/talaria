@@ -16083,21 +16083,27 @@ async fn quit_with_voice(
 /// Quit while the create or resume is in flight: wait up to [`QUIT_WAIT`] and detach a session
 /// that arrives late. Never a hint: no prompt was sent.
 pub async fn quit_while_opening(state: &mut AppState) -> (DetachOutcome, u8, String) {
+    let (outcome, _) = quit_opening(state).await;
+    (outcome, 0, String::new())
+}
+
+/// [`quit_while_opening`], and the session that arrived late, when one did.
+async fn quit_opening(state: &mut AppState) -> (DetachOutcome, Option<OpenedSession>) {
     state.quitting = true;
     let Some(mut pending) = state.pending.take() else {
-        return (DetachOutcome::Skipped, 0, String::new());
+        return (DetachOutcome::Skipped, None);
     };
     match tokio::time::timeout(QUIT_WAIT, &mut pending).await {
         Ok(Ok(Ok(ready))) => {
             ready.connection.link.untrack(&ready.opened.session_id);
             let outcome = ready.service.detach(&ready.opened).await;
             ready.connection.link.close().await;
-            (outcome, 0, String::new())
+            (outcome, Some(ready.opened))
         }
-        Ok(_) => (DetachOutcome::Skipped, 0, String::new()),
+        Ok(_) => (DetachOutcome::Skipped, None),
         Err(_) => {
             pending.abort();
-            (DetachOutcome::Skipped, 0, String::new())
+            (DetachOutcome::Skipped, None)
         }
     }
 }
@@ -22449,6 +22455,96 @@ enum Ending {
     InputClosed,
 }
 
+/// How long a quit waits for the worktree's record to take the session id.
+const TREE_RECORD_WAIT: Duration = Duration::from_secs(10);
+
+/// The worktree `talaria -w` made for this launch, from the first frame to the quit.
+struct LaunchTree {
+    record: crate::worktree::WorktreeRecord,
+    /// Whether a session opened in it. A launch that ends before one has removes the tree.
+    opened: bool,
+    /// The write of the session id into the tree's record; it yields the warning for a write
+    /// that failed.
+    recording: Option<JoinHandle<Option<String>>>,
+}
+
+impl LaunchTree {
+    fn new(record: crate::worktree::WorktreeRecord) -> Self {
+        Self {
+            record,
+            opened: false,
+            recording: None,
+        }
+    }
+
+    /// The first session opened in the tree: it is kept from now on, and its record names
+    /// the session, as a background launch's does. A folder the gateway did not confirm is
+    /// said in the session, because its edits would then land outside the tree.
+    fn session_opened(
+        &mut self,
+        opened: &OpenedSession,
+        sender: &mpsc::UnboundedSender<AppMessage>,
+    ) {
+        if std::mem::replace(&mut self.opened, true) {
+            return;
+        }
+        let record = self.record.clone();
+        let session_id = opened.session_id.clone();
+        let reported = opened.info.cwd.clone();
+        let sender = sender.clone();
+        // Off the loop: the comparison reads the file system and the record is a git call.
+        self.recording = Some(tokio::spawn(async move {
+            let reported = reported.as_deref();
+            if crate::bg::compare_cwd(&record.path, reported) != crate::bg::CwdCheck::Matches {
+                let notice = crate::launch::worktree_unconfirmed_notice(reported);
+                let _ = sender.send(AppMessage::User(UserAction::Notice(notice)));
+            }
+            let git = crate::worktree::GitRunner::from_env();
+            crate::worktree::record_session(&git, &record, &session_id)
+                .await
+                .err()
+                .map(|error| error.what)
+        }));
+    }
+
+    /// After the screen is restored: remove a tree no session opened in, or say what a kept
+    /// one holds. A tree a session opened in is never removed here.
+    async fn leave(self, signalled: bool, outcome: &mut Outcome) {
+        let git = crate::worktree::GitRunner::from_env();
+        if !self.opened {
+            let kept = crate::worktree::rollback(&git, &self.record)
+                .await
+                .unwrap_or_else(Some);
+            // Ahead of the failure, which stays the last thing printed.
+            let line = crate::launch::worktree_unused_line(&self.record.path, kept.as_deref());
+            outcome.stderr.insert_str(0, &line);
+            return;
+        }
+        if let Some(mut recording) = self.recording {
+            let warning = match tokio::time::timeout(TREE_RECORD_WAIT, &mut recording).await {
+                Ok(Ok(warning)) => warning,
+                Ok(Err(_)) | Err(_) => {
+                    recording.abort();
+                    Some("could not confirm that the session id was recorded in git config.".into())
+                }
+            };
+            if let Some(warning) = warning {
+                outcome.stderr.push_str(&warning);
+                outcome.stderr.push('\n');
+            }
+        }
+        // A signal prints no resume hint either, and the process is being told to go.
+        if !signalled {
+            let state = crate::worktree::tree_state(&git, &self.record).await;
+            outcome.stdout.push_str(&crate::launch::worktree_exit_hint(
+                &self.record.path,
+                &self.record.base_ref,
+                state,
+            ));
+        }
+    }
+}
+
 /// Run one launch: start-up in the background, the loop, and the quit. The first frame is
 /// drawn before anything touches the network. The screen is restored before this returns;
 /// the caller prints the outcome.
@@ -22475,7 +22571,7 @@ pub async fn run<S: Screen>(
     screen: &mut S,
     inputs: mpsc::UnboundedReceiver<S::Input>,
 ) -> Outcome {
-    Box::pin(run_inner(launch, setup, screen, inputs, false, None)).await
+    Box::pin(run_inner(launch, setup, screen, inputs, false, None, None)).await
 }
 
 pub async fn run_with_hivecode<S: Screen>(
@@ -22485,10 +22581,42 @@ pub async fn run_with_hivecode<S: Screen>(
     inputs: mpsc::UnboundedReceiver<S::Input>,
     default_on: bool,
 ) -> Outcome {
-    Box::pin(run_inner(launch, setup, screen, inputs, default_on, None)).await
+    Box::pin(run_inner(
+        launch, setup, screen, inputs, default_on, None, None,
+    ))
+    .await
+}
+
+/// Run a new session in `worktree`, which `talaria -w` made for it and `launch.folder` names.
+///
+/// The first notice names the tree. Once a session opens its id is written into the tree's
+/// record and the tree is kept: the quit prints what it holds and the command that removes
+/// it. A launch that ends before a session opens removes the tree and says so.
+pub async fn run_in_worktree<S: Screen>(
+    launch: Launch,
+    setup: RunSetup,
+    screen: &mut S,
+    inputs: mpsc::UnboundedReceiver<S::Input>,
+    default_on: bool,
+    worktree: crate::worktree::WorktreeRecord,
+) -> Outcome {
+    Box::pin(run_inner(
+        launch,
+        setup,
+        screen,
+        inputs,
+        default_on,
+        None,
+        Some(worktree),
+    ))
+    .await
 }
 
 /// Run with the authenticated remote audio context from the connection handoff.
+///
+/// This is the entry the `talaria` binary uses, so it also takes the worktree the command
+/// line handed over with [`crate::worktree::hand_over`], and then runs as
+/// [`run_in_worktree`] does.
 pub async fn run_with_remote_audio<S: Screen>(
     launch: Launch,
     setup: RunSetup,
@@ -22504,6 +22632,7 @@ pub async fn run_with_remote_audio<S: Screen>(
         inputs,
         default_on,
         remote_audio,
+        crate::worktree::take_handed_over(),
     ))
     .await
 }
@@ -22573,7 +22702,9 @@ async fn run_inner<S: Screen>(
     mut inputs: mpsc::UnboundedReceiver<S::Input>,
     default_hivecode: bool,
     remote_audio: Option<hermes_client::audio_api::AudioRelay>,
+    worktree: Option<crate::worktree::WorktreeRecord>,
 ) -> Outcome {
+    let mut tree = worktree.map(LaunchTree::new);
     let mut state = AppState::new_boxed(setup.launch_id.clone());
     state.seat_reporting = screen.seat_reporting();
     if setup.remote_gateway {
@@ -22689,6 +22820,10 @@ async fn run_inner<S: Screen>(
             false,
             wall_ms(),
         );
+    }
+    if let Some(tree) = &tree {
+        let notice = crate::launch::worktree_notice(&tree.record.path, &tree.record.branch);
+        setup.notices.insert(0, notice);
     }
     if !setup.notices.is_empty() {
         screen.commit_lines(
@@ -22856,6 +22991,9 @@ async fn run_inner<S: Screen>(
                 pending = None;
                 match joined {
                     Ok(Ok(ready)) => {
+                        if let Some(tree) = tree.as_mut() {
+                            tree.session_opened(&ready.opened, &executor.sender);
+                        }
                         let (message, appearance) = install(&mut state, ready, &executor);
                         if appearance != AppearanceChange::Unchanged {
                             screen.appearance_changed(&state.appearance.view());
@@ -23020,12 +23158,17 @@ async fn run_inner<S: Screen>(
     if let Some(service) = state.mcp_service.take() {
         let _ = tokio::time::timeout(Duration::from_secs(1), service.close()).await;
     }
+    let signalled = matches!(ending, Ending::Signal(_));
     match ending {
         Ending::Quit | Ending::InputClosed => {
             let (detached, code) = if pending.is_some() {
                 state.pending = pending.take();
-                let (detached, code, _) = quit_while_opening(&mut state).await;
-                (detached, code)
+                let (detached, late) = quit_opening(&mut state).await;
+                // A session that arrived during the quit still opened in the tree.
+                if let (Some(tree), Some(opened)) = (tree.as_mut(), late.as_ref()) {
+                    tree.session_opened(opened, &executor.sender);
+                }
+                (detached, 0)
             } else {
                 let mut voice_error = Vec::new();
                 let (detached, code, hint) = quit_with_voice(&mut state, &mut voice_error).await;
@@ -23084,6 +23227,9 @@ async fn run_inner<S: Screen>(
     flush_theme_file_commands(&mut state, &mut messages, &executor, &mut outcome.stderr).await;
     drive_status(screen, hermes_client::is_suspicious_key).await;
     screen.restore();
+    if let Some(tree) = tree {
+        tree.leave(signalled, &mut outcome).await;
+    }
     for warning in state.voice.take_warnings() {
         outcome.stderr.push_str(&warning);
     }

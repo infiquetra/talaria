@@ -1243,3 +1243,428 @@ fn has_pair(argv: &[String], left: &str, right: &str) -> bool {
     argv.windows(2)
         .any(|pair| pair[0] == left && pair[1] == right)
 }
+
+// ---------------------------------------------------------------------------------------------
+// An interactive session in a prepared tree: the loop a `talaria -w` launch runs.
+// ---------------------------------------------------------------------------------------------
+
+mod interactive {
+    use std::path::Path;
+    use std::time::Duration;
+
+    use hermes_contract::schemas::{RuntimeDescribeResult, SessionCreateDescriptor};
+    use talaria_app::app::{self, UserAction};
+    use talaria_app::launch::{Launch, SessionRequest, StartMode, plan};
+    use talaria_app::worktree::{
+        GitRunner, TreeState, WorktreeRecord, launch_in, read_record, tree_state,
+    };
+    use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
+
+    use super::{GitRepo, block, require_tree};
+    use crate::mock_gateway::{Behavior, MockGateway, StandaloneGateway};
+
+    /// A screen that only keeps what the loop commits to scrollback.
+    struct TreeScreen {
+        lines: UnboundedSender<String>,
+    }
+
+    impl app::ComposerDeadline for TreeScreen {
+        fn tick(&mut self, _: std::time::Instant) {}
+        fn next_tick(&self) -> Option<std::time::Instant> {
+            None
+        }
+    }
+
+    impl app::StatusHost for TreeScreen {
+        fn on_tick(&mut self, _: std::time::Instant) {}
+        fn next_wake(&self, _: std::time::Instant) -> Option<std::time::Instant> {
+            None
+        }
+        async fn shutdown(&mut self) {}
+    }
+
+    impl app::Screen for TreeScreen {
+        type Input = UserAction;
+        fn input(
+            &mut self,
+            input: UserAction,
+            _: &app::View<'_>,
+            _: std::time::Instant,
+        ) -> Vec<UserAction> {
+            vec![input]
+        }
+        fn draw(&mut self, _: &app::View<'_>) {}
+        fn commit_context(&mut self, _: &talaria_app::context::ContextBlock) {}
+        fn commit_cells(&mut self, _: &[talaria_core::session::Cell]) {}
+        fn load_draft(&mut self, _: &str) {}
+        fn restore(&mut self) {}
+        fn commit_lines(&mut self, lines: Vec<String>) {
+            let _ = self.lines.send(lines.join("\n"));
+        }
+    }
+
+    fn new_session(folder: &Path) -> Launch {
+        Launch {
+            mode: StartMode::New,
+            model: None,
+            provider: None,
+            effort: None,
+            profile: "fixture".into(),
+            folder: folder.to_path_buf(),
+            record: None,
+            bench_replay: None,
+            no_ensure: true,
+        }
+    }
+
+    /// Run the loop in `record`'s tree against `gateway` while `script` drives it.
+    fn run_in_tree<F, Fut>(
+        gateway: &StandaloneGateway,
+        home: &Path,
+        repo: &GitRepo,
+        record: &WorktreeRecord,
+        script: F,
+    ) -> app::Outcome
+    where
+        F: FnOnce(UnboundedSender<UserAction>, UnboundedReceiver<String>) -> Fut,
+        Fut: std::future::Future<Output = ()>,
+    {
+        gateway.block_on(async {
+            let (tx, inputs) = unbounded_channel();
+            let (lines, seen) = unbounded_channel();
+            let mut screen = TreeScreen { lines };
+            // The command line typed in the main checkout; the launch moves into the tree.
+            let launch = launch_in(new_session(&repo.repo), record);
+            let setup = app::RunSetup {
+                remote_gateway: false,
+                remote_host: None,
+                herdr: None,
+                home: home.to_path_buf(),
+                launch_id: "tree-loop".into(),
+                preopened: None,
+                list_title: None,
+                notices: vec!["An earlier notice.".into()],
+                keys: Default::default(),
+                fleet: None,
+            };
+            // Input stays open until the loop ends by itself.
+            let open = tx.clone();
+            let (outcome, ()) = tokio::join!(
+                app::run_in_worktree(launch, setup, &mut screen, inputs, false, record.clone()),
+                script(tx, seen)
+            );
+            drop(open);
+            outcome
+        })
+    }
+
+    async fn until(what: &str, mut test: impl FnMut() -> bool) {
+        tokio::time::timeout(Duration::from_secs(15), async {
+            while !test() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("timed out waiting for {what}"));
+    }
+
+    async fn recorded_session(record: &WorktreeRecord) -> Option<String> {
+        read_record(&GitRunner::from_env(), &record.main_root, &record.branch)
+            .await
+            .and_then(|record| record.session_id)
+    }
+
+    fn branch_exists(repo: &GitRepo, branch: &str) -> bool {
+        let reference = format!("refs/heads/{branch}");
+        repo.run(
+            &repo.repo,
+            &["rev-parse", "--verify", "--quiet", &reference],
+        )
+        .status
+        .success()
+    }
+
+    fn commit_in(repo: &GitRepo, tree: &Path, file: &str) {
+        std::fs::write(tree.join(file), "work").expect("a file in the tree");
+        repo.ok(tree, &["add", file]);
+        repo.ok(tree, &["commit", "-q", "-m", "work in the tree"]);
+    }
+
+    fn refuse_create(gateway: &StandaloneGateway) {
+        gateway.set_behavior(
+            "session.create",
+            Behavior::FailCode {
+                code: 4001,
+                message: "refused".to_owned(),
+                reason: Some("invalid_params".to_owned()),
+            },
+        );
+    }
+
+    #[test]
+    fn interactive_launch_plan_uses_the_worktree_as_cwd() {
+        let repo = GitRepo::new();
+        let (record, _) = require_tree(&repo, &repo.repo, "plan");
+        let launch = launch_in(new_session(&repo.repo), &record);
+        assert_eq!(launch.folder, record.path);
+        assert_eq!(launch.mode, StartMode::New);
+        let describe = RuntimeDescribeResult {
+            authority_epoch: 1,
+            capabilities: Vec::new(),
+            instance_id: "instance".to_owned(),
+            profile_id: "fixture".to_owned(),
+            session_create: SessionCreateDescriptor {
+                parameters: vec!["cwd".to_owned()],
+                sources: vec!["tui".to_owned()],
+            },
+            skin: None,
+        };
+        match plan(&launch, "abc".repeat(8), &describe) {
+            Ok(SessionRequest::New(session)) => {
+                assert_eq!(session.cwd.as_deref(), Some(record.path.as_path()));
+            }
+            other => panic!("not a new session in the tree: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn interactive_session_is_recorded_after_it_opens_and_its_tree_is_kept() {
+        let home = tempfile::tempdir().expect("home");
+        let gateway = StandaloneGateway::start(home.path());
+        let repo = GitRepo::new();
+        let (record, _) = require_tree(&repo, &repo.repo, "live");
+        assert_eq!(record.session_id, None);
+        assert_eq!(block(recorded_session(&record)), None, "recorded too early");
+        let tree = record.path.clone();
+        let shown = tree.to_string_lossy().into_owned();
+
+        let mock = MockGateway::clone(&gateway);
+        let outcome = run_in_tree(&gateway, home.path(), &repo, &record, |tx, mut seen| {
+            let (record, repo, shown) = (record.clone(), &repo, shown.clone());
+            async move {
+                // The tree's notice comes before every other notice of the launch.
+                let first = seen.recv().await.expect("the first lines");
+                let notices: Vec<&str> = first.lines().collect();
+                assert_eq!(
+                    notices,
+                    [
+                        format!(
+                            "\u{b7} This session works in the new worktree {shown} on branch \
+                             talaria/live. Folders listed in .worktreeinclude are shared with \
+                             the main checkout, so changes inside them reach it."
+                        )
+                        .as_str(),
+                        "\u{b7} An earlier notice.",
+                    ]
+                );
+                until("the session's create", || {
+                    mock.requests("session.create").len() == 1
+                })
+                .await;
+                assert_eq!(
+                    mock.requests("session.create")[0].params["cwd"],
+                    shown.as_str()
+                );
+                let mut session = None;
+                for _ in 0..1500 {
+                    session = recorded_session(&record).await;
+                    if session.is_some() {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                assert_eq!(session.as_deref(), Some("local-session-1"));
+                // Work the session left: one commit and one file nobody committed.
+                commit_in(repo, &record.path, "done.txt");
+                std::fs::write(record.path.join("draft.txt"), "draft").expect("a draft");
+                tx.send(UserAction::Quit).expect("the loop is running");
+            }
+        });
+
+        assert_eq!(outcome.code, 0, "{}", outcome.stderr);
+        assert_eq!(outcome.stderr, "");
+        let lines: Vec<&str> = outcome.stdout.lines().collect();
+        assert_eq!(lines.len(), 2, "{}", outcome.stdout);
+        assert_eq!(
+            lines[0],
+            format!(
+                "Worktree {shown} has uncommitted changes and 1 commit that {} does not have. \
+                 Remove it with:",
+                record.base_ref
+            )
+        );
+        assert!(
+            lines[1].starts_with("  git worktree remove ") && lines[1].contains(shown.as_str()),
+            "{}",
+            outcome.stdout
+        );
+        // Nothing was removed: the tree, its work, its branch and its record are all there.
+        assert_eq!(
+            std::fs::read_to_string(tree.join("draft.txt"))
+                .ok()
+                .as_deref(),
+            Some("draft")
+        );
+        assert!(tree.join("done.txt").is_file());
+        assert!(branch_exists(&repo, "talaria/live"));
+        assert_eq!(
+            block(recorded_session(&record)).as_deref(),
+            Some("local-session-1")
+        );
+        // The folder the gateway confirmed is the tree, so nothing warned about it.
+        assert!(
+            !outcome.stdout.contains("cannot confirm"),
+            "{}",
+            outcome.stdout
+        );
+        gateway.assert_no_violations();
+    }
+
+    #[test]
+    fn create_failure_after_preparation_removes_the_tree() {
+        let home = tempfile::tempdir().expect("home");
+        let gateway = StandaloneGateway::start(home.path());
+        refuse_create(&gateway);
+        let repo = GitRepo::new();
+        let (record, _) = require_tree(&repo, &repo.repo, "refused");
+        assert!(record.path.is_dir() && branch_exists(&repo, "talaria/refused"));
+
+        let outcome = run_in_tree(&gateway, home.path(), &repo, &record, |_, _| async {});
+
+        assert_eq!(outcome.code, 1, "{}", outcome.stderr);
+        assert_eq!(outcome.stdout, "");
+        let removed = format!(
+            "No session started, so the new worktree {} was removed.\ntalaria: ",
+            record.path.display()
+        );
+        assert!(outcome.stderr.starts_with(&removed), "{}", outcome.stderr);
+        assert!(
+            outcome.stderr.contains("\nNext step: "),
+            "{}",
+            outcome.stderr
+        );
+        assert_eq!(gateway.requests("session.create").len(), 1);
+        assert!(!record.path.exists(), "the tree was left behind");
+        assert!(!branch_exists(&repo, "talaria/refused"));
+        assert_eq!(
+            block(read_record(
+                &GitRunner::from_env(),
+                &record.main_root,
+                &record.branch
+            )),
+            None
+        );
+    }
+
+    #[test]
+    fn create_failure_keeps_a_tree_with_commits_and_says_why() {
+        let home = tempfile::tempdir().expect("home");
+        let gateway = StandaloneGateway::start(home.path());
+        refuse_create(&gateway);
+        let repo = GitRepo::new();
+        let (record, _) = require_tree(&repo, &repo.repo, "ahead");
+        commit_in(&repo, &record.path, "done.txt");
+
+        let outcome = run_in_tree(&gateway, home.path(), &repo, &record, |_, _| async {});
+
+        assert_eq!(outcome.code, 1, "{}", outcome.stderr);
+        let kept = format!(
+            "No session started. The new worktree {} was kept: it has commits beyond its \
+             base.\ntalaria: ",
+            record.path.display()
+        );
+        assert!(outcome.stderr.starts_with(&kept), "{}", outcome.stderr);
+        assert!(record.path.join("done.txt").is_file());
+        assert!(branch_exists(&repo, "talaria/ahead"));
+    }
+
+    #[test]
+    fn session_that_arrives_during_a_quit_keeps_its_tree() {
+        let home = tempfile::tempdir().expect("home");
+        let gateway = StandaloneGateway::start(home.path());
+        gateway.hold("session.create");
+        let repo = GitRepo::new();
+        let (record, _) = require_tree(&repo, &repo.repo, "late");
+        let shown = record.path.to_string_lossy().into_owned();
+
+        let mock = MockGateway::clone(&gateway);
+        let outcome = run_in_tree(&gateway, home.path(), &repo, &record, |tx, _| async move {
+            until("the held create", || {
+                mock.requests("session.create").len() == 1
+            })
+            .await;
+            tx.send(UserAction::Quit).expect("the loop is running");
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            mock.release("session.create");
+        });
+
+        assert_eq!(outcome.code, 0, "{}", outcome.stderr);
+        assert!(
+            !outcome.stderr.contains("No session started"),
+            "{}",
+            outcome.stderr
+        );
+        let lines: Vec<&str> = outcome.stdout.lines().collect();
+        assert_eq!(lines.len(), 2, "{}", outcome.stdout);
+        assert_eq!(
+            lines[0],
+            format!(
+                "Worktree {shown} has no uncommitted changes and no commits that {} does not \
+                 have. Remove it with:",
+                record.base_ref
+            )
+        );
+        assert!(record.path.is_dir(), "a tree with a session was removed");
+        assert_eq!(
+            block(recorded_session(&record)).as_deref(),
+            Some("local-session-1")
+        );
+    }
+
+    #[test]
+    fn tree_state_reports_what_the_tree_holds() {
+        let repo = GitRepo::new();
+        let (record, _) = require_tree(&repo, &repo.repo, "state");
+        let git = GitRunner::from_env();
+        let state = || block(tree_state(&git, &record));
+        assert_eq!(state(), TreeState::Clean);
+
+        std::fs::write(record.path.join("draft.txt"), "draft").expect("a draft");
+        assert_eq!(
+            state(),
+            TreeState::Changed {
+                uncommitted: true,
+                ahead: 0
+            }
+        );
+
+        repo.ok(&record.path, &["add", "draft.txt"]);
+        repo.ok(&record.path, &["commit", "-q", "-m", "work in the tree"]);
+        assert_eq!(
+            state(),
+            TreeState::Changed {
+                uncommitted: false,
+                ahead: 1
+            }
+        );
+
+        std::fs::write(record.path.join("draft.txt"), "changed").expect("an edit");
+        assert_eq!(
+            state(),
+            TreeState::Changed {
+                uncommitted: true,
+                ahead: 1
+            }
+        );
+
+        // A base git does not know cannot be counted against.
+        let unknown = WorktreeRecord {
+            base_commit: "0".repeat(40),
+            ..record.clone()
+        };
+        assert_eq!(block(tree_state(&git, &unknown)), TreeState::Unknown);
+
+        std::fs::remove_dir_all(&record.path).expect("remove the folder");
+        assert_eq!(state(), TreeState::Gone);
+    }
+}

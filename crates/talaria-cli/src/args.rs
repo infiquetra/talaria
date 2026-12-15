@@ -115,7 +115,7 @@ fn reject_bench(value: &str) -> Result<String, String> {
     version,
     about = "Talk to a Hermes session from the terminal.",
     color = ColorChoice::Never,
-    after_long_help = "Commands:\n  config check [--json]  Check local Talaria settings without writing files\n  setup   Configure local Hermes, adopt an existing home or pair a remote gateway\n  update  Check for a release or update Talaria (see update --help)\n  flight  Inspect, export or purge local flight recordings\n\nPrint mode runs one finite prompt without a screen. -p takes a prompt, not a profile name.\nPass < /dev/null when standard input is an open pipe you do not mean to send.\nWithout --timeout, talaria -p waits as long as the turn runs; set --timeout in automated jobs.\nPrint exits: 0 completed, 1 failed or unknown, 2 usage, 3 input required, 4 not started,\n124 timed out, 129 hangup, 130 interrupted, 143 terminated.\nJSON format: docs/formats/print-result-v1.md\nStreaming JSON format: docs/formats/stream-v1.md (stream-json input and output).\n\n--bg starts a new session in the background and returns once Hermes has accepted the prompt.\nGive the prompt as an argument or on standard input, as for -p.\n--worktree (-w) first creates a git worktree for the session: a second checkout on a new\nbranch talaria/<name>, under .worktrees/ in the main checkout, cut from a freshly fetched\norigin. Folders listed in .worktreeinclude are shared with the main checkout by a link, so\nedits inside them reach the main checkout. Uncommitted changes in the main checkout are not\ncarried into the tree. --name sets the worktree's name and needs --worktree.\nBackground exits: 0 launched, 1 unknown (the prompt may have started), 2 usage, 4 not started,\n130 interrupted before the prompt was sent.\nJSON format: docs/formats/bg-result-v1.md\n\nResume a session by its identifier. `talaria -c` reopens the most recent session for this folder."
+    after_long_help = "Commands:\n  config check [--json]  Check local Talaria settings without writing files\n  setup   Configure local Hermes, adopt an existing home or pair a remote gateway\n  update  Check for a release or update Talaria (see update --help)\n  flight  Inspect, export or purge local flight recordings\n\nPrint mode runs one finite prompt without a screen. -p takes a prompt, not a profile name.\nPass < /dev/null when standard input is an open pipe you do not mean to send.\nWithout --timeout, talaria -p waits as long as the turn runs; set --timeout in automated jobs.\nPrint exits: 0 completed, 1 failed or unknown, 2 usage, 3 input required, 4 not started,\n124 timed out, 129 hangup, 130 interrupted, 143 terminated.\nJSON format: docs/formats/print-result-v1.md\nStreaming JSON format: docs/formats/stream-v1.md (stream-json input and output).\n\n--bg starts a new session in the background and returns once Hermes has accepted the prompt.\nGive the prompt as an argument or on standard input, as for -p.\n--worktree (-w) first creates a git worktree for a new session: a second checkout on a new\nbranch talaria/<name>, under .worktrees/ in the main checkout, cut from a freshly fetched\norigin. Folders listed in .worktreeinclude are shared with the main checkout by a link, so\nedits inside them reach the main checkout. Uncommitted changes in the main checkout are not\ncarried into the tree. --name sets the worktree's name and needs --worktree.\ntalaria -w opens an interactive session in that worktree and takes no prompt; --bg -w starts\nthe session in the background. -w cannot be combined with -c, --resume, -p, --remote or --cwd.\nTalaria never removes a worktree a session opened in: after a quit it prints what the worktree\nholds and the command that removes it, git worktree remove <path>.\nBackground exits: 0 launched, 1 unknown (the prompt may have started), 2 usage, 4 not started,\n130 interrupted before the prompt was sent.\nJSON format: docs/formats/bg-result-v1.md\n\nResume a session by its identifier. `talaria -c` reopens the most recent session for this folder."
 )]
 pub struct Cli {
     /// Skip the local flight recording for this invocation.
@@ -158,7 +158,7 @@ pub struct Cli {
     /// Start a session in the background and return.
     #[arg(long)]
     pub bg: bool,
-    /// Create a git worktree for the background session.
+    /// Start the session in a new git worktree; with --bg, in the background.
     #[arg(short = 'w', long)]
     pub worktree: bool,
     /// Name for the worktree. Needs `--worktree`.
@@ -380,6 +380,11 @@ pub struct PrintUsageError {
 }
 
 /// Check the print and background options by hand after clap, with or without `-p`.
+/// Why `--worktree` without `--bg` cannot go through `--remote`: the tree is made on this
+/// machine, and a remote gateway's session works on its own.
+pub const WORKTREE_WITH_REMOTE: &str =
+    "talaria --worktree makes its worktree on this machine; it cannot be combined with --remote.";
+
 pub fn validate_print_options(cli: &Cli) -> Result<(), PrintUsageError> {
     let error = |what: String, next_step: String| PrintUsageError { what, next_step };
     let help = |what: &str| error(what.into(), "Run talaria --help.".into());
@@ -391,8 +396,16 @@ pub fn validate_print_options(cli: &Cli) -> Result<(), PrintUsageError> {
             "talaria --bg starts a new session; it cannot be combined with -c or --resume.",
         ));
     }
+    // Without `--bg` a worktree launch opens the screen on a new session in the new tree.
     if cli.worktree && !cli.bg {
-        return Err(help("talaria --worktree needs --bg."));
+        if cli.print {
+            return Err(help("talaria --worktree cannot be combined with -p."));
+        }
+        if cli.continue_session || cli.resume.is_some() {
+            return Err(help(
+                "talaria --worktree starts a new session; it cannot be combined with -c or --resume.",
+            ));
+        }
     }
     if let Some(name) = &cli.name {
         if !cli.worktree {

@@ -141,12 +141,16 @@ fn prompt_and_flag_cases(prompt: &str) -> Vec<Expect> {
             ),
             stdout_has: None,
         },
+        // Without `--bg` a worktree launch is interactive, and that takes no prompt.
         Expect {
-            name: "worktree without bg",
+            name: "worktree without bg, with a prompt",
             args: vec!["--worktree".to_owned(), prompt.to_owned()],
             stdin: None,
             code: 2,
-            stderr: help_usage("talaria --worktree needs --bg."),
+            stderr: usage(
+                "a prompt on the command line only works with -p.",
+                "Add -p, or drop a prompt on the command line.",
+            ),
             stdout_has: None,
         },
         Expect {
@@ -512,8 +516,296 @@ fn launch_time_budget() {
 // command is pointed at a gateway that records frames.
 use crate::mock_gateway as gateway;
 
-use gateway::{Behavior, StandaloneGateway};
+use gateway::{Behavior, Fixture, StandaloneGateway, fixture_events};
 
 fn mock_gateway_start(home: &Path) -> StandaloneGateway {
     StandaloneGateway::start(home)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Worktree launches against a real repository: `--bg -w`, and `-w` alone, which is interactive.
+// ---------------------------------------------------------------------------------------------
+
+// The live background tests keep their own private copy of the same fixture.
+#[allow(clippy::duplicate_mod)]
+#[path = "../../../talaria-app/tests/support/git_fixture.rs"]
+mod git_fixture;
+
+use git_fixture::GitRepo;
+use support::{Launch, Terminal};
+
+const COMPOSER_ROW: &str = "Type a message";
+/// Wide enough that a temporary folder's long path stays on one row.
+const WIDE: (u16, u16) = (40, 240);
+
+/// One value of the tree's record in the repository's git config, when it is set.
+fn record_value(repo: &GitRepo, branch: &str, name: &str) -> Option<String> {
+    let key = format!("branch.{branch}.talaria-{name}");
+    let output = repo.run(&repo.repo, &["config", "--local", "--get", &key]);
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+}
+
+fn tree_names(repo: &GitRepo) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(repo.repo.join(".worktrees"))
+        .map(|entries| {
+            entries
+                .flatten()
+                .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    names.sort();
+    names
+}
+
+fn branch_exists(repo: &GitRepo, branch: &str) -> bool {
+    let reference = format!("refs/heads/{branch}");
+    repo.run(
+        &repo.repo,
+        &["rev-parse", "--verify", "--quiet", &reference],
+    )
+    .status
+    .success()
+}
+
+fn interactive_worktree(home: &Path, repo: &GitRepo, extra: &[&str]) -> Terminal {
+    let mut args = vec!["-w", "--no-ensure", "--profile", "fixture"];
+    args.extend_from_slice(extra);
+    Launch::new(home)
+        .cwd(&repo.repo)
+        .args(&args)
+        .size(WIDE.0, WIDE.1)
+        .spawn()
+}
+
+fn type_line(terminal: &mut Terminal, text: &str) {
+    terminal.type_keys(text);
+    std::thread::sleep(Duration::from_millis(250));
+    terminal.type_keys("\r");
+}
+
+#[test]
+fn bg_worktree_is_unchanged() {
+    let home = tempfile::tempdir().expect("home");
+    let gateway = mock_gateway_start(home.path());
+    let repo = GitRepo::new();
+    let mut command = talaria(
+        &[
+            "--bg",
+            "--worktree",
+            "--name",
+            "fix",
+            "--profile",
+            "fixture",
+            "--output-format",
+            "json",
+            "hello",
+        ],
+        home.path(),
+    );
+    command.current_dir(&repo.repo);
+    let output = support::captured(command, Duration::from_secs(20));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(0), "{stdout}\n{stderr}");
+    let result: serde_json::Value = serde_json::from_str(stdout.trim()).expect("one JSON line");
+    let tree = repo.repo.join(".worktrees/talaria-fix");
+    assert_eq!(result["status"], "launched", "{result}");
+    assert_eq!(result["cwd"], tree.to_string_lossy().as_ref(), "{result}");
+    assert_eq!(result["worktree"]["branch"], "talaria/fix", "{result}");
+    assert_eq!(result["worktree"]["base_commit"], repo.origin_main.as_str());
+    let creates = gateway.requests("session.create");
+    assert_eq!(creates.len(), 1, "{creates:?}");
+    assert_eq!(creates[0].params["cwd"], tree.to_string_lossy().as_ref());
+    assert_eq!(gateway.requests("prompt.submit").len(), 1);
+    assert_eq!(
+        record_value(&repo, "talaria/fix", "session").as_deref(),
+        result["session_id"].as_str()
+    );
+    assert!(tree.is_dir());
+
+    // Outside a repository the launch is refused as before, and the session is never created.
+    let outside = talaria(
+        &["--bg", "--worktree", "--profile", "fixture", "hello"],
+        home.path(),
+    );
+    let refused = support::captured(outside, Duration::from_secs(20));
+    let refusal = String::from_utf8_lossy(&refused.stderr);
+    assert_eq!(refused.status.code(), Some(4), "{refusal}");
+    assert!(
+        refusal.contains("is not inside a git repository.")
+            && refusal.contains(
+                "Next step: Run talaria --bg without --worktree, or start it from inside a \
+                 repository."
+            ),
+        "{refusal}"
+    );
+    assert_eq!(gateway.requests("session.create").len(), 1);
+}
+
+#[test]
+fn worktree_alone_opens_an_interactive_session_in_a_new_tree() {
+    let home = tempfile::tempdir().expect("home");
+    let gateway = mock_gateway_start(home.path());
+    gateway.replay_after("prompt.submit", fixture_events(Fixture::PlainAnswer));
+    let repo = GitRepo::new();
+    let tree = repo.repo.join(".worktrees/talaria-fix");
+    let shown = tree.to_string_lossy().into_owned();
+
+    let mut terminal = interactive_worktree(home.path(), &repo, &["--name", "fix"]);
+    let notice = format!("This session works in the new worktree {shown} on branch talaria/fix.");
+    assert!(
+        terminal.wait_for_text(&notice, Duration::from_secs(20)),
+        "the first notice does not name the tree:\n{}",
+        terminal.screen_text()
+    );
+    assert!(
+        terminal
+            .screen_text()
+            .contains("Folders listed in .worktreeinclude are shared with the main checkout"),
+        "{}",
+        terminal.screen_text()
+    );
+    let create = gateway
+        .wait_request("session.create", 0, Duration::from_secs(5))
+        .unwrap_or_else(|| panic!("no session was created:\n{}", terminal.screen_text()));
+    assert_eq!(create.params["cwd"], shown.as_str());
+
+    type_line(&mut terminal, "What files are in this directory?");
+    assert!(
+        terminal.wait_for_text("pong", Duration::from_secs(5)),
+        "the answer never reached the screen:\n{}",
+        terminal.screen_text()
+    );
+    // Work the session left behind: the quit has to say so, and must not remove it.
+    std::fs::write(tree.join("notes.txt"), "kept").expect("a file in the tree");
+    type_line(&mut terminal, "/quit");
+    let screen = terminal.finish(Duration::from_secs(10));
+    assert_eq!(screen.exit_code, Some(0), "{}", screen.text);
+    let lines: Vec<&str> = screen
+        .text
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .collect();
+    assert!(lines.len() >= 5, "{}", screen.text);
+    assert_eq!(
+        lines[lines.len() - 5..],
+        [
+            "Resume this session with:",
+            "  talaria --resume stored-1 --profile fixture",
+            "  talaria -c opens the newest session in this folder.",
+            &format!("Worktree {shown} has uncommitted changes. Remove it with:"),
+            &format!("  git worktree remove {shown}"),
+        ],
+        "{}",
+        screen.text
+    );
+    assert!(!screen.text.contains('\u{1b}'), "{}", screen.text);
+    assert_eq!(
+        std::fs::read_to_string(tree.join("notes.txt"))
+            .ok()
+            .as_deref(),
+        Some("kept")
+    );
+    assert!(branch_exists(&repo, "talaria/fix"));
+    assert_eq!(
+        record_value(&repo, "talaria/fix", "session").as_deref(),
+        Some("local-session-1")
+    );
+    assert_eq!(
+        record_value(&repo, "talaria/fix", "profile").as_deref(),
+        Some("fixture")
+    );
+    gateway.assert_no_violations();
+}
+
+#[test]
+fn a_worktree_whose_session_cannot_be_created_is_removed() {
+    let home = tempfile::tempdir().expect("home");
+    let gateway = mock_gateway_start(home.path());
+    gateway.set_behavior(
+        "session.create",
+        Behavior::FailCode {
+            code: 4001,
+            message: "refused".to_owned(),
+            reason: Some("invalid_params".to_owned()),
+        },
+    );
+    let repo = GitRepo::new();
+    let tree = repo.repo.join(".worktrees/talaria-work");
+
+    let terminal = interactive_worktree(home.path(), &repo, &[]);
+    let screen = terminal.finish(Duration::from_secs(30));
+    assert_eq!(screen.exit_code, Some(1), "{}", screen.text);
+    assert_eq!(gateway.requests("session.create").len(), 1);
+    let removed = format!(
+        "No session started, so the new worktree {} was removed.",
+        tree.display()
+    );
+    let lines: Vec<&str> = screen
+        .text
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .collect();
+    assert!(lines.len() >= 3, "{}", screen.text);
+    let tail = &lines[lines.len() - 3..];
+    assert_eq!(tail[0], removed, "{}", screen.text);
+    assert!(tail[1].starts_with("talaria: "), "{}", screen.text);
+    assert!(tail[2].starts_with("Next step: "), "{}", screen.text);
+    assert!(!screen.text.contains(COMPOSER_ROW), "{}", screen.text);
+    assert!(!tree.exists(), "the tree was left behind");
+    assert!(tree_names(&repo).is_empty(), "{:?}", tree_names(&repo));
+    assert!(!branch_exists(&repo, "talaria/work"));
+    assert_eq!(record_value(&repo, "talaria/work", "path"), None);
+}
+
+#[test]
+fn a_worktree_that_cannot_be_prepared_exits_1_without_opening_the_screen() {
+    let home = tempfile::tempdir().expect("home");
+    let gateway = mock_gateway_start(home.path());
+    // The home folder is no repository.
+    let terminal = Launch::new(home.path())
+        .args(&["-w", "--no-ensure", "--profile", "fixture"])
+        .size(WIDE.0, WIDE.1)
+        .spawn();
+    let screen = terminal.finish(Duration::from_secs(20));
+    assert_eq!(screen.exit_code, Some(1), "{}", screen.text);
+    assert!(
+        screen.text.contains("is not inside a git repository."),
+        "{}",
+        screen.text
+    );
+    assert!(
+        screen.text.contains(
+            "Next step: Run talaria --bg without --worktree, or start it from inside a repository."
+        ),
+        "{}",
+        screen.text
+    );
+    assert!(!screen.text.contains(COMPOSER_ROW), "{}", screen.text);
+    assert!(!screen.text.contains("needs --bg"), "{}", screen.text);
+    assert!(gateway.requests("session.create").is_empty());
+    assert!(!home.path().join(".worktrees").exists());
+}
+
+#[test]
+fn a_worktree_launch_without_a_terminal_makes_no_tree() {
+    let home = tempfile::tempdir().expect("home");
+    let _gateway = mock_gateway_start(home.path());
+    let repo = GitRepo::new();
+    let mut command = talaria(&["-w", "--profile", "fixture"], home.path());
+    command.current_dir(&repo.repo);
+    let output = support::captured(command, Duration::from_secs(20));
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        "talaria: a terminal is required on standard input and standard output.\n\
+         Next step: Run it in a terminal pane, or use talaria -p \"<prompt>\" in scripts.\n"
+    );
+    assert!(output.stdout.is_empty());
+    assert!(tree_names(&repo).is_empty(), "{:?}", tree_names(&repo));
+    assert!(!branch_exists(&repo, "talaria/work"));
 }

@@ -2,7 +2,7 @@ use std::process::Command;
 
 use clap::{CommandFactory, Parser};
 use talaria_app::launch::{StartMode, parse_effort};
-use talaria_cli::args::Cli;
+use talaria_cli::args::{Cli, validate_print_options};
 
 fn parse(args: &[&str]) -> Result<Cli, clap::Error> {
     Cli::try_parse_from(args)
@@ -190,4 +190,170 @@ fn flags_help_and_neutralised_errors() {
 
     let plain = parse(&["talaria"]).expect("plain");
     let _ = plain.into_launch().expect("still a stub");
+}
+
+const HELP_STEP: &str = "Run talaria --help.";
+const WORKTREE_NEW_SESSION: &str =
+    "talaria --worktree starts a new session; it cannot be combined with -c or --resume.";
+
+#[test]
+fn worktree_without_bg_is_an_interactive_launch() {
+    for args in [
+        &["talaria", "-w"][..],
+        &["talaria", "--worktree"],
+        &["talaria", "-w", "--name", "fix"],
+        &["talaria", "-w", "--model", "minimax-m3.1-flash"],
+    ] {
+        let cli = parse(args).expect("the grammar takes it");
+        assert_eq!(validate_print_options(&cli), Ok(()), "{args:?}");
+        assert!(cli.worktree && !cli.bg && !cli.print, "{args:?}");
+        let launch = cli.into_launch().expect("a launch");
+        assert_eq!(launch.mode, StartMode::New, "{args:?}");
+    }
+}
+
+#[test]
+fn worktree_refuses_what_a_new_interactive_session_cannot_take() {
+    let cases: [(&[&str], &str, &str); 8] = [
+        (&["talaria", "-w", "-c"], WORKTREE_NEW_SESSION, HELP_STEP),
+        (
+            &["talaria", "-w", "--resume"],
+            WORKTREE_NEW_SESSION,
+            HELP_STEP,
+        ),
+        (
+            &["talaria", "-w", "--resume", "local-session-1"],
+            WORKTREE_NEW_SESSION,
+            HELP_STEP,
+        ),
+        (
+            &["talaria", "-w", "-p", "hello"],
+            "talaria --worktree cannot be combined with -p.",
+            HELP_STEP,
+        ),
+        (
+            &["talaria", "-p", "--worktree", "--name", "fix", "hello"],
+            "talaria --worktree cannot be combined with -p.",
+            HELP_STEP,
+        ),
+        (
+            &["talaria", "--name", "fix"],
+            "talaria --name needs --worktree.",
+            HELP_STEP,
+        ),
+        (
+            &["talaria", "-w", "--name", "!!"],
+            "talaria --name needs at least one ASCII letter or digit.",
+            HELP_STEP,
+        ),
+        // An interactive worktree launch takes no prompt on the command line.
+        (
+            &["talaria", "-w", "hello"],
+            "a prompt on the command line only works with -p.",
+            "Add -p, or drop a prompt on the command line.",
+        ),
+    ];
+    for (args, what, next_step) in cases {
+        let cli = parse(args).expect("the grammar takes it");
+        let error = validate_print_options(&cli).expect_err("refused");
+        assert_eq!(
+            (error.what.as_str(), error.next_step.as_str()),
+            (what, next_step),
+            "{args:?}"
+        );
+    }
+    // `--cwd` names a folder on a remote gateway's machine, and a worktree is made on this
+    // one, so the grammar refuses the pair before anything else looks at it.
+    let clash = parse(&["talaria", "-w", "--cwd", "/srv/project"]).expect_err("a clash");
+    let rendered = clash.to_string();
+    assert!(
+        rendered.contains("--cwd") && rendered.contains("cannot be used with"),
+        "{rendered}"
+    );
+}
+
+#[test]
+fn worktree_refusals_exit_2_and_make_nothing() {
+    let home = tempfile::tempdir().expect("home");
+    let run = |args: &[&str]| {
+        let output = crate::support::captured(
+            crate::support::talaria(args, home.path()),
+            std::time::Duration::from_secs(5),
+        );
+        (
+            output.status.code(),
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+            output.stdout,
+        )
+    };
+    for (args, what) in [
+        (&["-w", "-c"][..], WORKTREE_NEW_SESSION),
+        (&["-w", "--resume"], WORKTREE_NEW_SESSION),
+        (&["-w", "--resume", "local-session-1"], WORKTREE_NEW_SESSION),
+        (
+            &["-w", "-p", "hello"],
+            "talaria --worktree cannot be combined with -p.",
+        ),
+        (&["--name", "fix"], "talaria --name needs --worktree."),
+    ] {
+        let (code, stderr, stdout) = run(args);
+        assert_eq!(code, Some(2), "{args:?}: {stderr}");
+        assert_eq!(
+            stderr,
+            format!("talaria: {what}\nNext step: {HELP_STEP}\n"),
+            "{args:?}"
+        );
+        assert!(stdout.is_empty(), "{args:?}");
+    }
+    let (code, stderr, _) = run(&["-w", "--cwd", "/srv/project"]);
+    assert_eq!(code, Some(2), "{stderr}");
+    assert!(
+        stderr.contains("--cwd") && stderr.contains("cannot be used with"),
+        "{stderr}"
+    );
+    // A remote gateway's session works on another machine, so `--remote` refuses the tree by
+    // name, wherever the flags stand.
+    for args in [
+        &["--remote", "work", "-w"][..],
+        &["-w", "--name", "fix", "--remote", "work"],
+    ] {
+        let (code, stderr, stdout) = run(args);
+        assert_eq!(code, Some(2), "{args:?}: {stderr}");
+        assert_eq!(
+            stderr,
+            "talaria: talaria --worktree makes its worktree on this machine; it cannot be \
+             combined with --remote.\nNext step: Run talaria --help.\n",
+            "{args:?}"
+        );
+        assert!(stdout.is_empty(), "{args:?}");
+    }
+    // With `--bg` the remote launch's own refusal answers, as before.
+    let (code, stderr, _) = run(&["--remote", "work", "--bg", "-w", "hello"]);
+    assert_eq!(code, Some(2), "{stderr}");
+    assert_eq!(
+        stderr,
+        "talaria: --remote opens an interactive session; print and background commands are \
+         not supported\n"
+    );
+    assert!(!home.path().join(".worktrees").exists());
+}
+
+#[test]
+fn help_says_worktree_opens_an_interactive_session() {
+    let help = Cli::command().render_long_help().to_string();
+    let flat = help.split_whitespace().collect::<Vec<_>>().join(" ");
+    for sentence in [
+        "Start the session in a new git worktree; with --bg, in the background",
+        "talaria -w opens an interactive session in that worktree and takes no prompt",
+        "--bg -w starts the session in the background",
+        "Talaria never removes a worktree a session opened in",
+        "git worktree remove",
+        "--name sets the worktree's name and needs --worktree.",
+    ] {
+        assert!(
+            flat.contains(sentence),
+            "{sentence:?} missing from:\n{help}"
+        );
+    }
+    assert!(!flat.contains("for the background session"), "{help}");
 }
