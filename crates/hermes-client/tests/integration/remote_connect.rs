@@ -673,6 +673,164 @@ async fn recording_and_capture_hold_no_sentinel() {
     }
 }
 
+/// The event types the recording shows the gateway sending, split at each client request.
+fn recorded_event_types(recording: &str) -> Vec<Vec<String>> {
+    let mut bursts = vec![Vec::new()];
+    for row in recording
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|row| row["kind"] == "frame")
+    {
+        if row["dir"] == "out" {
+            bursts.push(Vec::new());
+        } else if row["frame"]["method"] == "event" {
+            let kind = row["frame"]["params"]["type"].as_str().unwrap().to_string();
+            bursts.last_mut().unwrap().push(kind);
+        }
+    }
+    bursts
+}
+
+/// Take events from the link until one of type `last` arrives. Each is returned whole.
+async fn events_through(
+    events: &mut tokio::sync::mpsc::Receiver<LinkEvent>,
+    last: &str,
+) -> Vec<Value> {
+    let mut seen = Vec::new();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let event = events.recv().await.expect("the link is open");
+            if let LinkEvent::Inbound {
+                item: hermes_client::channel::Inbound::Event(event),
+                ..
+            } = event
+            {
+                let done = event.raw["type"] == last;
+                seen.push(event.raw);
+                if done {
+                    break;
+                }
+            }
+        }
+    })
+    .await
+    .unwrap_or_else(|_| {
+        let kinds: Vec<&str> = seen.iter().filter_map(|e| e["type"].as_str()).collect();
+        panic!("no {last} event arrived; the events were {kinds:?}")
+    });
+    seen
+}
+
+#[tokio::test]
+async fn replay_sends_a_recorded_turn_and_its_approval_request_in_recorded_order() {
+    let recording = include_str!("../../../../fixtures/frames/approval.jsonl");
+    // The recording, split at the client's requests: the handshake, the session, the
+    // prompt, the answer to the approval, and the detach.
+    let recorded = recorded_event_types(recording);
+    let before_answer = &recorded[4];
+    let after_answer = &recorded[5];
+    for kind in ["message.delta", "tool.start", "approval.request"] {
+        assert!(before_answer.iter().any(|seen| seen == kind), "{kind}");
+    }
+    assert_eq!(before_answer.last().unwrap(), "approval.request");
+    assert!(after_answer.iter().any(|seen| seen == "tool.complete"));
+    assert_eq!(after_answer.last().unwrap(), "message.complete");
+
+    let root = tempfile::tempdir().unwrap();
+    let gateway = MockGateway::start(Options {
+        auto_approve: true,
+        replay: Some(mock_gated::Replay::from_jsonl(recording)),
+        ..Options::default()
+    })
+    .await;
+    let dial = RemoteDial::new(
+        cfg(gateway.base()),
+        store(root.path(), now() + 3600),
+        "fixture".into(),
+    );
+    let (link, mut events) = Link::start(dial, LinkConfig::scaled_for_tests())
+        .await
+        .ok()
+        .expect("replay link");
+    let client = link.client();
+    let created = client
+        .call_raw(
+            "session.create",
+            json!({"request_id":"replay-check","source":"tui"}),
+            call_opts(),
+        )
+        .await
+        .unwrap();
+    let session = created["session_id"].as_str().unwrap().to_string();
+    assert!(
+        session.starts_with("local-"),
+        "the recorded session is used"
+    );
+
+    // A request the recording does not show next is answered and uses up none of it.
+    let _ = client
+        .call_raw("gateway.ping", json!({}), call_opts())
+        .await
+        .unwrap();
+
+    let queued = client
+        .call_raw(
+            "prompt.submit",
+            json!({"session_id":session,"text":"hello","submission_id":"replay-1"}),
+            call_opts(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        queued["status"], "queued",
+        "the recorded reply is the reply"
+    );
+
+    // The whole turn up to the approval request arrives, in the order it was recorded.
+    let turn = events_through(&mut events, "approval.request").await;
+    let kinds: Vec<&str> = turn.iter().filter_map(|e| e["type"].as_str()).collect();
+    assert_eq!(&kinds, before_answer);
+    // The id this client chose stands where the recording echoes the recorder's.
+    let pending = turn
+        .iter()
+        .find_map(|event| event["payload"]["pending"][0]["input_id"].as_str())
+        .expect("a pending submission");
+    assert_eq!(pending, "replay-1");
+    let request = &turn.last().unwrap()["payload"];
+
+    // Nothing recorded after the approval request is sent before the client answers it.
+    let early = tokio::time::timeout(Duration::from_millis(150), async {
+        loop {
+            if let Some(LinkEvent::Inbound { item, .. }) = events.recv().await {
+                break item;
+            }
+        }
+    })
+    .await;
+    assert!(early.is_err(), "the gateway ran ahead of the approval");
+
+    let answered = client
+        .call_raw(
+            "approval.respond",
+            json!({"session_id":session,"prompt_id":request["prompt_id"],"choice":"once"}),
+            call_opts(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        answered["status"], "resolved",
+        "the recorded reply is the reply"
+    );
+    let rest = events_through(&mut events, "message.complete").await;
+    let kinds: Vec<&str> = rest.iter().filter_map(|e| e["type"].as_str()).collect();
+    assert_eq!(&kinds, after_answer);
+    assert_eq!(
+        rest.last().unwrap()["payload"]["persisted_turn"]["submission_id"],
+        "replay-1"
+    );
+    link.close().await;
+}
+
 #[tokio::test]
 async fn mock_request_log_hides_query_values() {
     let g = MockGateway::start(Options::default()).await;

@@ -29,6 +29,11 @@ async fn main() {
             .windows(3)
             .find(|w| w[0] == "--tls")
             .map(|w| (w[1].clone().into(), w[2].clone().into())),
+        replay: args.windows(2).find(|w| w[0] == "--replay").map(|w| {
+            let text = std::fs::read_to_string(&w[1])
+                .unwrap_or_else(|error| panic!("--replay {}: {error}", w[1]));
+            mock_gated::Replay::from_jsonl(&text)
+        }),
         user_id: Some("fixture-user".into()),
         log_stderr: true,
         ..Default::default()

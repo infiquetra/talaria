@@ -40,6 +40,63 @@ pub struct Options {
     pub profiles: Vec<String>,
     pub user_id: Option<String>,
     pub log_stderr: bool,
+    /// Play this recording back in place of the one-line answers.
+    pub replay: Option<Replay>,
+}
+
+/// One recorded exchange, played back in recorded order.
+///
+/// The double waits for each request the recording shows the client sending, then sends
+/// every frame the gateway sent before the client's next request: the reply, the events of
+/// a turn, and a request of the gateway's own such as an approval. Reply ids are rewritten
+/// to the ids the client used, and an id the client chose for a request, such as a
+/// submission id, replaces the recorder's wherever the recording echoes it. A request that
+/// is not the next recorded one gets the plain answer the double gives without a recording,
+/// so a client may ask for more than the recorder did.
+#[derive(Clone, Debug, Default)]
+pub struct Replay {
+    rows: Vec<Row>,
+}
+#[derive(Clone, Debug)]
+struct Row {
+    /// Sent by the gateway.
+    inbound: bool,
+    frame: Value,
+}
+impl Replay {
+    /// Read a frame log as `record-fixture` writes it. The header and lines that are not
+    /// frames are left out.
+    pub fn from_jsonl(text: &str) -> Self {
+        let rows = text
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .filter(|row| row["kind"] == "frame" && row["frame"].is_object())
+            .map(|row| Row {
+                inbound: row["dir"] == "in",
+                frame: row["frame"].clone(),
+            })
+            .collect();
+        Self { rows }
+    }
+
+    /// The method of the request the recording shows next, when the client sends next.
+    fn awaited(&self, cursor: usize) -> Option<&str> {
+        let row = self.rows.get(cursor)?;
+        if row.inbound {
+            return None;
+        }
+        row.frame["method"].as_str()
+    }
+
+    /// The frames the gateway sent from `cursor` up to the client's next request.
+    fn burst(&self, cursor: usize) -> &[Row] {
+        let rest = self.rows.get(cursor..).unwrap_or_default();
+        let end = rest
+            .iter()
+            .position(|row| !row.inbound)
+            .unwrap_or(rest.len());
+        &rest[..end]
+    }
 }
 #[derive(Clone, Debug, Default)]
 pub struct Counts {
@@ -309,6 +366,38 @@ fn captured_frame(method: &str) -> Value {
     }
     panic!("recorded handshake or session response is missing")
 }
+/// The recorded answer to a `config.get` for one key. A client that draws its status line
+/// reads a few settings the recorded scenarios never asked for; these come from the
+/// recordings that did.
+fn recorded_setting(method: &str, key: &Value) -> Option<Value> {
+    if method != "config.get" || !key.is_string() {
+        return None;
+    }
+    for file in [
+        include_str!("../../../../fixtures/frames/hermes-commands.jsonl"),
+        include_str!("../../../../fixtures/frames/permissions-cd.jsonl"),
+    ] {
+        let mut request_id = None;
+        for row in file
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        {
+            let frame = &row["frame"];
+            if row["dir"] == "out" && frame["method"] == method && &frame["params"]["key"] == key {
+                request_id = frame.get("id").cloned();
+            } else if request_id.is_some()
+                && row["dir"] == "in"
+                && frame.get("id") == request_id.as_ref()
+            {
+                if frame.get("result").is_some() {
+                    return Some(frame.clone());
+                }
+                request_id = None;
+            }
+        }
+    }
+    None
+}
 fn ready() -> Value {
     include_str!("../../../../fixtures/frames/plain-answer.jsonl")
         .lines()
@@ -324,6 +413,46 @@ fn completion() -> Value {
         .find(|v| v["frame"]["params"]["type"] == "message.complete")
         .expect("recorded completion")["frame"]
         .clone()
+}
+/// Put the client's ids where the recording holds the recorder's.
+fn echo_ids(value: &mut Value, echoed: &[(Value, Value)]) {
+    match value {
+        Value::Object(fields) => fields
+            .values_mut()
+            .for_each(|field| echo_ids(field, echoed)),
+        Value::Array(items) => items.iter_mut().for_each(|item| echo_ids(item, echoed)),
+        Value::String(_) => {
+            if let Some((_, sent)) = echoed.iter().find(|(chosen, _)| chosen == value) {
+                *value = sent.clone();
+            }
+        }
+        _ => {}
+    }
+}
+/// Fit a recorded reply to this double and to the request it answers.
+fn adapt_reply(method: &str, frame: &mut Value, request: &Value, revision: usize) {
+    if frame.get("result").is_none() {
+        return;
+    }
+    if method == "runtime.describe" {
+        frame["result"]["instance_id"] = json!(format!("mock-instance-{revision}"));
+        frame["result"]["profile_id"] = json!("fixture");
+    }
+    if matches!(method, "session.create" | "session.resume") {
+        // The recorder replaces this optional object with a redaction string.
+        // Omit the unavailable value rather than claiming it is a wire object.
+        if frame["result"]["info"]["launch_request"] == "[redacted]" {
+            frame["result"]["info"]
+                .as_object_mut()
+                .unwrap()
+                .remove("launch_request");
+        }
+    }
+    if method == "session.resume" {
+        frame["result"]["session_id"] = request["params"]["session_id"].clone();
+        frame["result"]["stored_session_id"] = request["params"]["session_id"].clone();
+        frame["result"]["replay_epoch"] = json!("mock-epoch-1");
+    }
 }
 async fn response<S: AsyncWrite + Unpin>(
     stream: &mut S,
@@ -453,7 +582,19 @@ async fn serve<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
         }
         let mut ws =
             tokio_tungstenite::WebSocketStream::from_raw_socket(stream, Role::Server, None).await;
-        let mut frame = ready();
+        let replay = inner.lock().unwrap().opts.replay.clone();
+        // Where the playback stands, and the id the client gave each recorded request.
+        let mut cursor = 0;
+        let mut requests: HashMap<String, (Value, Value)> = HashMap::new();
+        // Ids the recorder chose, each with the id this client sent in its place.
+        let mut echoed: Vec<(Value, Value)> = Vec::new();
+        let mut frame = match replay.as_ref().map(|replay| replay.burst(0)) {
+            Some([first, ..]) if first.frame["params"]["type"] == "gateway.ready" => {
+                cursor = 1;
+                first.frame.clone()
+            }
+            _ => ready(),
+        };
         {
             let state = inner.lock().unwrap();
             if state.opts.no_authority {
@@ -485,8 +626,58 @@ async fn serve<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                     .push(name.to_owned());
                 state.opts.profiles.is_empty() || state.opts.profiles.contains(&profile)
             };
+            if let Some(replay) = replay
+                .as_ref()
+                .filter(|replay| allowed && replay.awaited(cursor) == Some(name))
+            {
+                let recorded = &replay.rows[cursor].frame;
+                requests.insert(
+                    recorded["id"].to_string(),
+                    (request.clone(), recorded.clone()),
+                );
+                for (key, chosen) in recorded["params"].as_object().into_iter().flatten() {
+                    let sent = &request["params"][key];
+                    if key.ends_with("_id")
+                        && chosen.is_string()
+                        && sent.is_string()
+                        && sent != chosen
+                    {
+                        echoed.push((chosen.clone(), sent.clone()));
+                    }
+                }
+                cursor += 1;
+                let burst = replay.burst(cursor);
+                cursor += burst.len();
+                let mut closed = false;
+                for row in burst {
+                    let mut frame = row.frame.clone();
+                    echo_ids(&mut frame, &echoed);
+                    if let Some((asked, recorded)) =
+                        frame.get("id").and_then(|id| requests.get(&id.to_string()))
+                    {
+                        frame["id"] = asked["id"].clone();
+                        let method = recorded["method"].as_str().unwrap_or("");
+                        let revision = inner.lock().unwrap().revision;
+                        adapt_reply(method, &mut frame, asked, revision);
+                    }
+                    if ws.send(Message::text(frame.to_string())).await.is_err() {
+                        closed = true;
+                        break;
+                    }
+                }
+                if closed {
+                    break;
+                }
+                continue;
+            }
             let reply = if !allowed {
                 json!({"jsonrpc":"2.0","id":request["id"],"error":{"code":4001,"message":"profile mismatch","data":{"reason":"profile_mismatch"}}})
+            } else if let Some(mut frame) = replay
+                .as_ref()
+                .and_then(|_| recorded_setting(name, &request["params"]["key"]))
+            {
+                frame["id"] = request["id"].clone();
+                frame
             } else if matches!(
                 name,
                 "client.capabilities"
@@ -498,25 +689,8 @@ async fn serve<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
             ) {
                 let mut frame = captured_frame(name);
                 frame["id"] = request["id"].clone();
-                if name == "runtime.describe" {
-                    let state = inner.lock().unwrap();
-                    frame["result"]["instance_id"] =
-                        json!(format!("mock-instance-{}", state.revision));
-                    frame["result"]["profile_id"] = json!("fixture");
-                }
-                if name == "session.resume" {
-                    // The recorder replaces this optional object with a redaction string.
-                    // Omit the unavailable value rather than claiming it is a wire object.
-                    if frame["result"]["info"]["launch_request"] == "[redacted]" {
-                        frame["result"]["info"]
-                            .as_object_mut()
-                            .unwrap()
-                            .remove("launch_request");
-                    }
-                    frame["result"]["session_id"] = request["params"]["session_id"].clone();
-                    frame["result"]["stored_session_id"] = request["params"]["session_id"].clone();
-                    frame["result"]["replay_epoch"] = json!("mock-epoch-1");
-                }
+                let revision = inner.lock().unwrap().revision;
+                adapt_reply(name, &mut frame, &request, revision);
                 frame
             } else if name == "session.events.since" {
                 json!({"jsonrpc":"2.0","id":request["id"],"result":{"events":[],"latest_seq":0,"last_sequence":0,"epoch":"mock-epoch-1","replay_epoch":"mock-epoch-1","truncated":false,"snapshot_required":false,"count":0}})
