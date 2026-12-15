@@ -571,13 +571,25 @@ fn the_screenshot_check_is_decided_inside_the_job_by_what_changed() {
     let (_, check) = ci
         .split_once("\n      - name: Check the screenshots against the recorded scenes\n")
         .unwrap_or_else(|| panic!("ci.yml does not check the screenshots"));
-    let check = check.split("\n      - name: ").next().unwrap_or_default();
+    let check = check.split("\n      - ").next().unwrap_or_default();
+    let check: Vec<&str> = check
+        .lines()
+        .filter(|line| !line.trim_start().starts_with('#'))
+        .collect();
+    // It builds the ordinary binaries this job already has most of, in the ordinary target
+    // directory, and hands them to the tool. A release build of its own cost the job
+    // minutes, and a build in the coverage directory would count in the coverage report.
     assert_eq!(
-        check.trim_end(),
+        check.join("\n"),
         format!(
-            "        if: steps.demo.outputs.changed == 'true'\n        run: {SCREENSHOT_CHECK}"
+            "        if: steps.demo.outputs.changed == 'true'
+        run: |
+          set -euo pipefail
+          cargo build --locked -p talaria-cli --bin talaria -p hermes-client --example mock_gated_gateway
+          {SCREENSHOT_CHECK} \\
+            --talaria target/debug/talaria --gateway target/debug/examples/mock_gated_gateway"
         ),
-        "the screenshot check must run the demo tool and nothing else"
+        "the screenshot check must build the two binaries and run the demo tool on them"
     );
     // The release gate is the same check.
     let gates = read_repo_file(&root, "tools/release/gates.tsv");
@@ -595,11 +607,6 @@ fn the_screenshot_check_is_decided_inside_the_job_by_what_changed() {
 
     // Run the deciding step as the job does, in a repository of its own.
     let script = ci_step_script(&ci, "Decide whether the screenshots need checking");
-    let pattern = format!("'^({})/'", SCREENSHOT_PLACES.join("|"));
-    assert!(
-        script.contains(&pattern),
-        "the deciding step must look for exactly {pattern}"
-    );
     let work = tempfile::tempdir().unwrap_or_else(|_| panic!("no temporary directory"));
     let repo = work.path();
     git_in(repo, &["init", "-q", "-b", "main"]);
@@ -643,6 +650,8 @@ fn the_screenshot_check_is_decided_inside_the_job_by_what_changed() {
         "crates/talaria-tui-notes/a.rs",
         "tools/demonstration/a.rs",
         "docs/images.md",
+        "docs/é.md",
+        "crates/talaria-core/src/a b.rs",
     ] {
         change(path);
         assert_eq!(decide("main", ""), "changed=false\n", "after {path}");
@@ -672,6 +681,33 @@ fn the_screenshot_check_is_decided_inside_the_job_by_what_changed() {
             "after a push to {place}"
         );
     }
+    // A name Git prints in quotes, for a letter outside ASCII or a space, still counts.
+    for path in [
+        "crates/talaria-tui/src/é.rs",
+        "fixtures/frames/日本.jsonl",
+        "docs/images/a b.svg",
+    ] {
+        git_in(repo, &["checkout", "-q", "-B", "work", &quiet]);
+        change(path);
+        assert_eq!(decide("main", ""), "changed=true\n", "after {path}");
+        assert_eq!(
+            decide("", &quiet),
+            "changed=true\n",
+            "after a push of {path}"
+        );
+    }
+
+    // Git is asked about the places themselves. A list of every changed name, searched
+    // afterwards, misses a name Git prints in quotes.
+    let asked = format!("\"$base...HEAD\" -- {} 2>", SCREENSHOT_PLACES.join(" "));
+    assert!(
+        script.contains(&asked),
+        "the deciding step must ask Git about exactly: {asked}"
+    );
+    assert!(
+        !script.contains("grep"),
+        "the deciding step must not search a list of names"
+    );
 }
 
 #[test]

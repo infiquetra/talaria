@@ -133,9 +133,13 @@ fn a_step_whose_text_never_comes_fails_and_names_the_scene() {
     assert_eq!(output.status.code(), Some(1));
     let said = stderr(&output);
     assert!(said.contains("scene greeting: step 2"), "{said}");
-    assert!(said.contains("never showed \"goodbye Ada\""), "{said}");
-    // What was on the screen instead is shown, and nothing is written.
-    assert!(said.contains("hello Ada, ready"), "{said}");
+    assert!(said.contains("never showed expected text 1 of 1"), "{said}");
+    // Nothing that was on the screen is repeated: it has not been searched for private
+    // text, and the error may be read by others. Nothing is written.
+    for shown in ["hello", "Ada", "ready", "name?"] {
+        assert!(!said.contains(shown), "the error repeats {shown}: {said}");
+    }
+    assert_eq!(said.lines().count(), 1, "{said}");
     assert!(!bench.path("out/greeting.svg").exists());
     assert!(!bench.path("out/greeting.cast").exists());
 }
@@ -149,6 +153,10 @@ fn a_program_that_exits_early_fails_at_once() {
     let said = stderr(&output);
     assert!(said.contains("scene greeting: step "), "{said}");
     assert!(said.contains("the program exited"), "{said}");
+    assert!(
+        !said.contains("name?"),
+        "the error repeats the screen: {said}"
+    );
     // It does not wait out the twenty seconds a step may take.
     assert!(started.elapsed() < std::time::Duration::from_secs(10));
 }
@@ -162,37 +170,111 @@ fn a_capture_that_keeps_coming_too_late_fails_after_three_tries() {
     let said = stderr(&output);
     assert!(said.contains("scene greeting: step 2"), "{said}");
     assert!(
-        said.contains("too late and showed \"ready\", in each of 3 tries"),
+        said.contains("too late: late text 1 of 1 was showing, in each of 3 tries"),
         "{said}"
+    );
+    assert!(
+        !said.contains("Ada"),
+        "the error repeats the screen: {said}"
     );
     assert!(!bench.path("out/greeting.svg").exists());
 }
 
+/// The greeter, also printing `shown` (a shell word) on a line of its own.
+fn greeter_showing(shown: &str) -> String {
+    GREETER.replace(
+        "ready\\r\\n' \"$name\"",
+        &format!("ready\\r\\n%s\\r\\n' \"$name\" {shown}"),
+    )
+}
+
 #[test]
 fn private_text_on_the_screen_fails_the_render() {
-    // The stand-in shows where its home folder is, as a careless status line might.
+    // The stand-in shows where its home folder is, as a careless status line might, or an
+    // answer quotes a header, a path or a link.
     for (shown, kind) in [
         ("\"$HOME\"", "a local path"),
         ("/Users/someone/notes.txt", "a home folder path"),
+        ("/home/someone/notes.txt", "a home folder path"),
+        ("/root/.ssh/id_ed25519", "a home folder path"),
+        ("/tmp/build/notes.txt", "a temporary path"),
+        ("file:///srv/notes.txt", "a link to a local file"),
+        ("'Authorization: Bearer abc123def456'", "a sign-in header"),
+        ("'bearer abc123def456'", "a sign-in header"),
+        ("'your token is abc123'", "a word for a secret"),
         ("http://127.0.0.1:8642", "a loopback address"),
         ("SENTINEL-access", "a sign-in token"),
         ("2026-10-24", "a date"),
         ("03:44:05", "a time of day"),
     ] {
-        let program = GREETER.replace(
-            "ready\\r\\n' \"$name\"",
-            &format!("ready\\r\\n%s\\r\\n' \"$name\" {shown}"),
-        );
-        let bench = Bench::new(&program, GREETER_STEPS);
+        let bench = Bench::new(&greeter_showing(shown), GREETER_STEPS);
         let output = bench.run("out", &[]);
         assert_eq!(output.status.code(), Some(1), "{shown}");
         let said = stderr(&output);
         assert!(said.contains("scene greeting"), "{said}");
         assert!(said.contains("private or changing text"), "{said}");
         assert!(said.contains(kind), "{shown}: {said}");
-        assert!(!bench.path("out/greeting.svg").exists(), "{shown}");
-        assert!(!bench.path("out/greeting.cast").exists(), "{shown}");
+        // Neither file is written, not even the one drawn first.
+        assert!(!bench.path("out").exists(), "{shown}");
+        // The error says what kind of text was found and repeats none of it: not the
+        // text, not the rest of the screen, and not the temporary home it ran in.
+        let rejected = shown.trim_matches(['\'', '"']);
+        for text in [
+            rejected,
+            "abc123",
+            "someone",
+            "hello",
+            "Ada",
+            "talaria-demo-",
+            "/var/",
+            "/tmp/",
+        ] {
+            assert!(!said.contains(text), "the error repeats {text}: {said}");
+        }
+        assert_eq!(said.lines().count(), 1, "{said}");
     }
+}
+
+#[test]
+fn checking_the_kept_files_searches_the_screen_too() {
+    let shown = "'Authorization: Bearer abc123def456'";
+    let bench = Bench::new(&greeter_showing(shown), GREETER_STEPS);
+    let output = bench.run("out", &["--check"]);
+    assert_eq!(output.status.code(), Some(1));
+    let said = stderr(&output);
+    assert!(said.contains("scene greeting"), "{said}");
+    assert!(said.contains("a sign-in header"), "{said}");
+    assert!(
+        !said.contains("abc123") && !said.contains("Bearer"),
+        "{said}"
+    );
+    assert!(!bench.path("out").exists());
+}
+
+#[test]
+fn one_scene_with_private_text_stops_every_file_from_being_written() {
+    // The first scene is clean. The second types a path, which the terminal echoes.
+    let bench = Bench::new(GREETER, GREETER_STEPS);
+    let clean = std::fs::read_to_string(bench.path("scenes/greeting.toml")).expect("scene");
+    std::fs::write(
+        bench.path("scenes/second.toml"),
+        clean.replace("Ada", "/root/.ssh/id_ed25519"),
+    )
+    .expect("scene");
+    let output = bench.run("out", &[]);
+    assert_eq!(output.status.code(), Some(1));
+    let said = stderr(&output);
+    assert!(said.contains("scene second: step "), "{said}");
+    assert!(said.contains("a home folder path"), "{said}");
+    assert!(!said.contains("/root"), "{said}");
+    assert!(
+        !bench.path("out").exists(),
+        "a file was written before the failure"
+    );
+
+    // Alone, the clean scene is written.
+    assert!(bench.run("out", &["--scene", "greeting"]).status.success());
+    assert!(bench.path("out/greeting.svg").exists());
 }
 
 #[test]
@@ -250,6 +332,50 @@ fn a_scene_may_only_name_a_recording_in_the_fixtures_folder() {
         );
         assert!(!bench.path("out").exists(), "{fixture}");
     }
+}
+
+#[test]
+fn a_recording_reached_through_a_link_is_refused() {
+    let bench = Bench::new(GREETER, GREETER_STEPS);
+    let scene = bench.path("scenes/greeting.toml");
+    let text = std::fs::read_to_string(&scene).expect("scene");
+    // A copy of a recording kept somewhere else, and links to it and to the real one.
+    std::fs::write(bench.path("elsewhere.jsonl"), "").expect("copy");
+    std::os::unix::fs::symlink(
+        bench.path("elsewhere.jsonl"),
+        bench.path("fixtures/out.jsonl"),
+    )
+    .expect("link");
+    std::os::unix::fs::symlink(
+        bench.path("fixtures/turn.jsonl"),
+        bench.path("fixtures/in.jsonl"),
+    )
+    .expect("link");
+    for fixture in ["out.jsonl", "in.jsonl"] {
+        std::fs::write(&scene, text.replace("turn.jsonl", fixture)).expect("scene");
+        for extra in [&[][..], &["--check"][..], &["--list"][..]] {
+            let output = bench.run("out", extra);
+            assert_eq!(output.status.code(), Some(1), "{fixture} {extra:?}");
+            let said = stderr(&output);
+            assert!(said.contains("scene greeting"), "{said}");
+            assert!(said.contains("is a link"), "{said}");
+            assert!(!said.contains("elsewhere"), "{said}");
+            assert!(!bench.path("out").exists(), "{fixture}");
+        }
+    }
+    // A fixtures folder that is itself a link is followed: the recording is a file of its
+    // own inside the folder the link names.
+    std::fs::write(&scene, &text).expect("scene");
+    std::os::unix::fs::symlink(bench.path("fixtures"), bench.path("linked")).expect("link");
+    let output = Command::new(env!("CARGO_BIN_EXE_talaria-demo"))
+        .arg("--scenes")
+        .arg(bench.path("scenes"))
+        .arg("--fixtures")
+        .arg(bench.path("linked"))
+        .arg("--list")
+        .output()
+        .expect("the tool runs");
+    assert!(output.status.success(), "{}", stderr(&output));
 }
 
 #[test]
@@ -348,15 +474,23 @@ fn the_kept_images_hold_no_private_or_changing_text() {
                     "{file} holds the address {address}"
                 );
             }
+            assert!(!text.contains("SENTINEL-"), "{file} holds a sign-in token");
+            // Whatever the letter case, as the tool searches before it writes.
+            let lower = text.to_lowercase();
             for secret in [
-                "SENTINEL-",
-                "Bearer ",
+                "authorization",
+                "bearer ",
+                "cookie:",
                 "token",
                 "ticket",
                 "password",
+                "passwd",
                 "secret",
+                "api_key",
+                "api-key",
+                "apikey",
             ] {
-                assert!(!text.contains(secret), "{file} holds {secret}");
+                assert!(!lower.contains(secret), "{file} holds {secret}");
             }
             for name in &names {
                 assert!(!has_word(&text, name), "{file} holds a local name");

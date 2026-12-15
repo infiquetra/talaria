@@ -48,14 +48,25 @@ pub struct Options {
 ///
 /// The double waits for each request the recording shows the client sending, then sends
 /// every frame the gateway sent before the client's next request: the reply, the events of
-/// a turn, and a request of the gateway's own such as an approval. Reply ids are rewritten
-/// to the ids the client used, and an id the client chose for a request, such as a
-/// submission id, replaces the recorder's wherever the recording echoes it. A request that
-/// is not the next recorded one gets the plain answer the double gives without a recording,
-/// so a client may ask for more than the recorder did.
+/// a turn, and a request of the gateway's own such as an approval. When the recording
+/// shows the client answering such a request, the double waits for an answer with that
+/// request's id, sends it no reply, and goes on with the frames recorded next.
+///
+/// Reply ids are rewritten to the ids the client used, and an id the client chose for a
+/// request, such as a submission id, replaces the recorder's wherever the recording echoes
+/// it. A request that is not the next recorded one gets the plain answer the double gives
+/// without a recording, so a client may ask for more than the recorder did.
 #[derive(Clone, Debug, Default)]
 pub struct Replay {
     rows: Vec<Row>,
+}
+/// A frame the recording shows the client sending.
+#[derive(Debug, PartialEq)]
+enum Awaited<'a> {
+    /// A call of this method.
+    Call(&'a str),
+    /// The answer to the gateway's own request with this id. It names no method.
+    Answer(&'a Value),
 }
 #[derive(Clone, Debug)]
 struct Row {
@@ -79,13 +90,41 @@ impl Replay {
         Self { rows }
     }
 
-    /// The method of the request the recording shows next, when the client sends next.
-    fn awaited(&self, cursor: usize) -> Option<&str> {
+    /// Read the recording at `path`, which must be a file of its own inside `folder`.
+    ///
+    /// A link is refused wherever it points, and so is a file that turns out to lie outside
+    /// the folder once every link on the way to it is followed. The reason names no path.
+    pub fn open(path: &std::path::Path, folder: &std::path::Path) -> Result<Self, String> {
+        let kind = std::fs::symlink_metadata(path)
+            .map_err(|_| "the recording is not a file".to_string())?
+            .file_type();
+        if kind.is_symlink() {
+            return Err("the recording is a link".into());
+        }
+        if !kind.is_file() {
+            return Err("the recording is not a file".into());
+        }
+        let outside = || "the recording is outside the recordings folder".to_string();
+        let real = path.canonicalize().map_err(|_| outside())?;
+        let folder = folder.canonicalize().map_err(|_| outside())?;
+        if real.parent() != Some(folder.as_path()) {
+            return Err(outside());
+        }
+        let text = std::fs::read_to_string(&real)
+            .map_err(|_| "the recording could not be read".to_string())?;
+        Ok(Self::from_jsonl(&text))
+    }
+
+    /// What the recording shows the client sending next, when the client sends next.
+    fn awaited(&self, cursor: usize) -> Option<Awaited<'_>> {
         let row = self.rows.get(cursor)?;
         if row.inbound {
             return None;
         }
-        row.frame["method"].as_str()
+        match row.frame["method"].as_str() {
+            Some(method) => Some(Awaited::Call(method)),
+            None => row.frame.get("id").map(Awaited::Answer),
+        }
     }
 
     /// The frames the gateway sent from `cursor` up to the client's next request.
@@ -414,6 +453,36 @@ fn completion() -> Value {
         .expect("recorded completion")["frame"]
         .clone()
 }
+/// Send recorded gateway frames in order, each fitted to this client: its own ids where the
+/// recording echoes the recorder's, and its request ids on the replies. False when the
+/// connection closed.
+async fn play<S: AsyncRead + AsyncWrite + Unpin>(
+    ws: &mut tokio_tungstenite::WebSocketStream<S>,
+    burst: &[Row],
+    requests: &HashMap<String, (Value, Value)>,
+    echoed: &[(Value, Value)],
+    revision: usize,
+) -> bool {
+    for row in burst {
+        let mut frame = row.frame.clone();
+        echo_ids(&mut frame, echoed);
+        // A request of the gateway's own keeps its recorded id: only replies are matched.
+        let reply = frame.get("method").is_none();
+        if let Some((asked, recorded)) = frame
+            .get("id")
+            .filter(|_| reply)
+            .and_then(|id| requests.get(&id.to_string()))
+        {
+            frame["id"] = asked["id"].clone();
+            let method = recorded["method"].as_str().unwrap_or("");
+            adapt_reply(method, &mut frame, asked, revision);
+        }
+        if ws.send(Message::text(frame.to_string())).await.is_err() {
+            return false;
+        }
+    }
+    true
+}
 /// Put the client's ids where the recording holds the recorder's.
 fn echo_ids(value: &mut Value, echoed: &[(Value, Value)]) {
     match value {
@@ -611,6 +680,25 @@ async fn serve<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
             let Ok(request) = serde_json::from_str::<Value>(&text) else {
                 continue;
             };
+            if request.get("method").is_none() {
+                // An answer to a request of the gateway's own. It is never answered back.
+                // When it is the answer the recording shows next, the playback goes on.
+                let due = replay.as_ref().filter(|replay| {
+                    request.get("id").is_some()
+                        && replay.awaited(cursor).as_ref()
+                            == request.get("id").map(Awaited::Answer).as_ref()
+                });
+                if let Some(replay) = due {
+                    cursor += 1;
+                    let burst = replay.burst(cursor);
+                    cursor += burst.len();
+                    let revision = inner.lock().unwrap().revision;
+                    if !play(&mut ws, burst, &requests, &echoed, revision).await {
+                        break;
+                    }
+                }
+                continue;
+            }
             let name = request["method"].as_str().unwrap_or("");
             let profile = request["params"]["profile"]
                 .as_str()
@@ -628,7 +716,7 @@ async fn serve<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
             };
             if let Some(replay) = replay
                 .as_ref()
-                .filter(|replay| allowed && replay.awaited(cursor) == Some(name))
+                .filter(|replay| allowed && replay.awaited(cursor) == Some(Awaited::Call(name)))
             {
                 let recorded = &replay.rows[cursor].frame;
                 requests.insert(
@@ -648,24 +736,8 @@ async fn serve<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                 cursor += 1;
                 let burst = replay.burst(cursor);
                 cursor += burst.len();
-                let mut closed = false;
-                for row in burst {
-                    let mut frame = row.frame.clone();
-                    echo_ids(&mut frame, &echoed);
-                    if let Some((asked, recorded)) =
-                        frame.get("id").and_then(|id| requests.get(&id.to_string()))
-                    {
-                        frame["id"] = asked["id"].clone();
-                        let method = recorded["method"].as_str().unwrap_or("");
-                        let revision = inner.lock().unwrap().revision;
-                        adapt_reply(method, &mut frame, asked, revision);
-                    }
-                    if ws.send(Message::text(frame.to_string())).await.is_err() {
-                        closed = true;
-                        break;
-                    }
-                }
-                if closed {
+                let revision = inner.lock().unwrap().revision;
+                if !play(&mut ws, burst, &requests, &echoed, revision).await {
                     break;
                 }
                 continue;

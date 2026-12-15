@@ -6,6 +6,9 @@
 //! stopped changing, the step types its keys. The screen after the last step becomes an SVG,
 //! and the screens after every step become an asciicast.
 //!
+//! Every screen and both files are searched for private text before anything is written,
+//! and an error never repeats what was on the screen.
+//!
 //! Nothing here waits a fixed time for the screen to be ready. A step that never shows its
 //! text fails, naming the scene. A step may also name text that only a late capture shows,
 //! such as a countdown that has started; the scene is then run again from the start.
@@ -203,11 +206,16 @@ fn run(options: &Options) -> Result<bool, String> {
         return Ok(true);
     }
     let (talaria, gateway) = binaries(options)?;
-    let mut same = true;
+    // Every scene is drawn and searched before any file is written or compared, so one
+    // scene that may not be published leaves nothing behind.
+    let mut drawn = Vec::new();
     for scene in &scenes {
-        let fixture = options.fixtures.join(&scene.fixture);
-        let rendered = render_steadily(scene, &talaria, &gateway, &fixture, options.step_limit)
+        let rendered = render_steadily(scene, &talaria, &gateway, options.step_limit)
             .map_err(|problem| format!("scene {}: {problem}", scene.name))?;
+        drawn.push((scene, rendered));
+    }
+    let mut same = true;
+    for (scene, rendered) in &drawn {
         for (extension, text) in [("svg", &rendered.svg), ("cast", &rendered.cast)] {
             let path = options.out.join(format!("{}.{extension}", scene.name));
             if options.check {
@@ -344,6 +352,8 @@ struct Step {
 struct Scene {
     name: String,
     fixture: String,
+    /// Where the recording is, once it is known to be a file inside the fixtures folder.
+    recording: PathBuf,
     cols: u16,
     rows: u16,
     steps: Vec<Step>,
@@ -372,15 +382,10 @@ fn load_scenes(dir: &Path, fixtures: &Path, only: &[String]) -> Result<Vec<Scene
         }
         let text = std::fs::read_to_string(&path)
             .map_err(|error| format!("{}: {error}", path.display()))?;
-        let scene =
+        let mut scene =
             parse_scene(&name, &text).map_err(|problem| format!("scene {name}: {problem}"))?;
-        if !fixtures.join(&scene.fixture).is_file() {
-            return Err(format!(
-                "scene {name}: {} is not a recording in {}",
-                scene.fixture,
-                fixtures.display()
-            ));
-        }
+        scene.recording = recording(fixtures, &scene.fixture)
+            .map_err(|problem| format!("scene {name}: {problem}"))?;
         scenes.push(scene);
     }
     if let Some(missing) = only
@@ -393,6 +398,33 @@ fn load_scenes(dir: &Path, fixtures: &Path, only: &[String]) -> Result<Vec<Scene
         return Err(format!("{} holds no scene", dir.display()));
     }
     Ok(scenes)
+}
+
+/// The recording a scene names: a file of its own inside the fixtures folder.
+///
+/// A link is refused wherever it points. So is a name that leads out of the folder once
+/// every link on the way to it is followed. The reason names the recording and no path.
+fn recording(fixtures: &Path, name: &str) -> Result<PathBuf, String> {
+    let path = fixtures.join(name);
+    let missing = || format!("{name} is not a recording in the fixtures folder");
+    let kind = std::fs::symlink_metadata(&path)
+        .map_err(|_| missing())?
+        .file_type();
+    if kind.is_symlink() {
+        return Err(format!(
+            "{name} is a link, and a recording must be a file of its own"
+        ));
+    }
+    if !kind.is_file() {
+        return Err(missing());
+    }
+    let outside = || format!("{name} is outside the fixtures folder");
+    let real = path.canonicalize().map_err(|_| outside())?;
+    let folder = fixtures.canonicalize().map_err(|_| outside())?;
+    if real.parent() != Some(folder.as_path()) {
+        return Err(outside());
+    }
+    Ok(real)
 }
 
 fn parse_scene(name: &str, text: &str) -> Result<Scene, String> {
@@ -437,6 +469,7 @@ fn parse_scene(name: &str, text: &str) -> Result<Scene, String> {
     Ok(Scene {
         name: name.to_string(),
         fixture: file.fixture,
+        recording: PathBuf::new(),
         cols: file.cols,
         rows: file.rows,
         steps: file.steps,
@@ -497,12 +530,11 @@ fn render_steadily(
     scene: &Scene,
     talaria: &Path,
     gateway: &Path,
-    fixture: &Path,
     step_limit: Duration,
 ) -> Result<Rendered, String> {
     let mut late = String::new();
     for _ in 0..TRIES {
-        match render(scene, talaria, gateway, fixture, step_limit) {
+        match render(scene, talaria, gateway, step_limit) {
             Ok(rendered) => return Ok(rendered),
             Err(Failure::Other(problem)) => return Err(problem),
             Err(Failure::Late(problem)) => late = problem,
@@ -512,19 +544,21 @@ fn render_steadily(
 }
 
 /// Run one scene once and draw its screens.
+///
+/// No error from here repeats anything that was on the screen, or the temporary home the
+/// scene ran in: an error is read in places the pictures are not, such as a build log.
 fn render(
     scene: &Scene,
     talaria: &Path,
     gateway: &Path,
-    fixture: &Path,
     step_limit: Duration,
 ) -> Result<Rendered, Failure> {
     let home = tempfile::Builder::new()
         .prefix("talaria-demo-")
         .tempdir()
-        .map_err(|error| format!("no temporary folder: {error}"))?;
-    let gateway = Gateway::start(gateway, fixture)?;
-    seed(home.path(), &gateway.url)?;
+        .map_err(|_| "no temporary home could be made")?;
+    let gateway = Gateway::start(gateway, &scene.recording)?;
+    seed(home.path(), &gateway.url).map_err(|_| "the temporary home could not be written")?;
     let mut terminal = Terminal::spawn(talaria, home.path(), scene.cols, scene.rows)?;
     let mut screens = Vec::new();
     for (index, step) in scene.steps.iter().enumerate() {
@@ -548,21 +582,16 @@ fn render(
         svg: svg(&scene.name, last),
         cast: cast(scene.cols, scene.rows, &screens),
     };
+    // Every screen is searched, then both files, before the caller is given anything to
+    // write.
     let private = private_text(home.path());
     let pids = [std::process::id(), gateway.child.id(), terminal.pid];
     for (index, screen) in screens.iter().enumerate() {
         let text = screen.contents();
-        let mut found = leaks(&text, &private);
+        let mut found = screen_leaks(&text, &private);
         found.extend(pid_leaks(&text, &pids));
-        refuse(found).map_err(|problem| {
-            format!(
-                "step {}: {problem}. The screen was:\n{}",
-                index + 1,
-                text.trim_end()
-            )
-        })?;
+        refuse(found).map_err(|problem| format!("step {}: {problem}", index + 1))?;
     }
-    // The files are checked as well as the screens they were drawn from.
     let mut found = leaks(&rendered.svg, &private);
     found.extend(leaks(&rendered.cast, &private));
     refuse(found)?;
@@ -781,15 +810,24 @@ impl Terminal {
                 changed = Instant::now();
             }
             let text = self.parser.screen().contents();
-            if let Some(late) = step.late.iter().find(|late| text.contains(late.as_str())) {
+            // An error names a text by its place in the scene file. It never repeats the
+            // screen, which has not been searched for private text at this point.
+            if let Some(late) = step
+                .late
+                .iter()
+                .position(|late| text.contains(late.as_str()))
+            {
                 return Err(Failure::Late(format!(
-                    "the screen was captured too late and showed {late:?}"
+                    "the screen was captured too late: late text {} of {} was showing",
+                    late + 1,
+                    step.late.len()
                 )));
             }
             let missing = step
                 .expect
                 .iter()
-                .find(|wanted| !text.contains(wanted.as_str()));
+                .position(|wanted| !text.contains(wanted.as_str()))
+                .map(|missing| format!("expected text {} of {}", missing + 1, step.expect.len()));
             if missing.is_none() && changed.elapsed() >= QUIET {
                 return Ok(self.parser.screen().clone());
             }
@@ -797,13 +835,13 @@ impl Terminal {
             if exited || started.elapsed() >= limit {
                 let why = match (missing, exited) {
                     (Some(wanted), true) => {
-                        format!("the screen never showed {wanted:?}; the program exited")
+                        format!("the screen never showed {wanted}; the program exited")
                     }
-                    (Some(wanted), false) => format!("the screen never showed {wanted:?}"),
+                    (Some(wanted), false) => format!("the screen never showed {wanted}"),
                     (None, true) => "the program exited before the screen settled".to_string(),
                     (None, false) => "the screen never stopped changing".to_string(),
                 };
-                return Err(format!("{why}. The screen was:\n{}", text.trim_end()).into());
+                return Err(why.into());
             }
         }
     }
@@ -947,9 +985,26 @@ fn rgb(color: vt100::Color, default: Rgb) -> Rgb {
 /// A run of cells in one row that share a style.
 struct Run {
     col: u16,
-    cells: u16,
-    text: String,
+    /// What each cell holds and how many columns it takes. Widths are counted in cells,
+    /// never in bytes: a nonbreaking space is two bytes and one cell.
+    cells: Vec<(String, u16)>,
     style: Style,
+}
+
+impl Run {
+    /// How many columns the run takes.
+    fn width(&self) -> u16 {
+        self.cells.iter().map(|(_, width)| width).sum()
+    }
+
+    /// Whether every cell is empty or holds only white space of some kind.
+    fn is_blank(&self) -> bool {
+        self.cells.iter().all(|(text, _)| blank(text))
+    }
+}
+
+fn blank(text: &str) -> bool {
+    text.chars().all(char::is_whitespace)
 }
 
 /// The rows of the screen as runs of equally styled cells. Rows below the last one with
@@ -968,20 +1023,18 @@ fn runs(screen: &vt100::Screen) -> Vec<Vec<Run>> {
             }
             let style = Style::of(cell);
             let text = if cell.has_contents() {
-                cell.contents()
+                cell.contents().to_string()
             } else {
-                " "
+                " ".to_string()
             };
-            let cells = if cell.is_wide() { 2 } else { 1 };
+            let width = if cell.is_wide() { 2 } else { 1 };
             match line.last_mut() {
-                Some(run) if run.style == style && run.col + run.cells == col => {
-                    run.text.push_str(text);
-                    run.cells += cells;
+                Some(run) if run.style == style && run.col + run.width() == col => {
+                    run.cells.push((text, width));
                 }
                 _ => line.push(Run {
                     col,
-                    cells,
-                    text: text.to_string(),
+                    cells: vec![(text, width)],
                     style,
                 }),
             }
@@ -990,7 +1043,7 @@ fn runs(screen: &vt100::Screen) -> Vec<Vec<Run>> {
     }
     let blank = |line: &Vec<Run>| {
         line.iter()
-            .all(|run| run.text.trim().is_empty() && run.style.background == BACKGROUND)
+            .all(|run| run.is_blank() && run.style.background == BACKGROUND)
     };
     while all.last().is_some_and(blank) {
         all.pop();
@@ -1046,26 +1099,34 @@ fn svg(name: &str, screen: &vt100::Screen) -> String {
                     out,
                     r#"<rect x="{}" y="{top}" width="{}" height="{CELL_H}" fill="{}"/>"#,
                     PAD_X + u32::from(run.col) * CELL_W,
-                    u32::from(run.cells) * CELL_W,
+                    u32::from(run.width()) * CELL_W,
                     hex(run.style.background)
                 );
             }
         }
         for run in line {
             // Blank cells at either end need no text; the ones inside keep their place.
-            let text = run.text.trim_end();
-            let lead = text.len() - text.trim_start().len();
-            let text = &text[lead..];
-            if text.is_empty() {
+            let lead = run.cells.iter().take_while(|(text, _)| blank(text)).count();
+            let tail = run.cells[lead..]
+                .iter()
+                .rev()
+                .take_while(|(text, _)| blank(text))
+                .count();
+            let shown = &run.cells[lead..run.cells.len() - tail];
+            if shown.is_empty() {
                 continue;
             }
-            let cells = run.cells as usize - (run.text.len() - run.text.trim_end().len()) - lead;
+            let columns = |cells: &[(String, u16)]| -> u32 {
+                cells.iter().map(|(_, width)| u32::from(*width)).sum()
+            };
+            let text: String = shown.iter().map(|(text, _)| text.as_str()).collect();
+            let text = text.as_str();
             let _ = write!(
                 out,
                 r#"<text x="{}" y="{}" textLength="{}" lengthAdjust="spacingAndGlyphs" fill="{}""#,
-                PAD_X + (u32::from(run.col) + lead as u32) * CELL_W,
+                PAD_X + (u32::from(run.col) + columns(&run.cells[..lead])) * CELL_W,
                 top + BASELINE,
-                cells as u32 * CELL_W,
+                columns(shown) * CELL_W,
                 hex(run.style.foreground)
             );
             if run.style.bold {
@@ -1113,7 +1174,7 @@ fn repaint(screen: &vt100::Screen) -> String {
     let mut out = String::from("\x1b[?25l\x1b[0m\x1b[H\x1b[2J");
     for (row, line) in runs(screen).iter().enumerate() {
         for run in line {
-            if run.text.trim().is_empty() && run.style.background == BACKGROUND {
+            if run.is_blank() && run.style.background == BACKGROUND {
                 continue;
             }
             let _ = write!(out, "\x1b[{};{}H\x1b[0", row + 1, run.col + 1);
@@ -1135,7 +1196,9 @@ fn repaint(screen: &vt100::Screen) -> String {
                 let _ = write!(out, ";48;2;{red};{green};{blue}");
             }
             out.push('m');
-            out.push_str(&run.text);
+            for (text, _) in &run.cells {
+                out.push_str(text);
+            }
         }
     }
     out.push_str("\x1b[0m");
@@ -1148,11 +1211,13 @@ fn private_text(home: &Path) -> BTreeMap<String, String> {
     for (name, text) in [
         ("a home folder path", "/Users/"),
         ("a home folder path", "/home/"),
+        ("a home folder path", "/root/"),
         ("a temporary path", "/tmp/"),
         ("a temporary path", "/private/"),
         ("a temporary path", "/var/folders/"),
         ("a loopback address", "127.0.0.1"),
         ("a loopback address", "localhost"),
+        ("a loopback address", "[::1]"),
         ("a sign-in token", "SENTINEL-"),
     ] {
         private.insert(text.to_string(), name.to_string());
@@ -1184,7 +1249,24 @@ fn private_text(home: &Path) -> BTreeMap<String, String> {
     private
 }
 
-/// The kinds of private or changing text found in `text`.
+/// Text that may not be published whatever else is around it, each with the kind it is
+/// reported as. Letter case is ignored.
+const NEVER_SHOWN: [(&str, &str); 12] = [
+    ("authorization", "a sign-in header"),
+    ("bearer ", "a sign-in header"),
+    ("cookie:", "a sign-in header"),
+    ("file://", "a link to a local file"),
+    ("token", "a word for a secret"),
+    ("ticket", "a word for a secret"),
+    ("password", "a word for a secret"),
+    ("passwd", "a word for a secret"),
+    ("secret", "a word for a secret"),
+    ("api_key", "a word for a secret"),
+    ("api-key", "a word for a secret"),
+    ("apikey", "a word for a secret"),
+];
+
+/// The kinds of private or changing text found in `text`, each named once.
 fn leaks(text: &str, private: &BTreeMap<String, String>) -> Vec<String> {
     let mut found = Vec::new();
     for (needle, name) in private {
@@ -1197,12 +1279,33 @@ fn leaks(text: &str, private: &BTreeMap<String, String>) -> Vec<String> {
             found.push(name.clone());
         }
     }
+    let lower = text.to_lowercase();
+    for (needle, name) in NEVER_SHOWN {
+        if lower.contains(needle) {
+            found.push(name.to_string());
+        }
+    }
     if has_shape(text, "dddd-dd-dd") {
         found.push("a date".to_string());
     }
     if has_shape(text, "dd:dd:dd") {
         found.push("a time of day".to_string());
     }
+    found.sort();
+    found.dedup();
+    found
+}
+
+/// The kinds of private or changing text on a screen.
+///
+/// The rows are searched as they stand and again joined end to end, because a word too
+/// long for a row is cut wherever the row ends and goes on after the next row's indent.
+fn screen_leaks(text: &str, private: &BTreeMap<String, String>) -> Vec<String> {
+    let joined: String = text.lines().map(str::trim).collect();
+    let mut found = leaks(text, private);
+    found.extend(leaks(&joined, private));
+    found.sort();
+    found.dedup();
     found
 }
 
@@ -1415,6 +1518,77 @@ press = ["enter", "1"]
     }
 
     #[test]
+    fn whitespace_that_is_not_a_plain_space_still_takes_its_cell() {
+        // A nonbreaking space is two bytes and an em space three, and each is one cell.
+        for space in ['\u{a0}', '\u{2003}'] {
+            let shown = screen(2, 12, format!("{space}X").as_bytes());
+            let image = svg("space", &shown);
+            assert!(
+                image.contains(
+                    r##"<text x="18" y="22" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#e6edf3">X</text>"##
+                ),
+                "{space:?}: {image}"
+            );
+            // Inside a run it keeps its place, and the run is as wide as its cells.
+            let shown = screen(2, 12, format!("a{space}b{space}").as_bytes());
+            let image = svg("space", &shown);
+            assert!(
+                image.contains(&format!(
+                    r##"<text x="9" y="22" textLength="27" lengthAdjust="spacingAndGlyphs" fill="#e6edf3">a{space}b</text>"##
+                )),
+                "{space:?}: {image}"
+            );
+            // A row of nothing else is blank.
+            let shown = screen(2, 12, format!("{space}{space}").as_bytes());
+            assert!(!svg("space", &shown).contains("<text "));
+            assert!(!repaint(&shown).contains(space));
+        }
+    }
+
+    #[test]
+    fn sign_in_text_and_links_to_files_are_named_by_kind() {
+        let private = private_text(Path::new("/var/folders/zz/demo-home"));
+        let found = |text: &str| leaks(text, &private);
+        assert_eq!(found("Authorization: Bearer abc123"), ["a sign-in header"]);
+        assert_eq!(found("authorization: basic Zm9v"), ["a sign-in header"]);
+        assert_eq!(found("BEARER abc123"), ["a sign-in header"]);
+        assert_eq!(found("Cookie: session=abc"), ["a sign-in header"]);
+        assert_eq!(found("see /root/.ssh/config"), ["a home folder path"]);
+        assert_eq!(
+            found("open file:///srv/notes.txt"),
+            ["a link to a local file"]
+        );
+        assert_eq!(found("FILE://srv/notes.txt"), ["a link to a local file"]);
+        for word in [
+            "token", "Ticket", "PASSWORD", "passwd", "secret", "api_key", "api-key",
+        ] {
+            assert_eq!(
+                found(&format!("your {word} here")),
+                ["a word for a secret"],
+                "{word}"
+            );
+        }
+        assert_eq!(found("http://[::1]:8642"), ["a loopback address"]);
+        assert_eq!(
+            found("an ordinary answer about files and keys"),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn text_cut_by_the_edge_of_the_screen_is_still_found() {
+        let private = private_text(Path::new("/var/folders/zz/demo-home"));
+        // A long word is cut wherever the row ends, and goes on after the next row's indent.
+        let rows = "Hermes  the key is in /Us\n        ers/someone/key.txt";
+        assert_eq!(leaks(rows, &private), Vec::<String>::new());
+        assert_eq!(screen_leaks(rows, &private), ["a home folder path"]);
+        assert_eq!(
+            screen_leaks("Hermes  done\n        and nothing else", &private),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
     fn a_wide_character_takes_two_cells() {
         let shown = screen(2, 10, "a\u{4e16}b".as_bytes());
         let image = svg("wide", &shown);
@@ -1454,15 +1628,16 @@ press = ["enter", "1"]
             ["a home folder path", "the user name"]
         );
         assert_eq!(found("/home/build"), ["a home folder path"]);
-        assert_eq!(
-            found("see /tmp/x and /private/y"),
-            ["a temporary path", "a temporary path"]
-        );
+        assert_eq!(found("see /tmp/x and /private/y"), ["a temporary path"]);
         assert!(
             found("/var/folders/zz/demo-home/config.toml").contains(&"a local path".to_string())
         );
         assert_eq!(found("http://127.0.0.1:4010"), ["a loopback address"]);
-        assert_eq!(found("Bearer SENTINEL-access"), ["a sign-in token"]);
+        assert_eq!(found("SENTINEL-access"), ["a sign-in token"]);
+        assert_eq!(
+            found("Bearer SENTINEL-access"),
+            ["a sign-in header", "a sign-in token"]
+        );
         assert_eq!(found("on workbox today"), ["the host name"]);
         // A name inside a longer word is not that name.
         assert_eq!(found("the workboxes and the bravery"), Vec::<String>::new());

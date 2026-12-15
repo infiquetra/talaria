@@ -154,11 +154,12 @@ jobs:
         if: steps.scope.outputs.docs_only != 'true'
         run: cargo test -p patterns-check --test boundaries -- --ignored clippy_catches_each_banned_interface
       - name: Decide whether the screenshots need checking
-        # The pictures in docs/images are drawn by the release binary, which takes minutes
-        # to build, so only a change to what they show or to what draws them pays for the
-        # check. The triggers above stay unfiltered: the job always runs and reports, and
-        # this step decides. Any doubt checks: a push with no known start, or a base that
-        # cannot be read.
+        # Checking the pictures in docs/images builds the terminal binary and plays every
+        # scene, so only a change to what they show or to what draws them pays for it. The
+        # triggers above stay unfiltered: the job always runs and reports, and this step
+        # decides. Any doubt checks: a push with no known start, or a base that cannot be
+        # read. Git is asked about the places themselves, because it prints a name with a
+        # letter outside ASCII in quotes, which a search of the whole list would miss.
         id: demo
         if: steps.scope.outputs.docs_only != 'true' && matrix.os == 'ubuntu-latest'
         env:
@@ -173,17 +174,25 @@ jobs:
           elif [ -n "$BEFORE_SHA" ] && git rev-parse -q --verify "${BEFORE_SHA}^{commit}" > /dev/null 2>&1; then
             base=$BEFORE_SHA
           fi
-          if [ -n "$base" ] && paths=$(git diff --name-only --no-renames "$base...HEAD" 2> /dev/null); then
-            hits=$(printf '%s\n' "$paths" |
-              grep -cE '^(crates/talaria-tui|crates/talaria-cli|tools/demo|fixtures/frames|docs/images)/' || true)
-            if [ "$hits" -eq 0 ]; then
+          if [ -n "$base" ] && paths=$(git diff --name-only --no-renames \
+            "$base...HEAD" -- crates/talaria-tui crates/talaria-cli tools/demo fixtures/frames docs/images 2> /dev/null); then
+            if [ -z "$paths" ]; then
               changed=false
             fi
           fi
           printf 'changed=%s\n' "$changed" >> "$GITHUB_OUTPUT"
       - name: Check the screenshots against the recorded scenes
+        # The scenes are drawn by the ordinary binaries in target/debug, most of which the
+        # steps above have already built. A release build of its own took this step
+        # minutes. Both binaries draw the same bytes; the release gate in
+        # tools/release/gates.tsv draws with the release binary. Nothing here builds in
+        # target/llvm-cov-target, so the coverage report above is not affected.
         if: steps.demo.outputs.changed == 'true'
-        run: cargo run --locked --manifest-path tools/demo/Cargo.toml -- --check
+        run: |
+          set -euo pipefail
+          cargo build --locked -p talaria-cli --bin talaria -p hermes-client --example mock_gated_gateway
+          cargo run --locked --manifest-path tools/demo/Cargo.toml -- --check \
+            --talaria target/debug/talaria --gateway target/debug/examples/mock_gated_gateway
       - name: Whitespace
         run: git diff --check origin/main...HEAD
       - name: Conflict markers
