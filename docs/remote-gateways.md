@@ -30,8 +30,12 @@ talaria --remote work -c
 The path is sent exactly as typed and is never resolved on this machine. It must start with
 `/` and contain no control characters or invisible marks; otherwise Talaria exits 2. If the gateway refuses the
 folder, Talaria exits 1 and names it. With `--cwd`, `-c` opens the newest session in that
-folder or below it. Without `--cwd`, `-c` opens the newest session of the profile on that
-gateway. `--cwd` needs a remote gateway, either `--remote` or `[hermes] default_remote`; a
+folder or below it, compared as text; a folder with a `..` part never matches, since only the
+gateway can say where it leads. When the gateway's own lookup misses a session in a subfolder
+of a Git repository, Talaria reads one page of the gateway's session list and opens the newest
+session whose folder matches. Without `--cwd`, `-c` opens the newest session of the profile on
+that gateway. Later sessions started from this one, such as with `/clear`, also leave the
+folder to the gateway when it reported none. `--cwd` needs a remote gateway, either `--remote` or `[hermes] default_remote`; a
 local launch refuses it with exit 2. It cannot be combined with `--worktree` (`-w`),
 `--resume`, `--print` or `--bg`. After a quit, the resume commands name `--remote` unless a
 bare `talaria` reaches the same gateway.

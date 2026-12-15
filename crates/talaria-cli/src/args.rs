@@ -250,7 +250,35 @@ pub fn render_usage(error: &clap::Error) -> (String, u8) {
             }
             (String::from_utf8_lossy(&text).into_owned(), 0)
         }
-        _ => (neutralise(&error.render().ansi().to_string()), 2),
+        _ => (
+            neutralise(&escape_invalid_value(
+                error,
+                error.render().ansi().to_string(),
+            )),
+            2,
+        ),
+    }
+}
+
+/// The rendered error with the refused value's control characters written as escapes, so a
+/// newline or tab in it cannot break or pad the message. [`neutralise`] keeps both for layout.
+fn escape_invalid_value(error: &clap::Error, rendered: String) -> String {
+    use clap::error::{ContextKind, ContextValue};
+    match error.get(ContextKind::InvalidValue) {
+        Some(ContextValue::String(value)) if value.chars().any(char::is_control) => {
+            let escaped: String = value
+                .chars()
+                .map(|c| {
+                    if c.is_control() {
+                        c.escape_default().to_string()
+                    } else {
+                        c.to_string()
+                    }
+                })
+                .collect();
+            rendered.replace(value.as_str(), &escaped)
+        }
+        _ => rendered,
     }
 }
 

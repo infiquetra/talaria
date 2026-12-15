@@ -266,9 +266,13 @@ mod remote_launch {
     use super::mock_gateway::{self, StandaloneGateway};
     use std::path::{Path, PathBuf};
 
+    use crate::directory_drive::{Driver, drive_setup, within};
     use hermes_client::liveness::GatewayDial;
     use serde_json::{Value, json};
-    use talaria_app::app::{AppMessage, AppState, Ready, connect_and_open, quit, update};
+    use std::collections::BTreeMap;
+    use talaria_app::app::{
+        AppMessage, AppState, Outcome, Ready, RunSetup, connect_and_open, quit, update,
+    };
     use talaria_app::connection::ConnectionService;
     use talaria_app::failure::LaunchFailure;
     use talaria_app::launch::{Launch, RemoteTarget, StartMode};
@@ -285,10 +289,16 @@ mod remote_launch {
     }
 
     fn rig() -> Rig {
+        let rig = silent_rig();
+        rig.gateway.serve_folders(&[GATEWAY_HOME, "/tmp"]);
+        rig
+    }
+
+    /// A gateway that reports no folder for a session created without one.
+    fn silent_rig() -> Rig {
         let home = tempfile::tempdir().expect("home");
         let folder = tempfile::tempdir().expect("folder");
         let gateway = StandaloneGateway::start(home.path());
-        gateway.serve_folders(&[GATEWAY_HOME, "/tmp"]);
         Rig {
             gateway,
             folder: folder.path().canonicalize().expect("canonical folder"),
@@ -340,6 +350,40 @@ mod remote_launch {
             Some(connection),
         )
         .await
+    }
+
+    /// Run the whole loop as `talaria --remote work [--cwd …]` does, while the script drives it.
+    async fn drive_remote<F, Fut>(
+        rig: &Rig,
+        mode: StartMode,
+        remote: RemoteTarget,
+        script: F,
+    ) -> Outcome
+    where
+        F: FnOnce(Driver) -> Fut,
+        Fut: std::future::Future<Output = ()>,
+    {
+        let launch = launch(mode, &rig.folder);
+        let dial = GatewayDial::new(rig.home.path().to_path_buf(), launch.profile.clone());
+        let connection = ConnectionService::open_with_dial(&launch, dial)
+            .await
+            .expect("connection")
+            .with_remote(remote);
+        let setup = RunSetup {
+            home: rig.home.path().to_path_buf(),
+            launch_id: LAUNCH_ID.to_owned(),
+            preopened: Some(connection),
+            list_title: None,
+            notices: Vec::new(),
+            keys: BTreeMap::new(),
+            fleet: None,
+            herdr: None,
+            remote_gateway: true,
+            remote_host: None,
+        };
+        within(90, "the loop", drive_setup(launch, setup, script))
+            .await
+            .0
     }
 
     fn failure(result: Result<Ready, LaunchFailure>) -> LaunchFailure {
@@ -489,6 +533,101 @@ mod remote_launch {
     }
 
     #[tokio::test]
+    async fn continue_with_cwd_refuses_a_folder_that_walks_out_of_it() {
+        let rig = rig();
+        rig.gateway
+            .set_resume_snapshot(resumable("/repo/pkg/../other"));
+        let refused =
+            failure(open(&rig, StartMode::Continue, Some(target(Some("/repo/pkg")))).await);
+        assert_eq!(
+            refused.what,
+            "no earlier session found for /repo/pkg on the remote gateway."
+        );
+        assert_eq!(rig.gateway.requests("session.detach").len(), 1);
+    }
+
+    /// A `session.list` row as Hermes fills it with `picker`: `cwd`, `workspace` (the Git
+    /// repository root, or the folder) and when it was last active.
+    fn folder_row(session_id: &str, source: &str, cwd: &str, root: &str, active: f64) -> Value {
+        let mut row = mock_gateway::list_row(session_id, session_id, Some(1.0), None, 2, false);
+        row["source"] = json!(source);
+        row["cwd"] = json!(cwd);
+        row["workspace"] = json!(root);
+        row["last_active_at"] = json!(active);
+        row
+    }
+
+    /// A session `session.resume` by id answers with, working in `cwd`.
+    fn stored_session(session_id: &str, cwd: &str) -> Value {
+        let mut snapshot = resumable(cwd);
+        snapshot["session_id"] = json!(session_id);
+        snapshot["stored_session_id"] = json!(format!("stored-{session_id}"));
+        snapshot
+    }
+
+    #[tokio::test]
+    async fn continue_with_cwd_finds_a_git_subfolder_session_hermes_matched_by_its_root() {
+        let rig = rig();
+        // Hermes matches Git rows by repository root, so `/repo/pkg` misses the row whose root is
+        // `/repo` and the newest session of the whole profile answers instead.
+        rig.gateway.set_resume_snapshot(resumable("/srv/unrelated"));
+        rig.gateway
+            .add_session_snapshot(stored_session("older-pkg", "/repo/pkg"));
+        rig.gateway.set_list_rows(
+            "live",
+            vec![folder_row("live-cli", "cli", "/repo/pkg", "/repo", 400.0)],
+        );
+        rig.gateway.set_list_rows(
+            "stored",
+            vec![
+                folder_row("stored-1", "tui", "/srv/unrelated", "/srv/unrelated", 300.0),
+                folder_row("walks-out", "tui", "/repo/pkg/../other", "/repo", 250.0),
+                folder_row("older-pkg", "tui", "/repo/pkg", "/repo", 200.0),
+                folder_row("oldest-pkg", "tui", "/repo/pkg/sub", "/repo", 100.0),
+            ],
+        );
+        let ready = open(&rig, StartMode::Continue, Some(target(Some("/repo/pkg"))))
+            .await
+            .expect("the older session in the folder");
+        assert_eq!(ready.opened.session_id, "older-pkg");
+        assert_eq!(ready.opened.info.cwd.as_deref(), Some("/repo/pkg"));
+        let resumes = rig.gateway.requests("session.resume");
+        assert_eq!(resumes.len(), 2, "the latest, then the listed session");
+        assert_eq!(resumes[0].params["workspace"], "/repo/pkg");
+        assert_eq!(resumes[1].params["session_id"], "older-pkg");
+        for list in rig.gateway.requests("session.list") {
+            assert_eq!(list.params["picker"], true, "{}", list.params);
+            assert!(list.params.get("workspace").is_none(), "{}", list.params);
+            assert!(
+                list.params["limit"]
+                    .as_u64()
+                    .is_some_and(|limit| limit <= 200)
+            );
+        }
+        assert_eq!(rig.gateway.requests("session.detach").len(), 1);
+    }
+
+    #[tokio::test]
+    async fn continue_with_cwd_checks_the_session_the_list_named() {
+        let rig = rig();
+        rig.gateway.set_resume_snapshot(resumable("/srv/unrelated"));
+        // The row says `/repo/pkg`, but the session it opens works elsewhere.
+        rig.gateway
+            .add_session_snapshot(stored_session("moved", "/srv/moved"));
+        rig.gateway.set_list_rows(
+            "stored",
+            vec![folder_row("moved", "tui", "/repo/pkg", "/repo", 200.0)],
+        );
+        let refused =
+            failure(open(&rig, StartMode::Continue, Some(target(Some("/repo/pkg")))).await);
+        assert_eq!(
+            refused.what,
+            "no earlier session found for /repo/pkg on the remote gateway."
+        );
+        assert_eq!(rig.gateway.requests("session.detach").len(), 2);
+    }
+
+    #[tokio::test]
     async fn local_continue_still_compares_this_machine_folder() {
         let rig = rig();
         rig.gateway.set_resume_snapshot(resumable("/srv/elsewhere"));
@@ -499,6 +638,62 @@ mod remote_launch {
         );
         assert_eq!(refused.what, "no earlier session found for this folder.");
         assert_eq!(rig.gateway.requests("session.detach").len(), 1);
+    }
+
+    #[tokio::test]
+    async fn clear_on_a_remote_without_a_reported_folder_sends_no_folder() {
+        let rig = silent_rig();
+        let gateway = &rig.gateway;
+        let folder = rig.folder.display().to_string();
+        let outcome = drive_remote(&rig, StartMode::New, target(None), |driver| async move {
+            driver.opened().await;
+            driver.submit("/clear");
+            // The gateway numbers the session the /clear creates.
+            driver.session("local-session-2").await;
+            let creates = gateway.requests("session.create");
+            assert_eq!(creates.len(), 2, "the launch and the /clear");
+            for create in &creates {
+                assert!(create.params.get("cwd").is_none(), "{}", create.params);
+                assert!(
+                    !create.params.to_string().contains(&folder),
+                    "this machine's folder reached the gateway: {}",
+                    create.params
+                );
+            }
+            driver.quit();
+        })
+        .await;
+        assert_eq!(outcome.code, 0, "{}", outcome.stderr);
+    }
+
+    #[tokio::test]
+    async fn quit_hint_quotes_a_stored_id_the_gateway_chose() {
+        let rig = rig();
+        let mut snapshot = resumable("/srv/elsewhere");
+        snapshot["stored_session_id"] = json!("stored 1;touch pwned");
+        rig.gateway.set_resume_snapshot(snapshot);
+        let remote = target(None);
+        let ready = open(&rig, StartMode::Continue, Some(remote.clone()))
+            .await
+            .expect("opened");
+        let mut state = AppState::new(LAUNCH_ID);
+        state.profile = "my team".to_owned();
+        state.resume_through(remote);
+        update(
+            &mut state,
+            AppMessage::Opened {
+                opened: ready.opened,
+                notice: None,
+            },
+        );
+        let (_detached, _code, hint) = quit(&mut state).await;
+        assert!(
+            hint.contains(
+                "\n  talaria --resume 'stored 1;touch pwned' --remote work --profile 'my team'\n"
+            ),
+            "{hint}"
+        );
+        ready.connection.link.close().await;
     }
 
     #[tokio::test]

@@ -3085,12 +3085,14 @@ pub enum AppEffect {
     /// Start a new session on another profile, then let go of the foreground session.
     StartInProfile {
         profile: String,
-        cwd: PathBuf,
+        /// `None` lets the gateway choose: a remote gateway without a reported folder.
+        cwd: Option<PathBuf>,
     },
     /// Open a new session after leaving the foreground session.
     ClearSession {
         skip_detach: bool,
-        cwd: PathBuf,
+        /// `None` lets the gateway choose: a remote gateway without a reported folder.
+        cwd: Option<PathBuf>,
     },
     /// Send a branch request the loop built with the one ledger.
     BranchSession {
@@ -4296,12 +4298,7 @@ pub fn fork_effects(state: &mut AppState, call: &RewindCall) -> Vec<AppEffect> {
             state,
         )));
         state.fork_prefill = Some(prefill);
-        let cwd = state
-            .folder
-            .cwd
-            .as_ref()
-            .map(PathBuf::from)
-            .unwrap_or_else(|| state.launch_folder.clone());
+        let cwd = new_session_folder(state);
         return vec![AppEffect::ClearSession {
             skip_detach: state.session_gone,
             cwd,
@@ -6014,11 +6011,20 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
                             .as_ref()
                             .map(|opened| opened.session_id.as_str())
                             .unwrap_or_default();
-                        let hint = exit_hint(state, previous);
-                        format!(
-                            "{first} The previous session was not ended; resume it with {}",
-                            hint.lines().nth(1).unwrap_or_default().trim()
-                        )
+                        match crate::launch::resume_command(
+                            previous,
+                            &state.profile,
+                            state.remote_target.as_ref(),
+                        ) {
+                            Some(command) => format!(
+                                "{first} The previous session was not ended; resume it with \
+                                 {command}"
+                            ),
+                            None => format!(
+                                "{first} The previous session was not ended; resume it from \
+                                 the list talaria --resume shows."
+                            ),
+                        }
                     } else {
                         first.to_owned()
                     };
@@ -7931,12 +7937,7 @@ fn local_effect(
             }];
         }
         state.start_switch(SessionOperation::Open(None));
-        let cwd = state
-            .folder
-            .cwd
-            .as_ref()
-            .map(PathBuf::from)
-            .unwrap_or_else(|| state.launch_folder.clone());
+        let cwd = new_session_folder(state);
         return vec![AppEffect::ClearSession {
             skip_detach: state.session_gone,
             cwd,
@@ -10694,6 +10695,17 @@ fn begin_switch(state: &mut AppState, key: RowKey) -> Vec<AppEffect> {
     vec![open_target(state, key, None)]
 }
 
+/// The folder a new session started from this one works in: the folder Hermes reported for
+/// this session, else this machine's launch folder. A remote gateway is never sent a folder of
+/// this machine; without a reported folder it works in its own.
+fn new_session_folder(state: &AppState) -> Option<PathBuf> {
+    let reported = state.folder.cwd.as_ref().map(PathBuf::from);
+    if state.remote_gateway || state.remote_target.is_some() {
+        return reported;
+    }
+    reported.or_else(|| Some(state.launch_folder.clone()))
+}
+
 /// Start a new session on another served profile in this folder: the guards of a switch
 /// first, then the effect the executor runs. The old session keeps running in Hermes.
 fn begin_profile_start(state: &mut AppState, profile: String) -> Vec<AppEffect> {
@@ -10703,12 +10715,7 @@ fn begin_profile_start(state: &mut AppState, profile: String) -> Vec<AppEffect> 
     if !state.held.is_empty() {
         return vec![notice_lines(crate::switch::HELD_PROMPTS_TEXT)];
     }
-    let cwd = state
-        .folder
-        .cwd
-        .as_ref()
-        .map(PathBuf::from)
-        .unwrap_or_else(|| state.launch_folder.clone());
+    let cwd = new_session_folder(state);
     state.start_switch(SessionOperation::ChangeProfile(plain(&profile)));
     state.pending_switch = Some(RowKey {
         profile: profile.clone(),
@@ -20579,7 +20586,7 @@ fn apply<S: Screen>(
                     let request = crate::launch::NewSession {
                         request_id: new_request_id(),
                         source: crate::launch::SESSION_SOURCE.into(),
-                        cwd: Some(cwd),
+                        cwd,
                         model: None,
                         provider: None,
                         reasoning: None,
@@ -24723,7 +24730,7 @@ mod profiles_action_tests {
             effects.iter().any(|effect| matches!(
                 effect,
                 AppEffect::StartInProfile { profile, cwd }
-                    if profile == "default" && cwd == Path::new("/work")
+                    if profile == "default" && cwd.as_deref() == Some(Path::new("/work"))
             )),
             "the start runs on default in the session's folder"
         );
@@ -25878,6 +25885,81 @@ mod session_operation_tests {
             }),
         );
         assert!(state.operation.is_none());
+    }
+
+    /// [`parent`] with no folder reported, launched from `/operator/launch` on this machine.
+    fn without_reported_folder(remote: bool) -> AppState {
+        let mut state = parent();
+        state.folder.cwd = None;
+        state.launch_folder = PathBuf::from("/operator/launch");
+        if remote {
+            state.attached_to_remote_gateway();
+        }
+        state
+    }
+
+    /// Whether this machine's launch folder is in the effects that start a session.
+    fn sends_launch_folder(effects: &[AppEffect]) -> bool {
+        effects.iter().any(|effect| match effect {
+            AppEffect::ClearSession { cwd, .. } | AppEffect::StartInProfile { cwd, .. } => {
+                format!("{cwd:?}").contains("/operator/launch")
+            }
+            _ => false,
+        })
+    }
+
+    #[test]
+    fn a_new_session_on_a_remote_never_falls_back_to_this_machines_folder() {
+        for remote in [true, false] {
+            let mut state = without_reported_folder(remote);
+            let clear = update(
+                &mut state,
+                AppMessage::ForegroundKey(UserAction::Submit("/clear".into())),
+            );
+            assert!(
+                clear
+                    .iter()
+                    .any(|effect| matches!(effect, AppEffect::ClearSession { .. }))
+            );
+            assert_eq!(
+                sends_launch_folder(&clear),
+                !remote,
+                "/clear, remote {remote}"
+            );
+
+            let mut state = without_reported_folder(remote);
+            let first = fork_effects(
+                &mut state,
+                &RewindCall::Branch {
+                    through_message_id: None,
+                    text: "first prompt".into(),
+                    attachments_omitted: false,
+                },
+            );
+            assert!(
+                first
+                    .iter()
+                    .any(|effect| matches!(effect, AppEffect::ClearSession { .. }))
+            );
+            assert_eq!(
+                sends_launch_folder(&first),
+                !remote,
+                "fork, remote {remote}"
+            );
+
+            let mut state = without_reported_folder(remote);
+            let start = begin_profile_start(&mut state, "default".into());
+            assert!(
+                start
+                    .iter()
+                    .any(|effect| matches!(effect, AppEffect::StartInProfile { .. }))
+            );
+            assert_eq!(
+                sends_launch_folder(&start),
+                !remote,
+                "profile, remote {remote}"
+            );
+        }
     }
 
     #[test]

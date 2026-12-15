@@ -312,6 +312,33 @@ fn cwd_must_name_an_absolute_remote_folder() {
 }
 
 #[test]
+fn a_refused_cwd_is_shown_escaped_on_one_line() {
+    let home = tempfile::tempdir().unwrap();
+    remote_named_work(home.path());
+    for (cwd, shown) in [
+        ("/srv/a\nb", r"/srv/a\nb"),
+        ("/srv/a\tb", r"/srv/a\tb"),
+        ("srv/\r\nproject", r"srv/\r\nproject"),
+    ] {
+        let result = run(home.path(), &["--remote", "work", "--cwd", cwd]);
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert_eq!(result.status.code(), Some(2), "{cwd:?}: {stderr}");
+        assert!(
+            !stderr.contains('\t') && !stderr.contains('\r'),
+            "{stderr:?}"
+        );
+        let line = stderr
+            .lines()
+            .find(|line| line.contains("invalid value"))
+            .unwrap_or_else(|| panic!("{stderr:?}"));
+        assert!(
+            line.contains(shown) && line.contains("--cwd"),
+            "{cwd:?}: {stderr:?}"
+        );
+    }
+}
+
+#[test]
 fn cwd_conflicts_with_worktree_print_background_and_resume() {
     let home = tempfile::tempdir().unwrap();
     remote_named_work(home.path());

@@ -278,7 +278,7 @@ pub fn remote_latest(remote: &RemoteTarget) -> SessionRequest {
 }
 
 /// A remote folder as continue compares it: repeated separators, `.` parts and a trailing
-/// separator dropped. Text only; `..` stays, since only the gateway can resolve it.
+/// separator dropped. Text only; `..` stays, and [`belongs_remote`] refuses it.
 fn remote_workspace(cwd: &str) -> String {
     Path::new(cwd)
         .components()
@@ -288,21 +288,27 @@ fn remote_workspace(cwd: &str) -> String {
 }
 
 /// [`belongs`] for a remote gateway's folders, by whole path components as text: the folders
-/// are on another machine, so neither side is resolved here.
+/// are on another machine, so neither side is resolved here. A `..` part on either side is
+/// refused, since only the gateway knows where it leads.
 #[must_use]
 pub fn belongs_remote(session_cwd: Option<&str>, workspace: &str) -> Belongs {
     let Some(cwd) = session_cwd.filter(|cwd| !cwd.is_empty()) else {
         return Belongs::Unknown;
     };
-    if Path::new(cwd).starts_with(Path::new(workspace)) {
+    let (cwd, workspace) = (Path::new(cwd), Path::new(workspace));
+    let climbs = |path: &Path| {
+        path.components()
+            .any(|part| part == std::path::Component::ParentDir)
+    };
+    if !climbs(cwd) && !climbs(workspace) && cwd.starts_with(workspace) {
         Belongs::Yes
     } else {
         Belongs::No
     }
 }
 
-/// The lines printed after a quit. Profile `default` needs no flag. Escape sequences, control
-/// characters and bidirectional marks are removed from both values.
+/// The lines printed after a quit. Profile `default` needs no flag. A value the shell would split
+/// or expand is quoted; one the terminal would act on or hide leaves the command out.
 #[must_use]
 pub fn exit_hint(session_id: &str, profile: &str) -> String {
     let mut hint = resume_hint(session_id, profile);
@@ -320,45 +326,82 @@ pub fn remote_exit_hint(
     remote: &RemoteTarget,
     session_cwd: Option<&str>,
 ) -> String {
-    let flags = format!(
-        "{}{}",
-        remote
-            .remote_arg
-            .as_deref()
-            .map(|name| format!(" --remote {}", plain(name)))
-            .unwrap_or_default(),
-        profile_flag(profile)
-    );
-    let mut hint = format!(
-        "Resume this session with:\n  talaria --resume {}{flags}\n",
-        plain(session_id)
-    );
+    let mut hint = resume_lines(resume_command(session_id, profile, Some(remote)));
     if let Some(cwd) = session_cwd.map(plain).filter(|cwd| !cwd.is_empty()) {
         hint.push_str(&format!("  It works in {cwd} on the gateway's machine.\n"));
     }
-    hint.push_str(&format!(
-        "  talaria -c{flags} opens the newest session on that gateway.\n"
-    ));
+    if let Some(flags) = command_flags(profile, Some(remote)) {
+        hint.push_str(&format!(
+            "  talaria -c{flags} opens the newest session on that gateway.\n"
+        ));
+    }
     hint
 }
 
-/// ` --profile NAME`, or nothing for profile `default`.
-fn profile_flag(profile: &str) -> String {
-    let profile = plain(profile);
-    if profile == "default" {
-        String::new()
-    } else {
-        format!(" --profile {profile}")
+/// `talaria --resume ID`, with `--remote` and `--profile` when they are needed, each value one
+/// word a POSIX shell reads back unchanged. `None` when a value cannot be printed that way.
+#[must_use]
+pub fn resume_command(
+    session_id: &str,
+    profile: &str,
+    remote: Option<&RemoteTarget>,
+) -> Option<String> {
+    Some(format!(
+        "talaria --resume {}{}",
+        shell_word(session_id)?,
+        command_flags(profile, remote)?
+    ))
+}
+
+/// ` --remote NAME` when the launch named one, and ` --profile NAME` unless it is `default`.
+fn command_flags(profile: &str, remote: Option<&RemoteTarget>) -> Option<String> {
+    let mut flags = String::new();
+    if let Some(name) = remote.and_then(|remote| remote.remote_arg.as_deref()) {
+        flags.push_str(&format!(" --remote {}", shell_word(name)?));
+    }
+    if profile != "default" {
+        flags.push_str(&format!(" --profile {}", shell_word(profile)?));
+    }
+    Some(flags)
+}
+
+/// `value` as one shell word: as it is when every character is plainly safe, else in single
+/// quotes. `None` when the terminal would act on or hide a character (controls, escapes,
+/// bidirectional marks), or the value is empty or starts with `-`, which the parser would take
+/// for a flag: the printed command would not name this value.
+fn shell_word(value: &str) -> Option<String> {
+    if value.is_empty()
+        || value.starts_with('-')
+        || value
+            .chars()
+            .any(|c| c.is_control() || talaria_core::text::is_neutralized(c))
+    {
+        return None;
+    }
+    if value
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || "_.,:/@%+=-".contains(c))
+    {
+        return Some(value.to_owned());
+    }
+    Some(format!("'{}'", value.replace('\'', r"'\''")))
+}
+
+/// The first lines of a resume hint: the command, or how to find the session without one.
+fn resume_lines(command: Option<String>) -> String {
+    match command {
+        Some(command) => format!("Resume this session with:\n  {command}\n"),
+        None => "Resume this session from the list talaria --resume shows; its id or profile \
+                 cannot be printed as a command.\n"
+            .to_owned(),
     }
 }
 
 /// Print and background runs only name the exact session to resume.
 pub(crate) fn resume_hint(session_id: &str, profile: &str) -> String {
     // Printed after the terminal is restored, so nothing from the gateway may carry an escape
-    // sequence or a control character into it.
-    let session_id = plain(session_id);
-    let flag = profile_flag(profile);
-    format!("Resume this session with:\n  talaria --resume {session_id}{flag}\n")
+    // sequence, a control character or shell syntax into it.
+    resume_lines(resume_command(session_id, profile, None))
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -495,7 +538,8 @@ mod tests {
     use super::{
         Belongs, Choice, Launch, ListRow, RemoteTarget, SessionRequest, StartMode, UsageError,
         belongs, belongs_remote, exit_hint, format_rows, merge_rows, new_launch_id, new_request_id,
-        parse_choice, plan, plan_remote, remote_cwd, remote_exit_hint, workspace_key,
+        parse_choice, plan, plan_remote, remote_cwd, remote_exit_hint, resume_command,
+        workspace_key,
     };
     use hermes_contract::schemas::{RuntimeDescribeResult, SessionCreateDescriptor};
 
@@ -761,6 +805,97 @@ mod tests {
     }
 
     #[test]
+    fn remote_membership_refuses_parent_parts_it_cannot_resolve() {
+        // Text alone cannot say where `..` leads on the gateway's machine, so neither side may
+        // carry one: a session folder that walks out of the scope is not in it.
+        let workspace = "/repo/pkg";
+        for outside in [
+            "/repo/pkg/../other",
+            "/repo/pkg/sub/..",
+            "/repo/pkg/../../etc",
+        ] {
+            assert_eq!(
+                belongs_remote(Some(outside), workspace),
+                Belongs::No,
+                "{outside}"
+            );
+        }
+        assert_eq!(
+            belongs_remote(Some("/repo/pkg"), "/repo/other/../pkg"),
+            Belongs::No
+        );
+        // A name that only contains dots is an ordinary folder name.
+        assert_eq!(
+            belongs_remote(Some("/repo/pkg/..cache"), workspace),
+            Belongs::Yes
+        );
+        // `--cwd` text is still sent to `session.create` as typed; only the scope check refuses.
+        assert_eq!(remote_cwd("/srv/a/../b"), Ok("/srv/a/../b".to_string()));
+    }
+
+    #[test]
+    fn resume_commands_quote_what_a_shell_would_split_or_expand() {
+        let command = |hint: String| hint.lines().nth(1).unwrap_or_default().to_owned();
+        assert_eq!(
+            command(exit_hint("stored 1;rm -rf ~", "my profile$(id)")),
+            "  talaria --resume 'stored 1;rm -rf ~' --profile 'my profile$(id)'"
+        );
+        assert_eq!(
+            command(exit_hint("it's`x`", "default")),
+            r"  talaria --resume 'it'\''s`x`'"
+        );
+        assert_eq!(
+            command(exit_hint("20261214_120000_ab12cd", "fixture")),
+            "  talaria --resume 20261214_120000_ab12cd --profile fixture"
+        );
+        let named = remote(None);
+        let hint = remote_exit_hint("a b", "team|x", &named, None);
+        assert_eq!(
+            command(hint.clone()),
+            "  talaria --resume 'a b' --remote work --profile 'team|x'"
+        );
+        assert!(
+            hint.contains("  talaria -c --remote work --profile 'team|x' opens"),
+            "{hint:?}"
+        );
+    }
+
+    #[test]
+    fn a_resume_command_that_cannot_round_trip_is_not_printed() {
+        // The terminal would act on or hide part of these, or the parser would take a flag, so
+        // the printed text would not resume this session.
+        for (session_id, profile) in [
+            ("local-1\u{1b}[2J", "default"),
+            ("local\n1", "default"),
+            ("local\t1", "default"),
+            ("local\u{202e}1", "default"),
+            ("-rf", "default"),
+            ("", "default"),
+            ("local-1", "team\nx"),
+            ("local-1", "--remote=evil"),
+        ] {
+            let commands = |hint: &str| {
+                hint.lines()
+                    .any(|line| line.trim_start().starts_with("talaria --resume"))
+            };
+            let hint = exit_hint(session_id, profile);
+            assert!(!commands(&hint), "{hint:?}");
+            assert!(hint.contains("cannot be printed as a command"), "{hint:?}");
+            let remote = remote_exit_hint(session_id, profile, &remote(None), None);
+            assert!(!commands(&remote), "{remote:?}");
+            assert!(
+                !remote.contains('\u{1b}') && !remote.contains('\u{202e}'),
+                "{remote:?}"
+            );
+            assert_eq!(
+                resume_command(session_id, profile, None),
+                None,
+                "{session_id:?} {profile:?}"
+            );
+        }
+    }
+
+    #[test]
     fn remote_exit_hint_names_the_gateway_and_its_folder() {
         let named = remote(None);
         assert_eq!(
@@ -779,7 +914,7 @@ mod tests {
              talaria -c opens the newest session on that gateway.\n"
         );
         let hint = remote_exit_hint(
-            "local-1\u{1b}[2J",
+            "local-1",
             "fixture",
             &named,
             Some("/srv/\u{1b}]0;x\u{7}proj"),
