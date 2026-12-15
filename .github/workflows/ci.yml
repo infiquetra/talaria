@@ -153,6 +153,37 @@ jobs:
       - name: Clippy ban canary
         if: steps.scope.outputs.docs_only != 'true'
         run: cargo test -p patterns-check --test boundaries -- --ignored clippy_catches_each_banned_interface
+      - name: Decide whether the screenshots need checking
+        # The pictures in docs/images are drawn by the release binary, which takes minutes
+        # to build, so only a change to what they show or to what draws them pays for the
+        # check. The triggers above stay unfiltered: the job always runs and reports, and
+        # this step decides. Any doubt checks: a push with no known start, or a base that
+        # cannot be read.
+        id: demo
+        if: steps.scope.outputs.docs_only != 'true' && matrix.os == 'ubuntu-latest'
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          changed=true
+          base=
+          if [ -n "$BASE_REF" ]; then
+            base=$(git show-ref --verify --hash "refs/remotes/origin/$BASE_REF" 2> /dev/null || true)
+          elif [ -n "$BEFORE_SHA" ] && git rev-parse -q --verify "${BEFORE_SHA}^{commit}" > /dev/null 2>&1; then
+            base=$BEFORE_SHA
+          fi
+          if [ -n "$base" ] && paths=$(git diff --name-only --no-renames "$base...HEAD" 2> /dev/null); then
+            hits=$(printf '%s\n' "$paths" |
+              grep -cE '^(crates/talaria-tui|crates/talaria-cli|tools/demo|fixtures/frames|docs/images)/' || true)
+            if [ "$hits" -eq 0 ]; then
+              changed=false
+            fi
+          fi
+          printf 'changed=%s\n' "$changed" >> "$GITHUB_OUTPUT"
+      - name: Check the screenshots against the recorded scenes
+        if: steps.demo.outputs.changed == 'true'
+        run: cargo run --locked --manifest-path tools/demo/Cargo.toml -- --check
       - name: Whitespace
         run: git diff --check origin/main...HEAD
       - name: Conflict markers
