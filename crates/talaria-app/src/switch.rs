@@ -177,7 +177,7 @@ fn failed_switch(app: &mut AppState, target: &RowKey, error: &OpenError) -> Swit
 pub async fn start_in_profile(
     app: &mut AppState,
     profile: String,
-    cwd: std::path::PathBuf,
+    cwd: Option<std::path::PathBuf>,
 ) -> SwitchOutcome {
     let failed = |reason: &str| SwitchOutcome::Failed {
         text: format!(
@@ -251,6 +251,7 @@ pub(crate) fn refusal_reason(error: &OpenError) -> String {
     match error {
         OpenError::NotFound => "not_found".to_owned(),
         OpenError::Refused { reason } => reason.clone(),
+        OpenError::FolderRefused => "invalid_params".to_owned(),
         OpenError::MismatchedSession { .. } => "session_mismatch".to_owned(),
         OpenError::NotInFolder { .. } => "not_in_folder".to_owned(),
         OpenError::FolderUnknown => "folder_unknown".to_owned(),

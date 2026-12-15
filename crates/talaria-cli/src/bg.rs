@@ -199,7 +199,7 @@ fn request_for(
         talaria_app::launch::NewSession {
             request_id: String::new(),
             source: String::new(),
-            cwd: launch.folder.clone(),
+            cwd: Some(launch.folder.clone()),
             model: request.model.take(),
             provider: request.provider.take(),
             reasoning: request.effort.take(),

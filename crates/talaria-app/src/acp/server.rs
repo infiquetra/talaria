@@ -1234,7 +1234,7 @@ impl Bridge {
                     SessionRequest::New(NewSession {
                         request_id: new_request_id(),
                         source,
-                        cwd,
+                        cwd: Some(cwd),
                         model: None,
                         provider: None,
                         reasoning: None,
@@ -4039,6 +4039,8 @@ fn open_error_message(error: &OpenError) -> String {
     match error {
         OpenError::NotFound => "Hermes session was not found.".into(),
         OpenError::Refused { reason } => format!("Hermes refused session request: {reason}"),
+        // Worded as before the folder refusal had its own variant.
+        OpenError::FolderRefused => "Hermes refused session request: invalid_params".into(),
         OpenError::MismatchedSession { .. } => "Hermes returned a different session.".into(),
         OpenError::Unknown => "Session open outcome was unknown after disconnect.".into(),
         OpenError::Link(reason) => format!("Gateway link error: {reason}"),
@@ -4099,6 +4101,16 @@ fn sanitize_line(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_refused_folder_keeps_the_bridge_wording_it_had() {
+        assert_eq!(
+            open_error_message(&OpenError::FolderRefused),
+            open_error_message(&OpenError::Refused {
+                reason: "invalid_params".into()
+            })
+        );
+    }
 
     #[test]
     fn bridge_meta_carries_only_session_and_flight_ids_and_null_when_off() {

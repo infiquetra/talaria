@@ -156,7 +156,7 @@ async fn live_mention_image_file() {
         create_params(&NewSession {
             request_id: talaria_app::launch::new_request_id(),
             source: "tui".to_string(),
-            cwd: project.path().to_path_buf(),
+            cwd: Some(project.path().to_path_buf()),
             model: None,
             provider: None,
             reasoning: None,

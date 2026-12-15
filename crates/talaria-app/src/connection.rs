@@ -14,7 +14,7 @@ use hermes_contract::schemas::RuntimeDescribeResult;
 use tokio::sync::mpsc;
 
 use crate::failure::LaunchFailure;
-use crate::launch::Launch;
+use crate::launch::{Launch, RemoteTarget};
 
 /// How long `git rev-parse` may take before it is killed and the folder is used instead.
 pub const GIT_LIMIT: Duration = Duration::from_secs(5);
@@ -80,6 +80,24 @@ pub struct OpenConnection {
     pub inbound: mpsc::Receiver<LinkEvent>,
     pub describe: RuntimeDescribeResult,
     pub profile_name: String,
+    /// Set for a remote gateway: its folders are on another machine.
+    pub(crate) remote: Option<RemoteTarget>,
+}
+
+impl OpenConnection {
+    /// Mark the connection as one to a remote gateway, so the session it opens never sends or
+    /// compares this machine's folder.
+    #[must_use]
+    pub fn with_remote(mut self, remote: RemoteTarget) -> Self {
+        self.remote = Some(remote);
+        self
+    }
+
+    /// The remote gateway this connection reaches, when it is one.
+    #[must_use]
+    pub fn remote(&self) -> Option<&RemoteTarget> {
+        self.remote.as_ref()
+    }
 }
 
 /// The dial for one launch. The first connection reuses the endpoint the launch discovered
@@ -186,6 +204,7 @@ impl ConnectionService {
                 inbound,
                 describe,
                 profile_name: launch.profile.clone(),
+                remote: None,
             }),
             Err(error) => {
                 link.close().await;
@@ -242,6 +261,7 @@ impl ConnectionService {
             inbound,
             describe,
             profile_name: launch.profile.trim().to_lowercase(),
+            remote: None,
         })
     }
 }

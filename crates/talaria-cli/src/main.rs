@@ -155,7 +155,10 @@ fn dispatch(
                 );
                 return ExitCode::from(2);
             }
-            let validated_launch = match cli.clone().into_launch() {
+            // `--cwd` waits for the target: a remote launch takes it, a local one refuses it.
+            let mut checked = cli.clone();
+            checked.cwd = None;
+            let validated_launch = match checked.into_launch() {
                 Ok(launch) => launch,
                 Err(error) => {
                     let failure = talaria_app::failure::LaunchFailure::from(error);

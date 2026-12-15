@@ -2676,6 +2676,8 @@ struct SessionSide {
     receipts: HashMap<String, (Value, Value)>,
     /// `session.create` reasoning words that are refused.
     refused_efforts: Vec<String>,
+    /// The folders of a gateway on another machine; `None` accepts every `cwd`.
+    gateway_folders: Option<Vec<String>>,
     /// A `session.create` parameter name to omit from `runtime.describe`.
     describe_without: Option<String>,
     /// `normal`, `refuse`, or `drop` for `config.set`.
@@ -2798,6 +2800,7 @@ impl SessionSide {
             mutate_mode: "normal".to_owned(),
             receipts: HashMap::new(),
             refused_efforts: Vec::new(),
+            gateway_folders: None,
             describe_without: None,
             config_set_mode: "normal".to_owned(),
             suppress_reply: false,
@@ -2979,8 +2982,9 @@ fn client_shape(method: &str, params: &Value) -> (Vec<&'static str>, Vec<&'stati
                 "model",
             ],
         ),
+        // `cwd` is optional: a remote gateway's own folder is used without it.
         "session.create" => (
-            vec!["request_id", "source", "cwd"],
+            vec!["request_id", "source"],
             vec![
                 "request_id",
                 "source",
@@ -2991,8 +2995,9 @@ fn client_shape(method: &str, params: &Value) -> (Vec<&'static str>, Vec<&'stati
                 "profile",
             ],
         ),
+        // `workspace` is optional: without it the newest session of the profile opens.
         "session.resume" if params.get("latest").is_some() => (
-            vec!["latest", "workspace"],
+            vec!["latest"],
             vec!["latest", "workspace", "display_projection"],
         ),
         "session.resume" => (vec!["session_id"], vec!["session_id", "display_projection"]),
@@ -4622,6 +4627,22 @@ fn handle_create(state: &mut State, params: &Value) -> Result<Value, String> {
     {
         return Err("field:reasoning".to_owned());
     }
+    // Hermes refuses a `cwd` that is not an existing folder on its own machine, and works in
+    // its own folder without one.
+    let mut cwd = params["cwd"].clone();
+    if let Some(folders) = &state.sess.gateway_folders {
+        match cwd.as_str() {
+            Some(asked) if !folders.iter().any(|folder| folder == asked) => {
+                return Err("field:cwd".to_owned());
+            }
+            Some(_) => {}
+            // Without folders, the gateway's own folder is gone too.
+            None => match folders.first() {
+                Some(folder) => cwd = json!(folder),
+                None => return Err("field:cwd".to_owned()),
+            },
+        }
+    }
     let request_id = params["request_id"].as_str().unwrap_or_default().to_owned();
     if let Some(session_id) = state.sess.request_ids.get(&request_id).cloned()
         && let Some(snapshot) = state.sess.sessions.get(&session_id).cloned()
@@ -4634,7 +4655,7 @@ fn handle_create(state: &mut State, params: &Value) -> Result<Value, String> {
         snapshot["session_id"] = json!(format!("local-session-{number}"));
         snapshot["stored_session_id"] = json!(format!("stored-{number}"));
     }
-    snapshot["info"]["cwd"] = params["cwd"].clone();
+    snapshot["info"]["cwd"] = cwd;
     snapshot["info"]["profile_id"] = json!(state.sess.profile_id);
     for key in ["model", "provider"] {
         if let Some(value) = params.get(key).filter(|value| value.is_string()) {
@@ -5368,6 +5389,15 @@ impl MockGateway {
     /// How `config.set` answers: normal, refuse, or drop.
     pub fn set_config_set_mode(&self, mode: &str) {
         lock(&self.shared).sess.config_set_mode = mode.to_owned();
+    }
+
+    /// Act as a gateway on another machine whose only folders are these: a `session.create`
+    /// naming any other `cwd` is refused as Hermes refuses it (`invalid_params`, field `cwd`),
+    /// and one without a `cwd` works in the first folder, or is refused the same way when there
+    /// are none.
+    pub fn serve_folders(&self, folders: &[&str]) {
+        lock(&self.shared).sess.gateway_folders =
+            Some(folders.iter().map(|folder| (*folder).to_owned()).collect());
     }
 
     /// `session.create` requests whose `reasoning` is one of these words are refused.

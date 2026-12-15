@@ -181,7 +181,7 @@ async fn live_session_bypass_and_move() {
         .open(SessionRequest::New(NewSession {
             request_id: format!("{launch}-create"),
             source: "tui".to_owned(),
-            cwd: dir_a.path().to_path_buf(),
+            cwd: Some(dir_a.path().to_path_buf()),
             model: None,
             provider: None,
             reasoning: None,

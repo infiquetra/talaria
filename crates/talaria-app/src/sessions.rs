@@ -15,7 +15,7 @@ use serde_json::{Map, Value, json};
 use talaria_core::attachments::Attachment;
 use talaria_core::session::{Cell, Effect, SessionState};
 
-use crate::launch::{Belongs, NewSession, SESSION_SOURCE, SessionRequest, belongs};
+use crate::launch::{Belongs, NewSession, SESSION_SOURCE, SessionRequest, belongs, belongs_remote};
 
 /// `session.detach` gets two seconds; a quit must not wait longer for it.
 pub const DETACH_TIMEOUT: Duration = Duration::from_secs(2);
@@ -114,6 +114,9 @@ pub enum OpenError {
     NotInFolder { session_cwd: String },
     /// `-c` found a session whose folder the gateway did not report; it was detached again.
     FolderUnknown,
+    /// The gateway refused the folder sent as `cwd` (`invalid_params` naming the `cwd` field):
+    /// on a remote gateway, a folder that does not exist on the gateway's machine.
+    FolderRefused,
     /// Any other refusal, by its `data.reason`.
     Refused { reason: String },
     /// `session.resume` for one id returned a snapshot that names another session.
@@ -305,6 +308,68 @@ impl SessionService {
         Ok(opened)
     }
 
+    /// Keep the session `-c` found when it is in the folder asked for; otherwise let it go
+    /// again and say why.
+    async fn keep_if_belongs(
+        &self,
+        opened: OpenedSession,
+        outcome: Belongs,
+        mark: u64,
+    ) -> Result<OpenedSession, OpenError> {
+        if outcome == Belongs::Yes {
+            self.reclaim_fence.lift(&opened.session_id, mark);
+            return Ok(opened);
+        }
+        let _ = self.detach(&opened).await;
+        Err(match outcome {
+            Belongs::No => OpenError::NotInFolder {
+                session_cwd: opened.info.cwd.clone().unwrap_or_default(),
+            },
+            _ => OpenError::FolderUnknown,
+        })
+    }
+
+    /// `-c --cwd` on a remote gateway after the latest session was outside the folder. Hermes
+    /// matches a Git folder by its repository root, then falls back to the whole profile, so a
+    /// session in a subfolder of a repository is missed. One bounded page of each list scope
+    /// names the newest `tui` session whose folder is in `workspace`; the session it opens is
+    /// checked again. `None` when nothing listed is in the folder or a list fails.
+    async fn latest_listed_in(
+        &self,
+        workspace: &str,
+        missed: &[String],
+    ) -> Option<Result<OpenedSession, OpenError>> {
+        let mut newest: Option<(f64, String)> = None;
+        for scope in ["live", "stored"] {
+            let params = json!({"scope": scope, "limit": REMOTE_FOLDER_ROWS, "picker": true});
+            let Ok(reply) = self.call("session.list", params, None).await else {
+                continue;
+            };
+            for (active, session_id) in remote_folder_rows(&reply, workspace) {
+                if missed.contains(&session_id) {
+                    continue;
+                }
+                if newest.as_ref().is_none_or(|(best, _)| active > *best) {
+                    newest = Some((active, session_id));
+                }
+            }
+        }
+        let (_, session_id) = newest?;
+        let mark = self.reclaim_fence.mark();
+        let opened = match self.snapshot(resume_params_id(&session_id)).await {
+            Ok(opened) => opened,
+            // Gone since it was listed, or not this client's to read.
+            Err(OpenError::NotFound | OpenError::Refused { .. }) => return None,
+            Err(error) => return Some(Err(error)),
+        };
+        let outcome = if requested_session_matches(&session_id, &opened.session_id) {
+            belongs_remote(opened.info.cwd.as_deref(), workspace)
+        } else {
+            Belongs::No
+        };
+        Some(self.keep_if_belongs(opened, outcome, mark).await)
+    }
+
     /// Execute a plan whose saved fields have already been checked.
     pub(crate) async fn open_planned(
         &self,
@@ -315,21 +380,27 @@ impl SessionService {
             SessionRequest::Latest { workspace } => {
                 let mark = self.reclaim_fence.mark();
                 let opened = self.snapshot(resume_params_latest(&workspace)).await?;
-                match belongs(opened.info.cwd.as_deref(), &workspace) {
-                    Belongs::Yes => {
-                        self.reclaim_fence.lift(&opened.session_id, mark);
-                        Ok(opened)
-                    }
-                    outcome => {
-                        let _ = self.detach(&opened).await;
-                        Err(match outcome {
-                            Belongs::No => OpenError::NotInFolder {
-                                session_cwd: opened.info.cwd.clone().unwrap_or_default(),
-                            },
-                            _ => OpenError::FolderUnknown,
-                        })
-                    }
+                let outcome = belongs(opened.info.cwd.as_deref(), &workspace);
+                self.keep_if_belongs(opened, outcome, mark).await
+            }
+            SessionRequest::LatestRemote { workspace } => {
+                let mark = self.reclaim_fence.mark();
+                let opened = self
+                    .snapshot(resume_params_latest_remote(workspace.as_deref()))
+                    .await?;
+                // Without `--cwd` every session of the profile is in scope.
+                let Some(workspace) = workspace else {
+                    return self.keep_if_belongs(opened, Belongs::Yes, mark).await;
+                };
+                let outcome = belongs_remote(opened.info.cwd.as_deref(), &workspace);
+                if outcome == Belongs::Yes {
+                    return self.keep_if_belongs(opened, outcome, mark).await;
                 }
+                let missed = [opened.session_id.clone(), opened.stored_session_id.clone()];
+                let refused = self.keep_if_belongs(opened, outcome, mark).await;
+                self.latest_listed_in(&workspace, &missed)
+                    .await
+                    .unwrap_or(refused)
             }
             SessionRequest::ById { session_id } => {
                 let mark = self.reclaim_fence.mark();
@@ -550,12 +621,28 @@ fn open_error(error: CallError) -> OpenError {
     match error {
         CallError::Rpc(error) => match error.reason.as_deref() {
             Some("not_found") => OpenError::NotFound,
+            Some("invalid_params") if refused_field(error.data.as_ref()) == Some("cwd") => {
+                OpenError::FolderRefused
+            }
             reason => OpenError::Refused {
                 reason: reason.unwrap_or("refused").to_string(),
             },
         },
         CallError::Unknown { .. } => OpenError::Unknown,
         other => OpenError::Link(other.to_string()),
+    }
+}
+
+/// The one parameter a refusal names: `data.field`, as a handler's own check reports it, or the
+/// only entry of `data.fields`, as the contract dispatcher lists the key paths it refused.
+fn refused_field(data: Option<&Value>) -> Option<&str> {
+    let data = data?;
+    if let Some(field) = data.get("field").and_then(Value::as_str) {
+        return Some(field);
+    }
+    match data.get("fields")?.as_array()?.as_slice() {
+        [only] => only.as_str(),
+        _ => None,
     }
 }
 
@@ -591,6 +678,32 @@ fn accept_requested_session(
     }
 }
 
+/// Rows of each `session.list` scope read when `-c --cwd` looks past the latest session.
+const REMOTE_FOLDER_ROWS: u64 = 50;
+
+/// The `tui` rows of a `session.list` reply whose folder is `workspace` or inside it, as
+/// `(last active, session id)`. Rows without a folder are left out.
+fn remote_folder_rows(reply: &Value, workspace: &str) -> Vec<(f64, String)> {
+    let rows = reply.get("sessions").and_then(Value::as_array);
+    rows.into_iter()
+        .flatten()
+        .filter_map(|row| {
+            let text = |key: &str| row.get(key).and_then(Value::as_str);
+            let number = |key: &str| row.get(key).and_then(Value::as_f64);
+            if text("source") != Some(SESSION_SOURCE)
+                || belongs_remote(text("cwd"), workspace) != Belongs::Yes
+            {
+                return None;
+            }
+            let session_id = text("session_id").or_else(|| text("id"))?;
+            let active = number("last_active_at")
+                .or_else(|| number("started_at"))
+                .unwrap_or(0.0);
+            Some((active, session_id.to_owned()))
+        })
+        .collect()
+}
+
 /// The rows of a `session.list` reply.
 #[must_use]
 pub fn list_rows(reply: &Value) -> Vec<crate::launch::ListRow> {
@@ -618,7 +731,7 @@ pub fn list_rows(reply: &Value) -> Vec<crate::launch::ListRow> {
         .collect()
 }
 
-/// `session.create`: `request_id`, `source`, `cwd`, and the options that were given.
+/// `session.create`: `request_id`, `source`, and `cwd` and the options when they were given.
 #[must_use]
 pub fn create_params(new: &NewSession) -> Value {
     let mut params = Map::new();
@@ -629,7 +742,9 @@ pub fn create_params(new: &NewSession) -> Value {
         new.source.as_str()
     };
     params.insert("source".into(), Value::from(source));
-    params.insert("cwd".into(), Value::from(new.cwd.display().to_string()));
+    if let Some(cwd) = &new.cwd {
+        params.insert("cwd".into(), Value::from(cwd.display().to_string()));
+    }
     for (key, value) in [
         ("model", &new.model),
         ("provider", &new.provider),
@@ -650,6 +765,17 @@ pub fn resume_params_latest(workspace: &Path) -> Value {
         "workspace": workspace.display().to_string(),
         "display_projection": true,
     })
+}
+
+/// `session.resume` for the newest `tui` session on a remote gateway: in `workspace`, or in the
+/// whole profile when there is none. Hermes treats `workspace` as optional.
+#[must_use]
+pub fn resume_params_latest_remote(workspace: Option<&str>) -> Value {
+    let mut params = json!({"latest": SESSION_SOURCE, "display_projection": true});
+    if let Some(workspace) = workspace {
+        params["workspace"] = Value::from(workspace);
+    }
+    params
 }
 
 /// `session.resume` for one id, trimmed.
@@ -724,5 +850,48 @@ pub fn accept_event(cursor: &Cursor, replay_epoch: Option<&str>, seq: Option<u64
     match (replay_epoch, seq) {
         (Some(epoch), Some(seq)) => epoch != cursor.replay_epoch || seq > cursor.last_sequence,
         _ => true,
+    }
+}
+
+#[cfg(test)]
+mod open_error_tests {
+    use super::{OpenError, open_error};
+    use hermes_client::rpc::{CallError, RpcError};
+    use serde_json::{Value, json};
+
+    fn refused(data: Value) -> OpenError {
+        open_error(CallError::Rpc(RpcError {
+            code: 4001,
+            message: "invalid_params".into(),
+            reason: Some("invalid_params".into()),
+            data: Some(data),
+        }))
+    }
+
+    #[test]
+    fn a_refusal_naming_only_cwd_is_a_refused_folder() {
+        // Hermes's own check names one `field`; its contract dispatcher lists the key paths it
+        // refused in `fields`.
+        for data in [
+            json!({"reason": "invalid_params", "field": "cwd"}),
+            json!({"reason": "invalid_params", "fields": ["cwd"]}),
+        ] {
+            assert_eq!(refused(data.clone()), OpenError::FolderRefused, "{data}");
+        }
+        for data in [
+            json!({"reason": "invalid_params", "fields": ["cwd", "model"]}),
+            json!({"reason": "invalid_params", "fields": ["model"]}),
+            json!({"reason": "invalid_params", "fields": []}),
+            json!({"reason": "invalid_params", "fields": "cwd"}),
+            json!({"reason": "invalid_params", "field": "model"}),
+        ] {
+            assert_eq!(
+                refused(data.clone()),
+                OpenError::Refused {
+                    reason: "invalid_params".into()
+                },
+                "{data}"
+            );
+        }
     }
 }

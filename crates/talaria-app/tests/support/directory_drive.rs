@@ -289,19 +289,28 @@ impl Rig {
         F: FnOnce(Driver) -> Fut,
         Fut: Future<Output = ()>,
     {
-        let log = Log::default();
-        let mut screen = Probe { log: log.clone() };
-        let (inputs, receiver) = mpsc::unbounded_channel();
-        let driver = Driver {
-            inputs,
-            log: log.clone(),
-        };
-        let outcome = tokio::join!(run(launch, self.setup(), &mut screen, receiver), async {
-            script(driver).await;
-        })
-        .0;
-        (outcome, log)
+        drive_setup(launch, self.setup(), script).await
     }
+}
+
+/// Run the loop for this launch and setup while the script drives it.
+pub async fn drive_setup<F, Fut>(launch: Launch, setup: RunSetup, script: F) -> (Outcome, Log)
+where
+    F: FnOnce(Driver) -> Fut,
+    Fut: Future<Output = ()>,
+{
+    let log = Log::default();
+    let mut screen = Probe { log: log.clone() };
+    let (inputs, receiver) = mpsc::unbounded_channel();
+    let driver = Driver {
+        inputs,
+        log: log.clone(),
+    };
+    let outcome = tokio::join!(run(launch, setup, &mut screen, receiver), async {
+        script(driver).await;
+    })
+    .0;
+    (outcome, log)
 }
 
 pub fn snapshot_of(value: &Value) -> hermes_contract::schemas::CanonicalSnapshot {
