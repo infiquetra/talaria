@@ -659,6 +659,13 @@ pub trait Screen: ComposerDeadline + StatusHost {
     }
     /// The health overlay's final integration consumes this handoff.
     fn open_connector_doctor(&mut self) {}
+    /// Open the key and command sheet at Talaria's own commands, for a bare `/help`.
+    fn open_help(&mut self) {}
+    /// How often each slash command was run in this workspace, counted from the saved prompt
+    /// history. The slash list is ordered by it.
+    fn command_usage(&self) -> talaria_core::commands::state::CommandUsage {
+        talaria_core::commands::state::CommandUsage::default()
+    }
     /// Multiplexer pane settings from the screen's startup configuration.
     fn pane_settings(&self) -> PaneSettings {
         PaneSettings::default()
@@ -3162,6 +3169,8 @@ pub enum AppEffect {
     WakeAt(Instant),
     /// Open the fleet view on this row.
     OpenFleetViewAt(RowKey),
+    /// Open Talaria's key and command sheet at its commands. Nothing goes to Hermes.
+    OpenHelp,
 }
 
 // Effect payloads can contain secrets; formatting exposes only the variant's discriminant.
@@ -6673,9 +6682,13 @@ fn compact_done(
     )
 }
 
-/// A local command of the typed line, when it names one.
+/// A local command of the typed line, when it names one. A line Talaria hands on to Hermes,
+/// such as `/help hermes`, is not one.
 fn local_line(text: &str) -> Option<Result<(LocalAction, String), String>> {
     let trimmed = text.trim();
+    if local::forwarded_to_hermes(trimmed).is_some() {
+        return None;
+    }
     let name = trimmed.strip_prefix('/')?;
     let name = name.split_whitespace().next().unwrap_or(name);
     local::lookup(name)
@@ -8156,6 +8169,10 @@ fn local_effect(
     if action == LocalAction::Doctor {
         return open_doctor(state);
     }
+    if action == LocalAction::Help {
+        // Only a bare `/help` arrives here: with an argument the line is Hermes's.
+        return vec![AppEffect::OpenHelp];
+    }
     if action == LocalAction::Profiles {
         return if argument.trim().is_empty() {
             profiles_input(state, ProfilesInput::Open)
@@ -9272,6 +9289,7 @@ fn user_action(state: &mut AppState, action: UserAction) -> Vec<AppEffect> {
             }
         }
         UserAction::Submit(text) => {
+            count_run(state, &text);
             if let Some(Ok((action @ (LocalAction::Layout | LocalAction::Mark), argument))) =
                 local_line(&text)
             {
@@ -9736,6 +9754,17 @@ fn foreground_key(state: &mut AppState, action: UserAction) -> Vec<AppEffect> {
     }
 }
 
+/// A line that goes into the prompt history was submitted. The slash list is ordered by use,
+/// so a slash command in it counts as one more run.
+fn count_run(state: &mut AppState, line: &str) {
+    let _ = palette(
+        state,
+        PaletteInput::Ran {
+            line: line.to_owned(),
+        },
+    );
+}
+
 /// Apply one palette input and turn its completion request into an executor effect. The
 /// draft and run effects come back for the caller, which knows what the composer holds.
 fn palette(state: &mut AppState, input: PaletteInput) -> (Vec<AppEffect>, Vec<PaletteEffect>) {
@@ -9849,6 +9878,7 @@ fn follow(state: &mut AppState, produced: Vec<PaletteEffect>) -> Vec<AppEffect> 
                 // Trimmed as a typed submit is, and recorded before the submit, so a later
                 // UnrecordSubmit names the same text and can take it back.
                 let line = line.trim_end().to_owned();
+                count_run(state, &line);
                 effects.push(AppEffect::RecordSubmit(line.clone()));
                 effects.extend(submit(state, line));
                 return effects;
@@ -15965,6 +15995,10 @@ pub enum Slash {
 /// [`talaria_core::commands::parse_slash_line`].
 #[must_use]
 pub fn slash_line(text: &str) -> Slash {
+    // `/help hermes` and `/help <text>` name a local command and are Hermes's all the same.
+    if let Some(line) = local::forwarded_to_hermes(text) {
+        return Slash::Command(line);
+    }
     let Some(line) = parse_slash_line(text) else {
         return Slash::NotSlash;
     };
@@ -21124,6 +21158,11 @@ fn apply<S: Screen>(
             AppEffect::OpenFleetViewAt(key) => {
                 redraw |= apply(state, AppMessage::FleetOpenAt(key), screen, executor);
             }
+            // The sheet is the screen's own overlay; this is the path to it from a command.
+            AppEffect::OpenHelp => {
+                screen.open_help();
+                redraw = true;
+            }
         }
     }
     sync_attachment_view(state, screen, Instant::now());
@@ -22966,6 +23005,7 @@ async fn run_inner<S: Screen>(
     state.launch_folder = launch.folder.clone();
     state.launch = Some(launch.clone());
     state.pane_settings = screen.pane_settings();
+    state.palette.usage = std::sync::Arc::new(screen.command_usage());
     state.configure_model = screen.configure_model();
     state.pane_size = screen.pane_size();
     state.layout = talaria_core::layout::LayoutState::new(

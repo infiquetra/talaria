@@ -4804,10 +4804,10 @@ impl<W: io::Write> TuiScreen<W> {
                 {
                     let input = match key.code {
                         KeyCode::PageDown => Some(PaletteInput::PageDown(
-                            talaria_tui::palette::page_rows(self.rows),
+                            talaria_tui::palette::page_rows(view.palette, self.rows),
                         )),
                         KeyCode::PageUp => Some(PaletteInput::PageUp(
-                            talaria_tui::palette::page_rows(self.rows),
+                            talaria_tui::palette::page_rows(view.palette, self.rows),
                         )),
                         KeyCode::Home => Some(PaletteInput::Home),
                         KeyCode::End => Some(PaletteInput::End),
@@ -7757,6 +7757,27 @@ impl<W: io::Write> Screen for TuiScreen<W> {
 
     fn record_submit(&mut self, text: &str, has_session: bool) -> Option<String> {
         record_ran_line(&mut self.composer, &mut self.history, text, has_session)
+    }
+
+    fn command_usage(&self) -> talaria_core::commands::state::CommandUsage {
+        self.history.command_usage()
+    }
+
+    fn open_help(&mut self) {
+        // Another full-screen view keeps the screen, as it keeps the help key.
+        if self.overlay != Overlay::Live {
+            return;
+        }
+        // `/help` is typed in the composer, so the composer is what had the keyboard.
+        self.key_sheet = Some(
+            talaria_tui::key_sheet::KeySheet::new(
+                &self.keymap,
+                talaria_tui::key_sheet::SheetFocus::composer(),
+                &talaria_core::commands::LocalCommandTable::builtin(),
+            )
+            .at_commands(),
+        );
+        self.open_overlay(Overlay::FocusHelp);
     }
 
     fn offer_draft(&mut self, text: &str) {
@@ -11982,12 +12003,12 @@ mod tests {
             KeyCode::PageDown,
         );
         let _ = key_sheet_press(&mut screen, &state, plain(KeyCode::Esc), now);
-        assert!(key_sheet_rows(&screen)[0].ends_with(" 1/418"));
+        assert!(key_sheet_rows(&screen)[0].ends_with(" 1/419"));
         assert!(key_sheet_press(&mut screen, &state, plain(KeyCode::PageDown), now).is_empty());
         assert!(screen.overlay == super::Overlay::FocusHelp);
         let header = key_sheet_rows(&screen)[0].clone();
         assert!(
-            !header.ends_with(" 1/418") && header.ends_with("/418"),
+            !header.ends_with(" 1/419") && header.ends_with("/419"),
             "PageDown moved the selection: {header:?}"
         );
         // A help key the sheet has no use for of its own still closes it.
@@ -12087,6 +12108,74 @@ mod tests {
         // A sheet opened again starts with no filter.
         let _ = key_sheet_press(&mut screen, &state, plain(KeyCode::F(3)), now);
         assert!(key_sheet_rows(&screen)[0].starts_with("Keys  Filter: type to filter"));
+    }
+
+    #[test]
+    fn key_sheet_opens_at_talarias_commands_for_help_and_returns_to_the_composer() {
+        use talaria_app::app::Screen;
+        let state = opened_fixture(|snapshot| snapshot["running"] = json!(false));
+        let home = tempfile::tempdir().unwrap();
+        let mut screen = test_screen(Vec::new(), &home, KeyMap::defaults());
+        let now = Instant::now();
+        let plain = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        let _ = key_sheet_press(&mut screen, &state, plain(KeyCode::F(13)), now);
+
+        // This is what the application asks for when a bare `/help` runs.
+        screen.open_help();
+        screen.draw(&state.view());
+        assert!(screen.overlay == super::Overlay::FocusHelp);
+        let rows = key_sheet_rows(&screen);
+        assert_eq!(
+            rows[1],
+            talaria_tui::key_sheet::COMMANDS_TITLE,
+            "the sheet starts at Talaria's commands: {rows:#?}"
+        );
+        assert_eq!(rows[2], "> /help hermes shows Hermes's own list.");
+
+        // It is the same sheet F3 opens: it takes every key, and Esc gives the composer back.
+        let typed = key_sheet_press(&mut screen, &state, plain(KeyCode::Char('q')), now);
+        assert!(typed.is_empty());
+        assert_eq!(screen.composer.text(), "", "the key went to the filter");
+        assert!(key_sheet_rows(&screen)[0].starts_with("Keys  Filter: q"));
+        let _ = key_sheet_press(&mut screen, &state, plain(KeyCode::Esc), now);
+        assert!(
+            screen.overlay == super::Overlay::FocusHelp,
+            "Esc cleared the filter"
+        );
+        let _ = key_sheet_press(&mut screen, &state, plain(KeyCode::Esc), now);
+        assert!(screen.overlay == super::Overlay::Live);
+        let _ = key_sheet_press(&mut screen, &state, plain(KeyCode::Char('!')), now);
+        assert_eq!(
+            screen.composer.text(),
+            "!",
+            "the draft has the keyboard again"
+        );
+
+        // The help key's own sheet still starts on the keys.
+        let _ = key_sheet_press(&mut screen, &state, plain(KeyCode::F(3)), now);
+        assert_eq!(key_sheet_rows(&screen)[1], "Composer");
+        let _ = key_sheet_press(&mut screen, &state, plain(KeyCode::F(3)), now);
+
+        // Another full-screen view keeps the screen: the sheet does not replace it.
+        screen.open_overlay(super::Overlay::Fleet);
+        screen.open_help();
+        assert!(screen.overlay == super::Overlay::Fleet);
+        assert!(screen.key_sheet.is_none());
+    }
+
+    #[test]
+    fn the_screen_counts_command_runs_from_its_prompt_history() {
+        use talaria_app::app::Screen;
+        let home = tempfile::tempdir().unwrap();
+        let mut screen = test_screen(Vec::new(), &home, KeyMap::defaults());
+        assert!(screen.command_usage().is_empty());
+        for line in ["/fleet", "/fleet now", "what does /doctor do?", "/doctor"] {
+            let _ = screen.record_submit(line, true);
+        }
+        let usage = screen.command_usage();
+        assert_eq!(usage.runs("fleet"), 2);
+        assert_eq!(usage.runs("doctor"), 1);
+        assert_eq!(usage.iter().count(), 2);
     }
 
     #[test]

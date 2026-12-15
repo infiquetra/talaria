@@ -9,7 +9,8 @@ use talaria_app::commands::{AppAction, CommandService, outcome_actions};
 use talaria_core::commands::{CommandOutcome, CommandsInput};
 use talaria_core::session::{Event, NoticeKind, SessionId, SessionState};
 
-const NO_SESSION: &str = "No session is attached, so /help cannot run. Start one with talaria, talaria -c or talaria --resume <id>.";
+const NO_SESSION: &str = "No session is attached, so /version cannot run. Start one with talaria, talaria -c or talaria --resume <id>.";
+const NO_SESSION_FOR_HELP: &str = "No session is attached, so /help cannot run. Start one with talaria, talaria -c or talaria --resume <id>.";
 const NO_SLASH: &str = "This Hermes gateway does not run slash commands. It may differ from the Hermes release Talaria was tested against.";
 
 /// The mock records a request when its socket task reads it, after the client's writer, so
@@ -95,7 +96,7 @@ async fn skill_directive_submits_message_and_shows_display() {
     );
     assert!(submits[0].params.get("unattended").is_none());
 
-    let quiet = service.execute("", "/help").await;
+    let quiet = service.execute("", "/version").await;
     assert_eq!(
         quiet,
         CommandOutcome::Failed {
@@ -106,8 +107,73 @@ async fn skill_directive_submits_message_and_shows_display() {
         gateway
             .requests("slash.exec")
             .iter()
-            .all(|frame| frame.params["command"] != "help")
+            .all(|frame| frame.params["command"] != "version")
     );
+}
+
+/// The commands the gateway was asked to run, as `slash.exec` carried them.
+fn executed(gateway: &MockGateway) -> Vec<String> {
+    gateway
+        .requests("slash.exec")
+        .iter()
+        .map(|frame| frame.params["command"].as_str().unwrap_or("").to_owned())
+        .collect()
+}
+
+#[tokio::test]
+async fn help_is_talarias_and_its_arguments_still_reach_hermes() {
+    let (gateway, client, _inbound) = MockGateway::start().await;
+    let mut service = CommandService::new(client);
+
+    // Bare `/help` is Talaria's own: nothing runs on the gateway, with or without a session.
+    for session in [SESSION_ID, ""] {
+        for typed in ["/help", "/help   ", "/HELP"] {
+            assert_eq!(
+                service.execute(session, typed).await,
+                CommandOutcome::Nothing,
+                "{typed:?}"
+            );
+        }
+    }
+    for method in [
+        "slash.exec",
+        "command.dispatch",
+        "prompt.submit",
+        "complete.slash",
+    ] {
+        assert!(
+            gateway.requests(method).is_empty(),
+            "bare /help sent {method}"
+        );
+    }
+
+    // `/help hermes` is Hermes's own `/help`; any other argument goes as it was typed.
+    for typed in [
+        "/help hermes",
+        "/help skills",
+        "/help resume a session",
+        "/help Hermes",
+    ] {
+        let outcome = service.execute(SESSION_ID, typed).await;
+        assert!(
+            matches!(outcome, CommandOutcome::Output { .. }),
+            "{typed}: {outcome:?}"
+        );
+    }
+    assert_eq!(
+        executed(&gateway),
+        ["help", "help skills", "help resume a session", "help"]
+    );
+    assert!(gateway.requests("prompt.submit").is_empty());
+
+    // A forwarded line is a Hermes command like any other: it needs a session.
+    assert_eq!(
+        service.execute("", "/help hermes").await,
+        CommandOutcome::Failed {
+            message: NO_SESSION_FOR_HELP.into()
+        }
+    );
+    assert_eq!(executed(&gateway).len(), 4);
 }
 
 #[tokio::test]
@@ -116,9 +182,21 @@ async fn method_not_found_falls_back_to_command_dispatch_once() {
     gateway.set_gateway_without_slash_exec(true);
     let mut service = CommandService::new(client);
     let _ = service.execute(SESSION_ID, "/version").await;
-    let _ = service.execute(SESSION_ID, "/help").await;
+    // Bare `/help` is Talaria's own now, so Hermes's is asked for by name.
+    let _ = service.execute(SESSION_ID, "/help hermes").await;
     assert_eq!(gateway.requests("slash.exec").len(), 2);
     assert_eq!(gateway.requests("command.dispatch").len(), 2);
+    assert_eq!(
+        gateway.requests("command.dispatch")[1].params["name"],
+        "help"
+    );
+    assert!(
+        gateway.requests("command.dispatch")[1]
+            .params
+            .get("arg")
+            .is_none_or(|arg| arg == ""),
+        "the word that asks for Hermes is not passed on as an argument"
+    );
 
     gateway.set_gateway_without_command_dispatch(true);
     let missing = service.execute(SESSION_ID, "/plan x").await;

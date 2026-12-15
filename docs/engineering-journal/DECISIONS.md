@@ -2,6 +2,65 @@
 
 > Repo-scoped tactical decisions with rationale and revisit conditions.
 
+## 2026-12-15
+
+### The slash list is ordered by use, and commands that end work stay last (issue #857)
+
+**Decision.** The list a lone `/` opens puts Talaria's commands in a fixed order of its
+own, common ones first, and moves the commands this workspace has run most to the front.
+Commands that leave, stop or take work back (`/rewind`, `/rollback`, `/undo`, `/retry`,
+`/stop`, `/clear`, `/quit`) come last in that order, and use never moves them. A typed
+query keeps exact, then prefix, then substring matches, and inside one of those the
+command run more often comes first. The counts are command names only, read from the
+saved prompt history for this workspace when Talaria starts and added to as commands run.
+They live in the palette state; the local command table keeps the order its other readers
+use. The list takes up to half the terminal and at most 16 commands, with a heading for
+each group in place of a tag on every row. Typed results keep a third of the terminal,
+eight commands and the tag on each row.
+
+**Why.** The list was in table order, so `/quit` was the row Enter ran after a lone `/`,
+and the eight visible rows were whichever the table happened to start with. What a person
+runs most is the best guess at what they want next. A command that cannot be taken back
+should never become the first row because it was used often. The counts come from a file
+Talaria already keeps, so nothing new is stored and nothing leaves the machine.
+
+**Rejected.** Counting use in a new file: a second store to migrate and clear, for numbers
+the history already holds. Passing the counts through the palette context: three
+callers outside this change build that context, and the counts change when a command
+runs, which is state. Ranking Hermes's own commands and skills by use in the bare list:
+the issue leaves Hermes's categories and skill order alone. Letting use lift `/quit`: one
+habit would put leaving Talaria under Enter.
+
+**Revisit when.** People turn history saving off and miss the ordering, a pinned or
+hand-set order is asked for, or the list should rank Hermes's commands by use too.
+
+### A bare `/help` is Talaria's own; with an argument it still goes to Hermes (issue #857)
+
+**Decision.** `/help` with nothing after it opens Talaria's key and command sheet at its
+slash commands and sends nothing to the gateway. `/help hermes` sends `/help` to Hermes.
+Any other argument, `/help skills` among them, is sent as it was typed. The first line
+of the sheet's command section says that `/help hermes` shows Hermes's own list. The
+local command table holds `/help`; one function, `forwarded_to_hermes`, decides which
+lines go on, and the reducer and the command service both ask it.
+
+**Why.** Hermes's `/help` lists Hermes's commands, and Talaria's own were only in the
+slash list and the key sheet. The first thing a new user types should answer for the
+client in front of them. This follows the `/sessions` decision below, where Talaria took
+a name Hermes also has, with one difference: nothing of Hermes's becomes unreachable,
+because the argument forms still reach it.
+
+**Cost, stated plainly.** Hermes's plain `/help` now needs one more word. A Hermes help
+topic that is itself named `hermes` cannot be asked for from Talaria; no such topic is
+known. `/help hermes skills` is sent unchanged, not turned into `/help skills`.
+
+**Rejected.** Taking every form of `/help`: `/help skills` and topic help would be lost.
+A new name such as `/keys` beside Hermes's `/help`: the word people type first would
+still describe the other program. Showing both lists in one view: Hermes's reply is
+plain text sized for its own client, and rendering it is outside this change.
+
+**Revisit when.** Hermes adds a help topic named `hermes`, or the sheet can show
+Hermes's commands beside Talaria's.
+
 ## 2026-12-13
 
 ### Identify command output without changing its shape
@@ -2153,6 +2212,13 @@ archived rows the resume reply leaves out can be fetched in pages.
 **Rejected alternatives.** Browse order within a match class (fails both cases). Shorter names first (fails the `/ers` case).
 
 **Revisit when** the unit specification and the tests are reconciled on this order.
+
+**Amended 2026-12-15 (issue #857).** Inside one match class the command this workspace
+has run more often now comes first; local commands before Hermes's, then name order,
+break a tie as before. With no saved use every count is zero, so the order above,
+including the `/pla` and `/ers` cases, is unchanged. Local rows that come back with a
+`complete.slash` reply follow the same rule; the Hermes rows keep Hermes's order. See
+"The slash list is ordered by use" under 2026-12-15.
 ### Draft editing, history search and shell suspension have explicit keys
 
 **Decision.** Ctrl+G opens the external editor, with Alt+G as its fallback;

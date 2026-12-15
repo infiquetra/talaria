@@ -1,9 +1,61 @@
-//! When the catalogue is fetched. Issue #223.
+//! When the catalogue is fetched, and how often each command has been run. Issue #223.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use super::catalog::{CatalogResult, CommandCatalog};
+use super::parse::parse_slash_line;
+
+/// How often each slash command was run in this workspace, by the name that was typed.
+///
+/// It is counted from the local prompt history. It keeps command names and nothing else: an
+/// argument is never stored.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CommandUsage {
+    runs: BTreeMap<String, u32>,
+}
+
+impl CommandUsage {
+    /// Count the slash commands among submitted lines.
+    #[must_use]
+    pub fn from_lines<'a>(lines: impl IntoIterator<Item = &'a str>) -> Self {
+        let mut usage = Self::default();
+        for line in lines {
+            usage.record(line);
+        }
+        usage
+    }
+
+    /// Count one submitted line. Prose, a shell line and a bare `/` count nothing.
+    pub fn record(&mut self, line: &str) {
+        let Some(line) = parse_slash_line(line) else {
+            return;
+        };
+        if line.name.is_empty() {
+            return;
+        }
+        let runs = self.runs.entry(line.name).or_default();
+        *runs = runs.saturating_add(1);
+    }
+
+    /// Runs of the name as it was typed, with or without its slash, in any case.
+    #[must_use]
+    pub fn runs(&self, name: &str) -> u32 {
+        let name = name.strip_prefix('/').unwrap_or(name).to_lowercase();
+        self.runs.get(&name).copied().unwrap_or(0)
+    }
+
+    /// Each typed name, lower-case and without its slash, with its count.
+    pub fn iter(&self) -> impl Iterator<Item = (&str, u32)> {
+        self.runs.iter().map(|(name, runs)| (name.as_str(), *runs))
+    }
+
+    /// True when no command has been counted.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.runs.is_empty()
+    }
+}
 
 /// Whether a catalogue is held.
 #[derive(Clone, Debug, PartialEq, Eq)]

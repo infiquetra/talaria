@@ -9,6 +9,7 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use talaria_core::commands::state::CommandUsage;
 use talaria_core::prompt_history::HistoryEntry;
 
 /// Select the local repository directory without starting Git before the first frame.
@@ -86,6 +87,17 @@ impl PromptHistory {
             .collect();
         texts.reverse();
         texts
+    }
+
+    /// How often each slash command was run in this workspace, counted from the entries this
+    /// run knows. Another folder's entries are left out, and only command names are kept.
+    pub fn command_usage(&self) -> CommandUsage {
+        CommandUsage::from_lines(
+            self.entries
+                .iter()
+                .filter(|entry| entry.this_folder)
+                .map(|entry| entry.text.as_str()),
+        )
     }
 
     /// Record one submit, on disk and in memory.
@@ -233,6 +245,51 @@ mod tests {
         let seed = history.composer_seed();
         assert_eq!(seed.len(), 1000);
         assert!(seed.iter().all(|text| text == "same prompt"));
+    }
+
+    #[test]
+    fn command_usage_counts_this_folders_slash_commands_and_keeps_names_only() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("history.jsonl");
+        let line = |workspace: &str, text: &str| {
+            serde_json::json!({"v": 1, "ts": 1, "folder": workspace, "text": text}).to_string()
+        };
+        let saved = [
+            line("here", "/fleet"),
+            line("here", "/model fixture-model --provider fixture"),
+            line("elsewhere", "/fleet"),
+            line("elsewhere", "/quit"),
+            line("here", "explain /fleet to me"),
+            line("here", "!ls /fleet"),
+            line("here", "/Fleet"),
+        ];
+        std::fs::write(&path, saved.join("\n") + "\n").unwrap();
+        let (mut history, _) = PromptHistory::open_file(&path, true, "here");
+        let usage = history.command_usage();
+        assert_eq!(usage.runs("fleet"), 2);
+        assert_eq!(usage.runs("model"), 1);
+        assert_eq!(
+            usage.runs("quit"),
+            0,
+            "another folder's runs are not this one's"
+        );
+        assert_eq!(
+            usage.iter().collect::<Vec<_>>(),
+            [("fleet", 2), ("model", 1)],
+            "names only: no argument is kept"
+        );
+
+        // A line submitted in this run counts at once, saved or not.
+        history.append("/fleet");
+        history.append("/doctor");
+        assert_eq!(history.command_usage().runs("fleet"), 3);
+        assert_eq!(history.command_usage().runs("doctor"), 1);
+
+        let (unsaved, _) = PromptHistory::open_file(&path, false, "here");
+        assert!(
+            unsaved.command_usage().is_empty(),
+            "history off reads no file"
+        );
     }
 
     #[test]

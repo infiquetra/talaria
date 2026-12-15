@@ -2,15 +2,19 @@
 
 use crate::support;
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::buffer::Buffer;
 use ratatui::style::{Color, Modifier};
 use support::Alac;
+use talaria_core::commands::state::CommandUsage;
 use talaria_core::commands::{
-    CommandSource, PaletteRow, PaletteStage, PaletteState, RowKind, SkillOrigin,
+    CatalogResult, CatalogStatus, CommandCatalog, CommandSource, LocalCommandTable, PaletteContext,
+    PaletteInput, PaletteRow, PaletteStage, PaletteState, RowKind, SkillOrigin, palette_update,
 };
 use talaria_tui::live::LiveSection;
 use talaria_tui::palette::PaletteSection;
@@ -80,6 +84,19 @@ fn hermes(name: &str, description: &str, takes_argument: bool) -> PaletteRow {
 }
 
 fn browse_rows() -> Vec<PaletteRow> {
+    let mut rows = ungrouped_browse_rows();
+    // Each command names the group it is listed under, as the palette's own rows do.
+    let mut group = None;
+    for row in &mut rows {
+        match row.kind {
+            RowKind::Header => group = Some(row.name.clone()),
+            _ => row.group.clone_from(&group),
+        }
+    }
+    rows
+}
+
+fn ungrouped_browse_rows() -> Vec<PaletteRow> {
     vec![
         header("Talaria"),
         command(
@@ -138,9 +155,83 @@ fn state_with(rows: Vec<PaletteRow>, selected: usize, total: usize) -> PaletteSt
     }
 }
 
+/// The bare list: the draft is a lone `/`.
+fn bare_with(rows: Vec<PaletteRow>, selected: usize, total: usize) -> PaletteState {
+    PaletteState {
+        draft: "/".into(),
+        ..state_with(rows, selected, total)
+    }
+}
+
 fn browse(selected: usize) -> PaletteState {
-    let rows = browse_rows();
-    state_with(rows, selected, 12)
+    bare_with(browse_rows(), selected, 12)
+}
+
+/// The same rows as results of a typed query, which is how every list was drawn before the
+/// bare list had limits of its own.
+fn as_typed(state: &PaletteState) -> PaletteState {
+    PaletteState {
+        draft: "/x".into(),
+        ..state.clone()
+    }
+}
+
+/// The palette as the application builds it for `draft`, with Talaria's own table, a small
+/// Hermes catalogue and these lines already run in the workspace.
+fn built(draft: &str, ran: &[&str]) -> PaletteState {
+    let result: CatalogResult = serde_json::from_value(serde_json::json!({
+        "pairs": [
+            ["/new", "Start a new session (usage: /new [name])"],
+            ["/title", "Set the title (usage: /title <text>)"],
+            ["/version", "Show the Hermes version"],
+            ["/fixture-user-1", "Fixture user command 1"]
+        ],
+        "categories": [
+            {"name": "Session", "pairs": [
+                ["/new", "Start a new session (usage: /new [name])"],
+                ["/title", "Set the title (usage: /title <text>)"]
+            ]},
+            {"name": "Info", "pairs": [["/version", "Show the Hermes version"]]},
+            {"name": "User commands", "pairs": [["/fixture-user-1", "Fixture user command 1"]]}
+        ],
+        "commands": {"/new": {"argument_mode": "text"}, "/title": {"argument_mode": "text"}},
+        "skills": {"/fixture-skill-1": {"usage": 2, "origin": "local"}}
+    }))
+    .expect("catalogue");
+    let catalog = CommandCatalog::from_result(&result);
+    let local = LocalCommandTable::builtin();
+    let refused = BTreeSet::new();
+    let ctx = PaletteContext {
+        catalog: Some(&catalog),
+        catalog_status: &CatalogStatus::Ready,
+        local: &local,
+        refused: &refused,
+    };
+    let mut state = PaletteState::closed();
+    state.usage = Arc::new(CommandUsage::from_lines(ran.iter().copied()));
+    let _ = palette_update(
+        &mut state,
+        PaletteInput::DraftChanged {
+            text: draft.into(),
+            caret: draft.len(),
+        },
+        &ctx,
+    );
+    state
+}
+
+/// The drawn lines above the footer.
+fn list_lines(text: &str) -> Vec<&str> {
+    let lines: Vec<&str> = text.lines().collect();
+    let footer = lines
+        .iter()
+        .position(|line| line.contains("Esc close"))
+        .unwrap_or_else(|| panic!("no footer in\n{text}"));
+    lines[..footer].to_vec()
+}
+
+fn commands_in(lines: &[&str]) -> usize {
+    lines.iter().filter(|line| line.starts_with("  /")).count()
 }
 
 fn tenth_selectable(rows: &[PaletteRow]) -> usize {
@@ -209,6 +300,14 @@ fn expect_picture(
     terminal_rows: u16,
 ) -> Buffer {
     let (text, buffer) = draw(state, width, height, terminal_rows);
+    // `TALARIA_RECORD_PALETTE=1` rewrites the pictures from the current draw.
+    if std::env::var_os("TALARIA_RECORD_PALETTE").is_some() {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/snapshots/palette")
+            .join(name);
+        let picture = format!("{}\n", text.trim_end_matches('\n'));
+        std::fs::write(&path, picture).expect("write the picture");
+    }
     assert_eq!(
         text.trim_end_matches('\n'),
         picture(name).trim_end_matches('\n'),
@@ -296,14 +395,198 @@ fn browse_snapshot_100_columns() {
     let buffer = expect_picture("browse_100.txt", &top, 100, 30, 30);
     assert_reversed(&buffer, row_starting(&buffer, "  /quit"));
     assert_bold_dim(&buffer, row_starting(&buffer, "  Talaria"));
-    assert_cyan_tag(&buffer, row_starting(&buffer, "  /quit"));
 
+    // On a shorter terminal the tenth command is past the first window.
     let rows = browse_rows();
     let selected = tenth_selectable(&rows);
-    let mut scrolled = state_with(rows, selected, 12);
+    let mut scrolled = bare_with(rows, selected, 12);
     scrolled.explicit_selection = true;
-    let buffer = expect_picture("browse_100_scrolled.txt", &scrolled, 100, 30, 30);
+    let buffer = expect_picture("browse_100_scrolled.txt", &scrolled, 100, 16, 16);
     assert_reversed(&buffer, row_starting(&buffer, "  /fixture-skill-1"));
+}
+
+#[test]
+fn bare_list_takes_half_the_terminal_and_typed_results_a_third() {
+    let bare = built("/", &[]);
+    let typed = built("/e", &[]);
+    assert!(commands_in(&list_lines(&draw(&typed, 120, 60, 60).0)) >= 8);
+    for (width, rows, bare_lines, typed_lines) in
+        [(120, 30, 14, 8), (80, 24, 11, 7), (40, 10, 4, 2)]
+    {
+        let (text, _) = draw(&bare, width, rows, rows);
+        let lines = list_lines(&text);
+        assert_eq!(lines.len(), bare_lines, "{width}x{rows}\n{text}");
+        // One of them is the heading of Talaria's group.
+        assert_eq!(lines[0], "  Talaria", "{width}x{rows}");
+        assert_eq!(
+            commands_in(&lines),
+            bare_lines - 1,
+            "{width}x{rows}\n{text}"
+        );
+        assert_eq!(
+            PaletteSection::new(&bare, rows).height(width),
+            u16::try_from(bare_lines + 1).unwrap(),
+            "the list and its footer stay within half of {rows} rows"
+        );
+
+        let (text, _) = draw(&typed, width, rows, rows);
+        assert_eq!(
+            list_lines(&text).len(),
+            typed_lines,
+            "{width}x{rows}\n{text}"
+        );
+    }
+}
+
+#[test]
+fn bare_list_is_never_shorter_than_before_and_holds_at_most_sixteen_commands() {
+    for state in [built("/", &[]), browse(1)] {
+        for rows in 1..=120 {
+            let bare = PaletteSection::new(&state, rows).height(100);
+            let before = PaletteSection::new(&as_typed(&state), rows).height(100);
+            assert!(bare >= before, "{rows} rows: {bare} lines, {before} before");
+            assert!(
+                bare <= (rows / 2).max(3),
+                "{rows} rows: {bare} lines is over half the terminal"
+            );
+        }
+    }
+    let (text, _) = draw(&built("/", &[]), 100, 120, 120);
+    let lines = list_lines(&text);
+    assert_eq!(commands_in(&lines), 16, "{text}");
+    assert_eq!(
+        lines.len(),
+        17,
+        "sixteen commands under one heading\n{text}"
+    );
+}
+
+#[test]
+fn bare_list_names_each_group_in_a_heading_and_drops_the_source_tag() {
+    let tags = ["talaria", "hermes", "skill", "user"];
+    let tagged = |buffer: &Buffer, y: u16| {
+        let line = row_text(buffer, y);
+        let tail = line.trim_end().rsplit("  ").next().unwrap_or("").to_owned();
+        tags.iter().any(|tag| tail.starts_with(tag))
+    };
+    for width in [100, 160] {
+        let (text, buffer) = draw(&browse(1), width, 30, 30);
+        let lines = list_lines(&text);
+        for heading in ["  Talaria", "  Session", "  Info", "  Skills"] {
+            assert!(lines.contains(&heading), "{heading} at {width}\n{text}");
+            assert_bold_dim(&buffer, row_starting(&buffer, heading));
+        }
+        for y in 0..u16::try_from(lines.len()).unwrap() {
+            assert!(!tagged(&buffer, y), "{width}: {}", row_text(&buffer, y));
+        }
+        // Without the tag the description is the last thing on the row.
+        let quit = lines
+            .iter()
+            .find(|line| line.starts_with("  /quit"))
+            .expect("/quit");
+        assert!(
+            quit.ends_with("  Leave Talaria; the session keeps running in Hermes"),
+            "{quit}"
+        );
+
+        // The same rows as results of a typed query keep the tag of each row's source.
+        let (text, buffer) = draw(&as_typed(&browse(1)), width, 30, 30);
+        let quit = row_starting(&buffer, "  /quit");
+        assert!(tagged(&buffer, quit), "{text}");
+        assert_cyan_tag(&buffer, quit);
+        assert!(tagged(&buffer, row_starting(&buffer, "  /new")), "{text}");
+    }
+
+    // A row the connection refused says so in either list: that is not a source.
+    let mut rows = browse_rows();
+    rows[3].refused = true;
+    for state in [bare_with(rows.clone(), 1, 12), state_with(rows, 1, 12)] {
+        let (_, buffer) = draw(&state, 100, 30, 30);
+        let refused = row_text(&buffer, row_starting(&buffer, "  /new"));
+        assert!(
+            refused.trim_end().ends_with("not available here"),
+            "{refused}"
+        );
+    }
+}
+
+#[test]
+fn a_scrolled_bare_list_opens_with_the_heading_of_its_first_row() {
+    // Rows: 0 Talaria, 1 /quit, 2 Session, 3 /new, 4 /branch, 5 /resume, 6 /title, 7 Info,
+    // 8 /help, 9 /version, 10 /plan, 11 /usage, 12 Skills, 13 to 15 the fixture commands.
+    let scrolled = |selected: usize, rows: u16| {
+        let mut state = bare_with(browse_rows(), selected, 12);
+        state.explicit_selection = true;
+        let (text, buffer) = draw(&state, 100, rows, rows);
+        let lines: Vec<String> = list_lines(&text)
+            .iter()
+            .map(|line| line.split("  ").nth(1).unwrap_or("").to_owned())
+            .collect();
+        (lines, buffer)
+    };
+
+    // The window starts inside Session: its heading takes the first line, so the rows under
+    // it are still named, and the selected row stays the last one.
+    let (lines, buffer) = scrolled(6, 8);
+    assert_eq!(lines, ["Session", "/resume", "/title"]);
+    assert_bold_dim(&buffer, 0);
+    assert_reversed(&buffer, 2);
+    let (lines, _) = scrolled(11, 8);
+    assert_eq!(lines, ["Info", "/plan", "/usage"]);
+
+    // A window that already opens with a heading is left as it is.
+    let (lines, _) = scrolled(11, 12);
+    assert_eq!(lines, ["Info", "/help", "/version", "/plan", "/usage"]);
+    // So is one whose first row is the last of its group in view: the next line is the
+    // heading of the rows that follow.
+    let (lines, _) = scrolled(10, 12);
+    assert_eq!(lines, ["/title", "Info", "/help", "/version", "/plan"]);
+
+    // The height is the same with and without the heading, so the list does not jump.
+    for selected in [6, 10, 11, 15] {
+        let mut state = bare_with(browse_rows(), selected, 12);
+        state.explicit_selection = true;
+        assert_eq!(PaletteSection::new(&state, 12).height(100), 6, "{selected}");
+    }
+
+    // Typed results carry their tags, so nothing is put in place of a row.
+    let mut typed = as_typed(&bare_with(browse_rows(), 6, 12));
+    typed.explicit_selection = true;
+    let (text, _) = draw(&typed, 100, 12, 12);
+    assert!(list_lines(&text)[0].starts_with("  /branch"), "{text}");
+}
+
+#[test]
+fn bare_list_snapshots_at_three_sizes() {
+    let bare = built("/", &[]);
+    let buffer = expect_picture("bare_120x30.txt", &bare, 120, 30, 30);
+    assert_reversed(&buffer, row_starting(&buffer, "  /help"));
+    let _ = expect_picture("bare_80x24.txt", &bare, 80, 24, 24);
+    let buffer = expect_picture("bare_40x10.txt", &bare, 40, 10, 10);
+    assert!(row_text(&buffer, 4).contains("Esc close"));
+
+    // The commands run most in this workspace come first, and Page Down's last row brings
+    // the heading of its group with it.
+    let ran = ["/fleet", "/fleet", "/doctor"];
+    let mut used = built("/", &ran);
+    let buffer = expect_picture("bare_used_80x24.txt", &used, 80, 24, 24);
+    assert_reversed(&buffer, row_starting(&buffer, "  /fleet"));
+    let ctx_local = LocalCommandTable::builtin();
+    let refused = BTreeSet::new();
+    let ctx = PaletteContext {
+        catalog: None,
+        catalog_status: &CatalogStatus::Ready,
+        local: &ctx_local,
+        refused: &refused,
+    };
+    let page = talaria_tui::palette::page_rows(&used, 24);
+    assert_eq!(page, 11);
+    for _ in 0..2 {
+        let _ = palette_update(&mut used, PaletteInput::PageDown(page), &ctx);
+    }
+    let buffer = expect_picture("bare_paged_80x24.txt", &used, 80, 24, 24);
+    assert_eq!(row_text(&buffer, 0).trim_end(), "  Talaria");
+    assert_bold_dim(&buffer, 0);
 }
 
 #[test]
@@ -322,7 +605,6 @@ fn query_snapshot_60_and_45_columns() {
 fn browse_snapshot_160_columns() {
     let buffer = expect_picture("browse_160.txt", &browse(1), 160, 30, 30);
     assert_reversed(&buffer, row_starting(&buffer, "  /quit"));
-    assert_cyan_tag(&buffer, row_starting(&buffer, "  /quit"));
     assert_bold_dim(&buffer, row_starting(&buffer, "  Session"));
     let skill = row_starting(&buffer, "  /help");
     let cell = &buffer[(2, skill)];

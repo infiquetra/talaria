@@ -50,6 +50,10 @@ pub const CONTEXT_ORDER: [KeyContext; 26] = [
 /// The heading of the last section.
 pub const COMMANDS_TITLE: &str = "Talaria slash commands";
 
+/// The line a sheet opened by `/help` puts first among the commands: Talaria's `/help` lists
+/// Talaria's own, so it says where Hermes's are.
+pub const HERMES_HELP_LINE: &str = "/help hermes shows Hermes's own list.";
+
 /// What a binding without a chord shows in the keys column.
 pub const UNBOUND: &str = "unbound";
 
@@ -389,6 +393,32 @@ impl KeySheet {
             top: 0,
             detail_top: 0,
         }
+    }
+
+    /// The sheet as `/help` opens it: on Talaria's slash commands instead of the keys.
+    ///
+    /// The commands' heading is the first line of the list, and under it one more line is
+    /// selected: [`HERMES_HELP_LINE`]. Every key is still listed above.
+    #[must_use]
+    pub fn at_commands(mut self) -> Self {
+        let Some(at) = self
+            .sections
+            .iter()
+            .position(|section| section.title == COMMANDS_TITLE)
+        else {
+            return self;
+        };
+        self.sections[at]
+            .rows
+            .insert(0, SheetRow::note(HERMES_HELP_LINE));
+        self.selected = self.sections[..at]
+            .iter()
+            .map(|section| section.rows.len())
+            .sum();
+        // The list never starts below the heading of the selected row's section, so asking
+        // for the furthest start puts that heading on the first line.
+        self.top = usize::MAX;
+        self
     }
 
     /// Every section, whatever the filter.

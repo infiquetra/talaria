@@ -310,7 +310,11 @@ fn a_typed_draft_survives_a_failed_ultracode_command() {
 fn slash_shell_and_keyword_paths() {
     let id = session();
     let service = on();
-    assert!(service.intercept_submit(&id, "/help").is_none());
+    // A slash line is never a workflow request: not Talaria's own `/help`, and not the forms
+    // of it that go on to Hermes.
+    for line in ["/help", "/help hermes", "/help skills"] {
+        assert!(service.intercept_submit(&id, line).is_none(), "{line}");
+    }
     assert!(service.intercept_submit(&id, "!ls").is_none());
     let off = HivecodeService::new(false);
     let actions = off.intercept_submit(&id, "please hivecode this").unwrap();

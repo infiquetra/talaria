@@ -2,6 +2,10 @@
 //!
 //! The layout is stateless: the window of rows is worked out from the rows and the selection
 //! on every frame, and only the buffer area it is given is touched.
+//!
+//! The bare list, shown for a lone `/`, may take half the terminal and names each group in a
+//! heading. Typed results mix groups, so they stay within a third of the terminal and every
+//! row carries the tag of its source.
 
 use std::ops::Range;
 
@@ -16,8 +20,10 @@ use crate::live::LiveSection;
 use crate::markdown::sanitize_untrusted;
 use crate::theme::surfaces::{ViewStyles, tokens as t};
 
-/// Selectable rows the window may hold.
+/// Selectable rows a window of typed results may hold.
 const MAX_SELECTABLE: usize = 8;
+/// Selectable rows a window of the bare list may hold.
+const BARE_SELECTABLE: usize = 16;
 /// Widest the name column grows, in cells.
 const NAME_CAP: usize = 28;
 /// Below this width the tag is dropped.
@@ -63,12 +69,28 @@ fn render_palette_inner(
         }
     }
 
+    let bare = state.browsing();
     let list_lines = usize::from(lines) - 1;
-    let window = window(&state.rows, state.selected, list_lines);
+    let limits = Limits {
+        lines: list_lines,
+        ..Limits::of(state, section.terminal_rows())
+    };
+    let window = window(&state.rows, state.selected, limits);
     let name_column = name_column(&state.rows[window.clone()], area.width);
     let style = |token, fallback| views.map_or(fallback, |v| v.inline(token, fallback));
+    let carried = if bare {
+        carried_heading(&state.rows, &window)
+    } else {
+        None
+    };
     for (offset, index) in window.take(list_lines).enumerate() {
         let y = area.y + u16::try_from(offset).unwrap_or(0);
+        if offset == 0
+            && let Some(heading) = &carried
+        {
+            draw_row(buf, area, y, heading, name_column, views, bare);
+            continue;
+        }
         let row = &state.rows[index];
         if index == state.selected && row.kind == RowKind::Command {
             let reverse = Style::new().add_modifier(Modifier::REVERSED);
@@ -77,7 +99,7 @@ fn render_palette_inner(
                 views.map_or(reverse, |v| v.inline_selection(t::LIST_SELECTED, reverse)),
             );
         }
-        draw_row(buf, area, y, row, name_column, views);
+        draw_row(buf, area, y, row, name_column, views, bare);
     }
     let footer_style = style(t::LIST_MUTED, Style::new().add_modifier(Modifier::DIM));
     draw_footer(buf, area, area.y + lines - 1, state, footer_style);
@@ -96,29 +118,56 @@ impl LiveSection for PaletteSection {
     }
 }
 
-/// Lines the palette wants: the window plus the footer, within a third of the terminal.
+/// Lines the palette wants: the window plus the footer, within half the terminal for the
+/// bare list and a third of it for typed results.
 fn palette_height(state: &PaletteState, terminal_rows: u16) -> u16 {
     if !state.open || state.rows.is_empty() {
         return 0;
     }
-    let list_lines = window(&state.rows, state.selected, page_rows(terminal_rows)).len();
+    let limits = Limits::of(state, terminal_rows);
+    let list_lines = window(&state.rows, state.selected, limits).len();
     u16::try_from(list_lines + 1).unwrap_or(u16::MAX)
 }
 
-/// Number of list rows above the footer at the current terminal height.
-pub fn page_rows(terminal_rows: u16) -> usize {
-    usize::from((terminal_rows / 3).max(3) - 1)
+/// How much of the list one window may show.
+#[derive(Clone, Copy)]
+struct Limits {
+    /// List rows above the footer, headings included.
+    lines: usize,
+    /// Rows that can be selected.
+    selectable: usize,
 }
 
-/// The run of rows to draw: at most [`MAX_SELECTABLE`] selectable rows and `max_lines` lines.
-/// It starts at the first row, unless the selection lies beyond it; then it ends at the
-/// selection and reaches back as far as the limits allow.
-fn window(rows: &[PaletteRow], selected: usize, max_lines: usize) -> Range<usize> {
+impl Limits {
+    /// The live region stays bounded: the list and its footer take at most half the terminal
+    /// for the bare list and a third for typed results, and never fewer than three rows.
+    fn of(state: &PaletteState, terminal_rows: u16) -> Self {
+        let (share, selectable) = if state.browsing() {
+            (terminal_rows / 2, BARE_SELECTABLE)
+        } else {
+            (terminal_rows / 3, MAX_SELECTABLE)
+        };
+        Self {
+            lines: usize::from(share.max(3) - 1),
+            selectable,
+        }
+    }
+}
+
+/// Number of list rows above the footer for this palette at the current terminal height.
+pub fn page_rows(state: &PaletteState, terminal_rows: u16) -> usize {
+    Limits::of(state, terminal_rows).lines
+}
+
+/// The run of rows to draw, within `limits`. It starts at the first row, unless the selection
+/// lies beyond it; then it ends at the selection and reaches back as far as the limits allow.
+fn window(rows: &[PaletteRow], selected: usize, limits: Limits) -> Range<usize> {
+    let max_lines = limits.lines;
     let mut selectable = 0;
     let mut end = 0;
     for row in rows.iter().take(max_lines) {
         if row.kind == RowKind::Command {
-            if selectable == MAX_SELECTABLE {
+            if selectable == limits.selectable {
                 break;
             }
             selectable += 1;
@@ -133,13 +182,36 @@ fn window(rows: &[PaletteRow], selected: usize, max_lines: usize) -> Range<usize
     selectable = usize::from(rows[selected].kind == RowKind::Command);
     while start > 0 && selected + 1 - start < max_lines {
         let is_command = rows[start - 1].kind == RowKind::Command;
-        if is_command && selectable == MAX_SELECTABLE {
+        if is_command && selectable == limits.selectable {
             break;
         }
         selectable += usize::from(is_command);
         start -= 1;
     }
     start..selected + 1
+}
+
+/// The heading a scrolled window of the bare list opens with, in place of its first row.
+///
+/// Rows of the bare list carry no source tag, so a window that starts inside a group would
+/// not say which group its rows belong to. `None` when the window already opens with a
+/// heading, when the first row is the only one of its group in view, and when the window is
+/// too short to give a line away.
+fn carried_heading(rows: &[PaletteRow], window: &Range<usize>) -> Option<PaletteRow> {
+    let first = rows.get(window.start)?;
+    let second = rows.get(window.start + 1)?;
+    if window.len() < 2 || first.kind != RowKind::Command || second.kind != RowKind::Command {
+        return None;
+    }
+    Some(PaletteRow {
+        kind: RowKind::Header,
+        name: first.group.clone()?,
+        description: String::new(),
+        source: None,
+        refused: false,
+        takes_argument: false,
+        group: None,
+    })
 }
 
 /// Size the visible command names to at most two fifths of the pane.
@@ -160,6 +232,7 @@ fn draw_row(
     row: &PaletteRow,
     name_column: usize,
     views: Option<&ViewStyles>,
+    bare: bool,
 ) {
     let style = |token, fallback| views.map_or(fallback, |v| v.inline(token, fallback));
     let width = usize::from(area.width);
@@ -179,7 +252,7 @@ fn draw_row(
             let text = fit(&clean(&row.name), text_width);
             buf.set_stringn(x, y, &text, text_width, style);
         }
-        RowKind::Command => draw_command(buf, area, y, row, name_column, views),
+        RowKind::Command => draw_command(buf, area, y, row, name_column, views, bare),
     }
 }
 
@@ -190,6 +263,7 @@ fn draw_command(
     row: &PaletteRow,
     name_column: usize,
     views: Option<&ViewStyles>,
+    bare: bool,
 ) {
     let width = usize::from(area.width);
     let name = fit(&clean(&row.name), name_column);
@@ -202,7 +276,7 @@ fn draw_command(
     );
 
     let tag = if area.width >= TAG_MIN_WIDTH {
-        tag_for(row, views)
+        tag_for(row, views, bare)
     } else {
         None
     };
@@ -227,12 +301,20 @@ fn draw_command(
     }
 }
 
-/// The tag text and style of a command row. An argument item has no source and no tag.
-fn tag_for<'a>(row: &'a PaletteRow, views: Option<&ViewStyles>) -> Option<(&'a str, Style)> {
+/// The tag text and style of a command row. An argument item has no source and no tag. In the
+/// bare list the group heading names the source, so only a refused row is tagged.
+fn tag_for<'a>(
+    row: &'a PaletteRow,
+    views: Option<&ViewStyles>,
+    bare: bool,
+) -> Option<(&'a str, Style)> {
     let dim = Style::new().add_modifier(Modifier::DIM);
     let style = |token| views.map_or(dim, |v| v.inline(token, dim));
     if row.refused {
         return Some((REFUSED_TAG, style(t::BADGE_DISABLED)));
+    }
+    if bare {
+        return None;
     }
     match row.source.as_ref()? {
         CommandSource::Talaria => Some((
