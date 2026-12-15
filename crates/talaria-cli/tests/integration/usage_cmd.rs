@@ -60,6 +60,13 @@ fn report(output: &Output) -> Value {
 /// One finished workflow run in `<home>/runs`, as the runner leaves it. `usage` is the usage
 /// of its one settled turn; `None` leaves the run without a settled turn.
 fn run_folder(home: &Path, id: &str, name: &str, started_at_ms: i64, usage: Option<Value>) {
+    let calls: Vec<Value> = usage.into_iter().collect();
+    run_folder_of_calls(home, id, name, started_at_ms, &calls);
+}
+
+/// A finished run with one agent call for each of `calls`: the usage of that call's one
+/// settled turn.
+fn run_folder_of_calls(home: &Path, id: &str, name: &str, started_at_ms: i64, calls: &[Value]) {
     let dir = home.join("runs").join(id);
     fs::create_dir_all(&dir).unwrap();
     let script = "b".repeat(64);
@@ -71,23 +78,24 @@ fn run_folder(home: &Path, id: &str, name: &str, started_at_ms: i64, usage: Opti
         "approval_policy": {}
     });
     fs::write(dir.join("manifest.json"), manifest.to_string()).unwrap();
-    let key = "a".repeat(32);
-    let mut records = vec![
-        json!({"t": "run_started", "run_id": id, "script_sha256": script}),
-        json!({"t": "call_intent", "key": key, "attempt": 0,
-            "call_id": {"digest": "1".repeat(64), "occurrence": 0}, "label": "review",
+    let mut records = vec![json!({"t": "run_started", "run_id": id, "script_sha256": script})];
+    // A run always intends its first call, settled or not.
+    for index in 0..calls.len().max(1) {
+        let key = format!("{:x}", index + 10).repeat(32);
+        records.push(json!({"t": "call_intent", "key": key, "attempt": 0,
+            "call_id": {"digest": "1".repeat(64), "occurrence": index}, "label": "review",
             "phase": null, "workflow_path": [],
             "launch": {"profile": "fixture", "model": "model", "toolsets": [], "skills": []},
-            "request_id": format!("wf:fixture:{key}")}),
-    ];
-    if let Some(usage) = usage {
-        records.push(
-            json!({"t": "turn_settled", "key": key, "attempt": 0, "turn": 0,
-            "admission_id": "admission-0", "outcome": "completed", "final_text": "ok",
-            "result_meta": {}, "usage": usage}),
-        );
-        records.push(json!({"t": "call_finished", "key": key, "attempt": 0,
-            "outcome": {"kind": "completed", "value": "ok"}, "turns": 1}));
+            "request_id": format!("wf:fixture:{key}")}));
+        if let Some(usage) = calls.get(index) {
+            records.push(
+                json!({"t": "turn_settled", "key": key, "attempt": 0, "turn": 0,
+                "admission_id": format!("admission-{index}"), "outcome": "completed",
+                "final_text": "ok", "result_meta": {}, "usage": usage}),
+            );
+            records.push(json!({"t": "call_finished", "key": key, "attempt": 0,
+                "outcome": {"kind": "completed", "value": "ok"}, "turns": 1}));
+        }
     }
     records.push(json!({"t": "run_finished", "outcome": "completed",
         "summary": {"completed": 0, "failed": 0, "skipped": 0, "parked": 0, "unfinished": 0}}));
@@ -280,7 +288,7 @@ fn text_and_json_report_the_account_the_totals_and_the_workflow_runs() {
         // The dashboard sent an actual cost of zero beside 4,650 tokens.
         "  Actual cost: not recorded\n",
         "Workflow runs on this machine, last 30 days\n",
-        "  2 runs, 2,000 tokens, estimated cost $0.42, 1 run without a recorded cost\n",
+        "  2 runs, 2,000 tokens\n  Estimated cost: $0.42\n  Actual cost: not recorded\n  1 run has usage with no recorded cost\n",
         "Do not add the two.\n",
     ] {
         assert!(
@@ -306,12 +314,12 @@ fn text_and_json_report_the_account_the_totals_and_the_workflow_runs() {
         "2026-12-14 3,000 400 1 not recorded not recorded"
     );
     assert!(
-        row("attempts").ends_with("attempts fixture completed 800 not recorded"),
+        row("attempts").ends_with("attempts fixture completed 800 not recorded not recorded"),
         "{}",
         row("attempts")
     );
     assert!(
-        row("review-branch").ends_with("review-branch fixture completed 1,200 $0.42"),
+        row("review-branch").ends_with("review-branch fixture completed 1,200 $0.42 not recorded"),
         "{}",
         row("review-branch")
     );
@@ -379,13 +387,19 @@ fn text_and_json_report_the_account_the_totals_and_the_workflow_runs() {
     assert_eq!(
         runs["totals"],
         json!({"runs": 2, "tokens": 2000, "cache_read_tokens": 0,
-            "estimated_cost_usd": 0.42, "runs_without_recorded_cost": 1})
+            "estimated_cost_usd": 0.42, "actual_cost_usd": null,
+            "runs_with_unrecorded_cost": 1})
     );
+    assert_eq!(runs["unreadable_runs"], 0);
     assert_eq!(runs["runs"][0]["run_id"], "00000000000000000000000003");
     assert_eq!(runs["runs"][0]["estimated_cost_usd"], json!(0.42));
+    assert_eq!(runs["runs"][0]["actual_cost_usd"], Value::Null);
+    assert_eq!(runs["runs"][0]["calls_without_recorded_cost"], 0);
     assert_eq!(runs["runs"][1]["name"], "attempts");
     assert_eq!(runs["runs"][1]["tokens"], 800);
     assert_eq!(runs["runs"][1]["estimated_cost_usd"], Value::Null);
+    assert_eq!(runs["runs"][1]["actual_cost_usd"], Value::Null);
+    assert_eq!(runs["runs"][1]["calls_without_recorded_cost"], 1);
     assert_eq!(runs["runs"].as_array().unwrap().len(), 2);
     // The body's unread key reaches neither form.
     assert!(!stdout(&json).contains(BODY_MARK) && !shown.contains(BODY_MARK));
@@ -396,7 +410,7 @@ fn text_and_json_report_the_account_the_totals_and_the_workflow_runs() {
     }
     assert_eq!(gateway.requests("usage.bars").len(), 2);
     for seen in gateway.requests("session.list") {
-        assert_eq!(seen.params, json!({"scope": "live", "limit": 1}));
+        assert_eq!(seen.params, json!({"scope": "live", "limit": 50}));
     }
     for seen in gateway.requests("session.account_usage") {
         assert_eq!(seen.params, json!({"session_id": LIVE_SESSION}));
@@ -550,7 +564,7 @@ fn a_profile_without_an_open_session_or_an_account_answer_still_reports() {
     assert_eq!(
         value["workflow_runs"]["totals"],
         json!({"runs": 0, "tokens": 0, "cache_read_tokens": 0, "estimated_cost_usd": 0.0,
-            "runs_without_recorded_cost": 0})
+            "actual_cost_usd": 0.0, "runs_with_unrecorded_cost": 0})
     );
     assert!(gateway.requests("session.account_usage").is_empty());
     assert!(gateway.requests("session.create").is_empty());
@@ -603,7 +617,7 @@ fn an_unreachable_gateway_still_reports_local_workflow_runs() {
     );
     for expected in [
         "Workflow runs on this machine, last 30 days\n",
-        "  2 runs, 2,000 tokens, estimated cost $0.42, 1 run without a recorded cost\n",
+        "  2 runs, 2,000 tokens\n  Estimated cost: $0.42\n  Actual cost: not recorded\n  1 run has usage with no recorded cost\n",
         "so only local workflow runs are shown.\n",
     ] {
         assert!(
@@ -989,4 +1003,312 @@ fn the_dashboard_reply_stays_out_of_the_flight_recording() {
             );
         }
     }
+}
+
+fn notes(value: &Value) -> Vec<String> {
+    value["notes"]
+        .as_array()
+        .expect("notes")
+        .iter()
+        .map(|note| note.as_str().expect("a note is text").to_owned())
+        .collect()
+}
+
+#[test]
+fn account_limits_are_asked_only_about_a_session_the_gateway_calls_live() {
+    let home = tempfile::tempdir().unwrap();
+    let gateway = StandaloneGateway::start(home.path());
+    let row = list_row(
+        LIVE_SESSION,
+        "Open work",
+        Some(1.0),
+        Some("model-a"),
+        3,
+        false,
+    );
+    gateway.set_list_rows("live", vec![row.clone()]);
+    let asked = || gateway.requests("session.account_usage").len();
+
+    // The gateway marks its reply live: that session is asked about.
+    gateway.push_method_result("session.account_usage", account());
+    let live = usage(home.path(), &["--profile", "fixture", "--json"]);
+    assert_eq!(live.status.code(), Some(0), "{}", stderr(&live));
+    assert_eq!(
+        report(&live)["gateway"]["account"]["session_id"],
+        LIVE_SESSION
+    );
+    assert_eq!(asked(), 1);
+    assert_eq!(gateway.requests("session.list")[0].params["scope"], "live");
+
+    // A reply marked stored, one marked something else and one that does not say: reading
+    // such a session would make the gateway restore it, so nothing is asked.
+    for reply in [
+        json!({"scope": "stored", "sessions": [row.clone()]}),
+        json!({"scope": "archived", "sessions": [row.clone()]}),
+        json!({"scope": null, "sessions": [row.clone()]}),
+        json!({"sessions": [row.clone()]}),
+    ] {
+        gateway.push_method_result("session.list", reply.clone());
+        let output = usage(home.path(), &["--profile", "fixture", "--json"]);
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "{reply}: {}",
+            stderr(&output)
+        );
+        assert_eq!(
+            asked(),
+            1,
+            "{reply}: a session the gateway did not call live was asked about"
+        );
+        let value = report(&output);
+        assert_eq!(value["gateway"]["available"], true, "{reply}");
+        assert_eq!(value["gateway"]["account"], Value::Null, "{reply}");
+        assert_eq!(value["gateway"]["plan"]["name"], "Plus", "{reply}");
+        assert!(
+            notes(&value).contains(
+                &"Provider plan limits could not be read (the gateway did not confirm which sessions are open)."
+                    .to_owned()
+            ),
+            "{reply}: {value}"
+        );
+    }
+    for method in ["session.create", "session.resume"] {
+        assert!(gateway.requests(method).is_empty(), "{method}");
+    }
+
+    // A session with a turn running cannot be retired between the two requests, so it is
+    // asked about before an idle one.
+    let busy = "local-0b0b0b0000000000000000000000000000000000000000000000000000000000";
+    gateway.set_list_rows(
+        "live",
+        vec![
+            row,
+            list_row(busy, "Busy work", Some(2.0), Some("model-a"), 1, true),
+        ],
+    );
+    gateway.push_method_result("session.account_usage", account());
+    let running = usage(home.path(), &["--profile", "fixture", "--json"]);
+    assert_eq!(running.status.code(), Some(0), "{}", stderr(&running));
+    assert_eq!(report(&running)["gateway"]["account"]["session_id"], busy);
+    assert_eq!(asked(), 2);
+}
+
+#[test]
+fn workflow_costs_keep_actual_and_estimated_apart() {
+    let home = tempfile::tempdir().unwrap();
+    run_folder_of_calls(
+        home.path(),
+        "00000000000000000000000007",
+        "two-kinds",
+        now_ms() - 60_000,
+        &[
+            json!({"total_tokens": 1000,
+                "session_cost": {"cost_status": "actual", "estimated_cost_usd": 1.25}}),
+            json!({"total_tokens": 500,
+                "session_cost": {"cost_status": "estimated", "estimated_cost_usd": 0.75}}),
+        ],
+    );
+    let json = usage(home.path(), &["--json"]);
+    assert_eq!(json.status.code(), Some(0), "{}", stderr(&json));
+    let value = report(&json);
+    let run = &value["workflow_runs"]["runs"][0];
+    let totals = &value["workflow_runs"]["totals"];
+    for part in [run, totals] {
+        assert_eq!(part["estimated_cost_usd"], 0.75, "{part}");
+        assert_eq!(part["actual_cost_usd"], 1.25, "{part}");
+    }
+    assert_eq!(run["tokens"], 1500);
+    assert_eq!(run["calls_without_recorded_cost"], 0);
+    assert_eq!(totals["runs_with_unrecorded_cost"], 0);
+    // The two are in no key and on no line as one amount.
+    let encoded = stdout(&json);
+    assert!(!encoded.contains(":2.0"), "{encoded}");
+    let text = usage(home.path(), &[]);
+    assert_eq!(text.status.code(), Some(0), "{}", stderr(&text));
+    let shown = stdout(&text);
+    assert!(shown.contains("  Estimated cost: $0.75\n"), "{shown}");
+    assert!(shown.contains("  Actual cost: $1.25\n"), "{shown}");
+    assert!(!shown.contains("$2.00"), "{shown}");
+}
+
+#[test]
+fn usage_without_a_recorded_cost_never_reads_as_zero() {
+    // A run that used nothing and cost nothing, beside one that spent tokens at no known cost.
+    let home = tempfile::tempdir().unwrap();
+    run_folder(
+        home.path(),
+        "00000000000000000000000005",
+        "nothing-used",
+        now_ms() - 120_000,
+        Some(json!({"total_tokens": 0,
+            "session_cost": {"cost_status": "estimated", "estimated_cost_usd": 0.0}})),
+    );
+    run_folder(
+        home.path(),
+        "00000000000000000000000006",
+        "unknown-cost",
+        now_ms() - 60_000,
+        Some(json!({"total_tokens": 900, "session_cost": {"cost_status": "unknown"}})),
+    );
+    let json = usage(home.path(), &["--json"]);
+    assert_eq!(json.status.code(), Some(0), "{}", stderr(&json));
+    let value = report(&json);
+    let totals = &value["workflow_runs"]["totals"];
+    assert_eq!(totals["tokens"], 900);
+    assert_eq!(totals["estimated_cost_usd"], Value::Null, "{totals}");
+    assert_eq!(totals["actual_cost_usd"], Value::Null, "{totals}");
+    assert_eq!(totals["runs_with_unrecorded_cost"], 1, "{totals}");
+    let unknown = &value["workflow_runs"]["runs"][0];
+    assert_eq!(unknown["name"], "unknown-cost");
+    assert_eq!(unknown["estimated_cost_usd"], Value::Null, "{unknown}");
+    assert_eq!(unknown["actual_cost_usd"], Value::Null, "{unknown}");
+    assert_eq!(unknown["calls_without_recorded_cost"], 1, "{unknown}");
+    let text = usage(home.path(), &[]);
+    let shown = stdout(&text);
+    assert!(
+        shown.contains("  Estimated cost: not recorded\n"),
+        "{shown}"
+    );
+    assert!(shown.contains("  Actual cost: not recorded\n"), "{shown}");
+    let totals_lines = shown
+        .split_once("Workflow runs on this machine")
+        .expect("the runs section")
+        .1
+        .split_once("STARTED")
+        .expect("the run table")
+        .0;
+    assert!(!totals_lines.contains("$0.00"), "{shown}");
+}
+
+#[test]
+fn a_run_of_cache_reads_alone_has_no_recorded_cost() {
+    // The run's only tokens were cache reads, which its token count leaves out, at a cost
+    // of zero.
+    let cached = tempfile::tempdir().unwrap();
+    run_folder(
+        cached.path(),
+        "00000000000000000000000008",
+        "cache-only",
+        now_ms() - 60_000,
+        Some(
+            json!({"total_tokens": 400, "session_cache_read_tokens": 400,
+            "session_cost": {"cost_status": "estimated", "estimated_cost_usd": 0.0}}),
+        ),
+    );
+    let json = usage(cached.path(), &["--json"]);
+    assert_eq!(json.status.code(), Some(0), "{}", stderr(&json));
+    let value = report(&json);
+    let run = &value["workflow_runs"]["runs"][0];
+    assert_eq!(
+        (&run["tokens"], &run["cache_read_tokens"]),
+        (&json!(0), &json!(400))
+    );
+    for part in [run, &value["workflow_runs"]["totals"]] {
+        assert_eq!(part["estimated_cost_usd"], Value::Null, "{part}");
+        assert_eq!(part["actual_cost_usd"], Value::Null, "{part}");
+    }
+    assert!(!stdout(&json).contains("_usd\":0.0"), "{}", stdout(&json));
+    let shown = stdout(&usage(cached.path(), &[]));
+    assert!(!shown.contains("$0.00"), "{shown}");
+    assert!(shown.contains("not recorded"), "{shown}");
+}
+
+#[test]
+fn a_run_that_cannot_be_read_is_reported_and_never_counted_as_an_empty_window() {
+    let home = tempfile::tempdir().unwrap();
+    // A run of this window whose manifest is whole and whose journal is not.
+    let broken = "00000000000000000000000004";
+    run_folder(
+        home.path(),
+        broken,
+        "broken-journal",
+        now_ms() - 60_000,
+        Some(json!({"total_tokens": 700,
+            "session_cost": {"cost_status": "estimated", "estimated_cost_usd": 0.5}})),
+    );
+    let journal = home.path().join("runs").join(broken).join("journal.jsonl");
+    let whole = fs::read_to_string(&journal).unwrap();
+    let mut lines: Vec<&str> = whole.lines().collect();
+    lines[1] = "{\"t\": \"call_intent\", this line is not JSON";
+    fs::write(&journal, format!("{}\n", lines.join("\n"))).unwrap();
+
+    // No gateway and no readable run: nothing was read, so the command fails.
+    let json = usage(home.path(), &["--json"]);
+    assert_eq!(json.status.code(), Some(1), "{}", stdout(&json));
+    assert_eq!(
+        stderr(&json),
+        "talaria usage: neither the gateway nor the local workflow runs could be read.\n"
+    );
+    let value = report(&json);
+    assert_eq!(value["workflow_runs"]["available"], false);
+    assert_eq!(value["workflow_runs"]["unreadable_runs"], 1);
+    assert_eq!(value["workflow_runs"]["totals"]["runs"], 0);
+    for key in ["estimated_cost_usd", "actual_cost_usd"] {
+        assert_eq!(value["workflow_runs"]["totals"][key], Value::Null, "{key}");
+    }
+    assert!(
+        notes(&value).contains(
+            &"The 1 workflow run folder changed in this window could not be read, so no workflow totals are shown."
+                .to_owned()
+        ),
+        "{value}"
+    );
+    let text = usage(home.path(), &[]);
+    assert_eq!(text.status.code(), Some(1), "{}", stdout(&text));
+    let shown = stdout(&text);
+    assert!(!shown.contains("$0.00"), "{shown}");
+    assert!(
+        shown.contains("Workflow runs on this machine, last 30 days\n  not read\n"),
+        "{shown}"
+    );
+
+    // Beside a run that can be read, the broken one is named as missing from the totals.
+    run_folder(
+        home.path(),
+        "00000000000000000000000003",
+        "whole",
+        now_ms() - 30_000,
+        Some(json!({"total_tokens": 1200,
+            "session_cost": {"cost_status": "estimated", "estimated_cost_usd": 0.42}})),
+    );
+    let json = usage(home.path(), &["--json"]);
+    assert_eq!(json.status.code(), Some(0), "{}", stderr(&json));
+    let value = report(&json);
+    assert_eq!(value["workflow_runs"]["available"], true);
+    assert_eq!(value["workflow_runs"]["unreadable_runs"], 1);
+    assert_eq!(value["workflow_runs"]["totals"]["runs"], 1);
+    assert_eq!(value["workflow_runs"]["totals"]["estimated_cost_usd"], 0.42);
+    assert!(
+        notes(&value).contains(
+            &"1 workflow run folder changed in this window could not be read and is in no total."
+                .to_owned()
+        ),
+        "{value}"
+    );
+    let shown = stdout(&usage(home.path(), &[]));
+    assert!(
+        shown.contains("  1 run folder could not be read and is in no total\n"),
+        "{shown}"
+    );
+
+    // A broken run from before the window is not this window's business.
+    let old = tempfile::tempdir().unwrap();
+    run_folder(
+        old.path(),
+        broken,
+        "old-broken",
+        now_ms() - 40 * DAY_MS,
+        None,
+    );
+    fs::write(
+        old.path().join("runs").join(broken).join("journal.jsonl"),
+        "{\"v\":1,\"seq\":1,\"at_ms\":0,\"t\":\"run_started\"}\nnot JSON\n{}\n",
+    )
+    .unwrap();
+    let json = usage(old.path(), &["--json"]);
+    assert_eq!(json.status.code(), Some(0), "{}", stderr(&json));
+    let value = report(&json);
+    assert_eq!(value["workflow_runs"]["available"], true);
+    assert_eq!(value["workflow_runs"]["unreadable_runs"], 0);
 }

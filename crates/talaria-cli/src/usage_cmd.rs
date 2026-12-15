@@ -19,8 +19,8 @@ use hermes_client::{
 };
 use hermes_contract::methods::canonical::session_account_usage;
 use hermes_contract::methods::legacy::usage_bars;
-use hermes_contract::schemas::{ProfileParams, SessionAccountUsageParams, UsageModel};
-use serde_json::json;
+use hermes_contract::schemas::{ProfileParams, Scope, SessionAccountUsageParams, UsageModel};
+use serde_json::{Value, json};
 use talaria_app::config::HermesConfig;
 use talaria_app::connection::ConnectionService;
 use talaria_app::launch::{Launch, StartMode};
@@ -29,7 +29,8 @@ use talaria_core::usage_report::{
     AccountRead, AnalyticsRead, Block, GatewayFacts, GatewayRead, Inputs, RunInput, RunsRead,
     Target, UsageReport, build, parse_days, to_json, to_text, window_start_ms,
 };
-use talaria_workflow::runner::{RunSummary, discover_runs_since, runs_dir};
+use talaria_workflow::runner::runs::{RunSpend, discover_spend_since};
+use talaria_workflow::runner::runs_dir;
 use unicode_width::UnicodeWidthStr;
 
 /// How long one gateway method may take.
@@ -40,6 +41,10 @@ const DASHBOARD_TIMEOUT: Duration = Duration::from_secs(10);
 const DASHBOARD_MAX_BODY: usize = 2 * 1024 * 1024;
 /// How long reaching the gateway and reading from it may take in all.
 const GATEWAY_TIMEOUT: Duration = Duration::from_secs(60);
+/// How many open sessions the gateway is asked to list, to choose one from.
+const LIVE_ROWS: u32 = 50;
+/// Why no session was asked about when the gateway's list did not say it was the live one.
+const LIVE_UNCONFIRMED: &str = "the gateway did not confirm which sessions are open";
 
 /// Options for the spend report.
 #[derive(Clone, Debug, PartialEq, Eq, Parser)]
@@ -211,33 +216,39 @@ fn now_ms() -> i64 {
 }
 
 /// The workflow runs that started in the window. A folder that does not exist holds no runs;
-/// one that cannot be listed is reported as not read, never as empty.
+/// one that cannot be listed is reported as not read, never as empty. A run folder of the
+/// window that cannot be read is counted, because its spend is missing from every total.
 pub fn read_runs(dir: &Path, days: u16, now_ms: i64) -> RunsRead {
     match std::fs::read_dir(dir) {
         Ok(_) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return RunsRead::Read(Vec::new());
+            return RunsRead::Read {
+                runs: Vec::new(),
+                unreadable: 0,
+            };
         }
         Err(_) => return RunsRead::Unreadable,
     }
-    RunsRead::Read(
-        discover_runs_since(dir, window_start_ms(now_ms, days))
-            .into_iter()
-            .map(run_input)
-            .collect(),
-    )
+    let window = discover_spend_since(dir, window_start_ms(now_ms, days));
+    RunsRead::Read {
+        unreadable: window.unreadable.len(),
+        runs: window.runs.into_iter().map(run_input).collect(),
+    }
 }
 
-fn run_input(run: RunSummary) -> RunInput {
+/// The run's actual and estimated amounts stay the two figures its journal keeps apart.
+fn run_input(run: RunSpend) -> RunInput {
     RunInput {
-        run_id: run.run_id,
-        name: run.name,
-        profile: run.profile,
-        started_at_ms: run.started_at_ms,
-        status: run.status.as_str().to_owned(),
-        tokens: run.tokens_spent,
-        cache_read_tokens: run.cache_read_tokens,
-        estimated_usd: run.money_spent_usd,
+        run_id: run.summary.run_id,
+        name: run.summary.name,
+        profile: run.summary.profile,
+        started_at_ms: run.summary.started_at_ms,
+        status: run.summary.status.as_str().to_owned(),
+        tokens: run.summary.tokens_spent,
+        cache_read_tokens: run.summary.cache_read_tokens,
+        estimated_usd: run.cost.estimated_usd,
+        actual_usd: run.cost.actual_usd,
+        unrecorded_calls: run.cost.unrecorded_calls,
     }
 }
 
@@ -378,26 +389,56 @@ async fn read_plan(client: &Client) -> Option<UsageModel> {
         .ok()
 }
 
-/// The limits of the provider an open session runs on. Only an open session is asked about:
-/// reading a stored one makes the gateway restore it, and a report must not do that.
+/// The session to ask about, from the gateway's answer to a request for its live sessions.
+///
+/// The answer has to say that it is the live list. One marked stored, marked anything else or
+/// not marked at all names sessions that may not be open, so it gives an error and nothing is
+/// asked. Among live sessions, one with a turn running comes first: the gateway does not
+/// retire a session while it works.
+fn open_session(reply: &Value) -> Result<Option<String>, &'static str> {
+    let scope = serde_json::from_value::<Scope>(reply["scope"].clone());
+    let (Ok(Scope::Live), Some(rows)) = (scope, reply["sessions"].as_array()) else {
+        return Err(LIVE_UNCONFIRMED);
+    };
+    let id = |row: &Value| {
+        row["session_id"]
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned)
+    };
+    Ok(rows
+        .iter()
+        .filter(|row| row["running"] == true)
+        .find_map(id)
+        .or_else(|| rows.iter().find_map(id)))
+}
+
+/// The limits of the provider an open session runs on.
+///
+/// `session.account_usage` resolves its session, and resolving one that is not live makes the
+/// gateway restore it. The contract has no account read that cannot restore, so only a
+/// session the gateway itself lists as live is asked about, and with none the report says so.
+///
+/// One gap stays, and only the gateway can close it: an idle session can be retired between
+/// the list and the question, and the gateway would then restore it to answer.
 async fn read_account(client: &Client) -> AccountRead {
     let listed = client
         .call_raw(
             "session.list",
-            json!({"scope": "live", "limit": 1}),
+            json!({"scope": "live", "limit": LIVE_ROWS}),
             call_options(),
         )
         .await;
-    let session_id = match listed {
-        Ok(reply) => reply["sessions"].as_array().and_then(|rows| {
-            rows.iter()
-                .find_map(|row| row["session_id"].as_str())
-                .filter(|id| !id.is_empty())
-                .map(str::to_owned)
-        }),
+    let session_id = match listed.as_ref().map(open_session) {
+        Ok(Ok(session_id)) => session_id,
+        Ok(Err(reason)) => {
+            return AccountRead::Failed {
+                reason: reason.to_owned(),
+            };
+        }
         Err(error) => {
             return AccountRead::Failed {
-                reason: call_reason(&error).to_owned(),
+                reason: call_reason(error).to_owned(),
             };
         }
     };
@@ -669,11 +710,20 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         assert_eq!(
             read_runs(&home.path().join("absent"), 30, 0),
-            RunsRead::Read(Vec::new())
+            RunsRead::Read {
+                runs: Vec::new(),
+                unreadable: 0,
+            }
         );
         let empty = home.path().join("runs");
         std::fs::create_dir(&empty).unwrap();
-        assert_eq!(read_runs(&empty, 30, 0), RunsRead::Read(Vec::new()));
+        assert_eq!(
+            read_runs(&empty, 30, 0),
+            RunsRead::Read {
+                runs: Vec::new(),
+                unreadable: 0,
+            }
+        );
         assert!(!home.path().join("absent").exists());
         let file = home.path().join("file");
         std::fs::write(&file, "x").unwrap();
@@ -730,6 +780,53 @@ mod tests {
     }
 
     #[test]
+    fn only_a_reply_marked_live_names_a_session_to_ask_about() {
+        let row = |id: &str, running: bool| json!({"session_id": id, "running": running});
+        let rows = json!([
+            row("idle-1", false),
+            row("busy-1", true),
+            row("busy-2", true)
+        ]);
+        // A running session first, since the gateway does not retire one.
+        assert_eq!(
+            open_session(&json!({"scope": "live", "sessions": rows})),
+            Ok(Some("busy-1".to_owned()))
+        );
+        assert_eq!(
+            open_session(&json!({"scope": "live", "sessions": [row("idle-1", false)]})),
+            Ok(Some("idle-1".to_owned()))
+        );
+        // Rows without a usable identifier are passed over; no row is no session.
+        assert_eq!(
+            open_session(&json!({"scope": "live", "sessions": [
+                {"running": true}, {"session_id": "", "running": true}, {"session_id": 7},
+                row("idle-2", false)
+            ]})),
+            Ok(Some("idle-2".to_owned()))
+        );
+        assert_eq!(
+            open_session(&json!({"scope": "live", "sessions": []})),
+            Ok(None)
+        );
+        // Stored, any other mark, no mark, and no list: nothing is asked.
+        for reply in [
+            json!({"scope": "stored", "sessions": rows}),
+            json!({"scope": "LIVE", "sessions": rows}),
+            json!({"scope": "all", "sessions": rows}),
+            json!({"scope": null, "sessions": rows}),
+            json!({"scope": true, "sessions": rows}),
+            json!({"scope": ["live"], "sessions": rows}),
+            json!({"sessions": rows}),
+            json!({"scope": "live"}),
+            json!({"scope": "live", "sessions": {"session_id": "idle-1"}}),
+            json!(null),
+            json!([]),
+        ] {
+            assert_eq!(open_session(&reply), Err(LIVE_UNCONFIRMED), "{reply}");
+        }
+    }
+
+    #[test]
     fn tables_are_laid_out_in_columns_and_hidden_characters_are_shown() {
         let rows = vec![
             vec!["MODEL".to_owned(), "INPUT".to_owned(), "ACTUAL".to_owned()],
@@ -753,7 +850,10 @@ mod tests {
             gateway: GatewayRead::Unavailable {
                 reason: "offline".into(),
             },
-            runs: RunsRead::Read(Vec::new()),
+            runs: RunsRead::Read {
+                runs: Vec::new(),
+                unreadable: 0,
+            },
         });
         let text = render_text(&report);
         assert!(

@@ -80,12 +80,14 @@ contracted methods and never creates, resumes or changes a session.
   },
   "workflow_runs": {
     "available": true,
+    "unreadable_runs": 0,
     "totals": {
       "runs": 2,
       "tokens": 2000,
       "cache_read_tokens": 0,
       "estimated_cost_usd": 0.42,
-      "runs_without_recorded_cost": 1
+      "actual_cost_usd": null,
+      "runs_with_unrecorded_cost": 1
     },
     "runs": [
       {
@@ -96,7 +98,9 @@ contracted methods and never creates, resumes or changes a session.
         "status": "completed",
         "tokens": 1200,
         "cache_read_tokens": 0,
-        "estimated_cost_usd": 0.42
+        "estimated_cost_usd": 0.42,
+        "actual_cost_usd": null,
+        "calls_without_recorded_cost": 0
       }
     ],
     "runs_omitted": 0
@@ -117,17 +121,24 @@ Two rules hold for every key that ends in `_cost_usd`.
 
 - **A cost that was not recorded is `null`, never zero.** The gateway's
   dashboard reports a cost nobody recorded as `0`. When tokens were spent, the
-  report turns that zero into `null`. A zero stands only where no tokens were
-  spent. The text form prints `not recorded` for the same amounts. A model that
-  is free or covered by a plan reads the same way, because the dashboard gives
-  no way to tell the two apart.
+  report turns that zero into `null`. A zero stands only where nothing was
+  used. For a workflow run, cache reads count as use, and so does a run whose
+  tokens are unknown. The rule holds for sums as well: a total over runs that
+  used tokens is `null` unless some run recorded an amount. The text form
+  prints `not recorded` for the same amounts. A model that is free or covered
+  by a plan reads the same way, because nothing reported tells the two apart.
 - **An estimated cost and an actual cost are never added.** They stay in
   separate keys at every level. No key holds a combined amount, and Talaria
   holds no price table to fill a gap with.
 
-`workflow_runs` has only `estimated_cost_usd`. A run's journal keeps the
-session cost the gateway reported for each turn, and the gateway may have
-estimated it, so the figure is never called actual.
+A workflow run's journal keeps, for each settled turn, the running amount of
+the turn's session and what the gateway called it: actual, estimated or
+included in a plan. A call whose turns were all called actual counts its last
+amount in `actual_cost_usd`. A call whose turns were all called estimated
+counts it in `estimated_cost_usd`. Every other call is in neither amount and is
+counted in `calls_without_recorded_cost`: the gateway reported no amount for a
+turn, a plan covered every turn, or it called the one session's amount actual
+on one turn and estimated on another.
 
 Workflow agents run as gateway sessions. The gateway totals can therefore
 already include the workflow runs. The two are different views of the spend
@@ -148,7 +159,7 @@ Each of the three parts can be null on its own while the gateway is available.
 | Key | Source | Null when |
 | --- | --- | --- |
 | `plan` | The `usage.bars` method. | The gateway refused the request or did not answer it. |
-| `account` | The `session.account_usage` method, asked about one open session. | The profile has no open session, or the gateway refused the request. |
+| `account` | The `session.account_usage` method, asked about one open session. | The profile has no open session, the gateway did not confirm which sessions are open, or it refused the request. |
 | `analytics` | The dashboard's `GET /api/analytics/usage` route. | The gateway is remote, the route does not exist, or the read failed. |
 
 `plan.available` is false when the profile has no plan to report; `name`,
@@ -158,10 +169,21 @@ is `plan` or `topup`, and `percent_used` is an integer or null.
 
 `account.lines` and `account.nous_lines` are the limit lines of the provider
 that `account.session_id` runs on. Only an open session is asked about, because
-reading a stored one would make the gateway restore it. `account.balance` is
-null, or an object with `available`, `status`, `plan_name`, `renews`,
-`subscription_remaining_usd`, `topup_remaining_usd`, `total_spendable_usd` and
-`bars`. Each of its bars has `kind`, `remaining_usd` and `total_usd`.
+reading a stored one would make the gateway restore it. The gateway is asked
+for its live sessions, and its answer has to say that it lists live ones. An
+answer marked stored, marked anything else or not marked at all leaves
+`account` null. Among live sessions, one with a turn running is asked about
+first, because the gateway does not retire a session while it works.
+
+One gap stays that only the gateway can close. The gateway retires an idle
+session when nothing holds it open. If that happens between the list and the
+question, the gateway restores the session to answer. Hermes has no account
+read that cannot restore.
+
+`account.balance` is null, or an object with `available`, `status`,
+`plan_name`, `renews`, `subscription_remaining_usd`, `topup_remaining_usd`,
+`total_spendable_usd` and `bars`. Each of its bars has `kind`, `remaining_usd`
+and `total_usd`.
 
 `analytics` is read only from a local gateway, with a single-use ticket for the
 profile. A remote gateway's dashboard is never asked. The route is not part of
@@ -174,18 +196,29 @@ first 200 rows the gateway sent and `daily` the last 366; `models_omitted` and
 ## Workflow runs
 
 `workflow_runs` comes from the run folders on this machine, for every profile,
-and needs no gateway. `available` is false only when the runs folder exists and
-cannot be listed. A folder that does not exist holds no runs.
+and needs no gateway. A folder that does not exist holds no runs.
 
-`totals` covers every run that started in the window. `runs` lists them newest
-first, at most 500; `runs_omitted` counts the rest. A run's `status` is one of
-`running`, `starting`, `parked`, `completed`, `completed_with_failures`,
-`budget_exhausted`, `failed`, `aborted`, `interrupted` or `unreadable`.
-`tokens` and `cache_read_tokens` are null when no turn of the run reported
-tokens.
-`runs_without_recorded_cost` counts the runs whose `estimated_cost_usd` is
-null. `totals.estimated_cost_usd` adds only the runs that recorded a cost, so
-read the two together. It is null when runs exist and none recorded a cost.
+`unreadable_runs` counts the run folders changed in the window whose manifest
+or journal could not be read. They are in no total and not in `runs`, and
+`notes` says so. A folder whose manifest still shows a start before the window
+is not counted.
+
+`available` is false in two cases: the runs folder exists and cannot be listed,
+or run folders changed in the window and not one of them could be read. The
+second case is not an empty window, so `totals` then holds no amounts. With no
+gateway either, the command exits 1.
+
+`totals` covers every readable run that started in the window. `runs` lists
+them newest first, at most 500; `runs_omitted` counts the rest. A run's
+`status` is one of `running`, `starting`, `parked`, `completed`,
+`completed_with_failures`, `budget_exhausted`, `failed`, `aborted` or
+`interrupted`. `tokens` leaves cache reads out; `cache_read_tokens` holds them.
+Both are null when no turn of the run reported tokens.
+
+`totals.estimated_cost_usd` and `totals.actual_cost_usd` each add the runs'
+amounts of that kind. `runs_with_unrecorded_cost` counts the runs that used
+tokens and have a call in neither amount, or no amount at all. Read the three
+together: an amount beside a count above zero is a part of the spend.
 
 ## Text from outside
 

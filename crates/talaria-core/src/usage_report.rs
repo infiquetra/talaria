@@ -153,8 +153,14 @@ pub enum AnalyticsRead {
 /// The local workflow runs of the window.
 #[derive(Clone, Debug, PartialEq)]
 pub enum RunsRead {
+    /// The runs folder could not be listed.
     Unreadable,
-    Read(Vec<RunInput>),
+    Read {
+        /// The runs that could be read.
+        runs: Vec<RunInput>,
+        /// Run folders changed in the window whose manifest or journal could not be read.
+        unreadable: usize,
+    },
 }
 
 /// One workflow run as its journal summarizes it.
@@ -165,12 +171,15 @@ pub struct RunInput {
     pub profile: String,
     pub started_at_ms: i64,
     pub status: String,
+    /// The tokens the run spent, cache reads left out. `None` when no turn reported tokens.
     pub tokens: Option<u64>,
     pub cache_read_tokens: Option<u64>,
-    /// The sum of the estimated session costs the gateway reported for the run's turns, as
-    /// the run's journal holds them. The journal does not keep an actual cost apart, so this
-    /// figure is only ever reported as an estimate.
+    /// The amounts the gateway reported as estimated for the run's calls, added up.
     pub estimated_usd: Option<f64>,
+    /// The amounts the gateway reported as actual for the run's calls, added up.
+    pub actual_usd: Option<f64>,
+    /// Calls with a settled turn whose cost is in neither amount.
+    pub unrecorded_calls: u32,
 }
 
 /// The finished report. Every string in it is safe to print.
@@ -288,7 +297,11 @@ pub struct DaySpend {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct RunsReport {
+    /// False when the runs folder could not be listed, and when run folders changed in the
+    /// window and not one of them could be read.
     pub available: bool,
+    /// Run folders changed in the window that could not be read. They are in no total.
+    pub unreadable: usize,
     pub totals: RunTotals,
     /// Newest first, at most 500.
     pub runs: Vec<RunRow>,
@@ -301,10 +314,12 @@ pub struct RunTotals {
     pub runs: usize,
     pub tokens: u64,
     pub cache_read_tokens: u64,
-    /// The sum over the runs whose journal holds a cost. It is an estimate: see [`RunInput`].
+    /// The estimated amounts of the runs, added up. Never added to `actual`.
     pub estimated: Cost,
-    /// Runs that spent tokens, or whose tokens are unknown, and recorded no cost.
-    pub cost_not_recorded: usize,
+    /// The actual amounts of the runs, added up. Never added to `estimated`.
+    pub actual: Cost,
+    /// Runs with usage some of whose cost is in neither amount.
+    pub unrecorded_cost_runs: usize,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -317,6 +332,9 @@ pub struct RunRow {
     pub tokens: Option<u64>,
     pub cache_read_tokens: Option<u64>,
     pub estimated: Cost,
+    pub actual: Cost,
+    /// Calls with a settled turn whose cost is in neither amount.
+    pub unrecorded_calls: u32,
 }
 
 /// A number field that may be null, missing or of another type.
@@ -614,20 +632,35 @@ fn analytics(reply: &Value) -> Option<Analytics> {
     })
 }
 
+/// What a run's amount means beside its usage. A positive amount is a price. Nothing, or
+/// zero, is a price only when nothing was used.
+fn run_cost(used: bool, amount: Option<f64>) -> Cost {
+    Cost::recorded(u64::from(used), Some(amount.unwrap_or(0.0)))
+}
+
 fn runs(read: &RunsRead) -> RunsReport {
-    let RunsRead::Read(inputs) = read else {
-        return RunsReport {
-            available: false,
-            totals: RunTotals {
-                runs: 0,
-                tokens: 0,
-                cache_read_tokens: 0,
-                estimated: Cost::NotRecorded,
-                cost_not_recorded: 0,
-            },
-            runs: Vec::new(),
-            omitted: 0,
-        };
+    let not_read = |unreadable| RunsReport {
+        available: false,
+        unreadable,
+        totals: RunTotals {
+            runs: 0,
+            tokens: 0,
+            cache_read_tokens: 0,
+            estimated: Cost::NotRecorded,
+            actual: Cost::NotRecorded,
+            unrecorded_cost_runs: 0,
+        },
+        runs: Vec::new(),
+        omitted: 0,
+    };
+    let (inputs, unreadable) = match read {
+        RunsRead::Unreadable => return not_read(0),
+        // Run folders changed in the window and not one could be read. That is not an empty
+        // window, so it gets no totals.
+        RunsRead::Read { runs, unreadable } if runs.is_empty() && *unreadable > 0 => {
+            return not_read(*unreadable);
+        }
+        RunsRead::Read { runs, unreadable } => (runs, *unreadable),
     };
     let mut sorted: Vec<&RunInput> = inputs.iter().collect();
     sorted.sort_by(|left, right| {
@@ -641,23 +674,35 @@ fn runs(read: &RunsRead) -> RunsReport {
         tokens: 0,
         cache_read_tokens: 0,
         estimated: Cost::NotRecorded,
-        cost_not_recorded: 0,
+        actual: Cost::NotRecorded,
+        unrecorded_cost_runs: 0,
     };
-    let mut sum = None;
+    let mut any_used = false;
+    let mut estimated_sum = None;
+    let mut actual_sum = None;
+    let add = |sum: &mut Option<f64>, cost: Cost| {
+        if let Cost::Usd(amount) = cost {
+            *sum = Some(sum.unwrap_or(0.0) + amount);
+        }
+    };
     let mut rows = Vec::new();
     for run in &sorted {
-        // A run whose tokens are unknown may have spent some, so its zero is not a price.
-        let cost = match run.tokens {
-            Some(tokens) => Cost::recorded(tokens, run.estimated_usd),
-            None => Cost::recorded(1, run.estimated_usd),
-        };
+        // Cache reads are usage the token count leaves out, and a run whose tokens are unknown
+        // may have spent some. Beside either, a zero is not a price.
+        let used = run.tokens.is_none_or(|tokens| tokens > 0)
+            || run.cache_read_tokens.is_some_and(|tokens| tokens > 0);
+        let estimated = run_cost(used, run.estimated_usd);
+        let actual = run_cost(used, run.actual_usd);
+        any_used |= used;
+        add(&mut estimated_sum, estimated);
+        add(&mut actual_sum, actual);
         totals.tokens = totals.tokens.saturating_add(run.tokens.unwrap_or(0));
         totals.cache_read_tokens = totals
             .cache_read_tokens
             .saturating_add(run.cache_read_tokens.unwrap_or(0));
-        match cost {
-            Cost::Usd(amount) => sum = Some(sum.unwrap_or(0.0) + amount),
-            Cost::NotRecorded => totals.cost_not_recorded += 1,
+        let nothing_recorded = estimated == Cost::NotRecorded && actual == Cost::NotRecorded;
+        if used && (run.unrecorded_calls > 0 || nothing_recorded) {
+            totals.unrecorded_cost_runs += 1;
         }
         if rows.len() < MAX_RUNS {
             rows.push(RunRow {
@@ -668,18 +713,19 @@ fn runs(read: &RunsRead) -> RunsReport {
                 status: clean(&run.status, NAME_CHARS),
                 tokens: run.tokens,
                 cache_read_tokens: run.cache_read_tokens,
-                estimated: cost,
+                estimated,
+                actual,
+                unrecorded_calls: run.unrecorded_calls,
             });
         }
     }
-    totals.estimated = match sum {
-        Some(amount) => Cost::Usd(amount),
-        // No run at all spent nothing; runs without a recorded cost have no known sum.
-        None if sorted.is_empty() => Cost::Usd(0.0),
-        None => Cost::NotRecorded,
-    };
+    // The same rule as for one run: a sum of nothing beside usage is not a price, whatever
+    // runs that used nothing added to it.
+    totals.estimated = run_cost(any_used, estimated_sum);
+    totals.actual = run_cost(any_used, actual_sum);
     RunsReport {
         available: true,
+        unreadable,
         totals,
         omitted: sorted.len() - rows.len(),
         runs: rows,
@@ -780,8 +826,21 @@ pub fn build(inputs: &Inputs) -> UsageReport {
         }
     };
     let runs = runs(&inputs.runs);
-    if !runs.available {
-        notes.push("The local workflow runs could not be read.".to_owned());
+    let folders = plural(
+        runs.unreadable,
+        "workflow run folder",
+        "workflow run folders",
+    );
+    match (runs.available, runs.unreadable) {
+        (false, 0) => notes.push("The local workflow runs could not be read.".to_owned()),
+        (false, _) => notes.push(format!(
+            "The {folders} changed in this window could not be read, so no workflow totals are shown."
+        )),
+        (true, 0) => {}
+        (true, count) => notes.push(format!(
+            "{folders} changed in this window could not be read and {} in no total.",
+            if count == 1 { "is" } else { "are" }
+        )),
     }
     if gateway.analytics.is_some() && runs.totals.runs > 0 {
         notes.push(
@@ -899,12 +958,14 @@ pub fn to_json(report: &UsageReport) -> Value {
         },
         "workflow_runs": {
             "available": report.runs.available,
+            "unreadable_runs": report.runs.unreadable,
             "totals": {
                 "runs": totals.runs,
                 "tokens": totals.tokens,
                 "cache_read_tokens": totals.cache_read_tokens,
                 "estimated_cost_usd": cost_json(totals.estimated),
-                "runs_without_recorded_cost": totals.cost_not_recorded,
+                "actual_cost_usd": cost_json(totals.actual),
+                "runs_with_unrecorded_cost": totals.unrecorded_cost_runs,
             },
             "runs": report.runs.runs.iter().map(|run| json!({
                 "run_id": run.run_id,
@@ -915,6 +976,8 @@ pub fn to_json(report: &UsageReport) -> Value {
                 "tokens": run.tokens,
                 "cache_read_tokens": run.cache_read_tokens,
                 "estimated_cost_usd": cost_json(run.estimated),
+                "actual_cost_usd": cost_json(run.actual),
+                "calls_without_recorded_cost": run.unrecorded_calls,
             })).collect::<Vec<_>>(),
             "runs_omitted": report.runs.omitted,
         },
@@ -1181,23 +1244,48 @@ pub fn to_text(report: &UsageReport) -> Vec<Block> {
     );
     if report.runs.available {
         let totals = &report.runs.totals;
-        let cost = match (totals.estimated, totals.cost_not_recorded) {
-            (Cost::NotRecorded, _) => "estimated cost not recorded".to_owned(),
-            (Cost::Usd(amount), 0) => format!("estimated cost {}", dollars(amount)),
-            (Cost::Usd(amount), missing) => format!(
-                "estimated cost {}, {} without a recorded cost",
-                dollars(amount),
-                plural(missing, "run", "runs")
-            ),
-        };
+        let mut summary = format!(
+            "  {}, {} tokens",
+            plural(totals.runs, "run", "runs"),
+            count(totals.tokens)
+        );
+        if totals.cache_read_tokens > 0 {
+            summary.push_str(&format!(
+                ", {} cache-read tokens",
+                count(totals.cache_read_tokens)
+            ));
+        }
+        line(&mut out, summary);
         line(
             &mut out,
-            format!(
-                "  {}, {} tokens, {cost}",
-                plural(totals.runs, "run", "runs"),
-                count(totals.tokens)
-            ),
+            format!("  Estimated cost: {}", cost_text(totals.estimated)),
         );
+        line(
+            &mut out,
+            format!("  Actual cost: {}", cost_text(totals.actual)),
+        );
+        if totals.unrecorded_cost_runs > 0 {
+            line(
+                &mut out,
+                format!(
+                    "  {} usage with no recorded cost",
+                    plural(totals.unrecorded_cost_runs, "run has", "runs have")
+                ),
+            );
+        }
+        if report.runs.unreadable > 0 {
+            line(
+                &mut out,
+                format!(
+                    "  {} in no total",
+                    plural(
+                        report.runs.unreadable,
+                        "run folder could not be read and is",
+                        "run folders could not be read and are"
+                    )
+                ),
+            );
+        }
         if !report.runs.runs.is_empty() {
             let mut table = vec![
                 [
@@ -1208,6 +1296,7 @@ pub fn to_text(report: &UsageReport) -> Vec<Block> {
                     "STATUS",
                     "TOKENS",
                     "ESTIMATED",
+                    "ACTUAL",
                 ]
                 .map(str::to_owned)
                 .to_vec(),
@@ -1221,6 +1310,7 @@ pub fn to_text(report: &UsageReport) -> Vec<Block> {
                     run.status.clone(),
                     optional_count(run.tokens),
                     cost_text(run.estimated),
+                    cost_text(run.actual),
                 ]
             }));
             out.push(Block::Table(table));
@@ -1303,6 +1393,16 @@ mod tests {
             tokens,
             cache_read_tokens: tokens.map(|tokens| tokens / 10),
             estimated_usd: money,
+            actual_usd: None,
+            unrecorded_calls: 0,
+        }
+    }
+
+    /// Runs that were all read.
+    fn read(runs: Vec<RunInput>) -> RunsRead {
+        RunsRead::Read {
+            runs,
+            unreadable: 0,
         }
     }
 
@@ -1406,7 +1506,7 @@ mod tests {
     fn tokens_without_a_recorded_cost_read_not_recorded_in_text_and_null_in_json() {
         let report = report_of(
             facts(AnalyticsRead::Read(dashboard())),
-            RunsRead::Read(vec![
+            read(vec![
                 run("run-b", 2_000, Some(5000), None),
                 run("run-a", 1_000, Some(700), Some(0.0)),
             ]),
@@ -1432,13 +1532,13 @@ mod tests {
         );
         for run in json["workflow_runs"]["runs"].as_array().unwrap() {
             assert_eq!(run["estimated_cost_usd"], Value::Null, "{run}");
+            assert_eq!(run["actual_cost_usd"], Value::Null, "{run}");
+        }
+        for key in ["estimated_cost_usd", "actual_cost_usd"] {
+            assert_eq!(json["workflow_runs"]["totals"][key], Value::Null, "{key}");
         }
         assert_eq!(
-            json["workflow_runs"]["totals"]["estimated_cost_usd"],
-            Value::Null
-        );
-        assert_eq!(
-            json["workflow_runs"]["totals"]["runs_without_recorded_cost"],
+            json["workflow_runs"]["totals"]["runs_with_unrecorded_cost"],
             2
         );
         // No amount in the whole JSON form is a zero beside tokens.
@@ -1458,7 +1558,9 @@ mod tests {
             "{text}"
         );
         assert!(
-            text.contains("  2 runs, 5,700 tokens, estimated cost not recorded"),
+            text.contains(
+                "  2 runs, 5,700 tokens, 570 cache-read tokens\n  Estimated cost: not recorded\n  Actual cost: not recorded\n  2 runs have usage with no recorded cost"
+            ),
             "{text}"
         );
         assert!(!text.contains("$0.00"), "{text}");
@@ -1476,18 +1578,25 @@ mod tests {
         });
         let report = report_of(
             facts(AnalyticsRead::Read(reply)),
-            RunsRead::Read(vec![run("run-a", 1_000, Some(100), Some(7.125))]),
+            read(vec![RunInput {
+                actual_usd: Some(11.0625),
+                ..run("run-a", 1_000, Some(100), Some(7.125))
+            }]),
         );
         let json = to_json(&report);
         let totals = &json["gateway"]["analytics"]["totals"];
         assert_eq!(totals["estimated_cost_usd"], json!(2.25));
         assert_eq!(totals["actual_cost_usd"], json!(3.5));
-        // The sum of the two, and either of them with the workflow runs' cost, appears
-        // nowhere in either form.
+        let run_totals = &json["workflow_runs"]["totals"];
+        assert_eq!(run_totals["estimated_cost_usd"], json!(7.125));
+        assert_eq!(run_totals["actual_cost_usd"], json!(11.0625));
+        // The sum of the two, of the run's own two, and of any of them across the gateway
+        // and the workflow runs, appears nowhere in either form.
         let encoded = json.to_string();
         let text = rendered(&report);
         for sum in [
-            "5.75", "9.375", "10.625", "12.875", "$5.75", "$9.38", "$10.63", "$12.88",
+            "5.75", "9.375", "10.625", "12.875", "$5.75", "$9.38", "$10.63", "$12.88", "18.1875",
+            "13.3125", "14.5625", "23.9375", "$18.19", "$13.31", "$14.56", "$23.94",
         ] {
             assert!(!encoded.contains(&format!(":{sum}")), "{sum} in {encoded}");
             assert!(!text.contains(sum), "{sum} in {text}");
@@ -1495,7 +1604,9 @@ mod tests {
         assert!(text.contains("  Estimated cost: $2.25"), "{text}");
         assert!(text.contains("  Actual cost: $3.50"), "{text}");
         assert!(
-            text.contains("  1 run, 100 tokens, estimated cost $7.13"),
+            text.contains(
+                "  1 run, 100 tokens, 10 cache-read tokens\n  Estimated cost: $7.13\n  Actual cost: $11.06"
+            ),
             "{text}"
         );
         // The two sources overlap, and the report says so.
@@ -1546,7 +1657,7 @@ mod tests {
             GatewayRead::Unavailable {
                 reason: "no Hermes gateway is running for this home".into(),
             },
-            RunsRead::Read(vec![
+            read(vec![
                 run("run-a", 1_000, Some(1000), Some(0.5)),
                 run("run-c", 3_000, None, Some(0.0)),
                 run("run-b", 2_000, Some(250), Some(0.25)),
@@ -1567,7 +1678,8 @@ mod tests {
         // Unknown tokens beside a zero are not a price; no tokens beside a zero are.
         assert_eq!(report.runs.runs[0].estimated, Cost::NotRecorded);
         assert_eq!(report.runs.runs[1].estimated, Cost::Usd(0.0));
-        assert_eq!(report.runs.totals.cost_not_recorded, 1);
+        assert_eq!(report.runs.totals.actual, Cost::NotRecorded);
+        assert_eq!(report.runs.totals.unrecorded_cost_runs, 1);
 
         // The gateway is away: the runs are still reported, with one clear line and a note.
         assert!(!report.gateway.available);
@@ -1579,13 +1691,13 @@ mod tests {
         );
         assert!(
             text.contains(
-                "  4 runs, 1,250 tokens, estimated cost $0.75, 1 run without a recorded cost"
+                "  4 runs, 1,250 tokens, 125 cache-read tokens\n  Estimated cost: $0.75\n  Actual cost: not recorded\n  1 run has usage with no recorded cost"
             ),
             "{text}"
         );
         assert!(
             text.contains(
-                "1970-01-01 00:00Z | run-c | review-branch | default | completed | - | not recorded"
+                "1970-01-01 00:00Z | run-c | review-branch | default | completed | - | not recorded | not recorded"
             ),
             "{text}"
         );
@@ -1608,8 +1720,10 @@ mod tests {
         );
 
         // No run at all is a spend of nothing; unreadable runs are not.
-        let empty = super::runs(&RunsRead::Read(Vec::new()));
+        let empty = super::runs(&read(Vec::new()));
         assert_eq!(empty.totals.estimated, Cost::Usd(0.0));
+        assert_eq!(empty.totals.actual, Cost::Usd(0.0));
+        assert!(empty.available);
         let unreadable = report_with_unreadable_runs();
         assert!(unreadable.nothing_read());
         assert!(
@@ -1623,6 +1737,210 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_run_keeps_its_actual_and_estimated_costs_apart() {
+        let offline = || GatewayRead::Unavailable {
+            reason: "offline".into(),
+        };
+        let both = RunInput {
+            actual_usd: Some(1.25),
+            ..run("run-a", 1_000, Some(1500), Some(0.75))
+        };
+        let report = report_of(offline(), read(vec![both.clone()]));
+        assert_eq!(report.runs.runs[0].estimated, Cost::Usd(0.75));
+        assert_eq!(report.runs.runs[0].actual, Cost::Usd(1.25));
+        assert_eq!(report.runs.totals.estimated, Cost::Usd(0.75));
+        assert_eq!(report.runs.totals.actual, Cost::Usd(1.25));
+        assert_eq!(report.runs.totals.unrecorded_cost_runs, 0);
+        let json = to_json(&report);
+        for part in [
+            &json["workflow_runs"]["runs"][0],
+            &json["workflow_runs"]["totals"],
+        ] {
+            assert_eq!(part["estimated_cost_usd"], json!(0.75), "{part}");
+            assert_eq!(part["actual_cost_usd"], json!(1.25), "{part}");
+        }
+        let text = rendered(&report);
+        assert!(
+            text.contains("  Estimated cost: $0.75\n  Actual cost: $1.25"),
+            "{text}"
+        );
+        assert!(text.contains("| 1,500 | $0.75 | $1.25"), "{text}");
+        assert!(!json.to_string().contains(":2.0"), "{json}");
+        assert!(!text.contains("$2.00"), "{text}");
+
+        // A call in neither amount marks the run, whatever its other calls recorded.
+        let partial = report_of(
+            offline(),
+            read(vec![
+                RunInput {
+                    unrecorded_calls: 3,
+                    ..both
+                },
+                run("run-b", 2_000, Some(10), Some(0.5)),
+            ]),
+        );
+        assert_eq!(partial.runs.totals.estimated, Cost::Usd(1.25));
+        assert_eq!(partial.runs.totals.actual, Cost::Usd(1.25));
+        assert_eq!(partial.runs.totals.unrecorded_cost_runs, 1);
+        let json = to_json(&partial);
+        assert_eq!(
+            json["workflow_runs"]["runs"][1]["calls_without_recorded_cost"],
+            3
+        );
+        assert_eq!(
+            json["workflow_runs"]["totals"]["runs_with_unrecorded_cost"],
+            1
+        );
+        assert!(
+            rendered(&partial).contains("  1 run has usage with no recorded cost"),
+            "{}",
+            rendered(&partial)
+        );
+    }
+
+    #[test]
+    fn usage_without_a_recorded_cost_is_never_a_zero_in_a_row_or_a_sum() {
+        let offline = || GatewayRead::Unavailable {
+            reason: "offline".into(),
+        };
+        // A run that used nothing and cost nothing, beside 900 tokens at no known cost: the
+        // first run's zero is no sum for the second.
+        let nothing_used = run("run-a", 1_000, Some(0), Some(0.0));
+        let unknown_cost = RunInput {
+            unrecorded_calls: 1,
+            ..run("run-b", 2_000, Some(900), None)
+        };
+        let report = report_of(offline(), read(vec![nothing_used.clone(), unknown_cost]));
+        assert_eq!(report.runs.totals.tokens, 900);
+        assert_eq!(report.runs.totals.estimated, Cost::NotRecorded);
+        assert_eq!(report.runs.totals.actual, Cost::NotRecorded);
+        assert_eq!(report.runs.totals.unrecorded_cost_runs, 1);
+        // The run that used nothing still reads as a spend of nothing.
+        assert_eq!(report.runs.runs[1].estimated, Cost::Usd(0.0));
+        let json = to_json(&report);
+        for key in ["estimated_cost_usd", "actual_cost_usd"] {
+            assert_eq!(json["workflow_runs"]["totals"][key], Value::Null, "{key}");
+            assert_eq!(json["workflow_runs"]["runs"][0][key], Value::Null, "{key}");
+        }
+        let text = rendered(&report);
+        assert!(
+            text.contains(
+                "  2 runs, 900 tokens, 90 cache-read tokens\n  Estimated cost: not recorded\n  Actual cost: not recorded\n  1 run has usage with no recorded cost"
+            ),
+            "{text}"
+        );
+        // Alone, the run that used nothing is a spend of nothing.
+        let alone = report_of(offline(), read(vec![nothing_used]));
+        assert_eq!(alone.runs.totals.estimated, Cost::Usd(0.0));
+        assert_eq!(alone.runs.totals.unrecorded_cost_runs, 0);
+
+        // Cache reads are use the token count leaves out: 400 of them at a cost of zero.
+        let cached = RunInput {
+            cache_read_tokens: Some(400),
+            ..run("run-c", 3_000, Some(0), Some(0.0))
+        };
+        let report = report_of(offline(), read(vec![cached]));
+        assert_eq!(report.runs.runs[0].estimated, Cost::NotRecorded);
+        assert_eq!(report.runs.runs[0].actual, Cost::NotRecorded);
+        assert_eq!(report.runs.totals.estimated, Cost::NotRecorded);
+        assert_eq!(report.runs.totals.actual, Cost::NotRecorded);
+        assert_eq!(report.runs.totals.unrecorded_cost_runs, 1);
+        let json = to_json(&report);
+        assert!(!json.to_string().contains("_usd\":0.0"), "{json}");
+        let text = rendered(&report);
+        assert!(!text.contains("$0.00"), "{text}");
+        assert!(
+            text.contains(
+                "  1 run, 0 tokens, 400 cache-read tokens\n  Estimated cost: not recorded"
+            ),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn run_folders_that_could_not_be_read_are_never_an_empty_window() {
+        let offline = || GatewayRead::Unavailable {
+            reason: "offline".into(),
+        };
+        // Folders changed in the window and none could be read: no totals, and nothing read.
+        let none = report_of(
+            offline(),
+            RunsRead::Read {
+                runs: Vec::new(),
+                unreadable: 2,
+            },
+        );
+        assert!(!none.runs.available);
+        assert!(none.nothing_read());
+        assert_eq!(none.runs.unreadable, 2);
+        assert_eq!(none.runs.totals.estimated, Cost::NotRecorded);
+        assert_eq!(none.runs.totals.actual, Cost::NotRecorded);
+        assert!(
+            none.notes.contains(
+                &"The 2 workflow run folders changed in this window could not be read, so no workflow totals are shown."
+                    .to_owned()
+            ),
+            "{:?}",
+            none.notes
+        );
+        let text = rendered(&none);
+        assert!(
+            text.contains("Workflow runs on this machine, last 30 days\n  not read"),
+            "{text}"
+        );
+        assert!(!text.contains("$0.00"), "{text}");
+        let json = to_json(&none);
+        assert_eq!(json["workflow_runs"]["available"], false);
+        assert_eq!(json["workflow_runs"]["unreadable_runs"], 2);
+        assert!(!json.to_string().contains("_usd\":0.0"), "{json}");
+
+        // Beside a run that was read, the report says what its totals leave out.
+        let some = report_of(
+            offline(),
+            RunsRead::Read {
+                runs: vec![run("run-a", 1_000, Some(100), Some(0.5))],
+                unreadable: 1,
+            },
+        );
+        assert!(some.runs.available);
+        assert!(!some.nothing_read());
+        assert_eq!(some.runs.totals.estimated, Cost::Usd(0.5));
+        assert!(
+            some.notes.contains(
+                &"1 workflow run folder changed in this window could not be read and is in no total."
+                    .to_owned()
+            ),
+            "{:?}",
+            some.notes
+        );
+        assert!(
+            rendered(&some).contains("  1 run folder could not be read and is in no total"),
+            "{}",
+            rendered(&some)
+        );
+        assert_eq!(to_json(&some)["workflow_runs"]["unreadable_runs"], 1);
+        let plural = report_of(
+            offline(),
+            RunsRead::Read {
+                runs: vec![run("run-a", 1_000, Some(100), Some(0.5))],
+                unreadable: 3,
+            },
+        );
+        assert!(
+            plural.notes.contains(
+                &"3 workflow run folders changed in this window could not be read and are in no total."
+                    .to_owned()
+            ),
+            "{:?}",
+            plural.notes
+        );
+        // An empty window with nothing unreadable is still a spend of nothing.
+        let empty = report_of(offline(), read(Vec::new()));
+        assert!(empty.runs.available && !empty.nothing_read());
+        assert_eq!(empty.runs.totals.estimated, Cost::Usd(0.0));
+    }
+
     fn report_with_unreadable_runs() -> UsageReport {
         report_of(
             GatewayRead::Unavailable {
@@ -1634,7 +1952,7 @@ mod tests {
 
     #[test]
     fn the_account_section_reports_the_plan_and_the_route_limits() {
-        let report = report_of(facts(AnalyticsRead::NotOffered), RunsRead::Read(Vec::new()));
+        let report = report_of(facts(AnalyticsRead::NotOffered), read(Vec::new()));
         let text = rendered(&report);
         for expected in [
             "Usage for the last 30 days, profile default",
@@ -1646,7 +1964,7 @@ mod tests {
             "    Plan limits",
             "    5-hour session: 42% used",
             "    Nous balance: $7.80",
-            "  0 runs, 0 tokens, estimated cost $0.00",
+            "  0 runs, 0 tokens\n  Estimated cost: $0.00\n  Actual cost: $0.00",
         ] {
             assert!(text.contains(expected), "{expected:?} missing from\n{text}");
         }
@@ -1710,7 +2028,7 @@ mod tests {
                     account,
                     analytics,
                 })),
-                runs: RunsRead::Read(Vec::new()),
+                runs: read(Vec::new()),
             });
             assert_eq!(report.notes, notes);
             let text = rendered(&report);
@@ -1777,10 +2095,7 @@ mod tests {
         // A reply that is no object is reported, not guessed at.
         for reply in [json!(null), json!([]), json!("usage"), json!(3)] {
             assert!(analytics(&reply).is_none(), "{reply}");
-            let report = report_of(
-                facts(AnalyticsRead::Read(reply)),
-                RunsRead::Read(Vec::new()),
-            );
+            let report = report_of(facts(AnalyticsRead::Read(reply)), read(Vec::new()));
             assert!(report.gateway.analytics.is_none());
             assert_eq!(
                 report.notes,
@@ -1823,6 +2138,8 @@ mod tests {
                 tokens: Some(1),
                 cache_read_tokens: None,
                 estimated_usd: Some(0.01),
+                actual_usd: None,
+                unrecorded_calls: 0,
             })
             .collect();
         let report = build(&Inputs {
@@ -1838,7 +2155,7 @@ mod tests {
                 },
                 analytics: AnalyticsRead::Read(json!({"by_model": rows, "daily": rows})),
             })),
-            runs: RunsRead::Read(many_runs),
+            runs: read(many_runs),
         });
         let unsafe_char = |c: char| crate::text::is_neutralized(c) && c != '\n';
         let text = rendered(&report);
@@ -1880,7 +2197,7 @@ mod tests {
             GatewayRead::Unavailable {
                 reason: hostile.to_owned(),
             },
-            RunsRead::Read(Vec::new()),
+            read(Vec::new()),
         );
         assert_eq!(failed.gateway.unavailable_reason.as_deref(), Some(safe));
         assert!(!failed.notes.concat().chars().any(unsafe_char));
