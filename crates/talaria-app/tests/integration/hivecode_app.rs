@@ -1415,7 +1415,13 @@ fn setup_read_compares_the_installed_skill_with_its_install_record() {
     missing.sort();
     assert_eq!(
         missing,
-        ["fix-failing-tests", "hivecode", "research", "review-branch"]
+        [
+            "attempts",
+            "fix-failing-tests",
+            "hivecode",
+            "research",
+            "review-branch"
+        ]
     );
 
     // Another program edits the skill and adds a reference file.
@@ -1591,13 +1597,19 @@ fn the_reinstall_also_installs_the_missing_builtin_workflows_and_keeps_edited_on
         read_setup("default", &hermes, &talaria)
             .missing_builtins
             .len(),
-        4
+        5
     );
     let mut created = install_missing_builtins(&talaria).unwrap().created;
     created.sort();
     assert_eq!(
         created,
-        ["fix-failing-tests", "hivecode", "research", "review-branch"]
+        [
+            "attempts",
+            "fix-failing-tests",
+            "hivecode",
+            "research",
+            "review-branch"
+        ]
     );
     assert!(
         read_setup("default", &hermes, &talaria)
@@ -1642,7 +1654,10 @@ fn an_unreadable_builtin_is_named_and_the_rest_still_install() {
     std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o600)).unwrap();
     let mut created = done.created.clone();
     created.sort();
-    assert_eq!(created, ["fix-failing-tests", "research", "review-branch"]);
+    assert_eq!(
+        created,
+        ["attempts", "fix-failing-tests", "research", "review-branch"]
+    );
     assert_eq!(done.unreadable.len(), 1, "{done:?}");
     assert_eq!(done.unreadable[0].0, "hivecode");
     assert!(

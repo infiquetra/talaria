@@ -4,4 +4,5 @@ created <workflows>/fix-failing-tests.js
 created <workflows>/research.js
 created <workflows>/review-branch.js
 created <workflows>/hivecode.js
+created <workflows>/attempts.js
 exit=0

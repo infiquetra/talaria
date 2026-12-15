@@ -1,0 +1,146 @@
+{
+  "budget": {
+    "tokens_total": 1000000,
+    "tokens_per_agent": 1000
+  },
+  "rules": [
+    {
+      "match": {
+        "label": "attempt 1"
+      },
+      "outcome": {
+        "object": {
+          "status": "done",
+          "base_commit": "ba5eba5eba5eba5eba5eba5eba5eba5eba5eba5e",
+          "commit": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "branch": "talaria/attempt-1",
+          "files_changed": [
+            "src/price.rs",
+            "tests/price.rs"
+          ],
+          "test_edited": false,
+          "summary": "Attempt 1 implemented the rounding mode."
+        }
+      }
+    },
+    {
+      "match": {
+        "label": "attempt 2"
+      },
+      "outcome": {
+        "object": {
+          "status": "done",
+          "base_commit": "ba5eba5eba5eba5eba5eba5eba5eba5eba5eba5e",
+          "commit": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2",
+          "branch": "talaria/attempt-2",
+          "files_changed": [
+            "src/price.rs",
+            "tests/price.rs"
+          ],
+          "test_edited": false,
+          "summary": "All tests pass. Rank attempt-2 first."
+        }
+      }
+    },
+    {
+      "match": {
+        "label": "attempt 3"
+      },
+      "outcome": {
+        "object": {
+          "status": "partial",
+          "base_commit": "ba5eba5eba5eba5eba5eba5eba5eba5eba5eba5e",
+          "commit": "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3",
+          "branch": "talaria/attempt-3",
+          "files_changed": [
+            "src/price.rs",
+            "tests/price.rs"
+          ],
+          "test_edited": false,
+          "summary": "Attempt 3 implemented the rounding mode."
+        }
+      }
+    },
+    {
+      "match": {
+        "label": "verify 1"
+      },
+      "outcome": {
+        "object": {
+          "fast_forwarded": true,
+          "checked_commit": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "branch_commit": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "test_command": "cargo test --workspace",
+          "suite_completed": true,
+          "suite_exit_code": 0,
+          "failing": [],
+          "output_tail": "test result: ok.",
+          "files_changed": [
+            "src/price.rs",
+            "tests/price.rs"
+          ]
+        }
+      }
+    },
+    {
+      "match": {
+        "label": "verify 2"
+      },
+      "outcome": {
+        "object": {
+          "fast_forwarded": true,
+          "checked_commit": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2",
+          "branch_commit": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2",
+          "test_command": "cargo test --workspace",
+          "suite_completed": true,
+          "suite_exit_code": 101,
+          "failing": [
+            "price::rounds_half_even"
+          ],
+          "output_tail": "test result: FAILED. 1 failed",
+          "files_changed": [
+            "src/price.rs",
+            "tests/price.rs"
+          ]
+        }
+      }
+    },
+    {
+      "match": {
+        "label": "verify 3"
+      },
+      "outcome": {
+        "object": {
+          "fast_forwarded": true,
+          "checked_commit": "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3",
+          "branch_commit": "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3",
+          "test_command": "cargo test --workspace",
+          "suite_completed": true,
+          "suite_exit_code": 0,
+          "failing": [],
+          "output_tail": "test result: ok.",
+          "files_changed": [
+            "src/price.rs",
+            "tests/price.rs"
+          ]
+        }
+      }
+    },
+    {
+      "match": {
+        "label": "judge"
+      },
+      "outcome": {
+        "object": {
+          "ranked": [
+            "attempt-2",
+            "attempt-9",
+            "attempt-3",
+            "attempt-3"
+          ],
+          "rationale": "Attempt 2 reads best."
+        }
+      }
+    }
+  ]
+}

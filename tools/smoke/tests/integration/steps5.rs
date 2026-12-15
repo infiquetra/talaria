@@ -201,7 +201,7 @@ pair!(builtins_cli_passes, builtins_cli_fails, "builtins-cli", [
     &["install-again-bad"] => "install did not print the expected lines",
     &["install-missing-one"] => "install did not print the expected lines",
     &["install-again-missing-one"] => "install did not print the expected lines",
-    &["builtins-list-bad"] => "list did not show the four workflows",
+    &["builtins-list-bad"] => "list did not show every built-in workflow",
     &["check-bad"] => "check did not refuse the missing tiers",
     &["install-bad", "builtins-list-bad", "check-bad"] => "install did not print the expected lines",
 ]);

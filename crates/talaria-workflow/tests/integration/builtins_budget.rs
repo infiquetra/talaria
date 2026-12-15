@@ -245,3 +245,230 @@ async fn fix_failing_tests_returns_what_it_has_when_the_budget_stops_an_agent() 
         );
     }
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn attempts_keeps_branches_and_verdicts_when_the_budget_stops_an_agent() {
+    let mock = include_str!("../data/builtins/attempts/happy.mock.json");
+    let task = include_str!("../data/builtins/attempts/happy.args.json");
+    let commit = |i: usize| json!(format!("a{i}").repeat(20));
+    let entry = |result: &Value, i: usize| result["attempts"][i - 1].clone();
+
+    // An attempter is stopped: the other two had started, so their commits and branches stay.
+    let attempter = stop_at("attempts", args(task), mock, "attempt 2").await;
+    assert_eq!(attempter.result["status"], "budget-exhausted");
+    assert_eq!(entry(&attempter.result, 2)["state"], "failed");
+    assert_eq!(
+        entry(&attempter.result, 2)["reason"],
+        "stopped by the budget"
+    );
+    for i in [1, 3] {
+        let kept = entry(&attempter.result, i);
+        assert_eq!(kept["state"], "committed", "{kept}");
+        assert_eq!(kept["commit"], commit(i));
+        assert_eq!(kept["branch"], json!(format!("talaria/attempt-{i}")));
+        assert_eq!(kept["verified"], "unverified");
+        assert_eq!(kept["reason"], "stopped by the budget");
+    }
+    assert!(
+        !attempter
+            .labels
+            .iter()
+            .any(|l| l.starts_with("verify") || l == "judge"),
+        "{:?}",
+        attempter.labels
+    );
+    assert_eq!(
+        attempter.refused, 0,
+        "no agent may be asked for after the stop"
+    );
+
+    // A verifier is stopped: the verdicts the other verifiers reached are kept.
+    let verifier = stop_at("attempts", args(task), mock, "verify 2").await;
+    assert_eq!(verifier.result["status"], "budget-exhausted");
+    assert_eq!(entry(&verifier.result, 1)["verified"], "pass");
+    assert_eq!(
+        entry(&verifier.result, 1)["evidence"]["checked_commit"],
+        commit(1)
+    );
+    assert_eq!(entry(&verifier.result, 2)["verified"], "unverified");
+    assert_eq!(
+        entry(&verifier.result, 2)["reason"],
+        "stopped by the budget"
+    );
+    assert_eq!(entry(&verifier.result, 2)["evidence"], Value::Null);
+    for i in 1..=3 {
+        assert_eq!(entry(&verifier.result, i)["state"], "committed");
+        assert_eq!(entry(&verifier.result, i)["commit"], commit(i));
+        assert_eq!(
+            entry(&verifier.result, i)["branch"],
+            json!(format!("talaria/attempt-{i}"))
+        );
+    }
+    // The three verifiers had started together, so the third finished and its verdict is kept.
+    assert_eq!(entry(&verifier.result, 3)["verified"], "pass");
+    assert_eq!(
+        entry(&verifier.result, 3)["evidence"]["checked_commit"],
+        commit(3)
+    );
+    assert_eq!(
+        verifier.labels,
+        [
+            "attempt 1",
+            "attempt 2",
+            "attempt 3",
+            "verify 1",
+            "verify 2",
+            "verify 3"
+        ]
+    );
+    // Two attempts passed, and still no judge is asked for once an agent has been stopped.
+    assert_eq!(
+        verifier.result["ranking"],
+        json!(["attempt-1", "attempt-3", "attempt-2"])
+    );
+    assert_eq!(verifier.refused, 0);
+
+    // The judge is stopped: every verdict is in, and the order is the one they alone give.
+    let judge = stop_at("attempts", args(task), mock, "judge").await;
+    assert_eq!(judge.result["status"], "budget-exhausted");
+    let verdicts: Vec<_> = (1..=3)
+        .map(|i| entry(&judge.result, i)["verified"].clone())
+        .collect();
+    assert_eq!(verdicts, ["pass", "fail", "pass"]);
+    assert_eq!(
+        judge.result["ranking"],
+        json!(["attempt-1", "attempt-3", "attempt-2"])
+    );
+    assert_eq!(judge.result["judge"], Value::Null);
+    assert_eq!(judge.labels.last().unwrap(), "judge");
+    assert_eq!(judge.refused, 0);
+
+    // No stopped run names a winner, and each says that it stopped early.
+    for stopped in [&attempter, &verifier, &judge] {
+        assert_eq!(stopped.result["winner"], Value::Null);
+        assert_eq!(stopped.result["selection"], "none");
+        assert_eq!(stopped.result["ranking"].as_array().unwrap().len(), 3);
+        let next = stopped.result["next_steps"].as_str().unwrap();
+        assert!(
+            next.starts_with("Nothing was merged or pushed. The run stopped early: "),
+            "{next}"
+        );
+        assert!(next.contains("keeps its branch"), "{next}");
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn attempts_ends_on_its_budget_when_it_is_spent_between_two_agents_and_resumes() {
+    use crate::common::{backend, config, execute, replay};
+    let source = BUILTINS
+        .iter()
+        .find(|b| b.name == "attempts")
+        .unwrap()
+        .source;
+    let task = include_str!("../data/builtins/attempts/happy.args.json");
+    let with_budget = |tokens: u64| {
+        let mut rules: Value =
+            serde_json::from_str(include_str!("../data/builtins/attempts/happy.mock.json"))
+                .unwrap();
+        rules["budget"] = json!({"tokens_total": tokens, "tokens_per_agent": 1000});
+        backend(&rules.to_string())
+    };
+    let refusals = |events: &[EngineEvent]| -> Vec<String> {
+        events
+            .iter()
+            .filter_map(|event| match event {
+                EngineEvent::AgentRefused { label, .. } => Some(label.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    let labels = |requests: Vec<AgentRequest>| -> Vec<String> {
+        let mut labels: Vec<_> = requests.into_iter().map(|r| r.label).collect();
+        labels.sort();
+        labels
+    };
+
+    // Six agents at 1,000 tokens each spend a budget of 6,000 exactly as the last verifier
+    // finishes: nothing is stopped, and two attempts have passed, so the judge is next.
+    let first = with_budget(6000);
+    let mut cfg = config();
+    cfg.args = args(task);
+    let (out, events) = execute(
+        source,
+        cfg.clone(),
+        first.clone(),
+        Arc::new(MapResolver::new()),
+    )
+    .await;
+    let RunOutcome::Completed { result } = out else {
+        panic!("the run must return what it has");
+    };
+    assert_eq!(result["status"], "budget-exhausted");
+    assert_eq!(result["winner"], Value::Null);
+    let verdicts: Vec<_> = (0..3)
+        .map(|i| result["attempts"][i]["verified"].clone())
+        .collect();
+    assert_eq!(verdicts, ["pass", "fail", "pass"], "every verdict is kept");
+    // The script asks for the judge and the engine refuses it without starting it. The runner
+    // ends a run as budget exhausted, and lets a larger budget resume it, only when an agent
+    // was refused or stopped; a script that kept quiet here left a finished-looking run.
+    assert_eq!(refusals(&events), ["judge"]);
+    assert_eq!(
+        labels(first.requests()),
+        [
+            "attempt 1",
+            "attempt 2",
+            "attempt 3",
+            "verify 1",
+            "verify 2",
+            "verify 3"
+        ],
+        "no judge agent started"
+    );
+    assert!(
+        result["next_steps"]
+            .as_str()
+            .unwrap()
+            .contains("token budget exhausted (spent 6000 of 6000)"),
+        "{result}"
+    );
+
+    // Resumed under a larger budget, the six finished agents are reused and only the judge runs.
+    let saved = replay(&events, &first);
+    assert_eq!(saved.entries.len(), 6);
+    let second = with_budget(100_000);
+    cfg.replay = Some(saved);
+    let (out, events) = execute(source, cfg, second.clone(), Arc::new(MapResolver::new())).await;
+    let RunOutcome::Completed { result } = out else {
+        panic!("the resumed run must complete");
+    };
+    assert_eq!(labels(second.requests()), ["judge"]);
+    assert_eq!(refusals(&events), [""; 0]);
+    assert_eq!(result["status"], "selected");
+    assert_eq!(result["selection"], "judge");
+    assert_eq!(result["winner"], "attempt-3");
+
+    // The same boundary one step earlier: the budget is spent as the last attempter finishes.
+    let early = with_budget(3000);
+    let mut cfg = config();
+    cfg.args = args(task);
+    let (out, events) = execute(source, cfg, early.clone(), Arc::new(MapResolver::new())).await;
+    let RunOutcome::Completed { result } = out else {
+        panic!("the run must return what it has");
+    };
+    assert_eq!(result["status"], "budget-exhausted");
+    assert!(
+        !refusals(&events).is_empty() && refusals(&events).iter().all(|l| l.starts_with("verify")),
+        "{:?}",
+        refusals(&events)
+    );
+    assert_eq!(
+        labels(early.requests()),
+        ["attempt 1", "attempt 2", "attempt 3"],
+        "no verifier started"
+    );
+    for i in 0..3 {
+        assert_eq!(result["attempts"][i]["state"], "committed");
+        assert_eq!(result["attempts"][i]["reason"], "stopped by the budget");
+    }
+}

@@ -35,4 +35,12 @@ hivecode: Understand the code, compare independent designs, implement the chosen
   implementer: builder via file, terminal (worktree)
   agents with default arguments: at most 23
   installed: installed
+
+attempts: Run two to five independent attempts at a task in separate worktrees, verify each with its own verifier, and rank them on that evidence; nothing is merged or pushed.
+  phases: Attempt, Verify, Judge
+  attempters: builder via file, terminal (worktree)
+  verifier: survey via file, terminal (worktree)
+  judge: judge via todo
+  agents with default arguments: at most 7
+  installed: installed
 exit=0
