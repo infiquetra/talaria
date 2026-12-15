@@ -943,6 +943,12 @@ fn finished_batch() -> FinishedBatch {
     batches.pop().expect("one batch")
 }
 
+/// A card row: the left text, then the right text ending at the last column.
+fn split_row(left: &str, right: &str, width: usize) -> String {
+    let gap = width - left.width() - right.width();
+    format!("{left}{}{right}", " ".repeat(gap))
+}
+
 #[test]
 fn batch_block_exact_lines() {
     let style = SubagentStyle::default();
@@ -950,10 +956,17 @@ fn batch_block_exact_lines() {
     assert_eq!(
         texts(&batch_block_lines(&batch, 100, &style)),
         vec![
-            "⎇ Subagents · 3 finished · 1 failed · 8s · minimax-m3.1-flash · effort ?".to_owned(),
-            "  ✓ list the files in the current directory · 6s · 3 tools · Found 4 files".to_owned(),
-            "  ✓ read notes.txt · 5s · 2 tools · Read it twice".to_owned(),
-            "  ✗ summarise the findings · 8s · 1 tool · failed: notes.txt not found".to_owned(),
+            "⎇ Subagents · 3 finished · 2 done · 1 failed · longest 8s".to_owned(),
+            split_row(
+                "  ✓ list the files in the current directory",
+                "minimax-m3.1-flash · 6s",
+                100
+            ),
+            "    Found 4 files plus more".to_owned(),
+            split_row("  ✓ read notes.txt", "minimax-m3.1-flash · 5s", 100),
+            "    Read it twice".to_owned(),
+            split_row("  ✗ summarise the findings", "minimax-m3.1-flash · 8s", 100),
+            "    failed: notes.txt not found".to_owned(),
         ]
     );
 
@@ -962,8 +975,8 @@ fn batch_block_exact_lines() {
     mixed.rows[1].0.state = talaria_core::subagents::RowState::Gone;
     assert_eq!(
         texts(&batch_block_lines(&mixed, 100, &style))[0],
-        "⎇ Subagents · 3 finished · 2 failed · 1 stopped · 8s · minimax-m3.1-flash · effort ?",
-        "finished counts every terminal child; failed and stopped are subsets"
+        "⎇ Subagents · 3 finished · 2 failed · 1 stopped · longest 8s",
+        "finished counts every terminal child; done, failed and stopped are subsets shown when nonzero"
     );
 
     let mut tree = SubagentTree::new();
@@ -989,8 +1002,8 @@ fn batch_block_exact_lines() {
     let batches = tree.take_finished_batches();
     assert_eq!(batches.len(), 1);
     let lines = texts(&batch_block_lines(&batches[0], 100, &style));
-    assert_eq!(lines.len(), 22, "the header, 20 rows, the more line");
-    assert_eq!(lines[21], "  … +5 more");
+    assert_eq!(lines.len(), 12, "the header, 10 children, the more line");
+    assert_eq!(lines[11], "  … +15 more");
 
     // Nested batches indent two spaces per level past the root.
     let mut tree = SubagentTree::new();
@@ -1487,18 +1500,19 @@ fn batch_block_shows_verdict_not_raw_json() {
         ),
     ]);
     let lines = texts(&batch_block_lines(&batch, 100, &style));
+    let meta = "minimax-m3.1-flash · 6s";
     assert_eq!(
-        lines[1],
-        "  ✓ list the files · 6s · 3 tools · verdict: pass"
-    );
-    assert_eq!(lines[2], "  ✓ read the notes · 6s · 3 tools · JSON result");
-    assert_eq!(
-        lines[3],
-        "  ✗ scan the logs · 6s · 3 tools · failed: verdict: fail"
-    );
-    assert_eq!(
-        lines[4],
-        "  ✓ write a poem · 6s · 3 tools · Wrote the poem."
+        lines[1..],
+        [
+            split_row("  ✓ list the files", meta, 100),
+            "    verdict: pass".to_owned(),
+            split_row("  ✓ read the notes", meta, 100),
+            "    JSON result".to_owned(),
+            split_row("  ✗ scan the logs", meta, 100),
+            "    failed: verdict: fail".to_owned(),
+            split_row("  ✓ write a poem", meta, 100),
+            "    Wrote the poem. Then checked the rhyme. More".to_owned(),
+        ]
     );
     assert!(lines.iter().all(|l| !l.contains('{')), "{lines:?}");
 }
@@ -1516,15 +1530,20 @@ fn batch_block_drops_shared_goal_words() {
         (&goals[2], "failed", "Broke"),
     ]);
     let lines = texts(&batch_block_lines(&batch, 100, &style));
-    assert_eq!(lines.len(), 5, "{lines:?}");
+    let meta = "minimax-m3.1-flash · 6s";
     assert_eq!(
-        lines[0],
-        "⎇ Subagents · 3 finished · 1 failed · 6s · minimax-m3.1-flash · effort ?"
+        lines,
+        [
+            "⎇ Subagents · 3 finished · 2 done · 1 failed · longest 6s".to_owned(),
+            format!("  {SHARED_CAPTION}"),
+            split_row("  ✓ `alpha`", meta, 100),
+            "    Passed".to_owned(),
+            split_row("  ✓ `beta`", meta, 100),
+            "    Passed".to_owned(),
+            split_row("  ✗ `gamma`", meta, 100),
+            "    failed: Broke".to_owned(),
+        ]
     );
-    assert_eq!(lines[1], format!("  {SHARED_CAPTION}"));
-    assert_eq!(lines[2], "  ✓ `alpha` · 6s · 3 tools · Passed");
-    assert_eq!(lines[3], "  ✓ `beta` · 6s · 3 tools · Passed");
-    assert_eq!(lines[4], "  ✗ `gamma` · 6s · 3 tools · failed: Broke");
 }
 
 #[test]
@@ -1669,9 +1688,321 @@ fn a_quiet_child_keeps_its_route_and_resumes_animation_on_activity() {
     );
     assert_eq!(draw(&tree, 36_000, Motion::Full, 100).1, None);
     let batch = tree.take_finished_batches().pop().expect("finished agent");
+    let card = texts(&batch_block_lines(&batch, 100, &style));
     assert!(
-        texts(&batch_block_lines(&batch, 100, &style))[0]
-            .contains("muse-spark-1.3-contributor · effort max")
+        card[1].starts_with("  ✓ layout-review")
+            && card[1].ends_with("muse-spark-1.3-contributor · effort max"),
+        "{card:?}"
+    );
+}
+
+const PARSER_SUMMARY: &str = "Wrote the parser in src/parse.rs and added three unit tests. All of them pass, and the existing suite still passes after the change, so nothing else needed touching. The lexer was left alone because its tests already cover the new tokens.";
+
+/// One delegation's three children: a JSON reply, a long reply that wrote files, and a failure.
+fn card_batch() -> FinishedBatch {
+    type Child<'a> = (
+        &'a str,
+        &'a str,
+        &'a str,
+        f64,
+        &'a str,
+        Option<(i64, i64)>,
+        &'a [&'a str],
+    );
+    let children: [Child<'_>; 3] = [
+        (
+            "child-a",
+            "read the notes",
+            "completed",
+            5.0,
+            "{\n  \"item\": \"notes\",\n  \"verdict\": \"pass\",\n  \"evidence\": [\"cut mid",
+            Some((1_200, 300)),
+            &[],
+        ),
+        (
+            "child-b",
+            "write the parser",
+            "completed",
+            72.0,
+            PARSER_SUMMARY,
+            Some((5_000, 2_000)),
+            &["src/parse.rs", "src/lib.rs"],
+        ),
+        (
+            "child-c",
+            "summarise the findings",
+            "failed",
+            8.0,
+            "notes.txt not found in the working directory",
+            None,
+            &[],
+        ),
+    ];
+    let mut tree = SubagentTree::new();
+    for (n, (id, goal, status, seconds, summary, tokens, written)) in
+        children.into_iter().enumerate()
+    {
+        let ms = 1_000 * (n as u64 + 1);
+        let body = with(payload(id, goal), "delegation_id", json!("deleg-card"));
+        apply(&mut tree, "subagent.spawn_requested", body.clone(), ms);
+        apply(&mut tree, "subagent.start", body.clone(), ms + 1);
+        let mut done = with(body, "status", json!(status));
+        done = with(done, "duration_seconds", json!(seconds));
+        done = with(done, "tool_count", json!(3));
+        done = with(done, "summary", json!(summary));
+        if let Some((input, output)) = tokens {
+            done = with(done, "input_tokens", json!(input));
+            done = with(done, "output_tokens", json!(output));
+        }
+        if !written.is_empty() {
+            done = with(done, "files_written", json!(written));
+        }
+        apply(&mut tree, "subagent.complete", done, 10_000 + ms);
+    }
+    let mut batches = tree.take_finished_batches();
+    assert_eq!(batches.len(), 1);
+    batches.pop().expect("one finished delegation")
+}
+
+#[test]
+fn a_finished_delegation_is_one_card_with_each_result_on_its_own_lines() {
+    let style = SubagentStyle::default();
+    let batch = card_batch();
+    let wide_header =
+        "⎇ Subagents · 3 finished · 2 done · 1 failed · longest 1m 12s · 8.5k+ tokens";
+    let row = |left: &str, right: &str, width: usize| split_row(left, right, width);
+    assert_eq!(
+        texts(&batch_block_lines(&batch, 120, &style)),
+        vec![
+            wide_header.to_owned(),
+            row("  ✓ read the notes", "minimax-m3.1-flash · 5s", 120),
+            "    verdict: pass".to_owned(),
+            row("  ✓ write the parser", "minimax-m3.1-flash · 1m 12s", 120),
+            "    Wrote the parser in src/parse.rs and added three unit tests. All of them pass, and the existing suite still passes".to_owned(),
+            "    after the change, so nothing else needed touching. The lexer was left alone because its tests already cover the new".to_owned(),
+            "    tokens.".to_owned(),
+            "    files written: 2".to_owned(),
+            row("  ✗ summarise the findings", "minimax-m3.1-flash · 8s", 120),
+            "    failed: notes.txt not found in the working directory".to_owned(),
+        ]
+    );
+    assert_eq!(
+        texts(&batch_block_lines(&batch, 80, &style)),
+        vec![
+            wide_header.to_owned(),
+            row("  ✓ read the notes", "minimax-m3.1-flash · 5s", 80),
+            "    verdict: pass".to_owned(),
+            row("  ✓ write the parser", "minimax-m3.1-flash · 1m 12s", 80),
+            "    Wrote the parser in src/parse.rs and added three unit tests. All of them"
+                .to_owned(),
+            "    pass, and the existing suite still passes after the change, so nothing else"
+                .to_owned(),
+            "    needed touching. The lexer was left alone because its tests already cover…"
+                .to_owned(),
+            "    files written: 2".to_owned(),
+            row("  ✗ summarise the findings", "minimax-m3.1-flash · 8s", 80),
+            "    failed: notes.txt not found in the working directory".to_owned(),
+        ]
+    );
+    assert_eq!(
+        texts(&batch_block_lines(&batch, 60, &style)),
+        vec![
+            "⎇ Subagents · 3 finished · 2 done · 1 failed".to_owned(),
+            "  longest 1m 12s · 8.5k+ tokens".to_owned(),
+            row("  ✓ read the notes", "minimax-m3.1-flash · 5s", 60),
+            "    verdict: pass".to_owned(),
+            row("  ✓ write the parser", "minimax-m3.1-flash · 1m 12s", 60),
+            "    Wrote the parser in src/parse.rs and added three unit".to_owned(),
+            "    tests. All of them pass, and the existing suite still".to_owned(),
+            "    passes after the change, so nothing else needed…".to_owned(),
+            "    files written: 2".to_owned(),
+            row("  ✗ summarise the findings", "minimax-m3.1-flash · 8s", 60),
+            "    failed: notes.txt not found in the working directory".to_owned(),
+        ],
+        "the duration and tokens move to a second header line"
+    );
+    // Under 60 columns the model and duration stack under the goal; the summary still wraps.
+    assert_eq!(
+        texts(&batch_block_lines(&batch, 48, &style)),
+        vec![
+            "⎇ Subagents · 3 finished · 2 done · 1 failed",
+            "  longest 1m 12s · 8.5k+ tokens",
+            "  ✓ read the notes",
+            "    minimax-m3.1-flash · 5s",
+            "    verdict: pass",
+            "  ✓ write the parser",
+            "    minimax-m3.1-flash · 1m 12s",
+            "    Wrote the parser in src/parse.rs and added",
+            "    three unit tests. All of them pass, and the",
+            "    existing suite still passes after the…",
+            "    files written: 2",
+            "  ✗ summarise the findings",
+            "    minimax-m3.1-flash · 8s",
+            "    failed: notes.txt not found in the working",
+            "    directory",
+        ]
+    );
+    // The model and duration are dimmed, inline and stacked alike.
+    for (width, at) in [(80, 1), (48, 3)] {
+        let lines = batch_block_lines(&batch, width, &style);
+        let meta = lines[at].spans.last().expect("a dimmed span");
+        assert_eq!(meta.content, "minimax-m3.1-flash · 5s", "at {width}");
+        assert_eq!(meta.style, style.hint, "at {width}");
+    }
+}
+
+#[test]
+fn a_card_of_twelve_children_shows_ten_and_counts_the_rest() {
+    let style = SubagentStyle::default();
+    let goals: Vec<String> = (1..=12).map(|n| format!("check item {n:02}")).collect();
+    let rows: Vec<(&str, &str, &str)> = goals
+        .iter()
+        .map(|goal| (goal.as_str(), "completed", "Passed"))
+        .collect();
+    let batch = batch_of(&rows);
+    let lines = texts(&batch_block_lines(&batch, 80, &style));
+    assert_eq!(
+        lines.len(),
+        1 + 10 * 2 + 1,
+        "the header, ten children of two lines each, the more line: {lines:?}"
+    );
+    assert_eq!(lines[0], "⎇ Subagents · 12 finished · 12 done · longest 6s");
+    assert_eq!(
+        lines[19],
+        split_row("  ✓ check item 10", "minimax-m3.1-flash · 6s", 80)
+    );
+    assert_eq!(lines[21], "  … +2 more");
+}
+
+/// Two delegations in flight: `deleg-a` with two children, `deleg-b` with one, started
+/// between them.
+fn two_delegations_tree(goal_a: &str, goal_a2: &str) -> SubagentTree {
+    let mut tree = SubagentTree::new();
+    for (n, (id, goal, deleg)) in [
+        ("a-1", goal_a, "deleg-a"),
+        ("b-1", "write the parser", "deleg-b"),
+        ("a-2", goal_a2, "deleg-a"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let ms = 1_000 * (n as u64 + 1);
+        let body = with(payload(id, goal), "delegation_id", json!(deleg));
+        apply(&mut tree, "subagent.spawn_requested", body.clone(), ms);
+        apply(&mut tree, "subagent.start", body, ms + 1);
+    }
+    tree
+}
+
+#[test]
+fn a_dock_with_two_delegations_running_draws_one_heading_per_delegation() {
+    use talaria_tui::{subagents::AgentClock, theme::Motion};
+    let style = SubagentStyle::default();
+    let mut tree = two_delegations_tree("list the files", "read notes");
+    fn dock<'a>(tree: &'a SubagentTree, style: &'a SubagentStyle, rows: u16) -> SubagentDock<'a> {
+        SubagentDock::new(
+            tree,
+            tree.counts(),
+            None,
+            on_with_caps(),
+            Some("alt+s"),
+            style,
+            rows,
+            48,
+        )
+        .with_clock(AgentClock {
+            now_ms: 0,
+            motion: Motion::Full,
+        })
+    }
+    let route = "minimax-m3.1-flash · effort ?";
+    let grouped = dock(&tree, &style, 5);
+    assert_eq!(
+        texts(&grouped.lines(80)),
+        vec![
+            "⎇ Subagents · 3 running · alt+s to open".to_owned(),
+            "  call 1".to_owned(),
+            format!("    ◐ working  list the files · {route}"),
+            format!("    ◐ working  read notes · {route}"),
+            "  call 2".to_owned(),
+            format!("    ◐ working  write the parser · {route}"),
+        ]
+    );
+    assert_eq!(grouped.height(80), 6);
+    assert_eq!(
+        grouped.lines(80)[1].style,
+        style.hint,
+        "the heading is dimmed"
+    );
+    assert_eq!(
+        texts(&grouped.lines(50)),
+        vec![
+            "⎇ Subagents · 3 running · alt+s to open".to_owned(),
+            "  call 1".to_owned(),
+            "    ◐ working  list the files".to_owned(),
+            format!("      {route}"),
+            "    ◐ working  read notes".to_owned(),
+            format!("      {route}"),
+            "  call 2".to_owned(),
+            "    ◐ working  write the parser".to_owned(),
+            format!("      {route}"),
+        ],
+        "narrow widths stack each route under its child, inside the heading"
+    );
+    assert_eq!(grouped.height(50), 9);
+    assert!(grouped.wake_after_ms(80, 3).is_some(), "one child fits");
+    assert_eq!(
+        grouped.wake_after_ms(80, 2),
+        None,
+        "the heading takes the only row under the header"
+    );
+
+    // A heading whose children are all past the row limit is not drawn.
+    let capped = dock(&tree, &style, 2);
+    assert_eq!(
+        texts(&capped.lines(80)),
+        vec![
+            "⎇ Subagents · 3 running · alt+s to open".to_owned(),
+            "  call 1".to_owned(),
+            format!("    ◐ working  list the files · {route}"),
+            format!("    ◐ working  read notes · {route}"),
+            "  … +1 more".to_owned(),
+        ]
+    );
+    assert_eq!(capped.height(80), 5);
+
+    // Goals that share their wording head their group with that wording.
+    let shared = two_delegations_tree(&shared_goal("alpha"), &shared_goal("beta"));
+    assert_eq!(
+        texts(&dock(&shared, &style, 5).lines(100)),
+        vec![
+            "⎇ Subagents · 3 running · alt+s to open".to_owned(),
+            format!("  {SHARED_CAPTION}"),
+            format!("    ◐ working  `alpha` · {route}"),
+            format!("    ◐ working  `beta` · {route}"),
+            "  call 2".to_owned(),
+            format!("    ◐ working  write the parser · {route}"),
+        ]
+    );
+
+    // One delegation left in flight draws the plain dock again.
+    let done = with(
+        with(
+            payload("b-1", "write the parser"),
+            "status",
+            json!("completed"),
+        ),
+        "delegation_id",
+        json!("deleg-b"),
+    );
+    apply(&mut tree, "subagent.complete", done, 9_000);
+    assert_eq!(
+        texts(&dock(&tree, &style, 5).lines(80)),
+        vec![
+            "⎇ Subagents · 2 running · alt+s to open".to_owned(),
+            format!("  ◐ working  list the files · {route}"),
+            format!("  ◐ working  read notes · {route}"),
+        ]
     );
 }
 
@@ -1787,4 +2118,202 @@ mod widths {
             .collect();
         u16::try_from(text.width()).unwrap_or(u16::MAX)
     }
+}
+
+/// One child of [`reported_batch`]: its id, status, summary and input and output tokens.
+type Reported<'a> = (&'a str, &'a str, &'a str, Option<i64>, Option<i64>);
+
+/// A finished delegation whose children report a status, a summary and their input and output
+/// tokens, each only when given.
+fn reported_batch(children: &[Reported<'_>]) -> FinishedBatch {
+    let mut tree = SubagentTree::new();
+    for (n, (id, status, summary, input, output)) in children.iter().enumerate() {
+        let ms = 1_000 * (n as u64 + 1);
+        let body = with(
+            payload(id, &format!("check {id}")),
+            "delegation_id",
+            json!("deleg-reported"),
+        );
+        apply(&mut tree, "subagent.spawn_requested", body.clone(), ms);
+        apply(&mut tree, "subagent.start", body.clone(), ms + 1);
+        let mut done = with(body, "status", json!(status));
+        done = with(done, "duration_seconds", json!(4.0));
+        if !summary.is_empty() {
+            done = with(done, "summary", json!(summary));
+        }
+        if let Some(input) = input {
+            done = with(done, "input_tokens", json!(input));
+        }
+        if let Some(output) = output {
+            done = with(done, "output_tokens", json!(output));
+        }
+        apply(&mut tree, "subagent.complete", done, 10_000 + ms);
+    }
+    tree.take_finished_batches()
+        .pop()
+        .expect("one finished delegation")
+}
+
+#[test]
+fn a_failed_child_that_replied_in_json_keeps_its_reason() {
+    let style = SubagentStyle::default();
+    let batch = reported_batch(&[(
+        "a",
+        "failed",
+        "{\"status\": \"failed\", \"error\": \"notes.txt is\\u001b[31m missing\u{202e}\"}",
+        None,
+        None,
+    )]);
+    let lines = texts(&batch_block_lines(&batch, 80, &style));
+    assert_eq!(lines[2], "    status: failed", "{lines:#?}");
+    assert!(
+        lines[3].starts_with("    failed: notes.txt is") && lines[3].contains(" missing"),
+        "the reason has its own line: {lines:#?}"
+    );
+    assert!(
+        lines
+            .iter()
+            .all(|line| !line.chars().any(|c| c.is_control() || c == '\u{202e}')),
+        "the reason is sanitized: {lines:#?}"
+    );
+    // Without a reason the verdict says what is known.
+    let bare = reported_batch(&[("a", "failed", "{\"status\": \"failed\"}", None, None)]);
+    assert_eq!(
+        texts(&batch_block_lines(&bare, 80, &style))[2],
+        "    failed: status: failed"
+    );
+}
+
+#[test]
+fn a_card_counts_only_the_tokens_its_children_reported() {
+    let style = SubagentStyle::default();
+    let header = |batch: &FinishedBatch| texts(&batch_block_lines(batch, 120, &style)).remove(0);
+    let full = reported_batch(&[
+        ("a", "completed", "done", Some(1_200), Some(300)),
+        ("b", "completed", "done", Some(5_000), Some(2_000)),
+    ]);
+    assert_eq!(
+        header(&full),
+        "⎇ Subagents · 2 finished · 2 done · longest 4s · 8.5k tokens"
+    );
+    let partial = reported_batch(&[
+        ("a", "completed", "done", Some(1_200), Some(300)),
+        ("b", "failed", "it broke", None, None),
+    ]);
+    assert_eq!(
+        header(&partial),
+        "⎇ Subagents · 2 finished · 1 done · 1 failed · longest 4s · 1.5k+ tokens",
+        "a child that reported nothing makes the total a lower bound"
+    );
+    // A sum past the largest count is left out rather than wrapped or panicking.
+    let huge = reported_batch(&[
+        ("a", "completed", "done", Some(i64::MAX), Some(1)),
+        ("b", "completed", "done", Some(i64::MAX), Some(1)),
+    ]);
+    assert_eq!(
+        header(&huge),
+        "⎇ Subagents · 2 finished · 2 done · longest 4s"
+    );
+    // A negative count is not a count.
+    let negative = reported_batch(&[("a", "completed", "done", Some(-5), None)]);
+    assert_eq!(
+        header(&negative),
+        "⎇ Subagents · 1 finished · 1 done · longest 4s"
+    );
+    let mixed = reported_batch(&[("a", "completed", "done", Some(-5), Some(40))]);
+    assert_eq!(
+        header(&mixed),
+        "⎇ Subagents · 1 finished · 1 done · longest 4s · 40+ tokens"
+    );
+}
+
+#[test]
+fn a_narrow_card_header_stacks_instead_of_dropping_facts() {
+    let style = SubagentStyle::default();
+    let batch = card_batch();
+    let header = |width| texts(&batch_block_lines(&batch, width, &style))[..2].to_vec();
+    assert_eq!(
+        header(60),
+        [
+            "⎇ Subagents · 3 finished · 2 done · 1 failed",
+            "  longest 1m 12s · 8.5k+ tokens"
+        ]
+    );
+    assert_eq!(
+        header(40),
+        [
+            "⎇ 3 finished · 2 done · 1 failed",
+            "  longest 1m 12s · 8.5k+ tokens"
+        ],
+        "every label stays whole"
+    );
+    for width in [24u16, 40, 60] {
+        for line in batch_block_lines(&batch, width, &style) {
+            assert!(line.width() <= usize::from(width), "{line:?} at {width}");
+        }
+    }
+}
+
+#[test]
+fn a_short_returned_results_notice_stays_one_row() {
+    use talaria_core::session::{Cell, CellId, NoticeCell, NoticeKind, RESULTS_RETURNED};
+    use talaria_tui::history::{CellLines, PlainCellLines};
+    use talaria_tui::theme::cells::ThemedCells;
+    use talaria_tui::theme::{
+        ColorDepth, DepthSource, Motion, MotionSource, Polarity, PolaritySource, TerminalColors,
+        ThemeInputs, resolve,
+    };
+    let notice = Cell::Notice(NoticeCell {
+        id: CellId::new(1),
+        kind: NoticeKind::Automation,
+        text: RESULTS_RETURNED.to_owned(),
+        detail: None,
+        body: Some(
+            "[ASYNC DELEGATION BATCH COMPLETE — deleg_0001]\nTask 1: write the parser\nResult: ok"
+                .to_owned(),
+        ),
+        refusal: false,
+    });
+    let theme = resolve(&ThemeInputs {
+        skin: None,
+        skipped: &[],
+        follow_hermes_skin: false,
+        polarity: (Polarity::Dark, PolaritySource::Config),
+        depth: (ColorDepth::TrueColor, DepthSource::Config),
+        motion: (Motion::Full, MotionSource::Default),
+        terminal: TerminalColors::default(),
+    });
+    for (key, width, want) in [
+        (
+            Some("Ctrl+O"),
+            80,
+            "· Results returned to the agent (+3 lines, Ctrl+O to view)",
+        ),
+        (
+            Some("Ctrl+O"),
+            48,
+            "· Results returned to the agent · Ctrl+O to view",
+        ),
+        (Some("Ctrl+O"), 40, "· Results returned · Ctrl+O to view"),
+        (
+            Some("Ctrl+Shift+T"),
+            40,
+            "· Results returned · Ctrl+Shift+T",
+        ),
+        (None, 48, "· Results returned · in transcript view"),
+    ] {
+        let cells = ThemedCells {
+            theme: &theme,
+            transcript_key: key,
+        };
+        assert_eq!(
+            texts(&cells.lines(&notice, width)),
+            [want],
+            "{key:?} at {width}"
+        );
+    }
+    assert_eq!(
+        texts(&PlainCellLines.lines(&notice, 40)),
+        ["· Results returned · in transcript view"]
+    );
 }

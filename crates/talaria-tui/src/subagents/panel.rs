@@ -1,7 +1,7 @@
 //! Full-screen subagent views and finished batch rendering.
 use super::{
     AgentClock, SubagentStyle,
-    dock::{activity, clean_activity, literal, route_label, styled_row},
+    dock::{activity, clean_activity, literal, route_label},
     labels::task_labels,
 };
 use crate::{
@@ -653,11 +653,6 @@ fn pad(text: &str, width: u16) -> String {
         " ".repeat(usize::from(width).saturating_sub(text.width()))
     )
 }
-fn tools(row: &SubagentRow) -> String {
-    row.tool_count
-        .map(|n| format!("{n} {}", if n == 1 { "tool" } else { "tools" }))
-        .unwrap_or_default()
-}
 /// Narrow terminals drop the model, tool count and activity columns.
 const WIDE_LIST: u16 = 100;
 /// Least columns the activity cell keeps when the task column grows.
@@ -1044,6 +1039,21 @@ fn tail_lines(row: &SubagentRow, tail: Option<&TailView>, width: u16) -> Vec<Lin
     }
     lines
 }
+/// Children a finished card lists before it counts the rest.
+const CARD_CHILDREN: usize = 10;
+/// Wrapped lines a finished card gives one child's result.
+const CARD_RESULT_LINES: usize = 3;
+/// Under this width a card puts each child's model and duration on the line below its goal.
+const CARD_STACK_WIDTH: u16 = 60;
+/// A goal is cut no shorter than this before the model name is shortened instead.
+const CARD_MIN_GOAL: usize = 12;
+
+/// The card committed for one finished delegation.
+///
+/// A header with the counts, the longest duration and the tokens used, then one block per
+/// child: its glyph and short goal with the model and duration dimmed at the right, up to three
+/// wrapped lines of its result, the files it wrote, and a failed child's reason on its own line.
+/// Ten children are listed; more end with `… +N more`.
 pub fn batch_block_lines(
     batch: &FinishedBatch,
     width: u16,
@@ -1052,114 +1062,329 @@ pub fn batch_block_lines(
     if width == 0 {
         return vec![];
     }
-    let finished = batch.rows.len();
-    let failed = batch
-        .rows
-        .iter()
-        .filter(|(r, _)| matches!(r.state, RowState::Failed(_) | RowState::Gone))
-        .count();
-    let stopped = batch
-        .rows
-        .iter()
-        .filter(|(r, _)| r.state == RowState::Interrupted)
-        .count();
-    let mut header = format!("⎇ Subagents · {finished} finished");
-    if failed > 0 {
-        header.push_str(&format!(" · {failed} failed"));
-    }
-    if stopped > 0 {
-        header.push_str(&format!(" · {stopped} stopped"));
-    }
-    if let Some(duration) = batch
-        .rows
-        .iter()
-        .filter_map(|(r, _)| r.duration_s)
-        .reduce(f64::max)
-    {
-        header.push_str(&format!(" · {}", format_elapsed(duration)));
-    }
-    let shared_route = batch.rows.first().filter(|(first, _)| {
-        batch
-            .rows
-            .iter()
-            .all(|(r, _)| r.model == first.model && r.effort == first.effort)
-    });
-    let mut heading = Line::styled(cut_to_width(&header, width), style.header);
-    if let Some((row, _)) = shared_route {
-        let room = usize::from(width).saturating_sub(heading.width() + 3);
-        if room >= 15 {
-            heading.spans.push(Span::styled(
-                format!(" · {}", route_label(row, room as u16)),
-                style.model,
-            ));
-        }
-    }
-    let mut lines = vec![heading];
-    let goals: Vec<String> = batch
-        .rows
-        .iter()
-        .take(20)
-        .map(|(r, _)| literal(&r.goal))
+    let mut lines: Vec<Line<'static>> = card_header(batch, width)
+        .into_iter()
+        .map(|text| Line::styled(text, style.header))
         .collect();
-    let goals: Vec<&str> = goals.iter().map(String::as_str).collect();
-    let found = task_labels(&goals);
+    let shown = &batch.rows[..batch.rows.len().min(CARD_CHILDREN)];
+    let goals: Vec<String> = shown.iter().map(|(row, _)| literal(&row.goal)).collect();
+    let found = task_labels(&goals.iter().map(String::as_str).collect::<Vec<_>>());
     if let Some(shared) = &found.shared {
         lines.push(Line::styled(
             cut_to_width(&format!("  Task: {shared}"), width),
             style.hint,
         ));
     }
-    for ((row, depth), label) in batch.rows.iter().take(20).zip(&found.labels) {
-        let mut text = format!(
-            "{}{} {}",
-            " ".repeat(2 + 2 * usize::from(*depth)),
-            row.state.glyph(),
-            cut_to_width(label, width.saturating_sub(4).min(56)),
-        );
-        if shared_route.is_none() {
-            text.push_str(&format!(" · {}", route_label(row, width / 2)));
-        }
-        if let Some(d) = row.duration_s {
-            text.push_str(&format!(" · {}", format_elapsed(d)));
-        }
-        if row.tool_count.is_some() {
-            text.push_str(&format!(" · {}", tools(row)));
-        }
-        let preview = literal(&outcome_preview(row.summary.as_deref().unwrap_or_default()));
-        let outcome = match row.state {
-            RowState::Completed => preview,
-            RowState::Failed(_) if preview.is_empty() => status(row.state).into(),
-            RowState::Failed(_) => format!("{}: {preview}", status(row.state)),
-            _ => status(row.state).into(),
-        };
-        if !outcome.is_empty() {
-            text.push_str(&format!(" · {outcome}"));
-        }
-        lines.push(styled_row(
-            text,
-            row.state.glyph(),
-            row.state,
-            width,
-            style,
-            false,
-        ));
+    for ((row, depth), label) in shown.iter().zip(&found.labels) {
+        lines.extend(card_child(row, *depth, label, width, style));
     }
-    if batch.rows.len() > 20 {
+    if batch.rows.len() > CARD_CHILDREN {
         lines.push(Line::styled(
-            cut_to_width(&format!("  … +{} more", batch.rows.len() - 20), width),
+            cut_to_width(
+                &format!("  … +{} more", batch.rows.len() - CARD_CHILDREN),
+                width,
+            ),
             style.hint,
         ));
     }
     lines
 }
+/// `⎇ Subagents · 3 finished · 2 done · 1 failed · longest 1m 12s · 8.5k tokens`, leaving out
+/// counts of zero. When that is too wide, the duration and tokens move to a second line; when the
+/// counts are still too wide, the mark alone stands for `Subagents` and the counts wrap. No label
+/// is split.
+fn card_header(batch: &FinishedBatch, width: u16) -> Vec<String> {
+    let count = |wanted: fn(RowState) -> bool| {
+        batch
+            .rows
+            .iter()
+            .filter(|(row, _)| wanted(row.state))
+            .count()
+    };
+    let mut counts = vec![format!("{} finished", batch.rows.len())];
+    for (n, word) in [
+        (count(|state| state == RowState::Completed), "done"),
+        (
+            count(|state| matches!(state, RowState::Failed(_) | RowState::Gone)),
+            "failed",
+        ),
+        (count(|state| state == RowState::Interrupted), "stopped"),
+    ] {
+        if n > 0 {
+            counts.push(format!("{n} {word}"));
+        }
+    }
+    let mut facts = Vec::new();
+    if let Some(seconds) = batch
+        .rows
+        .iter()
+        .filter_map(|(row, _)| row.duration_s)
+        .reduce(f64::max)
+    {
+        facts.push(format!("longest {}", format_elapsed(seconds)));
+    }
+    facts.extend(card_tokens(batch));
+    let columns = usize::from(width);
+    let whole = format!(
+        "⎇ Subagents · {}",
+        [&counts[..], &facts[..]].concat().join(" · ")
+    );
+    if whole.width() <= columns {
+        return vec![whole];
+    }
+    let title = format!("⎇ Subagents · {}", counts.join(" · "));
+    let mut lines = if title.width() <= columns {
+        vec![title]
+    } else {
+        packed("⎇ ", &counts, width)
+    };
+    lines.extend(packed("  ", &facts, width));
+    lines
+}
+/// `parts` joined by ` · ` in lines no wider than `width`. The first line starts with `lead` and
+/// the rest are indented two columns. A part is never split; one wider than a line is cut.
+fn packed(lead: &str, parts: &[String], width: u16) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut line = String::new();
+    for part in parts {
+        if !line.is_empty() && line.width() + 3 + part.width() <= usize::from(width) {
+            line.push_str(" · ");
+            line.push_str(part);
+            continue;
+        }
+        if !line.is_empty() {
+            lines.push(cut_to_width(&line, width));
+        }
+        let indent = if lines.is_empty() { lead } else { "  " };
+        line = format!("{indent}{part}");
+    }
+    if !line.is_empty() {
+        lines.push(cut_to_width(&line, width));
+    }
+    lines
+}
+/// The input and output tokens the children reported, as `8.5k tokens`. A `+` marks a lower
+/// bound: some child left a count out, or sent one below zero, which is no count. `None` when no
+/// child reported a count, or when the sum would pass the largest count a card can hold.
+fn card_tokens(batch: &FinishedBatch) -> Option<String> {
+    let mut total: u64 = 0;
+    let mut counted = false;
+    let mut partial = false;
+    for reported in batch
+        .rows
+        .iter()
+        .flat_map(|(row, _)| [row.input_tokens, row.output_tokens])
+    {
+        match reported.and_then(|n| u64::try_from(n).ok()) {
+            Some(n) => {
+                total = total.checked_add(n)?;
+                counted = true;
+            }
+            None => partial = true,
+        }
+    }
+    counted.then(|| token_count(total, partial))
+}
+/// `950 tokens`, `8.5k tokens`, `1.2M+ tokens`: figures are cut, never rounded up, and `at_least`
+/// adds the `+` of a lower bound.
+fn token_count(tokens: u64, at_least: bool) -> String {
+    let tenths = |tenths: u64, unit: &str| {
+        if tenths.is_multiple_of(10) {
+            format!("{}{unit}", tenths / 10)
+        } else {
+            format!("{}.{}{unit}", tenths / 10, tenths % 10)
+        }
+    };
+    let count = match tokens {
+        0..=999 => tokens.to_string(),
+        1_000..=99_999 => tenths(tokens / 100, "k"),
+        100_000..=999_999 => format!("{}k", tokens / 1_000),
+        1_000_000..=99_999_999 => tenths(tokens / 100_000, "M"),
+        _ => format!("{}M", tokens / 1_000_000),
+    };
+    let plus = if at_least { "+" } else { "" };
+    let noun = if tokens == 1 && !at_least {
+        "token"
+    } else {
+        "tokens"
+    };
+    format!("{count}{plus} {noun}")
+}
+/// One child's block in a finished card.
+fn card_child(
+    row: &SubagentRow,
+    depth: u8,
+    label: &str,
+    width: u16,
+    style: &SubagentStyle,
+) -> Vec<Line<'static>> {
+    let indent = 2 + 2 * usize::from(depth);
+    let body = " ".repeat(indent + 2);
+    let room = usize::from(width).saturating_sub(indent + 2);
+    let goal = if label.is_empty() {
+        "Untitled task"
+    } else {
+        label
+    };
+    let goal_line = |goal: &str| {
+        vec![
+            Span::raw(" ".repeat(indent)),
+            Span::styled(row.state.glyph().to_string(), style.state(row.state)),
+            Span::raw(format!(" {goal}")),
+        ]
+    };
+    let mut lines = Vec::new();
+    let meta = card_meta(row, usize::MAX);
+    if width < CARD_STACK_WIDTH || meta.is_empty() || room < CARD_MIN_GOAL + 4 {
+        if room == 0 {
+            return vec![Line::styled(
+                cut_to_width(
+                    &format!("{}{}", " ".repeat(indent), row.state.glyph()),
+                    width,
+                ),
+                style.state(row.state),
+            )];
+        }
+        lines.push(Line::from(goal_line(&cut_to_width(goal, room as u16))));
+        if !meta.is_empty() {
+            lines.push(Line::from(vec![
+                Span::raw(body.clone()),
+                Span::styled(cut_to_width(&meta, room as u16), style.hint),
+            ]));
+        }
+    } else {
+        // The goal keeps at least a few columns and the model name gives way first.
+        let keep = goal.width().min(CARD_MIN_GOAL);
+        let meta = card_meta(row, room - 2 - keep);
+        let goal = cut_to_width(goal, (room - 2 - meta.width()) as u16);
+        let gap = room - goal.width() - meta.width();
+        let mut spans = goal_line(&goal);
+        spans.push(Span::raw(" ".repeat(gap)));
+        spans.push(Span::styled(meta, style.hint));
+        lines.push(Line::from(spans));
+    }
+    if room == 0 {
+        return lines;
+    }
+    for text in card_result(row, room as u16) {
+        lines.push(Line::raw(format!("{body}{text}")));
+    }
+    if !row.files_written.is_empty() {
+        lines.push(Line::styled(
+            cut_to_width(
+                &format!("{body}files written: {}", row.files_written.len()),
+                width,
+            ),
+            style.hint,
+        ));
+    }
+    lines
+}
+/// `model · effort max · 1m 12s`, each part only when known, no wider than `max`: the model
+/// name is shortened first, then the rest is cut.
+fn card_meta(row: &SubagentRow, max: usize) -> String {
+    let mut rest = Vec::new();
+    if let Some(effort) = row.effort.as_deref().filter(|effort| !effort.is_empty()) {
+        rest.push(format!("effort {}", literal(effort)));
+    }
+    if let Some(seconds) = row.duration_s {
+        rest.push(format_elapsed(seconds));
+    }
+    let rest = rest.join(" · ");
+    let model = row
+        .model
+        .as_deref()
+        .filter(|model| !model.is_empty())
+        .map(literal);
+    let max_cols = u16::try_from(max).unwrap_or(u16::MAX);
+    match model {
+        Some(model) if rest.is_empty() => cut_to_width(&model, max_cols),
+        Some(model) => {
+            let suffix = format!(" · {rest}");
+            let room = max.saturating_sub(suffix.width());
+            if room == 0 {
+                cut_to_width(&rest, max_cols)
+            } else {
+                let model = cut_to_width(&model, u16::try_from(room).unwrap_or(u16::MAX));
+                format!("{model}{suffix}")
+            }
+        }
+        None => cut_to_width(&rest, max_cols),
+    }
+}
+/// A child's result in up to three lines of `width` columns, the last ending in `…` when more
+/// was cut. A JSON reply gives its verdict; a failure leads with what went wrong, and a failed
+/// JSON reply that says why keeps that reason on its own line under the verdict.
+fn card_result(row: &SubagentRow, width: u16) -> Vec<String> {
+    let reported = row
+        .summary
+        .as_deref()
+        .filter(|summary| !summary.trim().is_empty())
+        .or_else(|| {
+            row.activity
+                .iter()
+                .rev()
+                .find(|entry| entry.kind == talaria_core::subagents::ActivityKind::Summary)
+                .map(|entry| entry.text.as_str())
+        })
+        .unwrap_or_default();
+    let json = json_body(reported);
+    let failed = matches!(row.state, RowState::Failed(_) | RowState::Interrupted);
+    if failed && let Some((_, reason)) = json.and_then(|body| json_field(body, &REASON_KEYS)) {
+        let mut lines: Vec<String> = json
+            .and_then(json_verdict)
+            .map(|verdict| cut_to_width(&verdict, width))
+            .into_iter()
+            .collect();
+        let reason = format!("{}: {}", status(row.state), one_line(&reason));
+        lines.extend(wrapped_at_most(
+            &reason,
+            width,
+            CARD_RESULT_LINES - lines.len(),
+        ));
+        return lines;
+    }
+    let result = match json {
+        Some(body) => json_verdict(body).unwrap_or_else(|| "JSON result".to_owned()),
+        None => one_line(reported),
+    };
+    let text = match row.state {
+        RowState::Completed => result,
+        _ if failed && !result.is_empty() => format!("{}: {result}", status(row.state)),
+        _ => status(row.state).to_owned(),
+    };
+    if text.is_empty() {
+        return Vec::new();
+    }
+    wrapped_at_most(&text, width, CARD_RESULT_LINES)
+}
+/// Text made safe to draw, with every run of whitespace one space.
+fn one_line(text: &str) -> String {
+    literal(text)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+/// `text` word-wrapped to `width`, kept to `most` lines; the last ends in `…` when more was cut.
+fn wrapped_at_most(text: &str, width: u16, most: usize) -> Vec<String> {
+    let mut lines = word_wrapped(text, width);
+    if lines.len() > most {
+        lines.truncate(most);
+        if let Some(last) = lines.last_mut() {
+            *last = cut_to_width(&format!("{last}…"), width);
+        }
+    }
+    lines
+}
 /// JSON keys that say how a child's task went, most telling first.
 const VERDICT_KEYS: [&str; 5] = ["verdict", "status", "result", "outcome", "summary"];
-/// The short result to show for a finished child.
+/// JSON keys that say why a child's task failed, most telling first.
+const REASON_KEYS: [&str; 3] = ["error", "reason", "message"];
+/// The JSON a reply holds, without a Markdown fence. `None` for text that is not JSON.
 ///
 /// Hermes cuts a summary to 500 characters, so a JSON reply arrives as broken JSON and its
-/// first line is just `{`. A recognised key gives `verdict: pass`; other JSON says so; plain
-/// text gives its first sentence.
-fn outcome_preview(summary: &str) -> String {
+/// first line is just `{`; the keys are read from the text that arrived.
+fn json_body(summary: &str) -> Option<&str> {
     let trimmed = summary.trim_start();
     let body = match trimmed.strip_prefix("```") {
         Some(fence) => fence
@@ -1168,10 +1393,13 @@ fn outcome_preview(summary: &str) -> String {
             .trim_start(),
         None => trimmed,
     };
-    if looks_like_json(body) {
-        return json_outcome(body).unwrap_or_else(|| "JSON result".to_owned());
-    }
-    first_sentence(body)
+    looks_like_json(body).then_some(body)
+}
+/// `verdict: pass`, from the first sentence of the first verdict key a JSON reply has.
+fn json_verdict(body: &str) -> Option<String> {
+    let (key, text) = json_field(body, &VERDICT_KEYS)?;
+    let text = literal(&first_sentence(&text));
+    (!text.is_empty()).then(|| format!("{key}: {text}"))
 }
 /// Whether text opens like a JSON object or array, not a bracketed tag such as `[PASS]`.
 fn looks_like_json(body: &str) -> bool {
@@ -1208,25 +1436,26 @@ pub(super) fn first_sentence(text: &str) -> String {
         .map_or(line.len(), |(at, c)| at + c.len_utf8());
     line[..end].to_owned()
 }
-/// Read the first recognised top-level key of a JSON object that may be cut short.
-fn json_outcome(body: &str) -> Option<String> {
+/// The first of `keys` at the top level of a JSON object that may be cut short, with its value
+/// as text, unsanitized. Only a string, number or flag that is not empty counts.
+fn json_field<'k>(body: &str, keys: &[&'k str]) -> Option<(&'k str, String)> {
     if !body.starts_with('{') {
         return None;
     }
-    let keys = top_level_keys(body);
-    VERDICT_KEYS.into_iter().find_map(|wanted| {
-        let (_, at) = keys.iter().find(|(key, _)| key == wanted)?;
+    let found = top_level_keys(body);
+    keys.iter().find_map(|wanted| {
+        let (_, at) = found.iter().find(|(key, _)| key == wanted)?;
         let value = serde_json::Deserializer::from_str(&body[*at..])
             .into_iter::<serde_json::Value>()
             .next()?
             .ok()?;
         let text = match value {
-            serde_json::Value::String(text) => first_sentence(&text),
+            serde_json::Value::String(text) => text,
             serde_json::Value::Number(number) => number.to_string(),
             serde_json::Value::Bool(flag) => flag.to_string(),
             _ => return None,
         };
-        (!text.is_empty()).then(|| format!("{wanted}: {text}"))
+        (!text.trim().is_empty()).then_some((*wanted, text))
     })
 }
 /// Each key of the outermost object with the offset just after its colon.
@@ -1382,71 +1611,72 @@ mod tests {
         assert!(!panel.footer().contains("steer"));
     }
 
+    /// What a card shows for a completed child's reply, when the reply is JSON.
+    fn verdict(summary: &str) -> Option<String> {
+        json_body(summary).map(|body| json_verdict(body).unwrap_or_else(|| "JSON result".into()))
+    }
+
     #[test]
-    fn outcome_preview_reads_verdict_from_truncated_json() {
+    fn json_verdict_reads_verdict_from_truncated_json() {
         let cut = "{\n  \"item\": \"alpha\",\n  \"verdict\": \"pass\",\n  \"evidence\": [\"cut mid";
-        assert_eq!(outcome_preview(cut), "verdict: pass");
+        assert_eq!(verdict(cut).as_deref(), Some("verdict: pass"));
         let fenced = "```json\n{\"verdict\": \"fail\", \"why\": \"x";
-        assert_eq!(outcome_preview(fenced), "verdict: fail");
+        assert_eq!(verdict(fenced).as_deref(), Some("verdict: fail"));
     }
 
     #[test]
-    fn outcome_preview_prefers_keys_in_order_and_ignores_nested_ones() {
+    fn json_verdict_prefers_keys_in_order_and_ignores_nested_ones() {
         let both = r#"{"status": "ok", "verdict": "pass"}"#;
-        assert_eq!(outcome_preview(both), "verdict: pass");
+        assert_eq!(verdict(both).as_deref(), Some("verdict: pass"));
         let status = r#"{"result": "done", "status": "ok"}"#;
-        assert_eq!(outcome_preview(status), "status: ok");
+        assert_eq!(verdict(status).as_deref(), Some("status: ok"));
         let nested = r#"{"detail": {"verdict": "pass"}, "notes": "cut"#;
-        assert_eq!(outcome_preview(nested), "JSON result");
+        assert_eq!(verdict(nested).as_deref(), Some("JSON result"));
         let number = r#"{"result": 3, "x": "#;
-        assert_eq!(outcome_preview(number), "result: 3");
+        assert_eq!(verdict(number).as_deref(), Some("result: 3"));
     }
 
     #[test]
-    fn outcome_preview_without_known_key_says_json_result() {
+    fn json_verdict_without_known_key_says_json_result() {
         assert_eq!(
-            outcome_preview("{\n  \"problem_id\": \"p-vs-np\",\n  \"notes\": \"cut"),
-            "JSON result"
+            verdict("{\n  \"problem_id\": \"p-vs-np\",\n  \"notes\": \"cut").as_deref(),
+            Some("JSON result")
         );
-        assert_eq!(outcome_preview("{"), "JSON result");
-        assert_eq!(outcome_preview("[1, 2"), "JSON result");
+        assert_eq!(verdict("{").as_deref(), Some("JSON result"));
+        assert_eq!(verdict("[1, 2").as_deref(), Some("JSON result"));
         assert_eq!(
-            outcome_preview(r#"{"verdict": "cut mid wor"#),
-            "JSON result"
+            verdict(r#"{"verdict": "cut mid wor"#).as_deref(),
+            Some("JSON result")
         );
     }
 
     #[test]
-    fn outcome_preview_takes_first_sentence() {
+    fn first_sentence_ends_at_a_stop_before_a_space() {
         assert_eq!(
-            outcome_preview("Found the file. Then I read it.\nSecond line"),
+            first_sentence("Found the file. Then I read it.\nSecond line"),
             "Found the file."
         );
-        assert_eq!(outcome_preview("\n\nRead it twice"), "Read it twice");
+        assert_eq!(first_sentence("\n\nRead it twice"), "Read it twice");
         assert_eq!(
-            outcome_preview("Version 1.2 works fine"),
+            first_sentence("Version 1.2 works fine"),
             "Version 1.2 works fine"
         );
-        assert_eq!(outcome_preview(""), "");
+        assert_eq!(first_sentence(""), "");
     }
 
     #[test]
-    fn outcome_preview_keeps_plain_text_that_starts_with_a_bracket() {
-        assert_eq!(
-            outcome_preview("[PASS] all green. More"),
-            "[PASS] all green."
-        );
-        assert_eq!(
-            outcome_preview("[README](README.md) updated with the new flags."),
-            "[README](README.md) updated with the new flags."
-        );
-        assert_eq!(
-            outcome_preview("[todo] wire it up. Later"),
-            "[todo] wire it up."
-        );
-        assert_eq!(outcome_preview("{note} kept. Next"), "{note} kept.");
-        assert_eq!(outcome_preview("[true, false]"), "JSON result");
-        assert_eq!(outcome_preview("[ {\"a\": 1}"), "JSON result");
+    fn json_verdict_leaves_plain_text_that_starts_with_a_bracket() {
+        for plain in [
+            "[PASS] all green. More",
+            "[README](README.md) updated with the new flags.",
+            "[todo] wire it up. Later",
+            "{note} kept. Next",
+            "Wrote the poem.",
+        ] {
+            assert_eq!(verdict(plain), None, "{plain}");
+        }
+        assert_eq!(verdict("[true, false]").as_deref(), Some("JSON result"));
+        assert_eq!(verdict("[ {\"a\": 1}").as_deref(), Some("JSON result"));
     }
 
     #[test]

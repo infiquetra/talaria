@@ -456,10 +456,13 @@ fn session(
                 payload["text"].as_str().unwrap_or_default(),
             ) {
                 crate::session::injected::UserRow::Injected { label, body } => {
-                    let kind = crate::session::injected::notice_kind(
+                    crate::session::injected::push_injected(
+                        state,
+                        nonblank(payload, "display_kind"),
                         payload["notification_category"].as_str(),
+                        label,
+                        body,
                     );
-                    state.notice_with_body(kind, label, body);
                     true
                 }
                 crate::session::injected::UserRow::Skip => true,

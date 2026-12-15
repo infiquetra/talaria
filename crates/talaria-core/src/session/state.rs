@@ -179,6 +179,8 @@ pub struct SessionState {
     pub(crate) failed_turn: Option<(CellId, FailedTurn)>,
     /// The stable notice id survives cell insertions, prompt pruning and card dismissal.
     notice_errors: HashMap<CellId, ErrorKind>,
+    /// The delegation each returned-results notice names, by the notice's stable id.
+    returned_delegations: HashMap<CellId, String>,
     pub(crate) assistant: Option<usize>,
     pub(crate) reasoning: Option<usize>,
     pub(crate) had_reasoning: bool,
@@ -251,6 +253,17 @@ impl SessionState {
         self.notice_errors.insert(self.next_id(), kind);
     }
 
+    /// The delegation a notice for returned subagent results names, when Hermes marked the
+    /// notice's turn as one.
+    #[must_use]
+    pub fn returned_delegation(&self, id: CellId) -> Option<&str> {
+        self.returned_delegations.get(&id).map(String::as_str)
+    }
+
+    pub(crate) fn note_next_returned_delegation(&mut self, delegation: String) {
+        self.returned_delegations.insert(self.next_id(), delegation);
+    }
+
     pub fn failed_turn(&self) -> Option<&FailedTurn> {
         self.failed_turn.as_ref().map(|(_, turn)| turn)
     }
@@ -284,6 +297,7 @@ impl SessionState {
             tool_events: 0,
             failed_turn: None,
             notice_errors: HashMap::new(),
+            returned_delegations: HashMap::new(),
             assistant: None,
             reasoning: None,
             had_reasoning: false,

@@ -29,6 +29,7 @@ pub use effect::Effect;
 pub use event::Event;
 pub use failure_card::{ERROR_KINDS, ErrorKind, FailedTurn, FailureCard, FailureKey, failure_card};
 pub use ids::{CellId, PromptKey, SessionId};
+pub use injected::{RESULTS_RETURNED, returned_delegation_id, returned_results_notice};
 pub use notices::{NoticeRow, NoticeStore};
 pub use reducer::update;
 pub use safety_log::{

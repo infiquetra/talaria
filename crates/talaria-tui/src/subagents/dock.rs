@@ -123,49 +123,6 @@ pub(super) fn activity(row: &SubagentRow) -> String {
             .into()
         })
 }
-pub(super) fn styled_row(
-    text: String,
-    glyph: char,
-    state: RowState,
-    width: u16,
-    style: &SubagentStyle,
-    selected: bool,
-) -> Line<'static> {
-    let text = cut_to_width(&text, width);
-    let base = if selected {
-        Style::new().reversed()
-    } else {
-        Style::new()
-    };
-    if let Some(at) = text.find(glyph) {
-        let end = at + glyph.len_utf8();
-        let mut line = Line::from(vec![
-            Span::styled(text[..at].to_owned(), base),
-            Span::styled(text[at..end].to_owned(), base.patch(style.state(state))),
-            Span::styled(
-                text[end..].to_owned(),
-                if selected { base.bold() } else { base },
-            ),
-        ]);
-        if let Some(at) = text.rfind(" · ") {
-            dim_suffix(&mut line, &text[at..], base.patch(style.hint));
-        }
-        line
-    } else {
-        Line::styled(text, base)
-    }
-}
-pub(super) fn dim_suffix(line: &mut Line<'static>, suffix: &str, style: Style) {
-    if suffix.is_empty() {
-        return;
-    }
-    if let Some(last) = line.spans.last_mut()
-        && let Some(prefix) = last.content.strip_suffix(suffix)
-    {
-        last.content = prefix.to_owned().into();
-        line.spans.push(Span::styled(suffix.to_owned(), style));
-    }
-}
 pub struct SubagentDock<'a> {
     tree: &'a SubagentTree,
     counts: SubagentCounts,
@@ -175,7 +132,34 @@ pub struct SubagentDock<'a> {
     max_rows: u16,
     terminal_rows: u16,
     clock: AgentClock,
-    rows: std::cell::OnceCell<(Vec<TreeRow>, GoalLabels)>,
+    rows: std::cell::OnceCell<DockRows>,
+}
+/// The rows the dock draws under its header, split by delegation.
+struct DockRows {
+    /// True while two or more delegations run: each group then has a heading, and its rows
+    /// indent under it.
+    grouped: bool,
+    groups: Vec<DockGroup>,
+}
+/// One delegation's visible rows: a heading or shared-task caption, then one row per child.
+struct DockGroup {
+    heading: Option<String>,
+    rows: Vec<TreeRow>,
+    labels: Vec<String>,
+}
+impl DockRows {
+    /// Columns before a top-level row's glyph.
+    fn indent(&self) -> usize {
+        if self.grouped { 4 } else { 2 }
+    }
+    /// Lines under the header: each heading, then one or two lines per row.
+    fn height(&self, lines_per_row: u16) -> u16 {
+        self.groups.iter().fold(0u16, |height, group| {
+            height
+                .saturating_add(u16::from(group.heading.is_some()))
+                .saturating_add((group.rows.len() as u16).saturating_mul(lines_per_row))
+        })
+    }
 }
 impl<'a> SubagentDock<'a> {
     /// Use resolved styles for the existing dock projection.
@@ -214,21 +198,36 @@ impl<'a> SubagentDock<'a> {
         self.clock = clock;
         self
     }
-    fn rows(&self) -> &(Vec<TreeRow>, GoalLabels) {
+    /// The visible rows, at most `max_rows`, grouped by delegation while two or more run. One
+    /// delegation keeps the plain list under its shared-task caption.
+    fn rows(&self) -> &DockRows {
         self.rows.get_or_init(|| {
-            let visible: Vec<_> = self
-                .tree
-                .rows_in_order()
-                .into_iter()
-                .filter(|entry| self.tree.row(entry.index).state.is_live())
-                .take(usize::from(self.max_rows))
-                .collect();
-            let goals: Vec<_> = visible
-                .iter()
-                .map(|entry| self.tree.row(entry.index).goal.as_str())
-                .collect();
-            let labels = task_labels(&goals);
-            (visible, labels)
+            let live = self.tree.live_groups();
+            let grouped = live.len() > 1;
+            let mut budget = usize::from(self.max_rows);
+            let mut groups = Vec::new();
+            for group in &live {
+                if budget == 0 {
+                    break;
+                }
+                let rows: Vec<TreeRow> = group.rows.iter().copied().take(budget).collect();
+                budget -= rows.len();
+                let goals: Vec<_> = rows
+                    .iter()
+                    .map(|entry| self.tree.row(entry.index).goal.as_str())
+                    .collect();
+                let GoalLabels { shared, labels } = task_labels(&goals);
+                let heading = match shared {
+                    Some(shared) => Some(format!("Task: {shared}")),
+                    None => grouped.then(|| group.call_label()),
+                };
+                groups.push(DockGroup {
+                    heading,
+                    rows,
+                    labels,
+                });
+            }
+            DockRows { grouped, groups }
         })
     }
     /// Only rows which fit in the final viewport can request a frame.
@@ -236,17 +235,23 @@ impl<'a> SubagentDock<'a> {
         if self.terminal_rows < 16 || height < 2 || self.counts.live == 0 {
             return None;
         }
-        let (rows, labels) = self.rows();
-        let visible = height.saturating_sub(1 + u16::from(labels.shared.is_some()));
-        let visible = if width < 60 {
-            visible.div_ceil(2)
-        } else {
-            visible
-        };
-        rows.iter()
-            .take(usize::from(visible))
-            .filter_map(|r| self.clock.signal(self.tree.row(r.index)).wake_ms)
-            .min()
+        let per_row = if width < 60 { 2 } else { 1 };
+        // A row counts once any of its lines fits below the header and the headings before it.
+        let mut room = height - 1;
+        let mut wake: Option<u64> = None;
+        for group in &self.rows().groups {
+            room = room.saturating_sub(u16::from(group.heading.is_some()));
+            for entry in &group.rows {
+                if room == 0 {
+                    return wake;
+                }
+                room = room.saturating_sub(per_row);
+                if let Some(next) = self.clock.signal(self.tree.row(entry.index)).wake_ms {
+                    wake = Some(wake.map_or(next, |soonest| soonest.min(next)));
+                }
+            }
+        }
+        wake
     }
     pub fn lines(&self, width: u16) -> Vec<Line<'static>> {
         if width == 0 || self.max_rows == 0 || self.counts.live == 0 {
@@ -283,77 +288,16 @@ impl<'a> SubagentDock<'a> {
         if self.terminal_rows < 16 {
             return lines;
         }
-        let (live, found) = self.rows();
-        if let Some(shared) = &found.shared {
-            lines.push(Line::styled(
-                cut_to_width(&format!("  Task: {shared}"), width),
-                self.style.hint,
-            ));
-        }
-        for (entry, label) in live
-            .iter()
-            .zip(&found.labels)
-            .take(usize::from(self.max_rows))
-        {
-            let row = self.tree.row(entry.index);
-            let signal = self.clock.signal(row);
-            let prefix = format!(
-                "{}{} {}  ",
-                " ".repeat(2 + 2 * usize::from(entry.depth.min(3))),
-                signal.glyph,
-                signal.label
-            );
-            let room = width.saturating_sub(prefix.width() as u16);
-            let mut spans = vec![Span::styled(
-                cut_to_width(&prefix, width),
-                self.style.state(row.state),
-            )];
-            let stacked = width < 60;
-            let route = route_label(
-                row,
-                if stacked {
-                    width.saturating_sub(4)
-                } else {
-                    room.saturating_sub(15)
-                },
-            );
-            let job_room = if stacked {
-                room
-            } else {
-                room.saturating_sub(3 + route.width() as u16)
-            };
-            let task = if label.is_empty() {
-                "Untitled task"
-            } else {
-                label
-            };
-            let activity_room = if !stacked && !row.activity.is_empty() && job_room >= 34 {
-                16
-            } else {
-                0
-            };
-            let task = cut_to_width(task, (job_room - activity_room).min(56));
-            let mut used = prefix.width() + task.width();
-            spans.push(Span::styled(task, self.style.task));
-            if !stacked {
-                used += 3 + route.width();
-                spans.push(Span::styled(" · ", self.style.hint));
-                spans.push(Span::styled(route.clone(), self.style.model));
-            }
-            let remaining = usize::from(width).saturating_sub(used + 3);
-            if remaining >= 4 && !row.activity.is_empty() {
-                spans.push(Span::styled(" · ", self.style.hint));
-                spans.push(Span::styled(
-                    cut_to_width(&activity(row), remaining as u16),
+        let found = self.rows();
+        for group in &found.groups {
+            if let Some(heading) = &group.heading {
+                lines.push(Line::styled(
+                    cut_to_width(&format!("  {heading}"), width),
                     self.style.hint,
                 ));
             }
-            lines.push(Line::from(spans));
-            if stacked {
-                lines.push(Line::styled(
-                    cut_to_width(&format!("    {route}"), width),
-                    self.style.model,
-                ));
+            for (entry, label) in group.rows.iter().zip(&group.labels) {
+                lines.extend(self.row_lines(entry, label, found.indent(), width));
             }
         }
         if self.counts.live > u32::from(self.max_rows) {
@@ -367,6 +311,78 @@ impl<'a> SubagentDock<'a> {
         }
         lines
     }
+    /// One child: its state, task, route and latest activity, with the route on a second line
+    /// under 60 columns. `indent` is the columns before a top-level child's glyph.
+    fn row_lines(
+        &self,
+        entry: &TreeRow,
+        label: &str,
+        indent: usize,
+        width: u16,
+    ) -> Vec<Line<'static>> {
+        let row = self.tree.row(entry.index);
+        let signal = self.clock.signal(row);
+        let prefix = format!(
+            "{}{} {}  ",
+            " ".repeat(indent + 2 * usize::from(entry.depth.min(3))),
+            signal.glyph,
+            signal.label
+        );
+        let room = width.saturating_sub(prefix.width() as u16);
+        let mut spans = vec![Span::styled(
+            cut_to_width(&prefix, width),
+            self.style.state(row.state),
+        )];
+        let stacked = width < 60;
+        let route_indent = " ".repeat(indent + 2);
+        let route = route_label(
+            row,
+            if stacked {
+                width.saturating_sub(route_indent.width() as u16)
+            } else {
+                room.saturating_sub(15)
+            },
+        );
+        let job_room = if stacked {
+            room
+        } else {
+            room.saturating_sub(3 + route.width() as u16)
+        };
+        let task = if label.is_empty() {
+            "Untitled task"
+        } else {
+            label
+        };
+        let activity_room = if !stacked && !row.activity.is_empty() && job_room >= 34 {
+            16
+        } else {
+            0
+        };
+        let task = cut_to_width(task, (job_room - activity_room).min(56));
+        let mut used = prefix.width() + task.width();
+        spans.push(Span::styled(task, self.style.task));
+        if !stacked {
+            used += 3 + route.width();
+            spans.push(Span::styled(" · ", self.style.hint));
+            spans.push(Span::styled(route.clone(), self.style.model));
+        }
+        let remaining = usize::from(width).saturating_sub(used + 3);
+        if remaining >= 4 && !row.activity.is_empty() {
+            spans.push(Span::styled(" · ", self.style.hint));
+            spans.push(Span::styled(
+                cut_to_width(&activity(row), remaining as u16),
+                self.style.hint,
+            ));
+        }
+        let mut lines = vec![Line::from(spans)];
+        if stacked {
+            lines.push(Line::styled(
+                cut_to_width(&format!("{route_indent}{route}"), width),
+                self.style.model,
+            ));
+        }
+        lines
+    }
 }
 impl LiveSection for SubagentDock<'_> {
     fn height(&self, width: u16) -> u16 {
@@ -376,13 +392,9 @@ impl LiveSection for SubagentDock<'_> {
         if self.terminal_rows < 16 {
             return 1;
         }
-        let (rows, labels) = self.rows();
-        (rows.len() as u16)
-            .saturating_mul(if width < 60 { 2 } else { 1 })
-            .saturating_add(
-                1 + u16::from(labels.shared.is_some())
-                    + u16::from(self.counts.live > u32::from(self.max_rows)),
-            )
+        self.rows()
+            .height(if width < 60 { 2 } else { 1 })
+            .saturating_add(1 + u16::from(self.counts.live > u32::from(self.max_rows)))
     }
     fn render(&self, area: Rect, buf: &mut Buffer) {
         for (y, line) in (0..area.height).zip(self.lines(area.width)) {

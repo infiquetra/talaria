@@ -15,7 +15,8 @@ pub use command::{AgentsArg, parse_agents_arg};
 pub use event::{SubagentEvent, SubagentEventKind};
 pub use row::{Activity, ActivityKind, FailKind, RowState, SubagentRow};
 pub use tree::{
-    Applied, Caps, Clock, RecentCompletion, Spawning, SubagentCounts, SubagentTree, TreeRow,
+    Applied, Caps, Clock, LiveGroup, RecentCompletion, Spawning, SubagentCounts, SubagentTree,
+    TreeRow,
 };
 
 #[cfg(test)]

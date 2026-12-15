@@ -79,7 +79,7 @@ impl ThemedCells<'_> {
                 };
                 return crate::history::prefixed_wrapped(
                     "\u{b7} ",
-                    &crate::history::notice_text(cell, self.transcript_key),
+                    &crate::history::notice_text(cell, self.transcript_key, width),
                     style,
                     width,
                 );

@@ -200,3 +200,101 @@ fn prune_removes_returned_terminal_rows_only() {
         "a later list naming it creates nothing"
     );
 }
+
+/// Each live group as its delegation id, its fallback heading and its row ids.
+fn live_groups(tree: &SubagentTree) -> Vec<(Option<String>, String, Vec<String>)> {
+    tree.live_groups()
+        .iter()
+        .map(|group| {
+            (
+                group.delegation_id.clone(),
+                group.call_label(),
+                group
+                    .rows
+                    .iter()
+                    .map(|row| tree.row(row.index).id.clone())
+                    .collect(),
+            )
+        })
+        .collect()
+}
+
+fn group(id: Option<&str>, label: &str, rows: &[&str]) -> (Option<String>, String, Vec<String>) {
+    (
+        id.map(str::to_owned),
+        label.to_owned(),
+        rows.iter().map(|row| (*row).to_owned()).collect(),
+    )
+}
+
+#[test]
+fn two_delegations_in_flight_form_two_groups_each_with_its_own_heading() {
+    let mut tree = SubagentTree::new();
+    start(&mut tree, "a-1", Some("deleg-a"), 1_000);
+    start(&mut tree, "b-1", Some("deleg-b"), 2_000);
+    start(&mut tree, "a-2", Some("deleg-a"), 3_000);
+    // A grandchild joins its root's group, whatever delegation its own call made.
+    let nested = with(
+        with(payload("a-1-child"), "parent_id", json!("a-1")),
+        "delegation_id",
+        json!("deleg-inner"),
+    );
+    tree.apply(
+        &event("subagent.spawn_requested", nested.clone()),
+        clock(4_000),
+    );
+    tree.apply(&event("subagent.start", nested), clock(4_001));
+    assert_eq!(
+        live_groups(&tree),
+        vec![
+            group(Some("deleg-a"), "call 1", &["a-1", "a-1-child", "a-2"]),
+            group(Some("deleg-b"), "call 2", &["b-1"]),
+        ]
+    );
+
+    complete(&mut tree, "b-1", Some("deleg-b"), 5_000);
+    complete(&mut tree, "a-1", Some("deleg-a"), 5_001);
+    assert_eq!(
+        live_groups(&tree),
+        vec![group(Some("deleg-a"), "call 1", &["a-1-child", "a-2"])],
+        "a finished child leaves its group, and one delegation left is one group"
+    );
+
+    // A live root without a delegation id cannot be placed, so nothing is split.
+    start(&mut tree, "solo", None, 6_000);
+    start(&mut tree, "c-1", Some("deleg-c"), 7_000);
+    assert_eq!(
+        live_groups(&tree),
+        vec![group(None, "call 1", &["a-1-child", "a-2", "solo", "c-1"])]
+    );
+
+    for (id, deleg) in [
+        ("a-1-child", Some("deleg-a")),
+        ("a-2", Some("deleg-a")),
+        ("solo", None),
+        ("c-1", Some("deleg-c")),
+    ] {
+        complete(&mut tree, id, deleg, 8_000);
+    }
+    assert!(
+        live_groups(&tree).is_empty(),
+        "nothing in flight, no groups"
+    );
+}
+
+#[test]
+fn a_delegation_keeps_its_call_number_after_its_first_child_finishes() {
+    let mut tree = SubagentTree::new();
+    start(&mut tree, "a-1", Some("deleg-a"), 1_000);
+    start(&mut tree, "b-1", Some("deleg-b"), 2_000);
+    start(&mut tree, "a-2", Some("deleg-a"), 3_000);
+    complete(&mut tree, "a-1", Some("deleg-a"), 4_000);
+    assert_eq!(
+        live_groups(&tree),
+        vec![
+            group(Some("deleg-a"), "call 1", &["a-2"]),
+            group(Some("deleg-b"), "call 2", &["b-1"]),
+        ],
+        "the first delegation started first, though its first child is done"
+    );
+}

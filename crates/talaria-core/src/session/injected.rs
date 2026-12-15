@@ -5,6 +5,10 @@
 //! for the model, so the transcript shows one notice with a short label and keeps the text as the
 //! notice's body for the transcript view. A live start and a resumed row go through this one rule,
 //! so both look the same.
+//!
+//! The notice for returned subagent results has a short form for the screen to commit once that
+//! delegation's card is already in scrollback ([`returned_results_notice`]). The session keeps the
+//! notice as Hermes labelled it, so a snapshot taken after a replay gap still pairs with it.
 
 use super::{NoticeKind, SessionState};
 use crate::automation::{FoldKind, fold_user_text};
@@ -110,6 +114,84 @@ pub(crate) fn classify_user_row(
     UserRow::Injected { label, body }
 }
 
+/// What a returned-results notice says once its delegation's card is on screen. The card
+/// already shows every child's result, so the goals are not repeated; the transcript view still
+/// holds the full text Hermes handed the agent.
+pub const RESULTS_RETURNED: &str = "Results returned to the agent";
+
+/// The display kind Hermes gives the turn that hands a delegation's results back to the agent.
+const RETURNED_KIND: &str = "async_delegation_complete";
+
+/// The delegation a returned-results body names on its first line, or `None` for any other
+/// text. The live `message.start` carries no delegation id, so this line is the only place to
+/// read it; wording this version does not know gives `None`, which keeps the notice as it is.
+///
+/// Hermes's `agent/completion_notices/rendering.py` writes the line as
+/// `[ASYNC DELEGATION BATCH COMPLETE — <id>]`, `[ASYNC DELEGATION COMPLETE — <id>]` or, for one
+/// child of a fan-out still running, `[ASYNC DELEGATION TASK FAILED — <id>, task 2/3]`. Only a
+/// task failure has text after the id, and only that task number.
+#[must_use]
+pub fn returned_delegation_id(body: &str) -> Option<&str> {
+    let line = body.lines().map(str::trim).find(|line| !line.is_empty())?;
+    let inner = line.strip_prefix('[')?.strip_suffix(']')?;
+    let (head, rest) = inner.split_once(" \u{2014} ")?;
+    let id = match head {
+        "ASYNC DELEGATION BATCH COMPLETE" | "ASYNC DELEGATION COMPLETE" => rest,
+        "ASYNC DELEGATION TASK FAILED" => {
+            let (id, task) = rest.split_once(", task ")?;
+            let (index, count) = task.split_once('/')?;
+            let number = |text: &str| {
+                text.bytes()
+                    .all(|byte| byte.is_ascii_digit())
+                    .then(|| text.parse::<u64>().ok())
+                    .flatten()
+                    .filter(|n| *n > 0)
+            };
+            if number(index)? > number(count)? {
+                return None;
+            }
+            id
+        }
+        _ => return None,
+    };
+    (!id.is_empty() && !id.contains(|c: char| c.is_whitespace() || c == ',')).then_some(id)
+}
+
+/// Push the notice for a turn Hermes wrote. A returned-results turn also records the delegation
+/// its body names, so the screen can shorten that notice once the delegation's card is drawn; a
+/// notice of any other kind is never shortened, whatever its body says.
+pub(crate) fn push_injected(
+    state: &mut SessionState,
+    kind: Option<&str>,
+    category: Option<&str>,
+    label: String,
+    body: Option<String>,
+) {
+    if kind.map(str::trim) == Some(RETURNED_KIND)
+        && let Some(delegation) = body.as_deref().and_then(returned_delegation_id)
+    {
+        state.note_next_returned_delegation(delegation.to_owned());
+    }
+    state.notice_with_body(notice_kind(category), label, body);
+}
+
+/// The short form of a notice for returned subagent results whose delegation already has a
+/// card in scrollback, as `carded` reports. It keeps the id, kind and body, so the transcript key
+/// still opens the full text. `None` leaves the notice as it is: no card yet, or a notice Hermes
+/// did not mark as returned results for a delegation it names.
+#[must_use]
+pub fn returned_results_notice(
+    state: &SessionState,
+    notice: &super::NoticeCell,
+    carded: impl Fn(&str) -> bool,
+) -> Option<super::NoticeCell> {
+    let delegation = state.returned_delegation(notice.id)?;
+    (notice.body.is_some() && carded(delegation)).then(|| super::NoticeCell {
+        text: RESULTS_RETURNED.to_owned(),
+        ..notice.clone()
+    })
+}
+
 /// Draw a user row Hermes did not mark as this client's own: a prompt cell, one notice, or
 /// nothing. `category` is Hermes's `notification_category`, which picks the notice kind.
 pub(crate) fn draw_user_row(
@@ -122,7 +204,7 @@ pub(crate) fn draw_user_row(
     match classify_user_row(kind, display_text, text) {
         UserRow::Typed(text) => state.user(text),
         UserRow::Injected { label, body } => {
-            state.notice_with_body(notice_kind(category), label, body);
+            push_injected(state, kind, category, label, body);
         }
         UserRow::Skip => {}
     }
