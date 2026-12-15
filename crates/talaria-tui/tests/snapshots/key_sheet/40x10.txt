@@ -5,6 +5,6 @@ Composer
   Insert a newline.       Shift+Enter +2
   Interrupt the running…  Esc
   In the composer, clea…  Ctrl+C
-  Edit the draft in an …  Ctrl+G, Alt+G
+────────────────────────────────────────
 submit · Enter · Submit the draft.
 Esc close   ↑/↓ move   PgUp/PgDn page

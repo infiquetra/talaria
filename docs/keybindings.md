@@ -11,12 +11,26 @@ this page, and the last one lists Talaria's own slash commands.
 
 In the sheet, type to filter by what a key does, by a key such as `alt+w`, or by a
 configuration name. Backspace edits the filter. Up, Down, PageUp, PageDown, Home and End move
-the selection, and the row under the list shows the selected action in full. Esc clears the
-filter, and Esc with an empty filter closes the sheet and returns to the same focus; F3 closes
-it too. While the sheet is open it takes every key, so nothing reaches a prompt card or the
-draft; Ctrl+C still interrupts the turn and Ctrl+Z still suspends Talaria, as they do from
-every overlay. The sheet shows bindings and does not change them. To change the help key, set
-`focus_help` in the keymap.
+the selection. Esc clears the filter, and Esc with an empty filter closes the sheet and
+returns to the same focus, including a card that had the keyboard; F3 closes it too. While
+the sheet is open it takes every key, so nothing reaches a prompt card or the draft; Ctrl+C
+still interrupts the turn and Ctrl+Z still suspends Talaria, as they do from every overlay.
+The sheet shows bindings and does not change them.
+
+The lines under the list show the selected action in full: its configuration name, every key
+and the whole description. On a narrow screen a row has room for the first key and a count
+such as `Shift+Enter +2`; the lines under the list name them all, and take the rows they need
+from the list. When even that is not enough, the last line ends in `…` and Left and Right
+move through the rest.
+
+A key listed here may never reach Talaria ([below](#keys-that-do-not-reach-talaria)). The
+sheet lists such a key after the action's other keys, as in `Ctrl+E, F2`, and says so in the
+lines under the list.
+
+To change the help key, set `focus_help` in the keymap. The keys the sheet uses itself keep
+their meaning inside it: with `focus_help = ["esc"]`, Esc opens the sheet, then clears the
+filter, then closes it. A help key the sheet uses for something else, such as Backspace or
+PageDown, opens the sheet and leaves closing it to Esc.
 
 ## Workflow progress keys
 
@@ -43,7 +57,9 @@ every overlay. The sheet shows bindings and does not change them. To change the 
 
 | Action | Default keys | What it does | Config name |
 |---|---|---|---|
-| Workflow agent back | Left | In a workflow agent's session opened from the run view, with an empty draft and nothing else open: go back to the session you came from and open the run view again with that agent selected. | `workflow_agent_back` |
+| Workflow agent back | Left | Go back to the session you came from and open the run view again with that agent selected. | `workflow_agent_back` |
+
+The key acts only in a workflow agent's session opened from the run view, with an empty draft and nothing else open.
 
 ## Doctor keys
 

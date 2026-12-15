@@ -1942,7 +1942,7 @@ impl Action {
                 "Start or stop push-to-talk; in fleet view, record for the selected row and press Enter to send."
             }
             Self::WorkflowAgentBack => {
-                "In a workflow agent's session opened from the run view, with an empty draft and nothing else open: go back to the session you came from and open the run view again with that agent selected."
+                "Go back to the session you came from and open the run view again with that agent selected."
             }
             Self::ToggleVim => "Turn Vim editing on or off in the composer.",
         }
@@ -3352,18 +3352,28 @@ impl KeyMap {
 
     /// Every binding of every table with the chords it has now, in table order: the main
     /// table, the model picker's, then each screen's own.
+    ///
+    /// A binding's chords keep their order, except that a chord another layer may take before
+    /// Talaria sees it (F1, F2, Ctrl+B, Ctrl+S) follows the ones that always arrive.
     #[must_use]
     pub fn rows(&self) -> Vec<BindingRow> {
         Binding::all()
-            .map(|binding| BindingRow {
-                context: binding.context(),
-                action: binding.action(),
-                config_name: binding.config_name(),
-                description: binding.description(),
-                chords: self.chords[binding.index()]
-                    .iter()
-                    .map(KeyChord::label)
-                    .collect(),
+            .map(|binding| {
+                let chords = &self.chords[binding.index()];
+                let (at_risk, reliable): (Vec<&KeyChord>, Vec<&KeyChord>) =
+                    chords.iter().partition(|chord| chord.is_risky());
+                BindingRow {
+                    context: binding.context(),
+                    action: binding.action(),
+                    config_name: binding.config_name(),
+                    description: binding.description(),
+                    chords: reliable
+                        .iter()
+                        .chain(&at_risk)
+                        .map(|chord| chord.label())
+                        .collect(),
+                    at_risk: at_risk.iter().map(|chord| chord.label()).collect(),
+                }
             })
             .collect()
     }
@@ -3381,8 +3391,11 @@ pub struct BindingRow {
     pub config_name: &'static str,
     /// What the key does.
     pub description: &'static str,
-    /// Labels of the chords bound now, in binding order. Empty when nothing is bound.
+    /// Labels of the chords bound now: in binding order, with the ones in `at_risk` last.
+    /// Empty when nothing is bound.
     pub chords: Vec<String>,
+    /// The chords among them that another layer may take before Talaria sees them.
+    pub at_risk: Vec<String>,
 }
 
 /// The context a chord of a binding is read in.
@@ -3585,6 +3598,58 @@ mod tests {
         assert_eq!(row("model_picker").context, KeyContext::Composer);
         assert_eq!(row("model_picker").chords, ["Alt+P"]);
         assert_eq!(row("submit").description, Action::Submit.description());
+    }
+
+    #[test]
+    fn rows_put_a_chord_another_layer_may_take_after_the_others_and_name_it() {
+        let rows = KeyMap::defaults().rows();
+        let row = |name: &str| {
+            rows.iter()
+                .find(|row| row.config_name == name)
+                .unwrap_or_else(|| panic!("{name} is not listed"))
+        };
+        // The table binds F2 first. Both stay; the one that always arrives leads.
+        assert_eq!(Action::ProvidersDetails.default_chords(), ["f2", "ctrl+e"]);
+        assert_eq!(row("providers_details").chords, ["Ctrl+E", "F2"]);
+        assert_eq!(row("providers_details").at_risk, ["F2"]);
+        assert_eq!(row("model_details").chords, ["Ctrl+E", "F2"]);
+        assert_eq!(row("commit_submit").chords, ["Ctrl+S"]);
+        assert_eq!(row("commit_submit").at_risk, ["Ctrl+S"]);
+        assert!(row("submit").at_risk.is_empty());
+        let at_risk: std::collections::BTreeSet<&str> = rows
+            .iter()
+            .filter(|row| !row.at_risk.is_empty())
+            .map(|row| row.config_name)
+            .collect();
+        assert_eq!(
+            at_risk.into_iter().collect::<Vec<_>>(),
+            [
+                "commit_submit",
+                "connectors_save",
+                "cron_save",
+                "mcp_save",
+                "memory_save",
+                "model_details",
+                "model_roles_review",
+                "providers_details",
+                "providers_save",
+            ]
+        );
+
+        // The order a person wrote is kept among the chords that arrive, and among the rest.
+        let (map, _) = KeyMap::from_entries(&entries(&[(
+            "interrupt",
+            &["ctrl+s", "f9", "f1", "f8", "ctrl+b"],
+        )]));
+        let rows = map.rows();
+        let interrupt = rows
+            .iter()
+            .find(|row| row.config_name == "interrupt")
+            .expect("interrupt");
+        assert_eq!(interrupt.chords, ["F9", "F8", "Ctrl+S", "F1", "Ctrl+B"]);
+        assert_eq!(interrupt.at_risk, ["Ctrl+S", "F1", "Ctrl+B"]);
+        // The key map itself is not reordered: the first chord still labels the action.
+        assert_eq!(map.label(Action::Interrupt).as_deref(), Some("Ctrl+S"));
     }
 
     #[test]

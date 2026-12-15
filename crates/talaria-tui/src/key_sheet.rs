@@ -8,7 +8,7 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Clear, Paragraph, Widget, Wrap};
+use ratatui::widgets::{Clear, Widget};
 use talaria_core::commands::LocalCommandTable;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
@@ -53,6 +53,12 @@ pub const COMMANDS_TITLE: &str = "Talaria slash commands";
 /// What a binding without a chord shows in the keys column.
 pub const UNBOUND: &str = "unbound";
 
+/// What the detail says after a key that the system, a multiplexer or terminal flow control
+/// may take before Talaria sees it.
+pub const AT_RISK: &str = "may not reach Talaria in some terminals.";
+
+/// The fewest rows the list keeps when the selected row's detail needs more room.
+const LIST_MIN: usize = 2;
 /// The longest filter the sheet keeps, in characters.
 const FILTER_MAX: usize = 64;
 /// The widest the keys column grows.
@@ -151,7 +157,7 @@ pub struct SheetRow {
     pub keys: Vec<String>,
     /// The name in the keys table of the configuration file. Empty unless the row is a binding.
     pub config_name: String,
-    /// Everything about the row in one line, for the strip under the list.
+    /// Everything about the row, for the lines under the list. Empty for a note.
     detail: String,
     /// The text a filter is matched against, lower-cased.
     haystack: String,
@@ -164,7 +170,8 @@ impl SheetRow {
             description: line.to_owned(),
             keys: Vec::new(),
             config_name: String::new(),
-            detail: line.to_owned(),
+            // The list shows a note whole, on as many lines as it needs.
+            detail: String::new(),
             haystack: line.to_lowercase(),
         }
     }
@@ -175,13 +182,19 @@ impl SheetRow {
         } else {
             row.chords.join(", ")
         };
-        let detail = format!("{} · {keys} · {}", row.config_name, row.description);
+        let mut detail = format!("{} · {keys} · {}", row.config_name, row.description);
+        let haystack = detail.to_lowercase();
+        // The binding is shown as it is. A key that a layer under Talaria may take says so
+        // where the row is read in full, and the filter does not match on the warning.
+        for key in &row.at_risk {
+            detail.push_str(&format!(" · {key} {AT_RISK}"));
+        }
         Self {
             kind: RowKind::Binding,
             description: row.description.to_owned(),
             keys: row.chords.clone(),
             config_name: row.config_name.to_owned(),
-            haystack: detail.to_lowercase(),
+            haystack,
             detail,
         }
     }
@@ -266,6 +279,51 @@ pub struct KeySheet {
     selected: usize,
     /// The first line of the list on screen.
     top: usize,
+    /// The first line of the selected row's detail on screen, when it has more lines than
+    /// the screen has room for.
+    detail_top: usize,
+}
+
+/// What a key means to the sheet itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Control {
+    Escape,
+    Up,
+    Down,
+    PageUp,
+    PageDown,
+    Home,
+    End,
+    /// Read the selected row's detail further back.
+    Back,
+    /// Read the selected row's detail further on.
+    On,
+    Erase,
+    Type(char),
+}
+
+impl Control {
+    fn of(key: &Key) -> Option<Self> {
+        if key.code == KeyCode::Esc {
+            return Some(Self::Escape);
+        }
+        if key.mods.ctrl || key.mods.alt || key.mods.super_key || key.mods.other {
+            return None;
+        }
+        Some(match key.code {
+            KeyCode::Up => Self::Up,
+            KeyCode::Down => Self::Down,
+            KeyCode::PageUp => Self::PageUp,
+            KeyCode::PageDown => Self::PageDown,
+            KeyCode::Home => Self::Home,
+            KeyCode::End => Self::End,
+            KeyCode::Left => Self::Back,
+            KeyCode::Right => Self::On,
+            KeyCode::Backspace => Self::Erase,
+            KeyCode::Char(character) if !character.is_control() => Self::Type(character),
+            _ => return None,
+        })
+    }
 }
 
 impl KeySheet {
@@ -329,6 +387,7 @@ impl KeySheet {
             filter: String::new(),
             selected: 0,
             top: 0,
+            detail_top: 0,
         }
     }
 
@@ -373,6 +432,14 @@ impl KeySheet {
             .collect()
     }
 
+    /// True for a key the sheet acts on itself: Esc, Backspace, the arrow and page keys, Home,
+    /// End, and a typed character. Such a key keeps that meaning while the sheet is open,
+    /// whatever else the key map binds it to.
+    #[must_use]
+    pub fn has_use_for(key: &Key) -> bool {
+        Control::of(key).is_some()
+    }
+
     /// Take one key. `area` is the area the sheet is drawn in, which sets the page size.
     ///
     /// Every key is taken: one the sheet has no use for is dropped, never passed on.
@@ -380,28 +447,32 @@ impl KeySheet {
         if key.kind == KeyKind::Release {
             return SheetKey::Open;
         }
-        let chorded = key.mods.ctrl || key.mods.alt || key.mods.super_key || key.mods.other;
-        let count = self.visible().len();
-        let last = count.saturating_sub(1);
-        let page = Frame::new(area).body.max(1);
-        match key.code {
-            KeyCode::Esc if self.filter.is_empty() => return SheetKey::Close,
-            KeyCode::Esc => self.set_filter(String::new()),
-            _ if chorded => {}
-            KeyCode::Up => self.selected = self.selected.saturating_sub(1),
-            KeyCode::Down => self.selected = (self.selected + 1).min(last),
-            KeyCode::PageUp => self.selected = self.selected.saturating_sub(page),
-            KeyCode::PageDown => self.selected = (self.selected + page).min(last),
-            KeyCode::Home => self.selected = 0,
-            KeyCode::End => self.selected = last,
-            KeyCode::Backspace => {
+        let Some(control) = Control::of(key) else {
+            return SheetKey::Open;
+        };
+        let last = self.visible().len().saturating_sub(1);
+        let frame = self.frame(area);
+        let page = frame.body.max(1);
+        let was = self.selected;
+        match control {
+            Control::Escape if self.filter.is_empty() => return SheetKey::Close,
+            Control::Escape => self.set_filter(String::new()),
+            Control::Up => self.selected = self.selected.saturating_sub(1),
+            Control::Down => self.selected = (self.selected + 1).min(last),
+            Control::PageUp => self.selected = self.selected.saturating_sub(page),
+            Control::PageDown => self.selected = (self.selected + page).min(last),
+            Control::Home => self.selected = 0,
+            Control::End => self.selected = last,
+            Control::Back => self.detail_top = self.detail_top.saturating_sub(1),
+            Control::On => self.detail_top = (self.detail_top + 1).min(frame.detail_hidden),
+            Control::Erase => {
                 let mut filter = self.filter.clone();
                 if let Some((start, _)) = filter.grapheme_indices(true).next_back() {
                     filter.truncate(start);
                     self.set_filter(filter);
                 }
             }
-            KeyCode::Char(character) if !character.is_control() => {
+            Control::Type(character) => {
                 let leading_space = self.filter.is_empty() && character.is_whitespace();
                 if !leading_space && self.filter.chars().count() < FILTER_MAX {
                     let mut filter = self.filter.clone();
@@ -409,17 +480,33 @@ impl KeySheet {
                     self.set_filter(filter);
                 }
             }
-            _ => {}
         }
-        let frame = Frame::new(area);
+        if self.selected != was {
+            self.detail_top = 0;
+        }
+        let frame = self.frame(area);
         self.top = self.window(&self.lines(frame.width), frame.body);
         SheetKey::Open
+    }
+
+    /// The selected row in full, broken into lines of `width` columns.
+    fn detail_lines(&self, width: usize) -> Vec<String> {
+        self.selected()
+            .map(|row| wrap_parts(&row.detail, width))
+            .unwrap_or_default()
+    }
+
+    /// How the rows of `area` are shared with the selected row as it is now.
+    fn frame(&self, area: Rect) -> Frame {
+        let wanted = self.detail_lines(usize::from(area.width)).len();
+        Frame::new(area, wanted)
     }
 
     fn set_filter(&mut self, filter: String) {
         self.filter = filter;
         self.selected = 0;
         self.top = 0;
+        self.detail_top = 0;
     }
 
     /// The list as lines: a heading before each section's rows and a blank line between
@@ -475,7 +562,7 @@ impl KeySheet {
         }
         Clear.render(area, buf);
         let look = Look::new(styles);
-        let frame = Frame::new(area);
+        let frame = self.frame(area);
         let lines = self.lines(frame.width);
         let columns = Columns::new(frame.width, &self.sections);
         let count = self.visible().len();
@@ -502,16 +589,24 @@ impl KeySheet {
             let rule = styles.divider_text(&"─".repeat(frame.width));
             buf.set_stringn(area.x, y, rule, frame.width, look.rule);
         }
-        if frame.detail > 0
-            && let Some(row) = self.selected()
-        {
-            Paragraph::new(row.detail.as_str())
-                .style(look.text)
-                .wrap(Wrap { trim: true })
-                .render(frame.detail_area(area), buf);
+        // The selected row in full. When it has more lines than there is room for, the last
+        // line on screen ends in an ellipsis and Left and Right move through the rest.
+        let detail = self.detail_lines(frame.width);
+        let first = self.detail_top.min(frame.detail_hidden);
+        let rows = frame.detail_rows(area);
+        let shown = detail.iter().skip(first).take(frame.detail);
+        for (at, (line, y)) in shown.zip(rows).enumerate() {
+            let cut = at + 1 == frame.detail && first + frame.detail < detail.len();
+            let text = if cut {
+                fit(&format!("{line} …"), frame.width)
+            } else {
+                line.clone()
+            };
+            buf.set_stringn(area.x, y, text, frame.width, look.text);
         }
         if let Some(y) = frame.footer_row(area) {
-            buf.set_stringn(area.x, y, self.hints(frame.width), frame.width, look.muted);
+            let hints = self.hints(frame.width, frame.detail_hidden > 0);
+            buf.set_stringn(area.x, y, hints, frame.width, look.muted);
         }
         styles.finish(area, buf, tokens::DIALOG_BACKGROUND, true);
         cursor
@@ -615,15 +710,18 @@ impl KeySheet {
         }
     }
 
-    /// The footer: as many hints as fit, the way out first.
-    fn hints(&self, width: usize) -> String {
+    /// The footer: as many hints as fit, the way out first. `more` is true when the selected
+    /// row's detail has lines off screen.
+    fn hints(&self, width: usize, more: bool) -> String {
         let escape = if self.filter.is_empty() {
             "Esc close"
         } else {
             "Esc clear filter"
         };
         let mut text = String::new();
-        for hint in [escape, "↑/↓ move", "PgUp/PgDn page", "Type to filter"] {
+        let read_on = more.then_some("←/→ read on");
+        let rest = ["↑/↓ move", "PgUp/PgDn page", "Type to filter"];
+        for hint in std::iter::once(escape).chain(read_on).chain(rest) {
             let separator = if text.is_empty() { "" } else { "   " };
             if text.width() + separator.width() + hint.width() > width {
                 break;
@@ -683,31 +781,51 @@ impl ListLine<'_> {
     }
 }
 
-/// How the rows of the area are shared: one header row, the list, a rule and the selected
+/// How the rows of the area are shared: one header row, the list, then a rule and the selected
 /// row's detail when there is room, and one footer row.
+///
+/// The detail takes the lines the selected row needs, from the list, down to [`LIST_MIN`]
+/// rows of list.
 struct Frame {
     width: usize,
     body: usize,
     rule: usize,
     detail: usize,
+    /// How many lines of the detail do not fit.
+    detail_hidden: usize,
     footer: usize,
 }
 
 impl Frame {
-    fn new(area: Rect) -> Self {
+    /// `wanted` is how many lines the selected row's detail has at this width.
+    fn new(area: Rect, wanted: usize) -> Self {
         let height = usize::from(area.height);
         let footer = usize::from(height >= 2);
-        let detail = match height {
-            0..=7 => 0,
-            8..=15 => 1,
-            _ => 2,
+        // The detail's usual height, which it keeps for a shorter text so that the list does
+        // not move with every row.
+        let (rule, usual) = match height {
+            0..=7 => (0, 0),
+            8..=15 => (1, 1),
+            _ => (1, 2),
         };
-        let rule = usize::from(height >= 20);
+        let most = height
+            .saturating_sub(1 + rule + footer + LIST_MIN)
+            .max(usual);
+        let detail = if usual == 0 {
+            0
+        } else {
+            wanted.clamp(usual, most)
+        };
         Self {
             width: usize::from(area.width),
             body: height.saturating_sub(1 + rule + detail + footer),
             rule,
             detail,
+            detail_hidden: if detail == 0 {
+                0
+            } else {
+                wanted.saturating_sub(detail)
+            },
             footer,
         }
     }
@@ -721,9 +839,9 @@ impl Frame {
         (self.rule > 0).then(|| self.body_rows(area).end)
     }
 
-    fn detail_area(&self, area: Rect) -> Rect {
-        let y = self.body_rows(area).end.saturating_add(self.rule as u16);
-        Rect::new(area.x, y, area.width, self.detail as u16)
+    fn detail_rows(&self, area: Rect) -> std::ops::Range<u16> {
+        let start = self.body_rows(area).end.saturating_add(self.rule as u16);
+        start..start.saturating_add(self.detail as u16)
     }
 
     fn footer_row(&self, area: Rect) -> Option<u16> {
@@ -845,16 +963,36 @@ fn pad(text: &str, width: usize) -> String {
 /// `text` broken at spaces into lines of at most `width` columns. A word wider than a line is
 /// cut with an ellipsis.
 fn wrap(text: &str, width: usize) -> Vec<String> {
+    wrap_words(text.split_whitespace().map(str::to_owned), width)
+}
+
+/// A row's detail broken into lines. The dot between two parts stays at the end of the line
+/// before the break, so no line starts with one.
+fn wrap_parts(text: &str, width: usize) -> Vec<String> {
+    let mut words: Vec<String> = Vec::new();
+    for word in text.split_whitespace() {
+        match words.last_mut() {
+            Some(before) if word == "·" => {
+                before.push(' ');
+                before.push_str(word);
+            }
+            _ => words.push(word.to_owned()),
+        }
+    }
+    wrap_words(words.into_iter(), width)
+}
+
+fn wrap_words(words: impl Iterator<Item = String>, width: usize) -> Vec<String> {
     let mut lines = Vec::new();
     let mut line = String::new();
-    for word in text.split_whitespace() {
+    for word in words {
         if !line.is_empty() && line.width() + 1 + word.width() > width {
             lines.push(std::mem::take(&mut line));
         }
         if !line.is_empty() {
             line.push(' ');
         }
-        line.push_str(&fit(word, width));
+        line.push_str(&fit(&word, width));
     }
     if !line.is_empty() || lines.is_empty() {
         lines.push(line);

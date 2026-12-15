@@ -11,8 +11,8 @@ use ratatui::layout::Rect;
 use ratatui::style::Modifier;
 use talaria_core::commands::LocalCommandTable;
 use talaria_tui::key_sheet::{
-    COMMANDS_TITLE, CONTEXT_ORDER, FocusNote, KeySheet, RowKind, SheetFocus, SheetKey, UNBOUND,
-    context_title,
+    COMMANDS_TITLE, CONTEXT_ORDER, FocusNote, KeySheet, RowKind, SheetFocus, SheetKey, SheetRow,
+    UNBOUND, context_title,
 };
 use talaria_tui::keys::{Key, KeyCode, KeyContext, KeyKind, KeyMap, Mods};
 use talaria_tui::theme::surfaces::ViewStyles;
@@ -192,12 +192,25 @@ fn the_sheet_stays_legible_at_40_by_10() {
     }
     assert_snapshot("40x10", &drawn);
 
-    // The row under the list carries what the narrow columns cut.
+    // The lines under the rule carry what the narrow columns cut, whole. They take the room
+    // they need from the list, which keeps the selected row in view.
     sheet.handle_key(&press(KeyCode::Down), size);
     sheet.handle_key(&press(KeyCode::Down), size);
     let drawn = screen(&sheet, 40, 10);
-    assert_eq!(drawn[4], "> Insert a newline.       Shift+Enter +2");
-    assert_eq!(drawn[8], "newline · Shift+Enter, Alt+Enter, Ctrl+J");
+    assert_eq!(
+        drawn[1..],
+        [
+            "Composer",
+            "  Submit the draft.       Enter",
+            "  Bookmark and keep the…  Alt+M",
+            "> Insert a newline.       Shift+Enter +2",
+            "  Interrupt the running…  Esc",
+            "────────────────────────────────────────",
+            "newline · Shift+Enter, Alt+Enter,",
+            "Ctrl+J · Insert a newline.",
+            "Esc close   ↑/↓ move   PgUp/PgDn page",
+        ]
+    );
 }
 
 #[test]
@@ -662,6 +675,415 @@ fn the_sheets_own_keys_are_none_of_the_keys_another_layer_may_take() {
             assert!(!own.contains(taken), "{own:?} names {taken}");
         }
     }
+}
+
+/// The lines under the rule and above the footer: the selected row in full.
+fn detail(drawn: &[String]) -> Vec<String> {
+    let rule = drawn
+        .iter()
+        .rposition(|line| !line.is_empty() && line.chars().all(|character| character == '─'));
+    match rule {
+        Some(rule) => drawn[rule + 1..drawn.len() - 1].to_vec(),
+        None => Vec::new(),
+    }
+}
+
+/// What of `row` cannot be read in `detail`: a chord that is not whole on one line, the
+/// configuration name, or the description.
+fn unreadable(row: &SheetRow, detail: &[String]) -> Vec<String> {
+    let words: Vec<&str> = detail
+        .iter()
+        .flat_map(|line| line.split_whitespace())
+        .collect();
+    let has = |word: &str| {
+        words
+            .iter()
+            .any(|shown| *shown == word || shown.strip_suffix(',') == Some(word))
+    };
+    let mut missing = Vec::new();
+    let keys = if row.kind == RowKind::Binding && row.keys.is_empty() {
+        vec![UNBOUND.to_owned()]
+    } else {
+        row.keys.clone()
+    };
+    for key in keys {
+        if !has(&key) {
+            missing.push(key);
+        }
+    }
+    if !row.config_name.is_empty() && !has(&row.config_name) {
+        missing.push(row.config_name.clone());
+    }
+    if !words.join(" ").contains(&row.description) {
+        missing.push(row.description.clone());
+    }
+    missing
+}
+
+#[test]
+fn every_row_can_be_read_in_full_under_the_list_at_each_size() {
+    let note = SheetFocus {
+        context: KeyContext::QueueSelection,
+        note: Some(FocusNote {
+            title: "Message queue keys".to_owned(),
+            lines: vec![
+                "Up / Down select a message".to_owned(),
+                "Ctrl+Alt+Shift+Backspace return to the composer, where the draft is as it was"
+                    .to_owned(),
+            ],
+        }),
+    };
+    let mut failures = Vec::new();
+    for (width, height) in [(80, 24), (40, 10), (120, 30)] {
+        for mut sheet in [default_sheet(), sheet_of(&KeyMap::defaults(), note.clone())] {
+            let size = area(width, height);
+            for _ in 0..sheet.visible().len() {
+                let drawn = screen(&sheet, width, height);
+                let row = sheet.selected().expect("a row").clone();
+                let name = format!("{width}x{height} {}", row.keys_text());
+                let rule = drawn
+                    .iter()
+                    .rposition(|line| line.starts_with('─'))
+                    .unwrap_or(0);
+                if !drawn[..rule].iter().any(|line| line.starts_with("> ")) {
+                    failures.push(format!("{name}: the selected row is not in the list"));
+                }
+                // A note is whole in the list; every other row is whole under the rule.
+                let whole = if row.kind == RowKind::Note {
+                    drawn[1..rule].to_vec()
+                } else {
+                    detail(&drawn)
+                };
+                let missing = unreadable(&row, &whole);
+                if detail(&drawn).iter().any(|line| line.starts_with('·')) {
+                    failures.push(format!("{name}: a line starts with the dot between parts"));
+                }
+                if !missing.is_empty() {
+                    failures.push(format!("{name} {}: no {missing:?}", row.config_name));
+                }
+                sheet.handle_key(&press(KeyCode::Down), size);
+            }
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{} rows cannot be read in full:\n{}",
+        failures.len(),
+        failures
+            .iter()
+            .take(12)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+}
+
+#[test]
+fn the_chords_the_narrow_keys_column_only_counts_are_named_under_the_list() {
+    let size = area(40, 10);
+    for (name, counted, hidden) in [
+        ("word_right", "Alt+Right +2", vec!["Ctrl+Right", "Alt+F"]),
+        ("delete_word_backward", "Ctrl+W +1", vec!["Alt+Backspace"]),
+        (
+            "configure_open_next",
+            "1, 2, 3, 4 +5",
+            vec!["5", "6", "7", "8", "9"],
+        ),
+    ] {
+        let mut sheet = default_sheet();
+        type_text(&mut sheet, name, size);
+        assert_eq!(sheet.selected().expect("a row").config_name, name);
+        let drawn = screen(&sheet, 40, 10);
+        assert!(
+            drawn[2].ends_with(counted),
+            "{name}: the list has room for one chord: {:?}",
+            drawn[2]
+        );
+        let detail = detail(&drawn);
+        let words: Vec<&str> = detail
+            .iter()
+            .flat_map(|line| line.split_whitespace())
+            .map(|word| word.trim_end_matches(','))
+            .collect();
+        for chord in hidden {
+            assert!(words.contains(&chord), "{name}: no {chord} in {detail:#?}");
+        }
+    }
+}
+
+#[test]
+fn a_selected_row_that_needs_more_lines_takes_them_from_the_list_and_gives_them_back() {
+    let size = area(40, 10);
+    let mut sheet = default_sheet();
+    let short = detail(&screen(&sheet, 40, 10));
+    assert_eq!(short, ["submit · Enter · Submit the draft."]);
+    type_text(&mut sheet, "focus_help", size);
+    let long = detail(&screen(&sheet, 40, 10));
+    assert!(long.len() > 1, "{long:#?}");
+    assert!(
+        long.iter().all(|line| !line.ends_with('…')),
+        "nothing is cut: {long:#?}"
+    );
+    sheet.handle_key(&press(KeyCode::Esc), size);
+    assert_eq!(detail(&screen(&sheet, 40, 10)), short);
+
+    // Too small for the whole text: the last line says there is more.
+    let mut sheet = default_sheet();
+    type_text(&mut sheet, "focus_help", area(24, 8));
+    let cut = detail(&screen(&sheet, 24, 8));
+    assert!(
+        cut.last().is_some_and(|line| line.ends_with('…')),
+        "{cut:#?}"
+    );
+}
+
+#[test]
+fn left_and_right_read_through_a_detail_longer_than_the_screen_has_room_for() {
+    // Twelve chords on one action: more lines at 40 columns than a 10-row screen can give.
+    let chords = [
+        "ctrl+alt+f5",
+        "ctrl+alt+f6",
+        "ctrl+alt+f7",
+        "ctrl+alt+f8",
+        "ctrl+alt+f9",
+        "ctrl+alt+f10",
+        "ctrl+alt+f11",
+        "ctrl+alt+f12",
+        "ctrl+alt+pageup",
+        "ctrl+alt+pagedown",
+        "ctrl+alt+home",
+        "ctrl+alt+end",
+    ];
+    let map = key_map(&[("interrupt", &chords)]);
+    let mut sheet = sheet_of(&map, SheetFocus::composer());
+    let size = area(40, 10);
+    type_text(&mut sheet, "interrupt the running", size);
+    let row = sheet.selected().expect("a row").clone();
+    assert_eq!(row.keys.len(), 12);
+
+    let first = screen(&sheet, 40, 10);
+    assert_eq!(first[1], "Composer");
+    assert!(
+        first[2].starts_with("> Interrupt the running"),
+        "{:?}",
+        first[2]
+    );
+    assert_eq!(first[3], "─".repeat(40), "the list keeps two rows");
+    let shown = detail(&first);
+    assert_eq!(shown.len(), 5);
+    assert!(
+        shown[4].ends_with('…'),
+        "the last line says there is more: {shown:#?}"
+    );
+    assert!(!unreadable(&row, &shown).is_empty(), "it does not all fit");
+    assert_eq!(first[9], "Esc clear filter   ←/→ read on");
+
+    // Right moves on one line at a time and stops at the end.
+    let mut seen = shown[..4].to_vec();
+    let mut screens = vec![shown];
+    for _ in 0..8 {
+        assert_eq!(
+            sheet.handle_key(&press(KeyCode::Right), size),
+            SheetKey::Open
+        );
+        let shown = detail(&screen(&sheet, 40, 10));
+        if screens.last() == Some(&shown) {
+            break;
+        }
+        seen.push(shown[3].clone());
+        screens.push(shown);
+    }
+    let last = screens.last().expect("a screen");
+    assert!(screens.len() > 1 && screens.len() < 8, "{screens:#?}");
+    assert!(
+        !last[4].ends_with('…'),
+        "the end of the text is not marked as cut: {last:#?}"
+    );
+    seen.push(last[4].clone());
+    assert_eq!(
+        unreadable(&row, &seen),
+        Vec::<String>::new(),
+        "every chord and the description were on screen whole: {seen:#?}"
+    );
+    assert_eq!(
+        sheet.filter(),
+        "interrupt the running",
+        "Right is not typed"
+    );
+
+    // Right at the end goes nowhere, so one Left from there is one line back.
+    for _ in 0..3 {
+        sheet.handle_key(&press(KeyCode::Right), size);
+    }
+    assert_eq!(&detail(&screen(&sheet, 40, 10)), last);
+    sheet.handle_key(&press(KeyCode::Left), size);
+    assert_eq!(
+        detail(&screen(&sheet, 40, 10)),
+        screens[screens.len() - 2],
+        "one Left from the end is one line back"
+    );
+
+    // Left goes back, and stops at the start.
+    for _ in 0..12 {
+        sheet.handle_key(&press(KeyCode::Left), size);
+    }
+    assert_eq!(detail(&screen(&sheet, 40, 10)), screens[0]);
+
+    // Moving to another row and back starts the text again.
+    sheet.handle_key(&press(KeyCode::Esc), size);
+    type_text(&mut sheet, "interrupt", size);
+    assert_eq!(sheet.selected(), Some(&row));
+    assert!(sheet.visible().len() > 1);
+    sheet.handle_key(&press(KeyCode::Right), size);
+    assert_eq!(detail(&screen(&sheet, 40, 10)), screens[1]);
+    sheet.handle_key(&press(KeyCode::Down), size);
+    sheet.handle_key(&press(KeyCode::Up), size);
+    assert_eq!(sheet.selected(), Some(&row));
+    assert_eq!(detail(&screen(&sheet, 40, 10)), screens[0]);
+
+    // Another row starts at its first line, and so does this one when it is selected again.
+    sheet.handle_key(&press(KeyCode::Right), size);
+    sheet.handle_key(&press(KeyCode::Esc), size);
+    assert_eq!(
+        detail(&screen(&sheet, 40, 10)),
+        ["submit · Enter · Submit the draft."]
+    );
+    assert_eq!(
+        screen(&sheet, 40, 10)[9],
+        "Esc close   ↑/↓ move   PgUp/PgDn page",
+        "the hint goes when the text fits"
+    );
+    type_text(&mut sheet, "interrupt the running", size);
+    assert_eq!(detail(&screen(&sheet, 40, 10)), screens[0]);
+
+    // A taller screen has room for all of it and offers no reading on.
+    let tall = screen(&sheet, 40, 16);
+    assert_eq!(unreadable(&row, &detail(&tall)), Vec::<String>::new());
+    assert!(!tall[15].contains("read on"), "{:?}", tall[15]);
+}
+
+#[test]
+fn the_keys_the_sheet_uses_itself_are_told_apart_from_the_rest() {
+    let chord = |code, ctrl: bool, alt: bool| Key {
+        code,
+        mods: Mods {
+            ctrl,
+            alt,
+            ..Mods::default()
+        },
+        kind: KeyKind::Press,
+    };
+    for code in [
+        KeyCode::Esc,
+        KeyCode::Backspace,
+        KeyCode::Up,
+        KeyCode::Down,
+        KeyCode::PageUp,
+        KeyCode::PageDown,
+        KeyCode::Home,
+        KeyCode::End,
+        KeyCode::Left,
+        KeyCode::Right,
+        KeyCode::Char('?'),
+        KeyCode::Char(' '),
+    ] {
+        assert!(KeySheet::has_use_for(&press(code)), "{code:?}");
+    }
+    for key in [
+        press(KeyCode::F(3)),
+        press(KeyCode::F(12)),
+        press(KeyCode::Enter),
+        press(KeyCode::Tab),
+        press(KeyCode::Delete),
+        chord(KeyCode::Char('h'), true, false),
+        chord(KeyCode::Char('h'), false, true),
+        chord(KeyCode::PageDown, true, false),
+        chord(KeyCode::Backspace, false, true),
+    ] {
+        assert!(!KeySheet::has_use_for(&key), "{key:?}");
+    }
+}
+
+#[test]
+fn a_key_another_layer_may_take_comes_last_and_says_so_under_the_list() {
+    let taken = ["F1", "F2", "Ctrl+B", "Ctrl+S"];
+    let warning = "may not reach Talaria";
+    let size = area(120, 30);
+    let mut sheet = default_sheet();
+    let mut warned = Vec::new();
+    for _ in 0..sheet.visible().len() {
+        let row = sheet.selected().expect("a row").clone();
+        let at_risk: Vec<&String> = row
+            .keys
+            .iter()
+            .filter(|key| taken.contains(&key.as_str()))
+            .collect();
+        let text = detail(&screen(&sheet, 120, 30)).join(" ");
+        if row.kind == RowKind::Binding && !at_risk.is_empty() {
+            let first = row
+                .keys
+                .iter()
+                .position(|key| taken.contains(&key.as_str()))
+                .expect("a key at risk");
+            assert!(
+                row.keys[first..]
+                    .iter()
+                    .all(|key| taken.contains(&key.as_str())),
+                "{}: {:?} lists a key that may be taken before one that is not",
+                row.config_name,
+                row.keys
+            );
+            for key in at_risk {
+                assert!(
+                    text.contains(&format!("{key} {warning}")),
+                    "{}: {text:?}",
+                    row.config_name
+                );
+            }
+            warned.push(format!("{}: {}", row.config_name, row.keys_text()));
+        } else {
+            assert!(!text.contains(warning), "{}: {text:?}", row.config_name);
+        }
+        sheet.handle_key(&press(KeyCode::Down), size);
+    }
+    // The bindings themselves stay in the list as they are.
+    assert_eq!(
+        warned,
+        [
+            "commit_submit: Ctrl+S",
+            "providers_save: Ctrl+S",
+            "providers_details: Ctrl+E, F2",
+            "mcp_save: Ctrl+S",
+            "cron_save: Ctrl+S",
+            "connectors_save: Ctrl+S",
+            "model_roles_review: Ctrl+S",
+            "memory_save: Ctrl+S",
+            "model_details: Ctrl+E, F2",
+        ]
+    );
+
+    // The warning is not something the filter finds.
+    let mut sheet = default_sheet();
+    type_text(&mut sheet, "may not reach", size);
+    assert!(sheet.visible().is_empty(), "{:?}", names(&sheet));
+
+    // A key a person bound is ordered and marked the same way, at any width.
+    let map = {
+        let entries = BTreeMap::from([(
+            "interrupt".to_owned(),
+            vec!["ctrl+s".to_owned(), "f8".to_owned()],
+        )]);
+        KeyMap::from_entries(&entries).0
+    };
+    let mut sheet = sheet_of(&map, SheetFocus::composer());
+    type_text(&mut sheet, "interrupt the running", area(40, 10));
+    let row = sheet.selected().expect("a row").clone();
+    assert_eq!(row.keys_text(), "F8, Ctrl+S");
+    let narrow = detail(&screen(&sheet, 40, 10)).join(" ");
+    assert!(
+        narrow.contains("Ctrl+S may not reach Talaria"),
+        "{narrow:?}"
+    );
 }
 
 #[test]

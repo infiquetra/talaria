@@ -16,8 +16,8 @@ Type to filter by what a key does, by a key or by a configuration name; Up, Down
 and Page Down move. Esc clears the filter, and Esc again closes the sheet and returns to
 that focus. While the sheet is open it takes every key, so none reaches the card or the
 draft under it. At 80 columns the sheet drops the configuration names, and on a small screen
-it shortens the keys column; the row under the list shows the selected action in full. See
-[keybindings](keybindings.md).
+it shortens the keys column; the lines under the list show the selected action in full, and
+Left and Right move through them when they do not all fit. See [keybindings](keybindings.md).
 Typing `?` in a message still enters a question mark. In slash command results,
 Page Up and Page Down move by a page. Home and End select the first and last command.
 Esc closes the list and clears a lone `/`. A longer command stays in the composer,
