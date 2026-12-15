@@ -453,3 +453,95 @@ fn live_and_resumed_delegation_look_the_same() {
     assert_eq!(shown(&live), shown(&resumed));
     assert_eq!(notice_bodies(&live), notice_bodies(&resumed));
 }
+
+/// The notice a live delegation start with this body draws.
+fn delegation_notice(body: &str) -> talaria_core::session::NoticeCell {
+    let mut state = idle();
+    update(
+        &mut state,
+        start_with(
+            1,
+            "adm-auto",
+            json!({
+                "display_kind": "async_delegation_complete",
+                "display_text": DELEGATION_LABEL,
+                "text": body
+            }),
+        ),
+    );
+    match state.cells() {
+        [Cell::Notice(notice)] => notice.clone(),
+        other => panic!("expected one notice: {other:?}"),
+    }
+}
+
+#[test]
+fn a_delegation_notice_whose_card_is_committed_becomes_one_line() {
+    use talaria_core::session::{RESULTS_RETURNED, returned_results_notice};
+    let notice = delegation_notice(DELEGATION_BODY);
+    let short = returned_results_notice(&notice, |id| id == "deleg_0001")
+        .expect("the card for deleg_0001 is committed");
+    assert_eq!(short.text, RESULTS_RETURNED);
+    assert_eq!(RESULTS_RETURNED, "Results returned to the agent");
+    assert_eq!(
+        short.body.as_deref(),
+        Some(DELEGATION_BODY),
+        "the full text stays behind the transcript key"
+    );
+    assert_eq!((short.id, short.kind), (notice.id, notice.kind));
+    assert_eq!(
+        notice.text, DELEGATION_LABEL,
+        "the session keeps today's notice, so a snapshot after a replay gap still pairs with it"
+    );
+}
+
+#[test]
+fn an_unmatched_or_unparsable_delegation_notice_keeps_todays_label() {
+    use talaria_core::session::{returned_delegation_id, returned_results_notice};
+    let notice = delegation_notice(DELEGATION_BODY);
+    assert_eq!(
+        returned_results_notice(&notice, |id| id == "deleg_0002"),
+        None,
+        "no card for this delegation yet: the notice draws as it does today"
+    );
+    for body in [
+        "Subagent results are below.\n[ASYNC DELEGATION COMPLETE — deleg_0001]",
+        "[ASYNC DELEGATION COMPLETE deleg_0001]",
+        "[ASYNC DELEGATION COMPLETE — ]",
+        "[ASYNC DELEGATION COMPLETE — deleg 0001]",
+        "[ASYNC DELEGATION COMPLETE — deleg_0001",
+        "[IMPORTANT: Background process proc_1 finished — deleg_0001]",
+        "",
+    ] {
+        assert_eq!(returned_delegation_id(body), None, "{body:?}");
+        let notice = delegation_notice(body);
+        assert_eq!(
+            returned_results_notice(&notice, |_| true),
+            None,
+            "an unreadable body keeps the label: {body:?}"
+        );
+        assert_eq!(notice.text, DELEGATION_LABEL);
+    }
+}
+
+#[test]
+fn every_returned_results_header_names_its_delegation() {
+    use talaria_core::session::returned_delegation_id;
+    for (body, id) in [
+        (DELEGATION_BODY, "deleg_0001"),
+        (
+            "[ASYNC DELEGATION COMPLETE — deleg_0002]\nA background subagent you dispatched earlier has finished.",
+            "deleg_0002",
+        ),
+        (
+            "[ASYNC DELEGATION TASK FAILED — deleg_0003, task 2/3]\nOne subagent in a background fan-out failed.",
+            "deleg_0003",
+        ),
+        (
+            "\n  [ASYNC DELEGATION COMPLETE — deleg_0004]  \nRest",
+            "deleg_0004",
+        ),
+    ] {
+        assert_eq!(returned_delegation_id(body), Some(id), "{body:?}");
+    }
+}

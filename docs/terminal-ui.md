@@ -379,6 +379,30 @@ means the setting is unavailable, `default` means the provider chooses, and `non
 reasoning was disabled. Alt+S opens the subagents panel. Select a child and press `d` for
 the full instruction, its last update, and its activity history.
 
+While two or more delegations run at once, the rows above the composer are grouped by
+delegation. Each group has a one-line heading: the wording its children's tasks share, such as
+`Task: Run and test the … demonstration`, or `call 1`, `call 2` when they share none. A single
+delegation keeps the plain list. When a child does not say which delegation it belongs to, the
+rows stay in one list.
+
+When every child of a delegation has finished, one card for that delegation goes to
+scrollback. Its header counts the children, then those done, failed and stopped, the longest
+duration and the input and output tokens used, when Hermes reports them. Each child then has its
+own block. The first line has its status mark and short task, with the model and duration
+dimmed at the right. Below that come up to three wrapped lines of its result (a JSON reply shows
+its verdict, such as `verdict: pass`) and `files written: 2` when it wrote files. A failed child
+shows its reason on its own line instead. Under 60 columns the model and duration move below
+the task rather than cutting the result. A card lists ten children and ends with `… +2 more`
+for the rest. A committed card never changes, even if later results for that delegation
+arrive.
+
+Hermes then starts a turn that hands the results to the agent. When the card for that
+delegation is already in scrollback, the notice for that turn reads
+`· Results returned to the agent (+N lines, Ctrl+O to view)` instead of repeating every goal.
+The transcript view still holds the full text Hermes handed the agent. A notice that arrives
+before its card, or whose delegation Talaria cannot read from Hermes's text, keeps Hermes's own
+label.
+
 ## Optional workspace and work panel
 
 Alt+D or `/layout panel` toggles the work panel for the current view. To start with

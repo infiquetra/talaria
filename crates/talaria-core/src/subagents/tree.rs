@@ -35,6 +35,26 @@ pub struct RecentCompletion {
     pub state: RowState,
 }
 
+/// One delegation's children still in flight, for the dock.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LiveGroup {
+    /// The delegation id its top-level children carry. `None` when the top-level child of some
+    /// live row carries none; that one group then holds every live row.
+    pub delegation_id: Option<String>,
+    /// Which delegation in flight this is, counted from 1 in the order the groups started.
+    pub call: usize,
+    /// The group's queued and running rows in walk order, each with its depth.
+    pub rows: Vec<TreeRow>,
+}
+
+impl LiveGroup {
+    /// The heading a view gives the group when its goals share no wording: `call 1`.
+    #[must_use]
+    pub fn call_label(&self) -> String {
+        format!("call {}", self.call)
+    }
+}
+
 /// Row counts for the status line and the dock header.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SubagentCounts {
@@ -264,6 +284,53 @@ impl SubagentTree {
             });
         }
         finished
+    }
+
+    /// The queued and running rows, one group per delegation in flight.
+    ///
+    /// A nested child belongs to its top-level child's delegation, whatever delegation its own
+    /// call made. A live row whose top-level child has no delegation id cannot be placed, so
+    /// then there is one group of every live row, as the dock drew before delegation ids.
+    #[must_use]
+    pub fn live_groups(&self) -> Vec<LiveGroup> {
+        let mut root: Option<&str> = None;
+        let live: Vec<(Option<&str>, TreeRow)> = self
+            .rows_in_order()
+            .into_iter()
+            .filter_map(|entry| {
+                let row = &self.rows[entry.index];
+                if entry.depth == 0 {
+                    root = row.delegation_id.as_deref();
+                }
+                row.state.is_live().then_some((root, entry))
+            })
+            .collect();
+        if live.is_empty() {
+            return Vec::new();
+        }
+        if live.iter().any(|(key, _)| key.is_none()) {
+            return vec![LiveGroup {
+                delegation_id: None,
+                call: 1,
+                rows: live.into_iter().map(|(_, entry)| entry).collect(),
+            }];
+        }
+        let mut groups: Vec<LiveGroup> = Vec::new();
+        for (key, entry) in live {
+            if let Some(group) = groups
+                .iter_mut()
+                .find(|group| group.delegation_id.as_deref() == key)
+            {
+                group.rows.push(entry);
+            } else {
+                groups.push(LiveGroup {
+                    delegation_id: key.map(str::to_owned),
+                    call: groups.len() + 1,
+                    rows: vec![entry],
+                });
+            }
+        }
+        groups
     }
 
     pub fn prune_finished(&mut self) -> bool {

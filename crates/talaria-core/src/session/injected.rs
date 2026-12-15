@@ -5,6 +5,10 @@
 //! for the model, so the transcript shows one notice with a short label and keeps the text as the
 //! notice's body for the transcript view. A live start and a resumed row go through this one rule,
 //! so both look the same.
+//!
+//! The notice for returned subagent results has a short form for the screen to commit once that
+//! delegation's card is already in scrollback ([`returned_results_notice`]). The session keeps the
+//! notice as Hermes labelled it, so a snapshot taken after a replay gap still pairs with it.
 
 use super::{NoticeKind, SessionState};
 use crate::automation::{FoldKind, fold_user_text};
@@ -108,6 +112,52 @@ pub(crate) fn classify_user_row(
     };
     let body = (!text.trim().is_empty()).then(|| text.to_owned());
     UserRow::Injected { label, body }
+}
+
+/// What a returned-results notice says once its delegation's card is on screen. The card
+/// already shows every child's result, so the goals are not repeated; the transcript view still
+/// holds the full text Hermes handed the agent.
+pub const RESULTS_RETURNED: &str = "Results returned to the agent";
+
+/// The first lines Hermes writes for the agent when a delegation's results come back, before
+/// the delegation id. They are `[ASYNC DELEGATION BATCH COMPLETE — <id>]`,
+/// `[ASYNC DELEGATION COMPLETE — <id>]` and `[ASYNC DELEGATION TASK FAILED — <id>, task 2/3]`,
+/// built in Hermes's `agent/completion_notices/rendering.py`.
+const RETURNED_HEADS: [&str; 3] = [
+    "ASYNC DELEGATION BATCH COMPLETE",
+    "ASYNC DELEGATION COMPLETE",
+    "ASYNC DELEGATION TASK FAILED",
+];
+
+/// The delegation a returned-results body names on its first line, or `None` for any other
+/// text. The live `message.start` carries no delegation id, so this line is the only place to
+/// read it; wording this version does not know gives `None`, which keeps the notice as it is.
+#[must_use]
+pub fn returned_delegation_id(body: &str) -> Option<&str> {
+    let line = body.lines().map(str::trim).find(|line| !line.is_empty())?;
+    let inner = line.strip_prefix('[')?.strip_suffix(']')?;
+    let (head, rest) = inner.split_once(" \u{2014} ")?;
+    if !RETURNED_HEADS.contains(&head) {
+        return None;
+    }
+    let id = rest.split(',').next().unwrap_or_default();
+    (!id.is_empty() && !id.contains(char::is_whitespace)).then_some(id)
+}
+
+/// The short form of a notice for returned subagent results whose delegation already has a
+/// card in scrollback, as `carded` reports. It keeps the id, kind and body, so the transcript key
+/// still opens the full text. `None` leaves the notice as it is: no card yet, or a body whose
+/// first line names no delegation.
+#[must_use]
+pub fn returned_results_notice(
+    notice: &super::NoticeCell,
+    carded: impl Fn(&str) -> bool,
+) -> Option<super::NoticeCell> {
+    let id = returned_delegation_id(notice.body.as_deref()?)?;
+    carded(id).then(|| super::NoticeCell {
+        text: RESULTS_RETURNED.to_owned(),
+        ..notice.clone()
+    })
 }
 
 /// Draw a user row Hermes did not mark as this client's own: a prompt cell, one notice, or

@@ -1106,6 +1106,8 @@ pub struct AppState {
     pub prompt_counter: u64,
     pub quitting: bool,
     pub committed_cells: usize,
+    /// Delegations whose finished card this window has committed to scrollback.
+    pub(crate) delegation_cards: DelegationCards,
     pub link_failed: bool,
     pub session_gone: bool,
     /// The profile the resume hint names.
@@ -1547,6 +1549,7 @@ impl AppState {
             prompt_counter: 0,
             quitting: false,
             committed_cells: 0,
+            delegation_cards: DelegationCards::default(),
             link_failed: false,
             session_gone: false,
             profile: "default".to_string(),
@@ -10565,6 +10568,65 @@ fn subagent_clock(state: &AppState) -> talaria_core::subagents::Clock {
     }
 }
 
+/// Delegation ids whose finished card this window committed, oldest first. At most
+/// [`talaria_core::subagents::tree::RETIRED_CAP`] are kept; the oldest is forgotten.
+#[derive(Debug, Default)]
+pub(crate) struct DelegationCards {
+    ids: HashSet<String>,
+    order: VecDeque<String>,
+}
+
+impl DelegationCards {
+    /// Remember the delegation a card stands for once the card is in scrollback.
+    fn note(&mut self, batch: &talaria_core::subagents::FinishedBatch) {
+        for (row, depth) in &batch.rows {
+            let Some(id) = row.delegation_id.as_ref().filter(|_| *depth == 0) else {
+                continue;
+            };
+            if self.ids.insert(id.clone()) {
+                self.order.push_back(id.clone());
+                if self.order.len() > talaria_core::subagents::tree::RETIRED_CAP
+                    && let Some(old) = self.order.pop_front()
+                {
+                    self.ids.remove(&old);
+                }
+            }
+        }
+    }
+
+    /// The cells as the screen commits them: Hermes's notice for returned subagent results
+    /// becomes one short line when its delegation's card is already in scrollback, so the goals
+    /// are not drawn twice. A notice committed before its card keeps its label. The session's
+    /// own cells are never changed.
+    fn drawn<'a>(&self, cells: &'a [Cell]) -> std::borrow::Cow<'a, [Cell]> {
+        let mut drawn: Option<Vec<Cell>> = None;
+        if !self.ids.is_empty() {
+            for (index, cell) in cells.iter().enumerate() {
+                if let Cell::Notice(notice) = cell
+                    && let Some(short) =
+                        talaria_core::session::returned_results_notice(notice, |id| {
+                            self.ids.contains(id)
+                        })
+                {
+                    drawn.get_or_insert_with(|| cells.to_vec())[index] = Cell::Notice(short);
+                }
+            }
+        }
+        drawn.map_or(std::borrow::Cow::Borrowed(cells), std::borrow::Cow::Owned)
+    }
+}
+
+/// Commit a finished delegation's card and remember it, so a returned-results notice for that
+/// delegation committed after it draws as one line.
+fn commit_card<S: Screen>(
+    state: &mut AppState,
+    screen: &mut S,
+    batch: &talaria_core::subagents::FinishedBatch,
+) {
+    screen.commit_subagent_batch(batch);
+    state.delegation_cards.note(batch);
+}
+
 fn subagent_batches(state: &mut AppState) -> Vec<AppEffect> {
     state.subagents.as_mut().map_or_else(Vec::new, |hub| {
         hub.take_finished_batches()
@@ -10572,6 +10634,193 @@ fn subagent_batches(state: &mut AppState) -> Vec<AppEffect> {
             .map(AppEffect::CommitSubagentBatch)
             .collect()
     })
+}
+
+#[cfg(test)]
+mod delegation_card_tests {
+    use super::*;
+    use talaria_core::session::RESULTS_RETURNED;
+    use talaria_core::subagents::{FinishedBatch, SubagentEvent, SubagentTree};
+
+    const BODY: &str = "[ASYNC DELEGATION BATCH COMPLETE \u{2014} deleg_0001]\nTask 1: write the parser\nResult: {\"status\": \"ok\"}";
+    const LABEL: &str = "Subagent Task Completed: write the parser";
+
+    /// What reached scrollback, in order: `card <key>` or each committed cell's notice text.
+    #[derive(Default)]
+    struct Scrollback {
+        commits: Vec<String>,
+    }
+    impl ComposerDeadline for Scrollback {
+        fn tick(&mut self, _: Instant) {}
+        fn next_tick(&self) -> Option<Instant> {
+            None
+        }
+    }
+    impl StatusHost for Scrollback {
+        fn on_tick(&mut self, _: Instant) {}
+        fn next_wake(&self, _: Instant) -> Option<Instant> {
+            None
+        }
+        fn shutdown(&mut self) -> impl Future<Output = ()> + Send {
+            std::future::ready(())
+        }
+    }
+    impl Screen for Scrollback {
+        type Input = ();
+        fn input(&mut self, _: (), _: &View<'_>, _: Instant) -> Vec<UserAction> {
+            Vec::new()
+        }
+        fn draw(&mut self, _: &View<'_>) {}
+        fn commit_lines(&mut self, _: Vec<String>) {}
+        fn commit_context(&mut self, _block: &ContextBlock) {}
+        fn commit_cells(&mut self, cells: &[Cell]) {
+            self.commits
+                .extend(cells.iter().filter_map(|cell| match cell {
+                    Cell::Notice(notice) => Some(format!("· {}", notice.text)),
+                    _ => None,
+                }));
+        }
+        fn commit_subagent_batch(&mut self, batch: &FinishedBatch) {
+            self.commits.push(format!("card {}", batch.key));
+        }
+        fn load_draft(&mut self, _: &str) {}
+        fn restore(&mut self) {}
+    }
+
+    fn opened() -> AppState {
+        let mut state = AppState::new("launch");
+        state.opened = Some(OpenedSession {
+            state: SessionState::empty(SessionId::new("session")),
+            session_id: "session".into(),
+            stored_session_id: "session".into(),
+            subscription_id: "subscription".into(),
+            title: None,
+            revision: 0,
+            execution_generation: 0,
+            launch_notices: Vec::new(),
+            effort: None,
+            info: SessionInfoSummary {
+                model: None,
+                provider: None,
+                cwd: None,
+                branch: None,
+            },
+            cursor: Cursor {
+                replay_epoch: "epoch".into(),
+                last_sequence: 0,
+            },
+        });
+        state
+    }
+
+    /// The finished batch of one child of `delegation`, as the subagent tree hands it over.
+    fn finished(delegation: &str) -> FinishedBatch {
+        let mut tree = SubagentTree::new();
+        for (kind, status) in [
+            ("subagent.spawn_requested", None),
+            ("subagent.start", None),
+            ("subagent.complete", Some("completed")),
+        ] {
+            let mut payload = json!({"subagent_id": "child", "goal": "write the parser",
+                "task_index": 0, "task_count": 1, "delegation_id": delegation});
+            if let Some(status) = status {
+                payload["status"] = json!(status);
+            }
+            let params = json!({"type": kind, "session_id": "session", "seq": 1,
+                "replay_epoch": "epoch", "payload": payload});
+            let frame = EventFrame::from_params(&params).expect("contract-shaped params");
+            let event = SubagentEvent::from_notification(&frame.notification).expect("subagent");
+            tree.apply(
+                &event,
+                talaria_core::subagents::Clock {
+                    mono_ms: 1,
+                    wall_s: 1.0,
+                },
+            );
+        }
+        tree.take_finished_batches()
+            .pop()
+            .expect("one finished delegation")
+    }
+
+    /// Hermes starting the turn that hands the delegation's results back to the agent.
+    fn returned(seq: u64) -> AppMessage {
+        let raw = json!({"type": "message.start", "session_id": "session", "replay_epoch": "epoch",
+            "seq": seq, "payload": {"display_kind": "async_delegation_complete",
+            "display_text": LABEL, "text": BODY}});
+        let frame = EventFrame::from_params(&raw).expect("message.start params");
+        AppMessage::Link(LinkEvent::Inbound {
+            item: Inbound::Event(hermes_client::InboundEvent {
+                generation: hermes_client::Generation(0),
+                frame,
+                raw,
+            }),
+            replayed: false,
+        })
+    }
+
+    fn label_hint() -> String {
+        format!("· {LABEL}")
+    }
+
+    #[tokio::test]
+    async fn a_returned_notice_after_its_card_commits_one_line() {
+        let (sender, _messages) = mpsc::unbounded_channel();
+        let executor = Executor::new(sender);
+        let mut state = opened();
+        let mut screen = Scrollback::default();
+        commit_card(&mut state, &mut screen, &finished("deleg_0001"));
+        apply(&mut state, returned(1), &mut screen, &executor);
+        assert_eq!(
+            screen.commits,
+            [
+                "card deleg_0001".to_owned(),
+                format!("· {RESULTS_RETURNED}")
+            ]
+        );
+        let Some(Cell::Notice(kept)) = state.opened.as_ref().and_then(|o| o.state.cells().first())
+        else {
+            panic!("the session keeps the notice");
+        };
+        assert_eq!(
+            (kept.text.as_str(), kept.body.as_deref()),
+            (LABEL, Some(BODY)),
+            "the session's cell is untouched, so the transcript view still has the full text"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_returned_notice_before_its_card_or_for_another_delegation_keeps_its_label() {
+        let (sender, _messages) = mpsc::unbounded_channel();
+        let executor = Executor::new(sender);
+        let mut state = opened();
+        let mut screen = Scrollback::default();
+        apply(&mut state, returned(1), &mut screen, &executor);
+        commit_card(&mut state, &mut screen, &finished("deleg_0001"));
+        assert_eq!(
+            screen.commits,
+            [label_hint(), "card deleg_0001".to_owned()],
+            "a notice that arrives before its card is never shortened"
+        );
+
+        let mut state = opened();
+        let mut screen = Scrollback::default();
+        commit_card(&mut state, &mut screen, &finished("deleg_0002"));
+        apply(&mut state, returned(1), &mut screen, &executor);
+        assert_eq!(screen.commits, ["card deleg_0002".to_owned(), label_hint()]);
+    }
+
+    #[test]
+    fn the_remembered_cards_are_bounded() {
+        let mut cards = DelegationCards::default();
+        let cap = talaria_core::subagents::tree::RETIRED_CAP;
+        for n in 0..=cap {
+            cards.note(&finished(&format!("deleg_{n:04}")));
+        }
+        assert_eq!(cards.order.len(), cap);
+        assert!(!cards.ids.contains("deleg_0000"), "the oldest is forgotten");
+        assert!(cards.ids.contains(&format!("deleg_{cap:04}")));
+    }
 }
 
 fn attach_subagent_foreground(state: &mut AppState) {
@@ -19474,7 +19723,7 @@ fn apply<S: Screen>(
                     at_ms,
                 );
             }
-            AppEffect::CommitSubagentBatch(batch) => screen.commit_subagent_batch(&batch),
+            AppEffect::CommitSubagentBatch(batch) => commit_card(state, screen, &batch),
             AppEffect::Background {
                 session_id: _,
                 effect: BackgroundEffect::Log { text },
@@ -19805,7 +20054,10 @@ fn apply<S: Screen>(
                 if let Some(opened) = &state.opened {
                     let cells = opened.state.cells();
                     let end = range.end.min(cells.len());
-                    let ready = &cells[range.start.min(end)..end];
+                    let ready = state
+                        .delegation_cards
+                        .drawn(&cells[range.start.min(end)..end]);
+                    let ready = ready.as_ref();
                     // The notice remains in history and has already been recorded. Draw its
                     // explanation once, in the card, preserving adjacent partial replies.
                     if let Some(id) = opened.state.failure_notice_id()
@@ -19831,7 +20083,7 @@ fn apply<S: Screen>(
                     .as_ref()
                     .and_then(|opened| opened.state.cells().get(range))
                 {
-                    screen.retain_workspace_cells(cells);
+                    screen.retain_workspace_cells(&state.delegation_cards.drawn(cells));
                 }
             }
             AppEffect::Redraw => redraw = true,
