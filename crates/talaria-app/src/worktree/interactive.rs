@@ -15,6 +15,12 @@ const LOCAL: Duration = Duration::from_secs(10);
 /// The command line builds the screen through a path that carries only the launch, so the
 /// tree waits here for the loop that process is about to run. It is written once and taken
 /// once; whoever takes it owns the tree from then on.
+///
+/// This holds one tree because a process makes one interactive launch: the binary is the
+/// only writer, and it writes once before it runs the loop. Two launches overlapping in one
+/// process would share the slot, and the second would replace a tree the first had not yet
+/// taken. Code that needs that must pass the record to the loop itself, as
+/// `app::run_in_worktree` takes it.
 static HANDED_OVER: Mutex<Option<WorktreeRecord>> = Mutex::new(None);
 
 /// Leave `record` for the interactive loop this process is about to run.
@@ -65,7 +71,14 @@ pub async fn tree_state(git: &GitRunner, record: &WorktreeRecord) -> TreeState {
     let status = git
         .run_read_only(
             &record.path,
-            &["status", "--porcelain", "--ignore-submodules=none"],
+            // Untracked files are asked for by name: `status.showUntrackedFiles=no` in the
+            // person's git settings would otherwise hide new files from this check.
+            &[
+                "status",
+                "--porcelain",
+                "--untracked-files=all",
+                "--ignore-submodules=none",
+            ],
             LOCAL,
         )
         .await;

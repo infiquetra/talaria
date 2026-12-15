@@ -659,16 +659,20 @@ fn worktree_alone_opens_an_interactive_session_in_a_new_tree() {
     let notice = format!("This session works in the new worktree {shown} on branch talaria/fix.");
     assert!(
         terminal.wait_for_text(&notice, Duration::from_secs(20)),
-        "the first notice does not name the tree:\n{}",
+        "no notice confirms the tree:\n{}",
         terminal.screen_text()
     );
+    let text = terminal.screen_text();
     assert!(
-        terminal
-            .screen_text()
-            .contains("Folders listed in .worktreeinclude are shared with the main checkout"),
-        "{}",
-        terminal.screen_text()
+        text.contains("Folders listed in .worktreeinclude are shared with the main checkout"),
+        "{text}"
     );
+    // Before Hermes confirmed the folder the screen only said what was being opened.
+    let opening = format!("Opening a session in the new worktree {shown} on branch talaria/fix.");
+    match (text.find(&opening), text.find(&notice)) {
+        (Some(opening), Some(confirmed)) => assert!(opening < confirmed, "{text}"),
+        _ => panic!("the opening notice is missing:\n{text}"),
+    }
     let create = gateway
         .wait_request("session.create", 0, Duration::from_secs(5))
         .unwrap_or_else(|| panic!("no session was created:\n{}", terminal.screen_text()));
@@ -849,6 +853,128 @@ fn a_signal_while_the_worktree_is_prepared_leaves_no_tree() {
     assert!(!branch_exists(&repo, "talaria/work"));
     assert_eq!(record_value(&repo, "talaria/work", "path"), None);
     assert!(gateway.requests("session.create").is_empty());
+}
+
+/// A session Hermes did not put in the worktree is refused before anything typed can reach
+/// it: exit 1, no prompt sent, the unused session closed, nothing recorded, the tree removed.
+fn refused_outside_the_worktree(reports_main_checkout: bool) {
+    let home = tempfile::tempdir().expect("home");
+    let gateway = mock_gateway_start(home.path());
+    let repo = GitRepo::new();
+    let main = repo.repo.to_string_lossy().into_owned();
+    gateway.report_create_cwd(reports_main_checkout.then_some(main.as_str()));
+    // The prompt is typed while the create is still unanswered.
+    gateway.hold("session.create");
+    let tree = repo.repo.join(".worktrees/talaria-work");
+
+    let mut terminal = interactive_worktree(home.path(), &repo, &[]);
+    assert!(
+        gateway
+            .wait_request("session.create", 0, Duration::from_secs(20))
+            .is_some(),
+        "no session was asked for:\n{}",
+        terminal.screen_text()
+    );
+    assert!(
+        terminal.wait_for_text(COMPOSER_ROW, Duration::from_secs(10)),
+        "{}",
+        terminal.screen_text()
+    );
+    type_line(&mut terminal, "change the files");
+    gateway.release("session.create");
+    let exit = terminal.wait_exit(Duration::from_secs(15));
+    terminal.settle();
+    let text = terminal.screen_text();
+
+    assert!(
+        !exit.timed_out,
+        "the session opened outside the tree:\n{text}"
+    );
+    assert_eq!(exit.code, Some(1), "{text}");
+    assert!(
+        gateway.requests("prompt.submit").is_empty(),
+        "a prompt reached a session outside the tree:\n{text}"
+    );
+    let closed = gateway.requests("session.detach");
+    assert_eq!(closed.len(), 1, "{closed:?}");
+    assert_eq!(closed[0].params["end_reason"], "launch_abandoned");
+    assert!(
+        text.contains("talaria: Hermes did not confirm that the session works in the new worktree"),
+        "{text}"
+    );
+    assert!(text.contains("so the session was not opened."), "{text}");
+    assert!(
+        text.contains(&format!(
+            "No session started, so the new worktree {} was removed.",
+            tree.display()
+        )),
+        "{text}"
+    );
+    assert!(
+        !text.contains("This session works in the new worktree"),
+        "{text}"
+    );
+    assert!(!tree.exists(), "the tree was left behind");
+    assert!(tree_names(&repo).is_empty(), "{:?}", tree_names(&repo));
+    assert!(!branch_exists(&repo, "talaria/work"));
+    assert_eq!(record_value(&repo, "talaria/work", "path"), None);
+    assert_eq!(record_value(&repo, "talaria/work", "session"), None);
+    gateway.assert_no_violations();
+}
+
+#[test]
+fn a_session_reported_in_the_main_checkout_is_refused_before_any_prompt() {
+    refused_outside_the_worktree(true);
+}
+
+#[test]
+fn a_session_reported_without_a_folder_is_refused_before_any_prompt() {
+    refused_outside_the_worktree(false);
+}
+
+#[test]
+fn a_signal_before_the_create_is_answered_keeps_the_worktree() {
+    let home = tempfile::tempdir().expect("home");
+    let gateway = mock_gateway_start(home.path());
+    // The create reaches Hermes and its answer never comes back.
+    gateway.set_behavior("session.create", Behavior::Silent);
+    let repo = GitRepo::new();
+    let tree = repo.repo.join(".worktrees/talaria-fix");
+
+    let mut terminal = interactive_worktree(home.path(), &repo, &["--name", "fix"]);
+    assert!(
+        gateway
+            .wait_request("session.create", 0, Duration::from_secs(20))
+            .is_some(),
+        "no session was asked for:\n{}",
+        terminal.screen_text()
+    );
+    support::signal(terminal.pid(), "-TERM");
+    let exit = terminal.wait_exit(Duration::from_secs(15));
+    terminal.settle();
+    let text = terminal.screen_text();
+
+    assert_eq!(exit.code, Some(143), "{text}");
+    assert!(
+        text.contains(&format!(
+            "Hermes may have created a session in the new worktree {}, so the worktree was kept.",
+            tree.display()
+        )),
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!("  git worktree remove {}", tree.display())),
+        "{text}"
+    );
+    assert!(!text.contains("No session started"), "{text}");
+    assert!(tree.is_dir(), "a tree that may hold a session was removed");
+    assert!(branch_exists(&repo, "talaria/fix"));
+    // The record is still there, so the tree is still known as one Talaria made.
+    assert_eq!(
+        record_value(&repo, "talaria/fix", "path").as_deref(),
+        Some(".worktrees/talaria-fix")
+    );
+    assert_eq!(record_value(&repo, "talaria/fix", "session"), None);
 }
 
 #[test]

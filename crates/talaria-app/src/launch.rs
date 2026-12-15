@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use hermes_contract::schemas::RuntimeDescribeResult;
 
+use crate::failure::LaunchFailure;
 pub use crate::models::apply_saved_default;
 use crate::worktree::TreeState;
 
@@ -422,19 +423,74 @@ pub fn worktree_notice(path: &Path, branch: &str) -> String {
     )
 }
 
-/// The notice for a worktree session whose folder the gateway did not confirm: `reported` is
-/// the folder its snapshot named, when it named one.
+/// The notice a `talaria -w` launch shows from its first frame, before any session exists:
+/// only what is being opened. [`worktree_notice`] follows once the gateway has confirmed it.
 #[must_use]
-pub fn worktree_unconfirmed_notice(reported: Option<&str>) -> String {
-    match reported.filter(|cwd| !cwd.is_empty()) {
-        Some(cwd) => format!(
-            "Hermes reports that this session works in {}, not in the new worktree.",
-            shown(cwd)
+pub fn worktree_opening_notice(path: &Path, branch: &str) -> String {
+    format!(
+        "Opening a session in the new worktree {} on branch {}. Waiting for Hermes to \
+         confirm the folder.",
+        shown(&path.to_string_lossy()),
+        shown(branch),
+    )
+}
+
+/// The refusal for a session Hermes did not put in the worktree made for it. `reported` is
+/// the folder the session's snapshot named, when it named one, and `closed` says whether the
+/// unused session was closed again. It is the interactive launch's failure, so it exits 1.
+#[must_use]
+pub fn worktree_folder_refusal(reported: Option<&str>, closed: bool) -> LaunchFailure {
+    let reported = match reported.filter(|cwd| !cwd.is_empty()) {
+        Some(cwd) => format!("it reported {}", shown(cwd)),
+        None => "it reported no folder".to_owned(),
+    };
+    let session = if closed {
+        "the empty session was closed"
+    } else {
+        "the empty session could not be closed"
+    };
+    LaunchFailure {
+        what: format!(
+            "Hermes did not confirm that the session works in the new worktree ({reported}), \
+             so the session was not opened."
         ),
-        None => "Hermes did not report this session's folder, so Talaria cannot confirm that \
-                 it works in the new worktree."
+        next_step: format!("Check that the profile's terminal runs on this machine; {session}."),
+        exit_code: 1,
+    }
+}
+
+/// `git worktree remove <path>` as the end of a sentence: on its own line when the folder
+/// is one shell word, as in [`resume_command`], and described when it cannot be printed.
+fn remove_tree_lines(path: &Path) -> String {
+    // A folder that is not valid text would be printed as a different one.
+    match path.to_str().and_then(shell_word) {
+        Some(word) => format!("Remove it with:\n  git worktree remove {word}\n"),
+        None => "Remove it with git worktree remove; its folder cannot be printed as a \
+                 command.\n"
             .to_owned(),
     }
+}
+
+/// The lines for a worktree that was kept although the loop never saw a session open in
+/// it, because one may be using it: the launch ended before the gateway's answer settled
+/// whether a session exists, or (`session_unclosed`) a session that was not confirmed in the
+/// worktree could not be closed. Talaria removes a worktree only when no session can be
+/// using it, so this one is left for the person to remove.
+#[must_use]
+pub fn worktree_kept_hint(path: &Path, session_unclosed: bool) -> String {
+    let folder = shown(&path.to_string_lossy());
+    let why = if session_unclosed {
+        format!(
+            "The session Hermes created could not be closed, so the new worktree {folder} was \
+             kept."
+        )
+    } else {
+        format!(
+            "Hermes may have created a session in the new worktree {folder}, so the worktree \
+             was kept."
+        )
+    };
+    format!("{why} {}", remove_tree_lines(path))
 }
 
 /// The lines printed after a quit for the worktree `talaria -w` made: where it is, what it
@@ -470,16 +526,7 @@ pub fn worktree_exit_hint(path: &Path, base_ref: &str, state: TreeState) -> Stri
         },
     };
     let folder = shown(&path.to_string_lossy());
-    // A folder that is not valid text would be printed as a different one.
-    match path.to_str().and_then(shell_word) {
-        Some(word) => {
-            format!("Worktree {folder} {holds}. Remove it with:\n  git worktree remove {word}\n")
-        }
-        None => format!(
-            "Worktree {folder} {holds}. Remove it with git worktree remove; its folder cannot \
-             be printed as a command.\n"
-        ),
-    }
+    format!("Worktree {folder} {holds}. {}", remove_tree_lines(path))
 }
 
 /// The line for a worktree no session opened in, after the roll-back: `kept` is why the
@@ -631,8 +678,8 @@ mod tests {
         Belongs, Choice, Launch, ListRow, RemoteTarget, SessionRequest, StartMode, UsageError,
         belongs, belongs_remote, exit_hint, format_rows, merge_rows, new_launch_id, new_request_id,
         parse_choice, plan, plan_remote, remote_cwd, remote_exit_hint, resume_command,
-        workspace_key, worktree_exit_hint, worktree_notice, worktree_unconfirmed_notice,
-        worktree_unused_line,
+        workspace_key, worktree_exit_hint, worktree_folder_refusal, worktree_kept_hint,
+        worktree_notice, worktree_opening_notice, worktree_unused_line,
     };
     use crate::worktree::TreeState;
     use hermes_contract::schemas::{RuntimeDescribeResult, SessionCreateDescriptor};
@@ -922,21 +969,96 @@ mod tests {
             "{hostile:?}"
         );
 
-        assert_eq!(
-            worktree_unconfirmed_notice(Some("/elsewhere")),
-            "Hermes reports that this session works in /elsewhere, not in the new worktree."
+        // Before the gateway confirms the folder, the notice claims nothing about a session.
+        let opening = worktree_opening_notice(
+            Path::new("/work/proj/.worktrees/talaria-fix"),
+            "talaria/fix",
         );
-        for missing in [None, Some("")] {
-            assert_eq!(
-                worktree_unconfirmed_notice(missing),
-                "Hermes did not report this session's folder, so Talaria cannot confirm that \
-                 it works in the new worktree."
-            );
-        }
-        let reported = worktree_unconfirmed_notice(Some("/else\u{1b}[2Jwhere\n"));
+        assert_eq!(
+            opening,
+            "Opening a session in the new worktree /work/proj/.worktrees/talaria-fix on \
+             branch talaria/fix. Waiting for Hermes to confirm the folder."
+        );
+        let hostile = worktree_opening_notice(
+            Path::new("/work/a\u{1b}]0;title\u{7}b\n/.worktrees/talaria-fix"),
+            "talaria/\u{202e}fix",
+        );
         assert!(
-            !carries_unsafe(&reported) && !reported.contains('\n'),
-            "{reported:?}"
+            !carries_unsafe(&hostile) && !hostile.contains('\n'),
+            "{hostile:?}"
+        );
+    }
+
+    #[test]
+    fn worktree_folder_refusal_says_what_hermes_reported_and_exits_1() {
+        let elsewhere = worktree_folder_refusal(Some("/elsewhere"), true);
+        assert_eq!(
+            elsewhere.what,
+            "Hermes did not confirm that the session works in the new worktree (it reported \
+             /elsewhere), so the session was not opened."
+        );
+        assert_eq!(
+            elsewhere.next_step,
+            "Check that the profile's terminal runs on this machine; the empty session was \
+             closed."
+        );
+        assert_eq!(elsewhere.exit_code, 1);
+        for missing in [None, Some("")] {
+            let refusal = worktree_folder_refusal(missing, false);
+            assert_eq!(
+                refusal.what,
+                "Hermes did not confirm that the session works in the new worktree (it \
+                 reported no folder), so the session was not opened."
+            );
+            assert_eq!(
+                refusal.next_step,
+                "Check that the profile's terminal runs on this machine; the empty session \
+                 could not be closed."
+            );
+            assert_eq!(refusal.exit_code, 1);
+        }
+        let hostile = worktree_folder_refusal(Some("/else\u{1b}[2Jwhere\n\u{202e}"), true);
+        assert!(
+            !carries_unsafe(&hostile.what) && !hostile.what.contains('\n'),
+            "{:?}",
+            hostile.what
+        );
+    }
+
+    #[test]
+    fn worktree_kept_hint_names_the_tree_and_the_command_that_removes_it() {
+        let tree = Path::new("/work/proj/.worktrees/talaria-fix");
+        assert_eq!(
+            worktree_kept_hint(tree, false),
+            "Hermes may have created a session in the new worktree \
+             /work/proj/.worktrees/talaria-fix, so the worktree was kept. Remove it with:\n  \
+             git worktree remove /work/proj/.worktrees/talaria-fix\n"
+        );
+        assert_eq!(
+            worktree_kept_hint(tree, true),
+            "The session Hermes created could not be closed, so the new worktree \
+             /work/proj/.worktrees/talaria-fix was kept. Remove it with:\n  git worktree \
+             remove /work/proj/.worktrees/talaria-fix\n"
+        );
+        // A folder the shell would split is quoted as one word.
+        let spaced = worktree_kept_hint(Path::new("/work/my proj/.worktrees/talaria-fix"), false);
+        assert!(
+            spaced.ends_with("\n  git worktree remove '/work/my proj/.worktrees/talaria-fix'\n"),
+            "{spaced:?}"
+        );
+        // One that cannot be shown as typed gets no command to copy.
+        let hostile = worktree_kept_hint(
+            Path::new("/work/a\u{1b}[31m\n\u{202e}/.worktrees/talaria-fix"),
+            false,
+        );
+        assert!(!carries_unsafe(&hostile), "{hostile:?}");
+        assert_eq!(hostile.lines().count(), 1, "{hostile:?}");
+        assert!(
+            hostile.ends_with(
+                "Remove it with git worktree remove; its folder cannot be printed as a \
+                 command.\n"
+            ),
+            "{hostile:?}"
         );
     }
 
