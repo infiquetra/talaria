@@ -14,14 +14,8 @@ pub(crate) fn from_snapshot(snapshot: CanonicalSnapshot) -> SessionState {
     state.tool_folder = snapshot.info.cwd;
     // The usage view a resume carries is the same view `session.usage` nests, so the first frame
     // already has the context figure, the plan and the cache.
-    if let Some(usage) = &snapshot.info.usage
-        && let Ok(view) = serde_json::to_value(usage)
-    {
-        super::usage::merge_usage(
-            &mut state.usage,
-            &serde_json::json!({ "usage": view }),
-            false,
-        );
+    if let Some(view) = &snapshot.info.usage {
+        super::usage::hydrate_usage(&mut state.usage, view);
     }
     state.queue.apply_snapshot(
         &snapshot.pending,

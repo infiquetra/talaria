@@ -120,7 +120,7 @@ use talaria_tui::side::{SideTasksSection, shell_mode_title};
 use talaria_tui::status::{
     ApprovalsSegment, CommandLimits, CommandResult, CommandSpec, Connection, ExternalDisplay,
     NoticeLine, SessionRef, StatusCommandService, StatusDocument, StatusInputs, StatusPalette,
-    StatusSection, Tone, TurnState, interval_from_config, notice_tone, parse_command,
+    StatusSection, Tone, TurnState, ZonedTime, interval_from_config, notice_tone, parse_command,
 };
 use talaria_tui::subagents::{
     AgentsPanel, PanelHeader, PanelMode, SubagentDock, SubagentStyle, TailView, batch_block_lines,
@@ -531,6 +531,8 @@ pub struct TuiScreen<W: io::Write = Stdout> {
     status: Option<StatusCommandService>,
     external: ExternalDisplay,
     inputs: StatusInputs,
+    /// The local offsets for the clock times the status line shows.
+    zone: LocalZone,
     palette: StatusPalette,
     /// Markdown cells, with tool cells drawn as tool rows and diffs.
     cells: ToolCellLines,
@@ -1860,11 +1862,64 @@ fn connectors_editor_key(key: Key) -> Option<talaria_core::connectors::Connector
     }
 }
 
-fn status_inputs(
-    view: &View<'_>,
-    home_dir: Option<String>,
-    zone_minutes_east: i32,
-) -> StatusInputs {
+/// The local zone's offset at each time the status line shows, so a time past a daylight-saving
+/// change reads in the offset in force then. The line shows whole minutes, so each minute is
+/// looked up once rather than on every frame.
+struct LocalZone {
+    /// The offset in force at a time in milliseconds since 1970, when the system can say.
+    lookup: fn(i64) -> Option<i32>,
+    /// The offset when the lookup cannot say: the one read at start-up.
+    fallback: i32,
+    /// Offsets already looked up, by minute since 1970.
+    known: Vec<(i64, i32)>,
+}
+
+impl LocalZone {
+    /// The system's time-zone database, through `date`.
+    fn system() -> Self {
+        Self {
+            lookup: |at_ms| {
+                talaria_app::config::display_zone_at(at_ms.div_euclid(1000))
+                    .map(|zone| zone.minutes_east)
+            },
+            fallback: talaria_app::config::model_display_zone().minutes_east,
+            known: Vec::new(),
+        }
+    }
+
+    /// One offset for every time, for tests.
+    #[cfg(test)]
+    fn fixed(minutes_east: i32) -> Self {
+        Self {
+            lookup: |_| None,
+            fallback: minutes_east,
+            known: Vec::new(),
+        }
+    }
+
+    /// `at_ms` with the offset in force then.
+    fn at(&mut self, at_ms: i64) -> ZonedTime {
+        let minute = at_ms.div_euclid(60_000);
+        let minutes_east = match self.known.iter().find(|(known, _)| *known == minute) {
+            Some(&(_, minutes_east)) => minutes_east,
+            None => {
+                let minutes_east = (self.lookup)(at_ms).unwrap_or(self.fallback);
+                // The line shows two times at most, so a few recent minutes are enough to keep.
+                if self.known.len() >= 4 {
+                    self.known.remove(0);
+                }
+                self.known.push((minute, minutes_east));
+                minutes_east
+            }
+        };
+        ZonedTime {
+            at_ms,
+            minutes_east,
+        }
+    }
+}
+
+fn status_inputs(view: &View<'_>, home_dir: Option<String>, zone: &mut LocalZone) -> StatusInputs {
     let open = view.state.map_or(0, |state| {
         state.open_prompts().count() + usize::from(state.connection_card().is_some())
     });
@@ -1877,6 +1932,9 @@ fn status_inputs(
     };
     let usage = view.state.map(|state| state.usage());
     let gauge = usage.and_then(|usage| usage.plan_gauge.as_ref());
+    let wall_ms = i64::try_from(view.automation_now_ms).unwrap_or(i64::MAX);
+    // A time already past is not shown, so its offset is not looked up.
+    let mut local = |at_ms: Option<i64>| at_ms.filter(|at| *at > wall_ms).map(|at| zone.at(at));
     let open = u32::try_from(open).unwrap_or(u32::MAX);
     let turn = match view.state.map(|state| state.turn()) {
         Some(SessionTurn::Running) if open > 0 => TurnState::Waiting,
@@ -1936,14 +1994,15 @@ fn status_inputs(
         context_percent,
         context_estimated: usage.and_then(|usage| usage.context_estimated) == Some(true),
         plan_used_bp: gauge.map(|gauge| gauge.used_bp),
-        plan_resets_at_ms: gauge.and_then(|gauge| gauge.resets_at_ms),
+        plan_resets_at: local(gauge.and_then(|gauge| gauge.resets_at_ms)),
         // Hermes sends the cache's end in seconds; the line works in milliseconds.
-        cache_warm_until_ms: usage
-            .and_then(|usage| usage.cache_warm_until)
-            .filter(|seconds| seconds.is_finite())
-            .map(|seconds| (seconds * 1000.0) as i64),
-        wall_ms: i64::try_from(view.automation_now_ms).unwrap_or(i64::MAX),
-        zone_minutes_east,
+        cache_warm_until: local(
+            usage
+                .and_then(|usage| usage.cache_warm_until)
+                .filter(|seconds| seconds.is_finite())
+                .map(|seconds| (seconds * 1000.0) as i64),
+        ),
+        wall_ms,
         voice: view
             .voice
             .as_ref()
@@ -6534,11 +6593,7 @@ impl<W: io::Write> Screen for TuiScreen<W> {
             self.folder = std::path::PathBuf::from(cwd);
         }
         self.connecting = view.state.is_none() && view.link == LinkView::Connecting;
-        self.inputs = status_inputs(
-            view,
-            self.inputs.home_dir.clone(),
-            self.inputs.zone_minutes_east,
-        );
+        self.inputs = status_inputs(view, self.inputs.home_dir.clone(), &mut self.zone);
         // The cache's end or the plan's reset passes with no event, so the screen wakes once
         // then instead of redrawing an idle line on a timer.
         self.status_wake = self.inputs.next_change_ms().map(|at| {
@@ -8432,10 +8487,10 @@ fn session(
         external: ExternalDisplay::default(),
         inputs: StatusInputs {
             home_dir: std::env::var("HOME").ok(),
-            // The same local zone the model picker shows reset times in.
-            zone_minutes_east: talaria_app::config::model_display_zone().minutes_east,
             ..StatusInputs::default()
         },
+        // The same local zone the model picker shows reset times in, at each time shown.
+        zone: LocalZone::system(),
         palette: theme.status,
         cells: tool_cells(&theme, &keymap),
         clock: ToolClock::new(),
@@ -8615,11 +8670,11 @@ fn show_connecting_footer(
 #[cfg(test)]
 mod tests {
     use super::{
-        CellLines, FlightInput, TuiScreen, apply_editor_result, attachment_key,
-        composer_key_actions, confirmation_key, flight_paste_input, palette_submit, paste_actions,
-        paste_started_with_space, picker_key, preview_text, recall_draft, record_composer_outcome,
-        record_ran_line, reported_snapshot, should_record_submission, status_inputs,
-        sync_reported_draft, tool_cells,
+        CellLines, FlightInput, LocalZone, TuiScreen, ZonedTime, apply_editor_result,
+        attachment_key, composer_key_actions, confirmation_key, flight_paste_input, palette_submit,
+        paste_actions, paste_started_with_space, picker_key, preview_text, recall_draft,
+        record_composer_outcome, record_ran_line, reported_snapshot, should_record_submission,
+        status_inputs, sync_reported_draft, tool_cells,
     };
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use serde_json::json;
@@ -9430,7 +9485,7 @@ mod tests {
     fn status_keeps_the_usage_count_until_a_session_tree_is_known() {
         let mut state = AppState::new("subagent-status");
         state.subagents_usage_active = 9;
-        let inputs = status_inputs(&state.view(), None, 0);
+        let inputs = status_inputs(&state.view(), None, &mut LocalZone::fixed(0));
         assert_eq!(inputs.subagents_active, 9);
         assert_eq!(inputs.subagents_terminal, 0);
     }
@@ -9448,10 +9503,15 @@ mod tests {
         };
         let state = AppState::new("agent-status");
         let mut view = state.view();
-        assert_eq!(status_inputs(&view, None, 0).workflow_run, None);
+        assert_eq!(
+            status_inputs(&view, None, &mut LocalZone::fixed(0)).workflow_run,
+            None
+        );
         view.workflow_agent = Some(&note);
         assert_eq!(
-            status_inputs(&view, None, 0).workflow_run.as_deref(),
+            status_inputs(&view, None, &mut LocalZone::fixed(0))
+                .workflow_run
+                .as_deref(),
             Some("agent review:gameplay failed (untracked)")
         );
     }
@@ -11370,24 +11430,94 @@ mod tests {
         );
         let mut view = state.view();
         view.automation_now_ms = 1_800_000_000_000;
-        let inputs = status_inputs(&view, None, -300);
+        let inputs = status_inputs(&view, None, &mut LocalZone::fixed(-300));
         assert_eq!(inputs.fallback_model.as_deref(), Some("backup-model"));
         assert_eq!(inputs.context_percent, Some(34));
         assert!(inputs.context_estimated);
         assert_eq!(inputs.plan_used_bp, Some(7_200));
-        assert_eq!(inputs.plan_resets_at_ms, Some(1_800_021_900_000));
-        assert_eq!(inputs.cache_warm_until_ms, Some(1_800_000_300_500));
+        assert_eq!(
+            inputs.plan_resets_at,
+            Some(ZonedTime {
+                at_ms: 1_800_021_900_000,
+                minutes_east: -300
+            })
+        );
+        assert_eq!(
+            inputs.cache_warm_until,
+            Some(ZonedTime {
+                at_ms: 1_800_000_300_500,
+                minutes_east: -300
+            })
+        );
         assert_eq!(inputs.wall_ms, 1_800_000_000_000);
-        assert_eq!(inputs.zone_minutes_east, -300);
 
         apply_usage(
             &mut state,
             8,
             json!({"usage": {"model": "primary-model"}, "fallback_model": null}),
         );
-        let inputs = status_inputs(&state.view(), None, 0);
+        let inputs = status_inputs(&state.view(), None, &mut LocalZone::fixed(0));
         assert_eq!(inputs.fallback_model, None, "the configured model is back");
         assert_eq!(inputs.plan_used_bp, None, "a whole reading without a gauge");
+    }
+
+    #[test]
+    fn a_reset_past_a_clock_change_reads_in_the_offset_in_force_then() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use talaria_app::app::Screen;
+        static LOOKUPS: AtomicUsize = AtomicUsize::new(0);
+        // New York moves its clocks forward at 07:00 UTC on Sunday 14 March 2027.
+        fn new_york(at_ms: i64) -> Option<i32> {
+            LOOKUPS.fetch_add(1, Ordering::Relaxed);
+            Some(if at_ms < 1_805_007_600_000 {
+                -300
+            } else {
+                -240
+            })
+        }
+        let mut state = opened_fixture(|snapshot| snapshot["running"] = json!(false));
+        apply_usage(
+            &mut state,
+            7,
+            json!({
+                "usage": {
+                    "model": "primary-model",
+                    "plan_gauge": {
+                        "id": "week", "label": "This week", "used_bp": 7_200,
+                        "resets_at_ms": 1_805_133_900_000_i64
+                    }
+                }
+            }),
+        );
+        let home = tempfile::tempdir().unwrap();
+        let mut screen = test_screen(Vec::new(), &home, KeyMap::defaults());
+        // The session opened on Saturday 13 March, on standard time.
+        screen.zone = LocalZone {
+            lookup: new_york,
+            fallback: -300,
+            known: Vec::new(),
+        };
+        let mut view = state.view();
+        view.automation_now_ms = 1_804_939_200_000;
+        let rows = |screen: &mut TuiScreen<Vec<u8>>| {
+            screen.draw(&view);
+            let buffer = screen.terminal.active_buffer();
+            buffer
+                .content
+                .chunks(usize::from(buffer.area.width))
+                .map(|row| row.iter().map(|cell| cell.symbol()).collect::<String>())
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let text = rows(&mut screen);
+        // Monday 15 March, 18:05 UTC, is 14:05 on New York's daylight time.
+        assert!(text.contains("plan 72% · resets Mon 14:05"), "{text}");
+        rows(&mut screen);
+        assert_eq!(
+            LOOKUPS.load(Ordering::Relaxed),
+            1,
+            "the reset's offset is looked up once, not on every frame"
+        );
     }
 
     #[test]
@@ -12062,6 +12192,7 @@ mod tests {
             status: None,
             external: super::ExternalDisplay::default(),
             inputs: super::StatusInputs::default(),
+            zone: super::LocalZone::fixed(0),
             palette: theme.status,
             cells: tool_cells(&theme, &keymap),
             clock: super::ToolClock::new(),
@@ -12621,6 +12752,7 @@ mod tests {
             status: None,
             external: super::ExternalDisplay::default(),
             inputs: super::StatusInputs::default(),
+            zone: super::LocalZone::fixed(0),
             palette: theme.status,
             cells: tool_cells(&theme, &keymap),
             clock: super::ToolClock::new(),

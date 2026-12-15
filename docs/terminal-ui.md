@@ -229,11 +229,14 @@ effort levels, the segment instead shows `max (not offered)`; `none` remains unc
 catalogue or provider level is unavailable, the requested level is shown without a claim about it.
 
 When Hermes answers with a fallback model, the model segment names that model in the warning
-colour, as `backup-model (fallback)`, until Hermes reports the configured model again. The context
-figure reads `ctx ~34%` when Hermes estimated it rather than taking the provider's count. On a
-window plan, a `plan 72% · resets 14:05` segment shows how much of the allowance is used and when
-it resets, in local time; a reset a day or more away names its day, as `resets Mon 14:05`, and a
-reset that has passed is left out. While the prompt cache is warm, `cache warm until 14:05` shows
+colour, as `backup-model (fallback)`, until Hermes reports the configured model again. On a short
+line the name is shortened and the label kept, as `backup-… (fallback)`, and where even that does
+not fit the word `fallback` stands alone, so without colour the line still never reads like the
+configured model. The context figure reads `ctx ~34%` when Hermes estimated it rather than taking
+the provider's count. On a window plan, a `plan 72% · resets 14:05` segment shows how much of the
+allowance is used and when it resets, in the local time in force at the reset, so a reset after a
+daylight-saving change reads as the clock will show then; a reset a day or more away names its
+day, as `resets Mon 14:05`, and a reset that has passed is left out. While the prompt cache is warm, `cache warm until 14:05` shows
 when it goes cold, and the segment leaves when that time passes: the screen wakes once for it and
 does not redraw on a timer. Each of these is absent when Hermes does not send its field, so an
 older gateway shows none of them. After opening or resuming a session, the context figure, plan

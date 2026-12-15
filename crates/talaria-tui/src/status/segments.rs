@@ -20,6 +20,9 @@ const BRANCH_WIDTH: usize = 24;
 const ELLIPSIS: char = '…';
 // Five visible model characters and an ellipsis carry more information than a token fragment.
 const MIN_ABBREVIATED_MODEL_COLUMNS: usize = 6;
+/// The label after a fallback model's name. A shortened name keeps it whole, so a fallback model
+/// never reads like a configured model of the same name.
+const FALLBACK_LABEL: &str = " (fallback)";
 /// The prefix of a path that was cut.
 const CUT_PREFIX: &str = "…/";
 /// One minute, in milliseconds.
@@ -84,15 +87,13 @@ pub struct StatusInputs {
     pub context_estimated: bool,
     /// The window plan's allowance used, in basis points (hundredths of a percent).
     pub plan_used_bp: Option<i64>,
-    /// When the window plan's allowance resets, in milliseconds since 1970.
-    pub plan_resets_at_ms: Option<i64>,
-    /// When the prompt cache goes cold, in milliseconds since 1970.
-    pub cache_warm_until_ms: Option<i64>,
+    /// When the window plan's allowance resets.
+    pub plan_resets_at: Option<ZonedTime>,
+    /// When the prompt cache goes cold.
+    pub cache_warm_until: Option<ZonedTime>,
     /// The wall-clock time the line is drawn for, in milliseconds since 1970. Times at or before
     /// it are not shown.
     pub wall_ms: i64,
-    /// The local time zone as minutes east of UTC, for the clock times the line shows.
-    pub zone_minutes_east: i32,
     /// The session cost in dollars.
     pub cost_usd: Option<f64>,
     /// The cost status reported with the cost.
@@ -134,13 +135,24 @@ impl StatusInputs {
     /// cache's end and the plan's reset that are still to come. The line changes then with no new
     /// event, so the caller wakes once for it rather than redrawing on a timer.
     pub fn next_change_ms(&self) -> Option<i64> {
-        let reset = self.plan_used_bp.and(self.plan_resets_at_ms);
-        [self.cache_warm_until_ms, reset]
+        let reset = self.plan_used_bp.and(self.plan_resets_at);
+        [self.cache_warm_until, reset]
             .into_iter()
             .flatten()
+            .map(|time| time.at_ms)
             .filter(|at| *at > self.wall_ms)
             .min()
     }
+}
+
+/// A moment the line shows as a local clock time, with the local zone's offset in force at that
+/// moment rather than now, so a time past a daylight-saving change reads as the clock will.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ZonedTime {
+    /// Milliseconds since 1970, in UTC.
+    pub at_ms: i64,
+    /// The local zone's offset from UTC at that moment, in minutes east.
+    pub minutes_east: i32,
 }
 
 /// The current notice text and its display tone.
@@ -375,11 +387,9 @@ fn plan_status(
         let text = sanitize(&notice.text);
         let mut cap = usize::from(cols / 2);
         if keep_model {
-            let model_width = sanitize(model_name(inputs).unwrap_or_default()).width();
             let warnings_width = warnings.as_ref().map_or(0, |(text, _)| text.width() + 3);
-            cap = cap.min(usize::from(cols).saturating_sub(
-                4 + warnings_width + model_width.min(MIN_ABBREVIATED_MODEL_COLUMNS),
-            ));
+            cap =
+                cap.min(usize::from(cols).saturating_sub(4 + warnings_width + model_floor(inputs)));
         }
         let text = if UnicodeWidthStr::width(text.as_ref()) > cap {
             cut_to_width(text.as_ref(), cap)
@@ -480,8 +490,7 @@ fn plan_status(
         let (segment, text, _) = &mut pieces[index];
         if *segment == Segment::Model {
             let room = available.saturating_sub(need - text.width());
-            let name_width = sanitize(model_name(inputs).unwrap_or_default()).width();
-            if room >= name_width.min(MIN_ABBREVIATED_MODEL_COLUMNS) {
+            if room >= model_floor(inputs) {
                 *text = compact_model(inputs, room);
                 break;
             }
@@ -545,7 +554,7 @@ fn connection_segment(inputs: &StatusInputs) -> Option<(String, Tone)> {
 /// configured model's effort.
 fn model_segment(inputs: &StatusInputs) -> Option<(String, Tone)> {
     if let Some(fallback) = fallback_name(inputs) {
-        let text = format!("{fallback} (fallback)");
+        let text = format!("{fallback}{FALLBACK_LABEL}");
         return Some((sanitize(&text).into_owned(), Tone::Warning));
     }
     let name = model_name(inputs)?;
@@ -594,9 +603,30 @@ fn short_model(model: &str) -> Option<&str> {
     (!name.is_empty()).then_some(name)
 }
 
+/// The narrowest the model segment is shortened to before it goes: a few columns of the name,
+/// and a fallback model's label whole.
+fn model_floor(inputs: &StatusInputs) -> usize {
+    let name = sanitize(model_name(inputs).unwrap_or_default()).width();
+    let label = if fallback_name(inputs).is_some() {
+        FALLBACK_LABEL.width()
+    } else {
+        0
+    };
+    name.min(MIN_ABBREVIATED_MODEL_COLUMNS) + label
+}
+
+/// The model segment in `width` columns. A fallback model's name is shortened in front of its
+/// label; below the floor the word `fallback` alone still says which kind of model answers.
 fn compact_model(inputs: &StatusInputs, width: usize) -> String {
     let name = sanitize(model_name(inputs).unwrap_or_default());
-    crate::tool_cell::cut_to(&name, width)
+    if fallback_name(inputs).is_none() {
+        return crate::tool_cell::cut_to(&name, width);
+    }
+    if width < model_floor(inputs) {
+        return crate::tool_cell::cut_to("fallback", width);
+    }
+    let name = crate::tool_cell::cut_to(&name, width - FALLBACK_LABEL.width());
+    format!("{name}{FALLBACK_LABEL}")
 }
 
 /// The approvals segment: the text and tone the caller handed over, when there is one.
@@ -700,11 +730,11 @@ fn plan_segment(inputs: &StatusInputs) -> Option<(String, Tone)> {
     let used = inputs.plan_used_bp?;
     let mut text = format!("plan {}%", used.clamp(0, 10_000) / 100);
     if let Some(reset) = inputs
-        .plan_resets_at_ms
-        .filter(|reset| *reset > inputs.wall_ms)
+        .plan_resets_at
+        .filter(|reset| reset.at_ms > inputs.wall_ms)
     {
         text.push_str(" · resets ");
-        text.push_str(&clock_time(reset, inputs));
+        text.push_str(&clock_time(reset, inputs.wall_ms));
     }
     Some((text, Tone::Muted))
 }
@@ -712,29 +742,31 @@ fn plan_segment(inputs: &StatusInputs) -> Option<(String, Tone)> {
 /// The cache segment: shown until the prompt cache goes cold.
 fn cache_segment(inputs: &StatusInputs) -> Option<(String, Tone)> {
     let until = inputs
-        .cache_warm_until_ms
-        .filter(|until| *until > inputs.wall_ms)?;
+        .cache_warm_until
+        .filter(|until| until.at_ms > inputs.wall_ms)?;
     Some((
-        format!("cache warm until {}", clock_time(until, inputs)),
+        format!("cache warm until {}", clock_time(until, inputs.wall_ms)),
         Tone::Muted,
     ))
 }
 
-/// `at` as local `HH:MM`, after its weekday when it is a day or more away, where the time alone
-/// would read as the next one.
-fn clock_time(at: i64, inputs: &StatusInputs) -> String {
-    let local = at.saturating_add(i64::from(inputs.zone_minutes_east) * MINUTE_MS);
+/// `time` as local `HH:MM` in its own offset, after its weekday when it is a day or more past
+/// `wall_ms`, where the time alone would read as the next one.
+fn clock_time(time: ZonedTime, wall_ms: i64) -> String {
+    let local = time
+        .at_ms
+        .saturating_add(i64::from(time.minutes_east) * MINUTE_MS);
     let minute = local.div_euclid(MINUTE_MS);
-    let time = format!(
+    let clock = format!(
         "{:02}:{:02}",
         minute.div_euclid(60).rem_euclid(24),
         minute.rem_euclid(60)
     );
-    if at.saturating_sub(inputs.wall_ms) < DAY_MS {
-        return time;
+    if time.at_ms.saturating_sub(wall_ms) < DAY_MS {
+        return clock;
     }
     let weekday = usize::try_from(local.div_euclid(DAY_MS).rem_euclid(7)).unwrap_or_default();
-    format!("{} {time}", WEEKDAYS[weekday])
+    format!("{} {clock}", WEEKDAYS[weekday])
 }
 
 /// The cost segment: hidden without a figure, and never a zero that was not reported.

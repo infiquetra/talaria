@@ -9,11 +9,57 @@
 //! type; a whole `session.usage` reading, one with a nested view, that carries no gauge clears it.
 //! The prompt cache's end comes from nested `cache_warm_until` or top-level
 //! `prompt_cache_warm_until`, and Hermes's cold-cache frame carries only the latter.
+//!
+//! A create or resume snapshot carries the nested view already decoded, so [`hydrate_usage`]
+//! copies its fields instead of reading JSON.
 
-use hermes_contract::schemas::PlanGauge;
+use hermes_contract::schemas::{PlanGauge, Usage as UsageView};
 use serde_json::Value;
 
 use super::Usage;
+
+/// Fill `usage` from the usage view of a create or resume snapshot.
+///
+/// The contract's type reads a counter the snapshot did not send as zero, so a zero counter is
+/// left empty for the first `session.usage` frame to fill. The other fields are optional in the
+/// type and replace the stored value only when present.
+pub(crate) fn hydrate_usage(usage: &mut Usage, view: &UsageView) {
+    fn keep<T>(target: &mut Option<T>, value: Option<T>) {
+        if value.is_some() {
+            *target = value;
+        }
+    }
+    let counter = |value: i64| (value != 0).then_some(value);
+    keep(
+        &mut usage.model,
+        (!view.model.is_empty()).then(|| view.model.clone()),
+    );
+    keep(&mut usage.input, counter(view.input));
+    keep(&mut usage.output, counter(view.output));
+    keep(&mut usage.reasoning, counter(view.reasoning));
+    keep(&mut usage.prompt, counter(view.prompt));
+    keep(&mut usage.completion, counter(view.completion));
+    keep(&mut usage.total, counter(view.total));
+    keep(&mut usage.calls, counter(view.calls));
+    keep(&mut usage.context_used, view.context_used);
+    keep(&mut usage.context_max, view.context_max);
+    keep(
+        &mut usage.context_percent,
+        view.context_percent.map(|percent| percent as f64),
+    );
+    keep(
+        &mut usage.cache_hit_pct,
+        view.cache_hit_pct.map(|percent| percent as f64),
+    );
+    keep(&mut usage.cache_read, view.cache_read);
+    keep(&mut usage.cache_write, view.cache_write);
+    keep(&mut usage.compressions, view.compressions);
+    keep(&mut usage.cost_usd, view.cost_usd);
+    keep(&mut usage.cost_status, view.cost_status.clone());
+    keep(&mut usage.context_estimated, view.context_estimated);
+    keep(&mut usage.plan_gauge, view.plan_gauge.clone());
+    keep(&mut usage.cache_warm_until, view.cache_warm_until);
+}
 
 /// Merge one `session.usage` or `message.complete` payload into `usage`.
 ///

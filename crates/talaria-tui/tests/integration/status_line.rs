@@ -12,8 +12,8 @@ use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 use talaria_tui::live::LiveSection;
 use talaria_tui::status::{
-    Connection, ExternalSegment, Segment, SessionRef, StatusInputs, StatusPalette, StatusSection,
-    Tone, plan,
+    Connection, ExternalSegment, NoticeLine, Segment, SessionRef, StatusInputs, StatusPalette,
+    StatusSection, Tone, ZonedTime, plan,
 };
 use unicode_width::UnicodeWidthStr;
 
@@ -1090,6 +1090,14 @@ const MINUTE: i64 = 60_000;
 const HOUR: i64 = 60 * MINUTE;
 const DAY: i64 = 24 * HOUR;
 
+/// `at_ms` with the offset of UTC.
+fn utc(at_ms: i64) -> ZonedTime {
+    ZonedTime {
+        at_ms,
+        minutes_east: 0,
+    }
+}
+
 /// A line drawn at [`NOW`] in UTC, with a plan used to 72% and a warm cache.
 fn usage_line() -> StatusInputs {
     StatusInputs {
@@ -1101,8 +1109,8 @@ fn usage_line() -> StatusInputs {
         branch: Some("main".into()),
         context_percent: Some(34),
         plan_used_bp: Some(7_200),
-        plan_resets_at_ms: Some(NOW + 6 * HOUR + 5 * MINUTE),
-        cache_warm_until_ms: Some(NOW + 30 * MINUTE),
+        plan_resets_at: Some(utc(NOW + 6 * HOUR + 5 * MINUTE)),
+        cache_warm_until: Some(utc(NOW + 30 * MINUTE)),
         wall_ms: NOW,
         ..base()
     }
@@ -1123,8 +1131,14 @@ fn a_fallback_model_is_named_in_the_warning_tone_until_the_configured_one_return
     let narrow = plan(&inputs, None, 10);
     assert_eq!(narrow.pieces.len(), 1);
     let (_, text, tone) = &narrow.pieces[0];
-    assert!(text.starts_with("backup"), "{text}");
-    assert_eq!(*tone, Tone::Warning, "a cut name keeps the warning");
+    assert_eq!(text, "fallback", "too narrow for the name, the label alone");
+    assert_eq!(*tone, Tone::Warning, "a cut segment keeps the warning");
+    let cut = plan(&inputs, None, 20);
+    assert_eq!(cut.pieces.len(), 1);
+    assert_eq!(
+        cut.pieces[0].1, "backup-… (fallback)",
+        "the name is cut, not the label"
+    );
 
     let restored = StatusInputs {
         fallback_model: None,
@@ -1157,7 +1171,10 @@ fn the_plan_segment_shows_the_allowance_used_and_a_reset_still_to_come() {
         Some(("plan 72% · resets 14:05".to_owned(), Tone::Muted))
     );
     let local = StatusInputs {
-        zone_minutes_east: -5 * 60,
+        plan_resets_at: Some(ZonedTime {
+            at_ms: NOW + 6 * HOUR + 5 * MINUTE,
+            minutes_east: -5 * 60,
+        }),
         ..usage_line()
     };
     assert_eq!(
@@ -1166,7 +1183,7 @@ fn the_plan_segment_shows_the_allowance_used_and_a_reset_still_to_come() {
         "the reset time is local"
     );
     let passed = StatusInputs {
-        plan_resets_at_ms: Some(NOW - MINUTE),
+        plan_resets_at: Some(utc(NOW - MINUTE)),
         ..usage_line()
     };
     assert_eq!(
@@ -1175,7 +1192,7 @@ fn the_plan_segment_shows_the_allowance_used_and_a_reset_still_to_come() {
         "a reset that has passed is hidden, not shown in the past"
     );
     let later = StatusInputs {
-        plan_resets_at_ms: Some(NOW + 3 * DAY + 6 * HOUR + 5 * MINUTE),
+        plan_resets_at: Some(utc(NOW + 3 * DAY + 6 * HOUR + 5 * MINUTE)),
         ..usage_line()
     };
     assert_eq!(
@@ -1185,13 +1202,13 @@ fn the_plan_segment_shows_the_allowance_used_and_a_reset_still_to_come() {
     );
     let full = StatusInputs {
         plan_used_bp: Some(10_050),
-        plan_resets_at_ms: None,
+        plan_resets_at: None,
         ..usage_line()
     };
     assert_eq!(piece(&full, Segment::Plan).as_deref(), Some("plan 100%"));
     let almost = StatusInputs {
         plan_used_bp: Some(9_999),
-        plan_resets_at_ms: None,
+        plan_resets_at: None,
         ..usage_line()
     };
     assert_eq!(
@@ -1215,7 +1232,7 @@ fn the_cache_segment_shows_while_the_cache_is_warm() {
     );
     for until in [Some(NOW), Some(NOW - MINUTE), Some(0), None] {
         let cold = StatusInputs {
-            cache_warm_until_ms: until,
+            cache_warm_until: until.map(utc),
             ..usage_line()
         };
         assert_eq!(piece(&cold, Segment::Cache), None, "{until:?}");
@@ -1231,7 +1248,7 @@ fn the_line_changes_next_when_the_first_shown_time_passes() {
         "the cache"
     );
     let cold = StatusInputs {
-        cache_warm_until_ms: Some(0),
+        cache_warm_until: Some(utc(0)),
         ..usage_line()
     };
     assert_eq!(
@@ -1240,13 +1257,13 @@ fn the_line_changes_next_when_the_first_shown_time_passes() {
         "then the plan's reset"
     );
     let still = StatusInputs {
-        cache_warm_until_ms: None,
-        plan_resets_at_ms: Some(NOW - MINUTE),
+        cache_warm_until: None,
+        plan_resets_at: Some(utc(NOW - MINUTE)),
         ..usage_line()
     };
     assert_eq!(still.next_change_ms(), None, "nothing left to pass");
     let no_plan = StatusInputs {
-        cache_warm_until_ms: None,
+        cache_warm_until: None,
         plan_used_bp: None,
         ..usage_line()
     };
@@ -1315,4 +1332,59 @@ fn a_fallback_model_is_drawn_in_the_warning_style_on_the_row() {
         palette.style(Tone::Warning).fg,
         "the configured model keeps the model style"
     );
+}
+
+#[test]
+fn a_shortened_fallback_name_keeps_its_label_beside_a_notice() {
+    // Without colour the text is the only cue, so a fallback row must never read like the row of
+    // a configured model that has the same name on another provider.
+    let row = |inputs: &StatusInputs, cols: u16| -> String {
+        let palette = StatusPalette::default();
+        let section = StatusSection::new(inputs, None, &palette).in_conversation();
+        let mut terminal = Terminal::new(TestBackend::new(cols, 1)).expect("test terminal");
+        terminal
+            .draw(|frame| section.render(frame.area(), frame.buffer_mut()))
+            .expect("draw");
+        let buffer = terminal.backend().buffer().clone();
+        (0..cols).map(|x| buffer[(x, 0)].symbol()).collect()
+    };
+    let fallback = StatusInputs {
+        model: Some("anthropic/opus-5.5".into()),
+        fallback_model: Some("openrouter/backup-model-2027".into()),
+        notice: Some(NoticeLine {
+            text: "the gateway restarted and resumed a turn.".into(),
+            tone: Tone::Muted,
+        }),
+        warning_count: 1,
+        context_percent: Some(34),
+        ..base()
+    };
+    assert_eq!(
+        fallback.notice.as_ref().map(|notice| notice.text.width()),
+        Some(41)
+    );
+    let configured = StatusInputs {
+        model: Some("other-provider/backup-model-2027".into()),
+        fallback_model: None,
+        ..fallback.clone()
+    };
+    // At 40 columns the model keeps room for its label beside the notice; at 60 only the word
+    // fits after the notice's half of the row.
+    let expected = [
+        (40, " the ga… · 1 warning · backu… (fallback)"),
+        (60, " the gateway restarted and res… · 1 warning · fallback"),
+        (
+            80,
+            " the gateway restarted and resumed a tur… · 1 warning · backup-model… (fallback)",
+        ),
+    ];
+    let wrong: Vec<String> = expected
+        .into_iter()
+        .filter_map(|(cols, want)| {
+            let shown = row(&fallback, cols);
+            let right = shown.trim_end() == want && shown != row(&configured, cols);
+            (!right).then(|| format!("{cols} columns: {:?}", shown.trim_end()))
+        })
+        .collect();
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }

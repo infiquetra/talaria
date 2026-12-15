@@ -44,8 +44,44 @@ pub fn served_model_profile(profile_id: &str) -> &str {
 /// The local offset is supplied to pure catalogue formatting as data.
 #[must_use]
 pub fn model_display_zone() -> talaria_core::models::DisplayZone {
-    let offset = std::process::Command::new("date")
-        .arg("+%z")
+    let mut command = std::process::Command::new("date");
+    command.arg("+%z");
+    talaria_core::models::DisplayZone {
+        minutes_east: zone_offset(command).unwrap_or(0),
+    }
+}
+
+/// The local zone's offset in force at `epoch_seconds`, read from the system's time-zone
+/// database, so a time past a daylight-saving change reads in that change's offset. `None` when
+/// `date` cannot say.
+#[must_use]
+pub fn display_zone_at(epoch_seconds: i64) -> Option<talaria_core::models::DisplayZone> {
+    zone_at(epoch_seconds, None)
+}
+
+/// [`display_zone_at`] in the zone `tz` names, or in the process's own zone.
+fn zone_at(epoch_seconds: i64, tz: Option<&str>) -> Option<talaria_core::models::DisplayZone> {
+    // GNU `date` reads a time as `-d @seconds`, where its `-r` names a file; the BSD `date` of
+    // macOS has no `-d` and reads the time as `-r seconds`.
+    [
+        ["-d".to_owned(), format!("@{epoch_seconds}")],
+        ["-r".to_owned(), epoch_seconds.to_string()],
+    ]
+    .into_iter()
+    .find_map(|args| {
+        let mut command = std::process::Command::new("date");
+        command.args(args).arg("+%z");
+        if let Some(tz) = tz {
+            command.env("TZ", tz);
+        }
+        zone_offset(command)
+    })
+    .map(|minutes_east| talaria_core::models::DisplayZone { minutes_east })
+}
+
+/// The offset `command` prints as `+hhmm` or `-hhmm`, in minutes east of UTC.
+fn zone_offset(mut command: std::process::Command) -> Option<i32> {
+    command
         .output()
         .ok()
         .filter(|output| output.status.success())
@@ -66,10 +102,6 @@ pub fn model_display_zone() -> talaria_core::models::DisplayZone {
             }
             Some((hours * 60 + minutes) * if bytes[0] == b'-' { -1 } else { 1 })
         })
-        .unwrap_or(0);
-    talaria_core::models::DisplayZone {
-        minutes_east: offset,
-    }
 }
 
 /// Read model choices before the application begins handling input.
@@ -1537,6 +1569,24 @@ pub fn load_user_config_with_bytes(home: Option<&Path>) -> (LoadedConfig, Option
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_zone_offset_is_the_one_in_force_at_the_time_asked_for() {
+        // New York moves its clocks forward at 07:00 UTC on Sunday 14 March 2027.
+        let offset = |seconds| {
+            super::zone_at(seconds, Some("America/New_York")).map(|zone| zone.minutes_east)
+        };
+        assert_eq!(
+            offset(1_804_939_200),
+            Some(-300),
+            "Saturday 13 March, 12:00 UTC"
+        );
+        assert_eq!(
+            offset(1_805_133_900),
+            Some(-240),
+            "Monday 15 March, 18:05 UTC"
+        );
+    }
+
     use super::{
         ColorsSetting, Config, DEFAULT_STATUS_INTERVAL_SECONDS, ThemeMode, load_file,
         load_user_config, parse, user_config_path,

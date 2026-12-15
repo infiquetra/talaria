@@ -185,6 +185,31 @@ fn a_snapshot_with_info_usage_has_its_figures_before_any_event() {
 }
 
 #[test]
+fn a_counter_a_resumed_snapshot_lacks_stays_empty_for_a_later_frame_to_fill() {
+    let mut value = snapshot_json::base(SESSION);
+    value["info"]["usage"] = json!({"calls": 1});
+    let snapshot = snapshot_json::snapshot(value);
+    let state = SessionState::from_snapshot(snapshot.clone());
+    assert_eq!(state.usage().calls, Some(1));
+    assert_eq!(
+        state.usage().input,
+        None,
+        "a counter the snapshot never sent is not a reading of zero"
+    );
+
+    let (state, _) = drive::reduce_snapshot(
+        snapshot,
+        vec![ev(
+            1,
+            "session.usage",
+            json!({"usage": {"model": "primary-model"}, "input_tokens": 15}),
+        )],
+    );
+    assert_eq!(state.usage().input, Some(15));
+    assert_eq!(state.usage().calls, Some(1));
+}
+
+#[test]
 fn snapshot_sets_cursor_generation_running_and_subscription() {
     let mut value = snapshot_json::base(SESSION);
     value["last_sequence"] = json!(12);
