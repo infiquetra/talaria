@@ -10598,13 +10598,13 @@ impl DelegationCards {
     /// becomes one short line when its delegation's card is already in scrollback, so the goals
     /// are not drawn twice. A notice committed before its card keeps its label. The session's
     /// own cells are never changed.
-    fn drawn<'a>(&self, cells: &'a [Cell]) -> std::borrow::Cow<'a, [Cell]> {
+    fn drawn<'a>(&self, session: &SessionState, cells: &'a [Cell]) -> std::borrow::Cow<'a, [Cell]> {
         let mut drawn: Option<Vec<Cell>> = None;
         if !self.ids.is_empty() {
             for (index, cell) in cells.iter().enumerate() {
                 if let Cell::Notice(notice) = cell
                     && let Some(short) =
-                        talaria_core::session::returned_results_notice(notice, |id| {
+                        talaria_core::session::returned_results_notice(session, notice, |id| {
                             self.ids.contains(id)
                         })
                 {
@@ -20056,7 +20056,7 @@ fn apply<S: Screen>(
                     let end = range.end.min(cells.len());
                     let ready = state
                         .delegation_cards
-                        .drawn(&cells[range.start.min(end)..end]);
+                        .drawn(&opened.state, &cells[range.start.min(end)..end]);
                     let ready = ready.as_ref();
                     // The notice remains in history and has already been recorded. Draw its
                     // explanation once, in the card, preserving adjacent partial replies.
@@ -20078,12 +20078,12 @@ fn apply<S: Screen>(
                 }
             }
             AppEffect::WorkspaceCells(range) => {
-                if let Some(cells) = state
-                    .opened
-                    .as_ref()
-                    .and_then(|opened| opened.state.cells().get(range))
+                if let Some(opened) = state.opened.as_ref()
+                    && let Some(cells) = opened.state.cells().get(range)
                 {
-                    screen.retain_workspace_cells(&state.delegation_cards.drawn(cells));
+                    screen.retain_workspace_cells(
+                        &state.delegation_cards.drawn(&opened.state, cells),
+                    );
                 }
             }
             AppEffect::Redraw => redraw = true,

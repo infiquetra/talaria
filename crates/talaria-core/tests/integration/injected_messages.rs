@@ -454,8 +454,8 @@ fn live_and_resumed_delegation_look_the_same() {
     assert_eq!(notice_bodies(&live), notice_bodies(&resumed));
 }
 
-/// The notice a live delegation start with this body draws.
-fn delegation_notice(body: &str) -> talaria_core::session::NoticeCell {
+/// The session and the one notice a live start Hermes marked with this display kind draws.
+fn injected_notice(kind: &str, body: &str) -> (SessionState, talaria_core::session::NoticeCell) {
     let mut state = idle();
     update(
         &mut state,
@@ -463,23 +463,29 @@ fn delegation_notice(body: &str) -> talaria_core::session::NoticeCell {
             1,
             "adm-auto",
             json!({
-                "display_kind": "async_delegation_complete",
+                "display_kind": kind,
                 "display_text": DELEGATION_LABEL,
                 "text": body
             }),
         ),
     );
-    match state.cells() {
+    let notice = match state.cells() {
         [Cell::Notice(notice)] => notice.clone(),
         other => panic!("expected one notice: {other:?}"),
-    }
+    };
+    (state, notice)
+}
+
+/// The session and the notice a live delegation start with this body draws.
+fn delegation_notice(body: &str) -> (SessionState, talaria_core::session::NoticeCell) {
+    injected_notice("async_delegation_complete", body)
 }
 
 #[test]
 fn a_delegation_notice_whose_card_is_committed_becomes_one_line() {
     use talaria_core::session::{RESULTS_RETURNED, returned_results_notice};
-    let notice = delegation_notice(DELEGATION_BODY);
-    let short = returned_results_notice(&notice, |id| id == "deleg_0001")
+    let (state, notice) = delegation_notice(DELEGATION_BODY);
+    let short = returned_results_notice(&state, &notice, |id| id == "deleg_0001")
         .expect("the card for deleg_0001 is committed");
     assert_eq!(short.text, RESULTS_RETURNED);
     assert_eq!(RESULTS_RETURNED, "Results returned to the agent");
@@ -498,9 +504,9 @@ fn a_delegation_notice_whose_card_is_committed_becomes_one_line() {
 #[test]
 fn an_unmatched_or_unparsable_delegation_notice_keeps_todays_label() {
     use talaria_core::session::{returned_delegation_id, returned_results_notice};
-    let notice = delegation_notice(DELEGATION_BODY);
+    let (state, notice) = delegation_notice(DELEGATION_BODY);
     assert_eq!(
-        returned_results_notice(&notice, |id| id == "deleg_0002"),
+        returned_results_notice(&state, &notice, |id| id == "deleg_0002"),
         None,
         "no card for this delegation yet: the notice draws as it does today"
     );
@@ -514,14 +520,72 @@ fn an_unmatched_or_unparsable_delegation_notice_keeps_todays_label() {
         "",
     ] {
         assert_eq!(returned_delegation_id(body), None, "{body:?}");
-        let notice = delegation_notice(body);
+        let (state, notice) = delegation_notice(body);
         assert_eq!(
-            returned_results_notice(&notice, |_| true),
+            returned_results_notice(&state, &notice, |_| true),
             None,
             "an unreadable body keeps the label: {body:?}"
         );
         assert_eq!(notice.text, DELEGATION_LABEL);
     }
+}
+
+#[test]
+fn a_returned_results_header_with_any_other_suffix_names_no_delegation() {
+    use talaria_core::session::returned_delegation_id;
+    // Only a task failure names its task after the id, and only as Hermes writes it.
+    for body in [
+        "[ASYNC DELEGATION BATCH COMPLETE — deleg_0001, unrelated]",
+        "[ASYNC DELEGATION COMPLETE — deleg_0001, task 1/2]",
+        "[ASYNC DELEGATION TASK FAILED — deleg_0001, unrelated]",
+        "[ASYNC DELEGATION TASK FAILED — deleg_0001]",
+        "[ASYNC DELEGATION TASK FAILED — deleg_0001, task 2/3, more]",
+        "[ASYNC DELEGATION TASK FAILED — deleg_0001, task 0/3]",
+        "[ASYNC DELEGATION TASK FAILED — deleg_0001, task 4/3]",
+        "[ASYNC DELEGATION TASK FAILED — deleg_0001, task two/3]",
+        "[ASYNC DELEGATION TASK FAILED — deleg_0001,task 2/3]",
+    ] {
+        assert_eq!(returned_delegation_id(body), None, "{body:?}");
+    }
+}
+
+#[test]
+fn a_notice_of_another_kind_that_quotes_a_delegation_header_keeps_its_label() {
+    use talaria_core::session::returned_results_notice;
+    for kind in ["process_complete", "internal_notification", "made_up_kind"] {
+        let (state, notice) = injected_notice(kind, DELEGATION_BODY);
+        assert_eq!(
+            returned_results_notice(&state, &notice, |_| true),
+            None,
+            "only Hermes's returned-results turn is shortened, not a {kind} notice"
+        );
+    }
+}
+
+#[test]
+fn a_resumed_delegation_notice_is_shortened_like_a_live_one() {
+    use talaria_core::session::returned_results_notice;
+    let state = resumed(json!([
+        {"role": "user", "text": DELEGATION_BODY, "display_kind": "async_delegation_complete",
+         "display_metadata": {"display_text": DELEGATION_LABEL}},
+        {"role": "user", "text": DELEGATION_BODY, "display_kind": "process_complete"},
+    ]));
+    let notices: Vec<_> = state
+        .cells()
+        .iter()
+        .filter_map(|cell| match cell {
+            Cell::Notice(notice) => Some(notice),
+            _ => None,
+        })
+        .collect();
+    let [returned, process] = notices[..] else {
+        panic!("expected two notices: {:?}", state.cells());
+    };
+    assert!(
+        returned_results_notice(&state, returned, |id| id == "deleg_0001").is_some(),
+        "a snapshot draws the same short form, so a rebuilt session agrees with the live one"
+    );
+    assert_eq!(returned_results_notice(&state, process, |_| true), None);
 }
 
 #[test]

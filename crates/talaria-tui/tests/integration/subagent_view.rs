@@ -1768,7 +1768,8 @@ fn card_batch() -> FinishedBatch {
 fn a_finished_delegation_is_one_card_with_each_result_on_its_own_lines() {
     let style = SubagentStyle::default();
     let batch = card_batch();
-    let wide_header = "⎇ Subagents · 3 finished · 2 done · 1 failed · longest 1m 12s · 8.5k tokens";
+    let wide_header =
+        "⎇ Subagents · 3 finished · 2 done · 1 failed · longest 1m 12s · 8.5k+ tokens";
     let row = |left: &str, right: &str, width: usize| split_row(left, right, width);
     assert_eq!(
         texts(&batch_block_lines(&batch, 120, &style)),
@@ -1807,6 +1808,7 @@ fn a_finished_delegation_is_one_card_with_each_result_on_its_own_lines() {
         texts(&batch_block_lines(&batch, 60, &style)),
         vec![
             "⎇ Subagents · 3 finished · 2 done · 1 failed".to_owned(),
+            "  longest 1m 12s · 8.5k+ tokens".to_owned(),
             row("  ✓ read the notes", "minimax-m3.1-flash · 5s", 60),
             "    verdict: pass".to_owned(),
             row("  ✓ write the parser", "minimax-m3.1-flash · 1m 12s", 60),
@@ -1817,13 +1819,14 @@ fn a_finished_delegation_is_one_card_with_each_result_on_its_own_lines() {
             row("  ✗ summarise the findings", "minimax-m3.1-flash · 8s", 60),
             "    failed: notes.txt not found in the working directory".to_owned(),
         ],
-        "the header drops what does not fit, from the end"
+        "the duration and tokens move to a second header line"
     );
     // Under 60 columns the model and duration stack under the goal; the summary still wraps.
     assert_eq!(
         texts(&batch_block_lines(&batch, 48, &style)),
         vec![
             "⎇ Subagents · 3 finished · 2 done · 1 failed",
+            "  longest 1m 12s · 8.5k+ tokens",
             "  ✓ read the notes",
             "    minimax-m3.1-flash · 5s",
             "    verdict: pass",
@@ -1840,7 +1843,7 @@ fn a_finished_delegation_is_one_card_with_each_result_on_its_own_lines() {
         ]
     );
     // The model and duration are dimmed, inline and stacked alike.
-    for (width, at) in [(80, 1), (48, 2)] {
+    for (width, at) in [(80, 1), (48, 3)] {
         let lines = batch_block_lines(&batch, width, &style);
         let meta = lines[at].spans.last().expect("a dimmed span");
         assert_eq!(meta.content, "minimax-m3.1-flash · 5s", "at {width}");
@@ -2115,4 +2118,202 @@ mod widths {
             .collect();
         u16::try_from(text.width()).unwrap_or(u16::MAX)
     }
+}
+
+/// One child of [`reported_batch`]: its id, status, summary and input and output tokens.
+type Reported<'a> = (&'a str, &'a str, &'a str, Option<i64>, Option<i64>);
+
+/// A finished delegation whose children report a status, a summary and their input and output
+/// tokens, each only when given.
+fn reported_batch(children: &[Reported<'_>]) -> FinishedBatch {
+    let mut tree = SubagentTree::new();
+    for (n, (id, status, summary, input, output)) in children.iter().enumerate() {
+        let ms = 1_000 * (n as u64 + 1);
+        let body = with(
+            payload(id, &format!("check {id}")),
+            "delegation_id",
+            json!("deleg-reported"),
+        );
+        apply(&mut tree, "subagent.spawn_requested", body.clone(), ms);
+        apply(&mut tree, "subagent.start", body.clone(), ms + 1);
+        let mut done = with(body, "status", json!(status));
+        done = with(done, "duration_seconds", json!(4.0));
+        if !summary.is_empty() {
+            done = with(done, "summary", json!(summary));
+        }
+        if let Some(input) = input {
+            done = with(done, "input_tokens", json!(input));
+        }
+        if let Some(output) = output {
+            done = with(done, "output_tokens", json!(output));
+        }
+        apply(&mut tree, "subagent.complete", done, 10_000 + ms);
+    }
+    tree.take_finished_batches()
+        .pop()
+        .expect("one finished delegation")
+}
+
+#[test]
+fn a_failed_child_that_replied_in_json_keeps_its_reason() {
+    let style = SubagentStyle::default();
+    let batch = reported_batch(&[(
+        "a",
+        "failed",
+        "{\"status\": \"failed\", \"error\": \"notes.txt is\\u001b[31m missing\u{202e}\"}",
+        None,
+        None,
+    )]);
+    let lines = texts(&batch_block_lines(&batch, 80, &style));
+    assert_eq!(lines[2], "    status: failed", "{lines:#?}");
+    assert!(
+        lines[3].starts_with("    failed: notes.txt is") && lines[3].contains(" missing"),
+        "the reason has its own line: {lines:#?}"
+    );
+    assert!(
+        lines
+            .iter()
+            .all(|line| !line.chars().any(|c| c.is_control() || c == '\u{202e}')),
+        "the reason is sanitized: {lines:#?}"
+    );
+    // Without a reason the verdict says what is known.
+    let bare = reported_batch(&[("a", "failed", "{\"status\": \"failed\"}", None, None)]);
+    assert_eq!(
+        texts(&batch_block_lines(&bare, 80, &style))[2],
+        "    failed: status: failed"
+    );
+}
+
+#[test]
+fn a_card_counts_only_the_tokens_its_children_reported() {
+    let style = SubagentStyle::default();
+    let header = |batch: &FinishedBatch| texts(&batch_block_lines(batch, 120, &style)).remove(0);
+    let full = reported_batch(&[
+        ("a", "completed", "done", Some(1_200), Some(300)),
+        ("b", "completed", "done", Some(5_000), Some(2_000)),
+    ]);
+    assert_eq!(
+        header(&full),
+        "⎇ Subagents · 2 finished · 2 done · longest 4s · 8.5k tokens"
+    );
+    let partial = reported_batch(&[
+        ("a", "completed", "done", Some(1_200), Some(300)),
+        ("b", "failed", "it broke", None, None),
+    ]);
+    assert_eq!(
+        header(&partial),
+        "⎇ Subagents · 2 finished · 1 done · 1 failed · longest 4s · 1.5k+ tokens",
+        "a child that reported nothing makes the total a lower bound"
+    );
+    // A sum past the largest count is left out rather than wrapped or panicking.
+    let huge = reported_batch(&[
+        ("a", "completed", "done", Some(i64::MAX), Some(1)),
+        ("b", "completed", "done", Some(i64::MAX), Some(1)),
+    ]);
+    assert_eq!(
+        header(&huge),
+        "⎇ Subagents · 2 finished · 2 done · longest 4s"
+    );
+    // A negative count is not a count.
+    let negative = reported_batch(&[("a", "completed", "done", Some(-5), None)]);
+    assert_eq!(
+        header(&negative),
+        "⎇ Subagents · 1 finished · 1 done · longest 4s"
+    );
+    let mixed = reported_batch(&[("a", "completed", "done", Some(-5), Some(40))]);
+    assert_eq!(
+        header(&mixed),
+        "⎇ Subagents · 1 finished · 1 done · longest 4s · 40+ tokens"
+    );
+}
+
+#[test]
+fn a_narrow_card_header_stacks_instead_of_dropping_facts() {
+    let style = SubagentStyle::default();
+    let batch = card_batch();
+    let header = |width| texts(&batch_block_lines(&batch, width, &style))[..2].to_vec();
+    assert_eq!(
+        header(60),
+        [
+            "⎇ Subagents · 3 finished · 2 done · 1 failed",
+            "  longest 1m 12s · 8.5k+ tokens"
+        ]
+    );
+    assert_eq!(
+        header(40),
+        [
+            "⎇ 3 finished · 2 done · 1 failed",
+            "  longest 1m 12s · 8.5k+ tokens"
+        ],
+        "every label stays whole"
+    );
+    for width in [24u16, 40, 60] {
+        for line in batch_block_lines(&batch, width, &style) {
+            assert!(line.width() <= usize::from(width), "{line:?} at {width}");
+        }
+    }
+}
+
+#[test]
+fn a_short_returned_results_notice_stays_one_row() {
+    use talaria_core::session::{Cell, CellId, NoticeCell, NoticeKind, RESULTS_RETURNED};
+    use talaria_tui::history::{CellLines, PlainCellLines};
+    use talaria_tui::theme::cells::ThemedCells;
+    use talaria_tui::theme::{
+        ColorDepth, DepthSource, Motion, MotionSource, Polarity, PolaritySource, TerminalColors,
+        ThemeInputs, resolve,
+    };
+    let notice = Cell::Notice(NoticeCell {
+        id: CellId::new(1),
+        kind: NoticeKind::Automation,
+        text: RESULTS_RETURNED.to_owned(),
+        detail: None,
+        body: Some(
+            "[ASYNC DELEGATION BATCH COMPLETE — deleg_0001]\nTask 1: write the parser\nResult: ok"
+                .to_owned(),
+        ),
+        refusal: false,
+    });
+    let theme = resolve(&ThemeInputs {
+        skin: None,
+        skipped: &[],
+        follow_hermes_skin: false,
+        polarity: (Polarity::Dark, PolaritySource::Config),
+        depth: (ColorDepth::TrueColor, DepthSource::Config),
+        motion: (Motion::Full, MotionSource::Default),
+        terminal: TerminalColors::default(),
+    });
+    for (key, width, want) in [
+        (
+            Some("Ctrl+O"),
+            80,
+            "· Results returned to the agent (+3 lines, Ctrl+O to view)",
+        ),
+        (
+            Some("Ctrl+O"),
+            48,
+            "· Results returned to the agent · Ctrl+O to view",
+        ),
+        (Some("Ctrl+O"), 40, "· Results returned · Ctrl+O to view"),
+        (
+            Some("Ctrl+Shift+T"),
+            40,
+            "· Results returned · Ctrl+Shift+T",
+        ),
+        (None, 48, "· Results returned · in transcript view"),
+    ] {
+        let cells = ThemedCells {
+            theme: &theme,
+            transcript_key: key,
+        };
+        assert_eq!(
+            texts(&cells.lines(&notice, width)),
+            [want],
+            "{key:?} at {width}"
+        );
+    }
+    assert_eq!(
+        texts(&PlainCellLines.lines(&notice, 40)),
+        ["· Results returned · in transcript view"]
+    );
 }

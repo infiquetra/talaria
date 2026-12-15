@@ -6,7 +6,7 @@ use ratatui::buffer::CellWidth;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use talaria_core::session::{
-    Cell, NoticeCell, PromptCell, PromptState, Settlement, ToolCell, ToolStatus,
+    Cell, NoticeCell, PromptCell, PromptState, RESULTS_RETURNED, Settlement, ToolCell, ToolStatus,
 };
 pub use talaria_core::text::{is_neutralized, sanitize};
 use unicode_segmentation::UnicodeSegmentation;
@@ -192,7 +192,7 @@ impl CellLines for PlainCellLines {
             Cell::Reasoning(reasoning) => prefixed("", &reasoning.text, dim),
             Cell::Tool(tool) => vec![Line::from(tool_line(tool))],
             Cell::Notice(notice) => {
-                prefixed_wrapped("\u{b7} ", &notice_text(notice, None), dim, width)
+                prefixed_wrapped("\u{b7} ", &notice_text(notice, None, width), dim, width)
             }
             // Word-wrapped like a notice, so a long question and its answer are never cut.
             Cell::Prompt(prompt) => prefixed_wrapped("? ", &prompt_line(prompt), dim, width),
@@ -222,10 +222,12 @@ impl CellLines for PlainCellLines {
 /// What a notice shows on the main screen: its text and, when it carries what Hermes handed the
 /// agent, how many lines of that the transcript view holds. `transcript_key` is the label of the
 /// key that opens the transcript view, when one is bound; without it the hint names the view. The
-/// body itself never prints here.
+/// body itself never prints here. The short notice for returned subagent results stays on one row
+/// of `width` columns.
 pub(crate) fn notice_text<'a>(
     notice: &'a NoticeCell,
     transcript_key: Option<&str>,
+    width: u16,
 ) -> Cow<'a, str> {
     match notice_body(notice) {
         Some(body) => {
@@ -235,9 +237,37 @@ pub(crate) fn notice_text<'a>(
                 || " in transcript view".to_owned(),
                 |key| format!(", {key} to view"),
             );
-            Cow::Owned(format!("{} (+{count} {noun}{place})", notice.text))
+            let full = format!("{} (+{count} {noun}{place})", notice.text);
+            if notice.text == RESULTS_RETURNED {
+                return Cow::Owned(returned_results_text(full, transcript_key, width));
+            }
+            Cow::Owned(full)
         }
         None => Cow::Borrowed(notice.text.as_str()),
+    }
+}
+
+/// The returned-results notice on one row beside its two-column mark: the longest of its forms
+/// that fits, still naming the key that opens the full text, and cut only as a last resort.
+fn returned_results_text(full: String, transcript_key: Option<&str>, width: u16) -> String {
+    const SHORTER: &str = "Results returned";
+    let room = width.saturating_sub(2);
+    let view = transcript_key.map_or_else(
+        || "in transcript view".to_owned(),
+        |key| format!("{key} to view"),
+    );
+    let mut forms = vec![
+        full,
+        format!("{RESULTS_RETURNED} \u{b7} {view}"),
+        format!("{SHORTER} \u{b7} {view}"),
+    ];
+    forms.extend(transcript_key.map(|key| format!("{SHORTER} \u{b7} {key}")));
+    let fits = forms
+        .iter()
+        .position(|form| unicode_width::UnicodeWidthStr::width(form.as_str()) <= usize::from(room));
+    match fits {
+        Some(at) => forms.swap_remove(at),
+        None => crate::checklist::cut_to_width(forms.last().map_or("", String::as_str), room),
     }
 }
 

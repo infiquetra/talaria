@@ -1062,7 +1062,10 @@ pub fn batch_block_lines(
     if width == 0 {
         return vec![];
     }
-    let mut lines = vec![Line::styled(card_header(batch, width), style.header)];
+    let mut lines: Vec<Line<'static>> = card_header(batch, width)
+        .into_iter()
+        .map(|text| Line::styled(text, style.header))
+        .collect();
     let shown = &batch.rows[..batch.rows.len().min(CARD_CHILDREN)];
     let goals: Vec<String> = shown.iter().map(|(row, _)| literal(&row.goal)).collect();
     let found = task_labels(&goals.iter().map(String::as_str).collect::<Vec<_>>());
@@ -1086,9 +1089,11 @@ pub fn batch_block_lines(
     }
     lines
 }
-/// `⎇ Subagents · 3 finished · 2 done · 1 failed · longest 1m 12s · 8.5k tokens`. Counts of zero
-/// are left out; the duration, then the tokens, are dropped when they do not fit.
-fn card_header(batch: &FinishedBatch, width: u16) -> String {
+/// `⎇ Subagents · 3 finished · 2 done · 1 failed · longest 1m 12s · 8.5k tokens`, leaving out
+/// counts of zero. When that is too wide, the duration and tokens move to a second line; when the
+/// counts are still too wide, the mark alone stands for `Subagents` and the counts wrap. No label
+/// is split.
+fn card_header(batch: &FinishedBatch, width: u16) -> Vec<String> {
     let count = |wanted: fn(RowState) -> bool| {
         batch
             .rows
@@ -1096,7 +1101,7 @@ fn card_header(batch: &FinishedBatch, width: u16) -> String {
             .filter(|(row, _)| wanted(row.state))
             .count()
     };
-    let mut header = format!("⎇ Subagents · {} finished", batch.rows.len());
+    let mut counts = vec![format!("{} finished", batch.rows.len())];
     for (n, word) in [
         (count(|state| state == RowState::Completed), "done"),
         (
@@ -1106,33 +1111,83 @@ fn card_header(batch: &FinishedBatch, width: u16) -> String {
         (count(|state| state == RowState::Interrupted), "stopped"),
     ] {
         if n > 0 {
-            header.push_str(&format!(" · {n} {word}"));
+            counts.push(format!("{n} {word}"));
         }
     }
-    let longest = batch
+    let mut facts = Vec::new();
+    if let Some(seconds) = batch
         .rows
         .iter()
         .filter_map(|(row, _)| row.duration_s)
         .reduce(f64::max)
-        .map(|seconds| format!(" · longest {}", format_elapsed(seconds)));
-    let counted: Vec<u64> = batch
+    {
+        facts.push(format!("longest {}", format_elapsed(seconds)));
+    }
+    facts.extend(card_tokens(batch));
+    let columns = usize::from(width);
+    let whole = format!(
+        "⎇ Subagents · {}",
+        [&counts[..], &facts[..]].concat().join(" · ")
+    );
+    if whole.width() <= columns {
+        return vec![whole];
+    }
+    let title = format!("⎇ Subagents · {}", counts.join(" · "));
+    let mut lines = if title.width() <= columns {
+        vec![title]
+    } else {
+        packed("⎇ ", &counts, width)
+    };
+    lines.extend(packed("  ", &facts, width));
+    lines
+}
+/// `parts` joined by ` · ` in lines no wider than `width`. The first line starts with `lead` and
+/// the rest are indented two columns. A part is never split; one wider than a line is cut.
+fn packed(lead: &str, parts: &[String], width: u16) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut line = String::new();
+    for part in parts {
+        if !line.is_empty() && line.width() + 3 + part.width() <= usize::from(width) {
+            line.push_str(" · ");
+            line.push_str(part);
+            continue;
+        }
+        if !line.is_empty() {
+            lines.push(cut_to_width(&line, width));
+        }
+        let indent = if lines.is_empty() { lead } else { "  " };
+        line = format!("{indent}{part}");
+    }
+    if !line.is_empty() {
+        lines.push(cut_to_width(&line, width));
+    }
+    lines
+}
+/// The input and output tokens the children reported, as `8.5k tokens`. A `+` marks a lower
+/// bound: some child left a count out, or sent one below zero, which is no count. `None` when no
+/// child reported a count, or when the sum would pass the largest count a card can hold.
+fn card_tokens(batch: &FinishedBatch) -> Option<String> {
+    let mut total: u64 = 0;
+    let mut counted = false;
+    let mut partial = false;
+    for reported in batch
         .rows
         .iter()
         .flat_map(|(row, _)| [row.input_tokens, row.output_tokens])
-        .flatten()
-        .map(|n| u64::try_from(n).unwrap_or(0))
-        .collect();
-    let tokens = (!counted.is_empty()).then(|| format!(" · {}", token_count(counted.iter().sum())));
-    for extra in [longest, tokens].into_iter().flatten() {
-        if header.width() + extra.width() > usize::from(width) {
-            break;
+    {
+        match reported.and_then(|n| u64::try_from(n).ok()) {
+            Some(n) => {
+                total = total.checked_add(n)?;
+                counted = true;
+            }
+            None => partial = true,
         }
-        header.push_str(&extra);
     }
-    cut_to_width(&header, width)
+    counted.then(|| token_count(total, partial))
 }
-/// `950 tokens`, `8.5k tokens`, `1.2M tokens`: figures are cut, never rounded up.
-fn token_count(tokens: u64) -> String {
+/// `950 tokens`, `8.5k tokens`, `1.2M+ tokens`: figures are cut, never rounded up, and `at_least`
+/// adds the `+` of a lower bound.
+fn token_count(tokens: u64, at_least: bool) -> String {
     let tenths = |tenths: u64, unit: &str| {
         if tenths.is_multiple_of(10) {
             format!("{}{unit}", tenths / 10)
@@ -1147,8 +1202,13 @@ fn token_count(tokens: u64) -> String {
         1_000_000..=99_999_999 => tenths(tokens / 100_000, "M"),
         _ => format!("{}M", tokens / 1_000_000),
     };
-    let noun = if tokens == 1 { "token" } else { "tokens" };
-    format!("{count} {noun}")
+    let plus = if at_least { "+" } else { "" };
+    let noun = if tokens == 1 && !at_least {
+        "token"
+    } else {
+        "tokens"
+    };
+    format!("{count}{plus} {noun}")
 }
 /// One child's block in a finished card.
 fn card_child(
@@ -1253,7 +1313,8 @@ fn card_meta(row: &SubagentRow, max: usize) -> String {
     }
 }
 /// A child's result in up to three lines of `width` columns, the last ending in `…` when more
-/// was cut. A JSON reply gives its verdict; a failure leads with what went wrong.
+/// was cut. A JSON reply gives its verdict; a failure leads with what went wrong, and a failed
+/// JSON reply that says why keeps that reason on its own line under the verdict.
 fn card_result(row: &SubagentRow, width: u16) -> Vec<String> {
     let reported = row
         .summary
@@ -1267,25 +1328,48 @@ fn card_result(row: &SubagentRow, width: u16) -> Vec<String> {
                 .map(|entry| entry.text.as_str())
         })
         .unwrap_or_default();
-    let result = json_preview(reported).unwrap_or_else(|| {
-        literal(reported)
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ")
-    });
+    let json = json_body(reported);
+    let failed = matches!(row.state, RowState::Failed(_) | RowState::Interrupted);
+    if failed && let Some((_, reason)) = json.and_then(|body| json_field(body, &REASON_KEYS)) {
+        let mut lines: Vec<String> = json
+            .and_then(json_verdict)
+            .map(|verdict| cut_to_width(&verdict, width))
+            .into_iter()
+            .collect();
+        let reason = format!("{}: {}", status(row.state), one_line(&reason));
+        lines.extend(wrapped_at_most(
+            &reason,
+            width,
+            CARD_RESULT_LINES - lines.len(),
+        ));
+        return lines;
+    }
+    let result = match json {
+        Some(body) => json_verdict(body).unwrap_or_else(|| "JSON result".to_owned()),
+        None => one_line(reported),
+    };
     let text = match row.state {
         RowState::Completed => result,
-        RowState::Failed(_) | RowState::Interrupted if !result.is_empty() => {
-            format!("{}: {result}", status(row.state))
-        }
+        _ if failed && !result.is_empty() => format!("{}: {result}", status(row.state)),
         _ => status(row.state).to_owned(),
     };
     if text.is_empty() {
         return Vec::new();
     }
-    let mut lines = word_wrapped(&text, width);
-    if lines.len() > CARD_RESULT_LINES {
-        lines.truncate(CARD_RESULT_LINES);
+    wrapped_at_most(&text, width, CARD_RESULT_LINES)
+}
+/// Text made safe to draw, with every run of whitespace one space.
+fn one_line(text: &str) -> String {
+    literal(text)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+/// `text` word-wrapped to `width`, kept to `most` lines; the last ends in `…` when more was cut.
+fn wrapped_at_most(text: &str, width: u16, most: usize) -> Vec<String> {
+    let mut lines = word_wrapped(text, width);
+    if lines.len() > most {
+        lines.truncate(most);
         if let Some(last) = lines.last_mut() {
             *last = cut_to_width(&format!("{last}…"), width);
         }
@@ -1294,12 +1378,13 @@ fn card_result(row: &SubagentRow, width: u16) -> Vec<String> {
 }
 /// JSON keys that say how a child's task went, most telling first.
 const VERDICT_KEYS: [&str; 5] = ["verdict", "status", "result", "outcome", "summary"];
-/// What a JSON reply, fenced or not, says about how the task went: its first recognised key,
-/// or `JSON result`. `None` for text that is not JSON.
+/// JSON keys that say why a child's task failed, most telling first.
+const REASON_KEYS: [&str; 3] = ["error", "reason", "message"];
+/// The JSON a reply holds, without a Markdown fence. `None` for text that is not JSON.
 ///
 /// Hermes cuts a summary to 500 characters, so a JSON reply arrives as broken JSON and its
-/// first line is just `{`. A recognised key gives `verdict: pass`; other JSON says so.
-fn json_preview(summary: &str) -> Option<String> {
+/// first line is just `{`; the keys are read from the text that arrived.
+fn json_body(summary: &str) -> Option<&str> {
     let trimmed = summary.trim_start();
     let body = match trimmed.strip_prefix("```") {
         Some(fence) => fence
@@ -1308,9 +1393,13 @@ fn json_preview(summary: &str) -> Option<String> {
             .trim_start(),
         None => trimmed,
     };
-    looks_like_json(body).then(|| {
-        json_outcome(body).map_or_else(|| "JSON result".to_owned(), |found| literal(&found))
-    })
+    looks_like_json(body).then_some(body)
+}
+/// `verdict: pass`, from the first sentence of the first verdict key a JSON reply has.
+fn json_verdict(body: &str) -> Option<String> {
+    let (key, text) = json_field(body, &VERDICT_KEYS)?;
+    let text = literal(&first_sentence(&text));
+    (!text.is_empty()).then(|| format!("{key}: {text}"))
 }
 /// Whether text opens like a JSON object or array, not a bracketed tag such as `[PASS]`.
 fn looks_like_json(body: &str) -> bool {
@@ -1347,25 +1436,26 @@ pub(super) fn first_sentence(text: &str) -> String {
         .map_or(line.len(), |(at, c)| at + c.len_utf8());
     line[..end].to_owned()
 }
-/// Read the first recognised top-level key of a JSON object that may be cut short.
-fn json_outcome(body: &str) -> Option<String> {
+/// The first of `keys` at the top level of a JSON object that may be cut short, with its value
+/// as text, unsanitized. Only a string, number or flag that is not empty counts.
+fn json_field<'k>(body: &str, keys: &[&'k str]) -> Option<(&'k str, String)> {
     if !body.starts_with('{') {
         return None;
     }
-    let keys = top_level_keys(body);
-    VERDICT_KEYS.into_iter().find_map(|wanted| {
-        let (_, at) = keys.iter().find(|(key, _)| key == wanted)?;
+    let found = top_level_keys(body);
+    keys.iter().find_map(|wanted| {
+        let (_, at) = found.iter().find(|(key, _)| key == wanted)?;
         let value = serde_json::Deserializer::from_str(&body[*at..])
             .into_iter::<serde_json::Value>()
             .next()?
             .ok()?;
         let text = match value {
-            serde_json::Value::String(text) => first_sentence(&text),
+            serde_json::Value::String(text) => text,
             serde_json::Value::Number(number) => number.to_string(),
             serde_json::Value::Bool(flag) => flag.to_string(),
             _ => return None,
         };
-        (!text.is_empty()).then(|| format!("{wanted}: {text}"))
+        (!text.trim().is_empty()).then_some((*wanted, text))
     })
 }
 /// Each key of the outermost object with the offset just after its colon.
@@ -1521,12 +1611,13 @@ mod tests {
         assert!(!panel.footer().contains("steer"));
     }
 
+    /// What a card shows for a completed child's reply, when the reply is JSON.
     fn verdict(summary: &str) -> Option<String> {
-        json_preview(summary)
+        json_body(summary).map(|body| json_verdict(body).unwrap_or_else(|| "JSON result".into()))
     }
 
     #[test]
-    fn json_preview_reads_verdict_from_truncated_json() {
+    fn json_verdict_reads_verdict_from_truncated_json() {
         let cut = "{\n  \"item\": \"alpha\",\n  \"verdict\": \"pass\",\n  \"evidence\": [\"cut mid";
         assert_eq!(verdict(cut).as_deref(), Some("verdict: pass"));
         let fenced = "```json\n{\"verdict\": \"fail\", \"why\": \"x";
@@ -1534,7 +1625,7 @@ mod tests {
     }
 
     #[test]
-    fn json_preview_prefers_keys_in_order_and_ignores_nested_ones() {
+    fn json_verdict_prefers_keys_in_order_and_ignores_nested_ones() {
         let both = r#"{"status": "ok", "verdict": "pass"}"#;
         assert_eq!(verdict(both).as_deref(), Some("verdict: pass"));
         let status = r#"{"result": "done", "status": "ok"}"#;
@@ -1546,7 +1637,7 @@ mod tests {
     }
 
     #[test]
-    fn json_preview_without_known_key_says_json_result() {
+    fn json_verdict_without_known_key_says_json_result() {
         assert_eq!(
             verdict("{\n  \"problem_id\": \"p-vs-np\",\n  \"notes\": \"cut").as_deref(),
             Some("JSON result")
@@ -1574,7 +1665,7 @@ mod tests {
     }
 
     #[test]
-    fn json_preview_leaves_plain_text_that_starts_with_a_bracket() {
+    fn json_verdict_leaves_plain_text_that_starts_with_a_bracket() {
         for plain in [
             "[PASS] all green. More",
             "[README](README.md) updated with the new flags.",

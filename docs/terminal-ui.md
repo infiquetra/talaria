@@ -381,27 +381,35 @@ the full instruction, its last update, and its activity history.
 
 While two or more delegations run at once, the rows above the composer are grouped by
 delegation. Each group has a one-line heading: the wording its children's tasks share, such as
-`Task: Run and test the … demonstration`, or `call 1`, `call 2` when they share none. A single
+`Task: Run and test the … demonstration`, or `call 1`, `call 2` when they share none. Calls are
+numbered in the order the delegations started, so a delegation keeps its place while its first
+children finish; when one finishes entirely, the rest are numbered again from 1. A single
 delegation keeps the plain list. When a child does not say which delegation it belongs to, the
 rows stay in one list.
 
 When every child of a delegation has finished, one card for that delegation goes to
 scrollback. Its header counts the children, then those done, failed and stopped, the longest
-duration and the input and output tokens used, when Hermes reports them. Each child then has its
+duration and the input and output tokens used, when Hermes reports them. A plus sign, as in
+`8.5k+ tokens`, means some child reported no count, so the figure is a lower bound. When the header
+is too wide, the duration and tokens move to a second line. When even the counts do not fit, the
+header drops the word `Subagents` and keeps the mark, and no label is cut. Each child then has its
 own block. The first line has its status mark and short task, with the model and duration
 dimmed at the right. Below that come up to three wrapped lines of its result (a JSON reply shows
 its verdict, such as `verdict: pass`) and `files written: 2` when it wrote files. A failed child
-shows its reason on its own line instead. Under 60 columns the model and duration move below
-the task rather than cutting the result. A card lists ten children and ends with `… +2 more`
+shows its reason on its own line instead. When a failed child replied in JSON that names an
+`error`, `reason` or `message`, the card shows the reply's verdict and then that reason. Under 60
+columns the model and duration move below the task rather than cutting the result. A card lists ten children and ends with `… +2 more`
 for the rest. A committed card never changes, even if later results for that delegation
 arrive.
 
 Hermes then starts a turn that hands the results to the agent. When the card for that
 delegation is already in scrollback, the notice for that turn reads
 `· Results returned to the agent (+N lines, Ctrl+O to view)` instead of repeating every goal.
-The transcript view still holds the full text Hermes handed the agent. A notice that arrives
-before its card, or whose delegation Talaria cannot read from Hermes's text, keeps Hermes's own
-label.
+On a narrow terminal it shortens to `· Results returned · Ctrl+O to view` so it stays on one row,
+always naming the key you bound to the transcript view. The transcript view still holds the full
+text Hermes handed the agent. Only the turn Hermes marks as returned subagent results is
+shortened. A notice that arrives before its card, or whose delegation Talaria cannot read from
+Hermes's text, keeps Hermes's own label.
 
 ## Optional workspace and work panel
 

@@ -41,7 +41,7 @@ pub struct LiveGroup {
     /// The delegation id its top-level children carry. `None` when the top-level child of some
     /// live row carries none; that one group then holds every live row.
     pub delegation_id: Option<String>,
-    /// Which delegation in flight this is, counted from 1 in the order the groups started.
+    /// Which delegation in flight this is, counted from 1 in the order the delegations started.
     pub call: usize,
     /// The group's queued and running rows in walk order, each with its depth.
     pub rows: Vec<TreeRow>,
@@ -288,23 +288,30 @@ impl SubagentTree {
 
     /// The queued and running rows, one group per delegation in flight.
     ///
+    /// Groups are in the order their delegations started, counting every top-level child,
+    /// finished ones too, so a delegation keeps its place when its first child finishes. They
+    /// are numbered from 1 among the delegations still running.
+    ///
     /// A nested child belongs to its top-level child's delegation, whatever delegation its own
     /// call made. A live row whose top-level child has no delegation id cannot be placed, so
     /// then there is one group of every live row, as the dock drew before delegation ids.
     #[must_use]
     pub fn live_groups(&self) -> Vec<LiveGroup> {
         let mut root: Option<&str> = None;
-        let live: Vec<(Option<&str>, TreeRow)> = self
-            .rows_in_order()
-            .into_iter()
-            .filter_map(|entry| {
-                let row = &self.rows[entry.index];
-                if entry.depth == 0 {
-                    root = row.delegation_id.as_deref();
+        let mut started: Vec<Option<&str>> = Vec::new();
+        let mut live: Vec<(Option<&str>, TreeRow)> = Vec::new();
+        for entry in self.rows_in_order() {
+            let row = &self.rows[entry.index];
+            if entry.depth == 0 {
+                root = row.delegation_id.as_deref();
+                if !started.contains(&root) {
+                    started.push(root);
                 }
-                row.state.is_live().then_some((root, entry))
-            })
-            .collect();
+            }
+            if row.state.is_live() {
+                live.push((root, entry));
+            }
+        }
         if live.is_empty() {
             return Vec::new();
         }
@@ -316,17 +323,17 @@ impl SubagentTree {
             }];
         }
         let mut groups: Vec<LiveGroup> = Vec::new();
-        for (key, entry) in live {
-            if let Some(group) = groups
-                .iter_mut()
-                .find(|group| group.delegation_id.as_deref() == key)
-            {
-                group.rows.push(entry);
-            } else {
+        for key in started {
+            let rows: Vec<TreeRow> = live
+                .iter()
+                .filter(|(owner, _)| *owner == key)
+                .map(|(_, entry)| *entry)
+                .collect();
+            if !rows.is_empty() {
                 groups.push(LiveGroup {
                     delegation_id: key.map(str::to_owned),
                     call: groups.len() + 1,
-                    rows: vec![entry],
+                    rows,
                 });
             }
         }

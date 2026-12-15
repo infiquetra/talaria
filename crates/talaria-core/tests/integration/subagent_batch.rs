@@ -281,3 +281,20 @@ fn two_delegations_in_flight_form_two_groups_each_with_its_own_heading() {
         "nothing in flight, no groups"
     );
 }
+
+#[test]
+fn a_delegation_keeps_its_call_number_after_its_first_child_finishes() {
+    let mut tree = SubagentTree::new();
+    start(&mut tree, "a-1", Some("deleg-a"), 1_000);
+    start(&mut tree, "b-1", Some("deleg-b"), 2_000);
+    start(&mut tree, "a-2", Some("deleg-a"), 3_000);
+    complete(&mut tree, "a-1", Some("deleg-a"), 4_000);
+    assert_eq!(
+        live_groups(&tree),
+        vec![
+            group(Some("deleg-a"), "call 1", &["a-2"]),
+            group(Some("deleg-b"), "call 2", &["b-1"]),
+        ],
+        "the first delegation started first, though its first child is done"
+    );
+}
