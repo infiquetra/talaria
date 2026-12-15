@@ -88,6 +88,9 @@ function that selects its status.
 | `capabilities` | 0 | Printed the requested list. | [text_json_and_exit_codes](../../crates/talaria-cli/tests/integration/capabilities_cmd.rs) |
 | `capabilities` | 1 | No gateway, unserved profile or failed request. | [text_json_and_exit_codes](../../crates/talaria-cli/tests/integration/capabilities_cmd.rs) |
 | `capabilities` | 2 | Unknown list or invalid arguments. | [text_json_and_exit_codes](../../crates/talaria-cli/tests/integration/capabilities_cmd.rs) |
+| `usage` | 0 | Printed the report. This includes a gateway that could not be reached: the report then covers the local workflow runs and says the gateway is unavailable. | [an_unreachable_gateway_still_reports_local_workflow_runs](../../crates/talaria-cli/tests/integration/usage_cmd.rs) |
+| `usage` | 1 | Neither the gateway nor the local workflow runs could be read, or the report could not be written. | [neither_source_readable_exits_1](../../crates/talaria-cli/tests/integration/usage_cmd.rs) |
+| `usage` | 2 | Invalid arguments: `--days` outside 1 to 365, `--profile` with `--remote`, or an invalid remote name. | [invalid_arguments_exit_2_before_anything_is_contacted](../../crates/talaria-cli/tests/integration/usage_cmd.rs) |
 | `fleet list` | 0 | Printed a snapshot or finished watching. Individual profiles can still be unavailable. | [text_and_json_output](../../crates/talaria-cli/tests/integration/fleet_cmd.rs) |
 | `fleet list` | 1 | No gateway or timed out attaching. | [exit_codes_and_messages](../../crates/talaria-cli/tests/integration/fleet_cmd.rs) |
 | `fleet list` | 2 | Invalid arguments or a parked or unserved profile. | [exit_codes_and_messages](../../crates/talaria-cli/tests/integration/fleet_cmd.rs) |

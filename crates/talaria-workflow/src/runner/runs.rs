@@ -136,6 +136,42 @@ pub struct RunSummary {
     pub attention: RunAttention,
 }
 
+/// What the gateway reported a run's calls cost, with actual and estimated amounts kept apart.
+///
+/// A settled turn carries its session's running amount and what the gateway calls it. A call
+/// whose turns were all called actual adds its last amount to `actual_usd`; one whose turns
+/// were all called estimated adds it to `estimated_usd`. A turn the gateway called included in
+/// a plan adds nothing, so it changes neither.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct RunCost {
+    /// `None` when no call's cost was reported as actual.
+    pub actual_usd: Option<f64>,
+    /// `None` when no call's cost was reported as estimated.
+    pub estimated_usd: Option<f64>,
+    /// Calls with a settled turn whose cost is in neither amount: the gateway reported no
+    /// amount for a turn, called every turn included in a plan, or called the one session's
+    /// amount actual on one turn and estimated on another.
+    pub unrecorded_calls: u32,
+}
+
+/// One run of a spend window: its listing row and its cost by kind.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RunSpend {
+    pub summary: RunSummary,
+    pub cost: RunCost,
+}
+
+/// The runs of a spend window.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SpendWindow {
+    /// The runs that started at or after the cutoff, newest first.
+    pub runs: Vec<RunSpend>,
+    /// Run folders changed since the cutoff whose manifest or journal could not be read, each
+    /// with the reason as its warning. A folder whose manifest still says it started before
+    /// the cutoff is left out. None of them is in `runs`.
+    pub unreadable: Vec<RunSummary>,
+}
+
 /// The problems a finished run's reader should not miss, as counts. All zero (and no status)
 /// for a run that has not finished.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
@@ -380,6 +416,15 @@ pub(crate) struct Fold {
     pub cache_read_tokens: u64,
     pub cache_unknown_turns: u32,
     pub money: Option<f64>,
+    pub cost: RunCost,
+}
+/// What the settled turns of one call said about its cost.
+#[derive(Default)]
+struct CallCost {
+    amount: f64,
+    actual: bool,
+    estimated: bool,
+    unrecorded: bool,
 }
 impl Fold {
     pub fn records(records: &[RecordLine]) -> Result<Self, serde_json::Error> {
@@ -388,6 +433,7 @@ impl Fold {
         let mut finished = BTreeSet::new();
         let mut parked = BTreeSet::new();
         let mut money = BTreeMap::new();
+        let mut costs: BTreeMap<(String, u64), CallCost> = BTreeMap::new();
         let mut unknown_money = false;
         let mut settled = false;
         let mut cache = CacheTracker::new();
@@ -468,6 +514,19 @@ impl Fold {
                     {
                         unknown_money = true;
                     }
+                    let call = costs.entry((key.to_owned(), attempt)).or_default();
+                    match (cost["cost_status"].as_str(), amount) {
+                        (Some("actual"), Some(amount)) => {
+                            call.actual = true;
+                            call.amount = amount;
+                        }
+                        (Some("estimated"), Some(amount)) => {
+                            call.estimated = true;
+                            call.amount = amount;
+                        }
+                        (Some("included"), Some(amount)) => call.amount = amount,
+                        _ => call.unrecorded = true,
+                    }
                     if let Some(amount) = amount {
                         money.insert(
                             (
@@ -490,6 +549,23 @@ impl Fold {
                 folded.money = Some(total);
             }
         }
+        let add = |sum: Option<f64>, amount: f64| Some(sum.unwrap_or(0.0) + amount);
+        for call in costs.values() {
+            match (call.unrecorded, call.actual, call.estimated) {
+                (false, true, false) => {
+                    folded.cost.actual_usd = add(folded.cost.actual_usd, call.amount)
+                }
+                (false, false, true) => {
+                    folded.cost.estimated_usd = add(folded.cost.estimated_usd, call.amount);
+                }
+                // No amount for a turn, a plan that covers every turn, or both kinds in the one
+                // session's amount, which cannot be told apart again.
+                _ => folded.cost.unrecorded_calls = folded.cost.unrecorded_calls.saturating_add(1),
+            }
+        }
+        // A sum too large to hold is not an amount.
+        folded.cost.actual_usd = folded.cost.actual_usd.filter(|sum| sum.is_finite());
+        folded.cost.estimated_usd = folded.cost.estimated_usd.filter(|sum| sum.is_finite());
         Ok(folded)
     }
 }
@@ -555,6 +631,11 @@ fn starting(path: &Path, id: &str) -> RunSummary {
     row
 }
 fn summarize(path: &Path, id: &str, read_local_cache: bool) -> RunSummary {
+    summarize_into(path, id, read_local_cache, &mut RunCost::default())
+}
+/// The run's row, with its cost by kind written to `cost`. A run that cannot be read, or has
+/// not started its journal, leaves `cost` as it was.
+fn summarize_into(path: &Path, id: &str, read_local_cache: bool, cost: &mut RunCost) -> RunSummary {
     // A lock that cannot be tested is not taken for a held one: the checks below then say
     // what is wrong with the folder.
     if start_lock_held(path).unwrap_or(false) {
@@ -617,6 +698,7 @@ fn summarize(path: &Path, id: &str, read_local_cache: bool) -> RunSummary {
         _ if running => RunStatus::Running,
         _ => RunStatus::Interrupted,
     };
+    *cost = fold.cost;
     RunSummary {
         run_id: manifest.run_id.as_str().into(),
         name: manifest.workflow.name,
@@ -675,16 +757,16 @@ pub(crate) fn discover_runs_with_local_cache(
     });
     runs
 }
-/// The runs that started at or after `since_ms`, newest first. A folder last changed well
-/// before the cutoff is skipped without reading it, so a frequent check stays cheap.
-pub fn discover_runs_since(runs_dir: &Path, since_ms: i64) -> Vec<RunSummary> {
+/// The run folders last changed at or after `since_ms`, with their names. A folder last
+/// changed well before the cutoff is left out without reading it.
+fn changed_since(runs_dir: &Path, since_ms: i64) -> Vec<(PathBuf, String)> {
     let entries = match fs::read_dir(runs_dir) {
         Ok(entries) => entries,
         Err(_) => return Vec::new(),
     };
     // A coarse file system clock may stamp a new folder slightly before the cutoff.
     let cutoff = since_ms.saturating_sub(5_000);
-    let mut runs = Vec::new();
+    let mut folders = Vec::new();
     for entry in entries.flatten() {
         let name = entry.file_name();
         let Some(id) = name.to_str() else { continue };
@@ -698,18 +780,55 @@ pub fn discover_runs_since(runs_dir: &Path, since_ms: i64) -> Vec<RunSummary> {
         if changed_ms.is_some_and(|ms| ms < cutoff) || !is_run_folder(&path) {
             continue;
         }
+        folders.push((path, id.to_owned()));
+    }
+    folders
+}
+fn newest_first(a: &RunSummary, b: &RunSummary) -> std::cmp::Ordering {
+    b.started_at_ms
+        .cmp(&a.started_at_ms)
+        .then_with(|| a.run_id.cmp(&b.run_id))
+}
+/// The runs that started at or after `since_ms`, newest first. A folder last changed well
+/// before the cutoff is skipped without reading it, so a frequent check stays cheap.
+pub fn discover_runs_since(runs_dir: &Path, since_ms: i64) -> Vec<RunSummary> {
+    let mut runs: Vec<RunSummary> = changed_since(runs_dir, since_ms)
+        .iter()
         // This path runs on a timer to detect starts and finishes.
-        let summary = summarize(&path, id, false);
-        if summary.started_at_ms >= since_ms {
-            runs.push(summary);
+        .map(|(path, id)| summarize(path, id, false))
+        .filter(|summary| summary.started_at_ms >= since_ms)
+        .collect();
+    runs.sort_by(newest_first);
+    runs
+}
+/// The runs that started at or after `since_ms` with what each cost, and the run folders of
+/// the window that could not be read. [`discover_runs_since`] drops an unreadable folder,
+/// because a folder that cannot be read has no start time; a sum over the window must say
+/// that it is missing something instead.
+pub fn discover_spend_since(runs_dir: &Path, since_ms: i64) -> SpendWindow {
+    let mut window = SpendWindow::default();
+    for (path, id) in changed_since(runs_dir, since_ms) {
+        let mut cost = RunCost::default();
+        let summary = summarize_into(&path, &id, false, &mut cost);
+        if summary.status == RunStatus::Unreadable {
+            // The manifest may still say when the run started, even when its journal is lost.
+            let started = fs::read(path.join("manifest.json"))
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<Manifest>(&bytes).ok())
+                .filter(|manifest| manifest.v == 1)
+                .map(|manifest| manifest.started_at_ms);
+            if started.is_none_or(|ms| ms >= since_ms) {
+                window.unreadable.push(summary);
+            }
+        } else if summary.started_at_ms >= since_ms {
+            window.runs.push(RunSpend { summary, cost });
         }
     }
-    runs.sort_by(|a, b| {
-        b.started_at_ms
-            .cmp(&a.started_at_ms)
-            .then_with(|| a.run_id.cmp(&b.run_id))
-    });
-    runs
+    window
+        .runs
+        .sort_by(|a, b| newest_first(&a.summary, &b.summary));
+    window.unreadable.sort_by(|a, b| a.run_id.cmp(&b.run_id));
+    window
 }
 
 #[cfg(test)]
@@ -898,5 +1017,180 @@ mod attention_tests {
             },
         ));
         assert_eq!(Fold::records(&rerun).unwrap().parked, 0);
+    }
+}
+
+#[cfg(test)]
+mod spend_tests {
+    use super::*;
+    use serde_json::json;
+
+    /// One settled turn of the call `key`, with the session cost the gateway reported.
+    fn settled(seq: u64, key: &str, turn: u64, cost: Value) -> RecordLine {
+        serde_json::from_value(json!({
+            "v": 1, "seq": seq, "at_ms": 0, "t": "turn_settled", "key": key.repeat(32),
+            "attempt": 0, "turn": turn, "admission_id": format!("admission-{seq}"),
+            "outcome": "completed", "final_text": "ok", "result_meta": {},
+            "usage": {"total_tokens": 100, "session_cost": cost},
+        }))
+        .expect("a settled turn")
+    }
+
+    fn cost(status: &str, amount: f64) -> Value {
+        json!({"cost_status": status, "estimated_cost_usd": amount})
+    }
+
+    #[test]
+    fn actual_and_estimated_amounts_are_kept_apart() {
+        let records = [
+            settled(1, "a", 0, cost("actual", 1.25)),
+            settled(2, "b", 0, cost("estimated", 0.75)),
+        ];
+        let fold = Fold::records(&records).unwrap();
+        assert_eq!(
+            fold.cost,
+            RunCost {
+                actual_usd: Some(1.25),
+                estimated_usd: Some(0.75),
+                unrecorded_calls: 0
+            }
+        );
+        // The single figure the listing shows still adds every amount.
+        assert_eq!(fold.money, Some(2.0));
+    }
+
+    #[test]
+    fn a_call_counts_its_sessions_last_amount_once() {
+        // The amount is the session's running one: 0.10 after the first turn, 0.30 after the
+        // second. A turn a plan covers adds nothing and changes no kind.
+        let records = [
+            settled(1, "a", 0, cost("estimated", 0.10)),
+            settled(2, "a", 1, cost("estimated", 0.30)),
+            settled(3, "a", 2, cost("included", 0.30)),
+            settled(4, "b", 0, cost("actual", 2.0)),
+            settled(5, "b", 1, cost("actual", 2.5)),
+        ];
+        assert_eq!(
+            Fold::records(&records).unwrap().cost,
+            RunCost {
+                actual_usd: Some(2.5),
+                estimated_usd: Some(0.30),
+                unrecorded_calls: 0
+            }
+        );
+    }
+
+    #[test]
+    fn a_call_whose_cost_has_no_one_kind_is_in_neither_amount() {
+        let records = [
+            // One session's amount called actual, then estimated: the two cannot be parted.
+            settled(1, "a", 0, cost("actual", 1.0)),
+            settled(2, "a", 1, cost("estimated", 1.5)),
+            // A plan covers every turn.
+            settled(3, "b", 0, cost("included", 0.0)),
+            // No status, a status nobody knows, no amount, and an amount that is not one.
+            settled(4, "c", 0, json!({"estimated_cost_usd": 0.5})),
+            settled(5, "d", 0, cost("unknown", 0.5)),
+            settled(6, "e", 0, json!({"cost_status": "actual"})),
+            settled(7, "f", 0, cost("estimated", -1.0)),
+            // A turn without a cost leaves the whole call unrecorded, whatever came later.
+            settled(8, "0", 0, json!({})),
+            settled(9, "0", 1, cost("estimated", 0.25)),
+        ];
+        let fold = Fold::records(&records).unwrap();
+        assert_eq!(
+            fold.cost,
+            RunCost {
+                actual_usd: None,
+                estimated_usd: None,
+                unrecorded_calls: 7
+            }
+        );
+        assert_eq!(fold.money, None);
+        assert_eq!(Fold::records(&[]).unwrap().cost, RunCost::default());
+    }
+
+    /// A run folder under `runs` with a manifest that started at `started_at_ms`.
+    fn run_folder(runs: &Path, id: &str, started_at_ms: i64, journal: &str) -> PathBuf {
+        let dir = runs.join(id);
+        fs::create_dir_all(&dir).unwrap();
+        let manifest = json!({
+            "v": 1, "run_id": id, "created_at_ms": started_at_ms,
+            "workflow": {"name": "spend", "script_sha256": "b".repeat(64)},
+            "args": null, "started_at_ms": started_at_ms, "seed": 7, "profile": "fixture",
+            "on_unknown": "wait", "talaria_version": "0.7.0", "hermes": {}, "roster": {},
+            "approval_policy": {}
+        });
+        fs::write(dir.join("manifest.json"), manifest.to_string()).unwrap();
+        fs::write(dir.join("journal.jsonl"), journal).unwrap();
+        dir
+    }
+
+    fn journal(records: &[RecordLine]) -> String {
+        records
+            .iter()
+            .map(|line| format!("{}\n", serde_json::to_string(line).unwrap()))
+            .collect()
+    }
+
+    #[test]
+    fn a_spend_window_holds_each_runs_cost_and_names_the_folders_it_could_not_read() {
+        let temp = tempfile::tempdir().unwrap();
+        let runs = temp.path();
+        let whole = journal(&[
+            settled(1, "a", 0, cost("actual", 1.25)),
+            settled(2, "b", 0, cost("estimated", 0.75)),
+        ]);
+        run_folder(runs, "00000000000000000000000002", 900, &whole);
+        run_folder(runs, "00000000000000000000000001", 100, &whole);
+        // A journal that cannot be read, in the window and before it.
+        let broken = "{\"v\":1,\"seq\":1,\"at_ms\":0,\"t\":\"run_started\"}\nnot JSON\n{}\n";
+        run_folder(runs, "00000000000000000000000003", 800, broken);
+        run_folder(runs, "00000000000000000000000004", 100, broken);
+        // A folder with no manifest cannot say when it started, so it is not left out.
+        let bare = runs.join("00000000000000000000000005");
+        fs::create_dir_all(&bare).unwrap();
+        fs::write(bare.join("journal.jsonl"), &whole).unwrap();
+
+        let window = discover_spend_since(runs, 500);
+        assert_eq!(window.runs.len(), 1);
+        assert_eq!(window.runs[0].summary.run_id, "00000000000000000000000002");
+        assert_eq!(
+            window.runs[0].cost,
+            RunCost {
+                actual_usd: Some(1.25),
+                estimated_usd: Some(0.75),
+                unrecorded_calls: 0
+            }
+        );
+        let unreadable: Vec<(&str, &str)> = window
+            .unreadable
+            .iter()
+            .map(|run| (run.run_id.as_str(), run.warning.as_deref().unwrap_or("")))
+            .collect();
+        assert_eq!(unreadable.len(), 2, "{unreadable:?}");
+        assert_eq!(unreadable[0].0, "00000000000000000000000003");
+        assert!(unreadable[0].1.starts_with("corrupt journal.jsonl"));
+        assert_eq!(
+            unreadable[1],
+            ("00000000000000000000000005", "missing manifest.json")
+        );
+        assert!(
+            window
+                .unreadable
+                .iter()
+                .all(|run| run.status == RunStatus::Unreadable)
+        );
+
+        // The listing by start time is unchanged: it never holds an unreadable folder.
+        let listed: Vec<String> = discover_runs_since(runs, 500)
+            .into_iter()
+            .map(|run| run.run_id)
+            .collect();
+        assert_eq!(listed, ["00000000000000000000000002"]);
+        assert_eq!(
+            discover_spend_since(&runs.join("missing"), 0),
+            SpendWindow::default()
+        );
     }
 }

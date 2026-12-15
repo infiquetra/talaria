@@ -526,6 +526,8 @@ fn flight_route(path: &str) -> (&'static str, bool) {
         "/api/dashboard/themes" => ("/api/dashboard/themes", true),
         "/api/memory" => ("/api/memory", false),
         "/api/curator" => ("/api/curator", false),
+        // Usage totals name the models and what was spent on them: the route, never the body.
+        "/api/analytics/usage" => ("/api/analytics/usage", false),
         _ => {
             let template = [
                 ("/api/auth/", "/api/auth/*"),
@@ -705,5 +707,20 @@ impl RestError {
             self,
             Self::Timeout { sent: true } | Self::Dropped { sent: true }
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::flight_route;
+
+    #[test]
+    fn usage_totals_keep_their_route_and_never_their_body() {
+        assert_eq!(
+            flight_route("/api/analytics/usage?days=30"),
+            ("/api/analytics/usage", false)
+        );
+        // A neighbouring route that nobody registered stays hidden whole.
+        assert_eq!(flight_route("/api/analytics/other"), ("/[redacted]", false));
     }
 }

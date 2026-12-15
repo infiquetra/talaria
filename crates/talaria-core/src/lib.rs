@@ -40,6 +40,7 @@ pub mod settings;
 pub mod side;
 pub mod subagents;
 pub mod text;
+pub mod usage_report;
 pub mod workspace;
 
 pub mod hivecode;
