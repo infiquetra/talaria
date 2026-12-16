@@ -127,6 +127,35 @@ fn reasoning_is_in_the_documented_ui_defaults_and_table() {
 }
 
 #[test]
+fn tool_verbosity_values_load_and_match_the_documented_default() {
+    use talaria_core::layout::ToolVerbosity;
+    for (mode, expected) in [
+        ("full", ToolVerbosity::Full),
+        ("compact", ToolVerbosity::Compact),
+        ("quiet", ToolVerbosity::Quiet),
+        ("off", ToolVerbosity::Off),
+    ] {
+        let loaded = parse(&format!("[ui]\ntool_verbosity = '{mode}'\n"));
+        assert!(loaded.notices.is_empty(), "{mode}: {:?}", loaded.notices);
+        assert_eq!(loaded.config.ui.tool_verbosity, expected);
+    }
+    assert_eq!(Config::default().ui.tool_verbosity, ToolVerbosity::Compact);
+    for invalid in ["'silent'", "''", "false"] {
+        let loaded = parse(&format!("[ui]\ntool_verbosity = {invalid}\n"));
+        assert_eq!(loaded.config.ui.tool_verbosity, ToolVerbosity::Compact);
+        assert_eq!(loaded.notices.len(), 1);
+        assert!(loaded.notices[0].contains("tool_verbosity"));
+    }
+    let document = read_document();
+    assert!(document.contains("tool_verbosity = \"compact\""));
+    assert!(
+        document
+            .contains("| `tool_verbosity` | string | compact | full, compact, quiet, off | full |")
+    );
+    assert!(document.contains("`/tools`"));
+}
+
+#[test]
 fn fold_read_only_is_in_the_documented_ui_defaults_and_table() {
     let document = read_document();
     assert!(

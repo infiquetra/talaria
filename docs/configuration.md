@@ -397,6 +397,7 @@ work_panel = false
 menu_bar = false
 mouse = false
 reasoning = "collapsed"
+tool_verbosity = "compact"
 startup_header = "full"
 fold_read_only = true
 [fleet]
@@ -1179,6 +1180,7 @@ false submits unwrapped bodies as plain prompt text. The retired polling keys (`
 | `menu_bar` | boolean | false | true or false | false |
 | `mouse` | boolean | false | true or false | true |
 | `reasoning` | string | collapsed | collapsed, full | full |
+| `tool_verbosity` | string | compact | full, compact, quiet, off | full |
 | `startup_header` | string | full | full, compact, off | compact |
 | `fold_read_only` | boolean | true | true or false | false |
 
@@ -1207,6 +1209,29 @@ every block in the new form. Talaria never asks Hermes
 to stop sending reasoning, so the transcript view (Ctrl+O) always holds the full text. An
 invalid value produces one notice and uses `collapsed`.
 
+`tool_verbosity` sets how Talaria displays tool calls in the conversation.
+
+| Mode | What appears after a tool succeeds |
+|---|---|
+| `full` | The tool header and a preview of shell or code output |
+| `compact` (default) | A single header for shell or code calls, plus any required approval note |
+| `quiet` | A count for consecutive routine successes |
+| `off` | No routine successes when approvals are confirmed on. With approvals off, an auto-approved count points to Ctrl+O. Unconfirmed settings keep a count visible. |
+
+Use `/verbose` or `/tools` with a mode, or leave off the argument to cycle through
+`full`, `compact`, `quiet`, and `off`. The command changes Talaria's current view and
+leaves this startup setting in place. The workspace redraws its history immediately.
+In inline mode, the setting applies to live output and future scrollback, and existing
+scrollback keeps its display. Failed tools, approval prompts, and specific saved-rule
+provenance remain visible in every mode. Ctrl+O opens the full transcript and
+`/permissions log` shows the safety audit. An invalid setting produces one notice
+and uses `compact`.
+
+When the status bar shows that approvals are off for this session, Talaria leaves
+the matching note off individual calls. If the status bar runs out of space, the
+note returns on each affected call. Profile warnings and approval notes from
+Hermes always stay with the call.
+
 `startup_header` controls the density of the Adaptive Startup Cockpit shown on an empty
 conversation in both inline mode and the optional workspace. `full` renders the two-zone
 7-row cockpit when the terminal is at least 22 rows by 64 columns, stepping down to the
@@ -1215,7 +1240,7 @@ compact band at 16–21 rows or 20–63 columns and hiding below 16 rows or 20 c
 produces one notice and uses `full`. See [terminal views](terminal-ui.md) for what the
 cockpit shows.
 
-`fold_read_only` draws each run of two or more consecutive successful read-only tool calls,
+In `compact` or `full`, `fold_read_only` draws each run of two or more consecutive successful read-only tool calls,
 such as file reads and searches, as one `Explored` receipt. See
 [terminal views](terminal-ui.md#tool-receipts-and-permissions-log) for the receipt and the
 calls that never fold. `false` keeps one receipt per call. Either way, while a turn is still

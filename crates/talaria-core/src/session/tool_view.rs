@@ -8,7 +8,7 @@ use std::path::{Component, Path};
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::text::strip_terminal_escapes;
-use super::{ToolApprovalOrigin, ToolCell, ToolProgress, ToolStatus};
+use super::{ApprovalsOffSource, ToolApprovalOrigin, ToolCell, ToolProgress, ToolStatus};
 use crate::diff::{DiffModel, parse_diff};
 
 /// What the screen shows for one tool cell.
@@ -613,8 +613,82 @@ fn result_fact(cell: &ToolCell, parsed: &Parsed, output: &OutputView) -> Option<
 /// subjects from [`tool_view`], even for rows restored without a known folder.
 #[must_use]
 pub fn tool_receipt(cell: &ToolCell, home: Option<&Path>) -> ToolView {
+    inline_receipt(cell, home, false)
+}
+
+/// Which successful receipts may be replaced by a count. Keep the decision independent
+/// of the current screen width so a workspace can reuse it after resizing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ToolTrace {
+    Routine,
+    Session,
+    Protected,
+}
+
+/// Only a terminal completion with no wire approval can share a session warning.
+fn session_origin(cell: &ToolCell, result: Option<&Map<String, Value>>) -> bool {
+    cell.name == "terminal"
+        && matches!(
+            cell.approval_origin,
+            Some(ToolApprovalOrigin::ConfirmedApprovalsOff(
+                ApprovalsOffSource::Session
+            ))
+        )
+        && result.is_none_or(|object| !object.contains_key("approval"))
+}
+
+#[must_use]
+pub fn tool_trace(cell: &ToolCell) -> ToolTrace {
+    if cell.status != ToolStatus::Succeeded || cell.name == "clarify" {
+        return ToolTrace::Protected;
+    }
+    // Some gateways report a blocked call as a successful completion. Keep its
+    // explanation, and reserve every wire approval for the ordinary receipt.
+    let result = cell
+        .result
+        .as_deref()
+        .and_then(|text| serde_json::from_str::<Value>(text).ok());
+    let object = result.as_ref().and_then(Value::as_object);
+    if object.is_some_and(|map| {
+        map.contains_key("approval")
+            || matches!(
+                map.get("status").and_then(Value::as_str),
+                Some("blocked" | "error")
+            )
+            || map
+                .get("exit_code")
+                .and_then(Value::as_i64)
+                .is_some_and(|code| code != 0)
+    }) {
+        return ToolTrace::Protected;
+    }
+    if session_origin(cell, object) {
+        ToolTrace::Session
+    } else if matches!(
+        cell.approval_origin,
+        Some(ToolApprovalOrigin::ConfirmedApprovalsOff(_))
+    ) {
+        ToolTrace::Protected
+    } else {
+        ToolTrace::Routine
+    }
+}
+
+/// A conversation receipt may share the current status row's session warning. The
+/// transcript and safety log always retain their complete provenance.
+#[must_use]
+pub fn inline_receipt(
+    cell: &ToolCell,
+    home: Option<&Path>,
+    session_warning_visible: bool,
+) -> ToolView {
     let parsed = cell.result.as_deref().map(parse_result);
     let mut view = view_from_result(cell, parsed.as_ref());
+    if session_warning_visible
+        && session_origin(cell, parsed.as_ref().and_then(|p| p.object.as_ref()))
+    {
+        view.provenance = None;
+    }
     if FILE_TOOLS.contains(&cell.name.as_str()) && view.subject.is_some() {
         // Start from the argument. The ordinary subject may have lost its middle already.
         if let Some(path) = cell
@@ -1035,4 +1109,77 @@ fn explored_subjects(call: &ToolCell) -> Vec<String> {
         }
     };
     named.or_else(fallback).into_iter().collect()
+}
+
+#[cfg(test)]
+mod inline_tests {
+    use super::*;
+    use crate::session::{ApprovalsOffSource, CellId};
+
+    #[test]
+    fn only_a_session_origin_without_wire_approval_can_share_the_status_warning() {
+        let mut cell = ToolCell {
+            id: CellId::new(1),
+            tool_id: "test".into(),
+            name: "terminal".into(),
+            context: None,
+            args: None,
+            labels: vec![],
+            status: ToolStatus::Succeeded,
+            progress: None,
+            summary: None,
+            result: Some(r#"{"output":"hello"}"#.into()),
+            diff: None,
+            duration_s: None,
+            folder: None,
+            approval_origin: None,
+        };
+        assert_eq!(tool_trace(&cell), ToolTrace::Routine);
+        for source in [
+            ApprovalsOffSource::Profile,
+            ApprovalsOffSource::ProfileAndSession,
+            ApprovalsOffSource::Session,
+        ] {
+            cell.approval_origin = Some(ToolApprovalOrigin::ConfirmedApprovalsOff(source));
+            let normal = tool_view(&cell);
+            assert_eq!(normal.provenance.as_deref(), Some(source.provenance_line()));
+            assert_eq!(
+                inline_receipt(&cell, None, false).provenance,
+                normal.provenance
+            );
+            let inline = inline_receipt(&cell, None, true);
+            if source == ApprovalsOffSource::Session {
+                assert_eq!(inline.provenance, None);
+                assert_eq!(tool_trace(&cell), ToolTrace::Session);
+            } else {
+                assert_eq!(inline.provenance, normal.provenance);
+                assert_eq!(tool_trace(&cell), ToolTrace::Protected);
+            }
+        }
+        // Identical words from the gateway are still a wire note.
+        for approval in [
+            serde_json::json!("Approvals off (this session)"),
+            Value::Null,
+        ] {
+            cell.result = Some(serde_json::json!({"approval":approval}).to_string());
+            assert_eq!(tool_trace(&cell), ToolTrace::Protected);
+            assert_eq!(
+                inline_receipt(&cell, None, true).provenance,
+                approval.as_str().map(str::to_owned)
+            );
+        }
+        cell.approval_origin = None;
+        cell.result = Some(r#"{"status":"blocked","user_summary":"Denied"}"#.into());
+        assert_eq!(tool_trace(&cell), ToolTrace::Protected);
+        cell.result = None;
+        for status in [
+            ToolStatus::Unknown,
+            ToolStatus::Running,
+            ToolStatus::Unfinished,
+            ToolStatus::Failed,
+        ] {
+            cell.status = status;
+            assert_eq!(tool_trace(&cell), ToolTrace::Protected);
+        }
+    }
 }

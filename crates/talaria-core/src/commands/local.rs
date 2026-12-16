@@ -18,6 +18,8 @@ pub enum LocalAction {
     Layout,
     /// Draw reasoning as one line per block or in full, for the current view.
     Thinking,
+    /// Change tool receipt verbosity for the current view.
+    Verbose,
     /// View a journaled workflow run.
     Workflows,
     /// Send plain prompts to the talaria-workflows skill.
@@ -527,6 +529,15 @@ const BUILTIN: &[LocalCommand] = &[
         tag: "talaria",
     },
     LocalCommand {
+        name: "verbose",
+        aliases: &["tools"],
+        summary: "Change how tool calls appear in this view",
+        args_hint: "[full|compact|quiet|off] (without an argument: cycle)",
+        takes_argument: true,
+        action: LocalAction::Verbose,
+        tag: "talaria",
+    },
+    LocalCommand {
         name: "clear",
         aliases: &[],
         summary: "Start a new session in this folder; the previous session keeps running",
@@ -680,6 +691,7 @@ const LISTED: &[&str] = &[
     "voice",
     "config",
     "configure",
+    "verbose",
     "models",
     "providers",
     "profiles",
@@ -853,6 +865,24 @@ pub fn parse(line: &str) -> Result<(LocalAction, String), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tool_verbosity_is_a_local_command_with_a_tools_alias() {
+        let table = LocalCommandTable::builtin();
+        assert!(table.listed().any(|entry| entry.name == "verbose"));
+        for name in ["verbose", "tools"] {
+            assert_eq!(table.find(name).map(|entry| entry.name), Some("verbose"));
+            assert_eq!(
+                parse(&format!("/{name} off")),
+                Ok((LocalAction::Verbose, "off".into()))
+            );
+            assert_eq!(forwarded_to_hermes(&format!("/{name} off")), None);
+        }
+        assert_eq!(
+            crate::automation::canonical_name("/verbose off", None),
+            None
+        );
+    }
 
     #[test]
     fn hosts_and_remotes_open_the_same_overlay() {

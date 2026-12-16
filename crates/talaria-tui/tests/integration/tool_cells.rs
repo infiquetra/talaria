@@ -54,6 +54,214 @@ fn rows(lines: &[Line<'_>]) -> Vec<String> {
     lines.iter().map(row).collect()
 }
 
+mod verbosity {
+    use super::*;
+    use talaria_core::layout::ToolVerbosity::{self, *};
+    use talaria_core::session::{ApprovalsOffSource, ToolApprovalOrigin};
+    use talaria_tui::tool_cell::{ApprovalDisplay, FoldPlan};
+
+    fn render(mode: ToolVerbosity, approvals: ApprovalDisplay, cells: &[Cell]) -> Vec<String> {
+        let mut opts = options(100);
+        opts.expand_hint = Some("Ctrl+O to view".into());
+        let mut tools = ToolCellLines::new(Box::new(PlainCellLines), opts).in_conversation();
+        tools.set_display(mode, approvals);
+        let plan = FoldPlan::for_display(cells, None, true, &tools);
+        cells
+            .iter()
+            .flat_map(|cell| {
+                let lines = plan
+                    .lines(cell, 100, &tools)
+                    .unwrap_or_else(|| tools.lines(cell, 100));
+                rows(&lines)
+            })
+            .collect()
+    }
+
+    fn call(id: u64, name: &str) -> ToolCell {
+        let mut tool = cell(name, ToolStatus::Succeeded);
+        tool.args = Some(json!({"command":"echo test", "code":"print(1)"}));
+        tool.id = CellId::new(id);
+        tool.result =
+            Some(json!({"output":"out 1\nout 2\nout 3\nlast line","exit_code":0}).to_string());
+        tool
+    }
+
+    #[test]
+    fn verbosity_groups_successes_only_and_preserves_the_complete_transcript() {
+        use ApprovalDisplay::*;
+        let batch = [
+            Cell::Tool(call(1, "terminal")),
+            Cell::Tool(call(2, "execute_code")),
+        ];
+        let preview = render(Full, On, &batch).join("\n");
+        assert_eq!(preview.matches("out 1").count(), 2);
+        assert!(!preview.contains("last line"));
+        let headers = render(Compact, On, &batch);
+        assert_eq!(headers.len(), 2);
+        assert!(headers[0].contains("Shell") && headers[1].contains("Code"));
+        assert!(!headers.join("").contains("out 1"));
+        for (mode, approvals, description) in [
+            (Quiet, On, "2 tools succeeded"),
+            (Off, Unknown, "2 tools succeeded"),
+            (Off, Bypassed, "2 tools auto-approved"),
+            (Off, SessionVisible, "2 tools auto-approved"),
+        ] {
+            let lines = render(mode, approvals, &batch);
+            assert_eq!(lines.len(), 1, "{lines:?}");
+            assert!(
+                lines[0].contains(description) && lines[0].contains("Ctrl+O"),
+                "{lines:?}"
+            );
+        }
+        assert!(render(Off, On, &batch).is_empty());
+        let mut opts = options(100);
+        opts.detail = Detail::Full;
+        let mut pager = ToolCellLines::new(Box::new(PlainCellLines), opts);
+        pager.set_display(Off, On);
+        assert!(
+            rows(&pager.lines(&batch[0], 100))
+                .join("")
+                .contains("last line")
+        );
+    }
+
+    #[test]
+    fn verbosity_keeps_failures_rules_running_calls_and_questions_between_counts() {
+        let mut failed = call(2, "terminal");
+        failed.status = ToolStatus::Failed;
+        failed.result = Some(json!({"exit_code":2,"output":"syntax error"}).to_string());
+        let mut rule = call(3, "terminal");
+        rule.result = Some(json!({"approval":"Approved by saved rule xyz"}).to_string());
+        let mut running = call(4, "execute_code");
+        running.status = ToolStatus::Running;
+        let batch = [
+            Cell::Tool(call(1, "read_file")),
+            Cell::Tool(failed),
+            Cell::Tool(rule),
+            Cell::Tool(running),
+            Cell::Tool(call(5, "clarify")),
+            Cell::Tool(call(6, "terminal")),
+        ];
+        for mode in [Compact, Full, Quiet, Off] {
+            let output = render(mode, ApprovalDisplay::On, &batch).join("\n");
+            for required in ["✗", "syntax error", "saved rule xyz", "Code", "Question"] {
+                assert!(output.contains(required), "{mode:?} {required}: {output}");
+            }
+            if mode == Quiet {
+                assert_eq!(output.matches("1 tool succeeded").count(), 2, "{output}");
+            }
+        }
+    }
+
+    #[test]
+    fn verbosity_never_loses_a_session_trace_or_hides_a_profile_or_wire_note() {
+        use ApprovalDisplay::*;
+        let mut tool = call(1, "terminal");
+        for source in [
+            ApprovalsOffSource::Session,
+            ApprovalsOffSource::Profile,
+            ApprovalsOffSource::ProfileAndSession,
+        ] {
+            tool.approval_origin = Some(ToolApprovalOrigin::ConfirmedApprovalsOff(source));
+            let batch = [Cell::Tool(tool.clone())];
+            for mode in [Full, Compact, Quiet, Off] {
+                for approvals in [On, Unknown, Bypassed, SessionVisible] {
+                    let output = render(mode, approvals, &batch).join("\n");
+                    let covered =
+                        approvals == SessionVisible && source == ApprovalsOffSource::Session;
+                    assert_eq!(
+                        output.contains(source.provenance_line()),
+                        !covered,
+                        "{mode:?} {approvals:?} {output}"
+                    );
+                    if mode == Off
+                        && matches!(approvals, Bypassed | SessionVisible)
+                        && source == ApprovalsOffSource::Session
+                    {
+                        assert!(
+                            output.contains("1 tool auto-approved") && output.contains("Ctrl+O"),
+                            "{output}"
+                        );
+                    }
+                }
+            }
+            let mut opts = options(100);
+            opts.detail = Detail::Full;
+            assert!(
+                rows(&tool_lines(&tool, &opts))
+                    .join("")
+                    .contains(source.provenance_line())
+            );
+        }
+        tool.approval_origin = Some(ToolApprovalOrigin::ConfirmedApprovalsOff(
+            ApprovalsOffSource::Session,
+        ));
+        tool.result = Some(json!({"approval":"Approvals off (this session)"}).to_string());
+        for mode in [Full, Compact, Quiet, Off] {
+            assert!(
+                render(mode, SessionVisible, &[Cell::Tool(tool.clone())])
+                    .join("")
+                    .contains("Approvals off (this session)")
+            );
+        }
+    }
+
+    #[test]
+    fn off_keeps_the_transcript_key_and_inline_warning_in_a_narrow_split() {
+        let mut opts = options(22);
+        opts.expand_hint = Some("Ctrl+O to view".into());
+        let mut tools = ToolCellLines::new(Box::new(PlainCellLines), opts).in_conversation();
+        tools.set_display(Off, ApprovalDisplay::Bypassed);
+        let mut tool = call(1, "terminal");
+        tool.approval_origin = Some(ToolApprovalOrigin::ConfirmedApprovalsOff(
+            ApprovalsOffSource::Session,
+        ));
+        let lines = rows(&tools.lines(&Cell::Tool(tool), 22));
+        assert!(
+            lines[0].contains("1 auto") && lines[0].contains("Ctrl+O"),
+            "{lines:?}"
+        );
+        assert!(
+            lines[1..]
+                .join(" ")
+                .contains("Approvals off (this session)"),
+            "{lines:?}"
+        );
+    }
+
+    #[test]
+    fn conversation_checks_the_actual_approvals_piece_at_every_width() {
+        use ratatui::{buffer::Buffer, layout::Rect};
+        use talaria_tui::status::{
+            ApprovalsSegment, StatusInputs, StatusPalette, StatusSection, Tone,
+        };
+        let text = "approvals: off (this session)";
+        let inputs = StatusInputs {
+            approvals: Some(ApprovalsSegment {
+                text: text.into(),
+                tone: Tone::Warning,
+            }),
+            model: Some("model-with-a-long-name".into()),
+            ..Default::default()
+        };
+        let palette = StatusPalette::default();
+        let section = StatusSection::new(&inputs, None, &palette).in_conversation();
+        for width in 1..=120 {
+            let area = Rect::new(0, 0, width, 1);
+            let mut buf = Buffer::empty(area);
+            section.render_into(area, &mut buf);
+            let shown: String = buf.content.iter().map(|c| c.symbol()).collect();
+            assert_eq!(
+                section.shows_approvals(width),
+                shown.contains(text),
+                "{width}: {shown}"
+            );
+        }
+        assert!(!section.shows_approvals(20));
+        assert!(section.shows_approvals(120));
+    }
+}
+
 fn assert_refusal(name: &str, result: serde_json::Value) {
     let mut call = cell(name, ToolStatus::Failed);
     call.args = Some(json!({"command":"run check","code":"check()"}));

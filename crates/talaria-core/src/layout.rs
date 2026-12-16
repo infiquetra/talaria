@@ -27,6 +27,34 @@ pub enum ReasoningDisplay {
     Full,
 }
 
+/// How the conversation displays tool receipts. Transcript details are always available.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ToolVerbosity {
+    /// Show tool receipts with output previews.
+    Full,
+    /// Show successful shell and code calls without output previews.
+    #[default]
+    Compact,
+    /// Show counts for routine successes.
+    Quiet,
+    /// Hide routine successes when approvals are confirmed on.
+    Off,
+}
+
+impl ToolVerbosity {
+    /// Parse a mode name shared by the command and startup configuration.
+    #[must_use]
+    pub fn parse(name: &str) -> Option<Self> {
+        match name {
+            "full" => Some(Self::Full),
+            "compact" => Some(Self::Compact),
+            "quiet" => Some(Self::Quiet),
+            "off" => Some(Self::Off),
+            _ => None,
+        }
+    }
+}
+
 /// The current panel presentation, separate from its enabled preference.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum PanelVisibility {
@@ -52,6 +80,8 @@ pub struct LayoutState {
     pub menu_transient: bool,
     /// How reasoning is drawn in this view; `/thinking` changes it without saving.
     pub reasoning: ReasoningDisplay,
+    /// How tools are drawn in this view; `/verbose` changes it without saving.
+    pub tool_verbosity: ToolVerbosity,
 }
 
 /// Pure column allocation. A later menu can use the separate row allocation.
@@ -73,6 +103,7 @@ impl LayoutState {
             menu_dropdown: false,
             menu_transient: false,
             reasoning: ReasoningDisplay::default(),
+            tool_verbosity: ToolVerbosity::default(),
         };
         state.resize(columns, rows);
         state
@@ -187,4 +218,18 @@ pub fn parse_thinking_args(
         "full" => Ok(ReasoningDisplay::Full),
         _ => Err("Usage: /thinking [collapsed|full]".into()),
     }
+}
+
+/// Parse a mode for `/verbose` or advance to the next mode if the argument is empty.
+pub fn parse_verbose_args(argument: &str, current: ToolVerbosity) -> Result<ToolVerbosity, String> {
+    let argument = argument.trim();
+    if argument.is_empty() {
+        return Ok(match current {
+            ToolVerbosity::Full => ToolVerbosity::Compact,
+            ToolVerbosity::Compact => ToolVerbosity::Quiet,
+            ToolVerbosity::Quiet => ToolVerbosity::Off,
+            ToolVerbosity::Off => ToolVerbosity::Full,
+        });
+    }
+    ToolVerbosity::parse(argument).ok_or_else(|| "Usage: /verbose [full|compact|quiet|off]".into())
 }
