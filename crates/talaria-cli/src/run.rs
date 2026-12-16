@@ -515,6 +515,7 @@ pub struct TuiScreen<W: io::Write = Stdout> {
     search: Option<HistorySearch>,
     config: config::Config,
     remote_name: Option<String>,
+    remote_default_profile: Option<String>,
     /// `--cwd` on a remote gateway: the folder shown before the gateway reports its own.
     remote_cwd: Option<String>,
     folder: std::path::PathBuf,
@@ -6078,6 +6079,31 @@ impl<W: io::Write> Screen for TuiScreen<W> {
         talaria_tui::profiles::key_labels(&self.keymap)
     }
 
+    fn bare_launch_uses_remote(&self) -> bool {
+        self.config.hermes.default_remote.is_some() && !crate::setup_cmd::has_hermes_home_env()
+    }
+
+    fn startup_profiles(&self) -> (Option<String>, Option<String>) {
+        let global = self.config.hermes.default_profile.clone();
+        if self.remote_name.is_some() {
+            (self.remote_default_profile.clone(), global)
+        } else {
+            (global, None)
+        }
+    }
+
+    fn save_default_profile(
+        remote: Option<&hermes_client::remote::RemoteConfig>,
+        profile: Option<&str>,
+    ) -> Result<(), String> {
+        match remote {
+            Some(cfg) => {
+                crate::remote::save_default_profile(&crate::remote::talaria_home()?, cfg, profile)
+            }
+            None => crate::setup_cmd::save_default_profile(profile),
+        }
+    }
+
     fn settings_reload_key(&self) -> Option<String> {
         self.keymap
             .settings_label(talaria_core::settings::SettingsAction::Reload)
@@ -8413,7 +8439,15 @@ pub fn run(launch: Launch) -> ExitCode {
 }
 
 pub fn run_with_hivecode(launch: Launch, hivecode: bool) -> ExitCode {
-    run_selected(launch, hivecode, None, None)
+    run_local(launch, hivecode, false)
+}
+
+pub fn run_local(launch: Launch, hivecode: bool, implicit_profile: bool) -> ExitCode {
+    run_selected(launch, hivecode, None, None, None, implicit_profile)
+}
+
+pub fn startup_profile_hint(name: &str) -> String {
+    format!("Configured default_profile = \"{name}\". To override it, pass --profile default.")
 }
 
 /// An interactive launch through a remote gateway. `cwd` is `--cwd`, already checked: a
@@ -8424,20 +8458,27 @@ pub fn run_remote(
     cwd: Option<String>,
     cfg: hermes_client::remote::RemoteConfig,
     store: hermes_client::remote::TokenStore,
+    remote_default_profile: Option<String>,
+    implicit_profile: bool,
 ) -> ExitCode {
-    run_selected(launch, hivecode, Some((cfg, store)), cwd)
+    run_selected(
+        launch,
+        hivecode,
+        Some((cfg, store)),
+        cwd,
+        remote_default_profile,
+        implicit_profile,
+    )
 }
 
 /// The `--remote` value the commands printed after a quit repeat. None only when a bare
-/// `talaria` reaches the same gateway again: it is the configured default remote, the profile
-/// is `default` (an explicit `--profile` launches locally) and `HERMES_HOME` is not set.
+/// `talaria` reaches the same gateway again, regardless of the selected profile.
 fn printed_remote(
     name: &str,
-    profile: &str,
     default_remote: Option<&str>,
     hermes_home_set: bool,
 ) -> Option<String> {
-    let bare_reaches_it = default_remote == Some(name) && profile == "default" && !hermes_home_set;
+    let bare_reaches_it = default_remote == Some(name) && !hermes_home_set;
     (!bare_reaches_it).then(|| name.to_owned())
 }
 
@@ -8449,6 +8490,8 @@ fn run_selected(
         hermes_client::remote::TokenStore,
     )>,
     remote_cwd: Option<String>,
+    remote_default_profile: Option<String>,
+    implicit_profile: bool,
 ) -> ExitCode {
     match launch.folder.canonicalize() {
         Ok(folder) if folder.is_dir() => launch.folder = folder,
@@ -8466,6 +8509,15 @@ fn run_selected(
         launch.record = Some(record);
     }
     let loaded = user_config();
+    let saved =
+        remote_default_profile
+            .as_deref()
+            .or(loaded.config.hermes.default_profile.as_deref());
+    let recovery = if implicit_profile {
+        saved.map(startup_profile_hint)
+    } else {
+        None
+    };
     let (keymap, key_notices) = KeyMap::from_entries(&loaded.config.keys);
     let mut notices = loaded.notices.clone();
     notices.extend(key_notices);
@@ -8534,7 +8586,6 @@ fn run_selected(
         let target = talaria_app::launch::RemoteTarget {
             remote_arg: printed_remote(
                 cfg.name.as_str(),
-                &launch.profile,
                 loaded.config.hermes.default_remote.as_deref(),
                 crate::setup_cmd::has_hermes_home_env(),
             ),
@@ -8555,6 +8606,9 @@ fn run_selected(
                     failure.what,
                     failure.next_step.trim_end_matches('.')
                 );
+                if let Some(hint) = &recovery {
+                    eprintln!("{hint}");
+                }
                 return ExitCode::from(failure.exit_code);
             }
         }
@@ -8569,6 +8623,9 @@ fn run_selected(
             Ok(None) => return ExitCode::SUCCESS,
             Err(failure) => {
                 print_session_error(&failure.render(), local_no_ensure);
+                if let Some(hint) = &recovery {
+                    eprintln!("{hint}");
+                }
                 return ExitCode::from(failure.exit_code);
             }
         }
@@ -8581,6 +8638,7 @@ fn run_selected(
             setup,
             remote_audio,
             remote_name,
+            remote_default_profile,
         },
         keymap,
         status,
@@ -8597,6 +8655,12 @@ fn run_selected(
         print!("{}", outcome.stdout);
     }
     print_session_error(&outcome.stderr, local_no_ensure);
+    if outcome.code == 1
+        && !outcome.stderr.is_empty()
+        && let Some(hint) = recovery
+    {
+        eprintln!("{hint}");
+    }
     runtime.shutdown_timeout(Duration::from_secs(1));
     ExitCode::from(outcome.code)
 }
@@ -8613,6 +8677,7 @@ struct ConnectionSetup {
     setup: RunSetup,
     remote_audio: Option<hermes_client::audio_api::AudioRelay>,
     remote_name: Option<String>,
+    remote_default_profile: Option<String>,
 }
 
 /// Acquire the terminal, run the loop, restore. The guard drops before the caller prints.
@@ -8629,6 +8694,7 @@ fn session(
         setup,
         remote_audio,
         remote_name,
+        remote_default_profile,
     } = connection;
     let remote_cwd = setup
         .preopened
@@ -8757,6 +8823,7 @@ fn session(
         folder: launch.folder.clone(),
         config,
         remote_name,
+        remote_default_profile,
         remote_cwd,
         pane: PaneReport {
             state: PaneState::Idle,
@@ -12110,12 +12177,12 @@ mod tests {
             KeyCode::PageDown,
         );
         let _ = key_sheet_press(&mut screen, &state, plain(KeyCode::Esc), now);
-        assert!(key_sheet_rows(&screen)[0].ends_with(" 1/420"));
+        assert!(key_sheet_rows(&screen)[0].ends_with(" 1/421"));
         assert!(key_sheet_press(&mut screen, &state, plain(KeyCode::PageDown), now).is_empty());
         assert!(screen.overlay == super::Overlay::FocusHelp);
         let header = key_sheet_rows(&screen)[0].clone();
         assert!(
-            !header.ends_with(" 1/420") && header.ends_with("/420"),
+            !header.ends_with(" 1/421") && header.ends_with("/421"),
             "PageDown moved the selection: {header:?}"
         );
         // A help key the sheet has no use for of its own still closes it.
@@ -13444,22 +13511,14 @@ mod tests {
 
     #[test]
     fn printed_commands_repeat_the_remote_unless_a_bare_launch_reaches_it() {
-        // A bare `talaria` reaches the default remote only for the default profile and without
-        // `HERMES_HOME`; every other case names the remote.
-        assert_eq!(
-            super::printed_remote("work", "default", Some("work"), false),
-            None
-        );
-        for (profile, default_remote, hermes_home_set) in [
-            ("default", None, false),
-            ("default", Some("home"), false),
-            ("fixture", Some("work"), false),
-            ("default", Some("work"), true),
-        ] {
+        assert_eq!(super::printed_remote("work", Some("work"), false), None);
+        for (default_remote, hermes_home_set) in
+            [(None, false), (Some("home"), false), (Some("work"), true)]
+        {
             assert_eq!(
-                super::printed_remote("work", profile, default_remote, hermes_home_set).as_deref(),
+                super::printed_remote("work", default_remote, hermes_home_set).as_deref(),
                 Some("work"),
-                "{profile} {default_remote:?} {hermes_home_set}"
+                "{default_remote:?} {hermes_home_set}"
             );
         }
     }
@@ -13542,6 +13601,7 @@ mod tests {
             folder: history_dir.path().to_path_buf(),
             config: Config::default(),
             remote_name: None,
+            remote_default_profile: None,
             remote_cwd: None,
             pane: super::PaneReport {
                 state: super::PaneState::Idle,
@@ -14373,6 +14433,7 @@ mod tests {
             folder: history_dir.path().to_path_buf(),
             config: Config::default(),
             remote_name: None,
+            remote_default_profile: None,
             remote_cwd: None,
             pane: super::PaneReport {
                 state: super::PaneState::Idle,

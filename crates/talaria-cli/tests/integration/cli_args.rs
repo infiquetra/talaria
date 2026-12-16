@@ -27,7 +27,8 @@ fn forms_defaults_and_refusals() {
     }
 
     let plain = parse(&["talaria"]).expect("no arguments");
-    assert_eq!(plain.profile, "default");
+    assert_eq!(plain.profile, None);
+    assert!(!plain.local);
     assert!(plain.model.is_none());
     assert!(plain.provider.is_none());
     assert!(plain.effort.is_none());

@@ -593,11 +593,108 @@ fn repository(f: &Fixture) -> PathBuf {
 }
 
 #[test]
-fn explicit_profile_uses_local_hermes_even_with_default_remote() {
+fn profiles_startup_profile_key_saves_and_clears_without_changing_the_live_session() {
+    let f = Fixture::new();
+    let (_, gateway) = f.mock_home(".hermes");
+    fs::write(&f.config, "[hermes]\n# keep this comment\n").unwrap();
+    gateway.push_matched_result(
+        "profiles.list",
+        serde_json::json!({"include_sessions": false}),
+        serde_json::json!({"profiles": [
+            {"name":"default", "is_default":true, "path":"<home>"},
+            {"name":"fixture", "path":"<home>/profiles/fixture"}
+        ]}),
+    );
+    let mut term = f.terminal(&["--no-ensure"]).size(32, 120).spawn();
+    gateway.wait_request("session.create", 0, WAIT).unwrap();
+    term.type_keys("/profiles");
+    term.settle();
+    term.type_keys("\r");
+    assert!(
+        term.wait_for_text("2 served", WAIT),
+        "{}",
+        term.screen_text()
+    );
+    term.type_keys("\x1b[BD");
+    assert!(
+        term.wait_for_text("startup default", WAIT),
+        "{}",
+        term.screen_text()
+    );
+    let config = || fs::read_to_string(&f.config).unwrap();
+    let parsed: toml::Table = toml::from_str(&config()).unwrap();
+    assert_eq!(
+        parsed["hermes"]["default_profile"].as_str(),
+        Some("fixture")
+    );
+    term.type_keys("D");
+    assert!(wait_until(|| !config().contains("default_profile")));
+    assert!(config().contains("# keep this comment"));
+    assert_eq!(gateway.requests("session.create").len(), 1);
+}
+
+#[test]
+fn a_deleted_startup_profile_also_reports_the_override_for_batch_launches() {
+    let f = Fixture::new();
+    let (_, _gateway) = f.mock_home(".hermes");
+    fs::write(&f.config, "[hermes]\ndefault_profile = 'gone'\n").unwrap();
+    for mode in ["-p", "--bg"] {
+        let output = support::captured(f.command(&["--no-ensure", mode, "hello"]), WAIT);
+        assert_eq!(output.status.code(), Some(4), "{}", text(&output));
+        let diagnostic = String::from_utf8_lossy(&output.stderr);
+        assert!(diagnostic.contains("gone"), "{diagnostic}");
+        assert!(diagnostic.contains("default_profile"), "{diagnostic}");
+        assert!(diagnostic.contains("--profile default"), "{diagnostic}");
+    }
+}
+
+#[test]
+fn a_deleted_startup_profile_reports_the_gateway_error_and_override() {
+    let f = Fixture::new();
+    let (_, _gateway) = f.mock_home(".hermes");
+    fs::write(&f.config, "[hermes]\ndefault_profile = 'gone'\n").unwrap();
+    let mut term = f.terminal(&["--no-ensure"]).spawn();
+    let exit = term.wait_exit(WAIT);
+    term.settle();
+    assert_eq!(exit.code, Some(1), "{}", transcript(&term));
+    for message in [
+        "never discovered a profile named gone",
+        "default_profile",
+        "--profile default",
+    ] {
+        expect(&mut term, message);
+    }
+}
+
+#[test]
+fn explicit_profile_keeps_the_default_remote_and_local_overrides_select_the_local_gateway() {
+    let f = Fixture::new();
+    f.remote_default();
+    let (home, gateway) = f.mock_home(".hermes");
+    let remote = support::captured(f.command(&["--profile", "fixture"]), WAIT);
+    assert!(
+        text(&remote).contains("remote login work"),
+        "{}",
+        text(&remote)
+    );
+    let refused = support::captured(f.command(&["--profile", "fixture", "-p", "ping"]), WAIT);
+    assert!(text(&refused).contains("--local"), "{}", text(&refused));
+    assert!(gateway.control_requests().is_empty());
+    gateway.configure_headless(HeadlessScenario::Complete);
+    let mut cmd = f.command(&["--profile", "fixture", "-p", "ping"]);
+    cmd.env("HERMES_HOME", home);
+    let local = support::captured(cmd, WAIT);
+    assert!(local.status.success(), "{}", text(&local));
+    assert!(!gateway.requests("prompt.submit").is_empty());
+}
+
+#[test]
+fn explicit_local_uses_local_hermes_even_with_default_remote() {
     for args in [
-        &["--profile", "fixture", "-p", "ping"][..],
-        &["--profile", "fixture", "--bg", "ping"],
+        &["--local", "--profile", "fixture", "-p", "ping"][..],
+        &["--local", "--profile", "fixture", "--bg", "ping"],
         &[
+            "--local",
             "--profile",
             "fixture",
             "--bg",

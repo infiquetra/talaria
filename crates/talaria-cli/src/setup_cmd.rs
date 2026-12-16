@@ -133,10 +133,10 @@ pub fn has_explicit_profile_flag(args: &[String]) -> bool {
     false
 }
 
-/// True when the caller supplied an explicit local override (`HERMES_HOME` or `--profile`).
+/// An explicit profile selects a persona on the chosen host.
 #[must_use]
-pub fn has_explicit_local_override(args: &[String]) -> bool {
-    has_hermes_home_env() || has_explicit_profile_flag(args)
+pub fn has_explicit_local_override(cli: &Cli, home_set: bool) -> bool {
+    cli.local || home_set
 }
 
 /// Compute the effective local Hermes home using the same precedence as runtime discovery:
@@ -653,8 +653,9 @@ fn flow_install_local(will_enter_session: bool, requested_profile: &str) -> Inst
             default_remote: None,
         };
         if let Err(err) =
-            ProtectedHomes::for_setup(&user_home, &existing, None, Some(&effective_home))
-                .and_then(|protected| save_hermes_config(&user_home, &update, &protected))
+            ProtectedHomes::for_setup(&user_home, &existing, None, Some(&effective_home)).and_then(
+                |protected| save_hermes_config(&user_home, HermesEdit::Setup(&update), &protected),
+            )
         {
             eprintln!("talaria setup: {err}");
             return InstallStep::Completed(SetupOutcome::Aborted(1));
@@ -783,7 +784,7 @@ fn flow_custom_local(will_enter_session: bool, requested_profile: &str) -> Setup
         configured_home.as_deref(),
         Some(&effective_home),
     )
-    .and_then(|protected| save_hermes_config(&user_home, &update, &protected))
+    .and_then(|protected| save_hermes_config(&user_home, HermesEdit::Setup(&update), &protected))
     {
         eprintln!("talaria setup: {err}");
         return SetupOutcome::Aborted(1);
@@ -985,7 +986,7 @@ fn flow_remote(args: &SetupArgs, requested_profile: &str) -> SetupOutcome {
         home: None,
         default_remote: Some(name.as_str().to_owned()),
     };
-    if let Err(err) = save_hermes_config(&user_home, &update, &protected) {
+    if let Err(err) = save_hermes_config(&user_home, HermesEdit::Setup(&update), &protected) {
         eprintln!("talaria setup: {err}");
         return SetupOutcome::Aborted(1);
     }
@@ -1700,6 +1701,18 @@ fn validate_talaria_write_dir(dir: &Path, protected: &ProtectedHomes) -> Result<
     Ok(resolved_dir)
 }
 
+enum HermesEdit<'a> {
+    Setup(&'a HermesSectionUpdate),
+    DefaultProfile(Option<&'a str>),
+}
+
+pub(crate) fn save_default_profile(profile: Option<&str>) -> Result<(), String> {
+    let home = user_home_dir()?;
+    let configured = load_user_hermes_config();
+    let protected = ProtectedHomes::for_setup(&home, &configured, None, None)?;
+    save_hermes_config(&home, HermesEdit::DefaultProfile(profile), &protected)
+}
+
 /// Atomically replace or append only the `[hermes]` table in `<user_home>/.talaria/config.toml`.
 ///
 /// Refuses symlinks, refuses destinations inside Hermes home, creates files with mode `0o600`,
@@ -1707,7 +1720,7 @@ fn validate_talaria_write_dir(dir: &Path, protected: &ProtectedHomes) -> Result<
 /// if an intervening edit changed the file between read and persist.
 fn save_hermes_config(
     user_home: &Path,
-    update: &HermesSectionUpdate,
+    edit: HermesEdit<'_>,
     protected_homes: &ProtectedHomes,
 ) -> Result<(), String> {
     let config_path = talaria_app::config::user_config_path(user_home);
@@ -1720,16 +1733,19 @@ fn save_hermes_config(
 
     for _attempt in 0..3 {
         let existing = read_existing_config_nofollow(&config_path)?;
-        let updated = replace_hermes_section_checked(&existing, update)?;
-
-        // Verify the user config loader accepts our [hermes] entries with zero notices.
-        let probe_section = render_hermes_section(update, "\n");
-        let parsed_probe = talaria_app::config::parse(&probe_section);
-        if !parsed_probe.notices.is_empty() {
-            return Err(
-                "generated [hermes] settings did not pass configuration validation.".to_owned(),
-            );
-        }
+        let updated = match edit {
+            HermesEdit::Setup(update) => {
+                let probe = talaria_app::config::parse(&render_hermes_section(update, "\n"));
+                if !probe.notices.is_empty() {
+                    return Err(
+                        "generated [hermes] settings did not pass configuration validation."
+                            .to_owned(),
+                    );
+                }
+                replace_hermes_section_checked(&existing, update)?
+            }
+            HermesEdit::DefaultProfile(profile) => edit_default_profile(&existing, profile)?,
+        };
 
         // Re-check symlink right before creating the temp file and replacing.
         if let Ok(meta) = fs::symlink_metadata(&config_path) {
@@ -1961,6 +1977,99 @@ fn remove_disjoint_ranges(existing: &str, mut ranges: Vec<(usize, usize)>) -> St
     out
 }
 
+/// Change just the preference. Parsed spans keep quoted keys, comments, and
+/// unrelated values intact, even when the table uses dotted or inline syntax.
+fn edit_default_profile(existing: &str, profile: Option<&str>) -> Result<String, String> {
+    if profile.is_some_and(|name| !talaria_core::profiles::names::is_profile_slug(name)) {
+        return Err("Invalid startup profile name.".into());
+    }
+    let invalid = "Could not safely edit hermes.default_profile in config.toml.";
+    let mut expected: toml::Table = toml::from_str(existing).map_err(|_| invalid)?;
+    let doc = toml::de::DeTable::parse(existing).map_err(|_| invalid)?;
+    let nl = if existing.contains("\r\n") {
+        "\r\n"
+    } else {
+        "\n"
+    };
+    let mut updated = existing.to_owned();
+    let value = profile.map(|name| toml::Value::String(name.to_owned()));
+    let assignment = value.as_ref().map(|v| format!("default_profile = {v}"));
+    if let Some((key, table)) = doc
+        .get_ref()
+        .iter()
+        .find(|(k, _)| k.get_ref().as_ref() == "hermes")
+    {
+        let toml::de::DeValue::Table(fields) = table.get_ref() else {
+            return Err(invalid.into());
+        };
+        let inline = existing[table.span().start..].starts_with('{');
+        if let Some((field, old)) = fields
+            .iter()
+            .find(|(k, _)| k.get_ref().as_ref() == "default_profile")
+        {
+            if let Some(value) = &value {
+                updated.replace_range(old.span(), &value.to_string());
+            } else if inline {
+                let mut range = field.span().start..old.span().end;
+                let rest = &existing[range.end..];
+                if let Some(tail) = rest.trim_start().strip_prefix(',') {
+                    range.end += rest.len() - tail.len();
+                } else if let Some(prefix) = existing[..range.start].trim_end().strip_suffix(',') {
+                    range.start = prefix.len();
+                }
+                updated.replace_range(range, "");
+            } else {
+                // Retain any trailing comment as a standalone line.
+                let start = line_start(existing, field.span().start);
+                let end = line_end(existing, old.span().end);
+                let keep_comment = existing[old.span().end..end].trim_start().starts_with('#');
+                updated.replace_range(start..if keep_comment { old.span().end } else { end }, "");
+            }
+        } else if let Some(assignment) = &assignment {
+            if inline {
+                let comma = if fields.is_empty() { "" } else { ", " };
+                updated.insert_str(table.span().start + 1, &format!("{assignment}{comma}"));
+            } else {
+                let start = line_start(existing, key.span().start);
+                if existing[start..].trim_start().starts_with('[') {
+                    let end = line_end(existing, key.span().end);
+                    let prefix = if existing[..end].ends_with('\n') {
+                        ""
+                    } else {
+                        nl
+                    };
+                    updated.insert_str(end, &format!("{prefix}{assignment}{nl}"));
+                } else {
+                    updated.insert_str(start, &format!("hermes.{assignment}{nl}"));
+                }
+            }
+        }
+    } else if let Some(assignment) = &assignment {
+        updated = append_section(existing, &format!("[hermes]{nl}{assignment}{nl}"), nl);
+    } else {
+        return Ok(updated);
+    }
+    let hermes = expected
+        .entry("hermes")
+        .or_insert_with(|| toml::Value::Table(toml::Table::new()))
+        .as_table_mut()
+        .ok_or(invalid)?;
+    if let Some(value) = value {
+        hermes.insert("default_profile".into(), value);
+    } else {
+        hermes.remove("default_profile");
+    }
+    let actual = toml::from_str::<toml::Table>(&updated).map_err(|_| invalid)?;
+    // Removing the last dotted key also removes its implicit parent table.
+    if hermes.is_empty() && !actual.contains_key("hermes") {
+        expected.remove("hermes");
+    }
+    if actual != expected {
+        return Err(invalid.into());
+    }
+    Ok(updated)
+}
+
 /// Replace or append `[hermes]` using parsed TOML spans (never fooled by multiline strings or
 /// quoted headers), preserving comments and whitespace outside `[hermes]`, then verify post-edit
 /// semantic equivalence of every unrelated setting.
@@ -1989,8 +2098,16 @@ fn replace_hermes_section_checked(
     } else {
         "\n"
     };
-    let section = render_hermes_section(update, nl);
-    let expected_hermes = expected_hermes_table(update);
+    let mut section = render_hermes_section(update, nl);
+    let mut expected_hermes = expected_hermes_table(update);
+    // Setup changes the target. Carry the preference from the locked read.
+    if let Some(profile) = before_table
+        .get("hermes")
+        .and_then(|h| h.get("default_profile"))
+    {
+        expected_hermes.insert("default_profile".into(), profile.clone());
+        section.push_str(&format!("default_profile = {profile}{nl}"));
+    }
 
     let updated = if let Some((key, val)) = parsed_doc.as_ref().and_then(|doc| {
         doc.get_ref()
@@ -2139,6 +2256,72 @@ fn render_hermes_section(update: &HermesSectionUpdate, nl: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn startup_profile_can_be_the_only_setting_in_a_new_or_dotted_file() {
+        let fresh = super::edit_default_profile("", Some("fixture")).unwrap();
+        let dotted = "hermes.default_profile = 'fixture' # keep\n";
+        for original in [fresh.as_str(), dotted] {
+            let cleared = super::edit_default_profile(original, None).unwrap();
+            assert!(!cleared.contains("default_profile"));
+            assert_eq!(cleared.contains("# keep"), original == dotted);
+        }
+    }
+
+    #[test]
+    fn startup_profile_edits_preserve_comments_paths_and_other_tables() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(".talaria/config.toml");
+        std::fs::create_dir(file.parent().unwrap()).unwrap();
+        let protected = ProtectedHomes::from_candidates(vec![dir.path().join(".hermes")]).unwrap();
+        for original in [
+            "[hermes] # mine\r\n# installed\r\nbinary = 'custom' # keep\r\n[ui]\r\nmenu_bar = true\r\n",
+            "hermes.home = '~/custom' # keep\n[ui]\nmenu_bar = true\n",
+            "# keep\n[ui]\nmenu_bar = true\n",
+            "hermes = { binary = 'custom', default_remote = 'lab' } # keep\n",
+        ] {
+            std::fs::write(&file, original).unwrap();
+            for name in [Some("engineer"), Some("default"), None] {
+                super::save_hermes_config(
+                    dir.path(),
+                    super::HermesEdit::DefaultProfile(name),
+                    &protected,
+                )
+                .unwrap();
+                let text = std::fs::read_to_string(&file).unwrap();
+                let mut parsed: toml::Table = toml::from_str(&text).unwrap();
+                let table = parsed.get_mut("hermes").unwrap().as_table_mut().unwrap();
+                assert_eq!(
+                    table
+                        .remove("default_profile")
+                        .as_ref()
+                        .and_then(toml::Value::as_str),
+                    name
+                );
+                assert!(text.contains("# keep"));
+                for line in original
+                    .lines()
+                    .filter(|line| !line.starts_with("hermes ="))
+                {
+                    assert!(text.contains(line), "{text}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn explicit_profile_flag_keeps_default_remote_unless_local_flag_or_hermes_home_is_set() {
+        use clap::Parser;
+        let local = |args: &[&str], home_set| {
+            let cli = super::Cli::try_parse_from(args).unwrap();
+            super::has_explicit_local_override(&cli, home_set)
+        };
+        let args = ["talaria", "--profile", "mimir-engineer"];
+        assert!(!local(&args, false));
+        assert!(local(&args, true));
+        assert!(local(&["talaria", "--local", "--profile=fixture"], false));
+        assert!(!local(&["talaria", "--", "--local"], false));
+    }
+
     use super::{
         HermesSectionUpdate, ProtectedHomes, RemoteReadiness, check_remote_provider_readiness,
         classify_provider_auth, local_gateway_answers, protected_candidates,
@@ -2150,7 +2333,9 @@ mod tests {
     fn replaces_only_hermes_section_and_preserves_crlf_and_comments() {
         let prefix = "# top comment\r\n[ui]\r\n# keep\r\n\r\n";
         let suffix = "[theme]\r\n# tail\r\ncolors = 'none'\r\n";
-        let old = format!("{prefix}[hermes]\r\nbinary = '/old'\r\n{suffix}");
+        let old = format!(
+            "{prefix}[hermes]\r\nbinary = '/old'\r\ndefault_profile = 'fixture'\r\n{suffix}"
+        );
         let new = replace_hermes_section_checked(
             &old,
             &HermesSectionUpdate {
@@ -2164,6 +2349,10 @@ mod tests {
         assert!(new.ends_with(suffix), "{new:?}");
         let parsed: toml::Table = toml::from_str(&new).expect("valid toml");
         assert_eq!(parsed["hermes"]["binary"].as_str(), Some("/new/hermes"));
+        assert_eq!(
+            parsed["hermes"]["default_profile"].as_str(),
+            Some("fixture")
+        );
         assert_eq!(parsed["hermes"]["home"].as_str(), Some("/new/home"));
         assert_eq!(parsed["theme"]["colors"].as_str(), Some("none"));
     }
@@ -2282,11 +2471,11 @@ mod tests {
         let protected = ProtectedHomes::from_candidates(vec![dir.path().join(".hermes")]).unwrap();
         let err = save_hermes_config(
             dir.path(),
-            &HermesSectionUpdate {
+            super::HermesEdit::Setup(&HermesSectionUpdate {
                 binary: Some("/bin/true".into()),
                 home: None,
                 default_remote: None,
-            },
+            }),
             &protected,
         )
         .expect_err("must refuse symlink");
@@ -2325,11 +2514,11 @@ mod tests {
         let protected = ProtectedHomes::from_candidates(vec![dir.path().join(".hermes")]).unwrap();
         save_hermes_config(
             dir.path(),
-            &HermesSectionUpdate {
+            super::HermesEdit::Setup(&HermesSectionUpdate {
                 binary: Some("/opt/hermes".into()),
                 home: Some("/opt/home".into()),
                 default_remote: None,
-            },
+            }),
             &protected,
         )
         .expect("save");
@@ -2881,6 +3070,21 @@ mod tests {
                 PairingSlot::CreateOrSameUrl,
             )
             .unwrap()
+        }
+
+        #[test]
+        fn pairing_preserves_the_current_startup_profile() {
+            let dir = tempfile::tempdir().unwrap();
+            pair(dir.path());
+            crate::remote::save_default_profile(dir.path(), &config(), Some("engineer")).unwrap();
+            replace(dir.path()).unwrap();
+            let latest = Remotes::load(dir.path()).unwrap();
+            assert_eq!(latest.default_profile("work"), Some("engineer"));
+            let binding = latest.sign_in_id("work").unwrap();
+            crate::remote::save_default_profile(dir.path(), &config(), None).unwrap();
+            let cleared = Remotes::load(dir.path()).unwrap();
+            assert_eq!(cleared.sign_in_id("work"), Some(binding));
+            assert_eq!(cleared.default_profile("work"), None);
         }
 
         fn replace(home: &Path) -> Result<TokenStore, String> {

@@ -229,6 +229,8 @@ pub enum KeyAction {
     Models,
     /// Start a session on the selected profile, after a confirmation.
     Connect,
+    /// Toggle this host's startup preference.
+    SetDefault,
     /// Undo the innermost open thing, or close.
     Back,
     /// Insert a character in a text field.
@@ -269,6 +271,8 @@ pub struct DiscoveryFailure {
 /// One input to the profiles state machine.
 #[derive(Clone, Debug)]
 pub enum ProfilesInput {
+    /// A preference write completed, even if the picker has since closed.
+    DefaultProfileSaved(Result<Option<String>, String>),
     /// Open the overlay.
     Open,
     /// Refresh every source.
@@ -320,6 +324,11 @@ pub enum ProfilesInput {
 /// One effect the profiles state machine asks for.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ProfilesEffect {
+    /// Persist or clear a startup choice for the attached host.
+    SetDefaultProfile {
+        /// The exact served slug, or no override.
+        profile: Option<String>,
+    },
     /// Discover the gateway, never starting one.
     Discover {
         /// The refresh generation.
@@ -530,6 +539,8 @@ pub struct KeyLabels {
     pub models: Option<String>,
     /// `profiles_connect`.
     pub connect: Option<String>,
+    /// `profiles_set_default`.
+    pub set_default: Option<String>,
     /// `profiles_refresh`.
     pub refresh: Option<String>,
     /// `profiles_rescan`.
@@ -553,6 +564,7 @@ impl Default for KeyLabels {
             open: label("Enter"),
             models: label("m"),
             connect: label("c"),
+            set_default: label("D"),
             refresh: label("r"),
             rescan: label("R"),
             new: label("n"),
@@ -596,6 +608,7 @@ pub struct ProfilesState {
     open: bool,
     connected: String,
     remote: bool,
+    startup: Option<StartupProfiles>,
     generation: u64,
     started: bool,
     loaded: bool,
@@ -637,6 +650,13 @@ pub struct ProfilesState {
     /// Rows whose description failed in this opening; their model stays a dash.
     model_failed: std::collections::BTreeSet<String>,
     keys: KeyLabels,
+}
+
+#[derive(Debug, Default)]
+struct StartupProfiles {
+    pinned: Option<String>,
+    inherited: Option<String>,
+    saving: bool,
 }
 
 const NOT_SENT: &str = "Not sent: Talaria is not connected to the gateway. Nothing changed.";
@@ -838,6 +858,7 @@ impl ProfilesState {
             open: false,
             connected: normalize_profile_name(&connected_profile.into()),
             remote: false,
+            startup: None,
             generation: 0,
             started: false,
             loaded: false,
@@ -897,6 +918,23 @@ impl ProfilesState {
     /// machine's control socket, so they are refused there.
     pub fn set_remote_gateway(&mut self, remote: bool) {
         self.remote = remote;
+    }
+
+    /// Enable persistent choices for this host. A remote without its own
+    /// choice inherits the global setting, which the remote must never clear.
+    pub fn set_startup_profiles(&mut self, pinned: Option<String>, inherited: Option<String>) {
+        self.startup = Some(StartupProfiles {
+            pinned,
+            inherited,
+            saving: false,
+        });
+    }
+
+    /// The saved profile for this gateway after applying inheritance.
+    #[must_use]
+    pub fn startup_profile(&self) -> Option<&str> {
+        let startup = self.startup.as_ref()?;
+        startup.pinned.as_deref().or(startup.inherited.as_deref())
     }
 
     /// Whether fixed text editing keys take precedence over bound actions.
@@ -1254,12 +1292,15 @@ impl ProfilesState {
             Some(Err(error)) => lines.push(describe_error(error)),
             None => lines.push("Model: reading...".into()),
         }
+        let mut title = row.name.clone();
+        if connected {
+            title.push_str(" (connected)");
+        }
+        if self.startup_profile() == Some(&row.name) {
+            title.push_str(" · startup default");
+        }
         DetailView {
-            title: if connected {
-                format!("{} (connected) · {}", row.name, explanation.label)
-            } else {
-                format!("{} · {}", row.name, explanation.label)
-            },
+            title: format!("{title} · {}", explanation.label),
             state_text: explanation.text,
             lines,
         }
@@ -1645,7 +1686,9 @@ impl ProfilesState {
                     self.profile_action(KeyAction::Models, effects);
                 }
             }
-            KeyAction::Models | KeyAction::Connect => self.profile_action(key, effects),
+            KeyAction::Models | KeyAction::Connect | KeyAction::SetDefault => {
+                self.profile_action(key, effects)
+            }
             KeyAction::Delete | KeyAction::Rename => self.registry_action(&key, effects),
             KeyAction::Up
             | KeyAction::Down
@@ -1687,7 +1730,7 @@ impl ProfilesState {
         }
     }
 
-    /// Open the models page of the selected profile, or ask before connecting to it.
+    /// Only a served row can be opened, connected or saved for startup.
     fn profile_action(&mut self, key: KeyAction, effects: &mut Vec<ProfilesEffect>) {
         let Some(row) = self
             .selected
@@ -1703,17 +1746,35 @@ impl ProfilesState {
         }
         if row.state != ServeState::Served {
             let explanation = self.explanation(row);
-            let mut text = format!(
-                "Talaria cannot open the models of {name} or connect to it: this gateway does not serve it ({}).",
-                explanation.label
-            );
+            let mut text = if key == KeyAction::SetDefault {
+                format!(
+                    "Cannot save {name} for startup. This gateway does not serve it ({}).",
+                    explanation.label
+                )
+            } else {
+                format!(
+                    "Talaria cannot open the models of {name} or connect to it: this gateway does not serve it ({}).",
+                    explanation.label
+                )
+            };
             if !explanation.next_step.is_empty() {
                 text.push_str(&format!(" Next: {}.", explanation.next_step));
             }
             self.notice(text, effects);
             return;
         }
-        if key == KeyAction::Models {
+        if key == KeyAction::SetDefault {
+            if !names::is_profile_slug(&name) {
+                self.notice("Cannot save this profile name for startup.".into(), effects);
+                return;
+            }
+            let startup = self.startup.get_or_insert_default();
+            if !startup.saving {
+                let profile = (startup.pinned.as_ref() != Some(&name)).then_some(name);
+                startup.saving = true;
+                effects.push(ProfilesEffect::SetDefaultProfile { profile });
+            }
+        } else if key == KeyAction::Models {
             effects.push(ProfilesEffect::OpenModelRoles { name });
         } else if name == self.connected {
             self.notice(
@@ -2339,6 +2400,25 @@ impl ProfilesState {
         let tick = matches!(&input, ProfilesInput::Tick { .. });
         let mut effects = Vec::new();
         match input {
+            ProfilesInput::DefaultProfileSaved(result) => {
+                if let Some(startup) = &mut self.startup {
+                    startup.saving = false;
+                    match result {
+                        Ok(profile) => {
+                            startup.pinned = profile;
+                            let effective = self.startup_profile().unwrap_or("default");
+                            self.notice(
+                                format!("Talaria will start with profile {effective}."),
+                                &mut effects,
+                            );
+                        }
+                        Err(reason) => self.notice(
+                            format!("Could not save the startup profile. {reason}"),
+                            &mut effects,
+                        ),
+                    }
+                }
+            }
             ProfilesInput::Open => {
                 self.open = true;
                 self.model_failed.clear();
@@ -2642,6 +2722,7 @@ impl ProfilesState {
                 (&self.keys.new, "new profile"),
                 (&self.keys.models, "models"),
                 (&self.keys.connect, "connect"),
+                (if self.startup.is_some() { &self.keys.set_default } else { &None }, "startup"),
                 (&self.keys.refresh, "refresh"),
                 (&self.keys.rescan, "rescan"),
                 (&self.keys.description, "description"),
@@ -2658,7 +2739,9 @@ impl ProfilesState {
                 }
                 RowView {
                     name_cell: if row.display_name != row.name { format!("{} ({})", row.display_name, row.name) } else { row.name.clone() },
-                    label: explanation.label.into(),
+                    label: if self.startup_profile() == Some(&row.name) {
+                        format!("{} startup", explanation.label)
+                    } else { explanation.label.into() },
                     tone: if matches!(row.state, ServeState::Served | ServeState::Starting) { RowTone::Muted } else { RowTone::Warning },
                     model_cell: row.model.as_ref().map_or_else(|| if self.loaded && self.model_unread(row) { "…".into() } else { "-".into() }, |model| row.provider.as_ref().map_or_else(|| model.clone(), |provider| format!("{model} · {provider}"))),
                     next_step: explanation.next_step,
@@ -2674,6 +2757,73 @@ impl ProfilesState {
                 Confirm::Rescan => "Ask the gateway to rescan profiles now? It starts serving new profiles and retries parked ones, including their messaging bots. Press y to confirm, any other key to cancel.".into(),
                 Confirm::Connect(name) => format!("Start a new session on profile {name} in this folder? Talaria then works on that profile; the current session keeps running in Hermes and /resume returns to it. Press y to confirm, any other key to cancel."),
             }),
+        }
+    }
+}
+
+#[cfg(test)]
+mod startup_profile_tests {
+    use super::*;
+
+    #[test]
+    fn profiles_set_default_action_toggles_host_default_profile_and_updates_badge() {
+        for remote in [false, true] {
+            let mut state = ProfilesState::new("default");
+            state.set_remote_gateway(remote);
+            state.set_startup_profiles(None, remote.then(|| "global".into()));
+            state.open = true;
+            state.loaded = true;
+            state.gateway = GatewayView {
+                served: vec!["engineer".into(), "global".into()],
+                parked: vec![("stopped".into(), "offline".into())],
+            };
+            state.rows = join_roster(None, &state.gateway, None, &[], 0);
+            state.selected = Some("engineer".into());
+            let press = |state: &mut ProfilesState| {
+                state.update(ProfilesInput::Key(KeyAction::SetDefault), 1)
+            };
+            let set = ProfilesEffect::SetDefaultProfile {
+                profile: Some("engineer".into()),
+            };
+            assert!(press(&mut state).contains(&set));
+            assert!(!press(&mut state).contains(&set));
+            let _ = state.update(
+                ProfilesInput::DefaultProfileSaved(Err("read only".into())),
+                2,
+            );
+            assert!(state.view().notice.unwrap().contains("read only"));
+            let badge = |state: &ProfilesState| {
+                let view = state.view();
+                let Panel::Detail(detail) = view.panel else {
+                    panic!("no detail")
+                };
+                let row = &view.rows[view.selected.unwrap()];
+                assert_eq!(
+                    row.label.contains("startup"),
+                    detail.title.contains("startup")
+                );
+                row.label.contains("startup")
+            };
+            assert!(!badge(&state));
+            assert!(press(&mut state).contains(&set));
+            let _ = state.update(
+                ProfilesInput::DefaultProfileSaved(Ok(Some("engineer".into()))),
+                3,
+            );
+            assert!(badge(&state));
+            assert!(
+                press(&mut state).contains(&ProfilesEffect::SetDefaultProfile { profile: None })
+            );
+            let _ = state.update(ProfilesInput::DefaultProfileSaved(Ok(None)), 4);
+            assert!(!badge(&state));
+            state.selected = Some("global".into());
+            assert_eq!(badge(&state), remote);
+            state.selected = Some("stopped".into());
+            assert!(
+                !press(&mut state)
+                    .iter()
+                    .any(|effect| matches!(effect, ProfilesEffect::SetDefaultProfile { .. }))
+            );
         }
     }
 }

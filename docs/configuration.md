@@ -207,6 +207,7 @@ profiles_description = ["e"]
 profiles_soul = ["s"]
 profiles_models = ["m"]
 profiles_connect = ["c"]
+profiles_set_default = ["D"]
 profiles_back = ["esc"]
 model_roles_section_main = ["1"]
 model_roles_section_fallbacks = ["2"]
@@ -428,6 +429,7 @@ snapshots = true
 # binary = "~/.local/bin/hermes"
 # home = "~/.hermes"
 # default_remote = "work"
+# default_profile = "fixture"
 
 [terminal]
 paste_burst = "auto"
@@ -1270,8 +1272,20 @@ reports the run's own status.
 | `binary` | string | not set | absolute path, `~/path`, or bare program name | `~/.local/bin/hermes` |
 | `home` | string | not set | absolute path, `~`, or `~/path` | `~/.hermes` |
 | `default_remote` | string | not set | remote name from `remotes.toml` (1–32 lowercase letters, digits, or hyphens starting with a letter or digit) | `work` |
+| `default_profile` | string | not set | Startup profile on local and remote gateways. Use 1–64 lowercase letters, digits, hyphens or underscores, starting with a letter or digit. | `fixture` |
 
-`[hermes]` is read only from user-level `~/.talaria/config.toml`; repository-local files are ignored. Command-line flags and `HERMES_HOME` take precedence over `[hermes]`, which takes precedence over `PATH` and `~/.hermes`. When `default_remote` is set, bare `talaria` and `talaria doctor` target that remote unless `--remote`, `--profile`, or `HERMES_HOME` overrides it; local-only commands (`-p`, `--bg`, `--worktree`, and `talaria workflow`) exit 2 naming `default_remote` unless an explicit local override is passed. Run `talaria setup` to update `[hermes]` safely, or `talaria setup --check` to verify the active target read-only. `talaria setup` coordinates concurrent Talaria writes through `config.lock` and checks for intervening edits before renaming, but an external editor that writes `~/.talaria/config.toml` without holding `config.lock` immediately before the atomic rename can still have its concurrent save overwritten.
+Talaria reads `[hermes]` only from `~/.talaria/config.toml`. The configured binary and home take precedence over `PATH` and `~/.hermes`. A launch uses `default_remote` unless you pass `--remote <name>`, pass `--local`, or set `HERMES_HOME`. An explicit `--remote` wins over the environment and conflicts with `--local`. For local print, background and worktree launches with a saved remote, use `--local` or set `HERMES_HOME`.
+
+Talaria chooses the profile after the gateway. The first match wins.
+
+1. `--profile <name>` for this launch, including `--profile default`.
+2. The selected remote's `default_profile` in [remotes.toml](remote-gateways.md).
+3. The global `[hermes] default_profile`.
+4. The Hermes profile `default`.
+
+In `/profiles`, select a served profile and press `D` (Shift+D) to save it for startup. On a local gateway this changes the global setting. On a remote it changes just that remote's override. Press `D` again on the saved row to clear the setting and inherit the next choice. The startup badge marks the saved choice. Press `c` to start a session without saving a preference. Talaria ignores malformed names with a warning. If the gateway no longer serves your saved choice, pass `--profile default` and choose another profile.
+
+Run `talaria setup` to update `[hermes]` safely, or `talaria setup --check` to verify the active target without making changes. Talaria coordinates its writes through `config.lock` and checks for intervening edits before renaming. A simultaneous save from an external editor that ignores the lock can still be overwritten immediately before the rename.
 
 ### `terminal`
 

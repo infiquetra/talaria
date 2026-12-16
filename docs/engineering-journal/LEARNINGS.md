@@ -21,6 +21,24 @@ already reverses all three rows, so it keeps the configured border.
 **Generalizable rule.** Check focus cues and text contrast on the final terminal
 cells at each supported colour depth.
 
+## 2026-12-16 — A profile switch needs the current gateway
+
+**Evidence.** The [switch regression test](../../crates/talaria-app/src/switch.rs)
+uses an empty remote sign-in store. Both starting a session and resuming one
+on another profile now return the remote login instruction and leave the
+original session attached. The [picker test](../../crates/talaria-app/src/app.rs)
+distinguishes the profiles the connected gateway serves from other profiles
+on the same machine.
+
+**Mechanism.** The application makes a working copy of session state before
+opening another profile. A remote flag alone left that copy with only a local
+Hermes home to dial. The copy now retains the gateway configuration and a
+handle to its token store. The picker reads the same gateway's status because
+the roster alone includes profiles served by other gateways.
+
+**Generalizable rule.** Carry the active connection settings through every
+operation that opens a replacement session, including the discovery step.
+
 ## 2026-12-16 — A shortened Write diff can hide an overwrite
 
 **Evidence.** The [Write preview tests](../../crates/talaria-tui/tests/integration/tool_cells.rs)

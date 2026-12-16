@@ -24,6 +24,18 @@ impl std::fmt::Display for NameError {
     }
 }
 
+/// Check a stored profile slug exactly as supplied. Existing profiles can have
+/// reserved names such as `default`; whitespace and uppercase are invalid.
+#[must_use]
+pub fn is_profile_slug(name: &str) -> bool {
+    let alphanumeric = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit();
+    name.len() <= 64
+        && name.bytes().next().is_some_and(alphanumeric)
+        && name
+            .bytes()
+            .all(|b| alphanumeric(b) || matches!(b, b'-' | b'_'))
+}
+
 /// Validate a typed name against the known names. Returns the normalised name.
 /// Nothing is sent. Issue #253.
 pub fn validate_new_name(input: &str, known: &[String]) -> Result<String, NameError> {
@@ -31,15 +43,7 @@ pub fn validate_new_name(input: &str, known: &[String]) -> Result<String, NameEr
     if name.is_empty() {
         return Err(NameError::Empty);
     }
-    if name.len() > 64
-        || !name
-            .bytes()
-            .next()
-            .is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
-        || !name
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
-    {
+    if !is_profile_slug(&name) {
         return Err(NameError::BadShape);
     }
     if ["hermes", "default", "test", "tmp", "root", "sudo"].contains(&name.as_str()) {

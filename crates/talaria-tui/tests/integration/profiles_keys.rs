@@ -39,6 +39,7 @@ fn key_of(text: &str) -> Key {
         "ctrl+g" => press(KeyCode::Char('g'), true, false),
         "R" => press(KeyCode::Char('R'), false, true),
         "N" => press(KeyCode::Char('N'), false, true),
+        "D" => press(KeyCode::Char('D'), false, true),
         single => {
             let mut chars = single.chars();
             match (chars.next(), chars.next()) {
@@ -75,6 +76,7 @@ fn keys_and_rebinding() {
         ("s", Action::ProfilesSoul),
         ("m", Action::ProfilesModels),
         ("c", Action::ProfilesConnect),
+        ("D", Action::ProfilesSetDefault),
         ("esc", Action::ProfilesBack),
     ] {
         assert_eq!(resolve(&map, text), Some(action), "{text}");
@@ -105,6 +107,14 @@ fn keys_and_rebinding() {
 
     // The new keys reach the state machine, and stay text while a field has focus.
     let map = KeyMap::defaults();
+    assert_eq!(
+        key_action(&map, &key_of("D"), false),
+        Some(KeyAction::SetDefault)
+    );
+    assert_eq!(
+        key_action(&map, &key_of("D"), true),
+        Some(KeyAction::Char('D'))
+    );
     assert_eq!(
         key_action(&map, &key_of("m"), false),
         Some(KeyAction::Models)

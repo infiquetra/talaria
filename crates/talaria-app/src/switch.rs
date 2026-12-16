@@ -111,17 +111,20 @@ pub async fn switch_foreground(app: &mut AppState, target: RowKey) -> SwitchOutc
     };
     let mut other = launch;
     other.profile = target.profile.clone();
-    let connection = match ConnectionService::open(&other, &app.hermes_home, None).await {
-        Ok(connection) => connection,
-        Err(_) => {
-            return SwitchOutcome::Failed {
-                text: format!(
-                    "Could not open \"{}\": Talaria could not reach Hermes for the profile {}. Still in the old session.",
-                    target.session_id, target.profile
-                ),
-            };
-        }
-    };
+    let connection =
+        match ConnectionService::open_profile(&other, &app.hermes_home, &app.host_target).await {
+            Ok(connection) => connection,
+            Err(error) => {
+                let reason = dial_failure(&error);
+                app.switch_reason = Some(reason.clone());
+                return SwitchOutcome::Failed {
+                    text: format!(
+                        "Could not open \"{}\" on profile {}: {reason}. Still in the old session.",
+                        target.session_id, target.profile
+                    ),
+                };
+            }
+        };
     let OpenConnection {
         link,
         inbound,
@@ -157,6 +160,14 @@ pub async fn switch_foreground(app: &mut AppState, target: RowKey) -> SwitchOutc
     app.switched_profile_id = Some(describe.profile_id.clone());
     forward_events(app, inbound);
     SwitchOutcome::Switched { notice }
+}
+
+fn dial_failure(error: &crate::failure::LaunchFailure) -> String {
+    format!(
+        "{} Next step: {}",
+        error.what,
+        error.next_step.trim_end_matches('.')
+    )
 }
 
 /// A branch the gateway refused: the old session stays in front.
@@ -196,9 +207,11 @@ pub async fn start_in_profile(
     };
     let mut other = launch;
     other.profile = profile.clone();
-    let Ok(connection) = ConnectionService::open(&other, &app.hermes_home, None).await else {
-        return failed("Talaria could not reach Hermes for that profile");
-    };
+    let connection =
+        match ConnectionService::open_profile(&other, &app.hermes_home, &app.host_target).await {
+            Ok(connection) => connection,
+            Err(error) => return failed(&dial_failure(&error)),
+        };
     let OpenConnection {
         link,
         inbound,
@@ -498,7 +511,72 @@ pub(crate) async fn stop_voice(app: &mut AppState, service: &SessionService, ses
 
 #[cfg(test)]
 mod tests {
-    use super::BranchOutcome;
+    use super::*;
+    use crate::connection::HostTarget;
+    use crate::launch::{Launch, StartMode};
+    use hermes_client::remote::{RemoteConfig, RemoteName, TokenStore};
+
+    #[tokio::test]
+    async fn remote_session_profile_switch_dials_active_remote_gateway_not_local_hermes() {
+        let home = tempfile::tempdir().unwrap();
+        let name = RemoteName::parse("work").unwrap();
+        let mut app = AppState::new("profile-switch");
+        app.profile = "default".into();
+        app.hermes_home = home.path().to_owned();
+        app.launch = Some(Launch {
+            mode: StartMode::New,
+            profile: app.profile.clone(),
+            folder: home.path().to_owned(),
+            model: None,
+            provider: None,
+            effort: None,
+            record: None,
+            bench_replay: None,
+            no_ensure: true,
+        });
+        let snapshot =
+            serde_json::from_str(include_str!("../tests/data/running_turn.json")).unwrap();
+        let old = OpenedSession::from_snapshot(snapshot);
+        app.opened = Some(old.clone());
+        app.service = Some(SessionService::new("profile-switch"));
+        // An empty store makes the real remote dial fail before any network request.
+        let relay = hermes_client::audio_api::AudioRelay::Remote {
+            config: RemoteConfig {
+                name: name.clone(),
+                base_url: "https://work.example.org".parse().unwrap(),
+                provider: None,
+            },
+            store: TokenStore::new(home.path(), name),
+        };
+        app.set_host_target(
+            HostTarget::from_launch(true, Some(relay)),
+            Some("work.example.org".into()),
+            None,
+        );
+        for resume in [false, true] {
+            let mut copy = app.working_copy();
+            let outcome = if resume {
+                switch_foreground(
+                    &mut copy,
+                    RowKey {
+                        profile: "other".into(),
+                        session_id: "other-session".into(),
+                    },
+                )
+                .await
+            } else {
+                start_in_profile(&mut copy, "other".into(), None).await
+            };
+            let SwitchOutcome::Failed { text } = outcome else {
+                panic!("expected a sign-in failure, got {outcome:?}");
+            };
+            assert!(text.contains("not signed in to work"), "{text}");
+            assert!(text.contains("talaria remote login work"), "{text}");
+            assert_eq!(copy.profile, "default");
+            assert_eq!(copy.opened.unwrap().session_id, old.session_id);
+            assert_eq!(copy.service.unwrap().launch_id(), "profile-switch");
+        }
+    }
 
     #[test]
     fn branch_block_reports_the_count_and_only_explicit_names() {

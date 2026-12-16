@@ -1149,6 +1149,7 @@ impl Composer {
             | Action::ProfilesSoul
             | Action::ProfilesModels
             | Action::ProfilesConnect
+            | Action::ProfilesSetDefault
             | Action::ProfilesBack
             | Action::ProvidersNextTab
             | Action::ProvidersPrevTab
