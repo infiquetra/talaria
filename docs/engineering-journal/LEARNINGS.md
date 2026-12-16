@@ -18,6 +18,22 @@ Changes to warning visibility also invalidate the workspace's cached cells.
 **Generalizable rule.** Deduplicate a warning only when its source and its visible
 replacement are both known.
 
+## 2026-12-16 — A completed tool can report failure only in its result
+
+**Evidence.** The [tool cell tests](../../crates/talaria-tui/tests/integration/tool_cells.rs)
+reproduce an exit code of 101 with a compiler diagnostic, a code execution error,
+a missing file and a rejected patch. All four cells have a recorded status of
+`Succeeded`. Compact mode previously hid the compiler diagnostic and off mode
+removed the missing-file receipt.
+
+**Mechanism.** Hermes can send `tool.complete` without `is_error`. The
+[conversation renderer](../../crates/talaria-core/src/session/tool_view.rs)
+checks the structured result before choosing a preview, counting successes
+or joining reads into an Explored row. The recorded cell stays unchanged.
+
+**Generalizable rule.** Check the result for failure before any step that can
+hide a call, including grouping.
+
 ## 2026-12-16 — Skill previews must account for every declaration
 
 **Evidence.** The [parser test](../../crates/talaria-core/src/capabilities/text.rs)

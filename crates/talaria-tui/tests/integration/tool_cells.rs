@@ -126,6 +126,65 @@ mod verbosity {
     }
 
     #[test]
+    fn nonzero_shell_and_code_exits_keep_the_error_preview_without_an_error_flag() {
+        for (name, code, message) in [
+            ("terminal", 101, "error[E0425]: cannot find value"),
+            ("execute_code", 3, "ValueError: invalid field"),
+        ] {
+            let mut tool = call(1, name);
+            tool.result = Some(json!({"exit_code":code,"output":message}).to_string());
+            for mode in [Compact, Quiet, Off, Full] {
+                let text =
+                    render(mode, ApprovalDisplay::On, &[Cell::Tool(tool.clone())]).join("\n");
+                assert!(text.contains(message), "{name} {mode:?}: {text}");
+                assert!(
+                    text.contains(&format!("exit {code}")),
+                    "{name} {mode:?}: {text}"
+                );
+                assert!(!text.contains("succeeded"), "{name} {mode:?}: {text}");
+            }
+        }
+    }
+
+    #[test]
+    fn result_errors_break_read_runs_and_are_never_counted_or_hidden() {
+        for (name, body, message) in [
+            (
+                "read_file",
+                json!({"error":"File not found: /tmp/missing.txt"}),
+                "File not found: /tmp/missing.txt",
+            ),
+            (
+                "patch",
+                json!({"success":false,"error":"Could not find the old string"}),
+                "Could not find the old string",
+            ),
+        ] {
+            let mut tool = call(2, name);
+            tool.result = Some(body.to_string());
+            let cells = [
+                Cell::Tool(call(1, "read_file")),
+                Cell::Tool(tool),
+                Cell::Tool(call(3, "read_file")),
+            ];
+            for mode in [Off, Quiet, Compact, Full] {
+                let text = render(mode, ApprovalDisplay::On, &cells).join("\n");
+                assert!(
+                    text.contains(message) && text.contains('✗'),
+                    "{name} {mode:?}: {text}"
+                );
+                assert!(!text.contains("Explored"), "{name} {mode:?}: {text}");
+                if mode == Quiet {
+                    assert_eq!(text.matches("1 tool succeeded").count(), 2, "{text}");
+                }
+                if mode == Off {
+                    assert!(!text.contains("succeeded"), "{text}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn verbosity_keeps_failures_rules_running_calls_and_questions_between_counts() {
         let mut failed = call(2, "terminal");
         failed.status = ToolStatus::Failed;
@@ -1428,6 +1487,7 @@ fn rows_fit_every_width() {
             // succeeded copy of the same cell.
             let mut succeeded = tool.clone();
             succeeded.status = ToolStatus::Succeeded;
+            succeeded.result = Some(json!({"output":"审","exit_code":0,"error":null}).to_string());
             let succeeded_lines = tool_lines(&succeeded, &options(width));
             assert!(
                 rows(&succeeded_lines)

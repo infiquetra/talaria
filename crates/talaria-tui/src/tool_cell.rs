@@ -1131,17 +1131,16 @@ fn compact_body(
         push_questions(&mut out, &view.questions, ctx);
         return out;
     }
-    if view.quiet
-        || (verbosity != ToolVerbosity::Full
-            && is_shell(cell)
-            && matches!(view.outcome, OutcomeView::Succeeded { .. }))
-    {
+    if view.quiet {
         return out;
     }
     let theme = ctx.theme;
     let shell = is_shell(cell);
     match &view.outcome {
         OutcomeView::Running => {}
+        // The inline receipt has already checked the result for failures,
+        // including completions that carried no error flag.
+        OutcomeView::Succeeded { .. } if shell && verbosity != ToolVerbosity::Full => {}
         OutcomeView::Succeeded { .. } | OutcomeView::Unfinished | OutcomeView::Unknown => {
             if view.diff.is_some() {
                 push_diff(&mut out, view, options, ctx, true);

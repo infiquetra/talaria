@@ -1,7 +1,7 @@
 //! A pure view of one tool cell. Issue 221. The cell is not changed.
 //!
-//! Hermes's verdict (`is_error`, already in the cell's status) decides success; the view never
-//! judges a result again. It only words what the cell holds.
+//! The transcript preserves the recorded status. Conversation receipts also check the
+//! result body because Hermes can omit `is_error` on a failed completion.
 
 use serde_json::{Map, Value};
 use std::path::{Component, Path};
@@ -375,6 +375,49 @@ fn parse_result(result: &str) -> Parsed {
     }
 }
 
+fn nonempty(value: &Value) -> bool {
+    match value {
+        Value::Null => false,
+        Value::Bool(flag) => *flag,
+        Value::Number(n) => n.as_f64() != Some(0.0),
+        Value::String(text) => !text.trim().is_empty(),
+        Value::Array(items) => !items.is_empty(),
+        Value::Object(fields) => !fields.is_empty(),
+    }
+}
+
+/// Only the top-level error describes this call. A batch also fails when
+/// every item has an error. Nested errors in successful content are data.
+fn result_error(map: &Map<String, Value>) -> Option<&Value> {
+    if let Some(error) = map.get("error").filter(|value| nonempty(value)) {
+        return Some(error);
+    }
+    let items = map.get("results")?.as_array()?;
+    let (first, rest) = items.split_first()?;
+    let error = first.get("error").filter(|value| nonempty(value))?;
+    rest.iter()
+        .all(|item| item.get("error").is_some_and(nonempty))
+        .then_some(error)
+}
+
+/// Keep the grouping decision and the conversation's failure preview in sync.
+fn result_failed(map: &Map<String, Value>) -> bool {
+    map.get("exit_code")
+        .and_then(Value::as_i64)
+        .is_some_and(|code| code != 0)
+        || map
+            .get("status")
+            .and_then(Value::as_str)
+            .is_some_and(|status| {
+                ["blocked", "error", "failed"]
+                    .iter()
+                    .any(|s| status.eq_ignore_ascii_case(s))
+            })
+        || map.get("success") == Some(&Value::Bool(false))
+        || map.get("user_summary").is_some_and(nonempty)
+        || result_error(map).is_some()
+}
+
 fn failed_outcome(parsed: &Parsed) -> OutcomeView {
     let text = if parsed.decoded {
         None
@@ -382,9 +425,15 @@ fn failed_outcome(parsed: &Parsed) -> OutcomeView {
         Some(raw.clone())
     } else {
         parsed.object.as_ref().and_then(|map| {
-            FAILURE_KEYS.iter().find_map(|key| {
-                map.get(*key)
-                    .and_then(Value::as_str)
+            FAILURE_KEYS.iter().find_map(|&key| {
+                let value = if key == "error" {
+                    result_error(map)?
+                } else {
+                    map.get(key)?
+                };
+                value
+                    .as_str()
+                    .or_else(|| value.get("message")?.as_str())
                     .filter(|text| !text.trim().is_empty())
                     .map(str::to_owned)
             })
@@ -613,7 +662,8 @@ fn result_fact(cell: &ToolCell, parsed: &Parsed, output: &OutputView) -> Option<
 /// subjects from [`tool_view`], even for rows restored without a known folder.
 #[must_use]
 pub fn tool_receipt(cell: &ToolCell, home: Option<&Path>) -> ToolView {
-    inline_receipt(cell, home, false)
+    let parsed = cell.result.as_deref().map(parse_result);
+    receipt_from_result(cell, home, parsed.as_ref())
 }
 
 /// Which successful receipts may be replaced by a count. Keep the decision independent
@@ -642,24 +692,12 @@ pub fn tool_trace(cell: &ToolCell) -> ToolTrace {
     if cell.status != ToolStatus::Succeeded || cell.name == "clarify" {
         return ToolTrace::Protected;
     }
-    // Some gateways report a blocked call as a successful completion. Keep its
-    // explanation, and reserve every wire approval for the ordinary receipt.
     let result = cell
         .result
         .as_deref()
         .and_then(|text| serde_json::from_str::<Value>(text).ok());
     let object = result.as_ref().and_then(Value::as_object);
-    if object.is_some_and(|map| {
-        map.contains_key("approval")
-            || matches!(
-                map.get("status").and_then(Value::as_str),
-                Some("blocked" | "error")
-            )
-            || map
-                .get("exit_code")
-                .and_then(Value::as_i64)
-                .is_some_and(|code| code != 0)
-    }) {
+    if object.is_some_and(|map| map.contains_key("approval") || result_failed(map)) {
         return ToolTrace::Protected;
     }
     if session_origin(cell, object) {
@@ -683,12 +721,25 @@ pub fn inline_receipt(
     session_warning_visible: bool,
 ) -> ToolView {
     let parsed = cell.result.as_deref().map(parse_result);
-    let mut view = view_from_result(cell, parsed.as_ref());
+    let mut view = receipt_from_result(cell, home, parsed.as_ref());
+    // A refusal already has its human-facing sentence. Keep that instead of
+    // replacing it with the internal reason or process output.
+    if let Some(parsed) = &parsed
+        && matches!(view.outcome, OutcomeView::Succeeded { .. })
+        && parsed.object.as_ref().is_some_and(result_failed)
+    {
+        view.outcome = failed_outcome(parsed);
+    }
     if session_warning_visible
         && session_origin(cell, parsed.as_ref().and_then(|p| p.object.as_ref()))
     {
         view.provenance = None;
     }
+    view
+}
+
+fn receipt_from_result(cell: &ToolCell, home: Option<&Path>, parsed: Option<&Parsed>) -> ToolView {
+    let mut view = view_from_result(cell, parsed);
     if FILE_TOOLS.contains(&cell.name.as_str()) && view.subject.is_some() {
         // Start from the argument. The ordinary subject may have lost its middle already.
         if let Some(path) = cell
@@ -700,7 +751,7 @@ pub fn inline_receipt(
             view.subject = Some(receipt_path(&path, cell.folder.as_deref(), home));
         }
     }
-    if let Some(parsed) = parsed.as_ref()
+    if let Some(parsed) = parsed
         && matches!(cell.status, ToolStatus::Succeeded | ToolStatus::Failed)
     {
         if let Some(headline) = refusal(parsed) {
@@ -867,13 +918,13 @@ fn read_only(cell: &ToolCell) -> bool {
 /// with no outcome, and every other tool keep their own receipt.
 #[must_use]
 pub fn folds(cell: &ToolCell) -> bool {
-    cell.status == ToolStatus::Succeeded && read_only(cell)
+    read_only(cell) && tool_trace(cell) == ToolTrace::Routine
 }
 
 /// Whether a call can still join a run: it [`folds`], or it is a listed call still running.
 #[must_use]
 pub fn may_fold(cell: &ToolCell) -> bool {
-    matches!(cell.status, ToolStatus::Succeeded | ToolStatus::Running) && read_only(cell)
+    (cell.status == ToolStatus::Running && read_only(cell)) || folds(cell)
 }
 
 /// Every run of two or more consecutive cells among `cells` that [`folds`], in order, as
@@ -1116,12 +1167,11 @@ mod inline_tests {
     use super::*;
     use crate::session::{ApprovalsOffSource, CellId};
 
-    #[test]
-    fn only_a_session_origin_without_wire_approval_can_share_the_status_warning() {
-        let mut cell = ToolCell {
+    fn completed(name: &str) -> ToolCell {
+        ToolCell {
             id: CellId::new(1),
             tool_id: "test".into(),
-            name: "terminal".into(),
+            name: name.into(),
             context: None,
             args: None,
             labels: vec![],
@@ -1133,7 +1183,45 @@ mod inline_tests {
             duration_s: None,
             folder: None,
             approval_origin: None,
-        };
+        }
+    }
+
+    #[test]
+    fn result_failures_cannot_join_finished_or_pending_read_runs() {
+        use serde_json::json;
+        let mut cell = completed("read_file");
+        for body in [
+            json!({"exit_code":101}),
+            json!({"status":"blocked"}),
+            json!({"status":"error"}),
+            json!({"status":"failed"}),
+            json!({"success":false}),
+            json!({"error":"missing"}),
+            json!({"error":{"message":"not allowed"}}),
+            json!({"user_summary":"Access denied"}),
+            json!({"results":[{"error":"missing"},{"error":"not allowed"}]}),
+        ] {
+            cell.result = Some(body.to_string());
+            assert_eq!(tool_trace(&cell), ToolTrace::Protected, "{body}");
+            assert!(!folds(&cell) && !may_fold(&cell), "{body}");
+        }
+        for body in [
+            json!({"exit_code":0,"error":null,"success":true}),
+            json!({"exit_code":true,"error":""}),
+            json!({"error":false,"user_summary":null}),
+            json!({"error":{},"result":{"error":"example"}}),
+            json!({"results":[{"error":"missing"},{"content":"ok"}]}),
+            json!({"results":[],"status":"timeout"}),
+        ] {
+            cell.result = Some(body.to_string());
+            assert_eq!(tool_trace(&cell), ToolTrace::Routine, "{body}");
+            assert!(folds(&cell) && may_fold(&cell), "{body}");
+        }
+    }
+
+    #[test]
+    fn only_a_session_origin_without_wire_approval_can_share_the_status_warning() {
+        let mut cell = completed("terminal");
         assert_eq!(tool_trace(&cell), ToolTrace::Routine);
         for source in [
             ApprovalsOffSource::Profile,
