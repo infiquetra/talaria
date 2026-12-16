@@ -147,27 +147,45 @@ mod verbosity {
     }
 
     #[test]
+    fn plain_text_terminal_timeout_keeps_its_error_preview() {
+        let message = "Error executing tool terminal: timed out after 300.0s";
+        let mut tool = call(1, "terminal");
+        tool.result = Some(message.into());
+        let cells = [Cell::Tool(tool)];
+        for mode in [Compact, Quiet, Off, Full] {
+            let text = render(mode, ApprovalDisplay::On, &cells).join("\n");
+            assert!(
+                text.contains(message) && text.contains('✗'),
+                "{mode:?}: {text}"
+            );
+            assert!(!text.contains("succeeded"), "{mode:?}: {text}");
+        }
+    }
+
+    #[test]
     fn result_errors_break_read_runs_and_are_never_counted_or_hidden() {
+        let timeout = "Error executing tool 'read_file': timed out after 420.0s";
         for (name, body, message) in [
+            ("read_file", timeout.to_owned(), timeout),
             (
                 "read_file",
-                json!({"error":"File not found: /tmp/missing.txt"}),
+                json!({"error":"File not found: /tmp/missing.txt"}).to_string(),
                 "File not found: /tmp/missing.txt",
             ),
             (
                 "patch",
-                json!({"success":false,"error":"Could not find the old string"}),
+                json!({"success":false,"error":"Could not find the old string"}).to_string(),
                 "Could not find the old string",
             ),
         ] {
             let mut tool = call(2, name);
-            tool.result = Some(body.to_string());
+            tool.result = Some(body);
             let cells = [
                 Cell::Tool(call(1, "read_file")),
                 Cell::Tool(tool),
                 Cell::Tool(call(3, "read_file")),
             ];
-            for mode in [Off, Quiet, Compact, Full] {
+            for mode in [Compact, Quiet, Off, Full] {
                 let text = render(mode, ApprovalDisplay::On, &cells).join("\n");
                 assert!(
                     text.contains(message) && text.contains('✗'),

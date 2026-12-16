@@ -22,14 +22,17 @@ replacement are both known.
 
 **Evidence.** The [tool cell tests](../../crates/talaria-tui/tests/integration/tool_cells.rs)
 reproduce an exit code of 101 with a compiler diagnostic, a code execution error,
-a missing file and a rejected patch. All four cells have a recorded status of
-`Succeeded`. Compact mode previously hid the compiler diagnostic and off mode
-removed the missing-file receipt.
+a missing file, a rejected patch and plain-text read and shell timeouts. Each
+cell has a recorded status of `Succeeded`. Compact mode previously hid the
+compiler diagnostic and grouped a timed-out read with two successful reads.
 
 **Mechanism.** Hermes can send `tool.complete` without `is_error`. The
 [conversation renderer](../../crates/talaria-core/src/session/tool_view.rs)
 checks the structured result before choosing a preview, counting successes
-or joining reads into an Explored row. The recorded cell stays unchanged.
+or joining reads into an Explored row. Executor timeouts can arrive as plain
+text even for shell calls. Only results without a top-level object use text
+markers, so successful output can still quote an error. The recorded cell
+stays unchanged.
 
 **Generalizable rule.** Check the result for failure before any step that can
 hide a call, including grouping.

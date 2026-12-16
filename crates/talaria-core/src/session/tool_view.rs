@@ -400,8 +400,50 @@ fn result_error(map: &Map<String, Value>) -> Option<&Value> {
         .then_some(error)
 }
 
+fn empty_marker_value(rest: &str) -> bool {
+    let Some(value) = rest.trim_start().strip_prefix(':') else {
+        return false;
+    };
+    let value = value.trim_start();
+    for token in ["null", "false", "0", "\"\"", "[]", "{}"] {
+        if let Some((prefix, tail)) = value.split_at_checked(token.len())
+            && prefix.eq_ignore_ascii_case(token)
+        {
+            let tail = tail.trim_start();
+            return tail.is_empty() || tail.starts_with([',', '}', ']']);
+        }
+    }
+    false
+}
+
+/// Hermes can return plain text for executor errors, even for a shell call.
+fn has_failure_marker(text: &str) -> bool {
+    if text.trim_start().starts_with("Error") {
+        return true;
+    }
+    // Hermes allows a marker to start in the first 500 characters and reads
+    // ahead to 600 so an empty value across the boundary still counts as empty.
+    let head = text
+        .char_indices()
+        .nth(600)
+        .map_or(text, |(end, _)| &text[..end]);
+    for (i, ch) in head.char_indices().take(500) {
+        if ch == '"'
+            && let Some((key, rest)) = head[i + 1..].split_once('"')
+            && (key.eq_ignore_ascii_case("error") || key.eq_ignore_ascii_case("failed"))
+            && !empty_marker_value(rest)
+        {
+            return true;
+        }
+    }
+    false
+}
+
 /// Keep the grouping decision and the conversation's failure preview in sync.
-fn result_failed(map: &Map<String, Value>) -> bool {
+fn result_failed(object: Option<&Map<String, Value>>, raw: Option<&str>) -> bool {
+    let Some(map) = object else {
+        return raw.is_some_and(has_failure_marker);
+    };
     map.get("exit_code")
         .and_then(Value::as_i64)
         .is_some_and(|code| code != 0)
@@ -697,7 +739,9 @@ pub fn tool_trace(cell: &ToolCell) -> ToolTrace {
         .as_deref()
         .and_then(|text| serde_json::from_str::<Value>(text).ok());
     let object = result.as_ref().and_then(Value::as_object);
-    if object.is_some_and(|map| map.contains_key("approval") || result_failed(map)) {
+    if object.is_some_and(|map| map.contains_key("approval"))
+        || result_failed(object, cell.result.as_deref())
+    {
         return ToolTrace::Protected;
     }
     if session_origin(cell, object) {
@@ -726,7 +770,7 @@ pub fn inline_receipt(
     // replacing it with the internal reason or process output.
     if let Some(parsed) = &parsed
         && matches!(view.outcome, OutcomeView::Succeeded { .. })
-        && parsed.object.as_ref().is_some_and(result_failed)
+        && result_failed(parsed.object.as_ref(), parsed.raw.as_deref())
     {
         view.outcome = failed_outcome(parsed);
     }
@@ -1216,6 +1260,44 @@ mod inline_tests {
             cell.result = Some(body.to_string());
             assert_eq!(tool_trace(&cell), ToolTrace::Routine, "{body}");
             assert!(folds(&cell) && may_fold(&cell), "{body}");
+        }
+    }
+
+    #[test]
+    fn plain_text_errors_cannot_join_read_runs_but_successful_output_can() {
+        let mut cell = completed("read_file");
+        cell.result = Some(" \n  Error executing tool 'read_file': timed out".into());
+        assert_eq!(tool_trace(&cell), ToolTrace::Protected);
+        assert!(!folds(&cell) && !may_fold(&cell));
+        for body in [
+            "Example: Error executing tool",
+            r#"{"output":"Error executing tool","exit_code":0}"#,
+            r#"{"truncated":true,"output":"Error executing tool"}"#,
+        ] {
+            cell.result = Some(body.into());
+            assert_eq!(tool_trace(&cell), ToolTrace::Routine, "{body}");
+            assert!(
+                matches!(
+                    inline_receipt(&cell, None, false).outcome,
+                    OutcomeView::Succeeded { .. }
+                ),
+                "{body}"
+            );
+        }
+    }
+
+    #[test]
+    fn plain_text_markers_start_in_the_first_500_characters_and_ignore_empty_values() {
+        let mut cell = completed("read_file");
+        for (offset, suffix, trace) in [
+            (499, r#""ERROR": "denied""#, ToolTrace::Protected),
+            (500, r#""error": "denied""#, ToolTrace::Routine),
+            (499, r#""error": null}"#, ToolTrace::Routine),
+            (1, r#""error": false, "failed": 0"#, ToolTrace::Routine),
+            (1, r#""error": [], "failed": "yes""#, ToolTrace::Protected),
+        ] {
+            cell.result = Some(format!("{}{suffix}", "é".repeat(offset)));
+            assert_eq!(tool_trace(&cell), trace, "{offset} {suffix}");
         }
     }
 
