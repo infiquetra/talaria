@@ -12,7 +12,8 @@ pub mod status;
 pub mod token_store;
 pub mod ws_ticket;
 
-use serde_json::Value;
+use crate::profiles_api::{self, RegistryError};
+use serde_json::{Value, json};
 use std::fmt;
 use std::sync::Arc;
 pub use tokio_util::sync::CancellationToken;
@@ -364,6 +365,55 @@ pub(crate) async fn request_authenticated(
     body: Option<Value>,
     limits: http::Limits<'_>,
 ) -> Result<Value, RemoteError> {
+    let (status, result, _) =
+        exchange_authenticated(cfg, store, method, path, body, limits).await?;
+    if status == 200 {
+        Ok(result)
+    } else {
+        Err(RemoteError::Http(status))
+    }
+}
+
+/// Update the default profile's display name and return the gateway's confirmation.
+pub async fn patch_profile_display_name(
+    config: &RemoteConfig,
+    store: &TokenStore,
+    new_name: &str,
+) -> Result<String, RegistryError> {
+    let (status, reply, bearer) = exchange_authenticated(
+        config,
+        store,
+        "PATCH",
+        profiles_api::DEFAULT_PROFILE_PATH,
+        Some(json!({"new_name": new_name})),
+        http::Limits {
+            max_body: 1024 * 1024,
+            deadline: std::time::Duration::from_secs(15),
+            profile: None,
+        },
+    )
+    .await
+    .map_err(RegistryError::Remote)?;
+    if !(200..=299).contains(&status) {
+        return Err(profiles_api::registry_refusal(
+            status,
+            &reply,
+            Some(&bearer.0),
+        ));
+    }
+    profiles_api::require_ok(&reply)?;
+    let reply = profiles_api::parse_rename_reply(reply, "default")?;
+    Ok(reply.confirmed_display_name()?.to_owned())
+}
+
+async fn exchange_authenticated(
+    cfg: &RemoteConfig,
+    store: &TokenStore,
+    method: &str,
+    path: &str,
+    body: Option<Value>,
+    limits: http::Limits<'_>,
+) -> Result<(u16, Value, Secret), RemoteError> {
     let mut tokens = native_auth::fresh(cfg, store, None).await?;
     for attempt in 0..2 {
         let (status, result) = http::request_limited(
@@ -376,11 +426,8 @@ pub(crate) async fn request_authenticated(
             limits,
         )
         .await?;
-        if status == 200 {
-            return Ok(result);
-        }
         if status != 401 {
-            return Err(RemoteError::Http(status));
+            return Ok((status, result, tokens.access));
         }
         if attempt == 0 {
             tokens = native_auth::refresh_cached(cfg, store, &tokens, None)
@@ -402,5 +449,90 @@ impl fmt::Debug for TokenSet {
 impl fmt::Debug for WsTicket {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("<redacted>")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::profiles_api::{RegistryError, tests::serve_patch};
+    use crate::rest::RestError;
+    use serde_json::json;
+
+    const ACCESS: &str = "display-name-access-fixture";
+    const LABEL: &str = "Studio / \"β\"";
+
+    async fn display_name_reply(status: u16, reply: String) -> Result<String, RegistryError> {
+        let (origin, server) = serve_patch(
+            "/api/profiles/default",
+            ("authorization", "Bearer display-name-access-fixture"),
+            LABEL,
+            status,
+            reply,
+        )
+        .await;
+        let config = RemoteConfig {
+            name: RemoteName::parse("studio").unwrap(),
+            base_url: Url::parse(&origin).unwrap(),
+            provider: None,
+        };
+        let temp = tempfile::tempdir().unwrap();
+        let store = TokenStore::new(temp.path(), config.name.clone());
+        store
+            .save(&TokenSet::for_test(
+                ACCESS,
+                "refresh-fixture",
+                i64::MAX,
+                now(),
+            ))
+            .unwrap();
+        let result = patch_profile_display_name(&config, &store, LABEL).await;
+        server.await.unwrap();
+        result
+    }
+
+    #[tokio::test]
+    async fn profile_display_name_remote_patch_returns_confirmed_label() {
+        let reply = json!({"ok": true, "name": "default", "display_name": "Studio"});
+        assert_eq!(
+            display_name_reply(200, reply.to_string()).await.unwrap(),
+            "Studio"
+        );
+    }
+
+    #[tokio::test]
+    async fn profile_display_name_remote_refusals_redact_before_truncating() {
+        let padding = "x".repeat(295);
+        for status in [403, 404, 405] {
+            let reply = json!({"detail": format!("{padding}{ACCESS}")});
+            let error = display_name_reply(status, reply.to_string())
+                .await
+                .unwrap_err();
+            let RegistryError::Failed {
+                status: actual,
+                detail,
+            } = error
+            else {
+                panic!("expected a refusal, got {error:?}");
+            };
+            assert_eq!(actual, status);
+            assert_eq!(detail.unwrap(), format!("{padding}<reda"));
+        }
+    }
+
+    #[tokio::test]
+    async fn profile_display_name_remote_rejects_malformed_success() {
+        for reply in [
+            "not JSON".into(),
+            json!({"ok": false, "name": "default", "display_name": LABEL}).to_string(),
+            json!({"ok": true, "name": "elsewhere", "display_name": LABEL}).to_string(),
+            json!({"ok": true, "name": "default", "display_name": 1}).to_string(),
+            json!({"ok": true, "name": "default"}).to_string(),
+        ] {
+            assert!(matches!(
+                display_name_reply(200, reply).await,
+                Err(RegistryError::Rest(RestError::BadBody(_)))
+            ));
+        }
     }
 }

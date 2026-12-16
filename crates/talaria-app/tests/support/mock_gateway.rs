@@ -2479,10 +2479,11 @@ fn plan_subagent_method(
 /// The task id the mock gives every accepted side question.
 pub const SIDE_TASK_ID: &str = "btw_1a2b3c";
 
-/// The handshake, session, finite-turn, model, rollback, context and export methods the mock answers.
-pub const SESSION_METHODS: [&str; 25] = [
+/// The handshake, session, profile, finite-turn, model, rollback, context and export methods the mock answers.
+pub const SESSION_METHODS: [&str; 26] = [
     "runtime.describe",
     "client.capabilities",
+    "profiles.list",
     "session.create",
     "session.resume",
     "session.list",
@@ -3079,6 +3080,7 @@ fn client_shape(method: &str, params: &Value) -> (Vec<&'static str>, Vec<&'stati
             (keys.clone(), keys)
         }
         "client.capabilities" => (Vec::new(), vec!["desktop_local", "server_requests"]),
+        "profiles.list" => (vec!["include_sessions"], vec!["include_sessions"]),
         "commands.catalog" => (Vec::new(), vec!["profile", "session_id"]),
         "complete.slash" => (Vec::new(), vec!["profile", "session_id", "text"]),
         "slash.exec" => (
@@ -3211,6 +3213,9 @@ fn check_params(method: &str, params: &Value) -> Vec<String> {
         }
     }
     let (required, allowed) = client_shape(method, params);
+    if method == "profiles.list" && params["include_sessions"] != false {
+        fields.insert("include_sessions".to_owned());
+    }
     if method == "prompt.submit"
         && object
             .get("finite")
@@ -4188,6 +4193,7 @@ fn plan_session_method(
         "session.create" => handle_create(state, params),
         "session.resume" => handle_resume(state, params),
         "session.list" => handle_list(state, params),
+        "profiles.list" => Ok(json!({"profiles": [{"name": state.sess.connection_profile}]})),
         "session.detach" => Ok(handle_detach(state, params)),
         "session.context_breakdown" => handle_context_breakdown(params),
         "session.stats" => handle_session_stats(params),
