@@ -8,7 +8,7 @@ async fn all_designers_fail() {
     ))
     .unwrap();
     let (out, _, backend) = run(
-        "hivecode",
+        "hyper",
         Some(args),
         include_str!("../data/builtins/hivecode/designers-fail.mock.json"),
         true,
@@ -16,7 +16,7 @@ async fn all_designers_fail() {
     .await;
     assert_eq!(
         message(out),
-        "hivecode: every designer failed; nothing to build"
+        "hyper: every designer failed; nothing to build"
     );
     assert!(!backend.requests().iter().any(|r| r.label == "implement"));
 }
@@ -27,7 +27,7 @@ async fn null_implementer_stops_before_review() {
     ))
     .unwrap();
     let (out, events, backend) = run(
-        "hivecode",
+        "hyper",
         Some(args),
         include_str!("../data/builtins/hivecode/implementer-null.mock.json"),
         true,
@@ -51,7 +51,7 @@ async fn happy_path_runs_review_as_child() {
     let args =
         serde_json::from_str(include_str!("../data/builtins/hivecode/happy.args.json")).unwrap();
     let (out, events, backend) = run(
-        "hivecode",
+        "hyper",
         Some(args),
         include_str!("../data/builtins/hivecode/happy.mock.json"),
         true,
@@ -84,7 +84,7 @@ async fn blocked_implementation_never_calls_child() {
     let args =
         serde_json::from_str(include_str!("../data/builtins/hivecode/happy.args.json")).unwrap();
     let (out, _, backend) = run(
-        "hivecode",
+        "hyper",
         Some(args),
         include_str!("../data/builtins/hivecode/blocked.mock.json"),
         true,
@@ -107,7 +107,7 @@ async fn nonexistent_choice_fails() {
     let args =
         serde_json::from_str(include_str!("../data/builtins/hivecode/happy.args.json")).unwrap();
     let (out, _, backend) = run(
-        "hivecode",
+        "hyper",
         Some(args),
         include_str!("../data/builtins/hivecode/bad-choice.mock.json"),
         true,
@@ -115,7 +115,7 @@ async fn nonexistent_choice_fails() {
     .await;
     assert_eq!(
         message(out),
-        "hivecode: the chooser picked proposal 99, which does not exist"
+        "hyper: the chooser picked proposal 99, which does not exist"
     );
     assert!(!backend.requests().iter().any(|r| r.label == "implement"));
 }
@@ -125,7 +125,7 @@ async fn missing_child_reports_install_hint() {
     let args =
         serde_json::from_str(include_str!("../data/builtins/hivecode/happy.args.json")).unwrap();
     let (out, _, _) = run(
-        "hivecode",
+        "hyper",
         Some(args),
         include_str!("../data/builtins/hivecode/happy.mock.json"),
         false,

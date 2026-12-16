@@ -1,4 +1,4 @@
-//! Optional evidence on completed calls in an approved Hivecode run. The ordinary
+//! Optional evidence on completed calls in an approved Hyper run. The ordinary
 //! journal reader can ignore these fields, including when reading older runs.
 use super::{
     CallOutcome, JournalError, Manifest, Record, RecordLine, RunId, blobs, corrupt, keys, reader,
@@ -49,7 +49,7 @@ struct ApprovedPlan {
 impl ApprovedPlan {
     fn load(manifest: &Manifest) -> Result<Self, String> {
         if manifest.approval_policy["hivecode_plan"] != true {
-            return Err("prior run has no approved Hivecode plan".into());
+            return Err("prior run has no approved Hyper plan".into());
         }
         let args = manifest
             .args

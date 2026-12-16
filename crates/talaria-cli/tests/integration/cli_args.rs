@@ -100,16 +100,14 @@ fn effort_values_checked() {
 }
 
 #[test]
-fn the_earlier_hivecode_flag_name_parses_but_is_not_listed() {
+fn hyper_is_the_only_listed_workflow_flag_and_legacy_launchers_still_parse() {
     assert!(!parse(&["talaria"]).expect("plain").hivecode);
-    assert!(parse(&["talaria", "--hivecode"]).expect("current").hivecode);
-    assert!(
-        parse(&["talaria", "--ultracode"])
-            .expect("earlier")
-            .hivecode
-    );
+    for flag in ["--hyper", "--hivecode", "--ultracode"] {
+        assert!(parse(&["talaria", flag]).expect(flag).hivecode);
+    }
     let help = Cli::command().render_long_help().to_string();
-    assert!(help.contains("--hivecode"), "{help}");
+    assert!(help.contains("--hyper"), "{help}");
+    assert!(!help.to_lowercase().contains("hivecode"), "{help}");
     assert!(!help.to_lowercase().contains("ultracode"), "{help}");
 }
 

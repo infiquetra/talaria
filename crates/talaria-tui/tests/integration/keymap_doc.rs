@@ -35,8 +35,9 @@ fn workflow_view_action_and_default_are_documented() {
     )
     .unwrap();
     assert!(
-        keys.lines()
-            .any(|row| row.contains("Alt+W") && row.contains("`workflow_view`")),
+        keys.lines().any(|row| row.contains("Alt+W")
+            && row.contains("`workflow_view`")
+            && row.contains("Hyper")),
         "keybindings.md has a workflow_view row"
     );
 }

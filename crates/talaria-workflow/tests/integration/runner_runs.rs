@@ -476,6 +476,32 @@ fn a_link_where_the_start_lock_goes_is_not_followed_to_another_files_lock() {
 }
 
 #[test]
+fn hyper_run_listing_keeps_the_original_journal_and_manifest() {
+    use talaria_workflow::journal::RunDir;
+    for name in ["hivecode", "hyper"] {
+        let home = tempfile::tempdir().unwrap();
+        let run_id = id(1);
+        let path = folder(
+            home.path(),
+            &run_id,
+            100,
+            &[started(&run_id), finished("completed")],
+        );
+        let mut saved = manifest(&run_id, 100);
+        saved["workflow"]["name"] = name.into();
+        let bytes = serde_json::to_vec(&saved).unwrap();
+        fs::write(path.join("manifest.json"), &bytes).unwrap();
+        let journal = fs::read(path.join("journal.jsonl")).unwrap();
+        assert_eq!(RunDir::open(&path).unwrap().manifest().workflow.name, name);
+        let rows = discover_runs(home.path());
+        assert_eq!(rows[0].status, RunStatus::Completed);
+        assert_eq!(rows[0].name, "hyper");
+        assert_eq!(fs::read(path.join("manifest.json")).unwrap(), bytes);
+        assert_eq!(fs::read(path.join("journal.jsonl")).unwrap(), journal);
+    }
+}
+
+#[test]
 fn a_run_folder_made_before_start_locks_is_read_as_before() {
     use talaria_workflow::runner::runs::runner_alive;
     let temp = tempfile::tempdir().unwrap();

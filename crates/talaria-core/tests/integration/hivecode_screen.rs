@@ -285,6 +285,60 @@ fn editing_a_queued_routed_prompt_shows_the_typed_text_and_keeps_it_routed() {
 }
 
 #[test]
+fn hyper_and_legacy_planner_transcripts_hide_instructions_in_replay_rewind_and_queue() {
+    use talaria_core::hivecode::{has_plan_instruction, with_plan_instruction};
+    for name in ["Hivecode", "Hyper"] {
+        let suffix = format!(
+            "\n\n[Talaria {name} planner] publish plan [/Talaria {name} planner]\nSession model: m on p"
+        );
+        let sent = format!("{}{suffix}", follow_up_text("show changes"));
+        let digest = "a".repeat(64);
+        let approval = format!(
+            "Yes, I approve this {name} workflow for this run. Approved plan path: \"a.plan.json\"\nApproved SHA-256 revision: {digest}\nUse workflow run a.plan.json --plan-revision {digest}, with the agreed profile and budget."
+        );
+        let state = resumed(json!([
+            {"role":"user","text":format!("{PROJECTED}{suffix}"),"display_kind":"skill_invocation"},
+            {"role":"user","text":sent},
+            {"role":"user","text":approval},
+        ]));
+        assert_eq!(
+            users(&state),
+            [
+                "fix the parser",
+                "show changes",
+                "Yes, I approve this Hyper workflow for this run."
+            ]
+        );
+        assert!(has_plan_instruction(&sent));
+        for (text, shown) in [
+            (&sent, "show changes"),
+            (
+                &approval,
+                "Yes, I approve this Hyper workflow for this run.",
+            ),
+        ] {
+            let turns = rewind_turns(&[json!({"role":"user","row_id":1,"content":text})]);
+            assert_eq!(turns[0].preview, shown);
+            let mut state = running();
+            state.queue.rows = vec![queued("adm-a", text, 1)];
+            state.queue.selection = Some(AdmissionId("adm-a".into()));
+            update_queue(&mut state, QueueIntent::BeginEdit, &mut Ids(0));
+            assert_eq!(state.queue.edit.unwrap().original_text, shown);
+        }
+        assert_eq!(
+            retyped(&sent, "new task"),
+            format!("{}{suffix}", follow_up_text("new task"))
+        );
+    }
+    let sent = with_plan_instruction(&follow_up_text("test"), "publish");
+    assert!(sent.contains("[Talaria Hyper planner] publish [/Talaria Hyper planner]"));
+    let mixed = sent.replace("[/Talaria Hyper", "[/Talaria Hivecode");
+    assert!(!has_plan_instruction(&mixed));
+    let quoted = "Yes, I approve this Hivecode workflow for this run. I wrote this example.";
+    assert_eq!(talaria_core::hivecode::shown_text(quoted), quoted);
+}
+
+#[test]
 fn resumed_routed_prompts_show_what_was_typed() {
     let follow_up = |typed: &str| follow_up_text(typed);
     let state = resumed(json!([

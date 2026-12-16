@@ -6,6 +6,50 @@ fn setup() -> tempfile::TempDir {
     tempfile::tempdir().unwrap()
 }
 #[test]
+fn hyper_installs_beside_a_legacy_workflow_and_is_the_only_listed_name() {
+    use talaria_workflow::builtins::{get, names};
+    assert_eq!(get("hivecode").unwrap().name, "hyper");
+    assert!(!names().contains("hivecode"));
+    let temp = setup();
+    let dir = temp.path();
+    let old = dir.join("hivecode.js");
+    fs::write(&old, "my original script").unwrap();
+    assert_eq!(
+        resolve_script_arg("hivecode", dir).unwrap(),
+        ScriptArg::MissingBuiltin {
+            name: "hyper".into(),
+            path: dir.join("hyper.js")
+        }
+    );
+    install(dir, InstallMode::MissingOnly).unwrap();
+    assert_eq!(fs::read_to_string(&old).unwrap(), "my original script");
+    assert_eq!(
+        fs::read_to_string(dir.join("hyper.js")).unwrap(),
+        get("hyper").unwrap().source
+    );
+    for name in ["hivecode", "hyper"] {
+        assert_eq!(
+            resolve_script_arg(name, dir).unwrap(),
+            ScriptArg::Named {
+                name: "hyper".into(),
+                path: dir.join("hyper.js"),
+                builtin: true,
+            }
+        );
+    }
+    assert_eq!(
+        resolve_script_arg(old.to_str().unwrap(), dir).unwrap(),
+        ScriptArg::Path(old)
+    );
+    let (listed, _) = talaria_workflow::roster_cli::list_workflows(dir);
+    assert_eq!(
+        listed.iter().filter(|entry| entry.name == "hyper").count(),
+        1
+    );
+    assert!(!listed.iter().any(|entry| entry.name == "hivecode"));
+}
+
+#[test]
 fn creates_then_reports_unchanged() {
     let t = setup();
     let d = t.path().join("workflows");
@@ -171,7 +215,7 @@ fn resolve_script_arg_rules() {
     assert_eq!(
         resolve_script_arg("no-such-builtin", d).unwrap_err(),
         format!(
-            "no workflow named 'no-such-builtin' in {}; built-ins: fix-failing-tests, research, review-branch, hivecode, attempts",
+            "no workflow named 'no-such-builtin' in {}; built-ins: fix-failing-tests, research, review-branch, hyper, attempts",
             d.display()
         )
     );

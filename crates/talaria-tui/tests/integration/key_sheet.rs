@@ -534,6 +534,18 @@ fn the_sections_follow_the_focus_then_the_documented_order_then_the_commands() {
 }
 
 #[test]
+fn hyper_help_hides_the_legacy_spelling_even_in_the_selected_detail() {
+    let mut sheet = default_sheet();
+    type_text(&mut sheet, "/hyper", area(120, 30));
+    let frame = screen(&sheet, 120, 30).join("\n");
+    assert!(
+        frame.contains("/hyper [on|off|status|reinstall|plan|from-plan <path>]"),
+        "{frame}"
+    );
+    assert!(!frame.to_lowercase().contains("hivecode"), "{frame}");
+}
+
+#[test]
 fn the_last_section_lists_talarias_own_slash_commands_with_their_summaries() {
     let sheet = default_sheet();
     let table = LocalCommandTable::builtin();

@@ -324,7 +324,7 @@ fn seed(started_at_ms: i64, source: &str) -> u64 {
     first.copy_from_slice(&bytes[..8]);
     u64::from_be_bytes(first)
 }
-/// A new approved run can start from this assignment in an earlier Hivecode run.
+/// A new approved run can start from this assignment in an earlier Hyper run.
 #[derive(Clone, Copy)]
 pub struct FromNode<'a> {
     pub id: &'a str,
@@ -356,7 +356,7 @@ fn request_script(
 ) -> Result<(String, ParsedScript), i32> {
     let Some(plan) = &req.approved_plan else {
         if from.is_some() {
-            output.diagnostic("--from-node requires an approved Hivecode plan");
+            output.diagnostic("--from-node requires an approved Hyper plan");
             return Err(2);
         }
         return read_script(&req.script, output);
@@ -403,7 +403,7 @@ fn stored_script(
         && crate::hivecode_plan::revision(result.0.as_bytes())
             != dir.manifest().workflow.script_sha256
     {
-        output.diagnostic("the stored Hivecode plan script changed after approval");
+        output.diagnostic("the stored Hyper plan script changed after approval");
         return Err(2);
     }
     Ok(result)
@@ -683,7 +683,7 @@ async fn resume(
         })?;
         output.run_id = Some(dir.run_id().as_str().into());
         if req.script.is_some() && dir.manifest().approval_policy["hivecode_plan"] == true {
-            output.diagnostic("resume the approved Hivecode plan without a replacement script");
+            output.diagnostic("resume the approved Hyper plan without a replacement script");
             return Err(2);
         }
         let mut probe = runs::probe_lock(&path).map_err(|e| {

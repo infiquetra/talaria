@@ -17,7 +17,7 @@ pub const STEPS: [&str; 10] = [
     "startup",
     "plain-answer",
     "workflows-empty",
-    "hivecode-status",
+    "hyper-status",
     "quit",
     "resume",
     "builtins-cli",
@@ -61,7 +61,7 @@ pub fn script_5(modes: &[&str]) -> ScriptBuilder {
     }
     if has("status-missing") {
         status = status.replace(
-            "Hivecode is off for this session. Skill: not found in profile fixture.",
+            "Hyper is off for this session. Skill: not found in profile fixture.",
             "status unavailable",
         );
     }
@@ -69,7 +69,7 @@ pub fn script_5(modes: &[&str]) -> ScriptBuilder {
         status.push_str("∴ thinking\n");
     }
     if has("toggle-on") {
-        status.push_str("model │ hivecode │ approvals: manual\n");
+        status.push_str("model │ hyper │ approvals: manual\n");
     }
 
     let start = if has("startup-exit-1") {
@@ -185,7 +185,7 @@ pub fn script_5(modes: &[&str]) -> ScriptBuilder {
         )
         .on_first(workflow_esc)
         .on_first(
-            RuleBuilder::send_text(r"^/hivecode status$")
+            RuleBuilder::send_text(r"^/hyper status$")
                 .clear()
                 .append(&status),
         )
@@ -299,7 +299,7 @@ pub fn script_5(modes: &[&str]) -> ScriptBuilder {
                     "<fix-failing-tests-workflow>",
                     "$1/workflows/fix-failing-tests.js",
                 )
-                .replace("<hivecode-workflow>", "$1/workflows/hivecode.js")
+                .replace("<hyper-workflow>", "$1/workflows/hyper.js")
                 .replace("<scratch>/config", "$1");
             format!("{value}\nexit=0\n")
         };

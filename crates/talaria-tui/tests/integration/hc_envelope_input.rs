@@ -557,10 +557,10 @@ fn history_navigation_preserves_literal_policy_for_saved_draft_and_prior_entries
 
 #[test]
 fn startup_held_literal_prompt_skips_hivecode_routing() {
-    let keyword_prompt = "Please mention hivecode in plain prose";
+    let keyword_prompt = "Please mention hyper in plain prose";
 
     // Control: an ordinary (non-literal) held startup prompt with the activation keyword triggers Hivecode.
-    let mut control = AppState::new("startup-hivecode-control");
+    let mut control = AppState::new("startup-hyper-control");
     let held_control = update(
         &mut control,
         AppMessage::User(UserAction::Submit(keyword_prompt.into())),
@@ -597,11 +597,11 @@ fn startup_held_literal_prompt_skips_hivecode_routing() {
     assert_ne!(
         prompt_text(&control_opened),
         Some(keyword_prompt),
-        "control ordinary prompt with keyword should be intercepted by Hivecode instead of plain SendPrompt: {control_opened:?}"
+        "control ordinary prompt with keyword should be intercepted by Hyper instead of plain SendPrompt: {control_opened:?}"
     );
 
     // Literal held startup prompt with the same keyword MUST bypass Hivecode and send plain prompt text.
-    let mut literal = AppState::new("startup-hivecode-literal");
+    let mut literal = AppState::new("startup-hyper-literal");
     let held_literal = update(
         &mut literal,
         AppMessage::User(UserAction::SubmitLiteral(keyword_prompt.into())),
@@ -638,14 +638,14 @@ fn startup_held_literal_prompt_skips_hivecode_routing() {
     assert_eq!(
         prompt_text(&literal_opened),
         Some(keyword_prompt),
-        "held literal startup prompt must skip Hivecode routing and send plain prompt text: {literal_opened:?}"
+        "held literal startup prompt must skip Hyper routing and send plain prompt text: {literal_opened:?}"
     );
     assert_eq!(command_text(&literal_opened), None);
     assert!(
         !literal_opened
             .iter()
             .any(|effect| matches!(effect, AppEffect::Hivecode { .. })),
-        "held literal startup prompt must never start Hivecode workflow routing: {literal_opened:?}"
+        "held literal startup prompt must never start Hyper workflow routing: {literal_opened:?}"
     );
 }
 

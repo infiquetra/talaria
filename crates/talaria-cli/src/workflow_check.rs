@@ -131,7 +131,7 @@ fn prepare(args: &CheckArgs) -> Result<(String, CheckOptions, Option<String>), S
         .transpose()
         .map_err(|e| format!("invalid workflow arguments JSON: {e}"))?;
     if plan.is_some() && input.is_some() {
-        return Err("a Hivecode plan includes its own inputs".into());
+        return Err("a Hyper plan includes its own inputs".into());
     }
     let revision = plan.as_ref().map(|(_, revision)| revision.clone());
     let input = plan.map(|(p, _)| p.arguments()).or(input);

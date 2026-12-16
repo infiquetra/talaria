@@ -250,7 +250,7 @@ async fn a_run_without_a_budget_starts_no_agent_and_says_how_to_set_one() {
         let next = result["next_steps"].as_str().unwrap();
         assert!(next.starts_with("No agent was started."), "{next}");
         assert!(next.contains(&format!("up to {agents} agents")), "{next}");
-        for guidance in ["--budget-tokens", "--budget-usd", "/hivecode"] {
+        for guidance in ["--budget-tokens", "--budget-usd", "/hyper"] {
             assert!(
                 next.contains(guidance),
                 "{guidance} is missing from: {next}"
@@ -888,7 +888,7 @@ async fn the_plan_in_the_guide_runs_the_same_shape_with_no_budget_set() {
     use talaria_workflow::{engine::MapResolver, hivecode_plan};
     // The example an operator copies is the one that is run here.
     let guide = std::fs::read_to_string("../../docs/workflows/builtins.md").unwrap();
-    let section = guide.split_once("### As a Hivecode plan").unwrap().1;
+    let section = guide.split_once("### As a Hyper plan").unwrap().1;
     let example = section
         .split_once("```json\n")
         .unwrap()

@@ -46,12 +46,12 @@ fn segment_snapshot() {
         .position(|(kind, _, _)| *kind == Segment::Model)
         .unwrap();
     let (_, text, tone) = &wide.pieces[model + 1];
-    assert_eq!(text, "hivecode");
+    assert_eq!(text, "hyper");
     assert_eq!(*tone, Tone::Accent);
     let wide_rows = shown(&input, 120);
-    assert!(wide_rows.iter().any(|row| row.contains("hivecode")));
+    assert!(wide_rows.iter().any(|row| row.contains("hyper")));
     let narrow = shown(&input, 40);
-    assert!(narrow.iter().all(|row| !row.contains("hivecode")));
+    assert!(narrow.iter().all(|row| !row.contains("hyper")));
     let palette = StatusPalette::default();
     let section = StatusSection::new(&input, None, &palette);
     let mut terminal = Terminal::new(TestBackend::new(120, 1)).unwrap();
@@ -62,11 +62,11 @@ fn segment_snapshot() {
     let row: String = (0..buffer.area.width)
         .map(|x| buffer[(x, 0)].symbol())
         .collect();
-    let byte_start = row.find("hivecode").unwrap();
+    let byte_start = row.find("hyper").unwrap();
     let start = UnicodeWidthStr::width(&row[..byte_start]);
     let mut expected = Cell::default();
     expected.set_style(palette.style(Tone::Accent));
-    for x in start..start + "hivecode".len() {
+    for x in start..start + "hyper".len() {
         assert_eq!(buffer[(x as u16, 0)].style(), expected.style());
     }
 }
@@ -85,7 +85,7 @@ fn segment_shows_run_progress_when_tracked() {
             .find(|(kind, _, _)| *kind == Segment::Hivecode)
             .map(|(_, text, _)| text)
     };
-    assert_eq!(text(&running).as_deref(), Some("hivecode · 3/10 agents"));
+    assert_eq!(text(&running).as_deref(), Some("hyper · 3/10 agents"));
     let keyword_run = StatusInputs {
         hivecode: false,
         ..running.clone()
@@ -110,9 +110,7 @@ fn tracked_run_segment_survives_narrow_width() {
     };
     let narrow = shown(&input, 40);
     assert!(
-        narrow
-            .iter()
-            .any(|row| row.contains("hivecode · 3/10 agents")),
+        narrow.iter().any(|row| row.contains("hyper · 3/10 agents")),
         "{narrow:?}"
     );
 }

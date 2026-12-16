@@ -156,7 +156,7 @@ pub enum WorkflowCommand {
     Roster(crate::workflow_roster::RosterArgs),
     /// List, show, install or check the workflows that ship with Talaria.
     Builtins(builtins::BuiltinArgs),
-    /// Start a workflow run from a script, a named workflow or an approved Hivecode plan.
+    /// Start a workflow run from a script, a named workflow or an approved Hyper plan.
     Run(Box<RunArgs>),
     /// Continue a run that stopped, using its saved journal.
     Resume(ResumeArgs),
@@ -235,13 +235,13 @@ pub struct CompileArgs {
 }
 #[derive(Clone, Debug, Args)]
 pub struct RunArgs {
-    /// SHA-256 of the reviewed .plan.json file, required when launching a Hivecode plan.
+    /// SHA-256 of the reviewed .plan.json file, required when launching a Hyper plan.
     #[arg(long, conflicts_with_all = ["foreground_child", "args", "args_file"])]
     pub plan_revision: Option<String>,
-    /// Run this Hivecode assignment and all assignments that depend on it.
+    /// Run this Hyper assignment and all assignments that depend on it.
     #[arg(long, value_name = "ID", value_parser = required_text, requires = "prior_run", conflicts_with = "foreground_child")]
     pub from_node: Option<String>,
-    /// Reuse verified completed assignments from this Hivecode run.
+    /// Reuse verified completed assignments from this Hyper run.
     #[arg(long, value_name = "RUN-ID", value_parser = required_text, requires = "from_node", conflicts_with = "foreground_child")]
     pub prior_run: Option<String>,
     /// A script file, the name of a workflow in the workflows folder, or a reviewed

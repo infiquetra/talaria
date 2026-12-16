@@ -59,8 +59,10 @@ fn request_text(text: &str) -> Option<&str> {
 }
 /// The label of the line a routed prompt ends with to name the session's model and provider.
 const SESSION_MODEL_LABEL: &str = "Session model: ";
-const PLAN_INSTRUCTION_START: &str = "[Talaria Hivecode planner]";
-const PLAN_INSTRUCTION_END: &str = "[/Talaria Hivecode planner]";
+const PLAN_INSTRUCTION_START: &str = "[Talaria Hyper planner]";
+const PLAN_INSTRUCTION_END: &str = "[/Talaria Hyper planner]";
+pub const PLAN_APPROVAL: &str = "Yes, I approve this Hyper workflow for this run.";
+const LEGACY_APPROVAL: &str = "Yes, I approve this Hivecode workflow for this run.";
 
 /// Add the interactive planner's handoff while keeping the session model line last.
 pub fn with_plan_instruction(text: &str, instruction: &str) -> String {
@@ -94,9 +96,17 @@ fn without_routing_details(text: &str) -> &str {
 }
 
 fn split_plan_instruction(request: &str) -> Option<&str> {
-    let instruction = request.trim_end().strip_suffix(PLAN_INSTRUCTION_END)?;
-    let (typed, _) = instruction.rsplit_once(PLAN_INSTRUCTION_START)?;
-    Some(typed.trim_end())
+    // Keep pairs together so a mismatched suffix cannot hide a person's text.
+    [
+        (PLAN_INSTRUCTION_START, PLAN_INSTRUCTION_END),
+        ("[Talaria Hivecode planner]", "[/Talaria Hivecode planner]"),
+    ]
+    .into_iter()
+    .find_map(|(start, end)| {
+        let instruction = request.trim_end().strip_suffix(end)?;
+        let (typed, _) = instruction.rsplit_once(start)?;
+        Some(typed.trim_end())
+    })
 }
 /// `text` split into what comes before its session model line and the names that line gives.
 fn split_session_model(text: &str) -> (&str, Option<&str>) {
@@ -119,7 +129,23 @@ pub fn loads_skill(text: &str) -> bool {
 /// What the screen shows for text a prompt sent: what the person typed for a routed prompt,
 /// the text itself otherwise.
 pub fn shown_text(text: &str) -> &str {
-    typed_text(text).unwrap_or(text)
+    display_request(text).unwrap_or(text)
+}
+
+/// Approval details go to the agent. Keep their display separate from `typed_text`:
+/// an edit must never carry a previous approval's path or revision into a new prompt.
+pub(crate) fn display_request(text: &str) -> Option<&str> {
+    if let Some(rest) = text
+        .strip_prefix(PLAN_APPROVAL)
+        .or_else(|| text.strip_prefix(LEGACY_APPROVAL))
+        && (rest.is_empty()
+            || (rest.starts_with(" Approved plan path: ")
+                && rest.contains("Approved SHA-256 revision: ")
+                && rest.ends_with(", with the agreed profile and budget.")))
+    {
+        return Some(PLAN_APPROVAL);
+    }
+    typed_text(text)
 }
 /// The request of a replayed `/talaria-workflows <request>` row. Hermes writes a routed
 /// prompt that way when it replays a session.
@@ -211,8 +237,8 @@ const BYPASSING: [&str; 9] = [
 const GOAL_SUBCOMMANDS: [&str; 9] = [
     "show", "draft", "gate", "pause", "resume", "clear", "status", "wait", "unwait",
 ];
-/// The command name, as typed, when Hivecode is on and a slash command sends a prompt that
-/// Hivecode does not route.
+/// The command name, as typed, when Hyper is on and a slash command sends a prompt that
+/// Hyper does not route.
 pub fn bypass(text: &str, enabled: bool) -> Option<String> {
     if !enabled {
         return None;
@@ -233,7 +259,7 @@ pub fn bypass(text: &str, enabled: bool) -> Option<String> {
 }
 pub fn contains_keyword(text: &str) -> bool {
     text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-'))
-        .any(|word| word.eq_ignore_ascii_case("hivecode"))
+        .any(|word| word.eq_ignore_ascii_case("hyper") || word.eq_ignore_ascii_case("hivecode"))
 }
 /// How long a saved setting is kept after its session was last opened or changed.
 pub const KEEP_MS: i64 = 30 * 24 * 60 * 60 * 1000;
@@ -566,13 +592,13 @@ pub mod notice {
     };
     use crate::providers::text::sanitize;
     /// The mode's name where a screen shows it on its own, such as the `/effort` selector.
-    pub const NAME: &str = "Hivecode";
-    /// What Hivecode does with a prompt, in the words every notice shares.
+    pub const NAME: &str = "Hyper";
+    /// What Hyper does with a prompt, in the words every notice shares.
     pub const SKILL_ROLE: &str = "It lets the agent propose a workflow and ask before starting it.";
-    pub const ON: &str = "Hivecode on for this session: a plain prompt is now handled as a multi-agent workflow the agent proposes and asks before starting. /hivecode off to stop.";
-    pub const ON_REMOTE: &str = "Hivecode on for this session: a plain prompt is now handled as a multi-agent workflow the agent proposes and asks before starting. Runs start on the gateway's machine and do not show in this window. /hivecode off to stop.";
+    pub const ON: &str = "Hyper on for this session: a plain prompt is now handled as a multi-agent workflow the agent proposes and asks before starting. /hyper off to stop.";
+    pub const ON_REMOTE: &str = "Hyper on for this session: a plain prompt is now handled as a multi-agent workflow the agent proposes and asks before starting. Runs start on the gateway's machine and do not show in this window. /hyper off to stop.";
     /// The building block's first row while a routed turn builds a workflow.
-    pub const AUTHORING_TITLE: &str = "Hivecode · building a workflow";
+    pub const AUTHORING_TITLE: &str = "Hyper · building a workflow";
     /// What the block adds while the agent writes project files before any workflow script.
     const PROJECT_FILES: &str = "the agent is writing project files";
     /// The block's second row: the step in plain words, then the script once written.
@@ -592,7 +618,7 @@ pub mod notice {
             AuthoringStage::ProjectFiles => PROJECT_FILES,
             _ => progress.label(),
         };
-        format!("Hivecode · {label} · {}", elapsed_text(elapsed_ms))
+        format!("Hyper · {label} · {}", elapsed_text(elapsed_ms))
     }
     /// What a run's status says in a sentence: the status word, except the budget's.
     pub fn run_outcome(status: &str) -> &str {
@@ -619,7 +645,7 @@ pub mod notice {
                 .as_ref()
                 .map_or_else(String::new, |script| format!(" ({script})"));
             format!(
-                "Hivecode stopped: {why} while {}{script} after {elapsed}. No workflow started.",
+                "Hyper stopped: {why} while {}{script} after {elapsed}. No workflow started.",
                 progress.label()
             )
         };
@@ -629,7 +655,7 @@ pub mod notice {
         let started_then_stopped = |why: &str| {
             let target = script.as_deref().unwrap_or("the workflow");
             format!(
-                "Hivecode stopped: {why} after starting {target}, {elapsed} in. The workflow may still be running."
+                "Hyper stopped: {why} after starting {target}, {elapsed} in. The workflow may still be running."
             )
         };
         match (end, run, &script) {
@@ -650,7 +676,7 @@ pub mod notice {
                     (count, false) => format!(" ({count} agents)"),
                 };
                 format!(
-                    "Hivecode built the workflow in {elapsed}: {} {state}{agents}.",
+                    "Hyper built the workflow in {elapsed}: {} {state}{agents}.",
                     clipped(run.name, NAME_LIMIT)
                 )
             }
@@ -659,37 +685,38 @@ pub mod notice {
             (AuthoringEnd::Interrupted, None, _) => stopped("interrupted"),
             (AuthoringEnd::Failed, None, _) => stopped("the turn failed"),
             (_, None, script) if started => format!(
-                "Hivecode built the workflow in {elapsed} and started {}.",
+                "Hyper built the workflow in {elapsed} and started {}.",
                 script.as_deref().unwrap_or("the run")
             ),
             (_, None, Some(script)) => format!(
-                "Hivecode wrote the workflow script {script} in {elapsed} and is waiting for your approval to start it."
+                "Hyper wrote the workflow script {script} in {elapsed} and is waiting for your approval to start it."
             ),
             (_, None, None) => {
-                format!("Hivecode finished in {elapsed} without writing a workflow script.")
+                format!("Hyper finished in {elapsed} without writing a workflow script.")
             }
         }
     }
     /// Ends the line an interrupted routed turn leaves, in place of a separate notice.
-    pub const STILL_ON_TAIL: &str = "Hivecode is still on.";
+    pub const STILL_ON_TAIL: &str = "Hyper is still on.";
     /// Ends the line a routed turn leaves on a remote gateway once it started a run.
     pub const REMOTE_RUN_TAIL: &str =
         "Runs start on the gateway's machine and do not show in this window.";
-    pub const BRANCH_CARRIED: &str = "Hivecode stays on in this branch.";
-    /// Printed when a session opens with Hivecode on.
-    pub const OPENED_ON: &str = "Hivecode is on in this session: a plain prompt is handled as a workflow. /hivecode off to stop.";
+    pub const BRANCH_CARRIED: &str = "Hyper stays on in this branch.";
+    /// Printed when a session opens with Hyper on.
+    pub const OPENED_ON: &str =
+        "Hyper is on in this session: a plain prompt is handled as a workflow. /hyper off to stop.";
     /// [`OPENED_ON`] on a remote gateway.
-    pub const OPENED_ON_REMOTE: &str = "Hivecode is on in this session: a plain prompt is handled as a workflow. Runs start on the gateway's machine and do not show in this window. /hivecode off to stop.";
+    pub const OPENED_ON_REMOTE: &str = "Hyper is on in this session: a plain prompt is handled as a workflow. Runs start on the gateway's machine and do not show in this window. /hyper off to stop.";
     /// Printed after an interrupt in a session that routed a prompt.
     pub const STILL_ON: &str =
-        "Hivecode is still on: your next plain prompt is handled as a workflow too.";
+        "Hyper is still on: your next plain prompt is handled as a workflow too.";
     /// Why the staffing tiers are missing when no table names one.
     pub const NO_TIERS: &str = "no tiers are configured";
-    pub const OFF: &str = "Hivecode off for this session.";
+    pub const OFF: &str = "Hyper off for this session.";
     /// Names the routed request in an error Talaria words for a slash command.
     pub const REQUEST: &str = "the workflow request";
-    pub const NO_SESSION: &str = "No session to set hivecode on.";
-    pub const USAGE: &str = "Usage: /hivecode [on|off|status|reinstall|plan]";
+    pub const NO_SESSION: &str = "No session to set Hyper on.";
+    pub const USAGE: &str = "Usage: /hyper [on|off|status|reinstall|plan|from-plan <path>]";
     /// The longest name or path a notice shows; a longer one keeps its end.
     const NAME_LIMIT: usize = 40;
     /// The longest reason from a file or a gateway a notice shows; a longer one keeps its start.
@@ -729,7 +756,7 @@ pub mod notice {
     }
     pub fn bypassed(command: &str) -> String {
         format!(
-            "Hivecode does not apply to /{command}; it goes to Hermes as typed. To have the task handled as a workflow, send it as a plain prompt without /{command}."
+            "Hyper does not apply to /{command}; it goes to Hermes as typed. To have the task handled as a workflow, send it as a plain prompt without /{command}."
         )
     }
     fn open_with(key: Option<&str>, what: &str) -> String {
@@ -755,13 +782,13 @@ pub mod notice {
     }
     pub fn missing(profile: &str) -> String {
         format!(
-            "Hivecode needs the talaria-workflows skill in profile {profile}. {SKILL_ROLE} Install it with: talaria workflow skill install --profile {profile}"
+            "Hyper needs the talaria-workflows skill in profile {profile}. {SKILL_ROLE} Install it with: talaria workflow skill install --profile {profile}"
         )
     }
     /// [`missing`] on a remote gateway, whose skills live on its own machine.
     pub fn missing_remote(profile: &str) -> String {
         format!(
-            "Hivecode needs the talaria-workflows skill in profile {profile} on the gateway's machine. Install it there with: talaria workflow skill install --profile {profile}"
+            "Hyper needs the talaria-workflows skill in profile {profile} on the gateway's machine. Install it there with: talaria workflow skill install --profile {profile}"
         )
     }
     pub fn unknown(reason: &str) -> String {
@@ -830,7 +857,7 @@ pub mod notice {
         )
     }
     /// The command that puts this Talaria's copy of the skill back.
-    const REINSTALL: &str = "/hivecode reinstall";
+    const REINSTALL: &str = "/hyper reinstall";
     /// A skill Talaria has no install record for, whose files are not this Talaria's copy.
     pub fn skill_differs(profile: &str) -> String {
         format!(
@@ -842,7 +869,7 @@ pub mod notice {
             "The talaria-workflows skill in profile {profile} is older than the copy in this Talaria, so the agent follows older instructions. {REINSTALL} updates it."
         )
     }
-    /// The one line `/hivecode reinstall` ends with. `backup` is where the old copy went.
+    /// The one line `/hyper reinstall` ends with. `backup` is where the old copy went.
     pub fn reinstalled(profile: &str, backup: Option<&str>) -> String {
         match backup {
             Some(backup) => format!(
@@ -852,14 +879,14 @@ pub mod notice {
             None => format!("Installed Talaria's talaria-workflows skill in profile {profile}."),
         }
     }
-    /// `/hivecode reinstall` also installed the built-in workflows that were missing.
+    /// `/hyper reinstall` also installed the built-in workflows that were missing.
     pub fn builtins_installed(names: &[String]) -> String {
         format!(
             "Installed built-in workflows: {}.",
             clipped_reason(&names.join(", "))
         )
     }
-    /// What `/hivecode reinstall` did to the built-in workflows, said plainly: what it created
+    /// What `/hyper reinstall` did to the built-in workflows, said plainly: what it created
     /// and which existing copies it could not read (left as they are). `None` when there is
     /// nothing to say.
     pub fn builtins_outcome(created: &[String], unreadable: &[(String, String)]) -> Option<String> {
@@ -892,7 +919,7 @@ pub mod notice {
             clipped_reason(reason)
         )
     }
-    /// `/hivecode reinstall` on a remote gateway, whose skills live on its own machine.
+    /// `/hyper reinstall` on a remote gateway, whose skills live on its own machine.
     pub fn reinstall_remote(profile: &str) -> String {
         format!(
             "This session's skill is on the gateway's machine. Reinstall it there with: talaria workflow skill install --force --profile {profile}"
@@ -921,7 +948,7 @@ pub mod notice {
             }
         };
         format!(
-            "Hivecode is {} for this session. Skill: {skill}.",
+            "Hyper is {} for this session. Skill: {skill}.",
             if on { "on" } else { "off" }
         )
     }

@@ -1858,7 +1858,7 @@ impl Action {
             Self::FleetProfilePrev => "Move to the previous item.",
             Self::AgentsPanel => "Open the subagent panel.",
             Self::WorkflowView => {
-                "Open the latest workflow run this window saw start after a Hivecode-routed prompt in the foreground session, or the run list when it saw none."
+                "Open the latest workflow run this window saw start after a Hyper-routed prompt in the foreground session, or the run list when it saw none."
             }
             Self::AgentsUp => "Move the selection up.",
             Self::AgentsDown => "Move the selection down.",

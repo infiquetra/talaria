@@ -1,4 +1,4 @@
-//! Session-bound Hivecode draft handoffs and the exact bytes approved by the operator.
+//! Session-bound Hyper draft handoffs and the exact bytes approved by the operator.
 mod editor;
 mod graph;
 #[cfg(test)]
@@ -179,9 +179,7 @@ impl Planner {
     pub(crate) fn setup(&mut self, home: &Path) -> io::Result<()> {
         let dir = std::path::absolute(talaria_workflow::roster_envelope::drafts_dir(home)?)?;
         if dir.to_str().is_none() {
-            return Err(io::Error::other(
-                "the Hivecode draft directory is not UTF-8",
-            ));
+            return Err(io::Error::other("the Hyper draft directory is not UTF-8"));
         }
         open_dir(&dir)?;
         self.dir = Some(dir);
@@ -223,10 +221,10 @@ impl Planner {
         model: Option<(String, String)>,
     ) -> Reply {
         if source.is_empty() {
-            return Reply::Notice("Give /hivecode from-plan a Markdown or JSON file path.".into());
+            return Reply::Notice("Give /hyper from-plan a Markdown or JSON file path.".into());
         }
         let Some(dir) = &self.dir else {
-            return Reply::Notice("The Hivecode drafts folder is unavailable.".into());
+            return Reply::Notice("The Hyper drafts folder is unavailable.".into());
         };
         let draft = self.drafts.entry(owner.clone()).or_insert_with(|| {
             Draft::new(
@@ -241,7 +239,7 @@ impl Planner {
             )
         });
         if draft.busy {
-            return Reply::Notice("Wait for the current Hivecode plan operation to finish.".into());
+            return Reply::Notice("Wait for the current Hyper plan operation to finish.".into());
         }
         draft.start(Operation::Import {
             workspace: workspace.to_owned(),
@@ -268,7 +266,7 @@ impl Planner {
             model.as_ref().map(|(m, p)| (m.as_str(), p.as_str())),
         ) else {
             return vec![Action::Notice(
-                "Hivecode could not start drafting the imported plan.".into(),
+                "Hyper could not start drafting the imported plan.".into(),
             )];
         };
         self.discard(owner);
@@ -364,7 +362,7 @@ impl Planner {
             .filter(|draft| draft.approved.is_none())
         else {
             return if reopen {
-                Reply::Notice("This session has no Hivecode plan to open.".into())
+                Reply::Notice("This session has no Hyper plan to open.".into())
             } else {
                 Reply::None
             };
@@ -465,7 +463,7 @@ impl Planner {
         }
         if review.editor.dirty {
             return Some(Reply::Notice(
-                "Use /hivecode plan and Ctrl+S to save your edits before approving.".into(),
+                "Use /hyper plan and Ctrl+S to save your edits before approving.".into(),
             ));
         }
         let operation = review.approval();
@@ -675,15 +673,15 @@ impl Review {
         self.chat_presented = true;
         let plan = self.editor.plan();
         let title = format!(
-            "Hivecode plan {} · {} assignments",
+            "Hyper plan {} · {} assignments",
             plan.name,
             plan.nodes.len()
         );
         let saved = format!("Saved plan revision (SHA-256) {}", self.saved.revision);
         let hint = if self.editor.dirty {
-            "Describe changes to revise the saved plan. Use /hivecode plan to reopen and save your edits."
+            "Describe changes to revise the saved plan. Use /hyper plan to reopen and save your edits."
         } else {
-            "Type yes to approve this revision or describe changes to revise it. Use /hivecode plan to inspect the full prompts and expected results."
+            "Type yes to approve this revision or describe changes to revise it. Use /hyper plan to inspect the full prompts and expected results."
         };
         let mut lines = vec![title];
         if self.editor.dirty {
@@ -723,7 +721,8 @@ fn path_argument(path: &Path) -> String {
 pub(crate) fn approval_text(path: &Path, digest: &str) -> String {
     let command_path = shell_words::quote(&path.to_string_lossy()).into_owned();
     format!(
-        "Yes, I approve this Hivecode workflow for this run. Approved plan path: {}\nApproved SHA-256 revision: {digest}\nUse workflow run {command_path} --plan-revision {digest}, with the agreed profile and budget.",
+        "{} Approved plan path: {}\nApproved SHA-256 revision: {digest}\nUse workflow run {command_path} --plan-revision {digest}, with the agreed profile and budget.",
+        talaria_core::hivecode::PLAN_APPROVAL,
         path_argument(path),
     )
 }
@@ -781,9 +780,7 @@ impl Job {
         let binding = self.binding.clone();
         let result = tokio::task::spawn_blocking(move || self.execute())
             .await
-            .unwrap_or_else(|_| {
-                Err("Hivecode could not finish reading or writing the plan.".into())
-            });
+            .unwrap_or_else(|_| Err("Hyper could not finish reading or writing the plan.".into()));
         let prices = if matches!(result, Ok(Outcome::Loaded { .. })) {
             Some(load_prices(client.as_ref(), &binding.owner).await)
         } else {
@@ -798,9 +795,9 @@ impl Job {
 
     fn execute(self) -> Result<Outcome, String> {
         let path = &self.binding.path;
-        let parent = path.parent().ok_or("Hivecode draft folder is missing.")?;
+        let parent = path.parent().ok_or("Hyper draft folder is missing.")?;
         let dir = open_dir(parent)
-            .map_err(|error| format!("Cannot open the Hivecode draft folder: {error}"))?;
+            .map_err(|error| format!("Cannot open the Hyper draft folder: {error}"))?;
         let read = |path: &Path| read_bytes(&dir, path);
         let session = self.binding.owner.session_id.as_str();
         match self.operation {
@@ -829,7 +826,7 @@ impl Job {
                             "Cannot read the new draft: {error}"
                         ))));
                     }
-                    Err(error) => return Err(format!("Cannot read the Hivecode draft: {error}")),
+                    Err(error) => return Err(format!("Cannot read the Hyper draft: {error}")),
                 };
                 let plan = match decode(&bytes, session) {
                     Ok(plan) => plan,
@@ -878,7 +875,7 @@ fn verify_source(dir: &File, source: &Snapshot) -> Result<Vec<u8>, String> {
     let bytes = read_bytes(dir, &source.path)
         .map_err(|error| format!("Cannot read the published plan: {error}"))?;
     if revision(&bytes) != source.revision {
-        return Err("The lead published a different revision. Return to chat and use /hivecode plan to review it.".into());
+        return Err("The lead published a different revision. Return to chat and use /hyper plan to review it.".into());
     }
     Ok(bytes)
 }
@@ -901,7 +898,7 @@ fn import_plan(
     {
         (open_dir(workspace), relative)
     } else {
-        return Err("Choose a plan inside the workspace or the Hivecode drafts folder.".into());
+        return Err("Choose a plan inside the workspace or the Hyper drafts folder.".into());
     };
     let mut directory = root.map_err(|error| format!("Cannot open the plan folder: {error}"))?;
     let mut components = relative.components();
@@ -919,7 +916,7 @@ fn import_plan(
     }
     let name = Path::new(name);
     let bytes = read_bytes(&directory, name)
-        .map_err(|error| format!("Cannot read the Hivecode plan: {error}"))?;
+        .map_err(|error| format!("Cannot read the Hyper plan: {error}"))?;
     let text = String::from_utf8(bytes).map_err(|_| "The imported plan must be UTF-8.")?;
     let extension = name
         .extension()
@@ -949,19 +946,19 @@ fn import_plan(
         }
     } else if extension.eq_ignore_ascii_case("json") {
         let document: PlanDocument = serde_json::from_str(&text)
-            .map_err(|_| "The file must contain a UTF-8 Hivecode JSON plan.")?;
+            .map_err(|_| "The file must contain a UTF-8 Hyper JSON plan.")?;
         if document
             .session_id
             .as_deref()
             .is_some_and(|owner| owner != session)
         {
-            return Err("The imported Hivecode draft belongs to another session.".into());
+            return Err("The imported Hyper draft belongs to another session.".into());
         }
         // Keep the notice on one line even when invalid input includes line breaks.
         document
             .plan
             .validate()
-            .map_err(|_| "The imported Hivecode plan has invalid assignments or dependencies.")?;
+            .map_err(|_| "The imported Hyper plan has invalid assignments or dependencies.")?;
         document.plan
     } else {
         return Err("Choose a Markdown (.md or .markdown) or JSON (.json) plan file.".into());
@@ -1000,10 +997,10 @@ fn encode(plan: &HivecodePlan, session: &str) -> Result<Vec<u8>, String> {
 }
 
 fn decode(bytes: &[u8], session: &str) -> Result<HivecodePlan, String> {
-    let document: PlanDocument = serde_json::from_slice(bytes)
-        .map_err(|error| format!("Invalid Hivecode draft: {error}"))?;
+    let document: PlanDocument =
+        serde_json::from_slice(bytes).map_err(|error| format!("Invalid Hyper draft: {error}"))?;
     if document.session_id.as_deref() != Some(session) {
-        return Err("The published Hivecode draft belongs to another session.".into());
+        return Err("The published Hyper draft belongs to another session.".into());
     }
     document.plan.validate()?;
     Ok(document.plan)
@@ -1051,7 +1048,7 @@ fn snapshot(dir: &File, source: &Path, bytes: &[u8]) -> Result<Snapshot, String>
         .file_name()
         .and_then(|s| s.to_str())
         .and_then(|name| name.strip_suffix(".plan.json"))
-        .ok_or("Invalid Hivecode draft file name.")?;
+        .ok_or("Invalid Hyper draft file name.")?;
     let path = source.with_file_name(format!("{name}.{revision}.plan.json"));
     let write = || -> io::Result<()> {
         let parent = source
@@ -1066,7 +1063,7 @@ fn snapshot(dir: &File, source: &Path, bytes: &[u8]) -> Result<Snapshot, String>
             Err(error) => Err(error.error),
         }
     };
-    write().map_err(|error| format!("Cannot save the Hivecode plan: {error}"))?;
+    write().map_err(|error| format!("Cannot save the Hyper plan: {error}"))?;
     if read_bytes(dir, &path).map_err(|error| format!("Cannot verify the saved plan: {error}"))?
         != bytes
     {

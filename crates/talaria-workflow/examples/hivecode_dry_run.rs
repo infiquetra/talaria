@@ -10,7 +10,7 @@ async fn main() -> Result<ExitCode, serde_json::Error> {
         "../tests/data/builtins/hivecode/happy.args.json"
     ))?;
     let options = DryRunOptions {
-        script: root.join("workflows/hivecode.js"),
+        script: root.join("workflows/hyper.js"),
         mock: root.join("tests/data/builtins/hivecode/happy.mock.json"),
         args: Some(args),
         max_sync_ms: None,

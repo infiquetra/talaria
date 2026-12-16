@@ -14,6 +14,7 @@ fn settings_reference_explains_recovery_and_config_check() {
         "config.toml.last-good",
         "metadata",
         "history.save",
+        "Hyper-routed prompt",
     ] {
         assert!(
             document.contains(term),

@@ -2,6 +2,23 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-16 — Workflow aliases must resolve before installation
+
+**Evidence.** The [command test](../../crates/talaria-cli/tests/workflow_builtins_cli.rs)
+starts with an empty workflow folder. The [installer test](../../crates/talaria-workflow/tests/integration/builtins_install.rs)
+starts with an edited script under the former name. Both spellings now select
+`hyper.js`, and the edited file remains available by path.
+
+**Mechanism.** A named run looks up a filename, installs missing built-ins,
+then repeats the lookup. An alias in the registry alone leaves the second lookup
+pointing at the old filename. Saved runs have a different constraint. The
+[journal reader](../../crates/talaria-workflow/src/journal/hivecode.rs) verifies
+the approved script against its original digest, so the run list and progress
+view translate the label without rewriting the saved plan.
+
+**Generalizable rule.** Resolve aliases before deriving a filename and preserve
+the original bytes of approved work.
+
 ## 2026-12-16 — A profile switch needs the current gateway
 
 **Evidence.** The [switch regression test](../../crates/talaria-app/src/switch.rs)

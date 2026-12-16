@@ -118,14 +118,14 @@ async fn hivecode_returns_what_it_has_when_the_budget_stops_an_agent() {
     let mock = include_str!("../data/builtins/hivecode/happy.mock.json");
     let task = include_str!("../data/builtins/hivecode/happy.args.json");
 
-    let scout = stop_at("hivecode", args(task), mock, "understand").await;
+    let scout = stop_at("hyper", args(task), mock, "understand").await;
     assert_eq!(scout.result["status"], "budget-exhausted");
     assert_eq!(scout.result["design"], Value::Null);
     assert_eq!(scout.result["proposals"], json!([]));
     assert_eq!(scout.labels, ["understand"]);
     assert_eq!(scout.refused, 0, "no agent may be asked for after the stop");
 
-    let designer = stop_at("hivecode", args(task), mock, "design 2").await;
+    let designer = stop_at("hyper", args(task), mock, "design 2").await;
     assert_eq!(designer.result["status"], "budget-exhausted");
     assert_eq!(designer.result["proposals"], json!(["Plan", "Third"]));
     assert!(
@@ -135,12 +135,12 @@ async fn hivecode_returns_what_it_has_when_the_budget_stops_an_agent() {
             .any(|l| l == "choose" || l == "implement")
     );
 
-    let chooser = stop_at("hivecode", args(task), mock, "choose").await;
+    let chooser = stop_at("hyper", args(task), mock, "choose").await;
     assert_eq!(chooser.result["status"], "budget-exhausted");
     assert_eq!(chooser.result["proposals"].as_array().unwrap().len(), 3);
     assert!(!chooser.labels.iter().any(|l| l == "implement"));
 
-    let implementer = stop_at("hivecode", args(task), mock, "implement").await;
+    let implementer = stop_at("hyper", args(task), mock, "implement").await;
     assert_eq!(implementer.result["status"], "budget-exhausted");
     assert!(implementer.result["design"]["plan"].is_array());
     assert_eq!(implementer.result["implementation"], Value::Null);
@@ -155,7 +155,7 @@ async fn hivecode_returns_what_it_has_when_the_budget_stops_an_agent() {
     assert!(!implementer.labels.iter().any(|l| l == "collect"));
 
     // The review child returns its own partial result, and the implementation survives it.
-    let review = stop_at("hivecode", args(task), mock, "review: correctness").await;
+    let review = stop_at("hyper", args(task), mock, "review: correctness").await;
     assert_eq!(review.result["status"], "implemented");
     assert_eq!(review.result["review"]["status"], "budget-exhausted");
     assert_eq!(review.result["review_error"], Value::Null);

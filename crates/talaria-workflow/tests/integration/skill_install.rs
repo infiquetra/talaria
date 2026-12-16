@@ -93,6 +93,45 @@ fn current_is_a_noop() {
     );
 }
 #[test]
+fn managed_legacy_skill_is_outdated_and_reinstalls_with_hyper_instructions() {
+    use sha2::{Digest, Sha256};
+    let f = Fixture::new();
+    let target = f.target();
+    let opts = f.opts();
+    install(&target, &opts).unwrap();
+    let rendered = render("fixture", "talaria", &f.home).unwrap();
+    let mut records = InstallRecords::load(&f.talaria).unwrap();
+    let entry = &mut records.installs[0];
+    for file in &rendered {
+        let old = std::str::from_utf8(&file.bytes)
+            .unwrap()
+            .replace("Hyper", "Hivecode")
+            .replace("hyper", "hivecode");
+        fs::write(target.dir.join(file.path), &old).unwrap();
+        entry.files.insert(
+            file.path.into(),
+            hex::encode(Sha256::digest(old.as_bytes())),
+        );
+    }
+    records.save(&f.talaria).unwrap();
+    assert_eq!(
+        inspect(&target, &records, &rendered).unwrap().state,
+        SkillState::Outdated
+    );
+    assert_eq!(
+        install(&target, &opts).unwrap().action,
+        InstallAction::Replace
+    );
+    for file in &rendered {
+        let contents = fs::read_to_string(target.dir.join(file.path)).unwrap();
+        assert!(!contents.to_lowercase().contains("hivecode"));
+        if file.path == "SKILL.md" {
+            assert!(contents.contains("Hyper planner"));
+        }
+    }
+}
+
+#[test]
 fn outdated_unmodified_is_replaced() {
     let f = Fixture::new();
     let t = f.target();

@@ -3517,7 +3517,7 @@ fn slash_result(method: &str, params: &Value, turn_running: bool) -> Value {
                     .expect("synthetic skill reply");
                 // A planner request has a per-request destination. Hermes includes the
                 // supplied skill arguments after its stable instruction marker.
-                if command.contains("[Talaria Hivecode planner]") {
+                if command.contains("[Talaria Hyper planner]") {
                     let body = reply["message"]
                         .as_str()
                         .unwrap()

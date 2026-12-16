@@ -1,8 +1,8 @@
 # Complete workflow examples
 
-## Hivecode planner
+## Hyper planner
 
-For a routed Hivecode request with a plan file, read the roster. Break the objective into
+For a routed Hyper request with a plan file, read the roster. Break the objective into
 assignments with verifiable results. Identify the input each assignment needs, the files it owns
 and which assignments can proceed independently. Choose a model, provider and reasoning effort
 for each subagent from the available roster. Use the least expensive suitable assignment.

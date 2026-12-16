@@ -18,6 +18,23 @@ fn talaria(args: &[&str], home: &Path) -> Output {
 }
 
 #[test]
+fn saved_workflow_drafts_keep_their_original_name_and_revision() {
+    use talaria_workflow::hivecode_plan::{read, revision};
+    let home = tempfile::tempdir().unwrap();
+    for name in ["hivecode", "hyper"] {
+        let path = home.path().join(format!("{name}.plan.json"));
+        let document = serde_json::json!({"name":name,"session_id":"fixture-session","description":"Review output","nodes":[
+            {"id":"read","title":"Read","prompt":"Read the input","expected_result":"Summary",
+             "depends_on":[],"model":"m","provider":"p","effort":"low","toolsets":["todo"]}
+        ]}).to_string();
+        fs::write(&path, &document).unwrap();
+        let (plan, digest) = read(&path).unwrap();
+        assert_eq!(plan.name, name);
+        assert_eq!(digest, revision(document.as_bytes()));
+    }
+}
+
+#[test]
 fn hivecode_plan_checks_all_nodes_and_refuses_changed_or_unapproved_drafts() {
     use serde_json::json;
     let t = tempfile::tempdir().unwrap();

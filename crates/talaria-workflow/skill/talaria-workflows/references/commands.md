@@ -97,7 +97,7 @@ Do not edit this skill; record lessons with this command instead. The notes file
 @@TALARIA_COMMAND@@ workflow skill status --profile @@TALARIA_PROFILE@@ --json
 ```
 
-Options: --profile, --json. Shows current, outdated, modified, foreign, or missing, versions and differences. Exit 0 inspected, 1 I/O or mismatch, 2 invalid input or missing profile. Installation is an explicit developer action. It never happens merely by enabling hivecode.
+Options: --profile, --json. Shows current, outdated, modified, foreign, or missing, versions and differences. Exit 0 inspected, 1 I/O or mismatch, 2 invalid input or missing profile. Installation is an explicit developer action. It never happens merely by enabling Hyper.
 
 ## Compile
 

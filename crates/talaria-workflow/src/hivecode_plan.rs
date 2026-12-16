@@ -1,4 +1,4 @@
-//! A reviewed Hivecode assignment graph and its translation to ordinary runner calls.
+//! A reviewed Hyper assignment graph and its translation to ordinary runner calls.
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
     path::Path,
@@ -54,7 +54,7 @@ pub fn revision(bytes: &[u8]) -> String {
 pub fn read(path: &Path) -> Result<(HivecodePlan, String), String> {
     let text = crate::runner::resolver::read_script(path).map_err(|e| e.to_string())?;
     let document: PlanDocument =
-        serde_json::from_str(&text).map_err(|e| format!("invalid Hivecode plan: {e}"))?;
+        serde_json::from_str(&text).map_err(|e| format!("invalid Hyper plan: {e}"))?;
     document.plan.validate()?;
     Ok((document.plan, revision(text.as_bytes())))
 }
@@ -161,7 +161,7 @@ impl HivecodePlan {
     pub(crate) fn reuse_ids(&self, from_node: &str) -> Result<BTreeSet<String>, String> {
         let order = self.execution_order()?;
         if !self.nodes.iter().any(|node| node.id == from_node) {
-            return Err(format!("unknown Hivecode assignment: {from_node}"));
+            return Err(format!("unknown Hyper assignment: {from_node}"));
         }
         let mut reuse = BTreeSet::new();
         for index in order {

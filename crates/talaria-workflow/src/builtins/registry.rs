@@ -118,8 +118,8 @@ pub const BUILTINS: &[Builtin] = &[
         ],
     },
     Builtin {
-        name: "hivecode",
-        source: include_str!("../../workflows/hivecode.js"),
+        name: "hyper",
+        source: include_str!("../../workflows/hyper.js"),
         summary: "Understand the code, compare independent designs, implement the chosen one test-first in a worktree, then review it with review-branch.",
         max_agents_default: 23,
         roles: &[
@@ -183,7 +183,16 @@ pub const BUILTINS: &[Builtin] = &[
         ],
     },
 ];
+/// Resolve old built-in names without advertising them or rewriting saved manifests.
+pub(crate) fn canonical_name(name: &str) -> &str {
+    match name {
+        "hivecode" => "hyper",
+        other => other,
+    }
+}
+
 pub fn get(name: &str) -> Option<&'static Builtin> {
+    let name = canonical_name(name);
     BUILTINS.iter().find(|b| b.name == name)
 }
 /// The built-in names in listing order, for messages that say what exists.
@@ -289,7 +298,7 @@ fn slots(
     if builtin.name == "review-branch" {
         count = lenses(args, prefix)?;
     }
-    if builtin.name == "hivecode" {
+    if builtin.name == "hyper" {
         count = designer_count(args)?;
     }
     if builtin.name == "attempts" {
@@ -342,7 +351,7 @@ fn slots(
         {
             continue;
         }
-        if builtin.name == "hivecode" && role.role == "chooser" && count < 2 {
+        if builtin.name == "hyper" && role.role == "chooser" && count < 2 {
             continue;
         }
         let tiers = if let Some(value) = tier_overrides.and_then(|m| m.get(role.role)) {
@@ -386,14 +395,14 @@ pub fn tiers_for(builtin: &Builtin, args: Option<&Value>) -> Result<Vec<(String,
     let empty = Value::Object(Map::new());
     let compute = || {
         let args = object(args.unwrap_or(&empty), "args")?;
-        if builtin.name == "hivecode" {
+        if builtin.name == "hyper" {
             designer_count(args)?;
         }
         // A review is checked in key order, before the outer tiers.
-        let child = if builtin.name == "hivecode" {
+        let child = if builtin.name == "hyper" {
             let review = object(args.get("review").unwrap_or(&empty), "review")?;
             if review.contains_key("base") || review.contains_key("head") {
-                return Err("review.base and review.head are set by hivecode".into());
+                return Err("review.base and review.head are set by hyper".into());
             }
             let allowed = ["focus", "lenses", "maxDiffChars", "maxFindings", "tiers"];
             for k in review.keys() {
@@ -448,7 +457,7 @@ mod tests {
             slots.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(),
             ["planner", "code-searcher", "code-reader", "synthesizer"]
         );
-        let slots = tiers_for(get("hivecode").unwrap(), Some(&json!({"designers":1,"review":{"lenses":["tests"],"tiers":{"reviewers":["custom"]}}}))).unwrap();
+        let slots = tiers_for(get("hyper").unwrap(), Some(&json!({"designers":1,"review":{"lenses":["tests"],"tiers":{"reviewers":["custom"]}}}))).unwrap();
         assert!(!slots.iter().any(|(k, _)| k == "chooser"));
         assert!(slots.contains(&("review.reviewers[0]".into(), "custom".into())));
         assert!(!slots.iter().any(|(k, _)| k == "review.reviewers[1]"));
@@ -473,9 +482,9 @@ mod tests {
                 "research",
                 json!({"question":"q","code":false,"docs":false,"web":false}),
             ),
-            ("hivecode", json!({"task":"t","designers":0,"review":null})),
+            ("hyper", json!({"task":"t","designers":0,"review":null})),
             (
-                "hivecode",
+                "hyper",
                 json!({"task":"t","review":{"tiers":{"reviewers":[]}},"tiers":null}),
             ),
             (

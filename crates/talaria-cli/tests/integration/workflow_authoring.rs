@@ -1,4 +1,4 @@
-//! Through the binary: while Hivecode builds a workflow, a block above the composer says which
+//! Through the binary: while Hyper builds a workflow, a block above the composer says which
 //! step the agent is on. An interrupted build leaves one line that says it stopped, and the idle
 //! screen afterwards draws nothing.
 
@@ -93,7 +93,7 @@ fn open_review_choice(
     gateway.set_resume_snapshot(snapshot);
     let mut terminal = Launch::new(home.path())
         .size(38, 136)
-        .args(&["--hivecode", "--resume", &id, "--profile", "fixture"])
+        .args(&["--hyper", "--resume", &id, "--profile", "fixture"])
         .answer_queries()
         .spawn();
     assert!(terminal.wait_for_text("── Resumed: ", limit));
@@ -114,7 +114,7 @@ fn open_review_choice(
     ]});
     let draft = publish_plan(gateway, 0, home.path(), &document);
     assert!(
-        terminal.wait_for_text("Choose how to review", limit),
+        terminal.wait_for_text("Hyper plan · Choose how to review", limit),
         "{}",
         terminal.screen_text()
     );
@@ -191,11 +191,15 @@ fn graph_review_opens_an_assignment_and_returns_to_its_card() {
     let (mut terminal, _) = open_review_choice(&home, &gateway);
     terminal.type_keys("g");
     assert!(
-        terminal.wait_for_text("Branch map", limit),
+        wait_for(&terminal, limit, |frame| {
+            frame.contains("Hyper graph · check-parser")
+                && frame.contains("Branch map")
+                && frame.contains("Inspector")
+                && frame.contains("> check-parser ")
+        }),
         "{}",
         terminal.screen_text()
     );
-    assert!(terminal.screen_text().contains("Inspector"));
     assert_focused_card(&terminal.screen(), "check-parser");
     terminal.type_keys("\x1b[C\x1b[C\x1b[B");
     assert!(
@@ -214,8 +218,16 @@ fn graph_review_opens_an_assignment_and_returns_to_its_card() {
     terminal.type_keys("\r");
     assert!(terminal.wait_for_text("Assignment ID", limit));
     terminal.type_keys("\x1b");
-    assert!(terminal.wait_for_text("Branch map", limit));
-    assert!(terminal.screen_text().contains("Check input coverage"));
+    // The terminal can receive the header before the selected assignment's details.
+    assert!(
+        wait_for(&terminal, limit, |frame| {
+            frame.contains("Branch map")
+                && frame.contains("Check input coverage")
+                && frame.contains("> inputs ")
+        }),
+        "{}",
+        terminal.screen_text()
+    );
     assert_focused_card(&terminal.screen(), "inputs");
     let frame = terminal.screen_text();
     let (x, y) = frame
@@ -296,7 +308,7 @@ fn hivecode_planner_round_trip_in_the_terminal() {
     );
     terminal.type_keys("\x1b");
     assert!(
-        terminal.wait_for_text("/hivecode plan", limit),
+        terminal.wait_for_text("/hyper plan", limit),
         "{}",
         terminal.screen_text()
     );
@@ -322,7 +334,7 @@ fn hivecode_planner_round_trip_in_the_terminal() {
     document["nodes"][1]["effort"] = json!("high");
     let revised = publish_plan(&gateway, 1, home.path(), &document);
     assert!(
-        terminal.wait_for_text("Hivecode planner · check-parser", limit),
+        terminal.wait_for_text("Hyper planner · check-parser", limit),
         "{}",
         terminal.screen_text()
     );
@@ -382,7 +394,7 @@ fn building_block_shows_each_step_and_leaves_one_line_when_stopped() {
     );
 
     let mut terminal = Launch::new(home.path())
-        .args(&["--hivecode", "--resume", &id, "--profile", "fixture"])
+        .args(&["--hyper", "--resume", &id, "--profile", "fixture"])
         .answer_queries()
         .spawn();
     assert!(
@@ -396,7 +408,7 @@ fn building_block_shows_each_step_and_leaves_one_line_when_stopped() {
     terminal.type_keys("\r");
     assert!(
         wait_for(&terminal, Duration::from_secs(10), |screen| {
-            screen.contains("⚙ Hivecode · building a workflow · ")
+            screen.contains("⚙ Hyper · building a workflow · ")
                 && screen.contains("Step 2 of 5: writing the workflow script · fixture.workflow")
         }),
         "no building block while the workflow script is written:\n{}",
@@ -421,7 +433,7 @@ fn building_block_shows_each_step_and_leaves_one_line_when_stopped() {
     assert!(
         wait_for(&terminal, Duration::from_secs(10), |screen| {
             screen.contains(
-                "Hivecode stopped: interrupted while writing the workflow script (fixture.workflow) after",
+                "Hyper stopped: interrupted while writing the workflow script (fixture.workflow) after",
             ) && !screen.contains("building a workflow")
         }),
         "the stopped build left no line, or the block stayed:\n{}",

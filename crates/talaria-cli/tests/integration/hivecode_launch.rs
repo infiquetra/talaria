@@ -1,4 +1,4 @@
-//! Through the binary: the launch flag's earlier name still starts Hivecode, and help lists
+//! Through the binary: the launch flag's earlier name still starts Hyper, and help lists
 //! only the current name.
 
 use crate::support;
@@ -12,7 +12,7 @@ use serde_json::json;
 use support::Launch;
 
 #[test]
-fn the_earlier_flag_name_still_starts_hivecode_and_help_does_not_list_it() {
+fn the_earlier_flag_name_still_starts_hyper_and_help_does_not_list_it() {
     let home = tempfile::tempdir().expect("home");
     let output = support::captured(
         support::talaria(&["--help"], home.path()),
@@ -20,7 +20,8 @@ fn the_earlier_flag_name_still_starts_hivecode_and_help_does_not_list_it() {
     );
     assert_eq!(output.status.code(), Some(0));
     let help = String::from_utf8_lossy(&output.stdout);
-    assert!(help.contains("--hivecode"), "{help}");
+    assert!(help.contains("--hyper"), "{help}");
+    assert!(!help.to_lowercase().contains("hivecode"), "{help}");
     assert!(
         !help.to_lowercase().contains("ultracode"),
         "help lists the earlier name:\n{help}"
@@ -50,8 +51,13 @@ fn the_earlier_flag_name_still_starts_hivecode_and_help_does_not_list_it() {
         terminal.screen_text()
     );
     assert!(
-        terminal.wait_for_text("hivecode", Duration::from_secs(10)),
-        "the status bar does not show Hivecode on:\n{}",
+        terminal.wait_for_text("hyper", Duration::from_secs(10)),
+        "the status bar does not show Hyper on:\n{}",
+        terminal.screen_text()
+    );
+    assert!(
+        terminal.wait_for_text("Hyper workflow", Duration::from_secs(10)),
+        "{}",
         terminal.screen_text()
     );
     terminal.type_keys("\x03");
