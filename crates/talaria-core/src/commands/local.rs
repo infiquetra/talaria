@@ -91,6 +91,8 @@ pub enum LocalAction {
     Config,
     /// Open the profiles overlay. Issue #253.
     Profiles,
+    /// Switch between the local gateway and saved remotes.
+    Hosts,
     /// Open the profile's model roles page.
     ModelRoles,
     /// Open the MCP servers screen.
@@ -376,6 +378,15 @@ const BUILTIN: &[LocalCommand] = &[
         args_hint: "",
         takes_argument: false,
         action: LocalAction::Profiles,
+        tag: "talaria",
+    },
+    LocalCommand {
+        name: "hosts",
+        aliases: &["remotes"],
+        summary: "Switch hosts and manage remote gateways",
+        args_hint: "",
+        takes_argument: false,
+        action: LocalAction::Hosts,
         tag: "talaria",
     },
     LocalCommand {
@@ -672,6 +683,7 @@ const LISTED: &[&str] = &[
     "models",
     "providers",
     "profiles",
+    "hosts",
     "mcp",
     "capabilities",
     "connectors",
@@ -841,6 +853,14 @@ pub fn parse(line: &str) -> Result<(LocalAction, String), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hosts_and_remotes_open_the_same_overlay() {
+        for name in ["/hosts", "/remotes"] {
+            assert_eq!(parse(name), Ok((LocalAction::Hosts, String::new())));
+            assert!(parse(&format!("{name} extra")).is_err());
+        }
+    }
 
     #[test]
     fn only_hyper_is_listed_but_both_names_dispatch_every_subcommand() {

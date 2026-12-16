@@ -238,6 +238,18 @@ impl ModelsState {
             details_scroll_limit: None,
         }
     }
+    /// A different gateway may reuse session ids and mutation fences.
+    pub fn forget_host(&mut self, launch_id: &str) {
+        self.ledger = MutationLedger::new(launch_id);
+        self.sessions.clear();
+        self.foreground = None;
+        self.picker = None;
+        self.return_picker = None;
+        self.resume_provider = None;
+        self.details_scroll_limit = None;
+        self.offline = false;
+    }
+
     pub fn confirm_keep(&self) -> Option<&str> {
         self.visible_confirmation()
             .map(|pending| pending.keep.as_str())

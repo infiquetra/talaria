@@ -3332,6 +3332,7 @@ dependencies = [
  "tokio",
  "tokio-tungstenite",
  "toml",
+ "url",
  "vt100",
  "vte",
  "zeroize",

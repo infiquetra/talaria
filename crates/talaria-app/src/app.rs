@@ -138,7 +138,7 @@ use crate::sessions::{
 };
 use crate::side::{self, SideService};
 use crate::side_connection::SideScope;
-use crate::switch::{BranchOutcome, SwitchOutcome};
+use crate::switch::{BranchOutcome, HostSwitch, SwitchOutcome};
 use crate::workspace::WorkspaceService;
 
 /// How long a quit waits for a create or resume that is still in flight.
@@ -277,6 +277,8 @@ pub enum UserAction {
     Doctor(DoctorKey),
     /// An input captured by the profiles overlay.
     Profiles(ProfilesInput),
+    Hosts(talaria_core::hosts::Input),
+    HostRedirect(zeroize::Zeroizing<String>),
     /// The terminal resized while the profiles overlay was open.
     ProfilesLayout {
         width: u16,
@@ -482,6 +484,9 @@ pub struct View<'a> {
     pub doctor_restart: &'a RestartState,
     /// The profiles overlay while open, kept independently of the foreground session.
     pub profiles: Option<ProfilesView>,
+    pub hosts: Option<&'a talaria_core::hosts::Hosts>,
+    pub hosts_authorize_url: Option<&'a str>,
+    pub has_saved_remotes: bool,
     /// A profiles text field owns printable keys.
     pub profiles_text_focus: bool,
     /// The model roles page, when it is open for the connection's profile.
@@ -501,6 +506,8 @@ pub struct View<'a> {
     pub profile: &'a str,
     /// Host of a non-local gateway. Prompt cards name it so a remote question is visible.
     pub gateway_host: Option<&'a str>,
+    host_alias: Option<&'a str>,
+    host_cwd: Option<&'a str>,
     /// Hermes gateway version reported by `identify`, when known.
     pub gateway_version: Option<&'a str>,
     pub model: Option<&'a str>,
@@ -582,6 +589,18 @@ pub struct View<'a> {
 }
 
 impl View<'_> {
+    /// The connected remote's alias, including when it is the startup default.
+    #[must_use]
+    pub fn current_host_alias(&self) -> Option<&str> {
+        self.host_alias
+    }
+
+    /// Explicit destination folder, available before Hermes reports the session folder.
+    #[must_use]
+    pub fn current_host_cwd(&self) -> Option<&str> {
+        self.host_cwd
+    }
+
     /// A turn is running in the session.
     #[must_use]
     pub fn turn_running(&self) -> bool {
@@ -992,6 +1011,7 @@ pub struct AppState {
     voice_submit_mode: Option<Option<String>>,
     voice_config_pending: bool,
     pub(crate) host_target: HostTarget,
+    pending_host: Option<Box<HostSwitch>>,
     /// The launch dialed a remote gateway. Voice must not ask that gateway to record or speak.
     remote_gateway: bool,
     /// Host of that gateway, when it is not a loopback address.
@@ -1053,6 +1073,7 @@ pub struct AppState {
     pub doctor_restart: RestartState,
     /// Profiles and kept soul edits outlive foreground session changes.
     pub profiles: ProfilesState,
+    hosts: Box<crate::hosts::Panel>,
     profiles_ticks: BTreeMap<u64, JoinHandle<()>>,
     pub providers: ProvidersState,
     authenticated_providers: Option<usize>,
@@ -1143,6 +1164,8 @@ pub struct AppState {
     pub profile: String,
     /// When false, `/fleet` shows a notice and opens nothing.
     pub fleet_enabled: bool,
+    /// Keep the local preference while a remote gateway is in front.
+    local_fleet: Option<Arc<crate::fleet::FleetConfig>>,
     /// The fleet overlay, while `/fleet` has it open.
     pub fleet: Option<FleetViewState>,
     pub link_state: LinkView,
@@ -1452,6 +1475,7 @@ impl AppState {
             voice_submit_mode: None,
             voice_config_pending: false,
             host_target: HostTarget::Local,
+            pending_host: None,
             remote_gateway: false,
             bare_launch_uses_remote: false,
             remote_host: None,
@@ -1483,6 +1507,7 @@ impl AppState {
             doctor: None,
             doctor_restart: RestartState::Idle,
             profiles: ProfilesState::new("default"),
+            hosts: Default::default(),
             profiles_ticks: BTreeMap::new(),
             providers: ProvidersState::new(),
             authenticated_providers: None,
@@ -1585,6 +1610,7 @@ impl AppState {
             session_gone: false,
             profile: "default".to_string(),
             fleet_enabled: true,
+            local_fleet: Some(Arc::default()),
             fleet: None,
             link_state: LinkView::Connecting,
             interrupting: false,
@@ -1809,6 +1835,9 @@ impl AppState {
             doctor: self.doctor.as_ref(),
             doctor_restart: &self.doctor_restart,
             profiles: self.profiles.is_open().then(|| self.profiles.view()),
+            hosts: self.hosts.overlay.as_ref(),
+            hosts_authorize_url: self.hosts.authorize_url(),
+            has_saved_remotes: self.hosts.has_remotes,
             profiles_text_focus: self.profiles.text_focus(),
             model_roles: self
                 .model_roles
@@ -1825,6 +1854,11 @@ impl AppState {
             link: self.link_state,
             profile: &self.profile,
             gateway_host: self.remote_host.as_deref(),
+            host_alias: self.current_host_alias(),
+            host_cwd: self
+                .remote_target
+                .as_ref()
+                .and_then(|remote| remote.cwd.as_deref()),
             gateway_version: self.gateway_version.as_deref(),
             model: self
                 .model
@@ -1971,6 +2005,8 @@ impl AppState {
         copy.service = self.service.clone();
         copy.voice = self.voice.clone();
         copy.client_voice_config = self.client_voice_config.clone();
+        copy.bare_launch_uses_remote = self.bare_launch_uses_remote;
+        copy.local_fleet = self.local_fleet.clone();
         copy.set_host_target(
             self.host_target.clone(),
             self.remote_host.clone(),
@@ -1999,6 +2035,16 @@ impl AppState {
         copy
     }
 
+    /// The binding's alias is independent of the shorter resume command for a default host.
+    #[must_use]
+    pub fn current_host_alias(&self) -> Option<&str> {
+        self.host_target.alias().or_else(|| {
+            self.remote_target
+                .as_ref()
+                .and_then(|remote| remote.remote_arg.as_deref())
+        })
+    }
+
     /// Record that this launch is attached through a remote gateway dial.
     ///
     /// Call this before a session opens. Gateway voice records and plays on
@@ -2016,27 +2062,21 @@ impl AppState {
         remote_target: Option<RemoteTarget>,
     ) {
         let remote = !matches!(target, HostTarget::Local);
+        self.fleet_enabled = !remote && self.local_fleet.is_some();
         self.host_target = target;
         self.remote_gateway = remote;
-        self.remote_host = remote_host.filter(|_| remote);
+        self.remote_host = remote_host
+            .filter(|_| remote)
+            .or_else(|| self.host_target.gateway_host());
         self.remote_target = remote_target.filter(|_| remote);
         self.attachments.set_gateway_home(None);
         self.attachments.set_remote_gateway(remote);
         self.profiles.set_remote_gateway(remote);
         self.hivecode.set_remote(remote);
         self.client_voice_worker = self.sender.as_ref().map(|sender| {
-            let relay = match &self.host_target {
-                HostTarget::Remote { config, store } => {
-                    Some(hermes_client::audio_api::AudioRelay::Remote {
-                        config: config.clone(),
-                        store: store.as_ref().clone(),
-                    })
-                }
-                _ => None,
-            };
             Arc::new(crate::voice::relay::ClientAudio::new(
                 self.hermes_home.clone(),
-                relay,
+                self.host_target.audio_relay(),
                 remote,
                 self.client_voice_config.remote_audio,
                 sender.clone(),
@@ -2495,6 +2535,7 @@ pub enum AppMessage {
     DoctorRestart(RestartInput),
     /// A profiles transport reply or a scheduled profiles tick.
     Profiles(ProfilesInput),
+    Hosts(crate::hosts::Reply),
     Providers {
         generation: u64,
         token: Option<ModelOptionsToken>,
@@ -2570,6 +2611,8 @@ pub enum AppMessage {
     User(UserAction),
     /// A key from the terminal.
     Input(InputKey),
+    /// Also check the epoch on receipt. A switch can commit while this event waits in the queue.
+    ForwardedLink(u64, LinkEvent),
     Link(LinkEvent),
     /// The session is open: commit its history, track it, send held prompts.
     Opened {
@@ -2695,6 +2738,8 @@ pub enum AppMessage {
     Cd(CdInput),
     /// One input for the session picker (#231).
     Picker(talaria_core::directory::state::PickerInput),
+    /// A host switch carries its unopened event stream until the application installs it.
+    HostSwitched(Result<Box<Ready>, String>),
     /// A switch finished.
     Switched {
         outcome: SwitchOutcome,
@@ -2955,6 +3000,7 @@ pub enum AppEffect {
     DoctorProbeAfter(Duration),
     /// Run one profiles call or manage its local timers and editor.
     Profiles(ProfilesEffect),
+    Hosts(crate::hosts::Job),
     Providers(ProvidersEffect),
     /// Model role calls, run together off the event loop.
     ModelRoles {
@@ -3225,6 +3271,8 @@ pub enum AppEffect {
     CloseLink(Link),
     /// Bind the services that hold a client to the link a switch installed.
     BindLinkServices,
+    /// Stop or start the local fleet as the foreground moves between hosts.
+    BindHostServices,
     /// Close the side connection.
     CloseSide,
     /// Report the foreground pane state.
@@ -4783,11 +4831,13 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
         .as_ref()
         .map(|opened| opened.state.background().version());
     let mut snapshot = attention_snapshot(state);
+    let changing_host = matches!(&message, AppMessage::HostSwitched(Ok(_)));
     let previous_session = state
         .opened
         .as_ref()
+        .filter(|_| !changing_host)
         .map(|o| (o.session_id.clone(), o.title.clone()));
-    let restored = matches!(&message, AppMessage::Opened { .. });
+    let restored = changing_host || matches!(&message, AppMessage::Opened { .. });
     let settled = mutation_session(&message);
     let mut redraw = match &message {
         AppMessage::WorkflowScoped(_) | AppMessage::WorkflowProgress { .. } | AppMessage::WorkflowPolled { .. } | AppMessage::WorkflowAgentRead { .. } | AppMessage::WorkflowOpened(_) | AppMessage::User(UserAction::Workflow(_)) | AppMessage::ForegroundKey(UserAction::Workflow(_)) | AppMessage::Cron { .. } | AppMessage::CronPrepared { .. }
@@ -5100,6 +5150,28 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
             };
             effects
         }
+        AppMessage::Hosts(reply) => {
+            use crate::hosts::Change;
+            let active = state.current_host_alias().map(str::to_owned);
+            match state.hosts.receive(reply, active.as_deref()) {
+                Some(Change::Connect(destination)) => {
+                    return begin_host_switch(
+                        state,
+                        destination.target,
+                        destination.profiles,
+                        destination.folder,
+                    );
+                }
+                Some(Change::Preferences(preferences)) => {
+                    state
+                        .profiles
+                        .set_startup_profiles(preferences.profiles.0, preferences.profiles.1);
+                    update_host_resume_hint(state, active, preferences.bare_remote);
+                }
+                None => {}
+            }
+            vec![AppEffect::Redraw]
+        }
         AppMessage::Profiles(input) => profiles_input(state, input),
         AppMessage::Mcp { binding, input } => {
             if binding != state.mcp_binding {
@@ -5144,6 +5216,11 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
                     effects
                 }
             }
+        }
+        AppMessage::Fleet(_) | AppMessage::AcpChanged { .. } | AppMessage::AcpResult(_)
+            if state.remote_gateway =>
+        {
+            Vec::new()
         }
         AppMessage::AcpChanged { key, view } => {
             redraw = false;
@@ -5502,6 +5579,10 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
             } else {
                 voice_status(state, &session_id, mode, requirements)
             }
+        }
+        AppMessage::ForwardedLink(epoch, event) => {
+            return current_link_event(&state.link_epoch, epoch, event)
+                .map_or_else(Vec::new, |event| update(state, AppMessage::Link(event)));
         }
         AppMessage::Link(event) => {
             if matches!(&event, LinkEvent::Inbound { item: Inbound::Event(event), .. }
@@ -6169,6 +6250,7 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
                 SessionCleared::Skipped => Vec::new(),
             }
         }
+        AppMessage::HostSwitched(result) => host_switched(state, result),
         AppMessage::Switched {
             outcome,
             install,
@@ -6368,7 +6450,7 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
             revision,
             masked_token,
         };
-        if state.last_sidecar_report != key {
+        if changing_host || state.last_sidecar_report != key {
             state.last_sidecar_report = key;
             let updated_at_ms = if state.wall_s > 0.0 {
                 (state.wall_s * 1000.0) as u64
@@ -8275,6 +8357,16 @@ fn local_effect(
         // Only a bare `/help` arrives here: with an argument the line is Hermes's.
         return vec![AppEffect::OpenHelp];
     }
+    if action == LocalAction::Hosts {
+        return if argument.trim().is_empty() {
+            vec![
+                AppEffect::Hosts(state.hosts.open(state.home.clone())),
+                AppEffect::Redraw,
+            ]
+        } else {
+            vec![notice_lines("/hosts takes no arguments.")]
+        };
+    }
     if action == LocalAction::Profiles {
         return if argument.trim().is_empty() {
             profiles_input(state, ProfilesInput::Open)
@@ -9174,6 +9266,18 @@ fn user_action(state: &mut AppState, action: UserAction) -> Vec<AppEffect> {
         UserAction::Settings(input) => settings_input(state, input, None),
         UserAction::PermissionRules(key) => rules_effects(state.permission_rules.key(key)),
         UserAction::Doctor(key) => doctor_key(state, key),
+        UserAction::Hosts(input) => {
+            let active = state.current_host_alias().map(str::to_owned);
+            let mut effects = vec![AppEffect::Redraw];
+            if let Some(job) = state.hosts.input(input, active) {
+                effects.push(AppEffect::Hosts(job));
+            }
+            effects
+        }
+        UserAction::HostRedirect(text) => {
+            state.hosts.submit(text);
+            vec![AppEffect::Redraw]
+        }
         UserAction::Profiles(input) => profiles_input(state, input),
         UserAction::ProfilesLayout { width, page_size } => {
             state.profiles.set_layout(width, page_size);
@@ -9347,6 +9451,11 @@ fn user_action(state: &mut AppState, action: UserAction) -> Vec<AppEffect> {
         UserAction::Review(key) => review_input(state, talaria_core::review::ReviewInput::Key(key)),
         UserAction::ReviewPaste(text) => {
             review_input(state, talaria_core::review::ReviewInput::Paste(text))
+        }
+        UserAction::LaunchDialog(_) if state.remote_gateway => {
+            vec![notice_lines(
+                "Switch to local before launching a fleet session or worktree.",
+            )]
         }
         UserAction::LaunchDialog(event) => {
             use crate::bg::dialog::DialogEvent;
@@ -10136,7 +10245,8 @@ fn hivecode_note_conversation(state: &mut AppState, session: &SessionId) {
 /// The one-time look at a profile's Hermes settings, asked the first time a session of the
 /// profile opens in this run. Nothing is asked without a Hermes home to find the gateway from.
 fn config_check_effect(state: &mut AppState) -> Option<AppEffect> {
-    if state.hermes_home.as_os_str().is_empty()
+    if state.remote_gateway
+        || state.hermes_home.as_os_str().is_empty()
         || !state.config_checked.insert(state.profile.clone())
     {
         return None;
@@ -11103,6 +11213,278 @@ fn begin_profile_start(state: &mut AppState, profile: String) -> Vec<AppEffect> 
     vec![AppEffect::StartInProfile { profile, cwd }]
 }
 
+/// A host switch is a fresh profile start. Keep the destination out of the live binding until
+/// it opens, including while the skin selector finishes any pending restore on the old link.
+fn begin_host_switch(
+    state: &mut AppState,
+    target: HostTarget,
+    profiles: (Option<String>, Option<String>),
+    cwd: Option<String>,
+) -> Vec<AppEffect> {
+    let refusal = if session_busy(state).is_some() || turn_running(state) {
+        Some("Wait for the current turn or session action to finish before switching hosts.")
+    } else if !state.held.is_empty() || state.attachments.has_pending_work() {
+        Some(crate::switch::HELD_PROMPTS_TEXT)
+    } else if state.client_voice.active()
+        || state.voice.session_ids().iter().any(|id| {
+            use talaria_core::voice::VoicePhase;
+            state.voice.get(id).is_some_and(|voice| {
+                matches!(
+                    voice.phase(),
+                    VoicePhase::Starting
+                        | VoicePhase::Recording
+                        | VoicePhase::Stopping
+                        | VoicePhase::Transcribing
+                )
+            })
+        })
+    {
+        Some("Stop voice before switching hosts.")
+    } else {
+        None
+    };
+    if let Some(text) = refusal {
+        return host_switch_finished(state, Err(text.into()));
+    }
+    let request = match HostSwitch::new(state, target, profiles, cwd) {
+        Ok(request) => request,
+        Err(text) => return host_switch_finished(state, Err(text)),
+    };
+    let profile = request.launch.profile.clone();
+    let cwd = match &request.remote {
+        Some(remote) => remote.cwd.as_deref().map(PathBuf::from),
+        None => Some(request.launch.folder.clone()),
+    };
+    state.start_switch(SessionOperation::Open(Some(plain(
+        request.target.alias().unwrap_or("local"),
+    ))));
+    state.pending_host = Some(Box::new(request));
+    vec![AppEffect::StartInProfile { profile, cwd }]
+}
+
+fn update_host_resume_hint(
+    state: &mut AppState,
+    active: Option<String>,
+    bare_remote: Option<String>,
+) {
+    state.bare_launch_uses_remote = bare_remote.is_some();
+    if let Some(remote) = state.remote_target.as_mut() {
+        remote.remote_arg = active.filter(|name| Some(name) != bare_remote.as_ref());
+    }
+}
+
+fn host_switch_finished(state: &mut AppState, result: Result<(), String>) -> Vec<AppEffect> {
+    match result {
+        Ok(()) => {
+            let active = state.current_host_alias().map(str::to_owned);
+            if let Some(preferences) = state.hosts.preferences(active.as_deref()) {
+                update_host_resume_hint(state, active, preferences.bare_remote);
+            }
+            state.hosts.close();
+        }
+        Err(text) if state.hosts.overlay.is_some() => state.hosts.finish(&text),
+        Err(text) => return vec![notice_lines(&plain(&text))],
+    }
+    vec![AppEffect::Redraw]
+}
+
+/// Session ids, profile names and gateway generations can coincide on unrelated machines.
+/// Drop the previous host's owners before `opened_session` can treat this as a reconnect.
+fn forget_host_sessions(state: &mut AppState) {
+    forget_profile_views(state);
+    bind_rewind_session(state, None);
+    if let Some(old) = state.opened.take() {
+        state
+            .attachments
+            .chips
+            .drop_session_payloads(&SessionId::new(old.session_id));
+    }
+    state.opened_profile = None;
+    state.retained_sessions.clear();
+    state.list_title = None;
+    state.pending_switch = None;
+    state.pending_switch_events.clear();
+    state.picker_profiles.clear();
+    state.picker_scope_note = None;
+    state.picker_generation = state.picker_generation.wrapping_add(1);
+    state.link_failed = false;
+    state.compat_notice_shown = false;
+    state.commands = CommandsState::default();
+    state.command_collisions.clear();
+    state.config_checked.clear();
+    state.cron.profile.clear();
+    state.kanban = None;
+    state.kanban_service = None;
+    state.configure = None;
+    state.configure_generation = state.configure_generation.wrapping_add(1);
+    state.configure_tick_at = None;
+    state.capabilities = None;
+    state.capabilities_service = None;
+    state.capabilities_generation = state.capabilities_generation.wrapping_add(1);
+    state.settings =
+        talaria_core::settings::SettingsState::new(talaria_core::settings::SETTINGS_LINKS);
+    state.settings_service = None;
+    state.settings_generation = state.settings_generation.wrapping_add(1);
+    state.model_roles = None;
+    state.model_roles_service = None;
+    state.model_roles_generation = state.model_roles_generation.wrapping_add(1);
+    state.connectors_consent = Default::default();
+    let host_id = format!(
+        "{}-host-{}",
+        state.launch_id,
+        state.link_epoch.load(Ordering::SeqCst) + 1
+    );
+    state.ledger = MutationLedger::new(&host_id);
+    state.cd_ledger = MutationLedger::new(&format!("{host_id}-cd"));
+    state.models.forget_host(&format!("{host_id}-model"));
+    state.model_evidence.sessions.clear();
+    state.model_evidence.picker_effort = None;
+    state.providers = ProvidersState::new();
+    state.submissions.clear();
+    state.queue_ops.clear();
+    state.recoveries.clear();
+    state.background_stop_bindings.clear();
+    state.replayed_prompts.clear();
+    state.masked.clear();
+    state.open_keys.clear();
+    state.corrections.clear();
+    state.correction_returns.clear();
+    state.retry.clear();
+    state.retry_returns.clear();
+    state.submitted_attachments.clear();
+    state.failed_attachments.clear();
+    state.side_drafts.clear();
+    state.usage_limit = None;
+    state.usage_limit_request = None;
+    state.usage_limit_owner = None;
+    state.usage_limit_sent_for = None;
+    state.context = ContextTracker::new();
+    state.context_blocks = HeldBlocks::new();
+    state.cd = CdState::new();
+    state.checklist = ChecklistTracker::new();
+    state.automation = AutomationState::default();
+    state.automation_ticker = AutomationTicker::default();
+    state.automation_deadline = None;
+    state.workflow_views = Default::default();
+    state.workflow_agent = None;
+    state.workflow_agent_warned.clear();
+    state.workflow_origin = None;
+    state.workflow_return = None;
+    state.workflow_results = None;
+    state.hivecode = Default::default();
+    state.hivecode_requests.clear();
+    let warnings = state.voice.take_warnings();
+    state.voice = crate::voice::VoiceService::new();
+    for warning in warnings {
+        state.voice.keep_warning(warning);
+    }
+    state.configure_voice(state.client_voice_config.clone());
+    state.client_voice_target = None;
+    state.client_voice_speech = None;
+    state.client_voice_drafts.clear();
+    state.client_voice_inflight.clear();
+    state.client_speech_modes.clear();
+    state.client_relay_status = "not checked";
+    state.voice_submit_mode = None;
+    state.voice_config_pending = false;
+    state.voice_submissions.clear();
+    state.remote_voice_noticed.clear();
+    state.fleet = None;
+    state.fleet_snapshot = None;
+    state.fleet_reported = None;
+    state.acp_agents.clear();
+    state.acp_views.clear();
+    state.peek_frame = None;
+    drop_peek_worker(state);
+    state.delegation_cards = Default::default();
+    state.subagents = None;
+}
+
+fn host_switched(state: &mut AppState, result: Result<Box<Ready>, String>) -> Vec<AppEffect> {
+    let Some(request) = state.pending_host.take() else {
+        return result.map_or_else(
+            |_| Vec::new(),
+            |ready| vec![AppEffect::CloseLink(ready.connection.link)],
+        );
+    };
+    state.finish_switch();
+    let ready = match result {
+        Ok(ready) => *ready,
+        Err(text) => return host_switch_finished(state, Err(text)),
+    };
+    let OpenConnection {
+        link,
+        inbound,
+        profile_name,
+        describe,
+        gateway_version,
+        remote,
+        ..
+    } = ready.connection;
+    let mut effects = vec![AppEffect::CloseSide, AppEffect::BindHostServices];
+    let owners: Vec<_> = state
+        .retained_sessions
+        .keys()
+        .cloned()
+        .chain(foreground_row(state))
+        .collect();
+    for owner in owners {
+        let generation = state.bump_reclaim_generation(owner.clone());
+        effects.push(AppEffect::FenceReclaimed { owner, generation });
+    }
+    forget_host_sessions(state);
+    replace_permissions_for_profile(state, profile_name.clone());
+    state.profiles = ProfilesState::new(profile_name.clone());
+    state
+        .profiles
+        .set_startup_profiles(request.profiles.0, request.profiles.1);
+    state.profile = profile_name;
+    state.gateway_version = gateway_version;
+    state.launch = Some(request.launch);
+    // Every guard, including the model service's local-cache guard, must see the new host.
+    state.set_host_target(request.target, None, remote);
+    let skin = describe
+        .skin
+        .as_ref()
+        .and_then(|skin| serde_json::to_value(skin).ok());
+    if state.appearance.update(AppearanceInput::Handshake {
+        ready: None,
+        describe: skin,
+    }) != AppearanceChange::Unchanged
+    {
+        effects.push(AppEffect::Appearance);
+    }
+    if state.appearance.set_file_profile(&state.profile) {
+        effects.push(AppEffect::RefreshThemeProfile);
+    }
+    let alias = plain(state.current_host_alias().unwrap_or("local"));
+    let notice = format!(
+        "Connected to {alias} on profile {}. The previous session remains on its host.",
+        plain(&state.profile)
+    );
+    effects.extend(install_session(
+        state,
+        SwitchInstall {
+            opened: ready.opened,
+            service: ready.service,
+            link: Some(link),
+            profile_id: Some(describe.profile_id),
+        },
+        Some(OpenNotice::Resume(notice)),
+    ));
+    // Only now can candidate events be associated with this foreground, even on id reuse.
+    if let Some(sender) = &state.sender {
+        forward_link_events(
+            Arc::clone(&state.link_epoch),
+            state.link_epoch.load(Ordering::SeqCst),
+            sender.clone(),
+            inbound,
+        );
+    }
+    effects.extend(host_switch_finished(state, Ok(())));
+    effects
+}
+
 /// `/rename [title]`: the foreground session, over the foreground link.
 fn rename_command(state: &mut AppState, argument: &str) -> Vec<AppEffect> {
     if let Some(refusal) = session_busy(state) {
@@ -11559,7 +11941,20 @@ fn branch_sent(
     }
 }
 
-/// Put the new session in front: the link, the service, the fences and the history.
+fn current_link_event(epoch: &AtomicU64, started_for: u64, event: LinkEvent) -> Option<LinkEvent> {
+    if epoch.load(Ordering::SeqCst) <= started_for {
+        return Some(event);
+    }
+    if let LinkEvent::Inbound {
+        item: Inbound::ServerRequest(request),
+        ..
+    } = event
+    {
+        request.responder.ignore();
+    }
+    None
+}
+
 /// Forward one link's events to the loop until a later link replaces it.
 ///
 /// `started_for` is the value [`AppState::link_epoch`] has while this link is the foreground
@@ -11575,17 +11970,13 @@ pub(crate) fn forward_link_events(
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         while let Some(event) = inbound.recv().await {
-            if epoch.load(Ordering::SeqCst) > started_for {
-                if let LinkEvent::Inbound {
-                    item: Inbound::ServerRequest(request),
-                    ..
-                } = event
-                {
-                    request.responder.ignore();
-                }
+            let Some(event) = current_link_event(&epoch, started_for, event) else {
                 continue;
-            }
-            if sender.send(AppMessage::Link(event)).is_err() {
+            };
+            if sender
+                .send(AppMessage::ForwardedLink(started_for, event))
+                .is_err()
+            {
                 break;
             }
         }
@@ -11612,9 +12003,10 @@ mod link_forward_tests {
             .unwrap();
         assert!(matches!(
             loop_inbox.recv().await,
-            Some(AppMessage::Link(LinkEvent::State(LinkState::Connected {
-                generation: 1
-            })))
+            Some(AppMessage::ForwardedLink(
+                0,
+                LinkEvent::State(LinkState::Connected { generation: 1 })
+            ))
         ));
 
         // The loop installs the new link, then closes the old one.
@@ -11638,9 +12030,10 @@ mod link_forward_tests {
         new.await.unwrap();
         assert!(matches!(
             loop_inbox.try_recv(),
-            Ok(AppMessage::Link(LinkEvent::State(LinkState::Connected {
-                generation: 1
-            })))
+            Ok(AppMessage::ForwardedLink(
+                1,
+                LinkEvent::State(LinkState::Connected { generation: 1 })
+            ))
         ));
     }
 }
@@ -15445,12 +15838,16 @@ fn opened_session(
         .cd_ledger
         .fences_mut(&session_id)
         .adopt(Some(opened.revision), Some(opened.execution_generation));
-    state.workflow_agent = crate::workflow_agent::WorkflowAgentSession::identify(
-        &opened,
-        &state.workflow_views,
-        &state.workflow_runs_dir,
-        state.now_ms,
-    );
+    state.workflow_agent = if state.remote_gateway {
+        None
+    } else {
+        crate::workflow_agent::WorkflowAgentSession::identify(
+            &opened,
+            &state.workflow_views,
+            &state.workflow_runs_dir,
+            state.now_ms,
+        )
+    };
     if let Some(agent) = state.workflow_agent.as_mut()
         && let Some(request) = agent.first_read()
     {
@@ -19047,6 +19444,15 @@ fn apply<S: Screen>(
     screen: &mut S,
     executor: &Executor,
 ) -> bool {
+    let message = match message {
+        AppMessage::ForwardedLink(epoch, event) => {
+            let Some(event) = current_link_event(&state.link_epoch, epoch, event) else {
+                return false;
+            };
+            AppMessage::Link(event)
+        }
+        other => other,
+    };
     state.attention_at = Instant::now();
     let mut redraw = false;
     state.now_ms = executor.now_ms();
@@ -19988,6 +20394,7 @@ fn apply<S: Screen>(
                     }
                 });
             }
+            AppEffect::Hosts(job) => executor.spawn(job.execute(executor.sender.clone())),
             AppEffect::Profiles(effect) => match effect {
                 ProfilesEffect::Redraw => redraw = true,
                 ProfilesEffect::SetDefaultProfile { profile } => {
@@ -21169,7 +21576,11 @@ fn apply<S: Screen>(
             }
             AppEffect::StartInProfile { profile, cwd } => {
                 let mut copy = state.working_copy();
+                let host = state.pending_host.clone();
                 executor.send_later(async move {
+                    if let Some(host) = host {
+                        return AppMessage::HostSwitched(host.open(&mut copy).await);
+                    }
                     let outcome = crate::switch::start_in_profile(&mut copy, profile, cwd).await;
                     let install = copy.into_install();
                     AppMessage::Switched {
@@ -21337,6 +21748,38 @@ fn apply<S: Screen>(
                 executor.spawn(async move { link.close().await });
             }
             AppEffect::BindLinkServices => bind_link_services(state, executor),
+            AppEffect::BindHostServices => {
+                if let Some(service) = state.configure_service.take() {
+                    executor.spawn(async move { service.close().await });
+                }
+                for (_, task) in std::mem::take(&mut state.profiles_ticks) {
+                    task.abort();
+                }
+                if let Some(task) = state.fleet_wake_task.take() {
+                    task.abort();
+                }
+                state.fleet_wake_at = None;
+                state.hub = AttentionHub::new(
+                    screen.fleet_attention_config(),
+                    state.profile.clone(),
+                    screen.attention_key_label(),
+                );
+                if !state.remote_gateway
+                    && let Some(home) = state
+                        .hivecode_file
+                        .as_ref()
+                        .and_then(|file| file.path().parent())
+                    && let Err(error) = state.planner.setup(home)
+                {
+                    screen.commit_lines(vec![format!(
+                        "Cannot open the Hyper planner's draft folder: {error}"
+                    )]);
+                }
+                screen.forget_provider_secret();
+                screen.forget_mcp_secrets();
+                bind_host_services(state, screen, executor);
+                attach_subagent_foreground(state);
+            }
             AppEffect::FleetPeek(effect) => {
                 use talaria_core::fleet_view::FleetViewEffect;
                 let closing = matches!(effect, FleetViewEffect::Close);
@@ -23390,6 +23833,54 @@ pub fn configure_run_attachments(
     state.attachments.set_remote_gateway(state.remote_gateway);
 }
 
+/// Startup and a successful host change use the same device and side-service bindings.
+/// Only a local foreground may advertise itself to this workstation's fleet.
+fn bind_host_services<S: Screen>(state: &mut AppState, screen: &S, executor: &Executor) {
+    let effort_source = match &state.host_target {
+        HostTarget::Remote { config, store } => Some(crate::subagents::EffortSource::Remote {
+            config: config.clone(),
+            store: store.as_ref().clone(),
+        }),
+        HostTarget::UnboundRemote => None,
+        HostTarget::Local => Some(crate::subagents::EffortSource::Local(
+            state.hermes_home.clone(),
+        )),
+    };
+    state.subagents = Some(
+        crate::subagents::SubagentHub::new(screen.subagents_config(), executor.sender.clone())
+            .with_effort_source(effort_source),
+    );
+    if let Some(manager) = state.acp_manager.take() {
+        executor.spawn(manager.close());
+    }
+    if let Some(fleet) = state.fleet_service.take() {
+        executor.spawn(fleet.close());
+    }
+    if let Some(cfg) = state.local_fleet.as_deref().filter(|_| state.fleet_enabled) {
+        let fleet_sender = executor.sender.clone();
+        let fleet = crate::fleet::FleetService::start(
+            state.hermes_home.clone(),
+            state.profile.clone(),
+            cfg.clone(),
+            move |notice| {
+                let _ = fleet_sender.send(AppMessage::Fleet(notice));
+            },
+        );
+        let acp_config = screen.acp_config();
+        state.acp_agents = acp_config
+            .agents
+            .iter()
+            .map(|agent| (agent.id.clone(), agent.display_name.clone()))
+            .collect();
+        state.acp_manager = Some(crate::acp::manager::start(
+            acp_config,
+            fleet.reporter(),
+            executor.sender.clone(),
+        ));
+        state.fleet_service = Some(fleet);
+    }
+}
+
 async fn run_inner<S: Screen>(
     launch: Launch,
     mut setup: RunSetup,
@@ -23426,6 +23917,7 @@ async fn run_inner<S: Screen>(
         setup.remote_gateway || remote_target.is_some(),
         remote_audio,
     );
+    state.local_fleet = setup.fleet.take().map(Arc::new);
     state.set_host_target(target, remote_host, remote_target);
     let (pinned, inherited) = screen.startup_profiles();
     state.profiles.set_startup_profiles(pinned, inherited);
@@ -23549,43 +24041,9 @@ async fn run_inner<S: Screen>(
             .sender
             .send(AppMessage::User(UserAction::Notice(warning)));
     }
-    let effort_source = match &state.host_target {
-        HostTarget::Remote { config, store } => Some(crate::subagents::EffortSource::Remote {
-            config: config.clone(),
-            store: store.as_ref().clone(),
-        }),
-        HostTarget::UnboundRemote => None,
-        HostTarget::Local => Some(crate::subagents::EffortSource::Local(setup.home.clone())),
-    };
-    state.subagents = Some(
-        crate::subagents::SubagentHub::new(screen.subagents_config(), executor.sender.clone())
-            .with_effort_source(effort_source),
-    );
+    executor.send_later(crate::hosts::configured());
     // The first frame is drawn; the fleet link starts in the background.
-    state.fleet_enabled = setup.fleet.is_some();
-    if let Some(cfg) = setup.fleet.take() {
-        let fleet_sender = executor.sender.clone();
-        let fleet = crate::fleet::FleetService::start(
-            setup.home.clone(),
-            state.profile.clone(),
-            cfg,
-            move |notice| {
-                let _ = fleet_sender.send(AppMessage::Fleet(notice));
-            },
-        );
-        let acp_config = screen.acp_config();
-        state.acp_agents = acp_config
-            .agents
-            .iter()
-            .map(|agent| (agent.id.clone(), agent.display_name.clone()))
-            .collect();
-        state.acp_manager = Some(crate::acp::manager::start(
-            acp_config,
-            fleet.reporter(),
-            executor.sender.clone(),
-        ));
-        state.fleet_service = Some(fleet);
-    }
+    bind_host_services(&mut state, screen, &executor);
     let mut pending = Some(tokio::spawn(connect_and_open_in(
         launch,
         setup.home,
@@ -23815,6 +24273,7 @@ async fn run_inner<S: Screen>(
         }
     };
 
+    state.hosts.close();
     for (_, task) in std::mem::take(&mut state.profiles_ticks) {
         task.abort();
     }
@@ -26186,6 +26645,26 @@ mod checklist_command_tests {
 #[cfg(test)]
 mod profiles_action_tests {
     #[test]
+    fn hosts_commands_open_the_roster_and_escape_closes_during_load() {
+        for command in ["/hosts", "/remotes"] {
+            let mut state = loaded();
+            profiles_input(&mut state, ProfilesInput::Closed);
+            let effects = submit(&mut state, command.into());
+            assert!(
+                effects
+                    .iter()
+                    .any(|effect| matches!(effect, AppEffect::Hosts(_)))
+            );
+            assert!(state.view().hosts.is_some());
+            update(
+                &mut state,
+                AppMessage::ForegroundKey(UserAction::Hosts(talaria_core::hosts::Input::Back)),
+            );
+            assert!(state.view().hosts.is_none());
+        }
+    }
+
+    #[test]
     fn remote_profiles_use_only_the_connected_gateways_served_names() {
         let status = serde_json::json!({
             "gateway_shared_with": ["default", "engineer"],
@@ -28375,6 +28854,250 @@ mod workflow_wake_tests {
 }
 
 #[cfg(test)]
+#[allow(clippy::duplicate_mod)]
+#[path = "../tests/support/mock_gateway.rs"]
+mod switch_gateway;
+
+#[cfg(test)]
+mod host_switch_tests {
+    use super::*;
+    use hermes_client::remote::{RemoteConfig, RemoteName, TokenStore};
+    use switch_gateway::StandaloneGateway;
+
+    pub(super) fn remote(home: &Path, alias: &str) -> HostTarget {
+        let name = RemoteName::parse(alias).unwrap();
+        HostTarget::Remote {
+            config: RemoteConfig {
+                name: name.clone(),
+                base_url: format!("https://{alias}.example.org:8443").parse().unwrap(),
+                provider: None,
+            },
+            store: Arc::new(TokenStore::new(home, name)),
+        }
+    }
+
+    pub(super) fn launch(home: &Path) -> Launch {
+        Launch {
+            mode: StartMode::New,
+            profile: "default".into(),
+            folder: home.to_owned(),
+            model: None,
+            provider: None,
+            effort: None,
+            record: None,
+            bench_replay: None,
+            no_ensure: true,
+        }
+    }
+
+    #[test]
+    fn live_host_switch_opens_target_host_before_detaching_previous_session_and_rolls_back_on_dial_failure()
+     {
+        let homes = [(); 3].map(|_| tempfile::tempdir().unwrap());
+        let [local, first, second] = homes
+            .each_ref()
+            .map(|dir| StandaloneGateway::start(dir.path()));
+        first.serve_folders(&["/srv/project"]);
+        local.block_on(async {
+            let mut state = AppState::new_boxed("switch".into());
+            let (sender, _rx) = mpsc::unbounded_channel();
+            state.sender = Some(sender);
+            state.hermes_home = local.home().to_owned();
+            state.launch_folder = local.home().to_owned();
+            let mut start = launch(local.home());
+            let ready = connect_and_open(
+                start.clone(),
+                state.hermes_home.clone(),
+                "switch".into(),
+                None,
+            )
+            .await
+            .unwrap();
+            start.mode = StartMode::Continue;
+            start.model = Some("old-model".into());
+            state.launch = Some(start);
+            state.profile = "default".into();
+            state.set_host_target(HostTarget::Local, None, None);
+            state.set_session_service(ready.service, ready.connection.link);
+            let _ = opened_session(&mut state, ready.opened, None);
+            // A successful dial is not a successful switch. A refused session.create
+            // must close the new connection and keep the old subscription live.
+            begin_host_switch(
+                &mut state,
+                remote(local.home(), "first"),
+                (None, None),
+                Some("/missing".into()),
+            );
+            let request = state.pending_host.clone().unwrap();
+            let candidate = ConnectionService::open(&request.launch, first.home(), None)
+                .await
+                .unwrap();
+            let client = candidate.link.client();
+            let refusal = request.open_on(&mut state.working_copy(), candidate).await;
+            assert!(refusal.is_err());
+            update(&mut state, AppMessage::HostSwitched(refusal));
+            assert!(local.requests("session.detach").is_empty());
+            assert!(
+                client
+                    .call_raw("runtime.describe", json!({}), Default::default())
+                    .await
+                    .is_err()
+            );
+            assert_eq!(state.current_host_alias(), None);
+            let mut previous = &local;
+            for (alias, gateway, profiles, profile, cwd) in [
+                (
+                    Some("first"),
+                    &first,
+                    (Some("fixture".to_owned()), None),
+                    "fixture",
+                    Some("/srv/project"),
+                ),
+                (
+                    Some("second"),
+                    &second,
+                    (None, Some("fixture".to_owned())),
+                    "fixture",
+                    None,
+                ),
+                (None, &local, (None, None), "default", None),
+            ] {
+                let old_alias = state.current_host_alias().map(str::to_owned);
+                let old_worker = state.client_voice_worker.clone().unwrap();
+                let old_id = state.opened.as_ref().unwrap().session_id.clone();
+                let old_epoch = state.link_epoch.load(Ordering::SeqCst);
+                let detaches = previous.requests("session.detach").len();
+                let failed = remote(local.home(), "unsigned");
+                begin_host_switch(&mut state, failed, (None, None), None);
+                let request = state.pending_host.as_ref().unwrap().clone();
+                let error = request.open(&mut state.working_copy()).await.err().unwrap();
+                assert!(error.contains("Press l to sign in"), "{error}");
+                update(&mut state, AppMessage::HostSwitched(Err(error)));
+                assert_eq!(previous.requests("session.detach").len(), detaches);
+                assert_eq!(state.current_host_alias(), old_alias.as_deref());
+                assert_eq!(state.opened.as_ref().unwrap().session_id, old_id);
+                assert!(Arc::ptr_eq(
+                    &old_worker,
+                    state.client_voice_worker.as_ref().unwrap()
+                ));
+                assert_eq!(state.link_epoch.load(Ordering::SeqCst), old_epoch);
+                assert!(!state.switching && !state.session_action);
+
+                state.list_title = Some("Foreign title".into());
+                state.workflow_views.active = Some("/old-run".into());
+                state.voice.open("old-session");
+                let target = alias.map_or(HostTarget::Local, |name| remote(local.home(), name));
+                let effects =
+                    begin_host_switch(&mut state, target, profiles, cwd.map(str::to_owned));
+                assert!(matches!(
+                    effects.as_slice(),
+                    [AppEffect::StartInProfile { .. }]
+                ));
+                let request = state.pending_host.clone().unwrap();
+                // The fixture supplies the transport. The ordinary session planner must still
+                // use the destination profile, folder semantics and sign-in binding.
+                let mut candidate = ConnectionService::open(&request.launch, gateway.home(), None)
+                    .await
+                    .unwrap();
+                candidate.describe.profile_id = "/srv/custom-home/profiles/fixture".into();
+                let ready = request
+                    .open_on(&mut state.working_copy(), candidate)
+                    .await
+                    .unwrap();
+                let create = gateway.requests("session.create").pop().unwrap();
+                let detach = previous.requests("session.detach").pop().unwrap();
+                assert!(create.at < detach.at);
+                assert!(detach.params.get("end_reason").is_none());
+                assert_eq!(
+                    create.params.get("cwd").and_then(Value::as_str),
+                    if alias.is_some() {
+                        cwd
+                    } else {
+                        local.home().to_str()
+                    }
+                );
+                assert!(create.params.get("model").is_none());
+                // Independent gateways reuse the same ids. The previous session's state
+                // must not be carried over as if this were a reconnect.
+                if alias.is_some() {
+                    assert_eq!(ready.opened.session_id, old_id);
+                }
+                let effects = update(&mut state, AppMessage::HostSwitched(Ok(ready)));
+                assert!(
+                    effects
+                        .iter()
+                        .any(|effect| matches!(effect, AppEffect::BindLinkServices))
+                );
+                assert_eq!(state.link_epoch.load(Ordering::SeqCst), old_epoch + 1);
+                update(
+                    &mut state,
+                    AppMessage::ForwardedLink(old_epoch, LinkEvent::State(LinkState::Closed)),
+                );
+                assert_eq!(state.link_state, LinkView::Connected);
+                assert_eq!(state.profile, profile);
+                assert_eq!(state.profiles.startup_profile(), alias.map(|_| "fixture"));
+                assert!(
+                    state
+                        .models
+                        .launch_id()
+                        .ends_with(&format!("-host-{}-model", old_epoch + 1))
+                );
+                assert_eq!(state.view().current_host_alias(), alias);
+                assert_eq!(state.working_copy().current_host_alias(), alias);
+                assert_eq!(state.view().current_host_cwd(), cwd);
+                assert_eq!(
+                    state.remote_host,
+                    alias.map(|name| format!("{name}.example.org:8443"))
+                );
+                assert_eq!(state.remote_gateway, alias.is_some());
+                assert_eq!(state.view().menu_fleet_enabled, alias.is_none());
+                assert_eq!(
+                    state
+                        .attachments
+                        .check_references("@file:/srv/custom-home/private")
+                        .is_err(),
+                    alias.is_some()
+                );
+                match state.host_target.audio_relay() {
+                    Some(hermes_client::audio_api::AudioRelay::Remote { config, .. }) => {
+                        assert_eq!(Some(config.name.as_str()), alias);
+                    }
+                    None => assert!(alias.is_none()),
+                    _ => panic!("unexpected local relay for a remote binding"),
+                }
+                assert_eq!(
+                    state
+                        .hivecode
+                        .setup_check(&SessionId::new(old_id))
+                        .is_none(),
+                    alias.is_some()
+                );
+                assert!(state.voice.get("old-session").is_none());
+                assert!(!Arc::ptr_eq(
+                    &old_worker,
+                    state.client_voice_worker.as_ref().unwrap()
+                ));
+                assert!(state.workflow_views.active.is_none());
+                assert!(state.list_title.is_none());
+                assert!(state.retained_sessions.is_empty());
+                let hint = exit_hint(&state, "stored");
+                assert_eq!(hint.contains("--remote"), alias.is_some(), "{hint}");
+                if let Some(name) = alias {
+                    assert!(hint.contains(&format!("--remote {name}")), "{hint}");
+                }
+                for effect in effects {
+                    if let AppEffect::CloseLink(link) = effect {
+                        link.close().await;
+                    }
+                }
+                previous = gateway;
+            }
+            state.link.take().unwrap().close().await;
+        });
+    }
+}
+
+#[cfg(test)]
 mod session_operation_tests {
     use super::*;
 
@@ -28486,6 +29209,31 @@ mod session_operation_tests {
     }
 
     #[test]
+    fn changing_the_startup_host_updates_both_local_and_remote_resume_hints() {
+        let mut state = without_reported_folder(false);
+        update_host_resume_hint(&mut state, None, Some("lab".into()));
+        assert!(exit_hint(&state, "stored").contains("--local"));
+        update_host_resume_hint(&mut state, None, None);
+        assert!(!exit_hint(&state, "stored").contains("--local"));
+        state.set_host_target(
+            super::host_switch_tests::remote(Path::new("/unused"), "lab"),
+            None,
+            Some(RemoteTarget {
+                remote_arg: Some("lab".into()),
+                cwd: None,
+            }),
+        );
+        for (default, explicit) in [(Some("lab"), false), (None, true), (Some("other"), true)] {
+            update_host_resume_hint(&mut state, Some("lab".into()), default.map(str::to_owned));
+            assert_eq!(state.view().current_host_alias(), Some("lab"));
+            assert_eq!(
+                exit_hint(&state, "stored").contains("--remote lab"),
+                explicit
+            );
+        }
+    }
+
+    #[test]
     fn resume_hint_repeats_default_when_a_saved_profile_would_win() {
         let mut state = without_reported_folder(false);
         state.profile = "default".into();
@@ -28523,8 +29271,51 @@ mod session_operation_tests {
     }
 
     #[test]
+    fn host_switch_refuses_busy_sessions_unsent_prompts_and_invalid_targets() {
+        let mut state = parent();
+        state.service = Some(SessionService::new("switch"));
+        state.launch = Some(super::host_switch_tests::launch(Path::new("/workspace")));
+        let refuse = |state: &mut AppState, profile: &str, cwd: Option<&str>| {
+            let target = super::host_switch_tests::remote(Path::new("/unused"), "lab");
+            let effects = begin_host_switch(
+                state,
+                target,
+                (Some(profile.into()), None),
+                cwd.map(str::to_owned),
+            );
+            assert!(
+                !effects
+                    .iter()
+                    .any(|e| matches!(e, AppEffect::StartInProfile { .. }))
+            );
+            assert!(state.pending_host.is_none());
+        };
+        state.session_action = true;
+        refuse(&mut state, "fixture", None);
+        state.session_action = false;
+        state.held.push_back("draft".into());
+        refuse(&mut state, "fixture", None);
+        assert_eq!(state.held[0], "draft");
+        state.held.clear();
+        use talaria_core::voice::client::Input;
+        state.client_voice.update(Input::Start);
+        assert!(state.client_voice.active());
+        refuse(&mut state, "fixture", None);
+        state.client_voice.update(Input::Detach);
+        assert!(!state.client_voice.active());
+        refuse(&mut state, "../invalid", None);
+        refuse(&mut state, "fixture", Some("relative"));
+        let snapshot =
+            serde_json::from_str(include_str!("../tests/data/running_turn.json")).unwrap();
+        state.opened = Some(OpenedSession::from_snapshot(snapshot));
+        refuse(&mut state, "fixture", None);
+    }
+
+    #[test]
     fn changing_host_replaces_remote_metadata_and_restores_local_folders() {
         let mut state = without_reported_folder(false);
+        state.fleet_enabled = true;
+        state.bare_launch_uses_remote = true;
         for host in ["first", "second"] {
             let remote = RemoteTarget {
                 remote_arg: Some(host.to_owned()),
@@ -28536,12 +29327,15 @@ mod session_operation_tests {
                 Some(remote.clone()),
             );
             assert!(state.view().menu_remote_gateway);
+            assert!(!state.view().menu_fleet_enabled);
             assert_eq!(state.remote_host.as_deref(), Some(host));
             assert_eq!(state.remote_target, Some(remote));
             assert!(new_session_folder(&state).is_none());
         }
         state.set_host_target(HostTarget::Local, None, None);
         assert!(!state.view().menu_remote_gateway);
+        assert!(state.view().menu_fleet_enabled);
+        assert!(state.working_copy().bare_launch_uses_remote);
         assert!(state.remote_host.is_none());
         assert!(state.remote_target.is_none());
         assert_eq!(new_session_folder(&state), Some(state.launch_folder));

@@ -88,6 +88,21 @@ fn startup_profile_overrides_and_recovery_are_documented() {
 }
 
 #[test]
+fn interactive_host_management_is_documented() {
+    for file in [CONFIG, "docs/remote-gateways.md"] {
+        let doc = read(&root(), file);
+        for term in ["`/hosts`", "`/remotes`", "`default_remote`", "`@local`"] {
+            assert!(doc.contains(term), "{file} does not explain {term}");
+        }
+    }
+    let keys = read(&root(), KEYS);
+    let hosts = section_until_next_h2(&keys, "## Hosts keys").expect("hosts key section");
+    for term in ["Ctrl+U", "Tab", "Shift+Tab", "Enter", "Esc"] {
+        assert!(hosts.contains(term), "{KEYS} does not explain {term}");
+    }
+}
+
+#[test]
 fn required_pages_exist_with_headings() {
     let root = root();
     for (file, why) in [

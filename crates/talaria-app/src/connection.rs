@@ -165,6 +165,35 @@ pub(crate) enum HostTarget {
 }
 
 impl HostTarget {
+    /// Unlike a printed `--remote` argument, the alias is present even for a default host.
+    pub(crate) fn alias(&self) -> Option<&str> {
+        match self {
+            Self::Remote { config, .. } => Some(config.name.as_str()),
+            Self::Local | Self::UnboundRemote => None,
+        }
+    }
+
+    pub(crate) fn gateway_host(&self) -> Option<String> {
+        let Self::Remote { config, .. } = self else {
+            return None;
+        };
+        let host = config.base_url.host_str()?;
+        Some(match config.base_url.port() {
+            Some(port) => format!("{host}:{port}"),
+            None => host.to_owned(),
+        })
+    }
+
+    pub(crate) fn audio_relay(&self) -> Option<AudioRelay> {
+        match self {
+            Self::Remote { config, store } => Some(AudioRelay::Remote {
+                config: config.clone(),
+                store: store.as_ref().clone(),
+            }),
+            Self::Local | Self::UnboundRemote => None,
+        }
+    }
+
     /// The CLI hands over the sign-in binding even when remote audio is disabled.
     pub(crate) fn from_launch(remote: bool, relay: Option<AudioRelay>) -> Self {
         match relay {

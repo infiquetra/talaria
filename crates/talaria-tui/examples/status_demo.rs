@@ -44,6 +44,7 @@ fn full() -> StatusInputs {
         notice: None,
         warning_count: 0,
         hivecode: false,
+        host_alias: None,
         profile: None,
         workflow_run: None,
         connection: Connection::Connected,

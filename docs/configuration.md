@@ -209,6 +209,18 @@ profiles_models = ["m"]
 profiles_connect = ["c"]
 profiles_set_default = ["D"]
 profiles_back = ["esc"]
+hosts_up = ["up"]
+hosts_down = ["down"]
+hosts_filter = ["/"]
+hosts_refresh = ["r"]
+hosts_connect = ["c"]
+hosts_new = ["n"]
+hosts_edit = ["e"]
+hosts_login = ["l"]
+hosts_logout = ["L"]
+hosts_set_default = ["D"]
+hosts_remove = ["d"]
+hosts_back = ["esc"]
 model_roles_section_main = ["1"]
 model_roles_section_fallbacks = ["2"]
 model_roles_section_helpers = ["3"]
@@ -1275,6 +1287,12 @@ reports the run's own status.
 | `default_profile` | string | not set | Startup profile on local and remote gateways. Use 1–64 lowercase letters, digits, hyphens or underscores, starting with a letter or digit. | `fixture` |
 
 Talaria reads `[hermes]` only from `~/.talaria/config.toml`. The configured binary and home take precedence over `PATH` and `~/.hermes`. A launch uses `default_remote` unless you pass `--remote <name>`, pass `--local`, or set `HERMES_HOME`. An explicit `--remote` wins over the environment and conflicts with `--local`. For local print, background and worktree launches with a saved remote, use `--local` or set `HERMES_HOME`.
+
+Open `/hosts` or `/remotes` to manage saved gateways and switch hosts from chat. Press `D`
+(Shift+D) on a remote to save it as `default_remote`. Press `D` again on that remote or press
+`D` on `local` to clear the setting. Press `c` to switch for the current launch. The status bar
+shows the remote alias next to the active profile, or `@local` when connected locally with saved
+remotes. See [Remote gateways](remote-gateways.md#manage-hosts-from-chat) for sign-in and switching.
 
 Talaria chooses the profile after the gateway. The first match wins.
 

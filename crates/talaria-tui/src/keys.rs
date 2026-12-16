@@ -444,6 +444,8 @@ pub enum KeyContext {
     Doctor,
     /// The profiles overlay list. Issue #253.
     Profiles,
+    /// Local and saved gateways.
+    Hosts,
     /// The providers overlay.
     Providers,
     /// The model roles page.
@@ -1178,6 +1180,30 @@ pub enum Action {
     ProfilesSetDefault,
     /// Undo the innermost open thing, or close the overlay. Issue #253.
     ProfilesBack,
+    /// Move the selection up.
+    HostsUp,
+    /// Move the selection down.
+    HostsDown,
+    /// Filter hosts by name.
+    HostsFilter,
+    /// Check the selected gateway and identity.
+    HostsRefresh,
+    /// Start a session on the selected host.
+    HostsConnect,
+    /// Add a remote gateway.
+    HostsNew,
+    /// Edit the URL, provider or startup profile.
+    HostsEdit,
+    /// Sign in to the selected gateway.
+    HostsLogin,
+    /// Sign out of the selected gateway after confirmation.
+    HostsLogout,
+    /// Set or clear the startup host.
+    HostsSetDefault,
+    /// Remove the selected gateway after confirmation.
+    HostsRemove,
+    /// Cancel the current action or close the host list.
+    HostsBack,
     ProvidersNextTab,
     ProvidersPrevTab,
     ProvidersReload,
@@ -1239,7 +1265,7 @@ impl CompletionAction {
 
 impl Action {
     /// Every action, in the order used for conflicts and notices.
-    pub const ALL: [Self; 222] = [
+    pub const ALL: [Self; 234] = [
         Self::ProgressUp,
         Self::ProgressDown,
         Self::ProgressLeft,
@@ -1435,6 +1461,18 @@ impl Action {
         Self::ProfilesConnect,
         Self::ProfilesSetDefault,
         Self::ProfilesBack,
+        Self::HostsUp,
+        Self::HostsDown,
+        Self::HostsFilter,
+        Self::HostsRefresh,
+        Self::HostsConnect,
+        Self::HostsNew,
+        Self::HostsEdit,
+        Self::HostsLogin,
+        Self::HostsLogout,
+        Self::HostsSetDefault,
+        Self::HostsRemove,
+        Self::HostsBack,
         Self::ProvidersNextTab,
         Self::ProvidersPrevTab,
         Self::ProvidersReload,
@@ -1664,6 +1702,18 @@ impl Action {
             Self::ProfilesConnect => "profiles_connect",
             Self::ProfilesSetDefault => "profiles_set_default",
             Self::ProfilesBack => "profiles_back",
+            Self::HostsUp => "hosts_up",
+            Self::HostsDown => "hosts_down",
+            Self::HostsFilter => "hosts_filter",
+            Self::HostsRefresh => "hosts_refresh",
+            Self::HostsConnect => "hosts_connect",
+            Self::HostsNew => "hosts_new",
+            Self::HostsEdit => "hosts_edit",
+            Self::HostsLogin => "hosts_login",
+            Self::HostsLogout => "hosts_logout",
+            Self::HostsSetDefault => "hosts_set_default",
+            Self::HostsRemove => "hosts_remove",
+            Self::HostsBack => "hosts_back",
             Self::ProvidersNextTab => "providers_next_tab",
             Self::ProvidersPrevTab => "providers_prev_tab",
             Self::ProvidersReload => "providers_reload",
@@ -1922,6 +1972,18 @@ impl Action {
             }
             Self::ProfilesBack => "Return to the previous view.",
             Self::ProfilesSetDefault => "Set or clear the selected profile as the startup default.",
+            Self::HostsUp => "Move the selection up.",
+            Self::HostsDown => "Move the selection down.",
+            Self::HostsFilter => "Filter hosts by name.",
+            Self::HostsRefresh => "Check the selected gateway and identity.",
+            Self::HostsConnect => "Start a session on the selected host.",
+            Self::HostsNew => "Add a remote gateway.",
+            Self::HostsEdit => "Edit the URL, provider or startup profile.",
+            Self::HostsLogin => "Sign in to the selected gateway.",
+            Self::HostsLogout => "Sign out of the selected gateway after confirmation.",
+            Self::HostsSetDefault => "Set or clear the startup host.",
+            Self::HostsRemove => "Remove the selected gateway after confirmation.",
+            Self::HostsBack => "Cancel the current action or close the host list.",
             Self::ProvidersNextTab => "Switch to the next providers tab.",
             Self::ProvidersPrevTab => "Switch to the previous providers tab.",
             Self::ProvidersReload => "Reload the current data.",
@@ -2169,6 +2231,18 @@ impl Action {
             | Self::ProfilesConnect
             | Self::ProfilesSetDefault
             | Self::ProfilesBack => KeyContext::Profiles,
+            Self::HostsUp
+            | Self::HostsDown
+            | Self::HostsFilter
+            | Self::HostsRefresh
+            | Self::HostsConnect
+            | Self::HostsNew
+            | Self::HostsEdit
+            | Self::HostsLogin
+            | Self::HostsLogout
+            | Self::HostsSetDefault
+            | Self::HostsRemove
+            | Self::HostsBack => KeyContext::Hosts,
             Self::ProvidersNextTab
             | Self::ProvidersPrevTab
             | Self::ProvidersReload
@@ -2402,6 +2476,18 @@ impl Action {
             Self::ProfilesConnect => &["c"],
             Self::ProfilesSetDefault => &["shift+d"],
             Self::ProfilesBack => &["esc"],
+            Self::HostsUp => &["up"],
+            Self::HostsDown => &["down"],
+            Self::HostsFilter => &["/"],
+            Self::HostsRefresh => &["r"],
+            Self::HostsConnect => &["c"],
+            Self::HostsNew => &["n"],
+            Self::HostsEdit => &["e"],
+            Self::HostsLogin => &["l"],
+            Self::HostsLogout => &["shift+l"],
+            Self::HostsSetDefault => &["shift+d"],
+            Self::HostsRemove => &["d"],
+            Self::HostsBack => &["esc"],
             Self::ProvidersNextTab => &["tab"],
             Self::ProvidersPrevTab => &["shift+tab"],
             Self::ProvidersReload => &["ctrl+r"],
@@ -3670,7 +3756,7 @@ mod tests {
 
     #[test]
     fn defaults_are_safe_and_unambiguous() {
-        assert_eq!(Action::ALL.len(), 222);
+        assert_eq!(Action::ALL.len(), 234);
         for (index, action) in Action::ALL.iter().enumerate() {
             assert_eq!(action.index(), index, "{}", action.config_name());
         }
@@ -3805,6 +3891,18 @@ mod tests {
                 | Action::ProfilesConnect
                 | Action::ProfilesSetDefault
                 | Action::ProfilesBack => KeyContext::Profiles,
+                Action::HostsUp
+                | Action::HostsDown
+                | Action::HostsFilter
+                | Action::HostsRefresh
+                | Action::HostsConnect
+                | Action::HostsNew
+                | Action::HostsEdit
+                | Action::HostsLogin
+                | Action::HostsLogout
+                | Action::HostsSetDefault
+                | Action::HostsRemove
+                | Action::HostsBack => KeyContext::Hosts,
                 Action::ProvidersNextTab
                 | Action::ProvidersPrevTab
                 | Action::ProvidersReload
@@ -3991,6 +4089,18 @@ mod tests {
                 | Action::ProfilesConnect
                 | Action::ProfilesSetDefault
                 | Action::ProfilesBack => KeyContext::Profiles,
+                Action::HostsUp
+                | Action::HostsDown
+                | Action::HostsFilter
+                | Action::HostsRefresh
+                | Action::HostsConnect
+                | Action::HostsNew
+                | Action::HostsEdit
+                | Action::HostsLogin
+                | Action::HostsLogout
+                | Action::HostsSetDefault
+                | Action::HostsRemove
+                | Action::HostsBack => KeyContext::Hosts,
                 Action::ProvidersNextTab
                 | Action::ProvidersPrevTab
                 | Action::ProvidersReload
@@ -4305,7 +4415,7 @@ mod tests {
             Some(ModelAction::ModelPicker)
         );
         assert_eq!(map.resolve_model(KeyContext::ModelPicker, &open), None);
-        assert_eq!(Action::ALL.len(), 222);
+        assert_eq!(Action::ALL.len(), 234);
     }
 
     #[test]
