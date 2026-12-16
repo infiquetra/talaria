@@ -122,17 +122,125 @@ fn open_review_choice(
 }
 
 #[test]
+fn hyper_chooser_stays_in_chat_and_keeps_keyboard_navigation_at_minimum_size() {
+    let limit = Duration::from_secs(10);
+    let home = temp_home();
+    let gateway = StandaloneGateway::start(home.path());
+    let (mut terminal, _) = open_review_choice(&home, &gateway);
+    assert!(
+        !terminal.screen().alternate_screen(),
+        "{}",
+        terminal.screen_text()
+    );
+    assert!(
+        wait_for(&terminal, limit, |frame| {
+            let Some((above, below)) = frame.split_once("Hyper plan · Choose how to review")
+            else {
+                return false;
+            };
+            above.contains("parser compatibility")
+                && below.contains("Hyper workflow")
+                && below.contains("> [C] Auto-plan in chat")
+        }),
+        "{}",
+        terminal.screen_text()
+    );
+
+    let screen = terminal.screen();
+    let (_, cols) = screen.size();
+    let top = screen
+        .rows(0, cols)
+        .position(|line| line.contains("Hyper plan · Choose"))
+        .unwrap();
+    for y in top..top + 6 {
+        for x in 0..cols {
+            let cell = screen.cell(y as u16, x).unwrap();
+            if cell.contents().trim().is_empty() {
+                assert_eq!(cell.bgcolor(), vt100::Color::Default, "blank at {x},{y}");
+            }
+        }
+    }
+
+    terminal.resize(8, 32);
+    assert!(
+        terminal.wait_for_text("Hyper plan · Review", limit),
+        "{}",
+        terminal.screen_text()
+    );
+    terminal.type_keys("\x1b[B");
+    assert!(
+        wait_for(&terminal, limit, |frame| {
+            frame.contains("[C] Auto-plan in chat")
+                && frame.contains("> [P] Open populated planner")
+                && frame.contains("[G] Dependency graph")
+                && frame.contains("↑↓")
+                && frame.contains("Enter")
+                && frame.contains("C/P/G")
+        }),
+        "{}",
+        terminal.screen_text()
+    );
+    assert!(!terminal.screen().alternate_screen());
+    terminal.type_keys("\r");
+    assert!(terminal.wait_for_text("Hyper planner", limit));
+    assert!(terminal.screen().alternate_screen());
+    terminal.resize(38, 136);
+    assert!(terminal.wait_for_text("Inspect parser", limit));
+    terminal.type_keys("\x1b");
+    assert!(
+        terminal.wait_for_text("Type yes to approve", limit),
+        "{}",
+        terminal.screen_text()
+    );
+    assert!(!terminal.screen().alternate_screen());
+    assert!(!terminal.screen_text().contains("Choose how to review"));
+    assert_eq!(gateway.requests("prompt.submit").len(), 1);
+}
+
+#[test]
+fn hyper_chooser_escape_keeps_the_workspace_and_returns_to_chat() {
+    let limit = Duration::from_secs(10);
+    let home = temp_home();
+    std::fs::write(
+        home.path().join(".talaria/config.toml"),
+        "[fleet]\nenabled = false\n[ui]\nwork_panel = true\n",
+    )
+    .unwrap();
+    let gateway = StandaloneGateway::start(home.path());
+    let (mut terminal, _) = open_review_choice(&home, &gateway);
+    assert!(
+        terminal.wait_for_text("Hyper workflow", limit),
+        "{}",
+        terminal.screen_text()
+    );
+    assert!(terminal.screen().alternate_screen());
+    assert!(terminal.screen_text().contains("parser compatibility"));
+    terminal.type_keys("\x1b");
+    assert!(
+        terminal.wait_for_text("Type yes to approve", limit),
+        "{}",
+        terminal.screen_text()
+    );
+    assert!(terminal.screen().alternate_screen());
+    assert!(!terminal.screen_text().contains("Choose how to review"));
+    assert_eq!(gateway.requests("prompt.submit").len(), 1);
+}
+
+#[test]
 fn hivecode_chat_review_approves_the_displayed_revision() {
     let limit = Duration::from_secs(10);
     let home = temp_home();
     let gateway = StandaloneGateway::start(home.path());
     let (mut terminal, draft) = open_review_choice(&home, &gateway);
+    assert!(!terminal.screen().alternate_screen());
     terminal.type_keys("c");
     assert!(
         terminal.wait_for_text("Type yes to approve", limit),
         "{}",
         terminal.screen_text()
     );
+    assert!(!terminal.screen().alternate_screen());
+    assert!(!terminal.screen_text().contains("Choose how to review"));
     assert_eq!(gateway.requests("prompt.submit").len(), 1);
     terminal.type_keys("yes");
     std::thread::sleep(Duration::from_millis(250));
@@ -189,6 +297,7 @@ fn graph_review_opens_an_assignment_and_returns_to_its_card() {
     .unwrap();
     let gateway = StandaloneGateway::start(home.path());
     let (mut terminal, _) = open_review_choice(&home, &gateway);
+    assert!(!terminal.screen().alternate_screen());
     terminal.type_keys("g");
     assert!(
         wait_for(&terminal, limit, |frame| {
@@ -200,6 +309,7 @@ fn graph_review_opens_an_assignment_and_returns_to_its_card() {
         "{}",
         terminal.screen_text()
     );
+    assert!(terminal.screen().alternate_screen());
     assert_focused_card(&terminal.screen(), "check-parser");
     terminal.type_keys("\x1b[C\x1b[C\x1b[B");
     assert!(
@@ -257,6 +367,10 @@ fn graph_review_opens_an_assignment_and_returns_to_its_card() {
     assert!(terminal.wait_for_text("Branch map", limit));
     terminal.resize(38, 136);
     assert!(terminal.wait_for_text("Assess the examples", limit));
+    terminal.type_keys("\x1b");
+    assert!(terminal.wait_for_text("Type yes to approve", limit));
+    assert!(!terminal.screen().alternate_screen());
+    assert!(!terminal.screen_text().contains("Choose how to review"));
     assert_eq!(gateway.requests("prompt.submit").len(), 1);
 }
 
@@ -293,12 +407,14 @@ fn hivecode_planner_round_trip_in_the_terminal() {
     let home = temp_home();
     let gateway = StandaloneGateway::start(home.path());
     let (mut terminal, _) = open_review_choice(&home, &gateway);
+    assert!(!terminal.screen().alternate_screen());
     terminal.type_keys("p");
     assert!(
         terminal.wait_for_text("Inspect parser", limit),
         "{}",
         terminal.screen_text()
     );
+    assert!(terminal.screen().alternate_screen());
     // Change the survey model in the editor, then ask chat to change a different assignment.
     terminal.type_keys("\x1b[C\x1b[B\x1b[B\x1b[B\x1b[B\r-edited\r\x13");
     assert!(
@@ -312,6 +428,8 @@ fn hivecode_planner_round_trip_in_the_terminal() {
         "{}",
         terminal.screen_text()
     );
+    assert!(!terminal.screen().alternate_screen());
+    assert!(!terminal.screen_text().contains("Choose how to review"));
     gateway.hold("prompt.submit");
     terminal.type_keys("Give the reviewer high effort and rename it Review contracts");
     assert!(terminal.wait_for_text("Give the reviewer high effort", limit));

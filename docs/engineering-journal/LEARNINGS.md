@@ -223,6 +223,21 @@ the roster alone includes profiles served by other gateways.
 **Generalizable rule.** Carry the active connection settings through every
 operation that opens a replacement session, including the discovery step.
 
+## 2026-12-16 — An eight-row terminal leaves five rows for the Hyper chooser
+
+**Evidence.** The [terminal test](../../crates/talaria-cli/tests/integration/workflow_authoring.rs)
+resizes an open chooser to 32 columns by 8 rows, selects the planner with
+Down and Enter, then returns to chat with Escape.
+
+**Mechanism.** The [live layout](../../crates/talaria-tui/src/live.rs) reserves
+two rows for history and gives later sections priority. The status line takes
+one more row. The chooser fits its title and shortcuts into the borders and
+uses the three remaining rows for choices. The inactive composer keeps its
+draft and reappears when the layout has room.
+
+**Generalizable rule.** Test keyboard navigation at the smallest height a
+section actually receives after the rest of the screen takes its space.
+
 ## 2026-12-16 — A shortened Write diff can hide an overwrite
 
 **Evidence.** The [Write preview tests](../../crates/talaria-tui/tests/integration/tool_cells.rs)
