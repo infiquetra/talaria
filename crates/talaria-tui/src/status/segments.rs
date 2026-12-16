@@ -61,7 +61,7 @@ pub struct StatusInputs {
     pub hivecode: bool,
     /// The connected host alias, without the display prefix, when the host should be shown.
     pub host_alias: Option<String>,
-    /// The connected Hermes profile, when it is not the default one.
+    /// The connected profile's custom label or named profile slug. Unlabeled default is hidden.
     pub profile: Option<String>,
     /// The foreground session's active workflow run, as its agent count.
     pub workflow_run: Option<String>,

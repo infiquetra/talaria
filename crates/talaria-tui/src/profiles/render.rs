@@ -35,6 +35,18 @@ fn padded(text: &str, width: usize) -> String {
     format!("{text}{}", " ".repeat(spaces))
 }
 
+fn profile_cell(text: &str, width: usize) -> String {
+    // A long label can hide the canonical name operators need for --profile.
+    if let Some((label, slug)) = text.rsplit_once(" (")
+        && slug.ends_with(')')
+        && sanitize(text).width() > width
+        && let Some(space) = width.checked_sub(sanitize(slug).width() + 2)
+    {
+        return format!("{} ({slug}", padded(label, space));
+    }
+    padded(text, width)
+}
+
 fn put(buffer: &mut Buffer, area: Rect, row: usize, text: &str, style: Style) {
     if row >= usize::from(area.height) {
         return;
@@ -157,7 +169,7 @@ fn list(
         .map(|r| UnicodeWidthStr::width(sanitize(&r.name_cell).as_ref()))
         .max()
         .unwrap_or(0)
-        .min(24);
+        .min((width / 2).clamp(24, 36));
     let model_width = view
         .rows
         .iter()
@@ -184,7 +196,7 @@ fn list(
         };
         let mut line = format!(
             "{marker}{}  {}",
-            padded(&row.name_cell, name_width),
+            profile_cell(&row.name_cell, name_width),
             padded(&row.label, 14)
         );
         if width >= 80 {

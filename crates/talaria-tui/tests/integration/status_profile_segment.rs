@@ -147,6 +147,33 @@ fn the_host_alias_drops_before_the_approvals_warning() {
 }
 
 #[test]
+fn custom_display_name_drops_before_approvals_in_both_status_layouts() {
+    let input = StatusInputs {
+        approvals: Some(ApprovalsSegment {
+            text: "approvals: off (this session)".into(),
+            tone: Tone::Warning,
+        }),
+        ..inputs(Some("Mac Studio Root"))
+    };
+    assert!(Segment::Profile.priority() > Segment::Approvals.priority());
+    for render in [
+        |input: &StatusInputs, columns| plan(input, None, columns).text(),
+        conversation_row,
+    ] {
+        let mut approvals_alone = false;
+        for columns in 0..=150 {
+            let row = render(&input, columns);
+            let profile = row.contains("profile Mac Studio Root");
+            let approvals = row.contains("approvals: off (this session)");
+            assert!(!profile || approvals, "{columns} columns: {row:?}");
+            approvals_alone |= approvals && !profile;
+        }
+        assert!(approvals_alone);
+        assert!(render(&input, 150).contains("profile Mac Studio Root"));
+    }
+}
+
+#[test]
 fn a_hostile_host_alias_is_made_safe() {
     let input = StatusInputs {
         host_alias: Some("l\u{202e}ab\n\u{1b}[31m".into()),

@@ -1799,7 +1799,7 @@ fn detail_lists_the_actions_and_marks_the_connected_profile() {
     assert_eq!(detail.title, "default (connected) · served");
     assert_eq!(
         detail.lines.first().map(String::as_str),
-        Some("Keys: Enter or m models · e description · s soul · n new profile")
+        Some("Keys: Enter or m models · e description · s soul · N display name · n new profile")
     );
 
     let machine = loaded_at("fixture");
@@ -2119,10 +2119,10 @@ fn the_create_key_is_named_wherever_the_user_looks() {
         keys_line(&machine),
         "Keys: Enter or m models · c connect · e description · s soul · N rename · d delete · n new profile"
     );
-    // The connected profile cannot be renamed or deleted, so its line leaves both out.
+    // The default profile keeps its identity but can have a display name.
     assert_eq!(
         keys_line(&loaded_at("default")),
-        "Keys: Enter or m models · e description · s soul · n new profile"
+        "Keys: Enter or m models · e description · s soul · N display name · n new profile"
     );
     assert_eq!(
         keys_line(&loaded_at("fixture-b")),
@@ -2369,12 +2369,6 @@ fn delete_and_rename_refuse_what_hermes_or_talaria_cannot_do() {
             false,
             KeyAction::Delete,
             "Hermes never deletes the default profile: it is the Hermes home itself. To remove everything, run: hermes uninstall",
-        ),
-        (
-            "default",
-            false,
-            KeyAction::Rename,
-            "The default profile keeps its name: Hermes can change only its display name, which Talaria does not offer.",
         ),
         (
             "fixture-b",

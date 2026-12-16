@@ -503,6 +503,8 @@ pub struct View<'a> {
     pub info: Option<&'a SessionInfoSummary>,
     pub link: LinkView,
     pub profile: &'a str,
+    /// A presentation label only. Session routing always uses the profile name.
+    pub connected_display_name: Option<&'a str>,
     /// Host of a non-local gateway. Prompt cards name it so a remote question is visible.
     pub gateway_host: Option<&'a str>,
     host_alias: Option<&'a str>,
@@ -1071,7 +1073,7 @@ pub struct AppState {
     /// A restart continues after its overlay closes.
     pub doctor_restart: RestartState,
     /// Profiles and kept soul edits outlive foreground session changes.
-    pub profiles: ProfilesState,
+    pub profiles: Box<ProfilesState>,
     hosts: Box<crate::hosts::Panel>,
     profiles_ticks: BTreeMap<u64, JoinHandle<()>>,
     pub providers: ProvidersState,
@@ -1161,6 +1163,11 @@ pub struct AppState {
     pub session_gone: bool,
     /// The profile the resume hint names.
     pub profile: String,
+    pub connected_display_name: Option<String>,
+    /// Invalidate a pending startup read on a newer roster or a confirmed write.
+    display_name_generation: u64,
+    /// A host switch replaces the roster and starts its request numbers over.
+    profiles_host_epoch: u64,
     /// When false, `/fleet` shows a notice and opens nothing.
     pub fleet_enabled: bool,
     /// Keep the local preference while a remote gateway is in front.
@@ -1505,7 +1512,7 @@ impl AppState {
             config_checked: BTreeSet::new(),
             doctor: None,
             doctor_restart: RestartState::Idle,
-            profiles: ProfilesState::new("default"),
+            profiles: Box::new(ProfilesState::new("default")),
             hosts: Default::default(),
             profiles_ticks: BTreeMap::new(),
             providers: ProvidersState::new(),
@@ -1608,6 +1615,9 @@ impl AppState {
             link_failed: false,
             session_gone: false,
             profile: "default".to_string(),
+            connected_display_name: None,
+            display_name_generation: 0,
+            profiles_host_epoch: 0,
             fleet_enabled: true,
             local_fleet: Some(Arc::default()),
             fleet: None,
@@ -1852,6 +1862,7 @@ impl AppState {
             info: opened.map(|opened| &opened.info),
             link: self.link_state,
             profile: &self.profile,
+            connected_display_name: self.connected_display_name.as_deref(),
             gateway_host: self.remote_host.as_deref(),
             host_alias: self.current_host_alias(),
             host_cwd: self
@@ -2061,6 +2072,8 @@ impl AppState {
         remote_target: Option<RemoteTarget>,
     ) {
         let remote = !matches!(target, HostTarget::Local);
+        self.profiles_host_epoch = self.profiles_host_epoch.wrapping_add(1);
+        self.set_display_name(None);
         self.fleet_enabled = !remote && self.local_fleet.is_some();
         self.host_target = target;
         self.remote_gateway = remote;
@@ -2532,8 +2545,17 @@ pub enum AppMessage {
     DoctorFacts(DoctorFacts),
     /// A result or input for the independent gateway restart.
     DoctorRestart(RestartInput),
-    /// A profiles transport reply or a scheduled profiles tick.
+    /// A profiles input provided directly by the screen.
     Profiles(ProfilesInput),
+    /// An asynchronous profile operation belongs to the host that started it.
+    HostProfiles {
+        epoch: u64,
+        input: ProfilesInput,
+    },
+    ConnectedDisplayName {
+        generation: u64,
+        display_name: Option<String>,
+    },
     Hosts(crate::hosts::Reply),
     Providers {
         generation: u64,
@@ -3602,11 +3624,30 @@ fn providers_input_with_serial(
     effects
 }
 
+impl AppState {
+    fn set_display_name(&mut self, label: Option<String>) {
+        self.display_name_generation = self.display_name_generation.wrapping_add(1);
+        self.connected_display_name = label;
+    }
+}
+
 fn profiles_input(state: &mut AppState, input: ProfilesInput) -> Vec<AppEffect> {
     let is_tick = matches!(&input, ProfilesInput::Tick { .. });
     let was_open = state.profiles.is_open();
-    if let ProfilesInput::Tick { token } = &input {
-        state.profiles_ticks.remove(token);
+    let previous_label_generation = state.display_name_generation;
+    match &input {
+        ProfilesInput::Tick { token } => {
+            state.profiles_ticks.remove(token);
+        }
+        ProfilesInput::Listed(generation, Ok(rows)) if state.profiles.accept(*generation) => {
+            state.set_display_name(crate::profiles::connected_label(rows, &state.profile));
+        }
+        ProfilesInput::RenameAnswered(name, Ok(label))
+            if name == "default" && state.profile == *name =>
+        {
+            state.set_display_name(crate::profiles::custom_label(label, name));
+        }
+        _ => {}
     }
     state.profiles.set_connected_profile(&state.profile);
     state.profiles.set_remote_gateway(state.remote_gateway);
@@ -3633,7 +3674,11 @@ fn profiles_input(state: &mut AppState, input: ProfilesInput) -> Vec<AppEffect> 
             effect => effects.push(AppEffect::Profiles(effect)),
         }
     }
-    if !is_tick && (was_open || state.profiles.is_open()) {
+    if !is_tick
+        && (was_open
+            || state.profiles.is_open()
+            || previous_label_generation != state.display_name_generation)
+    {
         effects.push(AppEffect::Redraw);
     }
     effects
@@ -4880,6 +4925,8 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
         | AppMessage::User(UserAction::Doctor(_))
         | AppMessage::ForegroundKey(UserAction::Doctor(_))
         | AppMessage::Profiles(_)
+        | AppMessage::HostProfiles { .. }
+        | AppMessage::ConnectedDisplayName { .. }
         | AppMessage::User(UserAction::Profiles(_))
         | AppMessage::ForegroundKey(UserAction::Profiles(_)) => false,
         AppMessage::Input(key) if !state.pager_open && tasks_key(state, key) => false,
@@ -5172,6 +5219,24 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
             vec![AppEffect::Redraw]
         }
         AppMessage::Profiles(input) => profiles_input(state, input),
+        AppMessage::HostProfiles { epoch, input } => {
+            if epoch != state.profiles_host_epoch {
+                return Vec::new();
+            }
+            profiles_input(state, input)
+        }
+        AppMessage::ConnectedDisplayName {
+            generation,
+            display_name,
+        } => {
+            if generation != state.display_name_generation
+                || display_name == state.connected_display_name
+            {
+                return Vec::new();
+            }
+            state.set_display_name(display_name);
+            vec![AppEffect::Redraw]
+        }
         AppMessage::Mcp { binding, input } => {
             if binding != state.mcp_binding {
                 return Vec::new();
@@ -11433,7 +11498,7 @@ fn host_switched(state: &mut AppState, result: Result<Box<Ready>, String>) -> Ve
     }
     forget_host_sessions(state);
     replace_permissions_for_profile(state, profile_name.clone());
-    state.profiles = ProfilesState::new(profile_name.clone());
+    *state.profiles = ProfilesState::new(profile_name.clone());
     state
         .profiles
         .set_startup_profiles(request.profiles.0, request.profiles.1);
@@ -19573,6 +19638,8 @@ fn apply<S: Screen>(
         capture_effect_notices(writer, seq, state, &effects, screen);
     }
     screen.sync_workspace_transcript(state.source_epoch, state.committed_cells);
+    let epoch = state.profiles_host_epoch;
+    let profile_reply = move |input| AppMessage::HostProfiles { epoch, input };
     for effect in effects {
         match effect {
             AppEffect::Configure {
@@ -20399,7 +20466,7 @@ fn apply<S: Screen>(
                         HostTarget::Local => None,
                         HostTarget::Remote { config, .. } => Some(config.clone()),
                         HostTarget::UnboundRemote => {
-                            let _ = executor.sender.send(AppMessage::Profiles(
+                            let _ = executor.sender.send(profile_reply(
                                 ProfilesInput::DefaultProfileSaved(Err(
                                     "Reconnect to the remote gateway first.".into(),
                                 )),
@@ -20414,7 +20481,7 @@ fn apply<S: Screen>(
                         })
                         .await
                         .unwrap_or_else(|_| Err("The configuration writer stopped.".into()));
-                        AppMessage::Profiles(ProfilesInput::DefaultProfileSaved(result))
+                        profile_reply(ProfilesInput::DefaultProfileSaved(result))
                     });
                 }
                 ProfilesEffect::Discover { generation } if state.remote_gateway => {
@@ -20441,21 +20508,41 @@ fn apply<S: Screen>(
                             ProfilesInput::Discovered(generation, Ok(gateway)),
                             ProfilesInput::Topology(generation, topology),
                         ] {
-                            let _ = sender.send(AppMessage::Profiles(input));
+                            let _ = sender.send(profile_reply(input));
                         }
                     });
                 }
                 // Remote discovery supplies both answers from a single status request.
                 ProfilesEffect::Topology { .. } if state.remote_gateway => {}
+                ProfilesEffect::Rename { name, new_name } if state.remote_gateway => {
+                    let target = state.host_target.clone();
+                    let home = state.hermes_home.clone();
+                    executor.send_later(async move {
+                        let result =
+                            crate::profiles::remote_display_name(&target, &home, &name, &new_name)
+                                .await;
+                        profile_reply(ProfilesInput::RenameAnswered(name, result))
+                    });
+                }
+                ProfilesEffect::Delete { name } if state.remote_gateway => {
+                    let error = talaria_core::profiles::RegistryFailure::NotSent(
+                        "profile deletion requires a local gateway".into(),
+                    );
+                    let _ = executor
+                        .sender
+                        .send(profile_reply(ProfilesInput::DeleteAnswered(
+                            name,
+                            Err(error),
+                        )));
+                }
                 ProfilesEffect::Rescan if state.remote_gateway => {
-                    let _ =
-                        executor
-                            .sender
-                            .send(AppMessage::Profiles(ProfilesInput::RescanAnswered(Err(
-                                talaria_core::profiles::RescanFailure::Other(
-                                    "Rescan needs a local Hermes gateway.".into(),
-                                ),
-                            ))));
+                    let _ = executor
+                        .sender
+                        .send(profile_reply(ProfilesInput::RescanAnswered(Err(
+                            talaria_core::profiles::RescanFailure::Other(
+                                "Rescan needs a local Hermes gateway.".into(),
+                            ),
+                        ))));
                 }
                 ProfilesEffect::ScheduleTick { after_ms, token } => {
                     if let Some(previous) = state.profiles_ticks.remove(&token) {
@@ -20464,7 +20551,7 @@ fn apply<S: Screen>(
                     let sender = executor.sender.clone();
                     let task = tokio::spawn(async move {
                         tokio::time::sleep(Duration::from_millis(after_ms)).await;
-                        let _ = sender.send(AppMessage::Profiles(ProfilesInput::Tick { token }));
+                        let _ = sender.send(profile_reply(ProfilesInput::Tick { token }));
                     });
                     state.profiles_ticks.insert(token, task);
                 }
@@ -20477,7 +20564,7 @@ fn apply<S: Screen>(
                     if let Some(result) = screen.edit_profile_soul(text) {
                         let _ = executor
                             .sender
-                            .send(AppMessage::Profiles(ProfilesInput::EditorReturned(result)));
+                            .send(profile_reply(ProfilesInput::EditorReturned(result)));
                     }
                 }
                 effect => {
@@ -20494,7 +20581,7 @@ fn apply<S: Screen>(
                             if let Some(input) =
                                 profiles_without_client(effect, home, profile).await
                             {
-                                let _ = sender.send(AppMessage::Profiles(input));
+                                let _ = sender.send(profile_reply(input));
                             }
                         });
                         continue;
@@ -20507,7 +20594,7 @@ fn apply<S: Screen>(
                     let sender = executor.sender.clone();
                     tokio::spawn(async move {
                         if let Some(input) = service.execute(effect).await {
-                            let _ = sender.send(AppMessage::Profiles(input));
+                            let _ = sender.send(profile_reply(input));
                         }
                     });
                 }
@@ -22289,6 +22376,7 @@ fn forget_profile_views(state: &mut AppState) {
 /// has to do it again; before it did, these services kept calling the closed link, and the
 /// approval setting read as unknown with "Talaria is not connected to Hermes".
 fn bind_link_services(state: &mut AppState, executor: &Executor) {
+    state.set_display_name(None);
     let Some(client) = state
         .service
         .as_ref()
@@ -22297,6 +22385,18 @@ fn bind_link_services(state: &mut AppState, executor: &Executor) {
     else {
         return;
     };
+    let generation = state.display_name_generation;
+    let profiles = crate::profiles::ProfilesService::new(
+        client.clone(),
+        state.hermes_home.clone(),
+        state.profile.clone(),
+    );
+    executor.send_later(async move {
+        AppMessage::ConnectedDisplayName {
+            generation,
+            display_name: profiles.connected_display_name().await,
+        }
+    });
     let mut commands = CommandService::new(client.clone());
     if let Some(mut replies) = commands.take_replies() {
         let sender = executor.sender.clone();
@@ -26849,22 +26949,174 @@ mod profiles_action_tests {
         assert_eq!(model_cell(&state), before);
     }
 
-    /// Over a remote gateway the registry routes need this machine's control socket, so delete
-    /// and rename are refused before anything is typed or sent.
+    #[test]
+    fn display_name_follows_the_connected_profile_and_ignores_old_replies() {
+        let mut state = loaded();
+        state.profile = "default".into();
+        let generation = state.display_name_generation;
+        update(
+            &mut state,
+            AppMessage::ConnectedDisplayName {
+                generation,
+                display_name: Some("Desktop".into()),
+            },
+        );
+        assert_eq!(state.view().connected_display_name, Some("Desktop"));
+        let previous_host = state.profiles_host_epoch;
+        state.attached_to_remote_gateway();
+        assert_eq!(state.view().connected_display_name, None);
+        update(
+            &mut state,
+            AppMessage::HostProfiles {
+                epoch: previous_host,
+                input: ProfilesInput::RenameAnswered("default".into(), Ok("Old host".into())),
+            },
+        );
+        assert_eq!(state.view().connected_display_name, None);
+        let generation = state.display_name_generation;
+        key(&mut state, KeyAction::Rename);
+        profiles_input(&mut state, ProfilesInput::Paste("Mac Studio Root".into()));
+        let effects = key(&mut state, KeyAction::Enter);
+        assert!(effects.iter().any(|effect| matches!(effect,
+            AppEffect::Profiles(ProfilesEffect::Rename { name, new_name }) if name == "default" && new_name == "Mac Studio Root"
+        )));
+        profiles_input(
+            &mut state,
+            ProfilesInput::RenameAnswered("default".into(), Ok("Mac Studio Root".into())),
+        );
+        assert_eq!(state.view().connected_display_name, Some("Mac Studio Root"));
+        assert_eq!(state.view().profile, "default");
+        profiles_input(
+            &mut state,
+            ProfilesInput::RenameAnswered("default".into(), Ok("default".into())),
+        );
+        update(
+            &mut state,
+            AppMessage::ConnectedDisplayName {
+                generation,
+                display_name: Some("Previous".into()),
+            },
+        );
+        assert_eq!(state.view().connected_display_name, None);
+        state.profile = "review".into();
+        state.connected_display_name = Some("Review Desk".into());
+        profiles_input(
+            &mut state,
+            ProfilesInput::RenameAnswered("default".into(), Ok("Other".into())),
+        );
+        assert_eq!(state.view().connected_display_name, Some("Review Desk"));
+    }
+
+    #[tokio::test]
+    async fn link_binding_reads_the_display_name_before_profiles_is_opened() {
+        let mut state = AppState::new_boxed("labels".into());
+        let home = tempfile::tempdir().unwrap();
+        state.hermes_home = home.path().to_owned();
+        let (sender, mut receiver) = mpsc::unbounded_channel();
+        let executor = Executor::new(sender);
+        for (target, profile, label) in [
+            (HostTarget::Local, "default", "Local Root"),
+            (
+                host_switch_tests::remote(home.path(), "east"),
+                "default",
+                "East Root",
+            ),
+            (
+                host_switch_tests::remote(home.path(), "east"),
+                "review",
+                "Review Desk",
+            ),
+            (HostTarget::Local, "default", "default"),
+        ] {
+            let (gateway, client, _inbound) = switch_gateway::MockGateway::start().await;
+            gateway.push_result(json!({"profiles": [
+                {"name":"other","display_name":"Other"},
+                {"name":profile,"display_name":label}
+            ]}));
+            if state.host_target.alias() != target.alias() {
+                state.set_host_target(target, None, None);
+            }
+            state.profile = profile.into();
+            state.service = Some(SessionService::with_client("labels", client));
+            bind_link_services(&mut state, &executor);
+            assert_eq!(state.connected_display_name, None);
+            let message = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                loop {
+                    if let Some(message @ AppMessage::ConnectedDisplayName { .. }) =
+                        receiver.recv().await
+                    {
+                        break message;
+                    }
+                }
+            })
+            .await
+            .unwrap();
+            update(&mut state, message);
+            assert!(!state.profiles.is_open());
+            assert_eq!(
+                state.view().connected_display_name,
+                (label != profile).then_some(label)
+            );
+            let calls = gateway.requests("profiles.list");
+            assert_eq!(calls.len(), 1);
+            assert_eq!(calls[0].params, json!({"include_sessions": false}));
+        }
+    }
+
+    #[test]
+    fn older_gateways_refuse_display_name_without_closing_profiles_or_changing_labels() {
+        for status in [403, 404, 405] {
+            let mut state = loaded();
+            state.profile = "default".into();
+            state.attached_to_remote_gateway();
+            let before = state.profiles.view().rows;
+            key(&mut state, KeyAction::Rename);
+            profiles_input(&mut state, ProfilesInput::Paste("New name".into()));
+            key(&mut state, KeyAction::Enter);
+            let failure = crate::profiles::display_name_failure(
+                hermes_client::profiles_api::RegistryError::Failed {
+                    status,
+                    detail: Some("Bearer DO-NOT-SHOW\u{202e}\n".into()),
+                },
+                &state.hermes_home,
+            );
+            let effects = profiles_input(
+                &mut state,
+                ProfilesInput::RenameAnswered("default".into(), Err(failure)),
+            );
+            assert!(
+                !effects
+                    .iter()
+                    .any(|e| matches!(e, AppEffect::Profiles(ProfilesEffect::List { .. })))
+            );
+            assert!(state.profiles.is_open());
+            assert_eq!(state.profiles.view().rows, before);
+            assert_eq!(state.connected_display_name, None);
+            let notice = state.profiles.view().notice.unwrap();
+            assert!(
+                notice.contains(&status.to_string()) && notice.contains("display name"),
+                "{notice}"
+            );
+            assert!(!notice.contains("DO-NOT-SHOW") && !notice.contains(['\n', '\u{202e}']));
+        }
+    }
+
+    /// Only the default display name can change remotely. Directory operations stay local.
     #[test]
     fn delete_and_rename_are_refused_over_a_remote_gateway() {
         for (action, words) in [
             (
                 KeyAction::Delete,
-                "Talaria deletes profiles only through a gateway on this machine. On the gateway's machine, run: hermes profile delete default",
+                "Talaria deletes profiles only through a gateway on this machine. On the gateway's machine, run: hermes profile delete fixture",
             ),
             (
                 KeyAction::Rename,
-                "Talaria renames profiles only through a gateway on this machine. On the gateway's machine, run: hermes profile rename default NEW-NAME",
+                "Talaria renames profiles only through a gateway on this machine. On the gateway's machine, run: hermes profile rename fixture NEW-NAME",
             ),
         ] {
             let mut state = loaded();
             state.attached_to_remote_gateway();
+            key(&mut state, KeyAction::Down);
             let effects = key(&mut state, action);
             assert!(
                 !effects.iter().any(|effect| matches!(

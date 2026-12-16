@@ -849,16 +849,25 @@ profile after validation and review, `e` edits its description, and `s` opens it
 configured external editor. Soul edits are reviewed and checked against a fresh copy before
 saving. A concurrent change keeps the unsaved edit in memory for the next `s`. Skills, toolsets, and Model Context Protocol servers are shown here without edit controls.
 
+Select the served `default` profile and press `N` to edit its display name on a local or
+remote gateway, even while connected to it. Enter saves the name and Esc cancels.
+To clear the label, press Ctrl+U and then Enter. Talaria removes control and invisible
+formatting characters and trims the name before checking the 64-character limit.
+The list and details show a custom label such as `Mac Studio Root (default)`. The status
+bar shows the connected profile's custom label, falling back to the profile name for
+named profiles. An unlabeled `default` takes no space. The folder, startup setting and
+`--profile default` stay the same. If the gateway refuses the change, the list stays
+open with a warning and keeps the previous label.
+
 `d` deletes the selected profile. The confirmation lists what Hermes removes (config, API keys,
 memories, sessions, skills and cron jobs), says that Hermes stops the profile's gateway first,
 and sends nothing until you type the profile's name, as `hermes profile delete` asks. `N`
-renames the selected profile; the new name passes the same checks as a created one. Both use
-Hermes's profile routes with a ticket for that one profile, which only the gateway's control
-socket on this machine gives, so they work only on a profile the gateway serves and only
-through a local gateway. Talaria refuses the default profile and the profile it is connected
-to, and Hermes refuses the profile its gateway was started from. When Hermes deletes the
-folder but has not finished clearing the profile's session identity, the notice shows the
-command Hermes gives to finish it.
+on a named profile renames its folder. The new name passes the same checks as a created one.
+Both operations require a local gateway that serves the profile and can issue a ticket
+for it through its control socket. Talaria protects the default profile and the connected
+profile from deletion and folder renames. Hermes also protects the profile its gateway
+started from. When Hermes deletes a folder but still needs to clear the profile's session
+identity, the notice shows the command to finish the cleanup.
 
 While Hermes works on a delete or rename, which can take up to a minute, the panel under the
 list shows one line such as `Deleting fixture: Hermes is stopping its gateway (12 s).` and the

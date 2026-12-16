@@ -2038,7 +2038,12 @@ fn status_inputs(view: &View<'_>, home_dir: Option<String>, zone: &mut LocalZone
             u32::try_from(state.notices().warning_count()).unwrap_or(u32::MAX)
         }),
         hivecode: view.hivecode,
-        profile: (view.profile != "default").then(|| view.profile.to_owned()),
+        profile: view
+            .connected_display_name
+            .map(str::trim)
+            .filter(|name| !name.is_empty() && *name != view.profile)
+            .or((view.profile != "default").then_some(view.profile))
+            .map(|name| talaria_core::text::sanitize(name).into_owned()),
         host_alias: view
             .current_host_alias()
             .or((view.has_saved_remotes && !view.menu_remote_gateway).then_some("local"))
@@ -9902,6 +9907,25 @@ mod tests {
                 "{}",
                 line.text()
             );
+        }
+    }
+
+    #[test]
+    fn status_bar_hides_unlabeled_default_but_shows_custom_default_display_name() {
+        let mut state = AppState::new("profile-status");
+        for (profile, label, expected) in [
+            ("default", None, None),
+            ("default", Some("  "), None),
+            ("default", Some(" default "), None),
+            ("default", Some("Mac Studio Root"), Some("Mac Studio Root")),
+            ("review", None, Some("review")),
+            ("review", Some("Review Desk"), Some("Review Desk")),
+            ("default", Some("A\u{202e}B\u{1b}"), Some("A‹U+202E›B␛")),
+        ] {
+            state.profile = profile.into();
+            state.connected_display_name = label.map(String::from);
+            let inputs = status_inputs(&state.view(), None, &mut LocalZone::fixed(0));
+            assert_eq!(inputs.profile.as_deref(), expected);
         }
     }
 

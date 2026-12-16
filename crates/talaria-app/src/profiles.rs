@@ -73,6 +73,19 @@ impl ProfilesService {
         }
     }
 
+    async fn list(&self) -> Result<Vec<RosterEntry>, String> {
+        self.client
+            .call_with::<ListProfiles>(json!({"include_sessions": false}), options(LIST_TIMEOUT))
+            .await
+            .map_err(|error| list_failure(&error, &self.home))
+            .and_then(|reply| parse_roster(&reply))
+    }
+
+    /// A missing or unsupported roster leaves the status line on its canonical fallback.
+    pub(crate) async fn connected_display_name(&self) -> Option<String> {
+        connected_label(&self.list().await.ok()?, &self.profile)
+    }
+
     /// Run one effect. The loop owns timers, notices, drawing and editor hand-off.
     pub async fn execute(&self, effect: ProfilesEffect) -> Option<ProfilesInput> {
         Some(match effect {
@@ -87,16 +100,7 @@ impl ProfilesService {
                 ProfilesInput::Discovered(generation, result)
             }
             ProfilesEffect::List { generation } => {
-                let result = self
-                    .client
-                    .call_with::<ListProfiles>(
-                        json!({"include_sessions": false}),
-                        options(LIST_TIMEOUT),
-                    )
-                    .await
-                    .map_err(|error| list_failure(&error, &self.home))
-                    .and_then(|reply| parse_roster(&reply));
-                ProfilesInput::Listed(generation, result)
+                ProfilesInput::Listed(generation, self.list().await)
             }
             ProfilesEffect::Topology { generation } => {
                 ProfilesInput::Topology(generation, load_topology(&self.home, &self.profile).await)
@@ -241,16 +245,70 @@ pub async fn delete_profile(home: &Path, name: &str) -> Result<DeleteOutcome, Re
     }
 }
 
-/// Rename one served profile; returns the name Hermes kept.
+/// Return the confirmed display name for default or the new slug for a named profile.
 pub async fn rename_profile(
     home: &Path,
     name: &str,
     new_name: &str,
 ) -> Result<String, RegistryFailure> {
     let rest = registry_client(home, name).await?;
-    profiles_api::rename_profile(&rest, name, new_name)
+    let result = profiles_api::rename_profile(&rest, name, new_name).await;
+    if name == "default" {
+        result
+            .map_err(|error| display_name_failure(error, home))?
+            .display_name
+            .ok_or(RegistryFailure::Unknown)
+    } else {
+        result
+            .map(|reply| reply.name)
+            .map_err(|error| registry_failure(error, home))
+    }
+}
+
+/// The remote grant permits one presentation change and no directory operations.
+pub(crate) async fn remote_display_name(
+    target: &crate::connection::HostTarget,
+    home: &Path,
+    name: &str,
+    new_name: &str,
+) -> Result<String, RegistryFailure> {
+    if name != "default" {
+        return Err(RegistryFailure::NotSent(
+            "renaming a profile requires a local gateway".into(),
+        ));
+    }
+    let crate::connection::HostTarget::Remote { config, store } = target else {
+        return Err(RegistryFailure::NotSent(
+            "reconnect to the remote gateway first".into(),
+        ));
+    };
+    hermes_client::remote::patch_profile_display_name(config, store, new_name)
         .await
-        .map_err(|error| registry_failure(error, home))
+        .map_err(|error| display_name_failure(error, home))
+}
+
+/// A refusal here says nothing about whether the default profile still exists.
+pub(crate) fn display_name_failure(error: RegistryError, home: &Path) -> RegistryFailure {
+    match error {
+        RegistryError::Failed {
+            status: status @ 403..=405,
+            ..
+        } => RegistryFailure::Refused(format!(
+            "this gateway did not allow display name changes (HTTP {status}). Check permissions or update Hermes."
+        )),
+        error => registry_failure(error, home),
+    }
+}
+
+pub(crate) fn connected_label(rows: &[RosterEntry], profile: &str) -> Option<String> {
+    let row = rows.iter().find(|row| row.name == profile)?;
+    custom_label(&row.display_name, profile)
+}
+
+pub(crate) fn custom_label(display_name: &str, profile: &str) -> Option<String> {
+    let label = display_name.trim();
+    (!label.is_empty() && label != profile)
+        .then(|| talaria_core::text::sanitize(label).into_owned())
 }
 
 /// A REST client whose tickets carry Hermes's registry grant for this one served profile.
@@ -279,6 +337,9 @@ fn sentence(text: &str) -> String {
 
 fn registry_failure(error: RegistryError, home: &Path) -> RegistryFailure {
     match error {
+        RegistryError::Remote(error) => {
+            RegistryFailure::Refused(talaria_core::text::sanitize(&error.to_string()).into_owned())
+        }
         RegistryError::InvalidName => {
             RegistryFailure::NotSent("that is not a name Hermes serves".into())
         }
@@ -496,5 +557,27 @@ fn rescan_failure(error: ControlVerbError) -> RescanFailure {
         ControlVerbError::UnsafeNode { .. } => {
             RescanFailure::Other("the control socket failed a safety check".into())
         }
+    }
+}
+
+#[cfg(test)]
+mod display_name_tests {
+    use super::*;
+
+    #[test]
+    fn connected_display_name_looks_up_the_canonical_slug_in_profiles_list() {
+        let rows = parse_roster(&json!({"profiles": [
+            {"name": "review", "display_name": " Review Desk "},
+            {"name": "default", "display_name": "Studio", "is_default": true},
+            {"name": "test", "display_name": "test"}
+        ]}))
+        .unwrap();
+        assert_eq!(
+            connected_label(&rows, "review").as_deref(),
+            Some("Review Desk")
+        );
+        assert_eq!(connected_label(&rows, "default").as_deref(), Some("Studio"));
+        assert_eq!(connected_label(&rows, "test"), None);
+        assert_eq!(connected_label(&rows, "missing"), None);
     }
 }

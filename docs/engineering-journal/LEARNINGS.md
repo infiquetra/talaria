@@ -2,6 +2,24 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-16 — Editing the default profile changes its label and preserves its name
+
+**Evidence.** The [profile route tests](../../crates/hermes-client/src/profiles_api.rs)
+exercise a successful response with `name` set to `default` and a separate
+`display_name`. The [profile editor tests](../../crates/talaria-core/src/profiles/mod.rs)
+verify the same selection and connected profile after saving and clearing a label.
+
+**Mechanism.** Hermes stores the label as top-level profile metadata. Its
+rename route returns the canonical name for directory operations and also
+returns the saved label when editing `default`. An empty string is invalid,
+so clearing the label sends `default`. A delayed roster read can arrive after
+the save or a host switch, even when both hosts serve the same profile name.
+The [application](../../crates/talaria-app/src/app.rs) discards those stale replies.
+
+**Generalizable rule.** Keep a display label separate from the identity used
+to route requests, and scope asynchronous reads to the host and edit that
+requested them.
+
 ## 2026-12-16 — Account balances and the active session can belong to different providers
 
 **Evidence.** The [usage service tests](../../crates/talaria-app/src/context.rs)
