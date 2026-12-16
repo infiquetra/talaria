@@ -139,6 +139,7 @@ pub(crate) fn tool_theme() -> ToolTheme {
         output: Style::default(),
         error: red,
         provenance: Style::default().fg(Color::Yellow),
+        code: Default::default(),
         diff_added: green,
         diff_removed: red,
         diff_added_word: green.add_modifier(Modifier::BOLD),

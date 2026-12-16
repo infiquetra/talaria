@@ -2,6 +2,33 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-16 — A shortened Write diff can hide an overwrite
+
+**Evidence.** The [Write preview tests](../../crates/talaria-tui/tests/integration/tool_cells.rs)
+include an addition-only prefix whose hunk header declares two old lines. They also
+cover a new file with a missing final newline and a single character carrying
+100,000 combining marks.
+
+**Mechanism.** The gateway can stop before the first removed or unchanged row.
+The [tool renderer](../../crates/talaria-tui/src/tool_cell.rs) checks the old range
+of a partial hunk and treats newline notes as metadata. It bounds the source bytes
+before splitting graphemes, then uses the wrapped rows to limit syntax work.
+
+**Generalizable rule.** Check the metadata before interpreting a truncated prefix,
+and bound the input to each expensive display operation.
+
+## 2026-12-16 — Preview tests can hide a missing grammar loader
+
+**Evidence.** The [terminal startup test](../../crates/talaria-tui/tests/terminal_warm_up.rs)
+observed zero grammar loads after opening a terminal, even though the Write preview
+tests showed syntax colours.
+
+**Mechanism.** The preview fixtures warmed the process-wide grammar cache themselves.
+The [terminal constructor](../../crates/talaria-tui/src/terminal.rs) now starts the
+background loader after setup succeeds. Opening a second terminal reuses the loader.
+
+**Generalizable rule.** Test startup in a fresh process when fixtures initialise shared state.
+
 ## 2026-12-16 — Tool rows read their colours separately from Markdown
 
 **Evidence.** The [terminal regression test](../../crates/talaria-tui/tests/integration/theme_file_surfaces.rs)

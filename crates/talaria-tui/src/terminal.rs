@@ -1404,6 +1404,7 @@ impl<W: io::Write> InlineTerminal<W> {
             term.jump(&mut batch, 0, term.top);
         }
         term.send(batch)?;
+        crate::markdown::warm_up();
         Ok(term)
     }
 

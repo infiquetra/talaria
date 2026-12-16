@@ -58,6 +58,9 @@ pub fn resolve_with_theme_file(
         selected.chrome.border,
         selected.chrome.section_divider,
     );
+    if file.is_some() || automatic.extends != Base::Terminal {
+        resolved.theme.tool.code = resolved.theme.views.code_styles();
+    }
     resolved
 }
 

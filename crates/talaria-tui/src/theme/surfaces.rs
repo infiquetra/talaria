@@ -358,6 +358,26 @@ pub struct ViewStyles {
     divider: talaria_app::theme_file::DividerPreset,
 }
 
+/// The inline code palette carried by a tool, shared across draws of its preview.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CodeStyles {
+    pub text: Style,
+    pub line_number: Style,
+    syntax: std::sync::Arc<[(Token, Style)]>,
+}
+
+impl CodeStyles {
+    pub(crate) fn syntax(&self, token: Token, legacy: Style) -> Style {
+        if token == tokens::CODE_TEXT {
+            return self.text;
+        }
+        self.syntax
+            .iter()
+            .find(|(key, _)| *key == token)
+            .map_or(legacy, |&(_, style)| style)
+    }
+}
+
 pub(crate) struct PlanCardStyles {
     pub assignment: Style,
     pub join: Style,
@@ -377,6 +397,29 @@ impl Default for ViewStyles {
 }
 
 impl ViewStyles {
+    pub(super) fn code_styles(&self) -> CodeStyles {
+        let syntax = [
+            tokens::CODE_SYNTAX_KEYWORD,
+            tokens::CODE_SYNTAX_STRING,
+            tokens::CODE_SYNTAX_NUMBER,
+            tokens::CODE_SYNTAX_COMMENT,
+            tokens::CODE_SYNTAX_FUNCTION,
+            tokens::CODE_SYNTAX_TYPE,
+            tokens::CODE_SYNTAX_OPERATOR,
+            tokens::CODE_SYNTAX_PUNCTUATION,
+            tokens::CODE_SYNTAX_VARIABLE,
+            tokens::CODE_SYNTAX_CONSTANT,
+            tokens::CODE_SYNTAX_INVALID,
+        ];
+        CodeStyles {
+            text: self.inline(tokens::CODE_TEXT, Style::default()),
+            line_number: self.inline(tokens::CODE_LINE_NUMBER, Style::default()),
+            syntax: syntax
+                .map(|token| (token, self.inline(token, Style::default())))
+                .into(),
+        }
+    }
+
     pub(crate) fn plan_cards(&self) -> PlanCardStyles {
         PlanCardStyles {
             assignment: self.style(

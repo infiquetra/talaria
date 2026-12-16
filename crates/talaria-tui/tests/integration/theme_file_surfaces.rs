@@ -69,6 +69,7 @@ fn concrete_styles(theme: &Theme) -> BTreeMap<&'static str, Style> {
         title,
         subject,
         shell_operator: _,
+        code: _,
         meta,
         output,
         error,
