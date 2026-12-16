@@ -12,6 +12,62 @@ use talaria_workflow::progress::live::ProgressState;
 use unicode_width::UnicodeWidthStr;
 
 #[test]
+fn hyper_chooser_keeps_choices_and_hints_together_in_a_bounded_inline_card() {
+    use ratatui::{buffer::Buffer, layout::Rect, style::Color};
+    use talaria_app::hivecode_plan::{Mode, Surface};
+    use talaria_tui::{hivecode_plan, theme::surfaces::ViewStyles};
+    use talaria_workflow::hivecode_plan::HivecodePlan;
+
+    let plan = HivecodePlan {
+        name: "check-parser".into(),
+        description: "Assess parser compatibility".into(),
+        nodes: Vec::new(),
+    };
+    for (width, height) in [(136, 38), (80, 24), (60, 8), (32, 5)] {
+        let area = Rect::new(2, 3, width, height);
+        let mut buf = Buffer::empty(area);
+        hivecode_plan::draw(
+            &Surface::Choose {
+                plan: &plan,
+                selected: Mode::Editor,
+            },
+            area,
+            &mut buf,
+            &ViewStyles::default(),
+        );
+        let rows: Vec<String> = (area.top()..area.bottom())
+            .map(|y| {
+                (area.left()..area.right())
+                    .map(|x| buf[(x, y)].symbol())
+                    .collect()
+            })
+            .collect();
+        assert!(
+            rows[0].starts_with('┌') && rows[0].contains("Hyper plan"),
+            "{rows:?}"
+        );
+        let c = rows
+            .iter()
+            .position(|s| s.contains("[C] Auto-plan in chat"))
+            .unwrap();
+        assert!(rows[c + 1].contains("> [P] Open populated planner"));
+        assert!(rows[c + 2].contains("[G] Dependency graph"));
+        for hint in ["↑↓", "Enter", "C/P/G", "Esc"] {
+            assert!(rows[c + 3].contains(hint), "{rows:?}");
+        }
+        if width >= 80 {
+            assert!(rows[1].contains("check-parser · 0 assignments"));
+            assert!(rows[c].contains("approve"));
+            assert!(rows[c + 1].contains("model") && rows[c + 1].contains("budget"));
+            assert!(rows[c + 2].contains("prerequisites"));
+        }
+        let last = rows.iter().rposition(|s| !s.trim().is_empty()).unwrap();
+        assert!(last <= 6 && rows[last].starts_with('└'), "{rows:?}");
+        assert!(buf.content.iter().all(|cell| cell.bg == Color::Reset));
+    }
+}
+
+#[test]
 fn evidence_view_wraps_scrolls_and_preserves_selection() {
     use ratatui::{buffer::Buffer, layout::Rect};
     use talaria_workflow::progress::live::{ProgressEffect, ProgressInput, ProgressKey, update};

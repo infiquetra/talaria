@@ -6,20 +6,133 @@ use ratatui::{
     buffer::Buffer,
     layout::{Position, Rect},
     style::Style,
+    text::Line,
+    widgets::{Block, Widget},
 };
 use talaria_app::hivecode_plan::{Confirmation, Editor, Mode, PlanGraph, Surface, View};
 use talaria_core::text::sanitize;
+use talaria_workflow::hivecode_plan::HivecodePlan;
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::{
     checklist::cut_to_width,
     composer::wrap::{display_cluster, display_width, wrap},
+    live::LiveSection,
     theme::surfaces::{ViewStyles, tokens},
     workflow_view::WorkflowTheme,
 };
 
+const MIN_WIDTH: u16 = 32;
+
 pub fn fits(area: Rect) -> bool {
-    area.width >= 32 && area.height >= 8
+    area.width >= MIN_WIDTH && area.height >= 8
+}
+
+/// The chooser shares the live region with chat. Its borders carry the title
+/// and shortcuts so even five rows leave room for all three choices.
+pub struct Chooser<'a> {
+    pub plan: &'a HivecodePlan,
+    pub selected: Mode,
+    pub styles: &'a ViewStyles,
+}
+
+impl LiveSection for Chooser<'_> {
+    fn height(&self, _width: u16) -> u16 {
+        6
+    }
+
+    fn render(&self, area: Rect, buf: &mut Buffer) {
+        let styles = self.styles;
+        let theme = WorkflowTheme {
+            normal: styles.inline(tokens::WORKFLOW_TEXT, Style::new()),
+            selected: styles.inline_selection(tokens::WORKFLOW_SELECTED, Style::new().bold()),
+            muted: styles.inline(tokens::WORKFLOW_METADATA, Style::new().dim()),
+            warning: styles.inline(tokens::WORKFLOW_WARNING, Style::new()),
+        };
+        if area.width < MIN_WIDTH || area.height < 5 {
+            put(
+                area,
+                0,
+                "Resize to review the Hyper plan",
+                theme.warning,
+                buf,
+            );
+            return;
+        }
+        let card = Rect::new(
+            area.x,
+            area.y,
+            area.width.min(80),
+            area.height.min(self.height(area.width)),
+        );
+        let title = if card.width >= 37 {
+            " Hyper plan · Choose how to review "
+        } else {
+            " Hyper plan · Review "
+        };
+        let hints = if card.width >= 48 {
+            " ↑↓ Choose  Enter Select  C/P/G  Esc Chat "
+        } else {
+            " ↑↓ · Enter · C/P/G · Esc "
+        };
+        let frame = Block::bordered()
+            .border_set(styles.border_set())
+            .border_style(styles.inline(tokens::DIALOG_BORDER, Style::new()))
+            .title_top(Line::styled(
+                title,
+                styles.inline(tokens::DIALOG_TITLE, Style::new()).bold(),
+            ))
+            .title_bottom(Line::styled(
+                hints,
+                styles.inline(tokens::DIALOG_KEY, Style::new()),
+            ));
+        let inner = body(frame.inner(card));
+        frame.render(card, buf);
+
+        let first = inner.height - 3;
+        if first > 0 {
+            let details = format!("{} · {} assignments", self.plan.name, self.plan.nodes.len());
+            put(inner, 0, &details, theme.muted, buf);
+        }
+        // The planner label, selection marker and two columns of padding.
+        const LABEL_WIDTH: u16 = 30;
+        let details = Rect::new(
+            inner.x + LABEL_WIDTH,
+            inner.y,
+            inner.width.saturating_sub(LABEL_WIDTH),
+            inner.height,
+        );
+        let options = [
+            (
+                Mode::Chat,
+                "[C] Auto-plan in chat",
+                "Discuss edits or approve the plan in chat.",
+                "Discuss or approve.",
+            ),
+            (
+                Mode::Editor,
+                "[P] Open populated planner",
+                "Edit models, providers, prompts and budgets.",
+                "Edit assignments.",
+            ),
+            (
+                Mode::Graph,
+                "[G] Dependency graph",
+                "Trace phases and their prerequisites.",
+                "Trace prerequisites.",
+            ),
+        ];
+        for (row, (mode, label, description, short)) in options.into_iter().enumerate() {
+            let y = first + row as u16;
+            option(inner, y, label, self.selected == mode, &theme, buf);
+            if let Some(text) = [description, short]
+                .into_iter()
+                .find(|s| display_width(s) <= usize::from(details.width))
+            {
+                put(details, y, text, theme.muted, buf);
+            }
+        }
+    }
 }
 
 fn body(area: Rect) -> Rect {
@@ -84,6 +197,18 @@ pub fn draw(
     buf: &mut Buffer,
     styles: &ViewStyles,
 ) -> Option<(u16, u16)> {
+    let view = match surface {
+        Surface::Choose { plan, selected } => {
+            Chooser {
+                plan,
+                selected: *selected,
+                styles,
+            }
+            .render(area, buf);
+            return None;
+        }
+        Surface::Edit(view) => view,
+    };
     let theme = styles.workflow_theme();
     let cursor = if !fits(area) {
         put(
@@ -96,82 +221,28 @@ pub fn draw(
         None
     } else {
         let body = body(area);
-        match surface {
-            Surface::Choose { plan, selected } => {
-                put(
-                    body,
-                    0,
-                    "Hyper plan · Choose how to review",
-                    theme.normal,
-                    buf,
-                );
-                let details = format!("{} · {} assignments", plan.name, plan.nodes.len());
-                put(body, 1, &details, theme.muted, buf);
-                option(
-                    body,
-                    3,
-                    "Auto-plan in chat",
-                    *selected == Mode::Chat,
-                    &theme,
-                    buf,
-                );
-                option(
-                    body,
-                    4,
-                    "Open populated planner",
-                    *selected == Mode::Editor,
-                    &theme,
-                    buf,
-                );
-                option(
-                    body,
-                    5,
-                    "Dependency graph",
-                    *selected == Mode::Graph,
-                    &theme,
-                    buf,
-                );
-                put(
-                    body,
-                    body.height - 2,
-                    "↑↓ Choose  Enter Select",
-                    theme.muted,
-                    buf,
-                );
-                put(
-                    body,
-                    body.height - 1,
-                    "C Chat  P Planner  G Graph",
-                    theme.muted,
-                    buf,
-                );
-                None
-            }
-            Surface::Edit(view) => {
-                let content = review_area(body, view.editor);
-                if content.height < body.height {
-                    let footer = Rect::new(
-                        body.x,
-                        content.bottom(),
-                        body.width,
-                        body.height - content.height,
-                    );
-                    let page = view.editor.page();
-                    draw_estimates(
-                        footer,
-                        (page > 0).then(|| view.editor.cost_estimate(page)),
-                        view.editor.cost_estimate(0),
-                        &theme,
-                        buf,
-                    );
-                }
-                if let Some(graph) = active_graph(view.editor) {
-                    graph::draw(view, graph, content, buf, &theme, styles);
-                    None
-                } else {
-                    draw_editor(view, content, buf, &theme)
-                }
-            }
+        let content = review_area(body, view.editor);
+        if content.height < body.height {
+            let footer = Rect::new(
+                body.x,
+                content.bottom(),
+                body.width,
+                body.height - content.height,
+            );
+            let page = view.editor.page();
+            draw_estimates(
+                footer,
+                (page > 0).then(|| view.editor.cost_estimate(page)),
+                view.editor.cost_estimate(0),
+                &theme,
+                buf,
+            );
+        }
+        if let Some(graph) = active_graph(view.editor) {
+            graph::draw(view, graph, content, buf, &theme, styles);
+            None
+        } else {
+            draw_editor(view, content, buf, &theme)
         }
     };
     styles.finish(area, buf, tokens::LIST_BACKGROUND, true);
@@ -389,7 +460,6 @@ fn draw_text(text: &str, caret: usize, area: Rect, buf: &mut Buffer, style: Styl
 #[cfg(test)]
 mod tests {
     use super::*;
-    use talaria_workflow::hivecode_plan::HivecodePlan;
 
     #[test]
     fn estimate_footer_prioritizes_selected_node_when_only_one_row_fits() {
@@ -417,7 +487,7 @@ mod tests {
     }
 
     #[test]
-    fn chooser_shows_both_modes_at_the_minimum_size() {
+    fn chooser_shows_all_three_modes_at_the_minimum_size() {
         let area = Rect::new(0, 0, 32, 8);
         let mut buffer = Buffer::empty(area);
         let plan = HivecodePlan {
@@ -440,8 +510,9 @@ mod tests {
                 .collect::<String>()
         };
         assert!(row(0).contains("Hyper plan"));
-        assert!(row(3).contains("> Auto-plan in chat"));
-        assert!(row(4).contains("Open populated planner"));
-        assert!(row(7).contains("C Chat  P Planner"));
+        assert!(row(2).contains("> [C] Auto-plan in chat"));
+        assert!(row(3).contains("[P] Open populated planner"));
+        assert!(row(4).contains("[G] Dependency graph"));
+        assert!(row(5).contains("C/P/G"));
     }
 }

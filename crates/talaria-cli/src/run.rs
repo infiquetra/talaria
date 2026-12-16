@@ -35,6 +35,7 @@ use talaria_app::config::{self, LoadedConfig};
 use talaria_app::connection::OpenConnection;
 use talaria_app::context::ContextBlock;
 use talaria_app::failure::{self, LaunchFailure};
+use talaria_app::hivecode_plan::Surface as PlanSurface;
 use talaria_app::launch::{Launch, StartMode, new_launch_id};
 use talaria_app::peek::CardAnswer;
 use talaria_app::prompts::{LiveMaskedTarget, MaskedKind, MaskedRequestInfo, MaskedTarget};
@@ -2496,6 +2497,9 @@ impl<W: io::Write> TuiScreen<W> {
     fn plan_takes_keys(&self, view: &View<'_>) -> bool {
         view.hivecode_plan.is_some()
             && matches!(self.overlay, Overlay::Live | Overlay::HivecodePlan)
+            && !(matches!(view.hivecode_plan, Some(PlanSurface::Choose { .. }))
+                && (Self::menu_takes_keys(view)
+                    || view.layout.panel == talaria_core::layout::PanelVisibility::OverlayOpen))
             && !self.prompts.takes_keys()
             && view.masked.is_empty()
             && !view.state.is_some_and(|state| {
@@ -2648,6 +2652,7 @@ impl<W: io::Write> TuiScreen<W> {
     /// takes the next key before the composer does.
     fn composer_gets_keys(&self, view: &View<'_>) -> bool {
         view.permission_rules.is_none()
+            && !self.plan_takes_keys(view)
             && !Self::menu_takes_keys(view)
             && view.layout.panel != talaria_core::layout::PanelVisibility::OverlayOpen
             && !self.selector_takes_keys(view)
@@ -6576,7 +6581,7 @@ impl<W: io::Write> Screen for TuiScreen<W> {
             self.sync_prompts(view, Instant::now());
         }
         if self.plan_takes_keys(view)
-            && let Some(plan) = &view.hivecode_plan
+            && let Some(plan @ PlanSurface::Edit(_)) = &view.hivecode_plan
         {
             self.open_overlay(Overlay::HivecodePlan);
             let draw = |area, buf: &mut ratatui::buffer::Buffer| {
@@ -7235,6 +7240,16 @@ impl<W: io::Write> Screen for TuiScreen<W> {
             .as_ref()
             .filter(|_| self.mention_list_open())
             .map(|mention| MentionSection::new(mention).with_theme(self.theme.views.clone()));
+        let plan_chooser = match &view.hivecode_plan {
+            Some(PlanSurface::Choose { plan, selected }) if self.plan_takes_keys(view) => {
+                Some(talaria_tui::hivecode_plan::Chooser {
+                    plan,
+                    selected: *selected,
+                    styles: &self.theme.views,
+                })
+            }
+            _ => None,
+        };
         let composer_gets_keys = self.composer_gets_keys(view);
         let queue_keys = QueueKeyLabels::from_keymap(&self.keymap);
         let queue = MarkdownTailSection::new(
@@ -7467,6 +7482,7 @@ impl<W: io::Write> Screen for TuiScreen<W> {
         };
         let empty_conversation = no_messages || self.connecting;
         let transient_surface_open = view.palette.open
+            || plan_chooser.is_some()
             || mention.is_some()
             || prompts.is_some()
             || confirmation.is_some()
@@ -7585,7 +7601,7 @@ impl<W: io::Write> Screen for TuiScreen<W> {
             if !composer_is_empty && let Some(question) = question {
                 sections.push(question);
             }
-            if question.is_none() || !composer_is_empty {
+            if plan_chooser.is_none() && (question.is_none() || !composer_is_empty) {
                 if self.rows >= SHORT_TERMINAL_ROWS && !transient_surface_open {
                     sections.push(&ComposerGap);
                 }
@@ -7607,6 +7623,15 @@ impl<W: io::Write> Screen for TuiScreen<W> {
             }
         }
         sections.push(&automation);
+        if let Some(chooser) = &plan_chooser {
+            sections.push(chooser);
+            // Later sections keep their rows first. Keep the inactive draft intact
+            // but only draw it when it leaves room for the choices and shortcuts.
+            let required = chooser.height(width) + composer.height(width) + status.height(width);
+            if required <= max_live_height(self.rows) {
+                sections.push(&composer);
+            }
+        }
         // Later sections keep their rows on short screens. An empty composer yields to
         // the question; a draft keeps its input and sits below the question.
         if let Some(question) = question
