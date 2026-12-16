@@ -216,6 +216,7 @@ fn session_only_switch(state: &mut ModelsState) -> ModelsEffect {
             profile: "fixture".into(),
         },
         ModelsInput::OptionsLoaded {
+            metadata: Default::default(),
             session_id: SID.into(),
             result: serde_json::from_value(two_providers()).expect("catalogue"),
         },
@@ -272,7 +273,7 @@ async fn a_session_only_switch_keeps_another_clients_newer_choices() {
         "the first client's own copy never saw the second client's choices"
     );
 
-    let service = ModelService::new(client, &path);
+    let service = ModelService::new(client, &path, directory.path(), false, "fixture");
     assert_eq!(service.execute(write).await, [ModelsInput::FileSaved]);
     let on_disk = SavedModels::read(&path).expect("read back");
     assert_eq!(on_disk.favourites, ["one::alpha", "two::gamma"]);
@@ -286,7 +287,7 @@ async fn a_change_a_failed_write_left_behind_goes_out_with_the_next_write() {
     let (_gateway, client, _stream) = MockGateway::start().await;
     let directory = tempfile::tempdir().expect("model state directory");
     let path = directory.path().join("models.json");
-    let service = ModelService::new(client, &path);
+    let service = ModelService::new(client, &path, directory.path(), false, "fixture");
     let write = |change: SavedChange| ModelsEffect::SaveFile(SavedModels::empty(), vec![change]);
 
     fs::write(&path, "{").expect("corrupt");

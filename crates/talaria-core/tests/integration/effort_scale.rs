@@ -251,6 +251,7 @@ fn the_catalogue_says_whether_reasoning_can_be_disabled() {
     ]}))
     .unwrap();
     state.update(ModelsInput::OptionsLoaded {
+        metadata: Default::default(),
         session_id: "s".into(),
         result,
     });

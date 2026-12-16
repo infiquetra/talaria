@@ -77,6 +77,7 @@ fn resume_restores_filter_scope_effort_and_route_then_reloads() {
     assert_eq!(view.effort, effort);
     assert_eq!(drive::selected_key(&state), selected);
     let effects = state.update(ModelsInput::OptionsLoaded {
+        metadata: Default::default(),
         session_id: drive::SID.into(),
         result: catalogue(false),
     });
@@ -97,6 +98,7 @@ fn first_new_model_is_selected_only_after_readback_without_switching() {
         "resume must restore the picker before the catalogue reply"
     );
     all.extend(state.update(ModelsInput::OptionsLoaded {
+        metadata: Default::default(),
         session_id: drive::SID.into(),
         result: catalogue(true),
     }));

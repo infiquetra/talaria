@@ -602,6 +602,7 @@ mod independent {
                 profile: "fixture".into(),
             });
             state.update(ModelsInput::OptionsLoaded {
+                metadata: Default::default(),
                 session_id: "independent-session".into(),
                 result: options,
             });

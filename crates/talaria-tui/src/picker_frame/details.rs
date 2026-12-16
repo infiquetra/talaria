@@ -221,3 +221,66 @@ pub(super) fn draw_full(
         buffer,
     );
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use talaria_core::models::BrowseView;
+
+    #[test]
+    fn catalog_metadata_description_wraps_and_scrolls_to_the_last_physical_line() {
+        let details = [
+            "Build: DeepSeek V4.1 Flash 1214".to_owned(),
+            format!(
+                "Description: {}the final word",
+                "handles long documents ".repeat(8)
+            ),
+        ];
+        let mut view = PickerView {
+            browse: Some(BrowseView {
+                scope: Default::default(),
+                counts: Default::default(),
+                details: &details,
+                details_open: true,
+                details_scroll: 0,
+                current: None,
+            }),
+            title: "",
+            filter: "",
+            effort: "",
+            hints: "",
+            refreshing: false,
+            rows: &[],
+            selected: None,
+            banner: None,
+        };
+        let area = Rect::new(0, 0, 26, 8);
+        let capacity = usize::from(area.height - 3);
+        let count = details_line_count(&view, area.width);
+        assert!(count > capacity);
+        let render = |view: &PickerView<'_>| {
+            let mut buffer = Buffer::empty(area);
+            draw_full(view, area, &mut buffer, None);
+            (1..area.height - 2)
+                .map(|y| {
+                    assert_eq!(buffer[(0, y)].symbol(), " ");
+                    assert_eq!(buffer[(area.width - 1, y)].symbol(), " ");
+                    (1..area.width - 1)
+                        .map(|x| buffer[(x, y)].symbol())
+                        .collect::<String>()
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let top = render(&view);
+        assert!(top.contains("Build: DeepSeek") && top.contains("Description:"));
+        assert!(!top.contains("final word"));
+        view.browse.as_mut().unwrap().details_scroll = count - capacity;
+        let bottom = render(&view);
+        assert!(
+            bottom.lines().last().unwrap().trim_end().ends_with("word"),
+            "{bottom}"
+        );
+        assert!(!bottom.contains("Build:"));
+    }
+}

@@ -2,6 +2,24 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-16 — A refreshed model list can still use the same model name
+
+**Evidence.** The [model service tests](../../crates/talaria-app/tests/integration/model_service.rs)
+keep the same provider and model identifier across a refresh. The local
+catalog changes from DeepSeek build 1017 to 1214. The first provider cache
+contains a write time and a list of names. Only the second includes a
+creation time on the model itself.
+
+**Mechanism.** The generated response type drops extra fields during decoding.
+The [model service](../../crates/talaria-app/src/models.rs) also keeps the raw
+reply and fills missing details from the active local profile after Hermes
+answers. A remote connection has no local cache path. The provider's `at`
+timestamp dates the cache write, so only a model's own `created` value can
+supply its creation date.
+
+**Generalizable rule.** Match catalog entries by provider and model together.
+Keep cache freshness separate from the dates a provider assigns to a build.
+
 ## 2026-12-16 — Workflow aliases must resolve before installation
 
 **Evidence.** The [command test](../../crates/talaria-cli/tests/workflow_builtins_cli.rs)

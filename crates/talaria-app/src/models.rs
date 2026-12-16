@@ -1,10 +1,12 @@
 //! Model catalogue calls, saved defaults at launch, and the effort write.
 
-use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::collections::{BTreeSet, HashMap};
+use std::fs::File;
+use std::io::Read;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use hermes_client::{CallError, Client};
+use hermes_client::{CallError, CallOptions, Client};
 use hermes_contract::{
     methods::{
         canonical::{config_get, config_set},
@@ -12,10 +14,15 @@ use hermes_contract::{
     },
     schemas::{CanonicalConfigSetParams, ConfigGetParams, ModelOptionsParams, ModelOptionsResult},
 };
+use rustix::fs::{Mode, OFlags, open};
+use serde::Deserialize;
+use serde_json::Value;
 use talaria_core::models::{
-    ModelsEffect, ModelsInput, SavedChange, SavedCheck, SavedDefault, SavedModels, StaleReason,
-    check_saved_default, notice_not_offered, notice_stale, notice_t20,
+    CatalogMetadata, ModelMetadata, ModelsEffect, ModelsInput, SavedChange, SavedCheck,
+    SavedDefault, SavedModels, StaleReason, check_saved_default, notice_not_offered, notice_stale,
+    notice_t20,
 };
+use talaria_core::profiles::names::is_profile_slug;
 
 use crate::launch::{NewSession, SessionRequest, StartMode, new_request_id, plain};
 use crate::models_file::SavedModelsFile;
@@ -27,17 +34,35 @@ pub struct ModelService {
     client: Client,
     mutation: MutationClient,
     models_path: PathBuf,
+    local_cache: Option<PathBuf>,
     /// Changes a failed write left behind. The next write replays them first.
     unsaved: Arc<Mutex<Vec<SavedChange>>>,
 }
 
 impl ModelService {
-    pub fn new(client: Client, models_path: impl Into<PathBuf>) -> Self {
+    pub fn new(
+        client: Client,
+        models_path: impl Into<PathBuf>,
+        hermes_home: &Path,
+        remote_gateway: bool,
+        profile: &str,
+    ) -> Self {
         let mutation = MutationClient::new(client.clone());
+        let local_cache =
+            (!remote_gateway && !hermes_home.as_os_str().is_empty() && is_profile_slug(profile))
+                .then(|| {
+                    let named = Path::new("profiles").join(profile);
+                    if profile == "default" || hermes_home.ends_with(&named) {
+                        hermes_home.to_owned()
+                    } else {
+                        hermes_home.join(named)
+                    }
+                });
         Self {
             client,
             mutation,
             models_path: models_path.into(),
+            local_cache,
             unsaved: Arc::default(),
         }
     }
@@ -48,7 +73,22 @@ impl ModelService {
                 session_id,
                 refresh,
             } => match load_options(&self.client, Some(session_id.clone()), true, refresh).await {
-                Ok(result) => ModelsInput::OptionsLoaded { session_id, result },
+                Ok((result, raw)) => {
+                    // Read after the reply so a refresh sees the files Hermes just wrote.
+                    let metadata = match self.local_cache.clone() {
+                        Some(home) => {
+                            tokio::task::spawn_blocking(move || catalog_metadata(&raw, Some(&home)))
+                                .await
+                                .unwrap_or_default()
+                        }
+                        None => catalog_metadata(&raw, None),
+                    };
+                    ModelsInput::OptionsLoaded {
+                        session_id,
+                        result,
+                        metadata,
+                    }
+                }
                 Err(error) => ModelsInput::OptionsFailed {
                     session_id,
                     unknown_method: unknown_method(&error),
@@ -136,21 +176,152 @@ fn unknown_method(error: &CallError) -> bool {
     matches!(error, CallError::Rpc(error) if error.code == -32601)
 }
 
-async fn load_options(
+/// Decode the contract and retain the same reply for additive provider fields (including usage).
+pub(crate) async fn load_options(
     client: &Client,
     session_id: Option<String>,
     include_unconfigured: bool,
     refresh: bool,
-) -> Result<ModelOptionsResult, CallError> {
-    client
-        .call::<model_options::Marker>(ModelOptionsParams {
-            explicit_only: true,
-            include_unconfigured,
-            refresh,
-            profile: None,
-            session_id,
-        })
-        .await
+) -> Result<(ModelOptionsResult, Value), CallError> {
+    let params = serde_json::to_value(ModelOptionsParams {
+        explicit_only: true,
+        include_unconfigured,
+        refresh,
+        profile: None,
+        session_id,
+    })
+    .map_err(|_| CallError::Encode)?;
+    let raw = client
+        .call_raw(model_options::NAME, params, CallOptions::default())
+        .await?;
+    let result = ModelOptionsResult::deserialize(&raw).map_err(|_| CallError::BadResult {
+        method: model_options::NAME.into(),
+        reason: "result did not decode",
+    })?;
+    Ok((result, raw))
+}
+
+/// The caches are optional snapshots. A file that changes while being read is a miss.
+fn read_cache(path: &Path) -> Option<Value> {
+    const MAX_BYTES: u64 = 16 * 1024 * 1024;
+    let flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK;
+    let mut file = File::from(open(path, flags, Mode::empty()).ok()?);
+    let before = file.metadata().ok()?;
+    if !before.is_file() || before.len() > MAX_BYTES {
+        return None;
+    }
+    // Read exactly the checked length, even if the writer grows the file.
+    let mut bytes = vec![0; usize::try_from(before.len()).ok()?];
+    file.read_exact(&mut bytes).ok()?;
+    let after = file.metadata().ok()?;
+    if after.len() != before.len() || after.modified().ok()? != before.modified().ok()? {
+        return None;
+    }
+    serde_json::from_slice(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes)).ok()
+}
+
+fn catalog_metadata(raw: &Value, home: Option<&Path>) -> CatalogMetadata {
+    let cache = |name: &str| {
+        home.and_then(|home| read_cache(&home.join(name)))
+            .unwrap_or_default()
+    };
+    let registry = cache("models_dev_cache.json");
+    let providers = cache("provider_models_cache.json");
+    let mut metadata = CatalogMetadata::new();
+    for provider in raw["providers"].as_array().into_iter().flatten() {
+        let Some(slug) = provider["slug"].as_str() else {
+            continue;
+        };
+        let cached = &providers[slug];
+        // The stock cache lists string IDs. Only a retained /v1/models record has a
+        // creation time. The provider's "at" time is when Hermes wrote the cache.
+        let created: HashMap<_, _> = [&cached["models"], &cached["data"]]
+            .into_iter()
+            .filter_map(Value::as_array)
+            .flatten()
+            .filter_map(|record| Some((record["id"].as_str()?, record["created"].as_i64()?)))
+            .collect();
+        for model in provider["models"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+        {
+            let timestamp = created
+                .get(model)
+                .copied()
+                .or_else(|| cached["models"][model]["created"].as_i64());
+            let info = model_metadata(provider, model, &registry[slug]["models"][model], timestamp);
+            if info != ModelMetadata::default() {
+                metadata
+                    .entry(slug.to_owned())
+                    .or_default()
+                    .insert(model.to_owned(), info);
+            }
+        }
+    }
+    metadata
+}
+
+fn field<'a>(row: &'a Value, names: &[&str]) -> Option<&'a str> {
+    names
+        .iter()
+        .find_map(|name| row[*name].as_str().map(str::trim).filter(|s| !s.is_empty()))
+}
+
+fn model_metadata(
+    provider: &Value,
+    model: &str,
+    cached: &Value,
+    created: Option<i64>,
+) -> ModelMetadata {
+    // Keep an explicit false from the gateway. Only missing facts can come from disk.
+    let wire = [
+        &provider["model_metadata"][model],
+        &provider["catalog"][model],
+        &provider["metadata"][model],
+        &provider["capabilities"][model],
+    ];
+    let canonical = ["canonical", "canonical_model_id", "canonical_id"];
+    let live_id = wire.iter().find_map(|row| field(row, &canonical));
+    let same_build = !matches!((live_id, field(cached, &canonical)), (Some(a), Some(b)) if a != b);
+    let sources = || wire.into_iter().chain(same_build.then_some(cached));
+    let text = |names: &[&str]| {
+        sources()
+            .find_map(|row| field(row, names))
+            .map(str::to_owned)
+    };
+    let capability = |key: &str| {
+        sources()
+            .find_map(|row| {
+                let value = row.get(key).or_else(|| row["capabilities"].get(key))?;
+                if key == "interleaved" && field(value, &["field"]).is_some() {
+                    Some(true)
+                } else {
+                    value.as_bool()
+                }
+            })
+            .unwrap_or(false)
+    };
+    let provider_created = sources()
+        .find_map(|row| row["created"].as_i64())
+        .or(created.filter(|_| same_build))
+        .filter(|seconds| *seconds > 0)
+        .and_then(|seconds| time::OffsetDateTime::from_unix_timestamp(seconds).ok())
+        .map(|created| created.date().to_string());
+    ModelMetadata {
+        display_name: text(&["display_name", "name"]),
+        canonical: text(&canonical),
+        release_date: text(&["release_date"]),
+        last_updated: text(&["last_updated"]),
+        provider_created,
+        family: text(&["family"]),
+        description: text(&["description"]),
+        tool_call: capability("tool_call"),
+        attachment: capability("attachment"),
+        structured_output: capability("structured_output"),
+        interleaved: capability("interleaved"),
+    }
 }
 
 /// Which command-line groups the person already set.
@@ -267,7 +438,10 @@ pub async fn open_with_saved_default(
         && (saved.model.is_some() || saved.provider.is_some())
     {
         let options = match service.client() {
-            Some(client) => load_options(client, None, false, false).await.ok(),
+            Some(client) => load_options(client, None, false, false)
+                .await
+                .ok()
+                .map(|(options, _)| options),
             None => None,
         };
         if let SavedCheck::DropModelAndProvider(why) = check_saved_default(saved, options.as_ref())

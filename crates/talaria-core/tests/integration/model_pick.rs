@@ -22,6 +22,7 @@ fn session() -> ModelsState {
         session_id: Some(SID.to_owned()),
     });
     let _ = state.update(ModelsInput::OptionsLoaded {
+        metadata: Default::default(),
         session_id: SID.to_owned(),
         result: catalogue::section_five_plus_absent(),
     });
