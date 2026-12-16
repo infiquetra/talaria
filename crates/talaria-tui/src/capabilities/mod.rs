@@ -5,6 +5,34 @@ pub use render::{draw_capabilities, draw_capabilities_with_theme};
 use crate::keys::{Key, KeyCode, KeyContext, KeyKind, KeyMap};
 pub use talaria_core::capabilities::{CapInput, CapTab, CapView, KeyAction};
 
+/// Resolve the binding first so a modal or a text field still takes precedence.
+pub fn route_capabilities_in_area(
+    view: &CapView,
+    map: &KeyMap,
+    key: &Key,
+    area: ratatui::layout::Rect,
+    views: &crate::theme::surfaces::ViewStyles,
+) -> Option<CapInput> {
+    let input = route_capabilities(view, map, key)?;
+    if view.detail_focus
+        && view.skill_metadata.is_some()
+        && let CapInput::Key(
+            key @ (KeyAction::Up
+            | KeyAction::Down
+            | KeyAction::PageUp
+            | KeyAction::PageDown
+            | KeyAction::Home
+            | KeyAction::End),
+        ) = input
+    {
+        return Some(CapInput::ScrollDetail {
+            key,
+            max_offset: render::detail_scroll_limit(view, area, views),
+        });
+    }
+    Some(input)
+}
+
 /// Translate a key into an overlay input, giving text entry its fixed keys.
 pub fn route_capabilities(view: &CapView, map: &KeyMap, key: &Key) -> Option<CapInput> {
     if key.kind == KeyKind::Release {

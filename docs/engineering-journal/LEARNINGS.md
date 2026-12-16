@@ -2,6 +2,37 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-16 — Skill previews must account for every declaration
+
+**Evidence.** The [parser test](../../crates/talaria-core/src/capabilities/text.rs)
+and [Hub preview test](../../crates/talaria-tui/tests/integration/capabilities_render.rs)
+reproduced a preview that showed the version and body while omitting requested
+environment variables, credential files and toolsets.
+
+**Mechanism.** The parser accepted lists of strings even for keys without a
+metadata row. It then discarded the entire header. The preview now keeps the
+sanitized source whenever the summary omits a declaration and displays it
+literally so Markdown cannot reinterpret the values.
+
+**Generalizable rule.** Before replacing an install manifest with a summary,
+check that the summary covers every declaration.
+
+## 2026-12-16 — Skill summaries and documents need different line handling
+
+**Evidence.** The [capabilities service test](../../crates/talaria-app/src/capabilities.rs)
+reproduces visible line break symbols in a summary and a carriage return on a
+skill header delimiter. The [preview tests](../../crates/talaria-tui/tests/integration/capabilities_render.rs)
+exercise both document sources and scroll a single paragraph across multiple screens.
+
+**Mechanism.** Once the service has turned a line break into a printable symbol,
+the display cannot distinguish it from text the author intended. Summaries now
+fold breaks before escaping controls. Documents keep normalized line boundaries
+through sanitization. Removing metadata and wrapping Markdown changes the row
+count, so navigation uses the same layout as the preview.
+
+**Generalizable rule.** Normalize line breaks where their meaning is known and
+measure scroll limits after layout.
+
 ## 2026-12-16 — Editing the default profile changes its label and preserves its name
 
 **Evidence.** The [profile route tests](../../crates/hermes-client/src/profiles_api.rs)

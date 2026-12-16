@@ -1,13 +1,19 @@
-use ratatui::{buffer::Buffer, layout::Rect, style::Style};
+use ratatui::{
+    buffer::Buffer,
+    layout::Rect,
+    style::Style,
+    text::{Line, Span},
+};
 use talaria_core::profiles::{DetailView, Panel, ProfilesView, RowTone};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
 use super::form;
 use crate::history::sanitize;
+use crate::markdown::{MarkdownOptions, render_markdown_with_theme, sanitize_untrusted};
 use crate::theme::surfaces::{ViewStyles, tokens as t};
 
-fn cut(text: &str, width: usize) -> String {
+pub(super) fn cut(text: &str, width: usize) -> String {
     let clean: String = sanitize(text).chars().take(300).collect();
     if UnicodeWidthStr::width(clean.as_str()) <= width {
         return clean;
@@ -42,7 +48,7 @@ fn profile_cell(text: &str, width: usize) -> String {
         && sanitize(text).width() > width
         && let Some(space) = width.checked_sub(sanitize(slug).width() + 2)
     {
-        return format!("{} ({slug}", padded(label, space));
+        return format!("{} ({}", padded(label, space), sanitize(slug));
     }
     padded(text, width)
 }
@@ -131,12 +137,52 @@ pub fn list_page_size(view: &ProfilesView, area: Rect) -> usize {
     )
 }
 
-fn detail(detail: &DetailView, area: Rect, buffer: &mut Buffer) {
-    let mut lines = vec![detail.title.clone()];
-    lines.extend(wrapped(&detail.state_text, usize::from(area.width)));
-    lines.extend(detail.lines.iter().cloned());
-    for (i, line) in lines.iter().enumerate() {
-        put(buffer, area, i, line, Style::default());
+fn detail(detail: &DetailView, area: Rect, buffer: &mut Buffer, views: &ViewStyles) {
+    let style = |token| views.style(token, Style::new());
+    put(buffer, area, 0, &detail.title, style(t::PICKER_TITLE));
+    let mut y = 1;
+    let width = usize::from(area.width);
+    for line in wrapped(&detail.state_text, width) {
+        put(buffer, area, y, &line, style(t::PICKER_DETAIL_HELP));
+        y += 1;
+    }
+    let mut lines = detail.lines.iter();
+    for text in lines.by_ref() {
+        if y >= usize::from(area.height) {
+            return;
+        }
+        let line = cut(text, width);
+        let row = if line.starts_with("Keys: ") {
+            Line::styled(line, style(t::DIALOG_KEY))
+        } else if let Some((label, value)) = line.split_once(':') {
+            Line::from(vec![
+                Span::styled(format!("{label}:"), style(t::PICKER_DETAIL_LABEL)),
+                Span::styled(value, style(t::PICKER_DETAIL_VALUE)),
+            ])
+        } else {
+            Line::styled(line, style(t::PICKER_DETAIL_VALUE))
+        };
+        buffer.set_line(area.x, area.y + y as u16, &row, area.width);
+        y += 1;
+        if text == "Soul:" {
+            break;
+        }
+    }
+    if y < usize::from(area.height) && !lines.as_slice().is_empty() {
+        let source = lines.as_slice().join("\n");
+        let options = MarkdownOptions {
+            width: area.width,
+            theme: views.markdown_theme(),
+            color: views.color(),
+            base_style: style(t::PICKER_DETAIL_VALUE),
+        };
+        for (row, line) in (area.y + y as u16..area.bottom()).zip(render_markdown_with_theme(
+            &sanitize_untrusted(&source),
+            &options,
+            views,
+        )) {
+            buffer.set_line(area.x, row, &line, area.width);
+        }
     }
 }
 
@@ -146,8 +192,9 @@ fn list(
     buffer: &mut Buffer,
     reserved: usize,
     top: &mut usize,
-    views: Option<&ViewStyles>,
+    views: &ViewStyles,
 ) {
+    let style = |token| views.style(token, Style::new());
     if view.rows.is_empty() {
         if let Some(filter) = &view.filter {
             put(
@@ -155,10 +202,10 @@ fn list(
                 area,
                 0,
                 &format!("No profile matches \"{filter}\"."),
-                Style::default(),
+                style(t::LIST_EMPTY),
             );
         } else if let Some(empty) = &view.empty {
-            put(buffer, area, 0, empty, Style::default());
+            put(buffer, area, 0, empty, style(t::LIST_EMPTY));
         }
         return;
     }
@@ -189,33 +236,54 @@ fn list(
     }
     let start = *top;
     for (i, row) in view.rows.iter().enumerate().skip(start).take(height) {
-        let marker = if view.selected == Some(i) {
-            "▸ "
+        let selected = view.selected == Some(i);
+        let base = style(if selected {
+            t::LIST_SELECTED
         } else {
-            "  "
+            t::LIST_ROW
+        });
+        let status = if row.tone == RowTone::Warning {
+            views.style(
+                t::PROFILES_WARNING,
+                crate::theme::legacy::profiles_warning(),
+            )
+        } else if row.label.split_whitespace().next() == Some("served") {
+            style(t::BADGE_SUCCESS)
+        } else {
+            style(t::PROFILES_ATTENTION)
         };
-        let mut line = format!(
-            "{marker}{}  {}",
-            profile_cell(&row.name_cell, name_width),
-            padded(&row.label, 14)
+        let marker = if selected { "▸ " } else { "  " };
+        let mut line = Line::styled(
+            format!("{marker}{}  ", profile_cell(&row.name_cell, name_width)),
+            base,
         );
+        let label = cut(&row.label, 14);
+        let padding = 14usize.saturating_sub(label.width());
+        line.push_span(Span::styled(label, status));
+        line.push_span(" ".repeat(padding));
         if width >= 80 {
-            line.push_str(&format!("  {}", padded(&row.model_cell, model_width)));
+            line.push_span("  ");
+            line.push_span(Span::styled(
+                padded(&row.model_cell, model_width),
+                if selected {
+                    base
+                } else {
+                    style(t::PICKER_ROW_DESCRIPTION)
+                },
+            ));
         }
         if width >= 40 {
-            line.push_str(&format!("  {}", row.next_step));
+            line.push_span("  ");
+            line.push_span(Span::styled(
+                cut(&row.next_step, width.saturating_sub(line.width())),
+                if selected { base } else { style(t::DIALOG_KEY) },
+            ));
         }
-        let style = if row.tone == RowTone::Warning {
-            views.map_or_else(crate::theme::legacy::profiles_warning, |v| {
-                v.style(
-                    t::PROFILES_WARNING,
-                    crate::theme::legacy::profiles_warning(),
-                )
-            })
-        } else {
-            Style::default()
-        };
-        put(buffer, area, i - start, &line, style);
+        let y = area.y + (i - start) as u16;
+        if selected {
+            buffer.set_style(Rect::new(area.x, y, area.width, 1), base);
+        }
+        buffer.set_line(area.x, y, &line, area.width);
     }
 }
 
@@ -245,7 +313,7 @@ pub struct ProfilesRenderer {
 impl ProfilesRenderer {
     /// Draw while preserving the least list scroll needed to show the selection.
     pub fn draw(&mut self, view: &ProfilesView, area: Rect, buffer: &mut Buffer) {
-        self.draw_inner(view, area, buffer, None);
+        self.draw_with_theme(view, area, buffer, &ViewStyles::default());
     }
 
     /// Draw while preserving the viewport and using resolved styles.
@@ -256,16 +324,7 @@ impl ProfilesRenderer {
         buffer: &mut Buffer,
         views: &ViewStyles,
     ) {
-        self.draw_inner(view, area, buffer, Some(views));
-    }
-
-    fn draw_inner(
-        &mut self,
-        view: &ProfilesView,
-        area: Rect,
-        buffer: &mut Buffer,
-        views: Option<&ViewStyles>,
-    ) {
+        let style = |token| views.style(token, Style::new());
         if area.width == 0 || area.height == 0 {
             return;
         }
@@ -281,10 +340,10 @@ impl ProfilesRenderer {
             }
         }
         if !narrow_detail {
-            let mut header = cut(&view.header, width);
+            let header = cut(&view.header, width);
             let hints = &view.hints;
             let right = if let Some(filter) = &view.filter {
-                format!("/{filter}")
+                format!("/{}", sanitize(filter))
             } else if width >= 40 {
                 let mut n = hints.len();
                 while n > 0
@@ -318,20 +377,27 @@ impl ProfilesRenderer {
             } else {
                 right
             };
+            put(buffer, area, 0, &header, style(t::LIST_HEADER));
             if !right.is_empty() {
-                header.push_str(&" ".repeat(width.saturating_sub(
-                    UnicodeWidthStr::width(header.as_str())
-                        + UnicodeWidthStr::width(right.as_str()),
-                )));
-                header.push_str(&right);
+                let token = if view.filter.is_some() {
+                    t::PICKER_FILTER_TEXT
+                } else {
+                    t::DIALOG_KEY
+                };
+                let right = cut(&right, available);
+                buffer.set_string(
+                    area.right() - right.width() as u16,
+                    area.y,
+                    right,
+                    style(token),
+                );
             }
-            put(buffer, area, 0, &header, Style::default());
         }
         if view.loading {
-            put(buffer, area, 1, "Loading profiles...", Style::default());
+            put(buffer, area, 1, "Loading profiles...", style(t::LIST_EMPTY));
         } else if narrow_detail {
             if let Panel::NarrowDetail(d) = &view.panel {
-                detail(d, area, buffer);
+                detail(d, area, buffer, views);
             }
         } else if (view.filter.is_some() || view.empty.is_some())
             && view.rows.is_empty()
@@ -384,9 +450,8 @@ impl ProfilesRenderer {
                     buffer,
                     area,
                     separator,
-                    &views
-                        .map_or_else(|| "─".repeat(width), |v| v.divider_text(&"─".repeat(width))),
-                    Style::default(),
+                    &views.divider_text(&"─".repeat(width)),
+                    style(t::LIST_DIVIDER),
                 );
                 let top = u16::try_from(separator + 1)
                     .unwrap_or(u16::MAX)
@@ -401,9 +466,9 @@ impl ProfilesRenderer {
                 list_area
             };
             match &view.panel {
-                Panel::Detail(d) if area.width >= 100 => detail(d, panel_area, buffer),
+                Panel::Detail(d) if area.width >= 100 => detail(d, panel_area, buffer, views),
                 Panel::Progress(line) if area.width >= 100 => {
-                    put(buffer, panel_area, 0, line, Style::default());
+                    put(buffer, panel_area, 0, line, style(t::LIST_RUNNING));
                 }
                 // Narrow: the line sits under the rows the list keeps free for it.
                 Panel::Progress(line) => {
@@ -412,7 +477,7 @@ impl ProfilesRenderer {
                         area,
                         1 + list_page_size(view, area),
                         line,
-                        Style::default(),
+                        style(t::LIST_RUNNING),
                     );
                 }
                 Panel::Form(_)
@@ -420,13 +485,9 @@ impl ProfilesRenderer {
                 | Panel::DescriptionInput { .. }
                 | Panel::Delete(_)
                 | Panel::Rename(_) => {
-                    let lines = form::lines(&view.panel, width);
-                    for (i, line) in lines
-                        .iter()
-                        .enumerate()
-                        .take(usize::from(panel_area.height))
-                    {
-                        put(buffer, panel_area, i, line, Style::default());
+                    let lines = form::lines(&view.panel, width, views);
+                    for (y, line) in (panel_area.y..panel_area.bottom()).zip(lines) {
+                        buffer.set_line(area.x, y, &line, area.width);
                     }
                 }
                 _ => {}
@@ -437,11 +498,14 @@ impl ProfilesRenderer {
             let y = area
                 .y
                 .saturating_add(u16::try_from(top + i).unwrap_or(u16::MAX));
-            buffer.set_stringn(area.x, y, " ".repeat(width), width, Style::default());
-            put(buffer, area, top + i, line, Style::default());
+            let style = style(if view.confirm.is_some() {
+                t::DIALOG_WARNING
+            } else {
+                t::LIST_ATTENTION
+            });
+            buffer.set_stringn(area.x, y, " ".repeat(width), width, style);
+            put(buffer, area, top + i, line, style);
         }
-        if let Some(views) = views {
-            views.finish(area, buffer, t::LIST_BACKGROUND, true);
-        }
+        views.finish(area, buffer, t::LIST_BACKGROUND, true);
     }
 }
