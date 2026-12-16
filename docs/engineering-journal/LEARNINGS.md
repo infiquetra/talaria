@@ -2,6 +2,21 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-16 — Tool rows read their colours separately from Markdown
+
+**Evidence.** The [terminal regression test](../../crates/talaria-tui/tests/integration/theme_file_surfaces.rs)
+observed the terminal's default foreground on `Shell` with a Dracula skin. Without a
+background reply, the list and transcript also inherited the terminal's colours.
+
+**Mechanism.** Markdown reads the resolved catalogue. Tool rows read `ToolTheme`,
+which previously received catalogue styles only when a file report was requested.
+The [resolver](../../crates/talaria-tui/src/theme/file.rs) now layers the skin into
+the palette before resolving individual styles. It binds tool styles even in automatic
+mode and removes their backgrounds before writing to native scrollback.
+
+**Generalizable rule.** Test each renderer's emitted colours with a distinctive terminal
+default, including a run without a background reply.
+
 ## 2026-12-13 — Long help lists only part of the command surface
 
 **Evidence.** The commands section of `talaria --help` lists `config check`,

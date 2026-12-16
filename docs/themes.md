@@ -1,8 +1,9 @@
 # Themes
 
-Talaria follows the profile's Hermes skin by default. The automatic appearance uses the
-detected light or dark palette for panels, selections and status. When Talaria cannot
-determine the terminal's background, it uses the terminal's named colours. Inline chat
+Talaria follows the profile's Hermes skin by default. At 256 colours or true colour, the
+skin supplies the palette for the conversation, tool output, panels, pickers and dialogs.
+This also works when the terminal does not answer the background query. If neither a skin
+nor a background hint is available, automatic mode keeps the terminal's own colours. Inline chat
 keeps the terminal background. A theme file can override each role or individual element.
 
 Open `/theme` or choose **Settings → Appearance** from the top menu to preview themes.
@@ -33,7 +34,7 @@ Choose **Configured** to return to the theme from your configuration.
 | Rosé Pine | `rose-pine`, `rose-pine-dawn` | Rose and iris on dark plum or pale cream. [Rosé Pine palette](https://rosepinetheme.com/palette/) |
 | Solarized | `solarized-dark`, `solarized-light` | Blue and cyan on deep teal or warm ivory. [Solarized palette](https://ethanschoonover.com/solarized/) |
 | Talaria originals | `ember`, `paper` | Warm amber on brown, or blue and brown on off-white. |
-| Terminal | `terminal` | Uses the terminal's own colours and follows the profile's Hermes skin setting. |
+| Terminal | `terminal` | Follows the profile's Hermes skin when available. Otherwise uses the terminal's own colours. |
 
 The fixed palettes use their own colours independently of Hermes skins. For a custom
 variation, copy a file from [the built-in theme directory](../crates/talaria-app/themes)
@@ -128,7 +129,8 @@ when no theme file is selected.
 When a theme does not set them, Talaria works the two backgrounds out on a true-colour
 terminal: the overlay's surface is leaned toward the added or the removed colour at the same
 brightness, as far as the row's text and line number stay at 4.5:1. The Terminal theme has
-none, because the terminal's own colours cannot be measured. Set `bg` to choose a colour, or
+no tints when it uses the terminal's own colours because they cannot be measured.
+Set `bg` to choose a colour, or
 set it to `"default"` to turn a background off:
 
 ```toml
@@ -157,10 +159,12 @@ width. The active composer frame uses `composer.border.focused`. `section_divide
 grids remain content and keep their glyphs. Themes never change motion, dimensions, keys or
 action meanings.
 
-The inline view normally uses the terminal's background and default body text colour. Without a
-theme file, scheduled-job and workflow selections retain their existing dark grey backgrounds.
-With a file selected, full-screen overlays and the workspace paint their whole owned area:
-transcript, composer, status, tools, diffs and workspace use `background`; menus, work panels,
+With an automatic light or dark palette, tool titles use the primary colour in bold.
+Shell commands, operators and output use the same foreground as ordinary Markdown text.
+A theme file can override each one.
+
+Full-screen overlays and the workspace paint their whole owned area. The transcript,
+composer, status, tools, diffs and workspace use `background`. Menus, work panels,
 dialogs, pickers and alternate lists use `surface`. Inline surfaces omit backgrounds, including
 selection backgrounds, so native scrollback keeps the terminal's background. Inline command,
 appearance, mention, question and reasoning-effort selections underline the highlighted text.
@@ -214,10 +218,17 @@ Colour depth: a non-empty `NO_COLOR` turns colour off, then `[theme] colors`, th
 16-colour terminal, with `follow_hermes_skin = false`, or with colour off, the skin is not applied.
 Colour off keeps bold, italic and underline.
 
-On the default skin path, body text keeps the terminal's own colour and skin colours that are
-too faint for the background are lifted to a readable contrast as in Hermes's terminal interface.
-Theme files preserve their authored colour pairs on owned surfaces and report contrast warnings.
-Native scrollback uses the terminal's background.
+When terminal detection falls back to dark, an active skin can supply a better hint.
+Talaria checks the skin's background or menu surface first, then its text brightness.
+It uses the matching light or dark palette for any missing colours and applies the skin's
+`light_colors` or `dark_colors` over its common colours. For example, `status_bar_bg` and
+`completion_menu_bg` supply the background and panel surface when `ui_bg` and `ui_surface`
+are absent. `banner_text` supplies body text when `ui_text` is absent.
+
+Talaria adjusts faint skin colours for at least 4.5:1 contrast for text and selections
+and 3:1 for borders, including after conversion to 256 colours. File overrides retain
+their authored colours and can produce contrast warnings. Native scrollback always keeps
+the terminal's background.
 
 ## Commands
 

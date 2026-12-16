@@ -1,6 +1,6 @@
-//! The 7.2 role table: skin keys per Talaria role, in fallback order.
-//!
-//! Data, transcribed from the binding table. Behavior contract: issue 227.
+//! Hermes skin keys per palette slot and inline role, in fallback order.
+
+use super::{Polarity, Rgb, Skin, parse_color};
 
 /// One role: its fallback key chain and whether it takes the semantic floor.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -118,4 +118,32 @@ pub fn chain(role: &str) -> Option<&'static [&'static str]> {
         .iter()
         .find(|entry| entry.role == role)
         .map(|entry| entry.keys)
+}
+
+/// Only the catalogue consumes panel colours and the extra text and status aliases.
+pub(super) fn palette_keys(role: &str) -> &'static [&'static str] {
+    match role {
+        "background" => &["ui_bg", "status_bar_bg"],
+        "surface" => &["ui_surface", "completion_menu_bg"],
+        "foreground" => &["ui_text", "banner_text", "prompt", "status_bar_text"],
+        "muted" => &["ui_muted", "banner_dim", "status_bar_dim"],
+        "disabled" => &["ui_disabled", "status_bar_dim", "banner_dim"],
+        "success" => &["ui_ok", "status_bar_good"],
+        "warning" => &["ui_warn", "status_bar_warn"],
+        "error" => &["ui_error", "status_bar_critical", "status_bar_bad"],
+        "attention" => &["ui_attention", "status_bar_strong", "ui_accent", "ui_warn"],
+        _ => chain(role).unwrap_or_default(),
+    }
+}
+
+/// An overlay replaces the same key before trying the next alias.
+pub(super) fn skin_color(skin: &Skin, polarity: Polarity, role: &str) -> Option<Rgb> {
+    let overlay = match polarity {
+        Polarity::Light => &skin.light_colors,
+        Polarity::Dark => &skin.dark_colors,
+    };
+    palette_keys(role).iter().find_map(|key| {
+        let value = overlay.get(*key).or_else(|| skin.colors.get(*key))?;
+        parse_color(value)
+    })
 }
