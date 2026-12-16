@@ -40,7 +40,6 @@ use talaria_core::commands::{
 use talaria_core::context::breakdown::Breakdown;
 use talaria_core::context::compact::{compact_end, compact_payload, interpret, settle_as};
 use talaria_core::context::tracker::{CompactingLine, ContextTracker, HeldBlocks};
-use talaria_core::context::usage::UsageReport;
 use talaria_core::cron::{
     self, CronBody, CronEffect, CronInput, CronKey, CronOpen, CronState, CronView,
 };
@@ -18474,6 +18473,7 @@ fn context_task(
         .unwrap_or_default();
     let stored = opened.map(|opened| opened.state.usage().clone());
     let hidden = opened.is_some_and(|opened| state.context.context_hidden(&opened.session_id));
+    let route = session_model(state);
     async move {
         let Some(client) = client else {
             return AppMessage::ContextDone {
@@ -18489,12 +18489,9 @@ fn context_task(
         let service = ContextService::new(client, ContextTimeouts::default());
         let block = match action {
             LocalAction::Usage => {
-                let (stats, plan) = tokio::join!(service.stats(&session_id), service.plan());
-                let stored = stored.clone().unwrap_or_default();
-                let report = match stats {
-                    Ok(stats) => UsageReport::build(Ok(&stats), &stored, plan.as_ref(), hidden),
-                    Err(error) => UsageReport::build(Err(&error), &stored, plan.as_ref(), hidden),
-                };
+                let report = service
+                    .usage(&session_id, stored.unwrap_or_default(), hidden, route)
+                    .await;
                 ContextBlock::Usage { typed, report }
             }
             _ => match service.breakdown(&session_id).await {
@@ -36643,7 +36640,7 @@ mod reclaim_r3_tests {
 
 #[cfg(test)]
 #[path = "../../hermes-client/tests/support/peer.rs"]
-mod permissions_peer;
+pub(crate) mod test_peer;
 
 #[cfg(test)]
 mod permissions_log_app_tests {
@@ -37583,7 +37580,7 @@ mod permissions_log_app_tests {
     #[tokio::test]
     async fn same_profile_switch_retires_old_permissions_in_either_reconnect_order() {
         for connected_first in [true, false] {
-            let (parts, _first) = permissions_peer::Peer::pair().await;
+            let (parts, _first) = test_peer::Peer::pair().await;
             let (client, _events) = hermes_client::Client::start(parts);
             let mut state = AppState::new("perm-switch");
             let connected = |generation| LinkEvent::State(LinkState::Connected { generation });
@@ -37607,7 +37604,7 @@ mod permissions_log_app_tests {
 
             // The switch can already be queued when the shared client changes sockets.
             let switch = install("sess-b");
-            let (parts, _second) = permissions_peer::Peer::pair().await;
+            let (parts, _second) = test_peer::Peer::pair().await;
             assert_eq!(client.replace_connection(parts).await.unwrap().0, 2);
             if connected_first {
                 link_event(&mut state, connected(2));
