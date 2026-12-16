@@ -3,7 +3,7 @@
 use hermes_contract::schemas::{
     ModelCapabilities, ModelOptionProvider, ModelOptionsResult, ModelPricing, ProviderLimitScope,
 };
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use super::effort::Effort;
 
@@ -61,22 +61,46 @@ pub struct FilterRow {
     pub model: String,
 }
 
+/// Optional facts keyed by provider slug, then by the model ID on that provider.
+pub type CatalogMetadata = HashMap<String, HashMap<String, ModelMetadata>>;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ModelMetadata {
+    pub display_name: Option<String>,
+    pub canonical: Option<String>,
+    pub release_date: Option<String>,
+    pub last_updated: Option<String>,
+    pub provider_created: Option<String>,
+    pub family: Option<String>,
+    pub description: Option<String>,
+    pub tool_call: bool,
+    pub attachment: bool,
+    pub structured_output: bool,
+    pub interleaved: bool,
+}
+
 /// The catalogue Hermes returned, plus the favourite keys the caller supplies when listing rows.
 #[derive(Clone, Debug)]
 pub struct Catalog {
     pub(crate) result: ModelOptionsResult,
+    pub(super) metadata: CatalogMetadata,
     model_counts: Vec<usize>,
 }
 
 impl Catalog {
     pub fn from_result(result: &ModelOptionsResult) -> Self {
+        Self::with_metadata(result.clone(), CatalogMetadata::new())
+    }
+
+    pub(super) fn with_metadata(result: ModelOptionsResult, metadata: CatalogMetadata) -> Self {
         Self {
-            result: result.clone(),
             model_counts: result
                 .providers
                 .iter()
                 .map(|p| p.models.iter().collect::<HashSet<_>>().len())
                 .collect(),
+            result,
+            metadata,
         }
     }
 

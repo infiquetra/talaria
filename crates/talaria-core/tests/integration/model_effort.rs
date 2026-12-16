@@ -51,6 +51,7 @@ fn session_info_loads_catalogue_once_and_looks_up_the_route() {
         {"slug":"b", "name":"B", "models":["same"], "authenticated":true, "capabilities":{"same":{"fast":false,"reasoning":true}}}
     ]})).unwrap();
     state.update(ModelsInput::OptionsLoaded {
+        metadata: Default::default(),
         session_id: "s".into(),
         result,
     });
@@ -79,6 +80,7 @@ fn effort_notice_reflects_model_capability() {
         });
         let result = serde_json::from_value(json!({"model":"m", "provider":"p", "providers":[{"slug":"p", "name":"P", "models":["m"], "authenticated":true, "capabilities":{"m":{"fast":false,"reasoning":offered}}}]})).unwrap();
         state.update(ModelsInput::OptionsLoaded {
+            metadata: Default::default(),
             session_id: "s".into(),
             result,
         });

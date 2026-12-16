@@ -4,6 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use hermes_contract::schemas::ModelOptionProvider;
 
+use crate::text::sanitize;
+
 use super::catalog::{EFFORT_NOT_OFFERED, known_price, multiplier_tag};
 use super::text::token_count;
 use super::{Catalog, CatalogKind, CatalogRow, DisplayZone, Effort, PickerRow, RowKey};
@@ -429,6 +431,41 @@ pub(super) fn details(
     if unknown {
         lines.push("Outcome unknown; reloading".into());
     }
+    let metadata = catalog
+        .metadata
+        .get(slug)
+        .and_then(|models| models.get(model));
+    if let Some(info) = metadata {
+        for (label, value) in [
+            (
+                "Build",
+                info.display_name
+                    .as_deref()
+                    .filter(|name| name.trim() != model),
+            ),
+            ("Canonical ID", info.canonical.as_deref()),
+            ("Released", info.release_date.as_deref()),
+            ("Last updated", info.last_updated.as_deref()),
+            ("Provider created", info.provider_created.as_deref()),
+            ("Family", info.family.as_deref()),
+        ] {
+            if let Some(text) = value.map(str::trim).filter(|text| !text.is_empty()) {
+                lines.push(format!("{label}: {}", sanitize(text)));
+            }
+        }
+        let features = [
+            (info.tool_call, "tools"),
+            (info.attachment, "attachments"),
+            (info.structured_output, "structured output"),
+            (info.interleaved, "interleaved thinking"),
+        ]
+        .into_iter()
+        .filter_map(|(enabled, label)| enabled.then_some(label))
+        .collect::<Vec<_>>();
+        if !features.is_empty() {
+            lines.push(format!("Capabilities: {}", features.join(", ")));
+        }
+    }
     lines.push(if !facts.offers_effort {
         "Reasoning effort: not offered".into()
     } else if let Some(level) = requested {
@@ -512,6 +549,13 @@ pub(super) fn details(
         if signed_in {
             lines.push("Account: configured in Hermes (not checked)".into());
         }
+    }
+    if let Some(description) = metadata
+        .and_then(|info| info.description.as_deref())
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+    {
+        lines.push(format!("Description: {}", sanitize(description)));
     }
     lines
 }

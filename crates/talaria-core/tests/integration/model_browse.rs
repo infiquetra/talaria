@@ -4,7 +4,8 @@ use drive::{SID, open_loaded, press, selected_key, type_filter};
 use hermes_contract::schemas::ModelOptionsResult;
 use serde_json::json;
 use talaria_core::models::{
-    ListScope, ModelsEffect, ModelsInput, ModelsState, PickerKey, RowKey, SavedModels,
+    ListScope, ModelMetadata, ModelsEffect, ModelsInput, ModelsState, PickerKey, RowKey,
+    SavedModels,
 };
 use talaria_core::mutation::MutationOutcome;
 
@@ -38,6 +39,7 @@ fn folding_is_local_and_search_and_reload_preserve_the_browsing_state() {
     let mut result = catalog();
     result.providers[1].models.push("shared".into());
     s.update(ModelsInput::OptionsLoaded {
+        metadata: Default::default(),
         session_id: SID.into(),
         result: result.clone(),
     });
@@ -70,6 +72,7 @@ fn folding_is_local_and_search_and_reload_preserve_the_browsing_state() {
     );
     assert_eq!(selected_key(&s), Some(provider("b", true)));
     s.update(ModelsInput::OptionsLoaded {
+        metadata: Default::default(),
         session_id: SID.into(),
         result,
     });
@@ -107,6 +110,87 @@ fn details(state: &ModelsState) -> String {
         .expect("browse facts")
         .details
         .join("\n")
+}
+
+#[test]
+fn catalog_metadata_is_route_specific_sanitized_and_only_in_details() {
+    let mut s = state();
+    let original = s.view().unwrap().rows.to_vec();
+    let metadata = ModelMetadata {
+        display_name: Some("Build 1214\u{1b}".into()),
+        canonical: Some("vendor/shared\u{202e}".into()),
+        release_date: Some("2026-12-14".into()),
+        last_updated: Some("2026-12-15".into()),
+        provider_created: Some("2026-12-13".into()),
+        family: Some("family\u{2066}".into()),
+        description: Some("First sentence.\nSecond sentence.\u{7}".into()),
+        tool_call: true,
+        attachment: true,
+        structured_output: true,
+        interleaved: true,
+    };
+    s.update(ModelsInput::OptionsLoaded {
+        session_id: SID.into(),
+        result: catalog(),
+        metadata: [("a".into(), [("shared".into(), metadata)].into())].into(),
+    });
+    assert_eq!(s.view().unwrap().rows, original);
+    let shown = details(&s);
+    for fact in [
+        "Build: Build 1214\u{1b}",
+        "Canonical ID: vendor/shared\u{202e}",
+        "Released: 2026-12-14",
+        "Last updated: 2026-12-15",
+        "Provider created: 2026-12-13",
+        "Family: family\u{2066}",
+        "Capabilities: tools, attachments, structured output, interleaved thinking",
+        "Description: First sentence.\nSecond sentence.\u{7}",
+    ] {
+        assert!(
+            shown.contains(talaria_core::text::sanitize(fact).as_ref()),
+            "{shown}"
+        );
+    }
+    assert!(!shown.contains(['\u{1b}', '\u{202e}', '\u{2066}', '\u{7}']));
+    type_filter(&mut s, "beta shared");
+    assert_eq!(route(&selected_key(&s).unwrap()), ("b", "shared"));
+    assert!(!details(&s).contains("1214"));
+}
+
+#[test]
+fn catalog_metadata_omits_empty_fields_and_does_not_survive_a_stock_reload() {
+    let mut s = state();
+    let baseline = details(&s);
+    let metadata = ModelMetadata {
+        display_name: Some("shared".into()),
+        family: Some("  ".into()),
+        tool_call: true,
+        ..Default::default()
+    };
+    s.update(ModelsInput::OptionsLoaded {
+        session_id: SID.into(),
+        result: catalog(),
+        metadata: [("a".into(), [("shared".into(), metadata)].into())].into(),
+    });
+    let shown = details(&s);
+    assert!(shown.contains("Capabilities: tools"));
+    for label in [
+        "Build:",
+        "Family:",
+        "Released:",
+        "Description:",
+        "Canonical ID:",
+        "Provider created:",
+    ] {
+        assert!(!shown.contains(label), "{shown}");
+    }
+    press(&mut s, PickerKey::Refresh);
+    s.update(ModelsInput::OptionsLoaded {
+        session_id: SID.into(),
+        result: catalog(),
+        metadata: Default::default(),
+    });
+    assert_eq!(details(&s), baseline);
 }
 
 #[test]
@@ -192,6 +276,7 @@ fn scopes_counts_search_and_reload_keep_identity() {
     assert_eq!(s.view().unwrap().filter, "AlPhA SHARED");
     press(&mut s, PickerKey::Refresh);
     s.update(ModelsInput::OptionsLoaded {
+        metadata: Default::default(),
         session_id: SID.into(),
         result: catalog(),
     });
@@ -339,6 +424,7 @@ fn badge_priority() {
         "an ordinary row carries no badge"
     );
     s.update(ModelsInput::OptionsLoaded {
+        metadata: Default::default(),
         session_id: SID.into(),
         result: catalog(),
     });
@@ -356,6 +442,7 @@ fn badge_priority() {
         .unwrap(),
     );
     s.update(ModelsInput::OptionsLoaded {
+        metadata: Default::default(),
         session_id: SID.into(),
         result: limited,
     });
@@ -607,6 +694,7 @@ fn loading_has_no_selectable_placeholder_and_failures_keep_rows() {
     assert!(s.view().unwrap().rows.is_empty());
     assert!(s.view().unwrap().banner.unwrap().contains("Loading models"));
     s.update(ModelsInput::OptionsLoaded {
+        metadata: Default::default(),
         session_id: SID.into(),
         result: catalog(),
     });
@@ -654,6 +742,7 @@ fn offline_and_unknown_disable_new_changes_without_resending() {
     assert!(press(&mut s, PickerKey::Enter).is_empty());
     assert!(
         s.update(ModelsInput::OptionsLoaded {
+            metadata: Default::default(),
             session_id: SID.into(),
             result: catalog()
         })
@@ -900,6 +989,7 @@ mod independent {
         let before = route(&drive::selected_key(&state).unwrap());
         drive::press(&mut state, PickerKey::Refresh);
         state.update(ModelsInput::OptionsLoaded {
+            metadata: Default::default(),
             session_id: drive::SID.into(),
             result: fixture(),
         });

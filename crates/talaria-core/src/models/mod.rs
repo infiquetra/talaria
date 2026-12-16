@@ -10,7 +10,10 @@ mod scale;
 mod text;
 
 pub use browse::{BrowseCounts, BrowseView, ListScope};
-pub use catalog::{Catalog, CatalogKind, CatalogRow, DisplayZone, FilterRow, filter_row_indexes};
+pub use catalog::{
+    Catalog, CatalogKind, CatalogMetadata, CatalogRow, DisplayZone, FilterRow, ModelMetadata,
+    filter_row_indexes,
+};
 pub use effort::Effort;
 pub use pick::{ModelsState, switch_was_accepted};
 pub use picker::{

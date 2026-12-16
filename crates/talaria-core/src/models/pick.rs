@@ -444,7 +444,11 @@ impl ModelsState {
                     }
                 }
             }
-            ModelsInput::OptionsLoaded { session_id, result } => {
+            ModelsInput::OptionsLoaded {
+                session_id,
+                result,
+                metadata,
+            } => {
                 let ready_model = self
                     .resume_provider
                     .as_ref()
@@ -463,7 +467,7 @@ impl ModelsState {
                 session.model = Some(result.model.clone());
                 session.provider = Some(result.provider.clone());
                 session.catalog_attempted = true;
-                session.catalog = Some(Catalog::from_result(&result));
+                session.catalog = Some(Catalog::with_metadata(result, metadata));
                 session.readback_model = true;
                 if session.readback_effort {
                     session.uncertain = false;
@@ -1981,6 +1985,7 @@ mod tests {
             profile: "fixture".into(),
         });
         state.update(ModelsInput::OptionsLoaded {
+            metadata: Default::default(),
             session_id: "s".into(),
             result: serde_json::from_value(json!({
                 "model":"current", "provider":"other", "providers":[{

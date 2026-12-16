@@ -244,6 +244,7 @@ pub enum ModelsInput {
     OptionsLoaded {
         session_id: String,
         result: ModelOptionsResult,
+        metadata: super::CatalogMetadata,
     },
     OptionsFailed {
         session_id: String,

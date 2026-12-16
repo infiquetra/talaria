@@ -3925,6 +3925,7 @@ fn model_options_message(
         ModelsInput::OptionsLoaded {
             session_id,
             mut result,
+            metadata,
         } => {
             if !apply_evidence(
                 state,
@@ -3985,9 +3986,11 @@ fn model_options_message(
                     }
                 }
             }
-            let produced = state
-                .models
-                .update(ModelsInput::OptionsLoaded { session_id, result });
+            let produced = state.models.update(ModelsInput::OptionsLoaded {
+                session_id,
+                result,
+                metadata,
+            });
             Some(dispatch_models_effects(state, produced))
         }
         ModelsInput::OptionsFailed {
@@ -21883,6 +21886,9 @@ fn bind_link_services(state: &mut AppState, executor: &Executor) {
     state.model_service = Some(Arc::new(crate::models::ModelService::new(
         client,
         crate::config::models_path().unwrap_or_default(),
+        &state.hermes_home,
+        state.remote_gateway,
+        &state.profile,
     )));
 }
 
@@ -26013,6 +26019,7 @@ mod providers_command_tests {
             AppMessage::ModelOptions {
                 token: load_token,
                 input: ModelsInput::OptionsLoaded {
+                    metadata: Default::default(),
                     session_id: sid.clone(),
                     result: model_setup_catalogue(),
                 },
@@ -32922,6 +32929,7 @@ mod workflow_agent_session_tests {
             AppMessage::ModelOptions {
                 token,
                 input: ModelsInput::OptionsLoaded {
+                    metadata: Default::default(),
                     session_id: "s-fresh".into(),
                     result: empty,
                 },
@@ -32944,6 +32952,7 @@ mod workflow_agent_session_tests {
             AppMessage::ModelOptions {
                 token,
                 input: ModelsInput::OptionsLoaded {
+                    metadata: Default::default(),
                     session_id: "s-fresh".into(),
                     result: all_false,
                 },
@@ -32967,6 +32976,7 @@ mod workflow_agent_session_tests {
             AppMessage::ModelOptions {
                 token,
                 input: ModelsInput::OptionsLoaded {
+                    metadata: Default::default(),
                     session_id: "s-fresh".into(),
                     result: omitted_auth,
                 },
@@ -32991,6 +33001,7 @@ mod workflow_agent_session_tests {
             AppMessage::ModelOptions {
                 token,
                 input: ModelsInput::OptionsLoaded {
+                    metadata: Default::default(),
                     session_id: "s-fresh".into(),
                     result: partial_auth,
                 },
@@ -33013,6 +33024,7 @@ mod workflow_agent_session_tests {
             AppMessage::ModelOptions {
                 token,
                 input: ModelsInput::OptionsLoaded {
+                    metadata: Default::default(),
                     session_id: "s-fresh".into(),
                     result: false_and_omitted,
                 },
@@ -33035,6 +33047,7 @@ mod workflow_agent_session_tests {
             AppMessage::ModelOptions {
                 token,
                 input: ModelsInput::OptionsLoaded {
+                    metadata: Default::default(),
                     session_id: "s-fresh".into(),
                     result: authed,
                 },
@@ -33085,6 +33098,18 @@ mod workflow_agent_session_tests {
             AppMessage::ModelOptions {
                 token: picker_token,
                 input: ModelsInput::OptionsLoaded {
+                    metadata: [(
+                        "openai".into(),
+                        [(
+                            "current-model".into(),
+                            talaria_core::models::ModelMetadata {
+                                display_name: Some("Current build".into()),
+                                ..Default::default()
+                            },
+                        )]
+                        .into(),
+                    )]
+                    .into(),
                     session_id: "s-race".into(),
                     result: newer,
                 },
@@ -33117,12 +33142,24 @@ mod workflow_agent_session_tests {
             AppMessage::ModelOptions {
                 token: startup_token,
                 input: ModelsInput::OptionsLoaded {
+                    metadata: Default::default(),
                     session_id: "s-race".into(),
                     result: stale.clone(),
                 },
             },
         );
         assert!(stale_while_open.is_empty(), "{stale_while_open:?}");
+        assert!(
+            state
+                .models
+                .view()
+                .unwrap()
+                .browse
+                .unwrap()
+                .details
+                .iter()
+                .any(|line| line == "Build: Current build")
+        );
         assert_eq!(state.view().model, Some("current-model"));
         assert_eq!(state.view().authenticated_providers, Some(1));
         assert_eq!(
@@ -33151,6 +33188,7 @@ mod workflow_agent_session_tests {
             AppMessage::ModelOptions {
                 token: startup_token,
                 input: ModelsInput::OptionsLoaded {
+                    metadata: Default::default(),
                     session_id: "s-race".into(),
                     result: stale,
                 },
@@ -33184,6 +33222,7 @@ mod workflow_agent_session_tests {
             AppMessage::ModelOptions {
                 token: startup_token,
                 input: ModelsInput::OptionsLoaded {
+                    metadata: Default::default(),
                     session_id: "s-seq".into(),
                     result: initial,
                 },
@@ -33216,6 +33255,7 @@ mod workflow_agent_session_tests {
             AppMessage::ModelOptions {
                 token: picker_token,
                 input: ModelsInput::OptionsLoaded {
+                    metadata: Default::default(),
                     session_id: "s-seq".into(),
                     result: newer.clone(),
                 },
@@ -33257,6 +33297,7 @@ mod workflow_agent_session_tests {
             AppMessage::ModelOptions {
                 token: startup_token,
                 input: ModelsInput::OptionsLoaded {
+                    metadata: Default::default(),
                     session_id: "s-ovl".into(),
                     result: model_options_catalogue(
                         "previous-model",
@@ -33310,6 +33351,7 @@ mod workflow_agent_session_tests {
             AppMessage::ModelOptions {
                 token: picker_token,
                 input: ModelsInput::OptionsLoaded {
+                    metadata: Default::default(),
                     session_id: "s-ovl".into(),
                     result: newer,
                 },
@@ -33347,6 +33389,7 @@ mod workflow_agent_session_tests {
             AppMessage::ModelOptions {
                 token: first_token,
                 input: ModelsInput::OptionsLoaded {
+                    metadata: Default::default(),
                     session_id: "s-1".into(),
                     result: model_options_catalogue("stale-conn", "old", json!([])),
                 },
@@ -33367,6 +33410,7 @@ mod workflow_agent_session_tests {
             AppMessage::ModelOptions {
                 token: reopen_token,
                 input: ModelsInput::OptionsLoaded {
+                    metadata: Default::default(),
                     session_id: "s-1".into(),
                     result: model_options_catalogue(
                         "fresh-model",
@@ -33386,6 +33430,7 @@ mod workflow_agent_session_tests {
             AppMessage::ModelOptions {
                 token: reopen_token,
                 input: ModelsInput::OptionsLoaded {
+                    metadata: Default::default(),
                     session_id: "s-1".into(),
                     result: model_options_catalogue("old-session-model", "old", json!([])),
                 },
@@ -33440,6 +33485,7 @@ mod workflow_agent_session_tests {
             AppMessage::ModelOptions {
                 token: startup_token,
                 input: ModelsInput::OptionsLoaded {
+                    metadata: Default::default(),
                     session_id: "s-prov".into(),
                     result: model_options_catalogue("previous-model", "old", json!([])),
                 },
@@ -33536,6 +33582,7 @@ mod workflow_agent_session_tests {
                     AppMessage::ModelOptions {
                         token: picker_token,
                         input: ModelsInput::OptionsLoaded {
+                            metadata: Default::default(),
                             session_id: "s-1".into(),
                             result: authed_catalogue("current-model", "openai"),
                         },
@@ -33607,6 +33654,7 @@ mod workflow_agent_session_tests {
             AppMessage::ModelOptions {
                 token: startup_token,
                 input: ModelsInput::OptionsLoaded {
+                    metadata: Default::default(),
                     session_id: "s-1".into(),
                     result: empty_catalogue("startup-model", "old"),
                 },
@@ -33626,6 +33674,7 @@ mod workflow_agent_session_tests {
             AppMessage::ModelOptions {
                 token: model_options_load_token(&startup, "s"),
                 input: ModelsInput::OptionsLoaded {
+                    metadata: Default::default(),
                     session_id: "s".into(),
                     result: authed_catalogue("current", "demo"),
                 },
@@ -33703,6 +33752,7 @@ mod workflow_agent_session_tests {
             AppMessage::ModelOptions {
                 token: startup_token,
                 input: ModelsInput::OptionsLoaded {
+                    metadata: Default::default(),
                     session_id: "s".into(),
                     result: empty_catalogue("", ""),
                 },
@@ -33747,6 +33797,7 @@ mod workflow_agent_session_tests {
             AppMessage::ModelOptions {
                 token: startup_token,
                 input: ModelsInput::OptionsLoaded {
+                    metadata: Default::default(),
                     session_id: "s-1".into(),
                     result: empty_catalogue("", ""),
                 },
@@ -33780,6 +33831,7 @@ mod workflow_agent_session_tests {
             AppMessage::ModelOptions {
                 token: older_read,
                 input: ModelsInput::OptionsLoaded {
+                    metadata: Default::default(),
                     session_id: "s-1".into(),
                     result: empty_catalogue("", ""),
                 },
@@ -33810,6 +33862,7 @@ mod workflow_agent_session_tests {
             AppMessage::ModelOptions {
                 token: old_model_token,
                 input: ModelsInput::OptionsLoaded {
+                    metadata: Default::default(),
                     session_id: "s-a".into(),
                     result: authed_catalogue("old-model", "openai"),
                 },
@@ -33827,6 +33880,7 @@ mod workflow_agent_session_tests {
                     connection_generation: new_conn_gen,
                 },
                 input: ModelsInput::OptionsLoaded {
+                    metadata: Default::default(),
                     session_id: "s-a".into(),
                     result: authed_catalogue("old-model", "openai"),
                 },
@@ -33916,6 +33970,7 @@ mod workflow_agent_session_tests {
                     AppMessage::ModelOptions {
                         token: recovery_a_token,
                         input: ModelsInput::OptionsLoaded {
+                            metadata: Default::default(),
                             session_id: "s-a".into(),
                             result: authed_catalogue("model-a", "openai"),
                         },
@@ -33928,6 +33983,7 @@ mod workflow_agent_session_tests {
                     AppMessage::ModelOptions {
                         token: picker_b_token,
                         input: ModelsInput::OptionsLoaded {
+                            metadata: Default::default(),
                             session_id: "s-b".into(),
                             result: authed_catalogue("model-b", "anthropic"),
                         },
@@ -34002,6 +34058,7 @@ mod workflow_agent_session_tests {
             AppMessage::ModelOptions {
                 token: picker_token,
                 input: ModelsInput::OptionsLoaded {
+                    metadata: Default::default(),
                     session_id: "s-reconn".into(),
                     result: authed_catalogue("stale-model", "openai"),
                 },
@@ -34057,6 +34114,7 @@ mod workflow_agent_session_tests {
             AppMessage::ModelOptions {
                 token: token_a,
                 input: ModelsInput::OptionsLoaded {
+                    metadata: Default::default(),
                     session_id: "s-a".into(),
                     result: authed_catalogue("a-model", "a-provider"),
                 },
@@ -34123,6 +34181,7 @@ mod workflow_agent_session_tests {
             AppMessage::ModelOptions {
                 token: startup_token,
                 input: ModelsInput::OptionsLoaded {
+                    metadata: Default::default(),
                     session_id: "s-push".into(),
                     result: delayed,
                 },
@@ -34198,6 +34257,7 @@ mod workflow_agent_session_tests {
             AppMessage::ModelOptions {
                 token: picker_token,
                 input: ModelsInput::OptionsLoaded {
+                    metadata: Default::default(),
                     session_id: "s-after".into(),
                     result: authed_catalogue("newer-model", "openai"),
                 },
@@ -34295,6 +34355,7 @@ mod workflow_agent_session_tests {
                 AppMessage::ModelOptions {
                     token: old_token,
                     input: ModelsInput::OptionsLoaded {
+                        metadata: Default::default(),
                         session_id: "s-mut".into(),
                         result: stale_cat,
                     },
@@ -34351,6 +34412,7 @@ mod workflow_agent_session_tests {
             AppMessage::ModelOptions {
                 token: new_token,
                 input: ModelsInput::OptionsLoaded {
+                    metadata: Default::default(),
                     session_id: "s-a".into(),
                     result: authed_catalogue("current-model", "openai"),
                 },
@@ -34413,6 +34475,7 @@ mod workflow_agent_session_tests {
             AppMessage::ModelOptions {
                 token: old_token_b,
                 input: ModelsInput::OptionsLoaded {
+                    metadata: Default::default(),
                     session_id: "s-b".into(),
                     result: authed_catalogue("stale-model", "openai"),
                 },
@@ -34443,6 +34506,7 @@ mod workflow_agent_session_tests {
             let catalogue = |token, model: &str| AppMessage::ModelOptions {
                 token,
                 input: ModelsInput::OptionsLoaded {
+                    metadata: Default::default(),
                     session_id: "s".into(),
                     result: model_options_catalogue(
                         model,
@@ -34638,6 +34702,7 @@ mod workflow_agent_session_tests {
         // Untagged AppMessage::Models read replies write nothing and do not alter the picker.
         for untagged in [
             ModelsInput::OptionsLoaded {
+                metadata: Default::default(),
                 session_id: "s-untagged".into(),
                 result: authed_catalogue("rogue-model", "rogue-provider"),
             },
@@ -34684,6 +34749,7 @@ mod workflow_agent_session_tests {
                     connection_generation: conn_generation,
                 },
                 input: ModelsInput::OptionsLoaded {
+                    metadata: Default::default(),
                     session_id: "s-untagged".into(),
                     result: authed_catalogue("rogue-model", "rogue-provider"),
                 },
