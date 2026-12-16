@@ -169,6 +169,13 @@ fn doc_keys_equal_defaults() {
     assert!(notices.is_empty(), "{notices:?}");
     let defaults = KeyMap::defaults();
     for action in Action::ALL {
+        if action.context() == talaria_tui::keys::KeyContext::Hosts {
+            assert!(
+                loaded.config.keys.contains_key(action.config_name()),
+                "the configuration example omits {}",
+                action.config_name()
+            );
+        }
         assert_eq!(
             labels(&map, action),
             labels(&defaults, action),

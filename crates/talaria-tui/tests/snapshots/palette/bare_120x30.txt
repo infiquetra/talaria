@@ -12,4 +12,4 @@
   /diff     Show what changed since Hermes's oldest kept checkpoint
   /copy     Copy a finished assistant reply
   /btw      Ask a side question; it is not added to the conversation
-↑↓ choose · Tab complete · Enter run · Esc close                                                                55 of 55
+↑↓ choose · Tab complete · Enter run · Esc close                                                                56 of 56

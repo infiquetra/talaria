@@ -21,6 +21,37 @@ To save a profile just for `work`, add `default_profile = "fixture"` to the exis
 
 The startup badge marks the saved choice. If it disappears from the gateway, use `talaria --remote work --profile default` to reopen the picker and select a replacement. Switching with `c` or resuming another profile with `/resume` stays on the same gateway. If sign-in or connection fails, the current session stays attached.
 
+## Manage hosts from chat
+
+Open `/hosts` or `/remotes` to see the local gateway and your saved remotes. The list marks the
+connected host and the saved startup default. Select a host to see its details. For a remote,
+these include its gateway address, startup profile override, saved sign-in status and expiry, and
+live gateway status and identity when available. Press `r` to refresh. The status bar can show
+the current remote alias, such as `@work`, before the profile. It shows `@local` when connected
+locally with saved remotes. In a narrow window, the host label gives way to Approvals.
+
+Select another host and press `c` to switch. For a remote, you can enter an absolute folder path on
+the remote machine or leave it blank to use the gateway's choice. Talaria opens a new session on
+the selected host using its startup profile settings. If connecting fails, your current session
+stays open. On success, the previous session stays on its gateway and can be resumed later.
+
+Press `n` to add a remote or `e` to edit its gateway address, optional sign-in provider or startup
+profile override. A gateway address change requires confirmation and retires the previous sign-in.
+Switch away from a remote before changing its address or removing it with `d`.
+
+Press `l` to sign in. Talaria opens the sign-in page in your browser and waits for the browser to
+redirect to Talaria's temporary listener on your machine. If the browser cannot reach that
+listener, open the displayed sign-in address in a browser and paste the full address the browser
+was redirected to into the masked field in Talaria. Pasting submits it automatically. Press
+Esc to cancel an active sign-in. Press `L` (Shift+L) to sign out of a saved remote and delete its
+local credentials.
+
+Press `D` (Shift+D) on a remote to save it in `[hermes]` as `default_remote` for future launches.
+Press `D` again on that remote or press `D` on `local` to clear the setting. See the
+[Hosts keys](keybindings.md#hosts-keys) for all controls.
+
+## Remote folders
+
 The remote gateway runs on another machine, so this machine's folder is never sent to it. A new
 session works in the gateway's own folder, and the session shows the folder the gateway
 reports. To choose a folder on the gateway's machine, pass `--cwd` with an absolute path:

@@ -15,7 +15,7 @@ pub mod ws_ticket;
 use serde_json::Value;
 use std::fmt;
 use std::sync::Arc;
-use tokio_util::sync::CancellationToken;
+pub use tokio_util::sync::CancellationToken;
 use url::Url;
 
 #[derive(Clone, PartialEq, Eq)]
@@ -256,7 +256,7 @@ impl fmt::Display for WsTicket {
 pub type ParamInjector = Arc<dyn Fn(&str, &mut Value) + Send + Sync>;
 pub use connect::connect_remote;
 pub use dial::RemoteDial;
-pub use native_auth::{refresh, sign_in};
+pub use native_auth::{refresh, sign_in, sign_in_tui};
 pub use profile_methods::{PROFILE_METHODS, profile_injector};
 pub use status::probe_status;
 pub use token_store::TokenStore;

@@ -184,6 +184,7 @@ enum Overlay {
     Live,
     /// The profile roster and configuration panels.
     Profiles,
+    Hosts,
     /// The model picker.
     Models,
     /// The session picker.
@@ -225,6 +226,7 @@ impl Overlay {
             Self::Cron => "cron",
             Self::Live => "composer",
             Self::Profiles => "profiles",
+            Self::Hosts => "hosts",
             Self::Models => "models",
             Self::Sessions => "sessions",
             Self::Fleet => "fleet",
@@ -314,6 +316,7 @@ impl ScreenFlight {
 
 #[derive(Clone, Copy)]
 enum MaskedSurface {
+    HostRedirect,
     Prompt,
     Configure,
     Peek,
@@ -327,6 +330,7 @@ enum MaskedSurface {
 impl MaskedSurface {
     fn name(self) -> &'static str {
         match self {
+            Self::HostRedirect => "host_redirect",
             Self::Prompt => "prompts",
             Self::Configure => "configure_prompts",
             Self::Peek => "peek_prompts",
@@ -516,8 +520,6 @@ pub struct TuiScreen<W: io::Write = Stdout> {
     config: config::Config,
     remote_name: Option<String>,
     remote_default_profile: Option<String>,
-    /// `--cwd` on a remote gateway: the folder shown before the gateway reports its own.
-    remote_cwd: Option<String>,
     folder: std::path::PathBuf,
     pane: PaneReport,
     report_session: Option<(String, String)>,
@@ -1438,6 +1440,13 @@ fn flight_paste_input(
     masked: bool,
     incognito: bool,
 ) -> FlightInput {
+    if masked {
+        return FlightInput::Paste {
+            bytes: text.len(),
+            leading_space: false,
+            text: None,
+        };
+    }
     let unwrapped = composer_empty
         .then(|| talaria_tui::composer::parse_hc_envelope(text).map(|e| e.body))
         .flatten();
@@ -1446,7 +1455,7 @@ fn flight_paste_input(
     FlightInput::Paste {
         bytes: text.len(),
         leading_space,
-        text: (!masked && !incognito && !(composer_empty && leading_space))
+        text: (!incognito && !(composer_empty && leading_space))
             .then(|| flight_recorder::redact::redact_text(text)),
     }
 }
@@ -2030,6 +2039,10 @@ fn status_inputs(view: &View<'_>, home_dir: Option<String>, zone: &mut LocalZone
         }),
         hivecode: view.hivecode,
         profile: (view.profile != "default").then(|| view.profile.to_owned()),
+        host_alias: view
+            .current_host_alias()
+            .or((view.has_saved_remotes && !view.menu_remote_gateway).then_some("local"))
+            .map(str::to_owned),
         workflow_run: view
             .workflow_run
             .map(|run| format!("{}/{} agents", run.agents_finished, run.agents_total_known))
@@ -2509,6 +2522,7 @@ impl<W: io::Write> TuiScreen<W> {
             || view.memory.is_some()
             || view.capabilities.is_some()
             || view.profiles.is_some()
+            || view.hosts.is_some()
             || view.settings.is_some()
             || view.doctor.is_some()
             || view.model_roles.is_some()
@@ -2562,7 +2576,7 @@ impl<W: io::Write> TuiScreen<W> {
         };
         let target = if view.menu_remote_gateway {
             talaria_tui::live::CockpitTarget::Remote {
-                name: self.remote_name.clone(),
+                name: view.current_host_alias().map(str::to_owned),
                 host: view.gateway_host.map(str::to_owned),
             }
         } else {
@@ -2575,7 +2589,7 @@ impl<W: io::Write> TuiScreen<W> {
             .and_then(|folder| folder.cwd.clone())
             .or_else(|| {
                 if view.menu_remote_gateway {
-                    self.remote_cwd.clone()
+                    view.current_host_cwd().map(str::to_owned)
                 } else {
                     Some(view.launch_folder.to_string_lossy().into_owned())
                 }
@@ -3083,7 +3097,7 @@ impl<W: io::Write> TuiScreen<W> {
     }
 
     fn sync_agents(&mut self, view: &View<'_>) {
-        if view.profiles.is_some() {
+        if view.profiles.is_some() || view.hosts.is_some() {
             return;
         }
         if view.processes_open {
@@ -3661,7 +3675,12 @@ impl<W: io::Write> TuiScreen<W> {
         }
         let tracking = self.flight.as_ref().map(|flight| {
             let surface = self.flight_surface(view);
-            let masked = self.masked_surface(view, surface);
+            let masked = if view.hosts.is_some() && matches!(event, Event::Paste(_)) {
+                // A paste may arrive just after the browser callback completed.
+                Some(MaskedSurface::HostRedirect)
+            } else {
+                self.masked_surface(view, surface)
+            };
             let input = match &event {
                 Event::Key(key) => Some(FlightInput::Key(Key::from(*key))),
                 Event::Paste(_) if view.permission_rules.is_some() => None,
@@ -3695,6 +3714,7 @@ impl<W: io::Write> TuiScreen<W> {
 
     fn flight_surface(&self, view: &View<'_>) -> &'static str {
         match () {
+            _ if view.hosts.is_some() => Overlay::Hosts.flight_name(),
             _ if view.permission_rules.is_some() => Overlay::PermissionRules.flight_name(),
             _ if self.overlay == Overlay::FocusHelp => "focus_help",
             _ if self.plan_takes_keys(view) => "hivecode_plan",
@@ -3752,6 +3772,9 @@ impl<W: io::Write> TuiScreen<W> {
 
     fn masked_surface(&self, view: &View<'_>, surface: &str) -> Option<MaskedSurface> {
         match surface {
+            "hosts" if view.hosts.is_some_and(|hosts| hosts.login_active()) => {
+                Some(MaskedSurface::HostRedirect)
+            }
             "configure" => self
                 .configure_prompts
                 .focused_masked_len()
@@ -3806,6 +3829,7 @@ impl<W: io::Write> TuiScreen<W> {
 
     fn masked_len_after(&self, surface: MaskedSurface, actions: &[UserAction]) -> usize {
         match surface {
+            MaskedSurface::HostRedirect => 0,
             MaskedSurface::Prompt => self.prompts.focused_masked_len().unwrap_or(0),
             MaskedSurface::Configure => self.configure_prompts.focused_masked_len().unwrap_or(0),
             MaskedSurface::Peek => self.peek_prompts.focused_masked_len().unwrap_or(0),
@@ -4046,6 +4070,27 @@ impl<W: io::Write> TuiScreen<W> {
         use crossterm::event::Event;
         if matches!(event, Event::FocusLost) {
             self.prompts.blur_failure();
+        }
+        if let Some(hosts) = view.hosts
+            && !matches!(event, Event::Resize(..))
+        {
+            return match event {
+                Event::Key(raw) => talaria_tui::hosts::key_action(
+                    &self.keymap,
+                    &Key::from(raw),
+                    hosts.text_focus(),
+                )
+                .map(UserAction::Hosts)
+                .into_iter()
+                .collect(),
+                Event::Paste(text) if hosts.login_active() => {
+                    vec![UserAction::HostRedirect(zeroize::Zeroizing::new(text))]
+                }
+                Event::Paste(text) if hosts.text_focus() => {
+                    vec![UserAction::Hosts(talaria_core::hosts::Input::Paste(text))]
+                }
+                _ => Vec::new(),
+            };
         }
         if let Some(rules) = view.permission_rules
             && !matches!(event, Event::Resize(..))
@@ -6186,7 +6231,7 @@ impl<W: io::Write> Screen for TuiScreen<W> {
     }
 
     fn sync_fleet(&mut self, view: &View<'_>) {
-        if view.profiles.is_some() || view.processes_open {
+        if view.profiles.is_some() || view.hosts.is_some() || view.processes_open {
             self.fleet_keys.clear_focus();
             return;
         }
@@ -6411,6 +6456,21 @@ impl<W: io::Write> Screen for TuiScreen<W> {
         } else {
             let _ = self.terminal.leave_workspace();
         }
+        if let Some(hosts) = view.hosts {
+            self.open_overlay(Overlay::Hosts);
+            let _ = self.terminal.draw_overlay_with_cursor(|area, buf| {
+                talaria_tui::hosts::draw_with_theme(
+                    &hosts.view(),
+                    area,
+                    buf,
+                    &self.theme.views,
+                    view.hosts_authorize_url,
+                    &self.keymap,
+                )
+            });
+            return;
+        }
+        self.close_overlay(Overlay::Hosts);
         if let Some(rules) = view.permission_rules {
             self.open_overlay(Overlay::PermissionRules);
             let _ = self.terminal.draw_overlay(|area, buf| {
@@ -8568,11 +8628,8 @@ fn run_selected(
         list_title: None,
         notices,
         keys: loaded.config.keys.clone(),
-        fleet: talaria_app::fleet::attaches_after_first_frame(
-            false,
-            loaded.config.fleet.enabled && remote.is_none(),
-        )
-        .then(|| loaded.config.fleet.clone()),
+        fleet: talaria_app::fleet::attaches_after_first_frame(false, loaded.config.fleet.enabled)
+            .then(|| loaded.config.fleet.clone()),
     };
     let local_no_ensure = launch.no_ensure && remote.is_none();
     let remote_audio =
@@ -8696,11 +8753,6 @@ fn session(
         remote_name,
         remote_default_profile,
     } = connection;
-    let remote_cwd = setup
-        .preopened
-        .as_ref()
-        .and_then(talaria_app::connection::OpenConnection::remote)
-        .and_then(|remote| remote.cwd.clone());
     let attachment_rule = CollapseRule {
         lines: config.composer.paste_collapse_lines,
         chars: config.composer.paste_collapse_chars,
@@ -8824,7 +8876,6 @@ fn session(
         config,
         remote_name,
         remote_default_profile,
-        remote_cwd,
         pane: PaneReport {
             state: PaneState::Idle,
             message: None,
@@ -12177,12 +12228,14 @@ mod tests {
             KeyCode::PageDown,
         );
         let _ = key_sheet_press(&mut screen, &state, plain(KeyCode::Esc), now);
-        assert!(key_sheet_rows(&screen)[0].ends_with(" 1/421"));
+        let total = screen.key_sheet.as_ref().unwrap().visible().len();
+        let first = format!(" 1/{total}");
+        assert!(key_sheet_rows(&screen)[0].ends_with(&first));
         assert!(key_sheet_press(&mut screen, &state, plain(KeyCode::PageDown), now).is_empty());
         assert!(screen.overlay == super::Overlay::FocusHelp);
         let header = key_sheet_rows(&screen)[0].clone();
         assert!(
-            !header.ends_with(" 1/421") && header.ends_with("/421"),
+            !header.ends_with(&first) && header.ends_with(&format!("/{total}")),
             "PageDown moved the selection: {header:?}"
         );
         // A help key the sheet has no use for of its own still closes it.
@@ -13602,7 +13655,6 @@ mod tests {
             config: Config::default(),
             remote_name: None,
             remote_default_profile: None,
-            remote_cwd: None,
             pane: super::PaneReport {
                 state: super::PaneState::Idle,
                 message: None,
@@ -13979,6 +14031,74 @@ mod tests {
             .collect();
         assert!(output.contains("seq 1 10"), "{output:?}");
         assert!(!output.contains("Arguments"), "{output:?}");
+    }
+
+    #[test]
+    fn hosts_redirect_paste_and_authorize_url_never_enter_flight_recordings() {
+        use talaria_app::app::Screen;
+        use talaria_core::hosts::{Host, Hosts, Input, Remote};
+        let directory = tempfile::tempdir().unwrap();
+        let writer = std::sync::Arc::new(flight_recorder::FlightWriter::open(
+            directory.path(),
+            flight_recorder::FlightConfig {
+                app_name: "talaria".into(),
+                app_version: "test".into(),
+                command: "test".into(),
+                mode: flight_recorder::FlightMode::Full,
+                cast: true,
+                ..Default::default()
+            },
+        ));
+        let mut screen = test_screen(Vec::new(), &directory, KeyMap::defaults());
+        screen.flight = Some(super::ScreenFlight::new(
+            writer.clone(),
+            &talaria_app::config::FlightSettings {
+                cast: true,
+                snapshots: true,
+                ..Default::default()
+            },
+        ));
+        let state = AppState::new("host-redirect");
+        let mut hosts = Hosts::new(vec![Host {
+            remote: Some(Remote {
+                name: "lab".into(),
+                url: "https://lab.example".into(),
+                provider: None,
+            }),
+            ..Default::default()
+        }]);
+        hosts.input(Input::Login);
+        assert!(hosts.login_active());
+        let mut view = state.view();
+        view.hosts = Some(&hosts);
+        view.hosts_authorize_url = Some("https://lab.example/auth?state=canary-state");
+        screen.draw(&view);
+        screen.flight_after_draw(&view);
+        assert!(screen.flight.as_ref().unwrap().private_frame);
+        let paste = "http://127.0.0.1:2345/callback?code=canary-code&state=canary-state";
+        let actions = screen.terminal_input(
+            crossterm::event::Event::Paste(paste.into()),
+            &view,
+            Instant::now(),
+        );
+        assert!(
+            matches!(&actions[..], [UserAction::HostRedirect(value)] if value.as_str() == paste)
+        );
+        assert!(screen.composer.is_empty());
+        screen.flight_mark("host-sign-in".into());
+        screen.flight = None;
+        std::sync::Arc::try_unwrap(writer)
+            .ok()
+            .unwrap()
+            .finish(0)
+            .unwrap();
+        let (dir, _) = flight_recorder::query::select(directory.path(), None).unwrap();
+        let events = std::fs::read_to_string(dir.join("events.jsonl")).unwrap();
+        assert!(events.contains("input.masked") && events.contains("host_redirect"));
+        assert!(!events.contains("input.paste") && !events.contains("canary-"));
+        if let Ok(cast) = std::fs::read_to_string(dir.join("terminal.cast")) {
+            assert!(!cast.contains("canary-"));
+        }
     }
 
     #[test]
@@ -14434,7 +14554,6 @@ mod tests {
             config: Config::default(),
             remote_name: None,
             remote_default_profile: None,
-            remote_cwd: None,
             pane: super::PaneReport {
                 state: super::PaneState::Idle,
                 message: None,

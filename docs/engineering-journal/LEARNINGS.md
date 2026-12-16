@@ -2,6 +2,39 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-16 — Two gateways can assign the same session identifier
+
+**Evidence.** The [host switch test](../../crates/talaria-app/src/app.rs)
+opens sessions on two independent gateway fixtures that return the same
+identifier. It checks the order of session creation and detachment and
+verifies that a failed sign-in leaves the old session and audio worker intact.
+
+**Mechanism.** The client normally treats a repeated identifier as a
+reconnection. On a host change that would reuse the previous gateway's
+session data. After the candidate opens, Talaria discards the old session
+state and [model catalog](../../crates/talaria-core/src/models/pick.rs),
+sets the new gateway and then builds the services that decide whether local
+files are available. A failed attempt never reaches that step.
+
+**Generalizable rule.** Scope cached session data to the gateway that
+issued the identifier. Change that scope only after the new session opens.
+
+## 2026-12-16 — Inactive host controls still take space in every application state
+
+**Evidence.** With the host picker and pending switch stored inline,
+[`quit_detaches_without_end_reason`](../../crates/talaria-app/tests/integration/session_flow.rs)
+overflowed its stack in the workspace run and on its own. It passed with
+the original stack limit after moving those fields behind pointers and
+sharing the saved fleet configuration.
+
+**Mechanism.** The test keeps several application states alive across
+awaits. Each one reserves enough space for its largest optional values,
+even when no host switch is underway. The [application](../../crates/talaria-app/src/app.rs)
+now allocates the pending destination only during a switch.
+
+**Generalizable rule.** Check the size of rarely used state when adding
+it to a type held across several asynchronous operations.
+
 ## 2026-12-16 — A refreshed model list can still use the same model name
 
 **Evidence.** The [model service tests](../../crates/talaria-app/tests/integration/model_service.rs)

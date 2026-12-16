@@ -59,6 +59,8 @@ pub struct StatusInputs {
     pub warning_count: u32,
     /// Workflow routing is enabled for the foreground session.
     pub hivecode: bool,
+    /// The connected host alias, without the display prefix, when the host should be shown.
+    pub host_alias: Option<String>,
     /// The connected Hermes profile, when it is not the default one.
     pub profile: Option<String>,
     /// The foreground session's active workflow run, as its agent count.
@@ -207,6 +209,8 @@ pub struct ExternalSegment {
 pub enum Segment {
     /// Workflow routing for this session.
     Hivecode,
+    /// The connected host alias.
+    Host,
     /// The connected Hermes profile, when it is not the default one.
     Profile,
     /// The attach state.
@@ -243,7 +247,7 @@ pub enum Segment {
 
 impl Segment {
     /// Every segment, from the one dropped last to the one dropped first.
-    pub const ALL: [Segment; 17] = [
+    pub const ALL: [Segment; 18] = [
         Segment::Connection,
         Segment::NeedsYou,
         Segment::Voice,
@@ -251,6 +255,7 @@ impl Segment {
         Segment::Failed,
         Segment::Model,
         Segment::Profile,
+        Segment::Host,
         Segment::Context,
         Segment::Plan,
         Segment::Folder,
@@ -273,16 +278,17 @@ impl Segment {
             Segment::Failed => 5,
             Segment::Model => 6,
             Segment::Profile => 7,
-            Segment::Context => 8,
-            Segment::Plan => 9,
-            Segment::Folder => 10,
-            Segment::Working => 11,
-            Segment::Done => 12,
-            Segment::Cost => 13,
-            Segment::Cache => 14,
-            Segment::PullRequest => 15,
-            Segment::External => 16,
-            Segment::Hivecode => 17,
+            Segment::Host => 8,
+            Segment::Context => 9,
+            Segment::Plan => 10,
+            Segment::Folder => 11,
+            Segment::Working => 12,
+            Segment::Done => 13,
+            Segment::Cost => 14,
+            Segment::Cache => 15,
+            Segment::PullRequest => 16,
+            Segment::External => 17,
+            Segment::Hivecode => 18,
         }
     }
 
@@ -290,22 +296,23 @@ impl Segment {
     pub fn position(self) -> u8 {
         match self {
             Segment::Connection => 0,
-            Segment::Profile => 1,
-            Segment::Model => 2,
-            Segment::Hivecode => 3,
-            Segment::Approvals => 4,
-            Segment::Folder => 5,
-            Segment::Context => 6,
-            Segment::Plan => 7,
-            Segment::Cache => 8,
-            Segment::Cost => 9,
-            Segment::NeedsYou => 10,
-            Segment::Failed => 11,
-            Segment::Working => 12,
-            Segment::Done => 13,
-            Segment::PullRequest => 14,
-            Segment::Voice => 15,
-            Segment::External => 16,
+            Segment::Host => 1,
+            Segment::Profile => 2,
+            Segment::Model => 3,
+            Segment::Hivecode => 4,
+            Segment::Approvals => 5,
+            Segment::Folder => 6,
+            Segment::Context => 7,
+            Segment::Plan => 8,
+            Segment::Cache => 9,
+            Segment::Cost => 10,
+            Segment::NeedsYou => 11,
+            Segment::Failed => 12,
+            Segment::Working => 13,
+            Segment::Done => 14,
+            Segment::PullRequest => 15,
+            Segment::Voice => 16,
+            Segment::External => 17,
         }
     }
 }
@@ -400,6 +407,7 @@ fn plan_status(
     });
     let mut pieces: Vec<(Segment, String, Tone)> = Vec::new();
     add(&mut pieces, Segment::Connection, connection_segment(inputs));
+    add(&mut pieces, Segment::Host, host_segment(inputs));
     add(&mut pieces, Segment::Profile, profile_segment(inputs));
     add(&mut pieces, Segment::Model, model_segment(inputs));
     add(&mut pieces, Segment::Hivecode, hivecode_segment(inputs));
@@ -513,6 +521,11 @@ fn keep_priority(segment: Segment, inputs: &StatusInputs) -> u8 {
     } else {
         segment.priority()
     }
+}
+
+fn host_segment(inputs: &StatusInputs) -> Option<(String, Tone)> {
+    let alias = sanitize(inputs.host_alias.as_deref()?.trim());
+    (!alias.is_empty()).then(|| (format!("@{alias}"), Tone::Accent))
 }
 
 /// Names the profile the prompts go to. The default profile is the unmarked case.

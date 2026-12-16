@@ -1,6 +1,10 @@
-//! The status line names the connected profile when it is not the default one.
+//! The status line names the connected host and profile when supplied.
 
-use talaria_tui::status::{Segment, StatusInputs, Tone, plan};
+use ratatui::buffer::Buffer;
+use ratatui::layout::Rect;
+use talaria_tui::status::{
+    ApprovalsSegment, Segment, StatusInputs, StatusPalette, StatusSection, Tone, plan,
+};
 
 fn inputs(profile: Option<&str>) -> StatusInputs {
     StatusInputs {
@@ -76,4 +80,78 @@ fn a_hostile_profile_name_is_made_safe() {
         "{text:?}"
     );
     assert!(text.starts_with("profile re"), "{text:?}");
+}
+
+fn conversation_row(input: &StatusInputs, columns: u16) -> String {
+    let area = Rect::new(0, 0, columns, 1);
+    let mut buffer = Buffer::empty(area);
+    StatusSection::new(input, None, &StatusPalette::default())
+        .in_conversation()
+        .render_into(area, &mut buffer);
+    (0..columns).map(|x| buffer[(x, 0)].symbol()).collect()
+}
+
+#[test]
+fn the_host_alias_is_shown_beside_the_active_profile() {
+    let input = StatusInputs {
+        host_alias: Some(" lab ".into()),
+        ..inputs(Some("reviewer"))
+    };
+    assert!(conversation_row(&input, 120).contains("@lab · profile reviewer · fixture-model"));
+}
+
+#[test]
+fn the_host_alias_does_not_require_a_profile_label() {
+    let mut input = inputs(None);
+    for alias in ["local", "lab"] {
+        input.host_alias = Some(alias.into());
+        let row = plan(&input, None, 120).text();
+        assert!(
+            row.contains(&format!("@{alias} │ fixture-model")),
+            "{row:?}"
+        );
+    }
+    for alias in [None, Some(""), Some("   ")] {
+        input.host_alias = alias.map(str::to_owned);
+        assert!(!plan(&input, None, 120).text().contains('@'));
+    }
+}
+
+#[test]
+fn the_host_alias_drops_before_the_approvals_warning() {
+    let input = StatusInputs {
+        host_alias: Some("lab".into()),
+        approvals: Some(ApprovalsSegment {
+            text: "approvals: off (this session)".into(),
+            tone: Tone::Warning,
+        }),
+        ..inputs(Some("reviewer"))
+    };
+
+    for render in [
+        |input: &StatusInputs, columns| plan(input, None, columns).text(),
+        conversation_row,
+    ] {
+        let mut both_shown = false;
+        let mut approvals_alone = false;
+        for columns in 0..=120 {
+            let row = render(&input, columns);
+            let host = row.contains("@lab");
+            let approvals = row.contains("approvals: off (this session)");
+            assert!(!host || approvals, "{columns} columns: {row:?}");
+            both_shown |= host && approvals;
+            approvals_alone |= approvals && !host;
+        }
+        assert!(both_shown && approvals_alone);
+    }
+}
+
+#[test]
+fn a_hostile_host_alias_is_made_safe() {
+    let input = StatusInputs {
+        host_alias: Some("l\u{202e}ab\n\u{1b}[31m".into()),
+        ..inputs(None)
+    };
+    let row = conversation_row(&input, 120);
+    assert!(row.contains("@l‹U+202E›ab␊␛[31m"), "{row:?}");
 }
