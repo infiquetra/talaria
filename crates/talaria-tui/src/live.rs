@@ -16,6 +16,30 @@ use unicode_width::UnicodeWidthChar;
 pub trait LiveSection {
     fn height(&self, width: u16) -> u16;
     fn render(&self, area: Rect, buf: &mut Buffer);
+
+    /// The composer gap uses only leftover space and keeps the inline terminal background.
+    fn is_composer_gap(&self) -> bool {
+        false
+    }
+}
+
+/// An optional blank row immediately before the composer. Requesting zero rows
+/// lets the workspace budget its transcript shortcut before the gap.
+pub struct ComposerGap;
+
+impl LiveSection for ComposerGap {
+    fn height(&self, _width: u16) -> u16 {
+        0
+    }
+
+    fn is_composer_gap(&self) -> bool {
+        true
+    }
+
+    fn render(&self, area: Rect, buf: &mut Buffer) {
+        use ratatui::widgets::{Clear, Widget};
+        Clear.render(area, buf);
+    }
 }
 
 /// Configured or resolved density of the Adaptive Startup Cockpit.
@@ -831,7 +855,14 @@ impl LiveView<'_> {
         let max = u32::from(max_height);
 
         let mut given = wanted.clone();
-        if total > max {
+        if total < max
+            && let Some(index) = self
+                .sections
+                .iter()
+                .position(|section| section.is_composer_gap())
+        {
+            given[index] = 1;
+        } else if total > max {
             if let Some(first) = given.first_mut() {
                 // At most `max_height`, so it fits.
                 *first = u16::try_from(max.saturating_sub(rest)).unwrap_or(0);
@@ -856,18 +887,18 @@ impl LiveView<'_> {
             .collect()
     }
 
-    /// How many rows [`Self::layout`] gives the section at `index`. Past the first section it
-    /// measures only that section and the ones after it, which take their rows first.
+    /// How many rows [`Self::layout`] gives the section at `index`. Only the first
+    /// section and the optional gap need to measure the entire view.
     pub fn rows_of(&self, index: usize, width: u16, max_height: u16) -> u16 {
-        if index == 0 {
-            return self
-                .layout(width, max_height)
-                .first()
-                .map_or(0, |rect| rect.height);
-        }
         let Some(section) = self.sections.get(index) else {
             return 0;
         };
+        if index == 0 || section.is_composer_gap() {
+            return self
+                .layout(width, max_height)
+                .get(index)
+                .map_or(0, |rect| rect.height);
+        }
         let after: u32 = self.sections[index + 1..]
             .iter()
             .map(|later| u32::from(later.height(width)))

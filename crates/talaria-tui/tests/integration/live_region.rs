@@ -9,7 +9,10 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
 use support::{Alac, ByteSink, Vt, live_view_sections, probe, tagged};
-use talaria_tui::live::{ConversationStart, FrameStats, LiveSection, LiveView, PlainTextSection};
+use talaria_tui::live::{
+    ComposerGap, ConversationStart, FrameStats, LiveSection, LiveView, PlainTextSection,
+    max_live_height,
+};
 use talaria_tui::status::StatusPalette;
 use talaria_tui::terminal::{InlineTerminal, RestoreLink};
 
@@ -21,6 +24,172 @@ const SYNC_OPEN: &[u8] = b"\x1b[?2026h";
 
 /// Closes a synchronized update.
 const SYNC_CLOSE: &[u8] = b"\x1b[?2026l";
+
+#[test]
+fn composer_gap_never_takes_a_row_from_the_live_tail_docks_composer_or_palette() {
+    let [tail, dock, working, composer, palette, status] = [
+        "reply\nmore",
+        "Building a workflow\nPlanning",
+        "Working",
+        "╭──╮\n│> │\n╰──╯",
+        "one\ntwo\nthree",
+        "ready",
+    ]
+    .map(PlainTextSection::new);
+    let mut view = LiveView {
+        sections: vec![&tail, &dock, &working, &composer, &palette, &status],
+    };
+    let plain = LiveView {
+        sections: view.sections.clone(),
+    };
+    view.sections.insert(3, &ComposerGap);
+    let required: u16 = plain.sections.iter().map(|s| s.height(COLS)).sum();
+    for budget in 0..=max_live_height(ROWS) {
+        let mut layout = view.layout(COLS, budget);
+        for (i, rect) in layout.iter().enumerate() {
+            assert_eq!(view.rows_of(i, COLS, budget), rect.height);
+        }
+        assert_eq!(layout.remove(3).height, u16::from(budget > required));
+        for (actual, expected) in layout.iter().zip(plain.layout(COLS, budget)) {
+            assert_eq!(actual.height, expected.height, "budget {budget}");
+        }
+    }
+}
+
+#[test]
+fn composer_gap_keeps_default_inline_background_and_stays_out_of_prompt_zones() {
+    use ratatui::style::Color;
+    use talaria_tui::history::{ScrollbackZone, ZonedLines};
+    use talaria_tui::terminal::TerminalFeatures;
+    use talaria_tui::theme::Rgb;
+
+    if crate::color::run_with_terminal_colors(
+        "live_region::composer_gap_keeps_default_inline_background_and_stays_out_of_prompt_zones",
+    ) {
+        return;
+    }
+    let mut rig = Rig::new(true, 3);
+    rig.term.set_features(TerminalFeatures::resolve(
+        Some("xterm-ghostty"),
+        false,
+        true,
+    ));
+    rig.term.set_inline_theme(
+        Some((Style::new().bg(Color::Blue), Rgb(255, 255, 255))),
+        false,
+    );
+    let composer = PlainTextSection::new("╭──╮\n│> │\n╰──╯");
+    let working = PlainTextSection::new("Working");
+    let view = LiveView {
+        sections: vec![&working, &ComposerGap, &composer],
+    };
+    rig.term.draw_live(&view).unwrap();
+    rig.term
+        .commit_zoned(vec![
+            ZonedLines {
+                zone: ScrollbackZone::Prompt,
+                lines: vec!["question".into()],
+            },
+            ZonedLines {
+                zone: ScrollbackZone::OutputEnd { exit_code: 0 },
+                lines: vec!["answer".into()],
+            },
+        ])
+        .unwrap();
+    rig.term.draw_live(&view).unwrap();
+    let bytes = rig.sink.take();
+    let mut vt = vt100::Parser::new(ROWS, COLS, 0);
+    vt.process(&rig.setup);
+    vt.process(&bytes);
+    let screen = vt.screen();
+    let lines: Vec<_> = screen.rows(0, COLS).collect();
+    let border = lines.iter().position(|row| row.starts_with('╭')).unwrap();
+    assert_eq!(lines[border - 2].trim(), "Working");
+    assert!(lines[border - 1].trim().is_empty());
+    let gap = u16::try_from(border - 1).unwrap();
+    for col in 0..COLS {
+        assert_eq!(
+            screen.cell(gap, col).unwrap().bgcolor(),
+            vt100::Color::Default
+        );
+        assert_ne!(
+            screen.cell(gap + 1, col).unwrap().bgcolor(),
+            vt100::Color::Default
+        );
+    }
+    let zones: Vec<_> = find_all(&bytes, b"\x1b]133;")
+        .into_iter()
+        .map(|at| bytes[at + b"\x1b]133;".len()])
+        .collect();
+    assert_eq!(zones, b"ABCD");
+}
+
+#[test]
+fn workspace_composer_gap_has_the_transcript_background_and_yields_to_the_hint() {
+    use ratatui::style::Color;
+    use talaria_tui::history::PlainCellLines;
+    use talaria_tui::pager::Details;
+    use talaria_tui::workspace::{self, WorkspaceView, menu::MenuState};
+
+    if crate::color::run_with_terminal_colors(
+        "live_region::workspace_composer_gap_has_the_transcript_background_and_yields_to_the_hint",
+    ) {
+        return;
+    }
+    let file = talaria_app::theme_file::parse(
+        r##"
+schema = 1
+extends = "dark"
+[elements."transcript.background"]
+bg = "#102030"
+[elements."workspace.background"]
+bg = "#302010"
+"##,
+    )
+    .unwrap();
+    let theme = crate::view_colours_support::resolve(Some(&file)).theme;
+    for (height, gap) in [(1, true), (usize::from(max_live_height(ROWS)) - 2, false)] {
+        let dock = PlainTextSection::new(&vec!["dock"; height].join("\n"));
+        let composer = PlainTextSection::new("composer");
+        let footer = LiveView {
+            sections: vec![&dock, &ComposerGap, &composer],
+        };
+        let view = WorkspaceView {
+            entries: &[],
+            details: Details::Expanded,
+            panel: Default::default(),
+            menu: MenuState::hidden(),
+            checklist: None,
+            checklist_expanded: false,
+            footer: &footer,
+            work: None,
+        };
+        let mut buffer = Buffer::empty(Rect::new(0, 0, COLS, ROWS));
+        workspace::draw_with_theme(
+            &view,
+            buffer.area,
+            &mut buffer,
+            &PlainCellLines,
+            &theme.views,
+        );
+        let rows = crate::view_colours_support::text(&buffer);
+        assert!(rows[23].contains("Ctrl+O transcript"));
+        assert_eq!(rows[22].trim(), "composer");
+        assert_eq!(
+            rows.iter().filter(|row| row.trim() == "dock").count(),
+            height
+        );
+        if gap {
+            assert_eq!(rows[20].trim(), "dock");
+            assert!(rows[21].trim().is_empty());
+            for col in 0..COLS {
+                assert_eq!(buffer[(col, 21)].bg, Color::Rgb(16, 32, 48));
+            }
+        } else {
+            assert_eq!(rows[21].trim(), "dock");
+        }
+    }
+}
 
 #[test]
 fn opening_aligns_the_real_commands_and_uses_a_small_layout_when_space_runs_out() {

@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 918 252" width="918" height="252" role="img" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', 'DejaVu Sans Mono', monospace" font-size="15" xml:space="preserve">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 918 270" width="918" height="270" role="img" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', 'DejaVu Sans Mono', monospace" font-size="15" xml:space="preserve">
 <title>Talaria: answer-and-diff</title>
-<rect width="918" height="252" rx="6" fill="#0d1117"/>
+<rect width="918" height="270" rx="6" fill="#0d1117"/>
 <text x="18" y="22" textLength="27" lengthAdjust="spacingAndGlyphs" fill="#80dcff" font-weight="bold">You</text>
 <text x="90" y="22" textLength="783" lengthAdjust="spacingAndGlyphs" fill="#808285">In notes.txt change the word beta to gamma. Use your file editing tool, then reply with</text>
 <text x="90" y="40" textLength="198" lengthAdjust="spacingAndGlyphs" fill="#808285">the single word: done.</text>
@@ -25,28 +25,28 @@
 <text x="9" y="148" textLength="441" lengthAdjust="spacingAndGlyphs" fill="#c4c4c4" font-weight="bold">∴ reasoning, last step (+3 lines, Ctrl+O to view)</text>
 <text x="18" y="166" textLength="54" lengthAdjust="spacingAndGlyphs" fill="#aaccff" font-weight="bold">Hermes</text>
 <text x="90" y="166" textLength="36" lengthAdjust="spacingAndGlyphs" fill="#808285">done</text>
-<text x="9" y="184" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#80dcff">╭</text>
-<text x="27" y="184" textLength="63" lengthAdjust="spacingAndGlyphs" fill="#f4f4f4" font-weight="bold">Message</text>
-<text x="99" y="184" textLength="810" lengthAdjust="spacingAndGlyphs" fill="#80dcff">─────────────────────────────────────────────────────────────────────────────────────────╮</text>
-<rect x="45" y="189" width="9" height="18" fill="#c4c4c4"/>
-<text x="9" y="202" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#80dcff">│</text>
-<text x="27" y="202" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#80dcff" font-weight="bold">›</text>
-<text x="45" y="202" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#686a6d">T</text>
-<text x="54" y="202" textLength="117" lengthAdjust="spacingAndGlyphs" fill="#686a6d">ype a message</text>
-<text x="900" y="202" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#80dcff">│</text>
-<text x="9" y="220" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#80dcff">╰</text>
-<text x="27" y="220" textLength="45" lengthAdjust="spacingAndGlyphs" fill="#f4f4f4" font-weight="bold">Enter</text>
-<text x="81" y="220" textLength="36" lengthAdjust="spacingAndGlyphs" fill="#c4c4c4">send</text>
-<text x="144" y="220" textLength="81" lengthAdjust="spacingAndGlyphs" fill="#f4f4f4" font-weight="bold">Alt+Enter</text>
-<text x="234" y="220" textLength="63" lengthAdjust="spacingAndGlyphs" fill="#c4c4c4">newline</text>
-<text x="324" y="220" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#f4f4f4" font-weight="bold">/</text>
-<text x="342" y="220" textLength="72" lengthAdjust="spacingAndGlyphs" fill="#c4c4c4">commands</text>
-<text x="441" y="220" textLength="54" lengthAdjust="spacingAndGlyphs" fill="#f4f4f4" font-weight="bold">Ctrl+O</text>
-<text x="504" y="220" textLength="90" lengthAdjust="spacingAndGlyphs" fill="#c4c4c4">transcript</text>
-<text x="603" y="220" textLength="306" lengthAdjust="spacingAndGlyphs" fill="#80dcff">─────────────────────────────────╯</text>
-<text x="18" y="238" textLength="45" lengthAdjust="spacingAndGlyphs" fill="#00cdcd" font-weight="bold">@demo</text>
-<text x="72" y="238" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#797f85">·</text>
-<text x="90" y="238" textLength="162" lengthAdjust="spacingAndGlyphs" fill="#00cdcd" font-weight="bold">minimax-m3.1-flash</text>
-<text x="261" y="238" textLength="477" lengthAdjust="spacingAndGlyphs" fill="#797f85">· approvals: manual · ctx 1% · F3 help · Enter submit</text>
-<text x="846" y="238" textLength="45" lengthAdjust="spacingAndGlyphs" fill="#797f85">&lt;tmp&gt;</text>
+<text x="9" y="202" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#80dcff">╭</text>
+<text x="27" y="202" textLength="63" lengthAdjust="spacingAndGlyphs" fill="#f4f4f4" font-weight="bold">Message</text>
+<text x="99" y="202" textLength="810" lengthAdjust="spacingAndGlyphs" fill="#80dcff">─────────────────────────────────────────────────────────────────────────────────────────╮</text>
+<rect x="45" y="207" width="9" height="18" fill="#c4c4c4"/>
+<text x="9" y="220" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#80dcff">│</text>
+<text x="27" y="220" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#80dcff" font-weight="bold">›</text>
+<text x="45" y="220" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#686a6d">T</text>
+<text x="54" y="220" textLength="117" lengthAdjust="spacingAndGlyphs" fill="#686a6d">ype a message</text>
+<text x="900" y="220" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#80dcff">│</text>
+<text x="9" y="238" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#80dcff">╰</text>
+<text x="27" y="238" textLength="45" lengthAdjust="spacingAndGlyphs" fill="#f4f4f4" font-weight="bold">Enter</text>
+<text x="81" y="238" textLength="36" lengthAdjust="spacingAndGlyphs" fill="#c4c4c4">send</text>
+<text x="144" y="238" textLength="81" lengthAdjust="spacingAndGlyphs" fill="#f4f4f4" font-weight="bold">Alt+Enter</text>
+<text x="234" y="238" textLength="63" lengthAdjust="spacingAndGlyphs" fill="#c4c4c4">newline</text>
+<text x="324" y="238" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#f4f4f4" font-weight="bold">/</text>
+<text x="342" y="238" textLength="72" lengthAdjust="spacingAndGlyphs" fill="#c4c4c4">commands</text>
+<text x="441" y="238" textLength="54" lengthAdjust="spacingAndGlyphs" fill="#f4f4f4" font-weight="bold">Ctrl+O</text>
+<text x="504" y="238" textLength="90" lengthAdjust="spacingAndGlyphs" fill="#c4c4c4">transcript</text>
+<text x="603" y="238" textLength="306" lengthAdjust="spacingAndGlyphs" fill="#80dcff">─────────────────────────────────╯</text>
+<text x="18" y="256" textLength="45" lengthAdjust="spacingAndGlyphs" fill="#00cdcd" font-weight="bold">@demo</text>
+<text x="72" y="256" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#797f85">·</text>
+<text x="90" y="256" textLength="162" lengthAdjust="spacingAndGlyphs" fill="#00cdcd" font-weight="bold">minimax-m3.1-flash</text>
+<text x="261" y="256" textLength="477" lengthAdjust="spacingAndGlyphs" fill="#797f85">· approvals: manual · ctx 1% · F3 help · Enter submit</text>
+<text x="846" y="256" textLength="45" lengthAdjust="spacingAndGlyphs" fill="#797f85">&lt;tmp&gt;</text>
 </svg>

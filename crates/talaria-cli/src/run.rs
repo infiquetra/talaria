@@ -90,7 +90,7 @@ use talaria_tui::keys::{
     Action, CompletionAction, Key, KeyCode, KeyContext, KeyKind, KeyMap, ModelAction,
 };
 use talaria_tui::launch_dialog::{DialogAction, DialogDefaults, DialogMode, LaunchDialog};
-use talaria_tui::live::{LiveSection, LiveView, PlainTextSection, max_live_height};
+use talaria_tui::live::{ComposerGap, LiveSection, LiveView, PlainTextSection, max_live_height};
 use talaria_tui::markdown::MarkdownOptions;
 use talaria_tui::markdown::cells::MarkdownCellLines;
 use talaria_tui::markdown::section::MarkdownTailSection;
@@ -7298,7 +7298,7 @@ impl<W: io::Write> Screen for TuiScreen<W> {
             line: view.compacting_line,
             now_ms: view.now_ms,
         };
-        // The working row sits directly above the composer for the whole running turn, except
+        // The working row sits above the composer for the whole running turn, except
         // while a prompt card or the compacting row says what the turn is doing. It offers the
         // interrupt key only when the key would reach the turn: not while the link redials,
         // and not while a list, a selector or a search takes the key first.
@@ -7586,6 +7586,9 @@ impl<W: io::Write> Screen for TuiScreen<W> {
                 sections.push(question);
             }
             if question.is_none() || !composer_is_empty {
+                if self.rows >= SHORT_TERMINAL_ROWS && !transient_surface_open {
+                    sections.push(&ComposerGap);
+                }
                 sections.push(&composer);
             }
             if let Some(partial) = &partial {
@@ -12992,6 +12995,32 @@ mod tests {
                 .any(|row| row.contains("Could not open this session.")),
             "{rows:?}"
         );
+    }
+
+    #[test]
+    fn composer_gap_yields_to_transient_surfaces_in_both_layouts() {
+        let home = tempfile::tempdir().unwrap();
+        for workspace in [false, true] {
+            let mut screen = test_screen(Vec::new(), &home, KeyMap::defaults());
+            let mut state = opened_fixture(|_| {});
+            state.layout.preferences.menu_bar = workspace;
+            for palette in [false, true, false] {
+                state.palette.open = palette;
+                let rows = draw_rows(&mut screen, &state);
+                let border = rows.iter().rposition(|row| row.starts_with('╭')).unwrap();
+                let working = rows.iter().position(|row| row.contains("Working")).unwrap();
+                assert_eq!(border - working, if palette { 1 } else { 2 }, "{rows:?}");
+                if !palette {
+                    assert!(rows[border - 1].trim().is_empty());
+                }
+            }
+            let mut approval = fixture_with_approval();
+            approval.layout.preferences.menu_bar = workspace;
+            let rows = draw_rows(&mut screen, &approval);
+            let border = rows.iter().rposition(|row| row.starts_with('╭')).unwrap();
+            assert!(rows[..border].iter().any(|row| row.contains("cargo test")));
+            assert!(!rows[border - 1].trim().is_empty(), "{rows:?}");
+        }
     }
 
     #[test]

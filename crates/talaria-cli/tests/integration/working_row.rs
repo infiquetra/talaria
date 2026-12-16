@@ -80,14 +80,20 @@ fn working_row_sits_above_the_composer_until_the_turn_completes() {
         terminal.screen_text()
     );
     let screen = terminal.screen_text();
-    let (row, next) = working_row_and_next(&screen).expect("the working row");
+    let (row, gap) = working_row_and_next(&screen).expect("the working row");
     assert!(
         row.contains("to interrupt"),
         "the row names the interrupt key: {row:?}"
     );
+    assert!(gap.trim().is_empty(), "expected a blank row:\n{screen}");
+    let title = screen
+        .lines()
+        .skip_while(|line| *line != row)
+        .nth(2)
+        .unwrap();
     assert!(
-        next.starts_with('╭') && next.ends_with('╮'),
-        "the composer title sits directly under the working row, saw {next:?}:\n{screen}"
+        title.starts_with('╭') && title.ends_with('╮'),
+        "expected the composer title after one blank row:\n{screen}"
     );
 
     // Esc asks for a second press: the first only arms the confirmation.

@@ -122,3 +122,64 @@ mod workflow_live;
 mod workflow_skill_cli;
 #[path = "integration/working_row.rs"]
 mod working_row;
+
+#[test]
+fn composer_gap_separates_committed_output_only_when_the_terminal_is_tall_enough() {
+    use mock_gateway::{Fixture, StandaloneGateway, fixture_events};
+    use std::time::Duration;
+    use talaria_tui::checklist::SHORT_TERMINAL_ROWS;
+
+    let limit = Duration::from_secs(10);
+    for rows in [24, SHORT_TERMINAL_ROWS, SHORT_TERMINAL_ROWS - 1] {
+        let home = tempfile::tempdir().unwrap();
+        let gateway = StandaloneGateway::start(home.path());
+        gateway.replay_after("prompt.submit", fixture_events(Fixture::PlainAnswer));
+        let mut terminal = support::Launch::new(home.path())
+            .args(&["--no-ensure", "--profile", "fixture"])
+            .size(rows, 80)
+            .answer_queries()
+            .spawn();
+        assert!(terminal.wait_for_text("Type a message", limit));
+        terminal.type_keys("ping");
+        assert!(terminal.wait_for_text("ping", limit));
+        terminal.settle();
+        terminal.type_keys("\r");
+        assert!(
+            terminal.wait_for_text("pong", limit),
+            "{}",
+            terminal.screen_text()
+        );
+        terminal.settle();
+        let screen = terminal.screen();
+        let lines: Vec<_> = screen.rows(0, 80).collect();
+        let answer = lines
+            .iter()
+            .rposition(|line| line.contains("pong"))
+            .unwrap();
+        let border = lines
+            .iter()
+            .rposition(|line| line.starts_with('╭'))
+            .unwrap();
+        let gap = rows >= SHORT_TERMINAL_ROWS;
+        assert_eq!(
+            border,
+            answer + 1 + usize::from(gap),
+            "{rows} rows: {lines:?}"
+        );
+        if gap {
+            assert!(lines[border - 1].trim().is_empty());
+            for col in 0..80 {
+                let cell = screen
+                    .cell(u16::try_from(border - 1).unwrap(), col)
+                    .unwrap();
+                assert_eq!(cell.bgcolor(), vt100::Color::Default, "column {col}");
+            }
+        }
+        terminal.type_keys("/quit");
+        assert!(terminal.wait_for_text("/quit", limit));
+        terminal.settle();
+        terminal.type_keys("\r");
+        assert_eq!(terminal.finish(limit).exit_code, Some(0));
+        gateway.assert_no_violations();
+    }
+}
