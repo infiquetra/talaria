@@ -2,6 +2,41 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-16 — A session warning can replace a tool note only when it fits
+
+**Evidence.** The [tool display tests](../../crates/talaria-tui/tests/integration/tool_cells.rs)
+compare the planned approvals segment with the rendered conversation row at widths
+from 1 to 120 columns. The [terminal tests](../../crates/talaria-cli/src/run.rs)
+exercise resize and mode changes on both inline and workspace output.
+
+**Mechanism.** The conversation planner reserves the model on narrow terminals.
+That can remove the approvals segment even though the permissions state still
+supplies it. Talaria checks the complete segment in that same plan before sharing
+a session warning. A gateway note with identical wording keeps its own row.
+Changes to warning visibility also invalidate the workspace's cached cells.
+
+**Generalizable rule.** Deduplicate a warning only when its source and its visible
+replacement are both known.
+
+## 2026-12-16 — A completed tool can report failure only in its result
+
+**Evidence.** The [tool cell tests](../../crates/talaria-tui/tests/integration/tool_cells.rs)
+reproduce an exit code of 101 with a compiler diagnostic, a code execution error,
+a missing file, a rejected patch and plain-text read and shell timeouts. Each
+cell has a recorded status of `Succeeded`. Compact mode previously hid the
+compiler diagnostic and grouped a timed-out read with two successful reads.
+
+**Mechanism.** Hermes can send `tool.complete` without `is_error`. The
+[conversation renderer](../../crates/talaria-core/src/session/tool_view.rs)
+checks the structured result before choosing a preview, counting successes
+or joining reads into an Explored row. Executor timeouts can arrive as plain
+text even for shell calls. Only results without a top-level object use text
+markers, so successful output can still quote an error. The recorded cell
+stays unchanged.
+
+**Generalizable rule.** Check the result for failure before any step that can
+hide a call, including grouping.
+
 ## 2026-12-16 — Skill previews must account for every declaration
 
 **Evidence.** The [parser test](../../crates/talaria-core/src/capabilities/text.rs)

@@ -932,6 +932,24 @@ impl<'a> StatusSection<'a> {
         self
     }
 
+    fn line_plan(&self, width: u16) -> LinePlan {
+        let keep_model = self.conversation && width <= 40 && model_name(self.inputs).is_some();
+        plan_status(self.inputs, self.external, width, keep_model)
+    }
+
+    /// Only a complete approvals segment can stand in for an inline warning. The
+    /// last remaining segment can itself be clipped on a narrow terminal.
+    #[must_use]
+    pub fn shows_approvals(&self, width: u16) -> bool {
+        let Some((full, _)) = approvals_segment(self.inputs) else {
+            return false;
+        };
+        self.line_plan(width)
+            .pieces
+            .iter()
+            .any(|(kind, text, _)| *kind == Segment::Approvals && *text == full)
+    }
+
     /// Draw the line into `buf` over `area`.
     ///
     /// The row is owned by the section: it is cleared first, so a line with nothing to show
@@ -947,13 +965,11 @@ impl<'a> StatusSection<'a> {
         for x in region.x..region.right() {
             buf[(x, row)].reset();
         }
+        let line = self.line_plan(region.width);
         if self.conversation {
-            let keep_model = region.width <= 40 && model_name(self.inputs).is_some();
-            let line = plan_status(self.inputs, self.external, region.width, keep_model);
             self.draw_conversation(&line, region, buf);
             return;
         }
-        let line = plan(self.inputs, self.external, region.width);
         if line.parts().next().is_none() {
             return;
         }

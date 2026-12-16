@@ -52,7 +52,7 @@ use talaria_core::directory::state::{PickerAction, PickerInput, PickerMode, Pick
 use talaria_core::fleet::ProfileStatus;
 use talaria_core::fleet_attention::FleetAttentionConfig;
 use talaria_core::fleet_view::{FleetAction, FleetViewInput, FleetViewState, Focus as FleetFocus};
-use talaria_core::layout::ReasoningDisplay;
+use talaria_core::layout::{ReasoningDisplay, ToolVerbosity};
 use talaria_core::models::{ConfirmKey, PickerKey, PickerRow, PickerView};
 use talaria_core::mutation::Confirmation;
 use talaria_core::permissions::{ApprovalSegmentText, ApprovalTone};
@@ -62,6 +62,7 @@ use talaria_core::profiles::{
 use talaria_core::providers::{ProvidersEffect, ProvidersView};
 use talaria_core::queue::{AdmissionId, QueueIntent, QueueView};
 use talaria_core::review::{ReviewFocus, ReviewKey, ReviewView};
+use talaria_core::session::tool_view::{ToolTrace, tool_trace};
 use talaria_core::session::{
     AssistantCell, Cell, CellId, PromptCell, PromptKind, PromptState, ReasoningCell, SessionState,
     TurnState as SessionTurn, copy_below,
@@ -139,8 +140,8 @@ use talaria_tui::theme::{
     ThemeInputs, ThemeMode,
 };
 use talaria_tui::tool_cell::{
-    Detail, DraftingLine, FoldPlan, FoldedCells, ToolCellLines, ToolClock, ToolRenderOptions,
-    ToolTheme,
+    ApprovalDisplay, Detail, DraftingLine, FoldPlan, FoldedCells, ToolCellLines, ToolClock,
+    ToolRenderOptions, ToolTheme,
 };
 use tokio::sync::mpsc;
 
@@ -1628,6 +1629,8 @@ enum WorkspaceCommit {
 enum RunPart {
     /// Not in a run: the cell draws as itself.
     Alone,
+    /// A single tool's eligibility for a summary, independent of the current view.
+    Tool(ToolTrace),
     /// The first call of a run of this many calls; it draws the run's receipt.
     Lead(usize),
     /// A later call of a run; it draws nothing.
@@ -1637,7 +1640,13 @@ enum RunPart {
 /// Each cell's place in the runs of read-only calls among `cells`, which reached scrollback
 /// together. With folding off, every cell is alone.
 fn run_parts(cells: &[Cell], fold: bool) -> Vec<RunPart> {
-    let mut parts = vec![RunPart::Alone; cells.len()];
+    let mut parts: Vec<_> = cells
+        .iter()
+        .map(|cell| match cell {
+            Cell::Tool(tool) => RunPart::Tool(tool_trace(tool)),
+            _ => RunPart::Alone,
+        })
+        .collect();
     if fold {
         for run in talaria_core::session::tool_view::read_runs(cells) {
             parts[run.start] = RunPart::Lead(run.len());
@@ -1661,6 +1670,22 @@ fn workspace_fold_rows(
     tools: &ToolCellLines,
     width: u16,
 ) -> Vec<Option<Vec<Line<'static>>>> {
+    if tools.summarizes() {
+        let committed = history.iter().map(|entry| match entry {
+            WorkspaceCommit::Cell(_, _, RunPart::Tool(trace)) => *trace,
+            WorkspaceCommit::Cell(_, _, RunPart::Lead(_) | RunPart::Member) => ToolTrace::Routine,
+            _ => ToolTrace::Protected,
+        });
+        let live = live.iter().map(|cell| match cell {
+            Cell::Tool(tool) => tool_trace(tool),
+            _ => ToolTrace::Protected,
+        });
+        return tools
+            .summaries(committed.chain(live))
+            .into_iter()
+            .map(|row| row.map(|summary| tools.summary_lines(summary, width)))
+            .collect();
+    }
     let committed = history.iter().enumerate().map(|(at, entry)| match entry {
         WorkspaceCommit::Cell(_, _, RunPart::Lead(calls)) => {
             let run: Vec<&talaria_core::session::ToolCell> = history[at..]
@@ -5911,6 +5936,37 @@ impl<W: io::Write> Screen for TuiScreen<W> {
         self.config.ui.reasoning
     }
 
+    fn tool_verbosity(&self) -> ToolVerbosity {
+        self.config.ui.tool_verbosity
+    }
+
+    fn sync_tool_display(&mut self, view: &View<'_>) {
+        use talaria_app::app::ToolApprovals;
+        use talaria_core::session::ApprovalsOffSource;
+
+        self.inputs = status_inputs(view, self.inputs.home_dir.clone(), &mut self.zone);
+        self.inputs.attention_key = self.attention_key_label();
+        let approvals = match view.tool_approvals {
+            ToolApprovals::On => ApprovalDisplay::On,
+            ToolApprovals::Unknown => ApprovalDisplay::Unknown,
+            ToolApprovals::Off(ApprovalsOffSource::Session)
+                if StatusSection::new(&self.inputs, self.external.segment(), &self.palette)
+                    .in_conversation()
+                    .shows_approvals(self.terminal.viewport().width) =>
+            {
+                ApprovalDisplay::SessionVisible
+            }
+            ToolApprovals::Off(_) => ApprovalDisplay::Bypassed,
+        };
+        let verbosity = view.layout.tool_verbosity;
+        if self.cells.set_display(verbosity, approvals) {
+            // The workspace caches finished rows by id and width, neither of which
+            // changes when the operator switches mode or a status warning drops.
+            self.workspace_renderer.clear();
+        }
+        self.in_force.cells.set_display(verbosity, approvals);
+    }
+
     fn sync_workspace_transcript(&mut self, source_epoch: u64, committed_cells: usize) {
         if self.workspace_source_epoch != source_epoch {
             // Finished output follows the inline commit stream across session reloads.
@@ -6883,13 +6939,12 @@ impl<W: io::Write> Screen for TuiScreen<W> {
             self.folder = std::path::PathBuf::from(cwd);
         }
         self.connecting = view.state.is_none() && view.link == LinkView::Connecting;
-        self.inputs = status_inputs(view, self.inputs.home_dir.clone(), &mut self.zone);
+        self.sync_tool_display(view);
         // The cache's end or the plan's reset passes with no event, so the screen wakes once
         // then instead of redrawing an idle line on a timer.
         self.status_wake = self.inputs.next_change_ms().map(|at| {
             now + Duration::from_millis(u64::try_from(at - self.inputs.wall_ms).unwrap_or(0))
         });
-        self.inputs.attention_key = self.attention_key_label();
         self.sync_prompts(view, now);
         self.sync_queue(view);
         self.clock.observe(
@@ -6993,16 +7048,12 @@ impl<W: io::Write> Screen for TuiScreen<W> {
                 // A run of read-only calls draws as one receipt; while it is open, that is one
                 // row however many calls it holds.
                 let live = state.live_tail();
-                let plan = if self.config.ui.fold_read_only {
-                    let offset = state.final_prefix_len();
-                    let open = state
-                        .waiting_read_runs()
-                        .into_iter()
-                        .map(|run| run.start - offset..run.end - offset);
-                    FoldPlan::of(live, open)
-                } else {
-                    FoldPlan::none()
-                };
+                let offset = state.final_prefix_len();
+                let open = state
+                    .waiting_read_runs()
+                    .into_iter()
+                    .map(|run| run.start - offset..run.end - offset);
+                let plan = FoldPlan::for_display(live, open, self.config.ui.fold_read_only, tools);
                 // A long open reply drawn from its last lines only: the cut marker's count is
                 // then a floor.
                 let mut shortened = false;
@@ -7918,11 +7969,12 @@ impl<W: io::Write> Screen for TuiScreen<W> {
             .cells(&self.captured, transcript_key.as_deref())
             .reasoning(self.reasoning, &self.reasoning_clock, now);
         // Each run of read-only calls in this commit reaches scrollback as one receipt.
-        let plan = if self.config.ui.fold_read_only {
-            FoldPlan::of(cells, None)
-        } else {
-            FoldPlan::none()
-        };
+        let plan = FoldPlan::for_display(
+            cells,
+            None,
+            self.config.ui.fold_read_only,
+            &self.in_force.cells,
+        );
         let render = FoldedCells::new(&render, &self.in_force.cells, &plan);
         let (pre_finish, chunks) = plan_committed_zoned_chunks(
             cells,
@@ -13864,6 +13916,133 @@ mod tests {
         tool.id = CellId::new(id);
         tool.tool_id = format!("call-{id}");
         Cell::Tool(tool)
+    }
+
+    #[test]
+    fn verbosity_changes_future_scrollback_and_redraws_existing_workspace_cells() {
+        use talaria_app::app::{Screen, ToolApprovals};
+        use talaria_core::layout::ToolVerbosity;
+        let buf = FoldBuf::default();
+        let history = tempfile::tempdir().unwrap();
+        let mut screen = test_screen(buf.clone(), &history, KeyMap::defaults());
+        screen.config.ui.tool_verbosity = ToolVerbosity::Full;
+        let mut state = AppState::new("tool-mode");
+        state.layout.tool_verbosity = screen.tool_verbosity();
+        assert_eq!(state.layout.tool_verbosity, ToolVerbosity::Full);
+        let output = || String::from_utf8_lossy(&buf.0.lock().unwrap()).into_owned();
+        screen.sync_tool_display(&state.view());
+        screen.commit_cells(&[ten_line_tool()]);
+        let first = output();
+        assert!(first.contains("+7 lines"), "{first:?}");
+        let _ = update(
+            &mut state,
+            AppMessage::User(UserAction::Submit("/tools compact".into())),
+        );
+        screen.sync_tool_display(&state.view());
+        screen.commit_cells(&[ten_line_tool_with_id(2)]);
+        let second = output();
+        assert!(second.starts_with(&first));
+        assert!(second[first.len()..].contains("seq 1 10"));
+        assert!(!second[first.len()..].contains("+7 lines"));
+        state.layout.preferences.work_panel = true;
+        let frame = |screen: &mut TuiScreen<FoldBuf>, state: &AppState| {
+            let mut view = state.view();
+            view.tool_approvals = ToolApprovals::On;
+            screen.draw(&view);
+            screen
+                .terminal
+                .active_buffer()
+                .content
+                .iter()
+                .map(|c| c.symbol())
+                .collect::<String>()
+        };
+        for (mode, expected, excluded) in [
+            ("quiet", "2 tools succeeded", "seq 1 10"),
+            ("off", "", "seq 1 10"),
+            ("full", "+7 lines", "2 tools succeeded"),
+            ("compact", "seq 1 10", "+7 lines"),
+        ] {
+            let _ = update(
+                &mut state,
+                AppMessage::User(UserAction::Submit(format!("/verbose {mode}"))),
+            );
+            let text = frame(&mut screen, &state);
+            assert!(
+                text.contains(expected) && !text.contains(excluded),
+                "{mode}: {text}"
+            );
+        }
+    }
+
+    #[test]
+    fn verbosity_never_covers_an_interactive_approval() {
+        use talaria_app::app::Screen;
+        use talaria_core::layout::ToolVerbosity;
+        let history = tempfile::tempdir().unwrap();
+        let mut screen = test_screen(Vec::new(), &history, KeyMap::defaults());
+        let mut state = fixture_with_approval();
+        for mode in [
+            ToolVerbosity::Off,
+            ToolVerbosity::Quiet,
+            ToolVerbosity::Compact,
+            ToolVerbosity::Full,
+        ] {
+            state.layout.tool_verbosity = mode;
+            screen.draw(&state.view());
+            let shown = key_sheet_rows(&screen).join("\n");
+            assert!(shown.contains("cargo test"), "{mode:?}: {shown}");
+            assert!(shown.to_lowercase().contains("deny"), "{mode:?}: {shown}");
+        }
+    }
+
+    #[test]
+    fn verbosity_uses_the_current_status_width_and_never_changes_the_audit_view() {
+        use talaria_app::app::{Screen, ToolApprovals};
+        use talaria_core::layout::ToolVerbosity;
+        use talaria_core::session::{ApprovalsOffSource, ToolApprovalOrigin};
+        let history = tempfile::tempdir().unwrap();
+        let mut screen = test_screen(Vec::new(), &history, KeyMap::defaults());
+        let mut state = AppState::new("tool-width");
+        let Cell::Tool(mut tool) = ten_line_tool() else {
+            unreachable!()
+        };
+        tool.approval_origin = Some(ToolApprovalOrigin::ConfirmedApprovalsOff(
+            ApprovalsOffSource::Session,
+        ));
+        let cell = Cell::Tool(tool);
+        let text = |rows: Vec<ratatui::text::Line<'static>>| {
+            rows.iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        for (width, visible) in [(120, true), (24, false), (120, true)] {
+            screen.terminal.resize(width, 24).unwrap();
+            state.layout.tool_verbosity = ToolVerbosity::Compact;
+            let mut view = state.view();
+            view.tool_approvals = ToolApprovals::Off(ApprovalsOffSource::Session);
+            view.approvals = Some(super::ApprovalSegmentText {
+                text: "approvals: off (this session)".into(),
+                tone: super::ApprovalTone::Warning,
+            });
+            screen.sync_tool_display(&view);
+            for tools in [&screen.cells, &screen.in_force.cells] {
+                let lines = text(tools.lines(&cell, width));
+                assert_eq!(
+                    lines.contains("Approvals off"),
+                    !visible,
+                    "{width}: {lines}"
+                );
+            }
+        }
+        let pager =
+            super::transcript_tool_renderer(super::Details::Expanded, 120, false, &screen.theme);
+        let lines = text(pager.lines(&cell, 120));
+        assert!(
+            lines.contains("Approvals off (this session)") && lines.contains("10"),
+            "{lines}"
+        );
     }
 
     #[test]

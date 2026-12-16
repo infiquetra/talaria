@@ -59,9 +59,9 @@ use talaria_core::models::{
 use talaria_core::mutation::{Confirmation, MutationLedger, MutationOutcome, MutationRequest};
 use talaria_core::permissions::permission_rules::{RulesEffect, RulesKey, RulesState, RulesView};
 use talaria_core::permissions::{
-    ApprovalSegmentText, CallFailure as PermissionsFailure, PendingSessionCall, PermissionsCommand,
-    PermissionsEffect, PermissionsInput, PermissionsState, hermes_command_finished,
-    parse_permissions_command,
+    ApprovalMode, ApprovalSegmentText, CallFailure as PermissionsFailure, PendingSessionCall,
+    PermissionsCommand, PermissionsEffect, PermissionsInput, PermissionsState, Reading,
+    hermes_command_finished, parse_permissions_command,
 };
 use talaria_core::profiles::{ProfilesEffect, ProfilesInput, ProfilesState, ProfilesView, RawEdit};
 use talaria_core::providers::{ProvidersEffect, ProvidersInput, ProvidersState, ProvidersView};
@@ -75,9 +75,10 @@ use talaria_core::rewind::{
     text as rewind_text, update as rewind_update,
 };
 use talaria_core::session::{
-    Cell, CellId, ConnectionChoice, Effect, ErrorKind, Event, FailureKey, NoticeKind, PromptKey,
-    PromptKind, PromptState, SessionId, SessionState, TurnState, UsageLimitCard, failure_card,
-    usage_limit_card, usage_limit_model_payload,
+    ApprovalsOffSource, Cell, CellId, ConnectionChoice, Effect, ErrorKind, Event, FailureKey,
+    NoticeKind, PromptKey, PromptKind, PromptState, SessionId, SessionState, TurnState,
+    UsageLimitCard, confirmed_approvals_off, failure_card, usage_limit_card,
+    usage_limit_model_payload,
 };
 use talaria_core::side::{
     NO_SESSION_NOTICE, SHELL_EMPTY_HINT, SIDE_USAGE, Submission, btw_command, carry_over, classify,
@@ -452,6 +453,32 @@ pub enum SessionOperation {
     ChangeProfile(String),
 }
 
+/// Approval posture used when choosing which tool receipts to show in the conversation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ToolApprovals {
+    On,
+    Off(ApprovalsOffSource),
+    Unknown,
+}
+
+impl ToolApprovals {
+    fn from_readings(profile: Reading<ApprovalMode>, session_off: Reading<bool>) -> Self {
+        match (
+            confirmed_approvals_off(profile, session_off),
+            profile,
+            session_off,
+        ) {
+            (Some(source), _, _) => Self::Off(source),
+            (
+                None,
+                Reading::Known(ApprovalMode::Manual | ApprovalMode::Smart),
+                Reading::Known(false),
+            ) => Self::On,
+            _ => Self::Unknown,
+        }
+    }
+}
+
 /// Everything the screen draws from, borrowed for one draw.
 pub struct View<'a> {
     pub operation: Option<&'a SessionOperation>,
@@ -554,6 +581,8 @@ pub struct View<'a> {
     pub checklist_expanded: bool,
     /// The approvals segment, when the permissions state shows one (#237).
     pub approvals: Option<ApprovalSegmentText>,
+    /// Confirmed approval posture for the conversation's tool display.
+    pub tool_approvals: ToolApprovals,
     /// The foreground session's folder and branch, the status line's only copy (#237).
     pub folder: Option<&'a SessionFolder>,
     /// The session picker's state, while the overlay is open.
@@ -732,6 +761,12 @@ pub trait Screen: ComposerDeadline + StatusHost {
     fn reasoning_display(&self) -> talaria_core::layout::ReasoningDisplay {
         talaria_core::layout::ReasoningDisplay::Collapsed
     }
+    /// Startup tool verbosity; `/verbose` changes the view alone.
+    fn tool_verbosity(&self) -> talaria_core::layout::ToolVerbosity {
+        talaria_core::layout::ToolVerbosity::default()
+    }
+    /// Refresh the tool display settings before a scrollback commit that may precede a draw.
+    fn sync_tool_display(&mut self, _view: &View<'_>) {}
     /// Identify the source before ordered commit effects reach the screen. The
     /// counter locates the uncommitted tail; callback order locates local output.
     fn sync_workspace_transcript(&mut self, _source_epoch: u64, _committed_cells: usize) {}
@@ -1909,6 +1944,12 @@ impl AppState {
                 .permissions
                 .as_ref()
                 .and_then(PermissionsState::segment),
+            tool_approvals: self
+                .permissions
+                .as_ref()
+                .map_or(ToolApprovals::Unknown, |p| {
+                    ToolApprovals::from_readings(*p.profile(), *p.session_off())
+                }),
             folder: opened.map(|_| &self.folder),
             automation: &self.automation,
             automation_now_ms: wall_clock_ms(),
@@ -6942,11 +6983,85 @@ fn local_line(text: &str) -> Option<Result<(LocalAction, String), String>> {
                 LocalAction::Btw | LocalAction::Queue | LocalAction::Steer
             )
         })
-        // Talaria's `/help` follows the slash grammar, where `//help` is prose.
+        // These commands follow the slash grammar, where a second slash escapes the command.
         .filter(|command| {
-            command.action != LocalAction::Help || parse_slash_line(trimmed).is_some()
+            !matches!(command.action, LocalAction::Help | LocalAction::Verbose)
+                || parse_slash_line(trimmed).is_some()
         })
         .map(|_| local::parse(trimmed))
+}
+
+#[cfg(test)]
+mod tool_verbosity_command_tests {
+    use super::*;
+    use talaria_core::layout::ToolVerbosity;
+
+    #[test]
+    fn tool_verbosity_commands_emit_one_talaria_notice_and_redraw() {
+        let mut state = AppState::new("verbosity");
+        for (input, mode, expected) in [
+            ("/verbose off", "off", ToolVerbosity::Off),
+            ("/tools", "full", ToolVerbosity::Full),
+            ("/verbose", "compact", ToolVerbosity::Compact),
+            ("/tools", "quiet", ToolVerbosity::Quiet),
+            ("/verbose", "off", ToolVerbosity::Off),
+        ] {
+            let effects = user_action(&mut state, UserAction::Submit(input.into()));
+            assert_eq!(state.view().layout.tool_verbosity, expected);
+            assert!(
+                matches!(
+                    effects.as_slice(),
+                    [AppEffect::CommitLines(lines), AppEffect::Redraw]
+                        if lines.len() == 1
+                            && lines[0].contains(&format!("Talaria tool display: {mode}"))
+                            && lines[0].contains("scrollback")
+                ),
+                "{input}: {effects:?}"
+            );
+        }
+        let effects = user_action(&mut state, UserAction::Submit("/tools off extra".into()));
+        assert!(matches!(
+            effects.as_slice(),
+            [AppEffect::CommitLines(lines)]
+                if lines == &["· Usage: /verbose [full|compact|quiet|off]"]
+        ));
+        assert_eq!(state.view().layout.tool_verbosity, ToolVerbosity::Off);
+        assert!(local_line("//verbose off").is_none());
+        assert!(local_line("//tools off").is_none());
+    }
+
+    #[test]
+    fn tool_verbosity_receives_typed_approval_posture() {
+        use ApprovalMode::{Manual, Off, Smart};
+        use Reading::{Known, NotRead, Pending};
+        assert_eq!(
+            AppState::new("verbosity").view().tool_approvals,
+            ToolApprovals::Unknown
+        );
+        for (profile, session_off, expected) in [
+            (Known(Manual), Known(false), ToolApprovals::On),
+            (Known(Smart), Known(false), ToolApprovals::On),
+            (Known(Manual), Pending, ToolApprovals::Unknown),
+            (NotRead, Known(false), ToolApprovals::Unknown),
+            (
+                NotRead,
+                Known(true),
+                ToolApprovals::Off(ApprovalsOffSource::Session),
+            ),
+            (
+                Known(Off),
+                Pending,
+                ToolApprovals::Off(ApprovalsOffSource::Profile),
+            ),
+            (
+                Known(Off),
+                Known(true),
+                ToolApprovals::Off(ApprovalsOffSource::ProfileAndSession),
+            ),
+        ] {
+            assert_eq!(ToolApprovals::from_readings(profile, session_off), expected);
+        }
+    }
 }
 
 /// The effect a local command asks for.
@@ -8294,6 +8409,29 @@ fn local_effect(
                         ReasoningDisplay::Full => THINKING_FULL_NOTICE,
                         ReasoningDisplay::Collapsed => THINKING_COLLAPSED_NOTICE,
                     }),
+                    AppEffect::Redraw,
+                ]
+            }
+            Err(notice) => vec![notice_lines(&notice)],
+        };
+    }
+    if action == LocalAction::Verbose {
+        use talaria_core::layout::{ToolVerbosity, parse_verbose_args};
+        return match parse_verbose_args(&argument, state.layout.tool_verbosity) {
+            Ok(verbosity) => {
+                state.layout.tool_verbosity = verbosity;
+                let display = match verbosity {
+                    ToolVerbosity::Full => "full (tool output previews)",
+                    ToolVerbosity::Compact => "compact (successful shell and code headers)",
+                    ToolVerbosity::Quiet => "quiet (counts for routine successes)",
+                    ToolVerbosity::Off => {
+                        "off (hide routine successes when approvals are confirmed on)"
+                    }
+                };
+                vec![
+                    notice_lines(&format!(
+                        "Talaria tool display: {display}. Existing native scrollback keeps its display."
+                    )),
                     AppEffect::Redraw,
                 ]
             }
@@ -20769,6 +20907,7 @@ fn apply<S: Screen>(
                         .delegation_cards
                         .drawn(&opened.state, &cells[range.start.min(end)..end]);
                     let ready = ready.as_ref();
+                    screen.sync_tool_display(&state.view());
                     // The notice remains in history and has already been recorded. Draw its
                     // explanation once, in the card, preserving adjacent partial replies.
                     if let Some(id) = opened.state.failure_notice_id()
@@ -24101,6 +24240,7 @@ async fn run_inner<S: Screen>(
         state.pane_size.1,
     );
     state.layout.reasoning = screen.reasoning_display();
+    state.layout.tool_verbosity = screen.tool_verbosity();
     state.layout.mouse = screen.mouse_navigation();
     sync_models(&mut state, screen);
     sync_picker(&state, screen);

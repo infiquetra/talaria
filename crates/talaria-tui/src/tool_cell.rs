@@ -11,10 +11,13 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use serde_json::{Map, Value};
 use talaria_core::diff::{DiffModel, DiffStats, RowKind};
-use talaria_core::session::tool_view::{ExploredView, read_runs, tool_receipt};
+use talaria_core::layout::ToolVerbosity;
+use talaria_core::session::tool_view::{
+    ExploredView, ToolTrace, inline_receipt, read_runs, tool_trace,
+};
 use talaria_core::session::{
-    AskedQuestion, Cell, CellId, OutcomeView, ToolCell, ToolStatus, ToolView, shorten_middle,
-    tool_view,
+    ApprovalsOffSource, AskedQuestion, Cell, CellId, OutcomeView, ToolCell, ToolStatus, ToolView,
+    shorten_middle, tool_view,
 };
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
@@ -30,6 +33,40 @@ pub enum Detail {
     Compact,
     /// Arguments, output and the whole diff.
     Full,
+}
+
+/// Whether a successful call can share an approval warning with the status row.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ApprovalDisplay {
+    #[default]
+    Unknown,
+    On,
+    /// Approvals are off, but the row cannot replace a session receipt.
+    Bypassed,
+    /// Session bypass is confirmed and its complete warning fits in the status row.
+    SessionVisible,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Display {
+    verbosity: ToolVerbosity,
+    approvals: ApprovalDisplay,
+}
+
+impl Display {
+    const PREVIEW: Self = Self {
+        verbosity: ToolVerbosity::Full,
+        approvals: ApprovalDisplay::Unknown,
+    };
+}
+
+/// A count belongs to the first cell of a contiguous run. Later cells contribute
+/// no rows, but all remain in the transcript.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ToolSummary {
+    Hidden,
+    Count(usize),
+    WithSessionWarning,
 }
 
 /// Named colours for a tool cell.
@@ -1084,6 +1121,7 @@ fn compact_body(
     view: &ToolView,
     options: &ToolRenderOptions,
     ctx: &Ctx<'_>,
+    verbosity: ToolVerbosity,
 ) -> Vec<Line<'static>> {
     let mut out = Vec::new();
     if let Some(provenance) = &view.provenance {
@@ -1100,6 +1138,9 @@ fn compact_body(
     let shell = is_shell(cell);
     match &view.outcome {
         OutcomeView::Running => {}
+        // The inline receipt has already checked the result for failures,
+        // including completions that carried no error flag.
+        OutcomeView::Succeeded { .. } if shell && verbosity != ToolVerbosity::Full => {}
         OutcomeView::Succeeded { .. } | OutcomeView::Unfinished | OutcomeView::Unknown => {
             if view.diff.is_some() {
                 push_diff(&mut out, view, options, ctx, true);
@@ -1372,7 +1413,7 @@ fn full_lines(
 /// Rows for one tool cell. Issue 221.
 #[must_use]
 pub fn tool_lines(cell: &ToolCell, options: &ToolRenderOptions) -> Vec<Line<'static>> {
-    tool_lines_with_layout(cell, options, false, None, None)
+    tool_lines_with_layout(cell, options, false, None, None, Display::PREVIEW)
 }
 
 fn tool_lines_with_layout(
@@ -1381,11 +1422,16 @@ fn tool_lines_with_layout(
     conversation: bool,
     home: Option<&Path>,
     waiting: Option<Style>,
+    display: Display,
 ) -> Vec<Line<'static>> {
     let indent = usize::from(conversation && options.width >= 12);
     let width = usize::from(options.width).saturating_sub(indent).max(1);
     let view = match options.detail {
-        Detail::Compact => tool_receipt(cell, home),
+        Detail::Compact => inline_receipt(
+            cell,
+            home,
+            display.approvals == ApprovalDisplay::SessionVisible,
+        ),
         Detail::Full => tool_view(cell),
     };
     let stats = view.diff.as_ref().map(DiffModel::stats);
@@ -1411,7 +1457,7 @@ fn tool_lines_with_layout(
             let spans =
                 header(&view, &ctx, options.elapsed, Some(width)).fit(width, ctx.shell_operator);
             let mut lines = vec![Line::from(spans)];
-            lines.extend(compact_body(cell, &view, options, &ctx));
+            lines.extend(compact_body(cell, &view, options, &ctx, display.verbosity));
             lines
         }
         Detail::Full => full_lines(cell, &view, options, &ctx),
@@ -1431,6 +1477,7 @@ fn tool_lines_with_layout(
 /// The application's cell renderer, with tool cells drawn by this unit.
 pub struct ToolCellLines {
     inner: Box<dyn CellLines>,
+    display: Display,
     options: ToolRenderOptions,
     home: Option<PathBuf>,
     elapsed: HashMap<CellId, Duration>,
@@ -1453,6 +1500,7 @@ impl ToolCellLines {
     pub fn new(inner: Box<dyn CellLines>, options: ToolRenderOptions) -> Self {
         Self {
             inner,
+            display: Display::PREVIEW,
             options,
             home: None,
             elapsed: HashMap::new(),
@@ -1488,6 +1536,126 @@ impl ToolCellLines {
     pub fn set_expand_hint(&mut self, hint: Option<String>) {
         self.options.expand_hint = hint;
     }
+
+    /// Returns whether cached conversation rows need to be drawn again.
+    pub fn set_display(&mut self, verbosity: ToolVerbosity, approvals: ApprovalDisplay) -> bool {
+        let display = Display {
+            verbosity,
+            approvals,
+        };
+        let changed = self.display != display;
+        self.display = display;
+        changed
+    }
+
+    #[must_use]
+    pub fn summarizes(&self) -> bool {
+        self.options.detail == Detail::Compact
+            && matches!(
+                self.display.verbosity,
+                ToolVerbosity::Quiet | ToolVerbosity::Off
+            )
+    }
+
+    fn summary(&self, trace: ToolTrace) -> Option<ToolSummary> {
+        match trace {
+            ToolTrace::Protected => None,
+            ToolTrace::Session => match self.display.approvals {
+                ApprovalDisplay::SessionVisible => Some(ToolSummary::Count(1)),
+                ApprovalDisplay::Bypassed => Some(ToolSummary::WithSessionWarning),
+                _ => None,
+            },
+            ToolTrace::Routine
+                if self.display.verbosity == ToolVerbosity::Off
+                    && self.display.approvals == ApprovalDisplay::On =>
+            {
+                Some(ToolSummary::Hidden)
+            }
+            ToolTrace::Routine => Some(ToolSummary::Count(1)),
+        }
+    }
+
+    /// Group by position, since identifiers can recur after a workspace session switch.
+    #[must_use]
+    pub fn summaries(
+        &self,
+        traces: impl IntoIterator<Item = ToolTrace>,
+    ) -> Vec<Option<ToolSummary>> {
+        let mut rows: Vec<Option<ToolSummary>> = Vec::new();
+        let mut lead: Option<usize> = None;
+        for trace in traces {
+            let mut row = self.summary(trace);
+            if let Some(ToolSummary::Count(_)) = row {
+                if let Some(index) = lead
+                    && let Some(ToolSummary::Count(count)) = &mut rows[index]
+                {
+                    *count += 1;
+                    row = Some(ToolSummary::Hidden);
+                } else {
+                    lead = Some(rows.len());
+                }
+            } else {
+                lead = None;
+            }
+            rows.push(row);
+        }
+        rows
+    }
+
+    #[must_use]
+    pub fn summary_lines(&self, summary: ToolSummary, width: u16) -> Vec<Line<'static>> {
+        let count = match summary {
+            ToolSummary::Hidden => return Vec::new(),
+            ToolSummary::Count(count) => count,
+            ToolSummary::WithSessionWarning => 1,
+        };
+        let bypass = matches!(
+            self.display.approvals,
+            ApprovalDisplay::SessionVisible | ApprovalDisplay::Bypassed
+        );
+        let noun = if count == 1 { "tool" } else { "tools" };
+        let result = if bypass { "auto-approved" } else { "succeeded" };
+        let hint = self
+            .options
+            .expand_hint
+            .as_deref()
+            .map_or(String::new(), |hint| format!(" · {}", sanitize(hint)));
+        let full = format!(" {count} {noun} {result}{hint}");
+        let text = if fits(&full, usize::from(width)) {
+            full
+        } else {
+            let hint = hint.strip_suffix(" to view").unwrap_or(&hint);
+            let short = format!("{count} {result}{hint}");
+            if fits(&short, usize::from(width)) {
+                short
+            } else {
+                let key = hint.trim_start_matches(" · ");
+                let tight = format!("{count} {result} {key}");
+                if fits(&tight, usize::from(width)) {
+                    tight
+                } else if bypass {
+                    format!("{count} auto {key}")
+                } else {
+                    format!("{count} ok {key}")
+                }
+            }
+        };
+        let theme = &self.options.theme;
+        let style = if bypass { theme.provenance } else { theme.meta };
+        let mut lines = vec![fixed(&text, style, usize::from(width))];
+        if summary == ToolSummary::WithSessionWarning {
+            let source = ApprovalsOffSource::Session.provenance_line();
+            lines.extend(
+                word_wrapped(source, width.max(1))
+                    .into_iter()
+                    .map(|row| Line::styled(row, theme.provenance)),
+            );
+        }
+        if !self.options.color {
+            lines.iter_mut().for_each(plain_line);
+        }
+        lines
+    }
 }
 
 impl CellLines for ToolCellLines {
@@ -1495,6 +1663,11 @@ impl CellLines for ToolCellLines {
         let Cell::Tool(tool) = cell else {
             return self.inner.lines(cell, width);
         };
+        if self.summarizes()
+            && let Some(summary) = self.summary(tool_trace(tool))
+        {
+            return self.summary_lines(summary, width);
+        }
         let options = ToolRenderOptions {
             width,
             theme: self.options.theme.clone(),
@@ -1513,6 +1686,7 @@ impl CellLines for ToolCellLines {
             self.conversation,
             self.home.as_deref(),
             waiting,
+            self.display,
         )
     }
 }
@@ -1814,6 +1988,7 @@ fn explored_counts(
 pub struct FoldPlan<'a> {
     leads: HashMap<CellId, (Vec<&'a ToolCell>, bool)>,
     folded: std::collections::HashSet<CellId>,
+    summaries: HashMap<CellId, ToolSummary>,
 }
 
 impl<'a> FoldPlan<'a> {
@@ -1821,6 +1996,34 @@ impl<'a> FoldPlan<'a> {
     #[must_use]
     pub fn none() -> Self {
         Self::default()
+    }
+
+    /// A prompt, failure or other protected receipt always ends a count.
+    #[must_use]
+    pub fn for_display(
+        cells: &'a [Cell],
+        open: impl IntoIterator<Item = std::ops::Range<usize>>,
+        fold: bool,
+        tools: &ToolCellLines,
+    ) -> Self {
+        if !tools.summarizes() {
+            return if fold {
+                Self::of(cells, open)
+            } else {
+                Self::none()
+            };
+        }
+        let rows = tools.summaries(cells.iter().map(|cell| match cell {
+            Cell::Tool(tool) => tool_trace(tool),
+            _ => ToolTrace::Protected,
+        }));
+        let mut plan = Self::none();
+        for (cell, row) in cells.iter().zip(rows) {
+            if let (Cell::Tool(tool), Some(summary)) = (cell, row) {
+                plan.summaries.insert(tool.id, summary);
+            }
+        }
+        plan
     }
 
     /// The finished runs among `cells`, and `open`, the ranges of `cells` that still wait, such
@@ -1872,7 +2075,7 @@ impl<'a> FoldPlan<'a> {
     /// Whether the plan folds no call.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.leads.is_empty()
+        self.leads.is_empty() && self.summaries.is_empty()
     }
 
     /// The rows the plan gives a cell: the receipt on a run's first call, nothing on its other
@@ -1887,6 +2090,9 @@ impl<'a> FoldPlan<'a> {
         let Cell::Tool(tool) = cell else {
             return None;
         };
+        if let Some(&summary) = self.summaries.get(&tool.id) {
+            return Some(tools.summary_lines(summary, width));
+        }
         if let Some((calls, open)) = self.leads.get(&tool.id) {
             return Some(tools.explored_lines(calls, width, *open));
         }
