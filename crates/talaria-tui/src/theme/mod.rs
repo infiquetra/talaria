@@ -21,12 +21,25 @@ pub fn resolve_with_theme_file(
     file: Option<&talaria_app::theme_file::ThemeFile>,
 ) -> ThemeFileResolution {
     use talaria_app::theme_file::{Base, ThemeFile};
-    // When the terminal does not report its background, keep its native palette.
-    // Explicit light/dark preferences and a successful probe can use tonal surfaces.
+    let skin = inputs.skin.filter(|_| {
+        inputs.follow_hermes_skin
+            && file.is_none_or(|file| file.follow_hermes_skin)
+            && matches!(inputs.depth.0, ColorDepth::TrueColor | ColorDepth::Ansi256)
+    });
+    let mut polarity = inputs.polarity;
+    if polarity.1 == PolaritySource::Default
+        && let Some(skin) = skin
+    {
+        polarity.0 = skin_polarity(skin, polarity.0);
+    }
+    let inputs = ThemeInputs {
+        polarity,
+        ..*inputs
+    };
     let automatic = ThemeFile {
         name: None,
-        extends: match inputs.polarity {
-            (_, PolaritySource::Default) => Base::Terminal,
+        extends: match polarity {
+            (_, PolaritySource::Default) if skin.is_none() => Base::Terminal,
             (Polarity::Dark, _) => Base::Dark,
             (Polarity::Light, _) => Base::Light,
         },
@@ -37,7 +50,7 @@ pub fn resolve_with_theme_file(
         chrome: Default::default(),
     };
     let selected = file.unwrap_or(&automatic);
-    let mut resolved = file::resolve_with_theme_file(inputs, selected, file.is_some());
+    let mut resolved = file::resolve_with_theme_file(&inputs, selected, file.is_some(), skin);
     resolved.theme.status = resolved.theme.status.with_border(selected.chrome.border);
     resolved.theme.views = surfaces::ViewStyles::new(
         resolved.elements.clone(),
@@ -46,6 +59,23 @@ pub fn resolve_with_theme_file(
         selected.chrome.section_divider,
     );
     resolved
+}
+
+/// Without a terminal hint, prefer the skin's canvas. Dark text alone suggests a light canvas.
+fn skin_polarity(skin: &Skin, fallback: Polarity) -> Polarity {
+    let color = |slot| roles::skin_color(skin, fallback, slot);
+    if let Some(canvas) = color("background").or_else(|| color("surface")) {
+        return if luma709(canvas) >= 0.6 {
+            Polarity::Light
+        } else {
+            Polarity::Dark
+        };
+    }
+    match color("foreground").map(relative_luminance) {
+        Some(luma) if luma <= 0.2 => Polarity::Light,
+        Some(luma) if luma >= 0.45 => Polarity::Dark,
+        _ => fallback,
+    }
 }
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -141,6 +171,10 @@ const DARK_REFERENCE: Rgb = Rgb(0x10, 0x10, 0x14);
 /// contrast floor against the real or assumed background. Only foreground colours are set:
 /// Talaria never paints a background, so body text keeps the terminal's own colour.
 pub fn resolve(inputs: &ThemeInputs<'_>) -> Theme {
+    resolve_roles(inputs, &[])
+}
+
+fn resolve_roles(inputs: &ThemeInputs<'_>, palette_slots: &[&str]) -> Theme {
     let (depth, _) = inputs.depth;
     let not_applied = inputs.skin.and(if depth == ColorDepth::None {
         Some(NotAppliedReason::ColoursOff)
@@ -194,7 +228,13 @@ pub fn resolve(inputs: &ThemeInputs<'_>) -> Theme {
             .iter()
             .map(|(key, value)| (key.as_str(), value.as_str())),
     );
-    report.ignored = ignored_keys(&effective, overlay, overlay_map, inputs.skipped);
+    report.ignored = ignored_keys(
+        &effective,
+        overlay,
+        overlay_map,
+        inputs.skipped,
+        palette_slots,
+    );
 
     let reference = match inputs.polarity.1 {
         PolaritySource::TerminalBackground(background) => background,
@@ -318,10 +358,16 @@ fn ignored_keys(
     overlay: &talaria_core::appearance::ColorMap,
     overlay_map: SkinMap,
     skipped: &[SkippedValue],
+    palette_slots: &[&str],
 ) -> Vec<String> {
     let chained: BTreeSet<&str> = CHAINS
         .iter()
         .flat_map(|entry| entry.keys.iter().copied())
+        .chain(
+            palette_slots
+                .iter()
+                .flat_map(|slot| roles::palette_keys(slot).iter().copied()),
+        )
         .collect();
     let mut ignored: BTreeSet<String> = BTreeSet::new();
     for key in &chained {

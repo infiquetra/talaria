@@ -845,22 +845,30 @@ pub fn bound_styles(theme: &Theme) -> Vec<(&'static str, Style)> {
 pub(super) fn apply(
     theme: &mut Theme,
     elements: &BTreeMap<String, Style>,
-    sources: &BTreeMap<String, BTreeMap<String, String>>,
+    file_sources: Option<&BTreeMap<String, BTreeMap<String, String>>>,
 ) {
     let mut status = TONES.map(|(tone, _)| theme.status.style(tone));
     for &(field, token) in SURFACE_BINDINGS {
+        // Automatic mode already resolved the skin-specific roles. The remaining tool
+        // text bypasses ViewStyles and needs its catalogue foreground in ToolTheme.
+        if file_sources.is_none() && !matches!(field, "tool.title" | "tool.subject" | "tool.output")
+        {
+            continue;
+        }
         let Some(&style) = elements.get(token) else {
             continue;
         };
         // Inline cells never own the terminal background, including retained scrollback.
         let mut style = Style { bg: None, ..style };
         if !style.add_modifier.contains(Modifier::UNDERLINED)
-            && sources
-                .get(token)
-                .and_then(|fields| fields.get("underline_color"))
-                .is_some_and(|source| source == "skin")
+            && file_sources.is_none_or(|sources| {
+                sources
+                    .get(token)
+                    .and_then(|fields| fields.get("underline_color"))
+                    .is_some_and(|source| source == "skin")
+            })
         {
-            // An untouched skin foreground need not introduce a dormant underline emission.
+            // An inherited foreground need not introduce a dormant underline emission.
             // The complete catalogue keeps its effective-foreground fallback independently.
             style.underline_color = read(theme, field).and_then(|legacy| legacy.underline_color);
         }

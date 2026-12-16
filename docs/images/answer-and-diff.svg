@@ -5,16 +5,16 @@
 <text x="90" y="22" textLength="783" lengthAdjust="spacingAndGlyphs" fill="#808285">In notes.txt change the word beta to gamma. Use your file editing tool, then reply with</text>
 <text x="90" y="40" textLength="198" lengthAdjust="spacingAndGlyphs" fill="#808285">the single word: done.</text>
 <text x="18" y="58" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#00cd00">✓</text>
-<text x="36" y="58" textLength="72" lengthAdjust="spacingAndGlyphs" fill="#e6edf3" font-weight="bold">Explored</text>
+<text x="36" y="58" textLength="72" lengthAdjust="spacingAndGlyphs" fill="#aaccff" font-weight="bold">Explored</text>
 <text x="117" y="58" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#797f85">·</text>
-<text x="135" y="58" textLength="54" lengthAdjust="spacingAndGlyphs" fill="#e6edf3" font-weight="bold">Search</text>
-<text x="198" y="58" textLength="99" lengthAdjust="spacingAndGlyphs" fill="#e6edf3">&quot;notes.txt&quot;</text>
+<text x="135" y="58" textLength="54" lengthAdjust="spacingAndGlyphs" fill="#aaccff" font-weight="bold">Search</text>
+<text x="198" y="58" textLength="99" lengthAdjust="spacingAndGlyphs" fill="#f4f4f4">&quot;notes.txt&quot;</text>
 <text x="306" y="58" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#797f85">·</text>
-<text x="324" y="58" textLength="36" lengthAdjust="spacingAndGlyphs" fill="#e6edf3" font-weight="bold">Read</text>
-<text x="369" y="58" textLength="81" lengthAdjust="spacingAndGlyphs" fill="#e6edf3">notes.txt</text>
+<text x="324" y="58" textLength="36" lengthAdjust="spacingAndGlyphs" fill="#aaccff" font-weight="bold">Read</text>
+<text x="369" y="58" textLength="81" lengthAdjust="spacingAndGlyphs" fill="#f4f4f4">notes.txt</text>
 <text x="18" y="76" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#00cd00">✓</text>
-<text x="36" y="76" textLength="36" lengthAdjust="spacingAndGlyphs" fill="#e6edf3" font-weight="bold">Edit</text>
-<text x="81" y="76" textLength="135" lengthAdjust="spacingAndGlyphs" fill="#e6edf3">&lt;tmp&gt;/notes.txt</text>
+<text x="36" y="76" textLength="36" lengthAdjust="spacingAndGlyphs" fill="#aaccff" font-weight="bold">Edit</text>
+<text x="81" y="76" textLength="135" lengthAdjust="spacingAndGlyphs" fill="#f4f4f4">&lt;tmp&gt;/notes.txt</text>
 <text x="234" y="76" textLength="108" lengthAdjust="spacingAndGlyphs" fill="#797f85">+1 -1 · 0.0s</text>
 <text x="54" y="94" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#797f85">1</text>
 <text x="90" y="94" textLength="45" lengthAdjust="spacingAndGlyphs" fill="#e6edf3">alpha</text>

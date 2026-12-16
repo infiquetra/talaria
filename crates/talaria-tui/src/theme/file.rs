@@ -1,6 +1,8 @@
-//! Resolve a selected theme file without changing the compatibility resolver.
+//! Resolve the automatic appearance and selected theme files against the same palette.
 
-use super::{ColorDepth, Polarity, Theme, ThemeInputs, color, contrast, surfaces};
+use super::{
+    ColorDepth, Polarity, Rgb, Skin, Theme, ThemeInputs, color, contrast, roles, surfaces,
+};
 use ratatui::style::{Color, Modifier, Style};
 use std::collections::BTreeMap;
 pub use talaria_app::theme_file::BorderPreset;
@@ -78,46 +80,64 @@ pub fn resolve_with_theme_file(
     inputs: &ThemeInputs<'_>,
     file: &ThemeFile,
     report_file: bool,
+    skin: Option<&Skin>,
 ) -> ThemeFileResolution {
-    let skin_participates = inputs.skin.is_some()
-        && inputs.follow_hermes_skin
-        && file.follow_hermes_skin
-        && matches!(inputs.depth.0, ColorDepth::TrueColor | ColorDepth::Ansi256);
-    let mut theme = super::resolve(inputs);
+    let mut theme = super::resolve_roles(inputs, if skin.is_some() { &PALETTE_SLOTS } else { &[] });
     if !file.follow_hermes_skin && inputs.skin.is_some() && theme.report.not_applied.is_none() {
         theme.report.not_applied = Some(super::NotAppliedReason::FollowOff);
     }
-    let legacy = surfaces::bound_styles(&theme);
-    let palette = palette(file, inputs.polarity.0);
+    let polarity = inputs.polarity.0;
+    let base = match (file.extends, skin, polarity) {
+        (Base::Terminal, Some(_), Polarity::Dark) => Base::Dark,
+        (Base::Terminal, Some(_), Polarity::Light) => Base::Light,
+        (base, _, _) => base,
+    };
+    let mut palette = palette(base, polarity);
+    let mut skin_slots = Vec::new();
+    if let Some(skin) = skin {
+        for slot in PALETTE_SLOTS {
+            if let Some(Rgb(r, g, b)) = roles::skin_color(skin, polarity, slot) {
+                palette.insert(slot.into(), Color::Rgb(r, g, b));
+                skin_slots.push(slot);
+            }
+        }
+    }
+    for (slot, value) in &file.palette {
+        // File validation forbids references in the palette itself.
+        palette.insert(slot.clone(), value_color(value, &BTreeMap::new()));
+    }
     let canvases = [palette["background"], palette["surface"]];
     let mut report = ThemeFileReport {
         file: file.name.clone().unwrap_or_default(),
         source: None,
         base: file.extends.as_str().into(),
-        skin_participates,
+        skin_participates: skin.is_some(),
         sources: BTreeMap::new(),
         warnings: Vec::new(),
         unknown_contrast: Vec::new(),
     };
     let mut elements = BTreeMap::new();
     for entry in catalogue() {
-        let (mut style, mut sources) = element_base(entry, file, &palette, report_file);
-        if skin_participates && !file.palette.contains_key(role_slot(entry.role)) {
+        let (mut style, mut sources) =
+            element_base(entry, file, &palette, &skin_slots, report_file);
+        let inherited_skin = skin.filter(|_| !file.palette.contains_key(role_slot(entry.role)));
+        if let Some(skin) = inherited_skin {
             let foreground = surfaces::SURFACE_BINDINGS
                 .iter()
                 .find(|(_, token)| *token == entry.token)
-                .filter(|(field, _)| skin_field_present(inputs, field))
-                .and_then(|(field, _)| legacy.iter().find(|(name, _)| name == field))
-                .and_then(|(_, style)| style.fg);
-            if let Some(foreground) = foreground {
+                .and_then(|(field, _)| skin_role(field))
+                .and_then(|role| roles::skin_color(skin, polarity, role));
+            if let Some(Rgb(r, g, b)) = foreground {
                 // The existing bridge explicitly clears dim when it supplies a foreground.
-                style = style.fg(foreground).remove_modifier(Modifier::DIM);
+                style = style.fg(Color::Rgb(r, g, b)).remove_modifier(Modifier::DIM);
                 if report_file {
                     sources.insert("fg".into(), "skin".into());
                 }
             }
         }
-        if let Some(fields) = file.roles.get(entry.role) {
+        let role = file.roles.get(entry.role);
+        let element = file.elements.get(entry.token);
+        if let Some(fields) = role {
             patch(
                 &mut style,
                 &mut sources,
@@ -126,7 +146,7 @@ pub fn resolve_with_theme_file(
                 &palette,
             );
         }
-        if let Some(fields) = file.elements.get(entry.token) {
+        if let Some(fields) = element {
             patch(
                 &mut style,
                 &mut sources,
@@ -141,21 +161,10 @@ pub fn resolve_with_theme_file(
                 ));
             }
         }
-        let authored_underline = file
-            .roles
-            .get(entry.role)
-            .is_some_and(|fields| fields.underline_color.is_some())
-            || file
-                .elements
-                .get(entry.token)
-                .is_some_and(|fields| fields.underline_color.is_some());
-        if !authored_underline {
-            style.underline_color = style.fg;
-            if report_file {
-                let source = sources.get("fg").cloned().unwrap_or_else(|| "base".into());
-                sources.insert("underline_color".into(), source);
-            }
-        }
+        let mut overrides = role.into_iter().chain(element);
+        let authored_underline = overrides
+            .clone()
+            .any(|fields| fields.underline_color.is_some());
         constrain(
             &mut style,
             &mut sources,
@@ -163,6 +172,16 @@ pub fn resolve_with_theme_file(
             entry.role,
             canvases,
         );
+        if inherited_skin.is_some() && !overrides.any(|fields| fields.fg.is_some()) {
+            lift_skin_ink(&mut style, entry.role, inputs.depth.0);
+        }
+        if !authored_underline {
+            style.underline_color = style.fg;
+            if report_file {
+                let source = sources.get("fg").cloned().unwrap_or_else(|| "base".into());
+                sources.insert("underline_color".into(), source);
+            }
+        }
         elements.insert(entry.token.into(), style);
         if report_file {
             report.sources.insert(entry.token.into(), sources);
@@ -174,7 +193,14 @@ pub fn resolve_with_theme_file(
     }
     if report_file {
         contrast::diagnose(&elements, inputs, &mut report);
-        surfaces::apply(&mut theme, &elements, &report.sources);
+    }
+    let tonal = base != Base::Terminal && theme.color;
+    if report_file || tonal {
+        surfaces::apply(
+            &mut theme,
+            &elements,
+            report_file.then_some(&report.sources),
+        );
         let inline_override = |token| {
             file.elements.contains_key(token).then(|| Style {
                 bg: None,
@@ -182,7 +208,8 @@ pub fn resolve_with_theme_file(
             })
         };
         theme.status.model = inline_override("status.model");
-        theme.tool.shell_operator = inline_override("tool.shell.operator");
+        theme.tool.shell_operator =
+            inline_override("tool.shell.operator").or(tonal.then_some(theme.tool.subject));
     }
     ThemeFileResolution {
         theme,
@@ -192,8 +219,8 @@ pub fn resolve_with_theme_file(
     }
 }
 
-fn palette(file: &ThemeFile, polarity: Polarity) -> BTreeMap<String, Color> {
-    let values = match file.extends {
+fn palette(base: Base, polarity: Polarity) -> BTreeMap<String, Color> {
+    let values = match base {
         Base::Dark => [
             0x101014, 0x202024, 0xf4f4f4, 0xc4c4c4, 0xa8a8a8, 0xa0a0a0, 0xaaccff, 0x80dcff,
             0xa0e0a0, 0xffe080, 0xffa0a0, 0xffe080,
@@ -219,24 +246,19 @@ fn palette(file: &ThemeFile, polarity: Polarity) -> BTreeMap<String, Color> {
             Reset, Reset, Reset, Black, Black, DarkGray, Blue, Magenta, Green, Red, Red, Blue,
         ],
     };
-    let mut palette: BTreeMap<String, Color> = PALETTE_SLOTS
+    PALETTE_SLOTS
         .iter()
         .enumerate()
         .map(|(index, slot)| {
             let value = values[index];
-            let color = if file.extends == Base::Terminal {
+            let color = if base == Base::Terminal {
                 terminal[index]
             } else {
                 Color::Rgb((value >> 16) as u8, (value >> 8) as u8, value as u8)
             };
             ((*slot).into(), color)
         })
-        .collect();
-    for (slot, value) in &file.palette {
-        // File validation forbids references in the palette itself.
-        palette.insert(slot.clone(), value_color(value, &BTreeMap::new()));
-    }
-    palette
+        .collect()
 }
 
 fn role_slot(role: &str) -> &str {
@@ -247,9 +269,49 @@ fn role_slot(role: &str) -> &str {
     }
 }
 
-fn palette_source(file: &ThemeFile, slot: &str) -> String {
+/// Check the actual pair, including selection ink on its accent fill. Leave authored
+/// foregrounds to the file layers, which are diagnosed without rewriting their colours.
+fn lift_skin_ink(style: &mut Style, role: &str, depth: ColorDepth) {
+    let (Some(ink), Some(fill)) = (
+        contrast::measurable(style.fg),
+        contrast::measurable(style.bg),
+    ) else {
+        return;
+    };
+    let floor = if role == "border" { 3.0 } else { 4.5 };
+    if color::contrast_ratio(ink, fill) >= floor {
+        return;
+    }
+    let mut lifted = color::ensure_contrast(ink, fill, floor);
+    // On a midtone even white can fall short. Black then has the higher contrast.
+    if color::contrast_ratio(lifted, fill) < floor {
+        lifted = Rgb(0, 0, 0);
+    }
+    style.fg = color::depth_color(lifted, depth);
+    if let Some(Color::Indexed(nearest)) = style.fg
+        && color::contrast_ratio(color::indexed_rgb(nearest), fill) < floor
+    {
+        // Rounding each channel can lose the contrast just gained. Choose the
+        // nearest readable swatch, excluding the terminal's configurable bank.
+        let distance = |index: &u8| {
+            let Rgb(r, g, b) = color::indexed_rgb(*index);
+            let square = |a: u8, b: u8| u32::from(a.abs_diff(b)).pow(2);
+            square(r, lifted.0) + square(g, lifted.1) + square(b, lifted.2)
+        };
+        if let Some(index) = (16..=255)
+            .filter(|&index| color::contrast_ratio(color::indexed_rgb(index), fill) >= floor)
+            .min_by_key(distance)
+        {
+            style.fg = Some(Color::Indexed(index));
+        }
+    }
+}
+
+fn palette_source(file: &ThemeFile, skin_slots: &[&str], slot: &str) -> String {
     if file.palette.contains_key(slot) {
         format!("palette.{slot}")
+    } else if skin_slots.contains(&slot) {
+        "skin".into()
     } else {
         "base".into()
     }
@@ -259,6 +321,7 @@ fn element_base(
     entry: &CatalogueEntry,
     file: &ThemeFile,
     palette: &BTreeMap<String, Color>,
+    skin_slots: &[&str],
     report_file: bool,
 ) -> (Style, Sources) {
     let slot = role_slot(entry.role);
@@ -287,8 +350,11 @@ fn element_base(
         return (style, Sources::new());
     }
     let mut sources: Sources = FIELDS.map(|field| (field.into(), "base".into())).into();
-    sources.insert("fg".into(), palette_source(file, slot));
-    sources.insert("bg".into(), palette_source(file, background_slot));
+    sources.insert("fg".into(), palette_source(file, skin_slots, slot));
+    sources.insert(
+        "bg".into(),
+        palette_source(file, skin_slots, background_slot),
+    );
     if !matches!(entry.role, "selection" | "focus")
         && let Some(background) = file
             .roles
@@ -474,8 +540,8 @@ fn lean(canvas: color::Rgb, ink: color::Rgb, reach: f64) -> Option<color::Rgb> {
     ))
 }
 
-fn skin_field_present(inputs: &ThemeInputs<'_>, field: &str) -> bool {
-    let role = match field {
+fn skin_role(field: &str) -> Option<&'static str> {
+    Some(match field {
         "markdown.heading1" | "markdown.heading2" | "markdown.heading3" => "primary",
         "markdown.inline_code" | "markdown.link_text" | "status.accent" => "accent",
         "markdown.quote_bar"
@@ -499,25 +565,6 @@ fn skin_field_present(inputs: &ThemeInputs<'_>, field: &str) -> bool {
         "status.warning" => "status warning",
         "status.error" => "status error",
         "status.attention" => "status attention",
-        _ => return false,
-    };
-    let Some(skin) = inputs.skin else {
-        return false;
-    };
-    let overlay = if inputs.polarity.0 == Polarity::Light {
-        &skin.light_colors
-    } else {
-        &skin.dark_colors
-    };
-    super::CHAINS
-        .iter()
-        .find(|chain| chain.role == role)
-        .is_some_and(|chain| {
-            chain.keys.iter().any(|key| {
-                overlay
-                    .get(*key)
-                    .or_else(|| skin.colors.get(*key))
-                    .is_some_and(|value| color::parse_color(value).is_some())
-            })
-        })
+        _ => return None,
+    })
 }
