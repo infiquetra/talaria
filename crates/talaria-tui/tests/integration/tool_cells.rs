@@ -641,7 +641,7 @@ fn write_preview_recognizes_source_extensions_and_keeps_multiline_state() {
             "hello",
             "code.syntax.string",
         ),
-        ("notes.md", "# Heading", "Heading", "code.syntax.keyword"),
+        ("notes.md", "# Heading", "Heading", "code.text"),
         ("app.py", "print(123)", "123", "code.syntax.number"),
         ("app.sh", "echo \"hello\"", "hello", "code.syntax.string"),
     ] {

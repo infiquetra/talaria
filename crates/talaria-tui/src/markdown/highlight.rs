@@ -409,7 +409,7 @@ enum SyntaxKind {
 fn syntax_categories() -> Vec<(ScopeSelectors, SyntaxKind)> {
     [
         (
-            "keyword, storage.modifier, storage.type.function, markup.heading",
+            "keyword, storage.modifier, storage.type.function",
             SyntaxKind::Keyword,
         ),
         ("string", SyntaxKind::String),
