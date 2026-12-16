@@ -11,6 +11,7 @@ use ratatui::{
 use talaria_core::models::{PickerRow, PickerView, RowKey};
 
 use super::{cut, paint, selection, style, width};
+use crate::chrome;
 use crate::theme::surfaces::{ViewStyles, tokens as t};
 
 /// A list narrower than this keeps only the name and one badge or tag on each row.
@@ -201,6 +202,7 @@ pub(super) fn draw(
     let top = visible.start;
     let last = visible.end;
     let widths = (area.width >= COLUMNS_MIN_WIDTH).then(|| ColumnWidths::measure(view.rows));
+    let active_views = views.filter(|views| views.active());
     for offset in visible {
         let row = &view.rows[offset];
         let chosen = view.selected == Some(offset) && row.key.is_some();
@@ -216,7 +218,7 @@ pub(super) fn draw(
             style(views, t::PICKER_ROW_TEXT, Style::default())
         };
         let y = area.y + u16::try_from(offset - top).unwrap_or(0);
-        if chosen {
+        if chosen && active_views.is_none() {
             buffer.set_style(Rect::new(area.x, y, area.width, 1), row_style);
         }
         let prefix = if let Some(RowKey::Provider { expanded, .. }) = row.key {
@@ -243,6 +245,8 @@ pub(super) fn draw(
         let badge_style = |badge: &str| {
             if chosen {
                 row_style
+            } else if matches!(row.key, Some(RowKey::Provider { .. })) {
+                style(views, t::PICKER_BADGE_PROVIDER, Style::default().dim())
             } else {
                 style(views, badge_token(badge), Style::default().dim())
             }
@@ -274,7 +278,15 @@ pub(super) fn draw(
                 place(start, vec![Span::styled(cells.price.clone(), cell_style)]);
             }
             if let Some(start) = fitted.effort {
-                place(start, vec![Span::styled(cells.effort.clone(), cell_style)]);
+                let effort_style = if chosen {
+                    row_style
+                } else {
+                    style(views, t::PICKER_BADGE_EFFORT, Style::default().dim())
+                };
+                place(
+                    start,
+                    vec![Span::styled(cells.effort.clone(), effort_style)],
+                );
             }
             if !fitted.tags.is_empty() {
                 let mut tags = Vec::new();
@@ -314,6 +326,14 @@ pub(super) fn draw(
             )));
         }
         buffer.set_line(area.x, y, &Line::from(spans).style(row_style), area.width);
+        if chosen && let Some(views) = active_views {
+            chrome::selected_row(
+                buffer,
+                Rect::new(area.x, y, area.width, 1),
+                views,
+                t::PICKER_ROW_SELECTED,
+            );
+        }
     }
     let first = if view.rows.is_empty() { 0 } else { top + 1 };
     if top > 0 || last < view.rows.len() {

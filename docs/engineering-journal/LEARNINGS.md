@@ -2,6 +2,20 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-16 — A hidden border still reserves space
+
+**Evidence.** The [border preset test](../../crates/talaria-tui/tests/integration/view_chrome.rs)
+found that removing the context card frame shifted its text when switching
+to the borderless preset. The [card tests](../../crates/talaria-tui/tests/integration/theme_file_surfaces.rs)
+also check that narrow rows retain every filename and token count.
+
+**Mechanism.** The borderless preset supplies spaces for each border glyph.
+Skipping the frame instead changes the width available to wrap the body.
+The shared card now keeps the inset for every preset. Only the available
+terminal width determines when the card needs a more compact layout.
+
+**Generalizable rule.** Test content positions as well as glyphs when a theme can hide borders.
+
 ## 2026-12-16 — A blank composer row can inherit the inline contrast background
 
 **Evidence.** The [live region tests](../../crates/talaria-tui/tests/integration/live_region.rs)

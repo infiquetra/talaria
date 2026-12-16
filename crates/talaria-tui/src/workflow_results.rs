@@ -18,9 +18,11 @@ use talaria_app::app::{
 use talaria_workflow::worktree::{ApplyMode, ApplyPlan, BranchWork};
 use unicode_segmentation::UnicodeSegmentation;
 
+use crate::chrome;
 use crate::diff_view::{DiffRenderOptions, DiffTints, diff_lines_tinted};
 use crate::history::sanitize;
 use crate::keys::{Key, KeyCode, KeyKind};
+use crate::theme::surfaces::{ViewStyles, tokens as t};
 use crate::tool_cell::ToolTheme;
 use crate::workflow_view::{WorkflowTheme, clean, put, workflow_block};
 
@@ -775,7 +777,7 @@ impl ResultsView {
         results: &WorkflowResults,
         theme: &WorkflowTheme,
         diff: &ToolTheme,
-        styles: &crate::theme::surfaces::ViewStyles,
+        styles: &ViewStyles,
     ) {
         Self::render_inner(area, buf, results, theme, diff, Some(styles));
     }
@@ -786,9 +788,15 @@ impl ResultsView {
         results: &WorkflowResults,
         theme: &WorkflowTheme,
         diff: &ToolTheme,
-        styles: Option<&crate::theme::surfaces::ViewStyles>,
+        styles: Option<&ViewStyles>,
     ) {
-        let block = workflow_block("Workflow results", theme, styles);
+        let mut block = workflow_block("Workflow results", theme, styles);
+        if let Some(styles) = styles {
+            block = block
+                .style(styles.style(t::LIST_BACKGROUND, Style::new()))
+                .title_style(styles.style(t::LIST_HEADER, theme.normal))
+                .border_style(styles.style(t::BORDER_NORMAL, theme.normal));
+        }
         let inner = block.inner(area);
         block.render(area, buf);
         if inner.width == 0 || inner.height == 0 {
@@ -808,13 +816,22 @@ impl ResultsView {
         if inner.height < 2 {
             return;
         }
-        put(
-            inner,
-            inner.height - 1,
-            &footer(results, inner.width, card_fit(inner, results)),
-            theme.muted,
-            buf,
-        );
+        let hints = footer(results, inner.width, card_fit(inner, results));
+        if let Some(styles) = styles {
+            buf.set_line(
+                inner.x,
+                inner.bottom() - 1,
+                &chrome::hints(
+                    styles,
+                    &clean(&hints, inner.width),
+                    t::WORKFLOW_METADATA,
+                    theme.muted,
+                ),
+                inner.width,
+            );
+        } else {
+            put(inner, inner.height - 1, &hints, theme.muted, buf);
+        }
         // The notice sits above the footer, and the body takes what is left between.
         let (notice, body_rows) = body_room(inner, results);
         for (n, row) in notice.iter().enumerate() {
@@ -835,14 +852,20 @@ impl ResultsView {
         );
         match &results.compare {
             Some(compare) => Self::draw_compare(body, buf, results, compare, theme, diff, styles),
-            None => Self::draw_list(body, buf, results, theme),
+            None => Self::draw_list(body, buf, results, theme, styles),
         }
         if let Some(card) = &results.apply {
             Self::draw_card(inner, buf, card, theme, styles);
         }
     }
 
-    fn draw_list(area: Rect, buf: &mut Buffer, results: &WorkflowResults, theme: &WorkflowTheme) {
+    fn draw_list(
+        area: Rect,
+        buf: &mut Buffer,
+        results: &WorkflowResults,
+        theme: &WorkflowTheme,
+        styles: Option<&ViewStyles>,
+    ) {
         if area.height == 0 {
             return;
         }
@@ -872,6 +895,16 @@ impl ResultsView {
             let indent = line.indent.min(area.width);
             let at = Rect::new(area.x + indent, area.y, area.width - indent, area.height);
             put(at, y, &line.text, line.style, buf);
+            if line.row == results.selected
+                && let Some(styles) = styles
+            {
+                chrome::selected_row(
+                    buf,
+                    Rect::new(area.x, area.y + y, area.width, 1),
+                    styles,
+                    t::WORKFLOW_SELECTED,
+                );
+            }
         }
     }
 
@@ -882,7 +915,7 @@ impl ResultsView {
         compare: &ResultsCompare,
         theme: &WorkflowTheme,
         diff: &ToolTheme,
-        styles: Option<&crate::theme::surfaces::ViewStyles>,
+        styles: Option<&ViewStyles>,
     ) {
         if area.height == 0 {
             return;
@@ -968,13 +1001,18 @@ impl ResultsView {
         buf: &mut Buffer,
         card: &ResultsApply,
         theme: &WorkflowTheme,
-        styles: Option<&crate::theme::surfaces::ViewStyles>,
+        styles: Option<&ViewStyles>,
     ) {
         let Some(placed) = card_place(inner, card) else {
             return;
         };
         Clear.render(placed.area, buf);
-        let block = workflow_block(placed.title, theme, styles);
+        let mut block = workflow_block(placed.title, theme, styles);
+        if let Some(styles) = styles {
+            block = block
+                .title_style(styles.style(t::DIALOG_TITLE, theme.normal))
+                .border_style(styles.style(t::DIALOG_BORDER, theme.normal));
+        }
         let within = block.inner(placed.area);
         block.render(placed.area, buf);
         let text = Rect::new(
@@ -995,6 +1033,9 @@ impl ResultsView {
                 theme.normal
             };
             put(text, u16::try_from(y).unwrap_or(u16::MAX), row, style, buf);
+        }
+        if let Some(styles) = styles {
+            styles.finish(placed.area, buf, t::DIALOG_BACKGROUND, true);
         }
     }
 }

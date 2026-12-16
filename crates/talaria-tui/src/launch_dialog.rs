@@ -4,6 +4,7 @@
 //! composer; the other fields are small single-line editors. Drawing goes into a ratatui
 //! buffer and never writes an escape sequence.
 
+use crate::chrome;
 use crate::theme::surfaces::{ViewStyles, tokens as t};
 use std::cell::Cell;
 use std::path::PathBuf;
@@ -12,6 +13,7 @@ use std::time::Instant;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
+use ratatui::text::Line;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
@@ -431,15 +433,11 @@ impl LaunchDialog {
 
     /// Draw the box into `area`.
     pub fn draw(&self, area: Rect, buf: &mut Buffer) {
-        self.draw_inner(area, buf, None);
+        self.draw_with_theme(area, buf, &ViewStyles::default());
     }
 
     /// Draw the dialog with resolved view styles.
     pub fn draw_with_theme(&self, area: Rect, buf: &mut Buffer, views: &ViewStyles) {
-        self.draw_inner(area, buf, Some(views));
-    }
-
-    fn draw_inner(&self, area: Rect, buf: &mut Buffer, views: Option<&ViewStyles>) {
         let area = area.intersection(buf.area);
         if area.is_empty() {
             return;
@@ -450,26 +448,14 @@ impl LaunchDialog {
             }
         }
         if area.width < 24 || area.height < 8 {
-            if let Some(v) = views {
-                v.finish(area, buf, t::DIALOG_BACKGROUND, true);
-            }
+            views.finish(area, buf, t::DIALOG_BACKGROUND, true);
             return;
         }
-        let dim = views.map_or(Style::default().add_modifier(Modifier::DIM), |v| {
-            v.style(
-                t::LAUNCH_SECONDARY,
-                Style::default().add_modifier(Modifier::DIM),
-            )
-        });
-        let marker = views.map_or(Style::default().add_modifier(Modifier::BOLD), |v| {
-            v.style(
-                t::LAUNCH_MARKER,
-                Style::default().add_modifier(Modifier::BOLD),
-            )
-        });
-        let red = views.map_or_else(crate::theme::legacy::launch_error, |v| {
-            v.style(t::LAUNCH_ERROR, crate::theme::legacy::launch_error())
-        });
+        let dim = views.style(t::LAUNCH_SECONDARY, Style::default().dim());
+        let marker = views.style(t::LAUNCH_MARKER, Style::default().bold());
+        let error = views.style(t::LAUNCH_ERROR, crate::theme::legacy::launch_error());
+        let border = views.style(t::DIALOG_BORDER, Style::default());
+        let input = views.style(t::DIALOG_INPUT, Style::default());
         let right = area.right() - 1;
         let value_width = value_width(area.width);
         let interior = usize::from(area.width) - 2;
@@ -480,16 +466,22 @@ impl LaunchDialog {
             DialogMode::Worktree => "New background session in a worktree",
         };
         let title = cut(title, interior.saturating_sub(4));
-        let head = format!(
-            "{}{} {title} {}{}",
-            views.map_or("╭", |v| v.border_symbol("╭")),
-            views.map_or("─", |v| v.border_symbol("─")),
+        let left = format!("{}{} ", views.border_symbol("╭"), views.border_symbol("─"));
+        let tail = format!(
+            " {}{}",
             views
-                .map_or("─", |v| v.border_symbol("─"))
+                .border_symbol("─")
                 .repeat(interior.saturating_sub(3 + title.width())),
-            views.map_or("╮", |v| v.border_symbol("╮"))
+            views.border_symbol("╮"),
         );
-        buf.set_string(area.x, area.y, head, Style::default());
+        let (x, y) = buf.set_stringn(area.x, area.y, left, 3, border);
+        let (x, y) = buf.set_line(
+            x,
+            y,
+            &chrome::header(views, &title, t::DIALOG_TITLE, Style::default()),
+            area.right() - x,
+        );
+        buf.set_string(x, y, tail, border);
 
         let editable = self.progress.is_none();
         let mut y = area.y + 1;
@@ -522,7 +514,7 @@ impl LaunchDialog {
                 &text[row.start..row.end],
                 row.start,
                 caret,
-                Style::default(),
+                input,
             );
             y += 1;
         }
@@ -550,7 +542,7 @@ impl LaunchDialog {
             &self.profile,
             0,
             None,
-            Style::default(),
+            input,
         );
         if let Some(hint) = hint {
             buf.set_string(hint_start, y, hint, dim);
@@ -568,7 +560,7 @@ impl LaunchDialog {
             &self.folder.text,
             0,
             focused.then_some(self.folder.caret),
-            Style::default(),
+            input,
         );
         y += 1;
 
@@ -596,7 +588,7 @@ impl LaunchDialog {
                 &self.model.text,
                 0,
                 focused.then_some(self.model.caret),
-                Style::default(),
+                input,
             );
         }
         y += 1;
@@ -621,18 +613,14 @@ impl LaunchDialog {
                 &name,
                 0,
                 caret,
-                Style::default(),
+                input,
             );
             y += 1;
         }
 
         // The line above the hints.
         self.frame_row_blank(buf, area, y, views);
-        let (line, style) = match &self.status {
-            Some(Status::Invalid(text) | Status::Failed(text)) => (Some(text.as_str()), red),
-            None => (None, Style::default()),
-        };
-        if let Some(line) = line {
+        if let Some(Status::Invalid(line) | Status::Failed(line)) = &self.status {
             put_text(
                 buf,
                 area.x + 2,
@@ -641,14 +629,16 @@ impl LaunchDialog {
                 &cut(&sanitize(line), usize::from(area.width).saturating_sub(4)),
                 0,
                 None,
-                style,
+                error,
             );
         }
         y += 1;
 
         // The hint line.
         self.frame_row_blank(buf, area, y, views);
-        let (line, style) = if let Some(progress) = &self.progress {
+        let hint_width = area.width.saturating_sub(4);
+        let message = views.style(t::DIALOG_TEXT, Style::default());
+        let hint = if let Some(progress) = &self.progress {
             let elapsed = progress.since.elapsed();
             let frame = usize::try_from(elapsed.as_millis() / 100).unwrap_or(0) % SPINNER.len();
             let stage = format!(
@@ -657,35 +647,29 @@ impl LaunchDialog {
                 sanitize(&progress.stage),
                 elapsed.as_secs()
             );
-            (stage, Style::default())
+            Line::styled(cut(&stage, usize::from(hint_width)), message)
         } else if let Some(next_step) = &self.next_step {
-            (sanitize(next_step).into_owned(), Style::default())
+            Line::styled(cut(&sanitize(next_step), usize::from(hint_width)), message)
         } else {
-            (HINTS.to_owned(), dim)
+            chrome::hints(
+                views,
+                &cut(HINTS, usize::from(hint_width)),
+                t::LAUNCH_SECONDARY,
+                dim,
+            )
         };
-        put_text(
-            buf,
-            area.x + 2,
-            y,
-            right - 1,
-            &cut(&line, usize::from(area.width).saturating_sub(4)),
-            0,
-            None,
-            style,
-        );
+        buf.set_line(area.x + 2, y, &hint, hint_width);
         y += 1;
 
         // The bottom edge.
         let foot = format!(
             "{}{}{}",
-            views.map_or("╰", |v| v.border_symbol("╰")),
-            views.map_or("─", |v| v.border_symbol("─")).repeat(interior),
-            views.map_or("╯", |v| v.border_symbol("╯"))
+            views.border_symbol("╰"),
+            views.border_symbol("─").repeat(interior),
+            views.border_symbol("╯"),
         );
-        buf.set_string(area.x, y, foot, Style::default());
-        if let Some(v) = views {
-            v.finish(area, buf, t::DIALOG_BACKGROUND, true);
-        }
+        buf.set_string(area.x, y, foot, border);
+        views.finish(area, buf, t::DIALOG_BACKGROUND, true);
     }
 
     /// The border, the label and the marker of one field row. The value is drawn by the caller.
@@ -698,14 +682,14 @@ impl LaunchDialog {
         label: &str,
         focused: bool,
         mark: Style,
-        views: Option<&ViewStyles>,
+        views: &ViewStyles,
     ) {
         self.frame_row_blank(buf, area, y, views);
         buf.set_string(
             area.x + 2,
             y,
             format!("{label:<LABEL_WIDTH$}"),
-            Style::default(),
+            views.style(t::DIALOG_TEXT, Style::default()),
         );
         if focused {
             buf.set_string(area.x + 2 + LABEL_WIDTH as u16, y, "› ", mark);
@@ -713,19 +697,10 @@ impl LaunchDialog {
     }
 
     /// The two side borders of a row.
-    fn frame_row_blank(&self, buf: &mut Buffer, area: Rect, y: u16, views: Option<&ViewStyles>) {
-        buf.set_string(
-            area.x,
-            y,
-            views.map_or("│", |v| v.border_symbol("│")),
-            Style::default(),
-        );
-        buf.set_string(
-            area.right() - 1,
-            y,
-            views.map_or("│", |v| v.border_symbol("│")),
-            Style::default(),
-        );
+    fn frame_row_blank(&self, buf: &mut Buffer, area: Rect, y: u16, views: &ViewStyles) {
+        let border = views.style(t::DIALOG_BORDER, Style::default());
+        buf.set_string(area.x, y, views.border_symbol("│"), border);
+        buf.set_string(area.right() - 1, y, views.border_symbol("│"), border);
     }
 
     /// The Prompt text wrapped to a box of this width, with one cell held for the caret.

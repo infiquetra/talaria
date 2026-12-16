@@ -1,5 +1,6 @@
 //! Settings projection and terminal key translation.
 use crate::{
+    chrome,
     history::{sanitize, word_wrapped, wrap_lines},
     keys::{Key, KeyCode, KeyContext, KeyKind, KeyMap},
     theme::surfaces::{ViewStyles, tokens as t},
@@ -34,15 +35,18 @@ fn at(area: Rect, row: u16, height: u16) -> Rect {
         height.min(area.height.saturating_sub(row)),
     )
 }
-fn line(text: &str, area: Rect, buf: &mut Buffer) {
-    Paragraph::new(sanitize(text).into_owned()).render(area, buf);
+fn line(text: &str, area: Rect, buf: &mut Buffer, style: Style) {
+    Paragraph::new(sanitize(text).into_owned())
+        .style(style)
+        .render(area, buf);
 }
-fn lines(text: Vec<String>, area: Rect, buf: &mut Buffer) {
+fn lines(text: Vec<String>, area: Rect, buf: &mut Buffer, style: Style) {
     let text: Vec<Line<'static>> = text
         .into_iter()
         .map(|s| Line::from(sanitize(&s).into_owned()))
         .collect();
     Paragraph::new(text)
+        .style(style)
         .wrap(Wrap { trim: false })
         .render(area, buf);
 }
@@ -83,11 +87,14 @@ pub fn draw_settings_with_theme(
 ) {
     Clear.render(area, buf);
     views.finish(area, buf, t::LIST_BACKGROUND, true);
+    let muted = views.style(t::LIST_MUTED, Style::default());
+    let warning = views.style(t::LIST_WARNING, Style::default());
     if area.width < MIN_WIDTH || area.height < MIN_HEIGHT {
         line(
             "Settings needs 40 columns and 12 rows. Esc closes.",
             area,
             buf,
+            warning,
         );
         return;
     }
@@ -99,10 +106,7 @@ pub fn draw_settings_with_theme(
             "Settings",
             views.style(t::LIST_HEADER, Style::default()).bold(),
         ),
-        Span::styled(
-            format!(" · profile {}", sanitize(&view.profile)),
-            views.style(t::LIST_MUTED, Style::default()),
-        ),
+        Span::styled(format!(" · profile {}", sanitize(&view.profile)), muted),
     ]))
     .render(at(area, 0, 1), buf);
     match view.screen {
@@ -110,15 +114,21 @@ pub fn draw_settings_with_theme(
             &format!("Loading settings for profile {}…", view.profile),
             at(area, 2, 1),
             buf,
+            views.style(t::LIST_EMPTY, Style::default()),
         ),
-        Screen::LoadError => lines(view.banner.clone(), at(area, 2, area.height - 2), buf),
+        Screen::LoadError => lines(
+            view.banner.clone(),
+            at(area, 2, area.height - 2),
+            buf,
+            views.style(t::LIST_ERROR, Style::default()),
+        ),
         Screen::Reviewing | Screen::Checking | Screen::Applying | Screen::Verifying => {
             let banner_height = if view.banner.is_empty() {
                 0
             } else {
                 3.min(area.height.saturating_sub(4))
             };
-            draw_review_scrolled(
+            draw_review_scrolled_with_theme(
                 &view.review_rows,
                 &format!(
                     "Review {} change(s) · profile {}",
@@ -128,44 +138,48 @@ pub fn draw_settings_with_theme(
                 view.review_scroll,
                 at(area, 0, area.height.saturating_sub(1 + banner_height)),
                 buf,
+                views,
             );
             views.finish(area, buf, t::LIST_BACKGROUND, true);
-            buf.set_style(
-                at(area, 0, 1),
-                views.style(t::LIST_HEADER, Style::default()),
-            );
             let footer = if view.screen == Screen::Reviewing {
                 "↑ ↓ scroll · Enter apply · Esc back"
             } else {
                 "Applying… (checking, saving, then reading back)"
             };
-            line(
-                &crate::footer::with_recovery(footer, area.width),
-                at(area, area.height - 1, 1),
-                buf,
+            let footer = crate::footer::with_recovery(footer, area.width);
+            buf.set_line(
+                area.x,
+                area.bottom() - 1,
+                &chrome::hints(views, &footer, t::LIST_MUTED, Style::default()),
+                area.width,
             );
             if !view.banner.is_empty() {
                 lines(
                     view.banner.clone(),
                     at(area, area.height - 1 - banner_height, banner_height),
                     buf,
+                    warning,
                 );
             }
         }
         Screen::Conflict => {
-            scroll_text(
-                conflict_text(view),
+            let body = wrapped_text(conflict_text(view), area.width, warning);
+            scroll_lines(
+                &body,
                 view.review_scroll,
                 at(area, 2, area.height - 3),
                 buf,
+                muted,
             );
-            line(
-                &crate::footer::with_recovery(
-                    "↑ ↓ scroll · o keep yours · t take theirs · Esc back",
-                    area.width,
-                ),
-                at(area, area.height - 1, 1),
-                buf,
+            let footer = crate::footer::with_recovery(
+                "↑ ↓ scroll · o keep yours · t take theirs · Esc back",
+                area.width,
+            );
+            buf.set_line(
+                area.x,
+                area.bottom() - 1,
+                &chrome::hints(views, &footer, t::LIST_MUTED, Style::default()),
+                area.width,
             );
         }
         Screen::Help => {
@@ -176,7 +190,7 @@ pub fn draw_settings_with_theme(
                 .collect();
             text.push("* pending · ! not saved · ? not verified".into());
             text.push("Any key back".into());
-            lines(text, at(area, 2, area.height - 2), buf);
+            lines(text, at(area, 2, area.height - 2), buf, muted);
         }
         _ => draw_browser(view, area, buf, views),
     }
@@ -357,6 +371,7 @@ pub fn pointer_key(
 
 fn draw_browser(view: &SettingsView, area: Rect, buf: &mut Buffer, views: &ViewStyles) {
     let muted = views.style(t::LIST_MUTED, Style::default());
+    let normal = views.style(t::LIST_ROW, Style::default());
     let heading = views.style(t::LIST_HEADER, Style::default()).bold();
     let layout = BrowserLayout::new(view, area, heading, muted);
     let BrowserLayout {
@@ -420,12 +435,17 @@ fn draw_browser(view: &SettingsView, area: Rect, buf: &mut Buffer, views: &ViewS
         .style(heading)
         .render(at(fields, headings_y, 1), buf);
     if let Some(filter) = layout.filter {
-        line("/ ", filter, buf);
+        line("/ ", filter, buf, muted);
         let query = Rect::new(filter.x + 2, filter.y, filter.width - 2, 1);
         if let Some(cursor) = view.filter_cursor {
             crate::editor::draw_with_theme(&view.filter, cursor, query, buf, views);
         } else {
-            line(&column(&view.filter, usize::from(query.width)), query, buf);
+            line(
+                &column(&view.filter, usize::from(query.width)),
+                query,
+                buf,
+                views.style(t::DIALOG_INPUT, Style::default()),
+            );
         }
     }
     if rail > 0 {
@@ -488,7 +508,7 @@ fn draw_browser(view: &SettingsView, area: Rect, buf: &mut Buffer, views: &ViewS
                 Style::default().add_modifier(Modifier::BOLD),
             )
         } else {
-            views.style(t::LIST_ROW, Style::default())
+            normal
         };
         Paragraph::new(sanitize(&text).into_owned())
             .style(style)
@@ -499,6 +519,7 @@ fn draw_browser(view: &SettingsView, area: Rect, buf: &mut Buffer, views: &ViewS
             &format!("No setting matches \"{}\".", view.filter),
             at(fields, top, 1),
             buf,
+            views.style(t::LIST_EMPTY, Style::default()),
         );
     }
     for (i, link) in view.links.iter().enumerate().skip(start).take(capacity) {
@@ -507,9 +528,10 @@ fn draw_browser(view: &SettingsView, area: Rect, buf: &mut Buffer, views: &ViewS
             &format!("{} {link}  →", if i == view.cursor { ">" } else { " " }),
             region,
             buf,
+            normal,
         );
         if i == view.cursor {
-            buf.set_style(region, views.style(t::LIST_SELECTED, Style::default()));
+            chrome::selected_row(buf, region, views, t::LIST_SELECTED);
         }
     }
     if inspector_width > 0 {
@@ -524,9 +546,9 @@ fn draw_browser(view: &SettingsView, area: Rect, buf: &mut Buffer, views: &ViewS
         }
         let inner = Rect::new(x + 2, area.y + 1, inspector_width - 3, bottom - 1);
         let rows = field_inspector_rows(view, category, inner.width, false, heading, muted);
-        draw_inspector_rows(&rows, inner, buf);
+        draw_inspector_rows(&rows, inner, buf, normal);
     } else if let Some(rows) = &compact_inspector {
-        draw_inspector_rows(rows, at(area, bottom, detail_height + 1), buf);
+        draw_inspector_rows(rows, at(area, bottom, detail_height + 1), buf, normal);
     } else if let Some(row) = view.rows.get(view.cursor) {
         let value = if is_secret_key(&row.key) {
             "••••••••"
@@ -552,12 +574,14 @@ fn draw_browser(view: &SettingsView, area: Rect, buf: &mut Buffer, views: &ViewS
             vec![format!("Value  {value}"), description.to_owned()],
             at(area, bottom + 1, detail_height),
             buf,
+            normal,
         );
     } else {
         lines(
             vec![view.detail.clone()],
             at(area, bottom, detail_height),
             buf,
+            normal,
         );
     }
     let messages = view.banner.clone();
@@ -574,10 +598,16 @@ fn draw_browser(view: &SettingsView, area: Rect, buf: &mut Buffer, views: &ViewS
                 messages,
                 at(region, 0, region.height.saturating_sub(1)),
                 buf,
+                muted,
             );
             if region.height > 0 {
                 let row = at(region, region.height - 1, 1);
-                line("> ", Rect::new(row.x, row.y, row.width.min(2), 1), buf);
+                line(
+                    "> ",
+                    Rect::new(row.x, row.y, row.width.min(2), 1),
+                    buf,
+                    heading,
+                );
                 let value = if editor.secret {
                     "•".repeat(editor.text.chars().count())
                 } else {
@@ -597,7 +627,7 @@ fn draw_browser(view: &SettingsView, area: Rect, buf: &mut Buffer, views: &ViewS
                 );
             }
         } else {
-            lines(messages, region, buf);
+            lines(messages, region, buf, muted);
         }
     }
     let footer = if view.filter_cursor.is_some() {
@@ -615,10 +645,7 @@ fn draw_browser(view: &SettingsView, area: Rect, buf: &mut Buffer, views: &ViewS
         &crate::footer::with_recovery(footer, area.width),
         at(area, area.height - 1, 1),
         buf,
-    );
-    buf.set_style(
-        at(area, area.height - 1, 1),
-        views.style(t::LIST_MUTED, Style::default()),
+        muted,
     );
 }
 
@@ -732,8 +759,9 @@ fn wrap_inspector(content: Vec<Line<'static>>, width: u16) -> Vec<Line<'static>>
         .collect()
 }
 
-fn draw_inspector_rows(rows: &[Line<'_>], area: Rect, buf: &mut Buffer) {
+fn draw_inspector_rows(rows: &[Line<'_>], area: Rect, buf: &mut Buffer, style: Style) {
     for (y, row) in (area.y..area.bottom()).zip(rows) {
+        buf.set_style(Rect::new(area.x, y, area.width, 1), style);
         buf.set_line(area.x, y, row, area.width);
     }
 }
@@ -748,13 +776,24 @@ fn draw_chooser(view: &SettingsView, area: Rect, buf: &mut Buffer, views: &ViewS
     } else {
         format!("filter: {}", view.choice_filter)
     };
-    line(&filter, at(area, 0, 1), buf);
+    let filter_style = if view.choice_filter.is_empty() {
+        t::DIALOG_PLACEHOLDER
+    } else {
+        t::DIALOG_INPUT
+    };
+    line(
+        &filter,
+        at(area, 0, 1),
+        buf,
+        views.style(filter_style, Style::default()),
+    );
     let available = usize::from(area.height.saturating_sub(1));
     if view.choices.is_empty() {
         line(
             &format!("No match for \"{}\"", view.choice_filter),
             at(area, 1, 1),
             buf,
+            views.style(t::LIST_EMPTY, Style::default()),
         );
         return;
     }
@@ -793,17 +832,20 @@ fn draw_chooser(view: &SettingsView, area: Rect, buf: &mut Buffer, views: &ViewS
                 )
             )
         };
+        let row = at(area, 1 + offset as u16, 1);
         let style = if selected {
             views.style(
                 t::LIST_SELECTED,
                 Style::default().add_modifier(Modifier::BOLD),
             )
+        } else if choice.status {
+            views.style(t::LIST_MUTED, Style::default())
         } else {
             views.style(t::LIST_ROW, Style::default())
         };
         Paragraph::new(sanitize(&text).into_owned())
             .style(style)
-            .render(at(area, 1 + offset as u16, 1), buf);
+            .render(row, buf);
     }
 }
 
@@ -820,17 +862,40 @@ pub fn draw_review_scrolled(
     area: Rect,
     buf: &mut Buffer,
 ) {
+    draw_review_scrolled_with_theme(rows, title, scroll, area, buf, &ViewStyles::default());
+}
+
+pub(crate) fn draw_review_scrolled_with_theme(
+    rows: &[ReviewRow],
+    title: &str,
+    scroll: usize,
+    area: Rect,
+    buf: &mut Buffer,
+    views: &ViewStyles,
+) {
+    if area.is_empty() {
+        return;
+    }
     Clear.render(area, buf);
-    line(title, at(area, 0, 1), buf);
-    scroll_text(
-        review_text(rows),
+    buf.set_line(
+        area.x,
+        area.y,
+        &chrome::header(views, &sanitize(title), t::LIST_HEADER, Style::default()),
+        area.width,
+    );
+    let body = wrap_lines(review_text(rows, views), area.width);
+    scroll_lines(
+        &body,
         scroll,
         at(area, 2, area.height.saturating_sub(2)),
         buf,
+        views.style(t::LIST_SCROLLBAR, Style::default()),
     );
 }
 
-fn review_text(rows: &[ReviewRow]) -> Vec<String> {
+fn review_text(rows: &[ReviewRow], views: &ViewStyles) -> Vec<Line<'static>> {
+    let normal = views.style(t::LIST_ROW, Style::default());
+    let warning = views.style(t::LIST_WARNING, Style::default());
     let mut text = Vec::new();
     for row in rows {
         let change = if is_secret_key(&row.key) {
@@ -838,8 +903,15 @@ fn review_text(rows: &[ReviewRow]) -> Vec<String> {
         } else {
             format!("{} → {}", row.old, row.new)
         };
-        text.push(format!("{}  {change}  {}", row.key, row.effect_label));
-        text.extend(row.warnings.iter().map(|warning| format!("  {warning}")));
+        text.push(Line::styled(
+            sanitize(&format!("{}  {change}  {}", row.key, row.effect_label)).into_owned(),
+            normal,
+        ));
+        text.extend(
+            row.warnings.iter().map(|message| {
+                Line::styled(sanitize(&format!("  {message}")).into_owned(), warning)
+            }),
+        );
     }
     text
 }
@@ -870,15 +942,20 @@ fn conflict_text(view: &SettingsView) -> Vec<String> {
     text
 }
 
-fn wrapped_text(text: Vec<String>, width: u16) -> Vec<Line<'static>> {
+fn wrapped_text(text: Vec<String>, width: u16, style: Style) -> Vec<Line<'static>> {
     text.into_iter()
-        .flat_map(|text| wrap_lines(vec![Line::from(sanitize(&text).into_owned())], width))
+        .flat_map(|text| {
+            wrap_lines(
+                vec![Line::styled(sanitize(&text).into_owned(), style)],
+                width,
+            )
+        })
         .collect()
 }
 
 /// The last valid first row of a review component, given its full area.
 pub fn review_scroll_limit(rows: &[ReviewRow], area: Rect) -> usize {
-    wrapped_text(review_text(rows), area.width)
+    wrap_lines(review_text(rows, &ViewStyles::default()), area.width)
         .len()
         .saturating_sub(usize::from(area.height.saturating_sub(2)))
 }
@@ -897,7 +974,7 @@ pub fn review_scroll_target(view: &SettingsView, key: &SettingsKey, area: Rect) 
                 at(area, 0, area.height.saturating_sub(1 + banner)),
             )
         }
-        Screen::Conflict => wrapped_text(conflict_text(view), area.width)
+        Screen::Conflict => wrapped_text(conflict_text(view), area.width, Style::default())
             .len()
             .saturating_sub(usize::from(area.height.saturating_sub(3))),
         _ => return None,
@@ -914,11 +991,16 @@ pub fn review_scroll_target(view: &SettingsView, key: &SettingsKey, area: Rect) 
     })
 }
 
-fn scroll_text(text: Vec<String>, scroll: usize, area: Rect, buf: &mut Buffer) {
+fn scroll_lines(
+    lines: &[Line<'_>],
+    scroll: usize,
+    area: Rect,
+    buf: &mut Buffer,
+    position_style: Style,
+) {
     if area.width == 0 || area.height == 0 {
         return;
     }
-    let lines = wrapped_text(text, area.width);
     let max = lines.len().saturating_sub(usize::from(area.height));
     let start = scroll.min(max);
     for (offset, text) in lines
@@ -939,7 +1021,7 @@ fn scroll_text(text: Vec<String>, scroll: usize, area: Rect, buf: &mut Buffer) {
         );
         let width = u16::try_from(Line::from(position.as_str()).width()).unwrap_or(u16::MAX);
         if width <= area.width {
-            buf.set_string(area.right() - width, area.y - 1, position, Style::default());
+            buf.set_string(area.right() - width, area.y - 1, position, position_style);
         }
     }
 }

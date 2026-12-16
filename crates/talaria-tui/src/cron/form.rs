@@ -1,5 +1,5 @@
 use super::put;
-use super::themed;
+use crate::chrome;
 use crate::theme::surfaces::{ViewStyles, tokens as t};
 use ratatui::{
     buffer::Buffer,
@@ -9,19 +9,20 @@ use ratatui::{
 };
 use talaria_core::cron::{FormField, FormView};
 
-pub(super) fn draw(view: &FormView, area: Rect, buf: &mut Buffer, views: Option<&ViewStyles>) {
+pub(super) fn draw(view: &FormView, area: Rect, buf: &mut Buffer, views: &ViewStyles) {
     let mut lines: Vec<(String, Style)> = Vec::new();
     let mut cursor = None;
     let mut focused = 0;
+    let accent = views.style(
+        t::CRON_ACCENT,
+        crate::theme::legacy::cron_accent().add_modifier(Modifier::BOLD),
+    );
+    let input = views.style(t::CRON_INPUT, Style::default());
     for field in &view.fields {
         let style = if field.field == view.focus {
-            themed(
-                views,
-                t::CRON_ACCENT,
-                crate::theme::legacy::cron_accent().add_modifier(Modifier::BOLD),
-            )
+            accent
         } else {
-            Style::default()
+            input
         };
         let first_row = lines.len();
         if field.field == view.focus {
@@ -67,27 +68,31 @@ pub(super) fn draw(view: &FormView, area: Rect, buf: &mut Buffer, views: Option<
                         target,
                         if *selectable { "" } else { " (unavailable)" }
                     ),
-                    style,
+                    if *selectable {
+                        style
+                    } else {
+                        views.style(t::LIST_DISABLED, style)
+                    },
                 ));
             }
         }
         if let Some(hint) = &field.hint {
             lines.push((
                 hint.clone(),
-                themed(views, t::CRON_HINT, crate::theme::legacy::cron_hint()),
+                views.style(t::CRON_HINT, crate::theme::legacy::cron_hint()),
             ));
         }
         if let Some(error) = &field.error {
             lines.push((
                 error.clone(),
-                themed(views, t::CRON_ERROR, crate::theme::legacy::cron_error()),
+                views.style(t::CRON_ERROR, crate::theme::legacy::cron_error()),
             ));
         }
     }
     for status in &view.status {
         lines.push((
             status.clone(),
-            themed(views, t::CRON_WARNING, crate::theme::legacy::cron_warning()),
+            views.style(t::CRON_WARNING, crate::theme::legacy::cron_warning()),
         ));
     }
     let focus_row = if view.focus == FormField::Deliver {
@@ -123,14 +128,21 @@ pub(super) fn draw(view: &FormView, area: Rect, buf: &mut Buffer, views: Option<
             put(buf, area, row as u16, &visible, *style);
             let x = cursor_col.saturating_sub(offset);
             if x < usize::from(area.width) {
-                buf[(area.x + x as u16, area.y + row as u16)].set_style(themed(
-                    views,
+                buf[(area.x + x as u16, area.y + row as u16)].set_style(views.style(
                     t::CRON_SELECTED,
                     style.patch(crate::theme::legacy::cron_selected()),
                 ));
             }
         } else {
             put(buf, area, row as u16, line, *style);
+        }
+        if view.focus == FormField::Deliver && !view.targets.is_empty() && row + start == focused {
+            chrome::selected_row(
+                buf,
+                Rect::new(area.x, area.y + row as u16, area.width, 1),
+                views,
+                t::CRON_SELECTED,
+            );
         }
     }
 }

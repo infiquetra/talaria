@@ -15,6 +15,7 @@ use talaria_core::directory::state::{
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
+use crate::chrome;
 use crate::history::{grapheme_width, sanitize, word_wrapped};
 use crate::theme::surfaces::{ViewStyles, tokens as t};
 
@@ -208,7 +209,7 @@ impl SessionPickerView {
         let rich = state.folder_filter() || rows.iter().any(|row| row.details.is_some());
         let columns = RowColumns::new(&rows, list.width, rich);
 
-        draw_header(state, &rows, area, buf, theme);
+        draw_header(state, &rows, area, buf, theme, views);
         for (offset, banner) in banners.iter().take(2).enumerate() {
             let y = area.y + 1 + u16::try_from(offset).unwrap_or(0);
             let text = cut(&banner_line(banner), usize::from(area.width) - 1);
@@ -228,13 +229,32 @@ impl SessionPickerView {
             } else {
                 "Search"
             };
-            let (label, style) = if matches!(state.mode(), PickerMode::Search) {
-                (format!(" {prompt}  {query}{CARET}"), theme.row)
+            let (label, token, fallback) = if matches!(state.mode(), PickerMode::Search) {
+                (
+                    format!(" {prompt}  {query}{CARET}"),
+                    t::PICKER_FILTER_TEXT,
+                    theme.row,
+                )
             } else if !query.is_empty() {
-                (format!(" {prompt}  {query}"), theme.row)
+                (
+                    format!(" {prompt}  {query}"),
+                    t::PICKER_FILTER_TEXT,
+                    theme.row,
+                )
             } else {
-                (format!(" {prompt}  Press / to filter"), theme.dim)
+                (
+                    format!(" {prompt}  Press / to filter"),
+                    t::PICKER_FILTER_PLACEHOLDER,
+                    theme.dim,
+                )
             };
+            let style = views.map_or(fallback, |views| views.style(token, fallback));
+            if let Some(views) = views {
+                buf.set_style(
+                    Rect::new(area.x, search_row, area.width, 1),
+                    views.style(t::PICKER_FILTER_BACKGROUND, Style::new()),
+                );
+            }
             let width = usize::from(area.width);
             buf.set_stringn(area.x, search_row, cut(&label, width), width, style);
         }
@@ -248,11 +268,14 @@ impl SessionPickerView {
         let body_height = usize::from(layout.rows.height);
         let offset = body_offset(cursor, layout.rows.height);
         let foreground = foreground_key(state);
+        let active_views = views.filter(|views| views.active());
+        let selected_key = selected.map(|row| &row.key);
         for (index, line) in body.iter().skip(offset).take(body_height).enumerate() {
             let y = layout.rows.y + u16::try_from(index).unwrap_or(0);
-            let selected_key = selected.map(|row| &row.key);
-            if matches!(line, BodyLine::Row(row) if selected_key == Some(&row.key)) {
-                buf.set_style(Rect::new(list.x, y, list.width, 1), theme.chosen);
+            let row = Rect::new(list.x, y, list.width, 1);
+            let chosen = matches!(line, BodyLine::Row(row) if selected_key == Some(&row.key));
+            if chosen && active_views.is_none() {
+                buf.set_style(row, theme.chosen);
             }
             let line = draw_body_line(
                 line,
@@ -263,6 +286,9 @@ impl SessionPickerView {
                 theme,
             );
             buf.set_line(list.x, y, &line, list.width);
+            if chosen && let Some(views) = active_views {
+                chrome::selected_row(buf, row, views, t::LIST_SELECTED);
+            }
         }
 
         if let Some(row) = selected.filter(|_| !details.is_empty()) {
@@ -273,7 +299,7 @@ impl SessionPickerView {
         let footer_row = area.bottom().saturating_sub(1);
         match &dialog {
             Some(dialog) => {
-                draw_export_dialog(dialog, &rows, state.save_folder(), area, buf, theme);
+                draw_export_dialog(dialog, &rows, state.save_folder(), area, buf, theme, views);
             }
             None => {
                 if let Some(notice) = notice_line(state) {
@@ -286,22 +312,22 @@ impl SessionPickerView {
                         theme.notice,
                     );
                 } else if area.width >= 48 && state.selected().is_some() {
-                    buf.set_stringn(
-                        area.x + 1,
-                        notice_row,
+                    draw_hints(
                         ACTIONS,
-                        usize::from(area.width - 1),
+                        Rect::new(area.x + 1, notice_row, area.width - 1, 1),
+                        views,
                         theme.footer,
+                        buf,
                     );
                 }
                 if let Some(footer) = footer_text(state.mode(), area.width) {
                     let text = cut(footer, usize::from(area.width) - 1);
-                    buf.set_stringn(
-                        area.x,
-                        footer_row,
-                        format!(" {text}"),
-                        usize::from(area.width),
+                    draw_hints(
+                        &format!(" {text}"),
+                        Rect::new(area.x, footer_row, area.width, 1),
+                        views,
                         theme.footer,
+                        buf,
                     );
                 }
             }
@@ -663,20 +689,31 @@ fn draw_details(
     let side = area.height >= 12;
     if side {
         let divider = views.map_or("│", |views| views.divider_symbol("│"));
+        let divider_style = views.map_or(theme.divider, |views| {
+            views.style(t::PICKER_DETAIL_DIVIDER, theme.divider)
+        });
         for y in area.y..area.bottom() {
-            buf.set_stringn(area.x, y, divider, 1, theme.divider);
+            buf.set_stringn(area.x, y, divider, 1, divider_style);
         }
     }
     let inset = if side { 2 } else { 1 };
     area.x += inset;
     area.width -= inset;
-    buf.set_stringn(
-        area.x,
-        area.y,
-        "Selected session",
-        usize::from(area.width),
-        theme.group,
-    );
+    let (label_style, value_style, title) = if let Some(views) = views {
+        buf.set_style(area, views.style(t::PICKER_DETAIL_BACKGROUND, Style::new()));
+        (
+            views.style(t::PICKER_DETAIL_LABEL, theme.dim),
+            views.style(t::PICKER_DETAIL_VALUE, theme.row),
+            chrome::header(views, "Selected session", t::PICKER_TITLE, theme.group),
+        )
+    } else {
+        (
+            theme.dim,
+            theme.row,
+            Line::styled("Selected session", theme.group),
+        )
+    };
+    draw_detail_line(title, area, 0, buf);
 
     // Reserve the last lines before wrapping a long title, model or identifier.
     let details = row.details.as_deref();
@@ -694,8 +731,8 @@ fn draw_details(
             let label = format!("{label:<14}");
             let available = usize::from(area.width).saturating_sub(columns(&label));
             let line = Line::from(vec![
-                Span::styled(label, theme.dim),
-                Span::styled(cut(text, available), theme.row),
+                Span::styled(label, label_style),
+                Span::styled(cut(text, available), value_style),
             ]);
             draw_detail_line(line, area, area.height - 1, buf);
             area.height -= 1;
@@ -755,16 +792,16 @@ fn draw_details(
             let remaining_fields = fields.len() - index - 1;
             let available = usize::from(area.height - y).saturating_sub(remaining_fields);
             if columns(&value) > width - label_width && available >= 2 {
-                draw_detail_line(Line::styled(label, theme.dim), area, y, buf);
+                draw_detail_line(Line::styled(label, label_style), area, y, buf);
                 y += 1;
                 for part in detail_rows(&value, area.width, available - 1) {
-                    draw_detail_line(Line::styled(part, theme.row), area, y, buf);
+                    draw_detail_line(Line::styled(part, value_style), area, y, buf);
                     y += 1;
                 }
             } else {
                 let line = Line::from(vec![
-                    Span::styled(format!("{label:<label_width$}"), theme.dim),
-                    Span::styled(cut(&value, width - label_width), theme.row),
+                    Span::styled(format!("{label:<label_width$}"), label_style),
+                    Span::styled(cut(&value, width - label_width), value_style),
                 ]);
                 draw_detail_line(line, area, y, buf);
                 y += 1;
@@ -776,8 +813,8 @@ fn draw_details(
         let mut y = 1;
         for part in detail_rows(model, area.width - 7, model_rows) {
             let line = Line::from(vec![
-                Span::styled(if y == 1 { "Model  " } else { "       " }, theme.dim),
-                Span::styled(part, theme.row),
+                Span::styled(if y == 1 { "Model  " } else { "       " }, label_style),
+                Span::styled(part, value_style),
             ]);
             draw_detail_line(line, area, y, buf);
             y += 1;
@@ -798,8 +835,8 @@ fn draw_details(
         }
         for (offset, (label, value)) in (y..area.height).zip(fields) {
             let line = Line::from(vec![
-                Span::styled(label, theme.dim),
-                Span::styled(cut(value, width - columns(label)), theme.row),
+                Span::styled(label, label_style),
+                Span::styled(cut(value, width - columns(label)), value_style),
             ]);
             draw_detail_line(line, area, offset, buf);
         }
@@ -828,6 +865,7 @@ fn draw_header(
     area: Rect,
     buf: &mut Buffer,
     theme: &PickerTheme,
+    views: Option<&ViewStyles>,
 ) {
     let width = usize::from(area.width);
     let scope = if state.folder_filter() {
@@ -847,7 +885,11 @@ fn draw_header(
     // not fit in the width.
     let right = right_text(state, rows).filter(|text| columns(&left) + 2 + columns(text) <= width);
     let left = cut(&left, width - 1);
-    buf.set_stringn(area.x, area.y, left, width - 1, theme.header);
+    let title = match views {
+        Some(views) => chrome::header(views, &left, t::LIST_HEADER, theme.header),
+        None => Line::styled(left, theme.header),
+    };
+    buf.set_line(area.x, area.y, &title, area.width - 1);
     if let Some(right) = right {
         let right_width = columns(&right);
         let right_cols = u16::try_from(right_width).unwrap_or(area.width);
@@ -940,6 +982,20 @@ fn footer_text(mode: &PickerMode, width: u16) -> Option<&'static str> {
     }
 }
 
+fn draw_hints(
+    text: &str,
+    area: Rect,
+    views: Option<&ViewStyles>,
+    fallback: Style,
+    buf: &mut Buffer,
+) {
+    let line = match views {
+        Some(views) => chrome::hints(views, text, t::LIST_MUTED, fallback),
+        None => Line::styled(text, fallback),
+    };
+    buf.set_line(area.x, area.y, &line, area.width);
+}
+
 /// The three lines of the export dialog: the title, the formats and the file.
 fn draw_export_dialog(
     dialog: &ExportDialog,
@@ -948,7 +1004,11 @@ fn draw_export_dialog(
     area: Rect,
     buf: &mut Buffer,
     theme: &PickerTheme,
+    views: Option<&ViewStyles>,
 ) {
+    let dialog_area = Rect::new(area.x, area.bottom() - 3, area.width, 3);
+    let style = |token, fallback| views.map_or(fallback, |views| views.style(token, fallback));
+    buf.set_style(dialog_area, style(t::DIALOG_BACKGROUND, Style::new()));
     let width = usize::from(area.width) - 1;
     let title = rows
         .iter()
@@ -966,7 +1026,7 @@ fn draw_export_dialog(
         area.bottom().saturating_sub(3),
         format!(" {heading}"),
         usize::from(area.width),
-        theme.notice,
+        style(t::DIALOG_TITLE, theme.notice),
     );
 
     let mut spans: Vec<Span<'static>> = vec![Span::raw(" Format: ")];
@@ -981,13 +1041,16 @@ fn draw_export_dialog(
         if index > 0 {
             spans.push(Span::raw("   "));
         }
-        spans.push(Span::raw(format!("[{key}] ")));
-        let style = if dialog.format == format {
-            theme.chosen
+        spans.push(Span::styled(
+            format!("[{key}] "),
+            style(t::DIALOG_KEY, Style::new()),
+        ));
+        let format_style = if dialog.format == format {
+            style(t::DIALOG_SELECTION, theme.chosen)
         } else {
             Style::new()
         };
-        spans.push(Span::styled(label.to_owned(), style));
+        spans.push(Span::styled(label.to_owned(), format_style));
     }
     spans.push(Span::raw("          "));
     let secrets = if dialog.redact {
@@ -995,8 +1058,9 @@ fn draw_export_dialog(
     } else {
         "Secrets: included (x to redact them)"
     };
-    spans.push(Span::raw(secrets.to_owned()));
-    let formats = cut_line(&Line::from(spans), width);
+    spans.push(Span::styled(secrets, style(t::DIALOG_MUTED, Style::new())));
+    let formats = Line::from(spans).style(style(t::DIALOG_TEXT, Style::new()));
+    let formats = cut_line(&formats, width);
     buf.set_line(
         area.x,
         area.bottom().saturating_sub(2),
@@ -1014,13 +1078,12 @@ fn draw_export_dialog(
         &format!("Saves to {path} \u{b7} Enter export \u{b7} Esc cancel"),
         width,
     );
-    buf.set_stringn(
-        area.x,
-        area.bottom().saturating_sub(1),
-        format!(" {saves}"),
-        usize::from(area.width),
-        theme.notice,
-    );
+    let saves = format!(" {saves}");
+    let footer = match views {
+        Some(views) => chrome::hints(views, &saves, t::DIALOG_MUTED, theme.notice),
+        None => Line::styled(saves, theme.notice),
+    };
+    buf.set_line(area.x, area.bottom() - 1, &footer, area.width);
 }
 
 /// The banner line of one banner.
@@ -1121,7 +1184,7 @@ fn cut_line(line: &Line<'static>, width: usize) -> Line<'static> {
     }
     let style = line.spans.last().map_or(Style::new(), |span| span.style);
     spans.push(Span::styled("\u{2026}".to_owned(), style));
-    Line::from(spans)
+    Line::from(spans).style(line.style)
 }
 
 /// The text that fits in `room` columns, and whether the rest did not fit.

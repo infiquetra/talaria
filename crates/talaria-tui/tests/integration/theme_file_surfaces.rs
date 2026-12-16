@@ -41,6 +41,181 @@ fn empty() -> ThemeFile {
     }
 }
 
+fn assert_surface(name: &str, buffer: &ratatui::buffer::Buffer, owned: bool) {
+    let mut populated = false;
+    for (index, cell) in buffer.content.iter().enumerate() {
+        let pos = buffer.pos_of(index);
+        if !cell.symbol().trim().is_empty() {
+            populated = true;
+            assert_ne!(cell.fg, Color::Reset, "{name} {pos:?}: {cell:?}");
+        }
+        assert_eq!(cell.bg != Color::Reset, owned, "{name} {pos:?}: {cell:?}");
+    }
+    assert!(populated, "empty fixture: {name}");
+}
+
+#[test]
+fn every_major_tui_surface_uses_resolved_theme_tokens_with_zero_raw_foreground_leaks() {
+    use crate::view_colours_support as fixtures;
+    fixtures::warm_syntax();
+    let file = theme_file::builtin("dracula").unwrap();
+    let resolved = fixtures::resolve(Some(&file));
+    for fixture in fixtures::fixtures(&resolved)
+        .into_iter()
+        .chain(crate::theme_scenarios::fixtures(&resolved))
+    {
+        // Menus paint their own rectangle over a workspace, not the entire buffer.
+        if !matches!(fixture.name, "menu" | "menu-dropdown") {
+            assert_surface(fixture.name, &fixture.buffer, fixture.owned_screen);
+        }
+        let (selected, token) = match fixture.name {
+            "connectors" => ("Example connector", "list.selected"),
+            "cron-list" => ("Daily review", "cron.selected"),
+            "model-roles" => ("Example preset", "list.selected"),
+            "picker" => ("Example model", "picker.row.selected"),
+            "providers" => ("Example provider", "picker.row.selected"),
+            "rewind" => ("Inspect the fixture", "rewind.selected"),
+            "review" => {
+                let file = fixtures::at_text(&fixture.buffer, "example.rs");
+                assert!(file.modifier.contains(Modifier::UNDERLINED));
+                continue;
+            }
+            _ => continue,
+        };
+        let cell = fixtures::at_text(&fixture.buffer, selected);
+        assert_eq!(
+            Some(cell.bg),
+            resolved.elements[token].bg,
+            "{}",
+            fixture.name
+        );
+        assert_ne!(Some(cell.bg), resolved.elements["list.background"].bg);
+    }
+}
+
+#[test]
+fn context_and_compaction_share_the_usage_frame_without_losing_narrow_content() {
+    use talaria_core::context::{breakdown::Breakdown, compact::CompactResult};
+    use talaria_tui::context_view::{compact_block, context_block};
+    let mut file = theme_file::builtin("dracula").unwrap();
+    file.chrome.border = BorderPreset::Double;
+    let resolved = theme::resolve_with_theme_file(&input(), Some(&file));
+    let style = resolved.context_style();
+    let mut data = Breakdown::from_result(
+        &serde_json::from_str(include_str!(
+            "../../../talaria-core/tests/data/context/breakdown.json"
+        ))
+        .unwrap(),
+    );
+    let filename = "very-long-notes-for-the-operator.md";
+    data.files[0].label = filename.into();
+    let preview = CompactResult::Preview {
+        lines: vec![format!("{filename} ~1,200 tokens")],
+    };
+    for width in [16, 38, 39, 42, 43, 80] {
+        for rows in [
+            context_block("/context", &data, width, &style),
+            compact_block("/compact", &preview, width, &style),
+        ] {
+            let mut body = String::new();
+            for row in &rows {
+                assert!(row.width() <= usize::from(width), "{width}: {row}");
+                assert!(row.style.bg.is_none());
+                for span in &row.spans {
+                    assert!(span.style.bg.is_none());
+                    if !span.content.trim().is_empty() {
+                        assert!(matches!(span.style.fg, Some(Color::Rgb(..))), "{span:?}");
+                    }
+                    body.extend(
+                        span.content
+                            .chars()
+                            .filter(|c| !c.is_whitespace() && *c != '║'),
+                    );
+                }
+            }
+            assert!(body.contains(filename), "{width}: {body}");
+            assert!(body.contains("~1,200tokens"), "{width}: {body}");
+            if width >= 43 {
+                assert!(rows[1].to_string().starts_with('╔'));
+                assert!(rows.last().unwrap().to_string().ends_with('╝'));
+            }
+        }
+    }
+}
+
+#[test]
+fn side_answer_markdown_uses_the_active_heading_and_inline_code_styles() {
+    use talaria_core::side::{Origin, SideCell, SideOutcome};
+    let resolved =
+        theme::resolve_with_theme_file(&input(), Some(&theme_file::builtin("dracula").unwrap()));
+    let lines = theme::cells::ThemedCells {
+        theme: &resolved.theme,
+        transcript_key: None,
+    }
+    .lines(
+        &Cell::Side(SideCell {
+            question: "Example".into(),
+            outcome: SideOutcome::Answered {
+                text: "# Notes\n\nUse `cargo`".into(),
+            },
+            origin: Origin::Here,
+            late: false,
+        }),
+        80,
+    );
+    assert!(lines.iter().all(
+        |line| line.style.bg.is_none() && line.spans.iter().all(|span| span.style.bg.is_none())
+    ));
+    for (needle, token) in [("Notes", "transcript.heading.1"), ("cargo", "code.inline")] {
+        let ink = lines
+            .iter()
+            .flat_map(|line| &line.spans)
+            .find(|span| span.content.contains(needle))
+            .unwrap();
+        assert_eq!(ink.style.fg, resolved.elements[token].fg, "{needle}");
+    }
+}
+
+#[test]
+fn live_voice_and_compaction_keep_inline_ink_and_sanitize_before_clipping() {
+    use ratatui::{buffer::Buffer, layout::Rect};
+    use talaria_core::context::tracker::CompactingLine;
+    use talaria_tui::{context_view::CompactingSection, voice_view::PartialSection};
+
+    let file = theme_file::builtin("dracula").unwrap();
+    for depth in [ColorDepth::TrueColor, ColorDepth::None] {
+        let resolved = theme::resolve_with_theme_file(&input_at(depth), Some(&file));
+        let views = &resolved.theme.views;
+        let voice = PartialSection::new("abc\u{202e}def").with_theme(views);
+        let compacting = CompactingSection {
+            line: Some(CompactingLine::Auto { since_ms: 0 }),
+            now_ms: 1000,
+        }
+        .with_theme(views);
+        for (section, token, expected) in [
+            (
+                &voice as &dyn LiveSection,
+                "transcript.notice",
+                "heard: abc‹U+202E›def",
+            ),
+            (&compacting, "context.text", "✻ Compacting context · 1s"),
+        ] {
+            let mut buf = Buffer::empty(Rect::new(0, 0, 32, 1));
+            section.render(buf.area, &mut buf);
+            let text = buf.content.iter().map(|c| c.symbol()).collect::<String>();
+            assert_eq!(text.trim_end(), expected);
+            for cell in &buf.content {
+                assert_eq!(cell.bg, Color::Reset);
+                if !cell.symbol().trim().is_empty() {
+                    let fg = resolved.elements[token].fg.unwrap_or(Color::Reset);
+                    assert_eq!(cell.fg, fg, "{token}");
+                    assert_eq!(cell.fg == Color::Reset, depth == ColorDepth::None);
+                }
+            }
+        }
+    }
+}
+
 /// Destructuring deliberately rejects newly added fields until they receive a binding.
 fn concrete_styles(theme: &Theme) -> BTreeMap<&'static str, Style> {
     let MarkdownTheme {
@@ -1018,4 +1193,377 @@ fn word_marks_take_the_skin_colour_of_their_row_and_stay_bold() {
     let tool = ToolTheme::default();
     assert_eq!(tool.diff_added_word.fg, tool.diff_added.fg);
     assert!(tool.diff_removed_word.add_modifier.contains(Modifier::BOLD));
+}
+
+fn row_containing(buffer: &ratatui::buffer::Buffer, text: &str) -> u16 {
+    let area = buffer.area;
+    (area.top()..area.bottom())
+        .find(|&y| {
+            (area.left()..area.right())
+                .map(|x| buffer[(x, y)].symbol())
+                .collect::<String>()
+                .contains(text)
+        })
+        .unwrap_or_else(|| panic!("missing row containing {text:?}"))
+}
+
+#[test]
+fn dracula_styles_the_subagent_panel_and_its_selected_row() {
+    use hermes_contract::schemas::SubagentEventPayload;
+    use ratatui::{buffer::Buffer, layout::Rect};
+    use talaria_core::{
+        directory::rows::RowKey,
+        subagents::{Clock, Spawning, SubagentEvent, SubagentEventKind, SubagentTree},
+    };
+    use talaria_tui::subagents::{AgentsPanel, PanelHeader};
+
+    let file = theme_file::builtin("dracula").unwrap();
+    let resolved = theme::resolve_with_theme_file(&input(), Some(&file));
+    let mut tree = SubagentTree::new();
+    let now = Clock {
+        mono_ms: 1000,
+        wall_s: 1.0,
+    };
+    let goals = ["Inspect the changes", "Review the tests"];
+    for (index, goal) in goals.into_iter().enumerate() {
+        let payload = SubagentEventPayload::builder()
+            .subagent_id(Some(format!("child-{index}")))
+            .goal(goal.to_owned())
+            .model(Some("example-model".to_owned()))
+            .task_index(index as i64)
+            .task_count(2)
+            .try_into()
+            .unwrap();
+        tree.apply(
+            &SubagentEvent {
+                kind: SubagentEventKind::Start,
+                payload,
+            },
+            now,
+        );
+    }
+    let mut panel = AgentsPanel::new(RowKey {
+        profile: "fixture".into(),
+        session_id: "fixture".into(),
+    });
+    panel.set_style(resolved.subagent_style());
+    let header = PanelHeader {
+        title: "Review the changes".into(),
+        spawning: Spawning::Unknown,
+        key_label: None,
+    };
+    let area = Rect::new(0, 0, 100, 24);
+    let mut buffer = Buffer::empty(area);
+    panel.draw_with_theme(
+        &tree,
+        &header,
+        None,
+        area,
+        &mut buffer,
+        now,
+        &resolved.theme.views,
+    );
+    assert_surface("subagent panel", &buffer, true);
+    let selected = row_containing(&buffer, goals[0]);
+    let ordinary = row_containing(&buffer, goals[1]);
+    assert_ne!(buffer[(99, selected)].bg, buffer[(99, ordinary)].bg);
+}
+
+#[test]
+fn dracula_styles_workflow_results_and_the_selected_branch() {
+    use ratatui::{buffer::Buffer, layout::Rect};
+    use std::path::PathBuf;
+    use talaria_app::app::{ResultsOutcome, ResultsRow, WorkflowResults};
+    use talaria_tui::theme::surfaces::tokens::LIST_BACKGROUND;
+    use talaria_tui::workflow_results::ResultsView;
+    use talaria_workflow::worktree::BranchWork;
+
+    let file = theme_file::builtin("dracula").unwrap();
+    let resolved = theme::resolve_with_theme_file(&input(), Some(&file));
+    let run_dir = PathBuf::from("/runs/fixture");
+    let mut results = WorkflowResults::open(run_dir.clone());
+    let rows = ["reviewer", "builder"]
+        .into_iter()
+        .map(|agent| ResultsRow {
+            saved: false,
+            agent: Some(agent.into()),
+            call: agent.into(),
+            branch: format!("work/{agent}"),
+            tip: Some("a".repeat(40)),
+            work: Some(BranchWork {
+                commits: 2,
+                files: 1,
+                lines_added: 10,
+                lines_removed: 1,
+            }),
+            folder: run_dir.join(agent),
+            folder_exists: true,
+            changed_files: 0,
+            folder_branch: None,
+            folder_head: None,
+            problem: None,
+        })
+        .collect();
+    assert!(
+        results
+            .settle(ResultsOutcome::Loaded {
+                run_dir,
+                result: Ok((PathBuf::from("/checkout/fixture"), rows)),
+            })
+            .is_empty()
+    );
+    let area = Rect::new(0, 0, 100, 24);
+    let mut buffer = Buffer::empty(area);
+    ResultsView::render_themed(
+        area,
+        &mut buffer,
+        &results,
+        &resolved.workflow_theme(),
+        &resolved.theme.tool,
+        &resolved.theme.views,
+    );
+    resolved
+        .theme
+        .views
+        .finish(area, &mut buffer, LIST_BACKGROUND, true);
+    assert_surface("workflow results", &buffer, true);
+    let selected = row_containing(&buffer, "reviewer");
+    let ordinary = row_containing(&buffer, "builder");
+    assert_ne!(buffer[(98, selected)].bg, buffer[(98, ordinary)].bg);
+}
+
+fn assert_dracula_overlay_selection(
+    name: &str,
+    selected: &str,
+    unselected: &str,
+    draw: impl FnOnce(ratatui::layout::Rect, &mut ratatui::buffer::Buffer, &surfaces::ViewStyles),
+) {
+    use crate::view_colours_support::{at_text, text};
+    use ratatui::{buffer::Buffer, layout::Rect};
+
+    let file = theme_file::builtin("dracula").unwrap();
+    let resolved = theme::resolve_with_theme_file(&input(), Some(&file));
+    let area = Rect::new(0, 0, 80, 24);
+    let mut buffer = Buffer::empty(area);
+    draw(area, &mut buffer, &resolved.theme.views);
+    assert_surface(name, &buffer, true);
+
+    let selected_bg = at_text(&buffer, selected).bg;
+    assert_ne!(selected_bg, at_text(&buffer, unselected).bg, "{name}");
+    let selected_y = text(&buffer)
+        .iter()
+        .position(|row| row.contains(selected))
+        .unwrap();
+    let y = u16::try_from(selected_y).unwrap();
+    assert_eq!(
+        buffer[(area.right() - 4, y)].bg,
+        selected_bg,
+        "{name} selection must reach the right side of the row"
+    );
+}
+
+#[test]
+fn dracula_mcp_highlights_the_selected_server_and_wrapped_form_field() {
+    use ratatui::{buffer::Buffer, layout::Rect};
+    use talaria_core::mcp::{CardView, FieldView, McpTab, McpView, RowView};
+    use talaria_tui::mcp::draw_mcp_with_theme;
+
+    let mut view = McpView {
+        title: "MCP servers".into(),
+        tab: McpTab::Servers,
+        banner: None,
+        filter: String::new(),
+        placeholder: None,
+        rows: ["Files", "Calendar"]
+            .map(|name| RowView {
+                name: name.into(),
+                kind: "stdio".into(),
+                label: "connected".into(),
+                dim: false,
+            })
+            .into(),
+        selected: Some(1),
+        status_line: None,
+        card: None,
+        pending_line: None,
+        notice: None,
+        footer: "Esc close".into(),
+        secret_focus: None,
+    };
+    assert_dracula_overlay_selection("/mcp", "Calendar", "Files", |area, buffer, views| {
+        draw_mcp_with_theme(&view, &|_| 0, area, buffer, views);
+    });
+    view.card = Some(CardView {
+        title: "Server details".into(),
+        lines: vec!["Working directory".into()],
+        fields: vec![FieldView {
+            label: "Folder".into(),
+            text: "A directory name with several words".into(),
+            secret: None,
+            error: None,
+            warning: None,
+            focused: true,
+        }],
+        footer: "Esc back".into(),
+    });
+    let file = theme_file::builtin("dracula").unwrap();
+    let resolved = theme::resolve_with_theme_file(&input(), Some(&file));
+    let mut buf = Buffer::empty(Rect::new(0, 0, 32, 16));
+    draw_mcp_with_theme(&view, &|_| 0, buf.area, &mut buf, &resolved.theme.views);
+    assert_surface("/mcp form", &buf, true);
+    let first = row_containing(&buf, "Folder");
+    let last = row_containing(&buf, "several words");
+    assert!(last > first);
+    let selection = resolved.elements["dialog.selection"].bg.unwrap();
+    for y in first..=last {
+        for x in 1..31 {
+            assert_eq!(buf[(x, y)].bg, selection, "field at {x}, {y}");
+        }
+        assert_ne!(buf[(31, y)].bg, selection, "right border");
+    }
+}
+
+#[test]
+fn dracula_session_picker_highlights_the_selected_session_row() {
+    use talaria_core::directory::rows::{DirectoryRow, RowKey, RowOrigin};
+    use talaria_core::directory::state::{PickerInput, PickerState, update};
+    use talaria_tui::session_picker::SessionPickerView;
+
+    let rows = [
+        ("first", "Review the parser"),
+        ("second", "Read the results"),
+    ]
+    .map(|(session_id, title)| DirectoryRow {
+        key: RowKey {
+            profile: "fixture".into(),
+            session_id: session_id.into(),
+        },
+        title: title.into(),
+        source: None,
+        started_at: Some(1_792_699_900.0),
+        details: None,
+        message_count: 12,
+        running: false,
+        model: None,
+        origin: RowOrigin::Live,
+    });
+    let selected = rows[0].key.clone();
+    let mut state = PickerState::new();
+    update(
+        &mut state,
+        PickerInput::Opened {
+            profiles: vec!["fixture".into()],
+            foreground: None,
+            scope_note: None,
+            cached: vec![],
+            generation: 1,
+        },
+        20,
+    );
+    update(
+        &mut state,
+        PickerInput::Listed {
+            generation: 1,
+            profile: "fixture".into(),
+            origin: RowOrigin::Live,
+            rows: rows.into(),
+            skipped: 0,
+        },
+        20,
+    );
+    update(&mut state, PickerInput::SelectRow(selected), 20);
+
+    assert_dracula_overlay_selection(
+        "/resume",
+        "Review the parser",
+        "Read the results",
+        |area, buffer, views| {
+            SessionPickerView::draw_with_theme(&state, area, buffer, 1_792_700_000.0, views);
+        },
+    );
+}
+
+#[test]
+fn dracula_doctor_highlights_the_selected_check_row() {
+    use talaria_core::doctor::{Check, CheckId, DoctorView, Report, RestartState, Severity};
+    use talaria_tui::doctor_view::draw_doctor_with_theme;
+
+    let mut view = DoctorView::new();
+    view.running = false;
+    view.report = Some(Report {
+        profile: "fixture".into(),
+        checks: [
+            (CheckId::Talaria, "Client ready"),
+            (CheckId::Gateway, "Gateway ready"),
+        ]
+        .into_iter()
+        .map(|(id, summary)| Check {
+            id,
+            severity: Severity::Ok,
+            summary: summary.into(),
+            details: vec![],
+            fix: None,
+        })
+        .collect(),
+    });
+
+    assert_dracula_overlay_selection(
+        "/doctor",
+        "Client ready",
+        "Gateway ready",
+        |area, buffer, views| {
+            draw_doctor_with_theme(&view, &RestartState::Idle, area, buffer, views);
+        },
+    );
+}
+
+#[test]
+fn dracula_settings_highlights_the_selected_field_row() {
+    use talaria_core::settings::{Screen, SettingsRow, SettingsView};
+    use talaria_tui::settings::draw_settings_with_theme;
+
+    let view = SettingsView {
+        screen: Screen::Browsing,
+        profile: "fixture".into(),
+        category: "display".into(),
+        rows: ["display.compact", "display.timestamps"]
+            .into_iter()
+            .map(|key| SettingsRow {
+                key: key.into(),
+                value: "true".into(),
+                ..Default::default()
+            })
+            .collect(),
+        ..Default::default()
+    };
+
+    assert_dracula_overlay_selection(
+        "/settings",
+        "Compact",
+        "Timestamps",
+        |area, buffer, views| draw_settings_with_theme(&view, area, buffer, views),
+    );
+}
+
+#[test]
+fn dracula_permissions_themes_the_rules_and_highlights_the_selected_row() {
+    use talaria_core::permissions::permission_rules::{Lists, RulesEffect, RulesReply, RulesState};
+    use talaria_tui::permission_rules_view::render_themed;
+
+    let mut state = RulesState::default();
+    let Some(RulesEffect::Read(scope)) = state.open("fixture", Some("session"), false) else {
+        panic!("the fixture must open the local rules list");
+    };
+    let lists = Lists::parse(&serde_json::json!({
+        "command_allowlist": ["read fixture", "print fixture"],
+        "approvals": {"deny": ["remove fixture"]},
+    }));
+    state.reply(RulesReply::Read(scope, lists));
+
+    assert_dracula_overlay_selection(
+        "/permissions rules",
+        "read fixture",
+        "print fixture",
+        |area, buffer, views| render_themed(state.view().unwrap(), area, buffer, views),
+    );
 }

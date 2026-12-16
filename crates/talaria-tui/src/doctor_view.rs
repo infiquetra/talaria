@@ -9,10 +9,11 @@ use ratatui::{
 };
 pub use talaria_core::doctor::DoctorKey;
 use talaria_core::doctor::{
-    DoctorView, RestartState, Severity, check_name, confirmation_lines, name_cell, outcome_fix,
-    outcome_text, severity_text,
+    DoctorView, RestartOutcome, RestartState, Severity, check_name, confirmation_lines, name_cell,
+    outcome_fix, outcome_text, severity_text,
 };
 
+use crate::chrome;
 use crate::theme::surfaces::{ViewStyles, tokens as t};
 
 const FOOTER: &str = "For provider keys, tools and dependencies, run hermes doctor.";
@@ -35,16 +36,19 @@ pub fn draw_doctor_with_theme(
     if area.width == 0 || area.height == 0 {
         return;
     }
+    let muted = views.style(t::LIST_MUTED, Style::default());
     let mut lines: Vec<Line<'static>> = Vec::new();
     if let Some(report) = &view.report {
         let (ok, warnings, failures) = report.counts();
-        lines.push(Line::styled(
-            format!(
+        lines.push(chrome::header(
+            views,
+            &format!(
                 "Doctor: {ok} ok, {warnings} {}, {failures} {}",
                 plural(warnings, "warning"),
                 plural(failures, "failure")
             ),
-            views.style(t::LIST_HEADER, Style::default()),
+            t::LIST_HEADER,
+            Style::default(),
         ));
         for (index, check) in report.checks.iter().enumerate() {
             let prefix = if area.width < 40 {
@@ -71,37 +75,42 @@ pub fn draw_doctor_with_theme(
                 };
                 views.style(token, Style::default())
             };
+            let start = lines.len();
             push_wrapped(&mut lines, &prefix, &check.summary, area.width, style);
+            if index == view.selected && views.active() {
+                // Keep the selection fill across each wrapped summary row.
+                for line in &mut lines[start..] {
+                    let padding = usize::from(area.width).saturating_sub(line.width());
+                    line.push_span(Span::raw(" ".repeat(padding)));
+                }
+            }
             if let Some(fix) = &check.fix {
                 push_wrapped_with_indent(
                     &mut lines,
                     "      ",
                     &format!("Fix: {fix}"),
                     area.width,
-                    views.style(t::LIST_MUTED, Style::default()),
+                    muted,
                     unicode_width::UnicodeWidthStr::width(prefix.as_str()),
                 );
             }
             if view.expanded.contains(&check.id) {
                 for detail in &check.details {
-                    push_wrapped(
-                        &mut lines,
-                        "        ",
-                        detail,
-                        area.width,
-                        views.style(t::LIST_MUTED, Style::default()),
-                    );
+                    push_wrapped(&mut lines, "        ", detail, area.width, muted);
                 }
             }
         }
     } else {
-        lines.push(Line::raw("Checking the gateway…"));
+        lines.push(Line::styled(
+            "Checking the gateway…",
+            views.style(t::LIST_EMPTY, Style::default()),
+        ));
     }
     let mut status = Vec::new();
     match restart {
         RestartState::Idle => {}
         RestartState::Asking { .. } => {
-            status.push(Line::raw("Asking the gateway what is running…"))
+            status.push(Line::styled("Asking the gateway what is running…", muted));
         }
         RestartState::Confirming {
             profiles,
@@ -109,21 +118,16 @@ pub fn draw_doctor_with_theme(
             restart_selected,
             ..
         } => {
+            let warning = views.style(t::DIALOG_WARNING, Style::default());
             for line in confirmation_lines(profiles, work.as_ref()) {
                 if usize::from(area.width) < line.len()
                     && line.contains("will be interrupted:")
                     && let Some((intro, counts)) = line.split_once(": ")
                 {
-                    push_wrapped(
-                        &mut status,
-                        "",
-                        &format!("{intro}:"),
-                        area.width,
-                        Style::default(),
-                    );
-                    push_wrapped(&mut status, "", counts, area.width, Style::default());
+                    push_wrapped(&mut status, "", &format!("{intro}:"), area.width, warning);
+                    push_wrapped(&mut status, "", counts, area.width, warning);
                 } else {
-                    push_wrapped(&mut status, "", &line, area.width, Style::default());
+                    push_wrapped(&mut status, "", &line, area.width, warning);
                 }
             }
             let selected = views.style(
@@ -143,26 +147,25 @@ pub fn draw_doctor_with_theme(
                 ),
             ]));
         }
-        RestartState::Requesting { .. } => push_progress(&mut status, 0, area.width),
+        RestartState::Requesting { .. } => push_progress(&mut status, 0, area.width, muted),
         RestartState::Waiting { elapsed, .. } => {
-            push_progress(&mut status, elapsed.as_secs(), area.width);
+            push_progress(&mut status, elapsed.as_secs(), area.width, muted);
         }
         RestartState::Done(outcome) => {
+            let token = match outcome {
+                RestartOutcome::Restarted { .. } => t::LIST_SUCCESS,
+                RestartOutcome::Declined => t::LIST_MUTED,
+                _ => t::LIST_WARNING,
+            };
             push_wrapped(
                 &mut status,
                 "",
                 &outcome_text(outcome),
                 area.width,
-                Style::default(),
+                views.style(token, Style::default()),
             );
             if let Some(fix) = outcome_fix(outcome) {
-                push_wrapped(
-                    &mut status,
-                    "",
-                    &format!("Fix: {fix}"),
-                    area.width,
-                    Style::default(),
-                );
+                push_wrapped(&mut status, "", &format!("Fix: {fix}"), area.width, muted);
             }
         }
     }
@@ -172,18 +175,16 @@ pub fn draw_doctor_with_theme(
             .strip_suffix("hermes doctor.")
             .unwrap_or(FOOTER)
             .trim_end();
-        push_wrapped(&mut footer, "", intro, area.width, Style::default());
-        push_wrapped(
-            &mut footer,
-            "",
-            "hermes doctor.",
-            area.width,
-            Style::default(),
-        );
+        push_wrapped(&mut footer, "", intro, area.width, muted);
+        push_wrapped(&mut footer, "", "hermes doctor.", area.width, muted);
     } else {
-        push_wrapped(&mut footer, "", FOOTER, area.width, Style::default());
+        push_wrapped(&mut footer, "", FOOTER, area.width, muted);
     }
+    let hint_start = footer.len();
     push_wrapped(&mut footer, "", HINT, area.width, Style::default());
+    for line in &mut footer[hint_start..] {
+        *line = chrome::hints(views, &line.to_string(), t::LIST_MUTED, muted);
+    }
     let footer_height = area
         .height
         .min(u16::try_from(footer.len()).unwrap_or(u16::MAX));
@@ -200,7 +201,7 @@ pub fn draw_doctor_with_theme(
     );
     let skip = footer.len().saturating_sub(usize::from(footer_height));
     Paragraph::new(footer.into_iter().skip(skip).collect::<Vec<_>>())
-        .style(views.style(t::LIST_MUTED, Style::default()))
+        .style(muted)
         .render(
             Rect::new(
                 area.x,
@@ -221,15 +222,15 @@ fn plural(count: usize, word: &'static str) -> String {
     }
 }
 
-fn push_progress(lines: &mut Vec<Line<'static>>, seconds: u64, width: u16) {
+fn push_progress(lines: &mut Vec<Line<'static>>, seconds: u64, width: u16, style: Style) {
     let prefix = "Restart requested. Waiting for the gateway to come back";
     let elapsed = format!("({seconds} s)");
     let text = format!("{prefix} {elapsed}");
     if usize::from(width) < text.len() {
-        push_wrapped(lines, "", prefix, width, Style::default());
-        push_wrapped(lines, "", &elapsed, width, Style::default());
+        push_wrapped(lines, "", prefix, width, style);
+        push_wrapped(lines, "", &elapsed, width, style);
     } else {
-        push_wrapped(lines, "", &text, width, Style::default());
+        push_wrapped(lines, "", &text, width, style);
     }
 }
 

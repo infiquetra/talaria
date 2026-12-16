@@ -8,7 +8,8 @@ use ratatui::{
 };
 use talaria_core::models::PickerView;
 
-use super::{PickerLayout, PickerMode, cut, paint, style, width};
+use super::{PickerLayout, PickerMode, cut, paint, paint_hints, style, width};
+use crate::chrome;
 use crate::history::{sanitize, word_wrapped};
 use crate::theme::surfaces::{ViewStyles, tokens as t};
 
@@ -136,16 +137,26 @@ pub(super) fn draw_summary(
         );
         let heading = label.map_or_else(|| "Details".into(), |label| format!("Details · {label}"));
         let heading = cut(&heading, area.width);
-        let remaining = area.width.saturating_sub(width(&heading) + 1);
-        let rule = views
-            .map_or("─", |v| v.divider_symbol("─"))
-            .repeat(usize::from(remaining));
-        let line = Line::from(vec![
-            Span::styled(heading, title_style),
-            Span::raw(" "),
-            Span::styled(rule, divider),
-        ]);
-        buffer.set_line(area.x, area.y, &line, area.width);
+        let remaining = area.width.saturating_sub(width(&heading).saturating_add(1));
+        buffer.set_stringn(
+            area.x,
+            area.y,
+            heading,
+            usize::from(area.width),
+            title_style,
+        );
+        if remaining > 0 {
+            let rule = match views {
+                Some(views) => chrome::divider(
+                    views,
+                    remaining,
+                    t::PICKER_DETAIL_DIVIDER,
+                    Style::default().dim(),
+                ),
+                None => Line::styled("─".repeat(usize::from(remaining)), divider),
+            };
+            buffer.set_line(area.right() - remaining, area.y, &rule, remaining);
+        }
     }
     area.y += 1;
     area.height = area.height.saturating_sub(1);
@@ -214,10 +225,11 @@ pub(super) fn draw_full(
             inner.width,
         );
     }
-    paint(
+    paint_hints(
         "Up/Down scroll · Home/End · Esc back",
         Rect::new(inner.x, inner.bottom() - 1, inner.width, 1),
-        style(views, t::PICKER_FOOTER, Style::default()),
+        views,
+        Style::default(),
         buffer,
     );
 }

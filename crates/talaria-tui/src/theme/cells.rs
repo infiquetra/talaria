@@ -105,9 +105,11 @@ impl ThemedCells<'_> {
                 );
             }
             Cell::Side(cell) if self.theme.views.active() => {
-                return self.theme.views.inline_lines(
-                    crate::side::side_cell_lines(cell, width, &self.theme.views.side_theme()),
-                    super::surfaces::tokens::SIDE_METADATA,
+                return crate::side::side_cell_lines_with_theme(
+                    cell,
+                    width,
+                    &self.theme.views.side_theme(),
+                    &self.theme.views,
                 );
             }
             Cell::Background(cell) if self.theme.views.active() => {

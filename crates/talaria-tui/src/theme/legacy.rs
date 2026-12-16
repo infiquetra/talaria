@@ -44,6 +44,7 @@ pub(crate) fn checklist_style() -> ChecklistStyle {
 
 pub(crate) fn context_style() -> ContextStyle {
     ContextStyle {
+        themed: false,
         value: Style::new(),
         border: Style::new().add_modifier(Modifier::DIM),
         warning: Style::new().fg(Color::Yellow),
@@ -369,11 +370,12 @@ impl crate::theme::surfaces::ViewStyles {
     }
     pub fn context_style(&self) -> ContextStyle {
         let mut palette = context_style();
+        palette.themed = self.active();
         palette.value = self.inline(tokens::CONTEXT_TEXT, palette.value);
         palette.border = self.inline(tokens::BORDER_NORMAL, palette.border);
         palette.warning = self.inline(tokens::STATUS_WARNING, palette.warning);
-        palette.frame =
-            (self.border_preset() != super::BorderPreset::None).then(|| self.border_set());
+        // The borderless preset substitutes spaces without moving the content.
+        palette.frame = Some(self.border_set());
         palette.color = self.color();
         palette.header = self.inline(tokens::CONTEXT_HEADER, palette.header);
         palette.dim = self.inline(tokens::CONTEXT_TEXT, palette.dim);

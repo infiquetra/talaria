@@ -1,23 +1,18 @@
-use super::themed;
 use super::{columns, put};
+use crate::chrome;
 use crate::theme::surfaces::{ViewStyles, tokens as t};
 use ratatui::{buffer::Buffer, layout::Rect, style::Style};
 use talaria_core::cron::ListView;
 
-pub(super) fn draw(view: &ListView, area: Rect, buf: &mut Buffer, views: Option<&ViewStyles>) {
+pub(super) fn draw(view: &ListView, area: Rect, buf: &mut Buffer, views: &ViewStyles) {
+    let muted = views.style(t::LIST_MUTED, Style::default());
     let mut row = 0;
     if let Some(filter) = &view.filter {
-        put(
-            buf,
-            area,
-            row,
-            &format!("Filter: {filter}"),
-            Style::default(),
-        );
+        put(buf, area, row, &format!("Filter: {filter}"), muted);
         row += 1;
     }
     if let Some(status) = &view.status {
-        put(buf, area, row, status, Style::default());
+        put(buf, area, row, status, muted);
         row += 1;
     }
     let width = usize::from(area.width);
@@ -38,7 +33,7 @@ pub(super) fn draw(view: &ListView, area: Rect, buf: &mut Buffer, views: Option<
                 .map(|(v, w)| (*v, *w))
                 .collect::<Vec<_>>(),
         ),
-        themed(views, t::CRON_ACCENT, crate::theme::legacy::cron_accent()),
+        views.style(t::CRON_ACCENT, crate::theme::legacy::cron_accent()),
     );
     row += 1;
     let capacity = usize::from(area.height.saturating_sub(row));
@@ -55,16 +50,21 @@ pub(super) fn draw(view: &ListView, area: Rect, buf: &mut Buffer, views: Option<
                 .map(|(v, w)| (v.as_str(), *w))
                 .collect::<Vec<_>>(),
         );
-        let style = if view.selected == Some(index) {
-            themed(
-                views,
-                t::CRON_SELECTED,
-                crate::theme::legacy::cron_selected(),
-            )
+        let selected = view.selected == Some(index);
+        let style = if selected {
+            views.style(t::CRON_SELECTED, crate::theme::legacy::cron_selected())
         } else {
-            Style::default()
+            views.style(t::LIST_ROW, Style::default())
         };
         put(buf, area, row, &line, style);
+        if selected {
+            chrome::selected_row(
+                buf,
+                Rect::new(area.x, area.y + row, area.width, 1),
+                views,
+                t::CRON_SELECTED,
+            );
+        }
         row += 1;
     }
 }

@@ -2,10 +2,12 @@
 
 use std::time::Duration;
 
+use ratatui::style::{Modifier, Style};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
 use crate::status::{Tone, VoiceSegment};
+use crate::theme::surfaces::{ViewStyles, tokens as t};
 
 fn segment(text: String, tone: Tone, read_aloud: bool) -> VoiceSegment {
     let text = if read_aloud {
@@ -97,7 +99,7 @@ pub fn partial_line(text: &str, columns: usize) -> Option<String> {
             ch => Some(ch),
         })
         .collect();
-    let line = format!("heard: {text}");
+    let line = format!("heard: {}", crate::history::sanitize(&text));
     if UnicodeWidthStr::width(line.as_str()) <= columns {
         return Some(line);
     }
@@ -118,6 +120,7 @@ pub fn partial_line(text: &str, columns: usize) -> Option<String> {
 /// A transient, dim line below the composer; it is never written to scrollback.
 pub struct PartialSection {
     text: String,
+    style: Style,
 }
 
 impl PartialSection {
@@ -125,7 +128,14 @@ impl PartialSection {
     pub fn new(text: &str) -> Self {
         Self {
             text: text.to_owned(),
+            style: Style::new().add_modifier(Modifier::DIM),
         }
+    }
+
+    #[must_use]
+    pub fn with_theme(mut self, views: &ViewStyles) -> Self {
+        self.style = views.inline(t::TRANSCRIPT_NOTICE, self.style);
+        self
     }
 }
 
@@ -139,13 +149,7 @@ impl crate::live::LiveSection for PartialSection {
             return;
         }
         if let Some(line) = partial_line(&self.text, usize::from(area.width)) {
-            buffer.set_stringn(
-                area.x,
-                area.y,
-                line,
-                usize::from(area.width),
-                ratatui::style::Style::default().add_modifier(ratatui::style::Modifier::DIM),
-            );
+            buffer.set_stringn(area.x, area.y, line, usize::from(area.width), self.style);
         }
     }
 }

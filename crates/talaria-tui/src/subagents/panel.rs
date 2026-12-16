@@ -6,10 +6,14 @@ use super::{
 };
 use crate::{
     checklist::cut_to_width,
+    chrome,
     history::{sanitize, word_wrapped},
     keys::{Action, KeyMap},
+    theme::surfaces::{ViewStyles, tokens as t},
 };
 use ratatui::{
+    buffer::Buffer,
+    layout::Rect,
     style::Style,
     text::{Line, Span},
 };
@@ -432,9 +436,58 @@ impl AgentsPanel {
         height: u16,
         now: Clock,
     ) -> Vec<Line<'static>> {
+        self.render_lines(
+            tree,
+            header,
+            tail,
+            Rect::new(0, 0, width, height),
+            now,
+            &ViewStyles::default(),
+        )
+        .0
+    }
+
+    /// Draw the full-screen panel with its resolved text and selection styles.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_with_theme(
+        &self,
+        tree: &SubagentTree,
+        header: &PanelHeader,
+        tail: Option<&TailView>,
+        area: Rect,
+        buf: &mut Buffer,
+        now: Clock,
+        views: &ViewStyles,
+    ) {
+        let (lines, selected) = self.render_lines(tree, header, tail, area, now, views);
+        for (offset, line) in (0..area.height).zip(lines) {
+            let y = area.y + offset;
+            buf.set_line(area.x, y, &line, area.width);
+            if selected == Some(usize::from(offset)) {
+                chrome::selected_row(
+                    buf,
+                    Rect::new(area.x, y, area.width, 1),
+                    views,
+                    t::LIST_SELECTED,
+                );
+            }
+        }
+        views.finish(area, buf, t::LIST_BACKGROUND, true);
+    }
+
+    fn render_lines(
+        &self,
+        tree: &SubagentTree,
+        header: &PanelHeader,
+        tail: Option<&TailView>,
+        area: Rect,
+        now: Clock,
+        views: &ViewStyles,
+    ) -> (Vec<Line<'static>>, Option<usize>) {
+        let Rect { width, height, .. } = area;
         self.next_frame_ms.set(None);
         if width == 0 || height == 0 {
-            return vec![];
+            return (vec![], None);
         }
         self.spawning.set(header.spawning);
         let counts = tree.counts();
@@ -442,15 +495,18 @@ impl AgentsPanel {
             self.running
                 .set(Some(counts.live.saturating_sub(counts.queued)));
         }
-        let style = &self.style;
+        let resolved = views.active().then(|| views.subagent_style());
+        let style = resolved.as_ref().unwrap_or(&self.style);
         let mode = if matches!(self.mode, PanelMode::Steer | PanelMode::ConfirmPause) {
             self.previous
         } else {
             self.mode
         };
         let rows = tree.rows_in_order();
-        let mut lines = vec![Line::styled(
-            panel_header(tree, header, width),
+        let mut lines = vec![chrome::header(
+            views,
+            &panel_header(tree, header, width),
+            t::AGENTS_HEADER,
             style.header,
         )];
         // A short terminal keeps its rows and gives up the extra header lines.
@@ -469,7 +525,7 @@ impl AgentsPanel {
             motion: self.motion,
         };
         let list = (mode == PanelMode::List && !rows.is_empty())
-            .then(|| ListLayout::new(tree, &rows, width, now, clock));
+            .then(|| ListLayout::new(tree, &rows, width, now, clock, !views.active()));
         if let Some(list) = &list {
             if tall && let Some(shared) = &list.caption {
                 lines.push(Line::styled(
@@ -483,6 +539,7 @@ impl AgentsPanel {
         }
         let mut budget = usize::from(height).saturating_sub(lines.len() + 2);
         self.viewport.set(budget);
+        let mut selected = None;
         let mut body = match mode {
             PanelMode::Detail => self
                 .selected(tree)
@@ -493,12 +550,16 @@ impl AgentsPanel {
                 .map(|r| tail_lines(r, tail, width))
                 .unwrap_or_default(),
             _ => match &list {
-                None => vec![Line::from(
+                None => vec![Line::styled(
                     "No subagents in this session yet. They appear when the agent uses delegate_task.",
+                    views.inline(t::LIST_EMPTY, Style::new()),
                 )],
                 Some(list) => {
                     let current = self.cursor.min(rows.len() - 1);
                     let start = current.saturating_sub(budget.saturating_sub(1));
+                    if budget > 0 {
+                        selected = Some(lines.len() + current - start);
+                    }
                     self.next_frame_ms.set(
                         rows.iter()
                             .skip(start)
@@ -541,7 +602,7 @@ impl AgentsPanel {
                 width.saturating_sub(1),
             );
             Some(Line::from(vec![
-                Span::raw(prefix),
+                Span::styled(prefix, views.inline(t::AGENTS_INPUT, Style::new())),
                 Span::styled(" ", Style::new().reversed()),
             ]))
         } else if self.mode == PanelMode::ConfirmPause {
@@ -551,29 +612,40 @@ impl AgentsPanel {
                 .filter(|_| !matches!(header.spawning, Spawning::Unknown))
                 .map(|n| format!(" {n} running now will continue."))
                 .unwrap_or_default();
-            Some(Line::from(format!(
-                "Pause new subagents for every session on this Hermes gateway?{count} y/n"
-            )))
+            Some(Line::styled(
+                format!("Pause new subagents for every session on this Hermes gateway?{count} y/n"),
+                views.inline(t::DIALOG_WARNING, Style::new()),
+            ))
         } else {
-            self.flash.as_ref().map(|s| Line::from(s.clone()))
+            self.flash
+                .as_ref()
+                .map(|s| Line::styled(s.clone(), views.inline(t::AGENTS_HELP, Style::new())))
         };
         if let Some(flash) = flash {
             lines.push(flash);
         }
         lines.truncate(usize::from(height.saturating_sub(1)));
-        lines.push(Line::styled(self.footer_for(width), style.hint));
-        lines
+        lines.push(chrome::hints(
+            views,
+            &self.footer_for(width),
+            t::AGENTS_HELP,
+            style.hint,
+        ));
+        let body_style = views.inline(t::LIST_ROW, Style::new());
+        let lines = lines
             .into_iter()
             .take(usize::from(height))
             .map(|line| {
+                let line_style = body_style.patch(line.style);
                 if line.width() <= usize::from(width) {
-                    line
+                    line.style(line_style)
                 } else {
                     let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
-                    Line::styled(cut_to_width(&text, width), line.style)
+                    Line::styled(cut_to_width(&text, width), line_style)
                 }
             })
-            .collect()
+            .collect();
+        (lines, selected)
     }
 }
 
@@ -673,6 +745,7 @@ struct ListLayout {
     times: Vec<String>,
     time_w: usize,
     clock: AgentClock,
+    legacy_selection: bool,
     /// The tool count column, absent on a narrow terminal.
     tools: Option<(Vec<String>, usize)>,
 }
@@ -683,6 +756,7 @@ impl ListLayout {
         width: u16,
         now: Clock,
         clock: AgentClock,
+        legacy_selection: bool,
     ) -> Self {
         let width = usize::from(width);
         let wide = width >= usize::from(WIDE_LIST);
@@ -775,6 +849,7 @@ impl ListLayout {
             times,
             time_w,
             clock,
+            legacy_selection,
             tools,
         }
     }
@@ -801,12 +876,13 @@ impl ListLayout {
         style: &SubagentStyle,
     ) -> Line<'static> {
         let indent = 2 * usize::from(entry.depth.min(8));
-        let base = if selected {
+        let reverse = selected && self.legacy_selection;
+        let base = if reverse {
             Style::new().reversed().bold()
         } else {
             Style::new()
         };
-        let dim = if selected {
+        let dim = if reverse {
             style.hint.reversed()
         } else {
             style.hint
@@ -817,7 +893,7 @@ impl ListLayout {
                 .saturating_sub(indent + 2)
                 .min(usize::from(u16::MAX)) as u16,
         );
-        // The marker, indent and status glyph keep their own look; the bar starts after the glyph.
+        // In the legacy palette, the reverse video starts after the status glyph.
         let mut cells = vec![(label, style.task.patch(base))];
         if let Some((names, w)) = &self.models {
             cells.push((
@@ -859,7 +935,12 @@ impl ListLayout {
         if selected {
             let gap = usize::from(width).saturating_sub(spans.iter().map(Span::width).sum());
             if gap > 0 {
-                spans.push(Span::styled(" ".repeat(gap), Style::new().reversed()));
+                let style = if reverse {
+                    Style::new().reversed()
+                } else {
+                    Style::new()
+                };
+                spans.push(Span::styled(" ".repeat(gap), style));
             }
         } else {
             while let Some(last) = spans.last_mut() {
