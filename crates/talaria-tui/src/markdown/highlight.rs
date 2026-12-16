@@ -1,3 +1,4 @@
+use std::path::Path;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
@@ -10,7 +11,7 @@ use syntect::parsing::{ParseState, ScopeStack, SyntaxSet};
 
 use crate::theme::{
     legacy,
-    surfaces::{ViewStyles, tokens as t},
+    surfaces::{CodeStyles, Token, ViewStyles, tokens as t},
 };
 
 static RESOURCES: OnceLock<Resources> = OnceLock::new();
@@ -18,6 +19,8 @@ static STARTED: AtomicBool = AtomicBool::new(false);
 static READY: AtomicBool = AtomicBool::new(false);
 static FORCED_PLAIN: AtomicBool = AtomicBool::new(false);
 static LOAD_STARTS: AtomicU32 = AtomicU32::new(0);
+
+const MAX_SYNTAX_CHARS: usize = 1_000;
 
 struct Resources {
     syntaxes: SyntaxSet,
@@ -170,7 +173,12 @@ impl CodeCache {
             block.partial = None;
         }
         for source in text[block.source.len()..complete_end].split_inclusive('\n') {
-            let line = if block.plain_rest || source.trim_end_matches('\n').chars().count() > 1_000
+            let line = if block.plain_rest
+                || source
+                    .trim_end_matches('\n')
+                    .chars()
+                    .nth(MAX_SYNTAX_CHARS)
+                    .is_some()
             {
                 block.plain_rest = true;
                 plain_line(source)
@@ -196,7 +204,7 @@ impl CodeCache {
                 lines.push(line.resolve(views));
                 return lines;
             }
-            let line = if block.plain_rest || partial.chars().count() > 1_000 {
+            let line = if block.plain_rest || partial.chars().nth(MAX_SYNTAX_CHARS).is_some() {
                 plain_line(partial)
             } else {
                 let mut parser = block.parser.clone();
@@ -223,6 +231,48 @@ fn language_token(info: Option<&str>) -> String {
     match token.as_str() {
         "shell" | "zsh" => "sh".into(),
         _ => token,
+    }
+}
+
+/// One parser per file keeps multiline strings and comments intact across source lines.
+/// File previews can stop at the last visible row without building a streaming cache.
+pub(crate) fn file_highlighter(
+    path: &str,
+    styles: &CodeStyles,
+) -> impl FnMut(&str) -> Line<'static> {
+    let path = Path::new(path.strip_suffix(".tmp").unwrap_or(path));
+    let extension = language_token(path.extension().and_then(|ext| ext.to_str()));
+    let mut parser = RESOURCES
+        .get()
+        .filter(|_| is_loaded())
+        .and_then(|resources| {
+            // The bundled set has no TOML grammar. Python shares its quoted strings,
+            // triple quotes, numbers and hash comments.
+            let language = if extension == "toml" {
+                "py"
+            } else {
+                &extension
+            };
+            let syntax = resources.syntaxes.find_syntax_by_token(language)?;
+            let highlighter = Highlighter::new(&resources.theme);
+            Some((
+                resources,
+                ParseState::new(syntax),
+                HighlightState::new(&highlighter, ScopeStack::new()),
+            ))
+        });
+    move |text| {
+        if let Some((resources, parse, state)) = parser.as_mut() {
+            if text.chars().nth(MAX_SYNTAX_CHARS).is_none()
+                && let Some(line) = styled_line(resources, parse, state, &format!("{text}\n"))
+            {
+                return line
+                    .resolve_with(t::CODE_TEXT, |token, legacy| styles.syntax(token, legacy));
+            }
+            // As for fenced code, a skipped line leaves the following parse state unknown.
+            parser = None;
+        }
+        Line::from(Span::styled(text.to_owned(), styles.text))
     }
 }
 
@@ -274,7 +324,7 @@ fn styled_line(
                 let region = |kind| matches!(kind, SyntaxKind::String | SyntaxKind::Comment);
                 region(a.1).cmp(&region(b.1)).then_with(|| a.0.cmp(&b.0))
             })
-            .map_or(SyntaxKind::Variable, |(_, kind)| kind);
+            .map_or(SyntaxKind::Text, |(_, kind)| kind);
         if let Some(previous) = spans.last_mut()
             && previous.legacy == style
             && previous.kind == kind
@@ -303,10 +353,17 @@ struct SyntaxSpan {
 
 impl SyntaxLine {
     fn resolve(&self, views: &ViewStyles) -> Line<'static> {
+        self.resolve_with(t::CODE_SYNTAX_VARIABLE, |token, legacy| {
+            views.inline(token, legacy)
+        })
+    }
+
+    fn resolve_with(&self, text: Token, resolve: impl Fn(Token, Style) -> Style) -> Line<'static> {
         let mut spans: Vec<Span<'static>> = Vec::new();
         for span in &self.0 {
-            let style = views.inline(
+            let style = resolve(
                 match span.kind {
+                    SyntaxKind::Text => text,
                     SyntaxKind::Keyword => t::CODE_SYNTAX_KEYWORD,
                     SyntaxKind::String => t::CODE_SYNTAX_STRING,
                     SyntaxKind::Number => t::CODE_SYNTAX_NUMBER,
@@ -335,6 +392,7 @@ impl SyntaxLine {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SyntaxKind {
+    Text,
     Keyword,
     String,
     Number,
@@ -351,7 +409,7 @@ enum SyntaxKind {
 fn syntax_categories() -> Vec<(ScopeSelectors, SyntaxKind)> {
     [
         (
-            "keyword, storage.modifier, storage.type.function",
+            "keyword, storage.modifier, storage.type.function, markup.heading",
             SyntaxKind::Keyword,
         ),
         ("string", SyntaxKind::String),
