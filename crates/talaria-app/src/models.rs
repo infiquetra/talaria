@@ -17,6 +17,7 @@ use hermes_contract::{
 use rustix::fs::{Mode, OFlags, open};
 use serde::Deserialize;
 use serde_json::Value;
+use talaria_core::context::usage::ProviderQuota;
 use talaria_core::models::{
     CatalogMetadata, ModelMetadata, ModelsEffect, ModelsInput, SavedChange, SavedCheck,
     SavedDefault, SavedModels, StaleReason, check_saved_default, notice_not_offered, notice_stale,
@@ -24,6 +25,7 @@ use talaria_core::models::{
 };
 use talaria_core::profiles::names::is_profile_slug;
 
+use crate::context::usage_text;
 use crate::launch::{NewSession, SessionRequest, StartMode, new_request_id, plain};
 use crate::models_file::SavedModelsFile;
 use crate::mutation::{MutationClient, call_outcome};
@@ -183,6 +185,23 @@ pub(crate) async fn load_options(
     include_unconfigured: bool,
     refresh: bool,
 ) -> Result<(ModelOptionsResult, Value), CallError> {
+    load_options_with(
+        client,
+        session_id,
+        include_unconfigured,
+        refresh,
+        CallOptions::default(),
+    )
+    .await
+}
+
+pub(crate) async fn load_options_with(
+    client: &Client,
+    session_id: Option<String>,
+    include_unconfigured: bool,
+    refresh: bool,
+    options: CallOptions,
+) -> Result<(ModelOptionsResult, Value), CallError> {
     let params = serde_json::to_value(ModelOptionsParams {
         explicit_only: true,
         include_unconfigured,
@@ -192,13 +211,140 @@ pub(crate) async fn load_options(
     })
     .map_err(|_| CallError::Encode)?;
     let raw = client
-        .call_raw(model_options::NAME, params, CallOptions::default())
+        .call_raw(model_options::NAME, params, options)
         .await?;
     let result = ModelOptionsResult::deserialize(&raw).map_err(|_| CallError::BadResult {
         method: model_options::NAME.into(),
         reason: "result did not decode",
     })?;
     Ok((result, raw))
+}
+
+/// Select by the session's provider, never by a model name shared across providers.
+pub(crate) fn provider_quota(
+    (options, raw): (ModelOptionsResult, Value),
+    provider: Option<&str>,
+    model: Option<&str>,
+    nous_route: Option<bool>,
+) -> ProviderQuota {
+    let Some(slug) = provider
+        .filter(|p| !p.is_empty())
+        .or((nous_route == Some(true)).then_some("nous"))
+    else {
+        return ProviderQuota::default();
+    };
+    let mut rows = options.providers;
+    let Some(index) = rows
+        .iter()
+        .position(|row| usage_text(&row.slug) == slug)
+        .or_else(|| {
+            rows.iter().position(|row| {
+                row.aliases
+                    .iter()
+                    .flatten()
+                    .any(|alias| usage_text(alias) == slug)
+            })
+        })
+    else {
+        return ProviderQuota::default();
+    };
+    let row = rows.swap_remove(index);
+    if usage_text(&row.slug) == "nous"
+        && (nous_route == Some(false) || (nous_route.is_none() && slug != "nous"))
+    {
+        return ProviderQuota::default();
+    }
+    let active = usage_text(&options.model);
+    let model = model
+        .or_else(|| (usage_text(&options.provider) == slug).then(|| active.trim()))
+        .unwrap_or_default();
+    let mut plan_usage = row.plan_usage;
+    if let Some(plan) = &mut plan_usage {
+        plan.kind = usage_text(&plan.kind);
+        plan.plan = plan.plan.as_deref().map(usage_text);
+        plan.paused_reason = plan.paused_reason.as_deref().map(usage_text);
+        for id in plan
+            .subscription_model_ids
+            .iter_mut()
+            .chain(&mut plan.featured_model_ids)
+        {
+            *id = usage_text(id);
+        }
+        for gauge in &mut plan.gauges {
+            gauge.label = usage_text(&gauge.label);
+            gauge.title = usage_text(&gauge.title);
+            gauge.scope = usage_text(&gauge.scope);
+            gauge.style = usage_text(&gauge.style);
+        }
+    }
+    let model_rate = if plan_usage
+        .as_ref()
+        .is_some_and(|plan| plan.subscription_model_ids.iter().any(|id| id == model))
+    {
+        Some("Included in subscription".into())
+    } else if row
+        .usage_free_models
+        .iter()
+        .flatten()
+        .any(|id| usage_text(id) == model)
+    {
+        Some("Free · no plan usage".into())
+    } else {
+        row.usage_multipliers
+            .into_iter()
+            .flatten()
+            .find(|(id, multiplier)| {
+                usage_text(id) == model && multiplier.is_finite() && *multiplier > 0.0
+            })
+            .map(|(_, rate)| {
+                let basis = [row.usage_basis_name, row.usage_basis]
+                    .into_iter()
+                    .flatten()
+                    .map(|name| usage_text(&name))
+                    .find(|name| !name.trim().is_empty());
+                match basis {
+                    Some(name) => format!("{rate}× (1× is {name})"),
+                    None => format!("{rate}×"),
+                }
+            })
+    };
+    let mut usage = row.usage.unwrap_or_default();
+    let clean_window = |window: &mut hermes_contract::schemas::ProviderUsageWindow| {
+        window.label = usage_text(&window.label);
+        window.resets_at = window.resets_at.as_deref().map(usage_text);
+    };
+    usage.windows.iter_mut().for_each(clean_window);
+    for account in usage.accounts.iter_mut().flatten() {
+        account.id = usage_text(&account.id);
+        account.label = usage_text(&account.label);
+        account.resets_at = account.resets_at.as_deref().map(usage_text);
+        account.windows.iter_mut().for_each(clean_window);
+    }
+    let extra = &raw["providers"][index]["usage"];
+    let persistent = extra["display_mode"] == "persistent";
+    let precision = extra["precision"]
+        .as_u64()
+        .filter(|&n| n <= 1)
+        .map(|n| n as u8)
+        .or(persistent.then_some(1));
+    let shares = extra["model_shares"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|share| {
+            let id = usage_text(share["model_id"].as_str()?);
+            let percent = share["percent"].as_f64()?;
+            (!id.trim().is_empty() && percent > 0.0 && percent <= 100.0).then_some((id, percent))
+        })
+        .collect();
+    ProviderQuota {
+        usage,
+        plan_usage,
+        model_rate,
+        precision,
+        shares,
+        summary_label: field(extra, &["summary_label"]).map(usage_text),
+    }
 }
 
 /// The caches are optional snapshots. A file that changes while being read is a miss.

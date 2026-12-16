@@ -2,6 +2,23 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-16 — Account balances and the active session can belong to different providers
+
+**Evidence.** The [usage service tests](../../crates/talaria-app/src/context.rs)
+exercise a non-Nous route with a signed-in Nous account, an older gateway,
+and a model catalogue whose default provider differs from the session.
+The [report tests](../../crates/talaria-core/src/context/usage.rs) cover
+both structured windows and percentages that arrive only as account text.
+
+**Mechanism.** Hermes reports the session route in the account read. The
+model catalogue can return cached windows or just display settings. A
+legacy balance describes Nous even when the session spends another
+provider's quota. Talaria joins these readings by provider and window,
+keeping each credential's limits separate.
+
+**Generalizable rule.** Establish which account a session uses before
+attaching balances or interpreting percentages.
+
 ## 2026-12-16 — Two gateways can assign the same session identifier
 
 **Evidence.** The [host switch test](../../crates/talaria-app/src/app.rs)

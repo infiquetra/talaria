@@ -1,10 +1,15 @@
 //! The usage report: tokens, calls, cost and plan (#234).
 
-use hermes_contract::schemas::{SessionStats, UsageModel};
+use hermes_contract::schemas::{
+    NousUsageBar, NousUsageDollars, PlanUsage, ProviderUsage, ProviderUsageWindow,
+    ProviderUsageWindowScope, SessionStats, UsageModel,
+};
 use serde_json::{Map, Value};
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 use super::text::ReadError;
 use crate::session::Usage;
+use crate::usage_report::AccountRead;
 
 /// Where the report's figures came from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -61,6 +66,48 @@ pub struct Plan {
     pub topup_bar: Option<Bar>,
 }
 
+/// The active provider's catalogue data, including fields newer than the pinned schema.
+#[derive(Default)]
+pub struct ProviderQuota {
+    pub usage: ProviderUsage,
+    pub plan_usage: Option<PlanUsage>,
+    pub summary_label: Option<String>,
+    pub precision: Option<u8>,
+    pub shares: Vec<(String, f64)>,
+    pub model_rate: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Allowance {
+    pub label: String,
+    pub used: f64,
+    pub model_only: bool,
+    pub reset: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct QuotaAccount {
+    pub label: String,
+    pub state: String,
+    pub reset: Option<String>,
+    pub windows: Vec<Allowance>,
+}
+
+/// A share describes consumption of a common allowance, never a separate model cap.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Quota {
+    pub plan_name: Option<String>,
+    pub windows: Vec<Allowance>,
+    pub accounts: Vec<QuotaAccount>,
+    pub precision: Option<u8>,
+    pub shares: Vec<(String, f64)>,
+    pub model_rate: Option<String>,
+    pub details: Vec<String>,
+    pub other_plan: Option<Plan>,
+    pub other_lines: Vec<String>,
+    pub note: Option<String>,
+}
+
 /// Everything `/usage` shows.
 #[derive(Clone, Debug, PartialEq)]
 #[allow(clippy::struct_excessive_bools)]
@@ -86,6 +133,7 @@ pub struct UsageReport {
     pub rate_limits: Vec<RateLimitRow>,
     pub cost: CostLine,
     pub plan: Option<Plan>,
+    pub quota: Box<Quota>,
 }
 
 /// A count that is never negative.
@@ -209,7 +257,251 @@ fn plan(plan: &UsageModel) -> Plan {
     }
 }
 
+fn dollar_plan(dollars: NousUsageDollars) -> Plan {
+    let bar = |bar: NousUsageBar| {
+        let fill = if bar.total_usd > 0.0 {
+            (bar.remaining_usd / bar.total_usd).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        Bar {
+            kind: bar.kind.to_string(),
+            remaining: format!("${:.2}", bar.remaining_usd),
+            total: format!("${:.2}", bar.total_usd),
+            spent: format!("${:.2}", bar.spent_usd),
+            pct_used: (bar.total_usd > 0.0).then(|| rounded_percent(100.0 * (1.0 - fill))),
+            fill,
+        }
+    };
+    Plan {
+        name: dollars.plan_name,
+        status: text(&dollars.status),
+        spendable: dollars.total_spendable_usd.map(|usd| format!("${usd:.2}")),
+        renews: dollars.renews_display.or(dollars.renews_at),
+        plan_bar: dollars.plan_bar.map(bar),
+        topup_bar: dollars.topup_bar.map(bar),
+    }
+}
+
+/// The caller supplies the clock so a replay keeps the same countdown.
+fn countdown(at: OffsetDateTime, now: i64) -> String {
+    let minutes = at.unix_timestamp().saturating_sub(now) / 60;
+    let when = match minutes {
+        ..=0 => "now".into(),
+        1..60 => format!("in {minutes}m"),
+        60..1440 => format!("in {}h {}m", minutes / 60, minutes % 60),
+        _ => format!("in {}d {}h", minutes / 1440, minutes / 60 % 24),
+    };
+    let Some(utc) = at.checked_to_offset(time::UtcOffset::UTC) else {
+        return when;
+    };
+    format!(
+        "{when} ({} {:02}:{:02} UTC)",
+        utc.date(),
+        utc.hour(),
+        utc.minute()
+    )
+}
+
+fn reset_at(value: String, now: i64) -> String {
+    OffsetDateTime::parse(&value, &Rfc3339).map_or(value, |at| countdown(at, now))
+}
+
+fn windows(rows: Vec<ProviderUsageWindow>, now: i64) -> Vec<Allowance> {
+    rows.into_iter()
+        .filter(|row| row.used_percent.is_finite())
+        .map(|row| Allowance {
+            label: row.label,
+            used: row.used_percent.clamp(0.0, 100.0),
+            model_only: row.scope == Some(ProviderUsageWindowScope::Model),
+            reset: row.resets_at.map(|value| reset_at(value, now)),
+        })
+        .collect()
+}
+
+fn line_share(line: &str) -> Option<(&str, f64)> {
+    let (model, percent) = line.rsplit_once(": ")?;
+    let percent = percent.strip_suffix('%')?.parse::<f64>().ok()?;
+    (0.0..=100.0).contains(&percent).then_some((model, percent))
+}
+
+/// The gateway also supplies human-readable percentages for providers read
+/// on demand. Leave unfamiliar or localized lines intact.
+fn line_window(line: &str) -> Option<(&str, f64, Option<&str>)> {
+    let (body, detail) = line
+        .split_once(" • ")
+        .or_else(|| line.split_once("  ·  "))
+        .map_or((line, None), |(body, detail)| (body, Some(detail)));
+    let (label, used) = if let Some((label, values)) = body.split_once(": ") {
+        if let Some((used, rest)) = values.split_once("% used (") {
+            rest.strip_suffix("% remaining)")?.parse::<f64>().ok()?;
+            (label, used)
+        } else {
+            let (_, used) = values.split_once("% remaining (")?;
+            (label, used.strip_suffix("% used)")?)
+        }
+    } else {
+        let (label, bar) = body.split_once("  [")?;
+        let (_, used) = bar.split_once("]  ")?;
+        (label.trim_end(), used.strip_suffix("% used")?)
+    };
+    let used = used.parse::<f64>().ok()?;
+    (0.0..=100.0)
+        .contains(&used)
+        .then_some((label, used, detail))
+}
+
+impl Quota {
+    fn add_lines(&mut self, lines: Vec<String>) {
+        let mut lines = lines.iter().map(|line| line.trim()).peekable();
+        while let Some(line) = lines.next() {
+            if line.is_empty() || self.plan_name.as_deref() == Some(line) {
+                continue;
+            }
+            if self.accounts.is_empty()
+                && let Some((label, used, detail)) = line_window(line)
+            {
+                // Prefer the structured value. The matching prose may round to a whole percent.
+                let index = self
+                    .windows
+                    .iter()
+                    .position(|w| w.label == label)
+                    .unwrap_or_else(|| {
+                        self.windows.push(Allowance {
+                            label: label.into(),
+                            used,
+                            model_only: false,
+                            reset: None,
+                        });
+                        self.windows.len() - 1
+                    });
+                lines.next_if(|s| {
+                    s.strip_prefix('[')
+                        .and_then(|s| s.strip_suffix(']'))
+                        .is_some_and(|bar| bar.chars().all(|c| matches!(c, '#' | '-')))
+                });
+                let reset = lines
+                    .next_if(|s| s.starts_with("Resets "))
+                    .and_then(|s| s.strip_prefix("Resets "));
+                let window = &mut self.windows[index];
+                // Nous' live bar incorporates response headers that can be ahead
+                // of the cached picker gauge. It floors the displayed percentage.
+                if line.contains("  [") && used > window.used {
+                    window.used = used;
+                }
+                if let Some(value) =
+                    reset.or_else(|| detail.and_then(|s| s.strip_prefix("resets ")))
+                {
+                    window.reset.get_or_insert_with(|| value.to_owned());
+                } else if let Some(detail) = detail {
+                    self.details.push(detail.to_owned());
+                }
+                continue;
+            }
+            if line.trim_end_matches(':') == "Share of usage by model" {
+                let mut found = false;
+                while let Some((model, percent)) = lines.peek().and_then(|s| line_share(s)) {
+                    found = true;
+                    if !self.shares.iter().any(|(id, _)| id == model) {
+                        self.shares.push((model.into(), percent));
+                    }
+                    lines.next();
+                }
+                if found {
+                    continue;
+                }
+            }
+            if !self.details.iter().any(|detail| detail == line) {
+                self.details.push(line.to_owned());
+            }
+        }
+    }
+
+    fn from_provider(provider: ProviderQuota, now: i64) -> Self {
+        let mut quota = Self {
+            precision: provider.precision,
+            model_rate: provider.model_rate,
+            ..Self::default()
+        };
+        for (index, account) in provider.usage.accounts.into_iter().flatten().enumerate() {
+            quota.accounts.push(QuotaAccount {
+                label: text(&account.label).unwrap_or_else(|| format!("Account {}", index + 1)),
+                state: account.state.to_string(),
+                reset: account.resets_at.map(|value| reset_at(value, now)),
+                windows: windows(account.windows, now),
+            });
+        }
+        if !quota.accounts.is_empty() {
+            return quota;
+        }
+        quota.shares = provider.shares;
+        if let Some(plan) = provider.plan_usage {
+            quota.plan_name = plan.plan;
+            quota.details.extend(plan.paused_reason);
+            for gauge in plan.gauges {
+                let label = match gauge.label.as_str() {
+                    "day" => "Today".into(),
+                    "week" => "This week".into(),
+                    "month" => "This month".into(),
+                    "top_tier" => "Large models (monthly)".into(),
+                    _ => text(&gauge.title).unwrap_or(gauge.label),
+                };
+                quota.windows.push(Allowance {
+                    label,
+                    used: (1.0 - gauge.left_fraction).clamp(0.0, 1.0) * 100.0,
+                    model_only: gauge.scope == "top_tier",
+                    reset: gauge
+                        .resets_at_ms
+                        .and_then(|ms| OffsetDateTime::from_unix_timestamp(ms / 1000).ok())
+                        .map(|at| countdown(at, now)),
+                });
+            }
+        }
+        // Hermes mirrors window plan gauges into usage.windows for the model picker.
+        if quota.windows.is_empty() {
+            quota.windows = windows(provider.usage.windows, now);
+            if let (Some(first), Some(label)) = (quota.windows.first_mut(), provider.summary_label)
+            {
+                first.label = label;
+            }
+        }
+        quota
+    }
+}
+
 impl UsageReport {
+    /// Only an explicit Nous route or positive session.stats identification on
+    /// a legacy gateway makes a Nous balance the session's plan.
+    pub fn with_quotas(
+        mut self,
+        account: Option<AccountRead>,
+        provider: ProviderQuota,
+        now: i64,
+    ) -> Self {
+        let mut quota = Quota::from_provider(provider, now);
+        match account {
+            Some(AccountRead::Read { usage, .. }) => {
+                quota.add_lines(usage.lines);
+                let balance = usage
+                    .nous_usage
+                    .filter(|balance| balance.available)
+                    .map(dollar_plan);
+                if usage.nous_route {
+                    self.plan = balance;
+                    quota.add_lines(usage.nous_lines);
+                } else {
+                    quota.other_plan = balance.or(self.plan.take());
+                    quota.other_lines = usage.nous_lines;
+                }
+            }
+            Some(AccountRead::Failed { reason }) => quota.note = Some(reason),
+            _ if self.provider.as_deref() != Some("nous") => quota.other_plan = self.plan.take(),
+            _ => {}
+        }
+        *self.quota = quota;
+        self
+    }
+
     /// Build the report from live stats (or their error), the stored reading,
     /// the plan reply and whether the tracker hides the context figure.
     pub fn build(
@@ -230,7 +522,7 @@ impl UsageReport {
             source,
             stats_error,
             model: None,
-            provider: None,
+            provider: live.and_then(|stats| text(&stats.provider)),
             fallback_model: None,
             input: None,
             output: None,
@@ -248,12 +540,12 @@ impl UsageReport {
             rate_limits: Vec::new(),
             cost: cost_line(stored),
             plan: plan.filter(|plan| plan.available).map(super::usage::plan),
+            quota: Box::default(),
         };
         match source {
             UsageSource::Gateway => {
                 let stats = live.expect("the gateway source has stats");
                 report.model = text(&stats.model);
-                report.provider = text(&stats.provider);
                 report.fallback_model = stats.fallback_model.as_deref().and_then(text);
                 let input = if stats.input_tokens > 0 {
                     stats.input_tokens
@@ -340,5 +632,149 @@ impl UsageReport {
             report.context = None;
         }
         report
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn report() -> UsageReport {
+        let stats =
+            serde_json::from_str(include_str!("../../tests/data/context/stats.json")).unwrap();
+        UsageReport::build(Ok(&stats), &Usage::default(), None, false)
+    }
+
+    fn account(value: Value) -> AccountRead {
+        AccountRead::Read {
+            session_id: "s".into(),
+            usage: serde_json::from_value(value).unwrap(),
+        }
+    }
+
+    #[test]
+    fn builds_active_subscription_allowance_and_model_share_from_account_and_provider_usage() {
+        let provider = ProviderQuota {
+            usage: serde_json::from_value(json!({"windows": [
+                {"label": "Monthly", "used_percent": 4.2, "resets_at": "2027-01-01T08:00:00Z"},
+                {"label": "Family", "scope": "model", "used_percent": 100.0}
+            ]}))
+            .unwrap(),
+            summary_label: Some("Google AI Ultra monthly allowance".into()),
+            precision: Some(1),
+            shares: vec![("gemini-4-neon".into(), 100.0)],
+            ..ProviderQuota::default()
+        };
+        let reading = account(json!({"nous_route": false, "lines": [
+            "Google AI Ultra monthly allowance: 4.2% used (95.8% remaining)",
+            "[#-------------------]", "Resets in 16d 4h (2027-01-01 03:00 EST)",
+            "Share of usage by model:", "  gemini-4-neon: 100.0%", "A provider-only detail"
+        ]}));
+        let report = report().with_quotas(Some(reading), provider, 1_797_393_600);
+        let quota = report.quota;
+        assert_eq!(quota.windows.len(), 2);
+        assert_eq!(quota.windows[0].label, "Google AI Ultra monthly allowance");
+        assert_eq!(quota.windows[0].used, 4.2);
+        assert!(quota.windows[0].reset.as_ref().unwrap().contains("16d 4h"));
+        assert!(quota.windows[1].model_only);
+        assert_eq!(quota.shares, [("gemini-4-neon".into(), 100.0)]);
+        assert_eq!(quota.details, ["A provider-only detail"]);
+    }
+
+    #[test]
+    fn separates_nous_balance_as_secondary_account_when_session_runs_on_another_provider() {
+        for active in [false, true] {
+            let reading = account(json!({"nous_route": active, "lines": [],
+                "nous_usage": {"available": true, "status": "depleted", "total_spendable_usd": 0.0},
+                "nous_lines": ["Nous balance detail"]}));
+            let r = report().with_quotas(Some(reading), ProviderQuota::default(), 0);
+            assert_eq!(r.plan.is_some(), active);
+            assert_eq!(r.quota.other_plan.is_some(), !active);
+            assert_eq!(r.quota.other_lines.is_empty(), active);
+            assert_eq!(r.quota.details.is_empty(), !active);
+        }
+    }
+
+    #[test]
+    fn preserves_per_account_rows_for_multi_credential_provider_pools() {
+        let provider = ProviderQuota {
+            usage: serde_json::from_value(json!({
+                "windows": [{"label": "invalid aggregate", "used_percent": 50}],
+                "accounts": [
+                    {"id": "a", "state": "ready", "windows": [{"label": "Weekly", "used_percent": 15}]},
+                    {"id": "b", "label": "Second", "state": "limited", "resets_at": "2027-01-01T08:00:00Z"},
+                    {"id": "c", "state": "unavailable"}
+                ]
+            })).unwrap(),
+            ..ProviderQuota::default()
+        };
+        let quota = report().with_quotas(None, provider, 0).quota;
+        assert!(quota.windows.is_empty());
+        assert_eq!(quota.accounts.len(), 3);
+        assert_eq!(quota.accounts[0].label, "Account 1");
+        assert_eq!(quota.accounts[0].windows[0].used, 15.0);
+        assert_eq!(quota.accounts[1].state, "limited");
+        assert!(quota.accounts[1].reset.is_some());
+        assert!(quota.accounts[2].windows.is_empty());
+    }
+
+    #[test]
+    fn plan_gauges_use_remaining_fraction_and_do_not_duplicate_mirrored_windows() {
+        let provider = ProviderQuota {
+            plan_usage: Some(
+                serde_json::from_value(json!({"kind":"window", "plan":"Plus",
+                    "gauges":[{"label":"week", "title":"Weekly", "style":"normal",
+                        "left_fraction":0.75, "resets_at_ms": 1_798_761_600_000_i64}]
+                }))
+                .unwrap(),
+            ),
+            usage: serde_json::from_value(
+                json!({"windows":[{"label":"Weekly", "used_percent":25}]}),
+            )
+            .unwrap(),
+            ..ProviderQuota::default()
+        };
+        let reading = account(json!({"nous_route":true, "lines":[], "nous_lines":[
+            "Plus", "This week   [|||||               ]  25% used  ·  resets in 2d",
+            "Top-up credits: $3.00"
+        ]}));
+        let quota = report().with_quotas(Some(reading), provider, 0).quota;
+        assert_eq!(quota.windows.len(), 1);
+        assert_eq!(quota.windows[0].used, 25.0);
+        assert_eq!(quota.details, ["Top-up credits: $3.00"]);
+        assert!(
+            quota.windows[0]
+                .reset
+                .as_ref()
+                .unwrap()
+                .contains("2027-01-01")
+        );
+    }
+
+    #[test]
+    fn account_lines_supply_missing_windows_without_repeating_structured_ones() {
+        let provider = ProviderQuota {
+            usage: serde_json::from_value(
+                json!({"windows":[{"label":"Session","used_percent":3.5}]}),
+            )
+            .unwrap(),
+            ..Default::default()
+        };
+        let reading = account(json!({"nous_route":false,"lines":[
+            "Session: 96% remaining (4% used) • resets in 4h (2027-01-01 03:00 EST)",
+            "Weekly: 37% remaining (63% used) • Weekly details",
+            "Share of usage by model:", "  model-x: 100.0%", "Other details"
+        ]}));
+        let quota = report().with_quotas(Some(reading), provider, 0).quota;
+        assert_eq!(quota.windows.len(), 2);
+        assert_eq!(quota.windows[0].used, 3.5);
+        assert_eq!(
+            quota.windows[0].reset.as_deref(),
+            Some("in 4h (2027-01-01 03:00 EST)")
+        );
+        assert_eq!(quota.windows[1].used, 63.0);
+        assert_eq!(quota.details, ["Weekly details", "Other details"]);
+        assert_eq!(quota.shares, [("model-x".into(), 100.0)]);
     }
 }

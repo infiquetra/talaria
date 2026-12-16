@@ -44,6 +44,11 @@ pub(crate) fn checklist_style() -> ChecklistStyle {
 
 pub(crate) fn context_style() -> ContextStyle {
     ContextStyle {
+        value: Style::new(),
+        border: Style::new().add_modifier(Modifier::DIM),
+        warning: Style::new().fg(Color::Yellow),
+        frame: Some(ratatui::symbols::border::PLAIN),
+        color: true,
         header: Style::default().add_modifier(Modifier::BOLD),
         dim: Style::default().add_modifier(Modifier::DIM),
         error: Style::default().fg(Color::Red),
@@ -364,6 +369,12 @@ impl crate::theme::surfaces::ViewStyles {
     }
     pub fn context_style(&self) -> ContextStyle {
         let mut palette = context_style();
+        palette.value = self.inline(tokens::CONTEXT_TEXT, palette.value);
+        palette.border = self.inline(tokens::BORDER_NORMAL, palette.border);
+        palette.warning = self.inline(tokens::STATUS_WARNING, palette.warning);
+        palette.frame =
+            (self.border_preset() != super::BorderPreset::None).then(|| self.border_set());
+        palette.color = self.color();
         palette.header = self.inline(tokens::CONTEXT_HEADER, palette.header);
         palette.dim = self.inline(tokens::CONTEXT_TEXT, palette.dim);
         palette.error = self.inline(tokens::CONTEXT_ERROR, palette.error);
