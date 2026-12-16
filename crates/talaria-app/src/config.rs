@@ -191,6 +191,8 @@ pub struct HermesConfig {
     pub home: Option<PathBuf>,
     /// Configured default remote gateway name from `remotes.toml`.
     pub default_remote: Option<String>,
+    /// Validated startup profile, also inherited by remotes without an override.
+    pub default_profile: Option<String>,
 }
 
 /// Local recorder settings. Byte limits count stored bundle data.
@@ -790,6 +792,12 @@ fn read_hermes(section: &Table, home: Option<&Path>, notices: &mut Vec<String>) 
                 Some(path) => settings.home = Some(path),
                 None => notices.push(format!(
                     "Ignoring hermes.home in {FILE}: use an absolute path, ~ or ~/path."
+                )),
+            },
+            "default_profile" => match value.as_str().filter(|name| talaria_core::profiles::names::is_profile_slug(name)) {
+                Some(name) => settings.default_profile = Some(name.to_owned()),
+                None => notices.push(format!(
+                    "Ignoring hermes.default_profile in {FILE}: use 1 to 64 lowercase letters, digits, hyphens or underscores starting with a letter or digit."
                 )),
             },
             "default_remote" => match value
@@ -1607,6 +1615,37 @@ pub fn load_user_config_with_bytes(home: Option<&Path>) -> (LoadedConfig, Option
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn reads_valid_hermes_default_profile_and_warns_on_invalid_slug() {
+        for name in ["default", "engineer-1_a", &"a".repeat(64)] {
+            let loaded = super::parse(&format!("[hermes]\ndefault_profile = '{name}'"));
+            assert!(loaded.notices.is_empty(), "{:?}", loaded.notices);
+            assert_eq!(loaded.config.hermes.default_profile.as_deref(), Some(name));
+        }
+        for value in [
+            "'../other'",
+            "' work'",
+            "'UPPER'",
+            "'-bad'",
+            "''",
+            "42",
+            r#""a\nb""#,
+            &format!("'{}'", "a".repeat(65)),
+        ] {
+            let loaded = super::parse(&format!(
+                "[hermes]\ndefault_profile = {value}\ndefault_remote = 'work'"
+            ));
+            assert_eq!(loaded.config.hermes.default_profile, None);
+            assert_eq!(loaded.config.hermes.default_remote.as_deref(), Some("work"));
+            assert!(
+                loaded
+                    .notices
+                    .iter()
+                    .any(|s| s.contains("hermes.default_profile") && !s.contains("../other"))
+            );
+        }
+    }
+
     #[test]
     fn the_zone_offset_is_the_one_in_force_at_the_time_asked_for() {
         // New York moves its clocks forward at 07:00 UTC on Sunday 14 March 2027.

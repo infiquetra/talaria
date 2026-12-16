@@ -454,6 +454,7 @@ fn default_keys() -> BTreeMap<String, Vec<String>> {
         ("profiles_soul", &["s"][..]),
         ("profiles_models", &["m"][..]),
         ("profiles_connect", &["c"][..]),
+        ("profiles_set_default", &["D"][..]),
         ("profiles_back", &["esc"][..]),
         ("model_roles_section_main", &["1"][..]),
         ("model_roles_section_fallbacks", &["2"][..]),

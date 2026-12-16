@@ -1174,6 +1174,8 @@ pub enum Action {
     ProfilesModels,
     /// Start a session on the selected profile, after a confirmation.
     ProfilesConnect,
+    /// Toggle the startup profile for the current host.
+    ProfilesSetDefault,
     /// Undo the innermost open thing, or close the overlay. Issue #253.
     ProfilesBack,
     ProvidersNextTab,
@@ -1237,7 +1239,7 @@ impl CompletionAction {
 
 impl Action {
     /// Every action, in the order used for conflicts and notices.
-    pub const ALL: [Self; 221] = [
+    pub const ALL: [Self; 222] = [
         Self::ProgressUp,
         Self::ProgressDown,
         Self::ProgressLeft,
@@ -1431,6 +1433,7 @@ impl Action {
         Self::ProfilesSoul,
         Self::ProfilesModels,
         Self::ProfilesConnect,
+        Self::ProfilesSetDefault,
         Self::ProfilesBack,
         Self::ProvidersNextTab,
         Self::ProvidersPrevTab,
@@ -1659,6 +1662,7 @@ impl Action {
             Self::ProfilesSoul => "profiles_soul",
             Self::ProfilesModels => "profiles_models",
             Self::ProfilesConnect => "profiles_connect",
+            Self::ProfilesSetDefault => "profiles_set_default",
             Self::ProfilesBack => "profiles_back",
             Self::ProvidersNextTab => "providers_next_tab",
             Self::ProvidersPrevTab => "providers_prev_tab",
@@ -1917,6 +1921,7 @@ impl Action {
                 "Start a session on the selected profile, after a confirmation."
             }
             Self::ProfilesBack => "Return to the previous view.",
+            Self::ProfilesSetDefault => "Set or clear the selected profile as the startup default.",
             Self::ProvidersNextTab => "Switch to the next providers tab.",
             Self::ProvidersPrevTab => "Switch to the previous providers tab.",
             Self::ProvidersReload => "Reload the current data.",
@@ -2162,6 +2167,7 @@ impl Action {
             | Self::ProfilesSoul
             | Self::ProfilesModels
             | Self::ProfilesConnect
+            | Self::ProfilesSetDefault
             | Self::ProfilesBack => KeyContext::Profiles,
             Self::ProvidersNextTab
             | Self::ProvidersPrevTab
@@ -2394,6 +2400,7 @@ impl Action {
             Self::ProfilesSoul => &["s"],
             Self::ProfilesModels => &["m"],
             Self::ProfilesConnect => &["c"],
+            Self::ProfilesSetDefault => &["shift+d"],
             Self::ProfilesBack => &["esc"],
             Self::ProvidersNextTab => &["tab"],
             Self::ProvidersPrevTab => &["shift+tab"],
@@ -3663,7 +3670,7 @@ mod tests {
 
     #[test]
     fn defaults_are_safe_and_unambiguous() {
-        assert_eq!(Action::ALL.len(), 221);
+        assert_eq!(Action::ALL.len(), 222);
         for (index, action) in Action::ALL.iter().enumerate() {
             assert_eq!(action.index(), index, "{}", action.config_name());
         }
@@ -3796,6 +3803,7 @@ mod tests {
                 | Action::ProfilesSoul
                 | Action::ProfilesModels
                 | Action::ProfilesConnect
+                | Action::ProfilesSetDefault
                 | Action::ProfilesBack => KeyContext::Profiles,
                 Action::ProvidersNextTab
                 | Action::ProvidersPrevTab
@@ -3981,6 +3989,7 @@ mod tests {
                 | Action::ProfilesSoul
                 | Action::ProfilesModels
                 | Action::ProfilesConnect
+                | Action::ProfilesSetDefault
                 | Action::ProfilesBack => KeyContext::Profiles,
                 Action::ProvidersNextTab
                 | Action::ProvidersPrevTab
@@ -4296,7 +4305,7 @@ mod tests {
             Some(ModelAction::ModelPicker)
         );
         assert_eq!(map.resolve_model(KeyContext::ModelPicker, &open), None);
-        assert_eq!(Action::ALL.len(), 221);
+        assert_eq!(Action::ALL.len(), 222);
     }
 
     #[test]

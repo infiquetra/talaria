@@ -304,6 +304,28 @@ pub(crate) fn endpoint(base: &Url, path: &str) -> Url {
     url
 }
 
+/// Read the active profile's gateway topology using the same authenticated
+/// transport and refresh policy as the other remote dashboard requests.
+pub async fn profile_status(
+    cfg: &RemoteConfig,
+    store: &TokenStore,
+    profile: &str,
+) -> Result<Value, RemoteError> {
+    request_authenticated(
+        cfg,
+        store,
+        "GET",
+        "/api/status",
+        None,
+        http::Limits {
+            max_body: 1024 * 1024,
+            deadline: std::time::Duration::from_secs(10),
+            profile: Some(profile),
+        },
+    )
+    .await
+}
+
 /// Fetch a stored child session from the selected remote profile.
 pub async fn stored_child_session(
     cfg: &RemoteConfig,

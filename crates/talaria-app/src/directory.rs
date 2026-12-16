@@ -1,6 +1,7 @@
 //! The directory service: listing, picker renames and exports (#231).
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use hermes_client::CallOptions;
@@ -14,6 +15,7 @@ use talaria_core::mutation::{
 };
 
 use super::app::AppMessage;
+use super::connection::HostTarget;
 use super::side_connection::{SideCallError, SideConnection, SideOpenError, SideScope};
 use super::switch::write_export_file;
 
@@ -59,6 +61,7 @@ pub enum ExportResult {
 /// Lists sessions and renames and exports rows over the side connection.
 pub struct DirectoryService {
     connection: Option<SideConnection>,
+    host: HostTarget,
     generation: u64,
     only: Option<Vec<String>>,
     home: Option<PathBuf>,
@@ -88,6 +91,7 @@ impl DirectoryService {
     pub fn new() -> Self {
         Self {
             connection: None,
+            host: HostTarget::Local,
             generation: 0,
             only: None,
             home: None,
@@ -107,9 +111,36 @@ impl DirectoryService {
         let connection = SideConnection::open(home, foreground_profile).await?;
         let scope = connection.scope().clone();
         self.connection = Some(connection);
+        self.host = HostTarget::Local;
         self.home = Some(home.to_path_buf());
         self.foreground_profile = Some(foreground_profile.to_owned());
         Ok(scope)
+    }
+
+    pub(crate) fn connected_to(&self, target: &HostTarget) -> bool {
+        if self
+            .connection
+            .as_ref()
+            .is_none_or(SideConnection::is_closed)
+        {
+            return false;
+        }
+        match (&self.host, target) {
+            (HostTarget::Local, HostTarget::Local) => true,
+            (HostTarget::Remote { store: current, .. }, HostTarget::Remote { store, .. }) => {
+                Arc::ptr_eq(current, store)
+            }
+            _ => false,
+        }
+    }
+
+    pub(crate) fn use_remote(&mut self, target: HostTarget, connection: SideConnection) {
+        self.connection = Some(connection);
+        self.host = target;
+        // A dropped remote link must never be reopened from a local home.
+        self.home = None;
+        self.foreground_profile = None;
+        self.workspace = None;
     }
 
     /// The side connection, opened again when the gateway closed the last one.
@@ -161,7 +192,12 @@ impl DirectoryService {
     ) {
         // Resolve once per launch folder. A search keystroke must not start another git.
         let workspace =
-            if self.list_capabilities().picker && request.scope == FolderScope::ThisFolder {
+            if !self.list_capabilities().picker || request.scope != FolderScope::ThisFolder {
+                None
+            } else if matches!(self.host, HostTarget::Remote { .. }) {
+                // Only the gateway can interpret paths on its machine.
+                (!folder.as_os_str().is_empty()).then(|| folder.to_string_lossy())
+            } else {
                 if self
                     .workspace
                     .as_ref()
@@ -179,8 +215,6 @@ impl DirectoryService {
                 self.workspace
                     .as_ref()
                     .map(|(_, key)| key.to_string_lossy())
-            } else {
-                None
             };
         self.start_lists(tx, generation, request, workspace.as_deref(), true);
     }

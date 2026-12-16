@@ -38,6 +38,23 @@ const MIGRATION_HEADINGS: [&str; 8] = [
 ];
 
 #[test]
+fn startup_profile_overrides_and_recovery_are_documented() {
+    for file in [CONFIG, "docs/remote-gateways.md"] {
+        let doc = read(&root(), file);
+        for term in [
+            "default_profile",
+            "--local",
+            "--profile default",
+            "/profiles",
+            "`D`",
+        ] {
+            assert!(doc.contains(term), "{file} does not explain {term}");
+        }
+    }
+    assert!(read(&root(), KEYS).contains("`profiles_set_default`"));
+}
+
+#[test]
 fn required_pages_exist_with_headings() {
     let root = root();
     for (file, why) in [

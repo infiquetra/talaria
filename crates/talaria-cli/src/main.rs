@@ -123,7 +123,9 @@ fn dispatch(
         }
     }
     if group == Some("workflow") {
-        if !talaria_cli::setup_cmd::has_explicit_local_override(&args)
+        // The workflow subcommand has its own local-only grammar.
+        if !talaria_cli::setup_cmd::has_hermes_home_env()
+            && !talaria_cli::setup_cmd::has_explicit_profile_flag(&args)
             && let Some(remote_name) = hermes.default_remote.as_deref()
         {
             eprintln!(
@@ -182,10 +184,13 @@ fn dispatch(
         apply_hermes(&hermes);
         return ExitCode::from(talaria_cli::fleet_cmd::run(&args));
     }
-    let explicit_local = talaria_cli::setup_cmd::has_explicit_local_override(&args);
     match talaria_cli::args::Cli::try_parse_from(std::iter::once("talaria".to_string()).chain(args))
     {
         Ok(mut cli) => {
+            let explicit_local = talaria_cli::setup_cmd::has_explicit_local_override(
+                &cli,
+                talaria_cli::setup_cmd::has_hermes_home_env(),
+            );
             if cli.remote.is_some() {
                 // An interactive worktree launch is refused by name; with `--bg` or `-p` the
                 // remote launch's own refusal of print and background commands answers.
@@ -240,7 +245,7 @@ fn dispatch(
                 TargetResolution::Remote(remote_name) => {
                     if cli.print || cli.bg || cli.worktree || cli.name.is_some() {
                         eprintln!(
-                            "talaria: [hermes] default_remote is set to \"{remote_name}\", and print, background and worktree commands require a local Hermes gateway.\nNext step: pass --profile <name> or set HERMES_HOME to use a local gateway, or change default_remote with talaria setup."
+                            "talaria: [hermes] default_remote is set to \"{remote_name}\", and print, background and worktree commands require a local Hermes gateway.\nNext step: pass --local or set HERMES_HOME to use a local gateway, or change default_remote with talaria setup."
                         );
                         return ExitCode::from(2);
                     }
@@ -276,7 +281,9 @@ fn dispatch(
                     {
                         apply_hermes(&hermes);
                     } else if bare_launch && interactive_tty && !managed_seat {
-                        match talaria_cli::setup_cmd::run_auto_entry(&cli.profile) {
+                        match talaria_cli::setup_cmd::run_auto_entry(
+                            cli.startup_profile(None, hermes.default_profile.as_deref()),
+                        ) {
                             SetupOutcome::LocalReady { binary, home } => {
                                 hermes_client::discovery::configure_hermes(
                                     hermes_client::discovery::ConfiguredHermes { binary, home },
@@ -296,11 +303,21 @@ fn dispatch(
                     }
                 }
             }
-            if cli.bg {
-                return ExitCode::from(talaria_cli::bg::run_bg(&cli, started));
-            }
-            if cli.print {
-                return ExitCode::from(talaria_cli::print::run_print(&cli, started));
+            let implicit_profile = cli.profile.is_none();
+            cli.profile = cli.profile.or(hermes.default_profile);
+            if cli.bg || cli.print {
+                let code = if cli.bg {
+                    talaria_cli::bg::run_bg(&cli, started)
+                } else {
+                    talaria_cli::print::run_print(&cli, started)
+                };
+                if code == 4
+                    && implicit_profile
+                    && let Some(profile) = cli.profile.as_deref()
+                {
+                    eprintln!("{}", talaria_cli::run::startup_profile_hint(profile));
+                }
+                return ExitCode::from(code);
             }
             // The options check above leaves `--worktree` without `--bg` or `-p` as an
             // interactive launch, and `--name` only beside `--worktree`.
@@ -311,7 +328,7 @@ fn dispatch(
             match cli.into_launch() {
                 Ok(launch) => {
                     talaria_cli::args::start_flight("talaria");
-                    talaria_cli::run::run_with_hivecode(launch, hivecode)
+                    talaria_cli::run::run_local(launch, hivecode, implicit_profile)
                 }
                 Err(error) => {
                     let failure = talaria_app::failure::LaunchFailure::from(error);

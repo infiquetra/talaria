@@ -15,7 +15,11 @@ talaria --remote work --profile fixture
 
 `talaria --remote` opens an interactive session. It refuses `--print` (`-p`), `--bg`, `--worktree` (`-w`), and `--name`. For `--print` and `--bg` the process prints `talaria: --remote opens an interactive session; print and background commands are not supported` and exits 2. The same check refuses `--name` beside them, and that printed sentence does not name it. `--worktree` without `--bg` or `--print` is refused by name, because the worktree is made on this machine: the process prints `talaria: talaria --worktree makes its worktree on this machine; it cannot be combined with --remote.` and exits 2.
 
-You can also pair a remote gateway and record it as `[hermes] default_remote` with `talaria setup` (use `talaria setup --paste` or `--no-browser` when signing in without a local browser). When `default_remote` is set in `~/.talaria/config.toml`, bare `talaria` attaches to that remote and `talaria doctor` checks it without touching local Hermes; pass `--remote <name>` to target a different remote, or pass `--profile <name>` or set `HERMES_HOME` to override back to local Hermes. Local-only commands (`-p`, `--bg`, `--worktree`, and `talaria workflow`) exit 2 naming `default_remote` unless an explicit local override is given.
+You can pair a gateway and save it as `[hermes] default_remote` with `talaria setup`. Use `talaria setup --paste` or `--no-browser` when signing in without a local browser. Bare `talaria` then attaches to that remote and `talaria doctor` checks it. Launching with `--profile fixture` selects that profile on the same gateway. Use `--remote <name>` for another gateway, or `--local` or `HERMES_HOME` for local Hermes. You cannot combine `--local` and `--remote`.
+
+To save a profile just for `work`, add `default_profile = "fixture"` to the existing `[remotes.work]` table in `~/.talaria/remotes.toml`. You can also open `/profiles` on that gateway and press `D` (Shift+D) on a served row. Press it again to clear the override. A remote override takes precedence over the global `[hermes] default_profile`, which falls back to `default`. An explicit `--profile` wins over both. Save `"default"` as the remote override to bypass a global choice.
+
+The startup badge marks the saved choice. If it disappears from the gateway, use `talaria --remote work --profile default` to reopen the picker and select a replacement. Switching with `c` or resuming another profile with `/resume` stays on the same gateway. If sign-in or connection fails, the current session stays attached.
 
 The remote gateway runs on another machine, so this machine's folder is never sent to it. A new
 session works in the gateway's own folder, and the session shows the folder the gateway
@@ -38,7 +42,8 @@ that gateway. Later sessions started from this one, such as with `/clear`, also 
 folder to the gateway when it reported none. `--cwd` needs a remote gateway, either `--remote` or `[hermes] default_remote`; a
 local launch refuses it with exit 2. It cannot be combined with `--worktree` (`-w`),
 `--resume`, `--print` or `--bg`. After a quit, the resume commands name `--remote` unless a
-bare `talaria` reaches the same gateway.
+bare `talaria` reaches the same gateway. The commands include `--local` or
+`--profile default` when a saved choice would send you to another gateway or profile.
 
 The optional path prefix is preserved. The normalized gateway URL for sign-in can be at most
 4,096 bytes long. Remote names contain lowercase letters, digits and

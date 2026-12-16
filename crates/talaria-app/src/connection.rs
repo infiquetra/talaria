@@ -6,9 +6,11 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
+use hermes_client::audio_api::AudioRelay;
 use hermes_client::discovery::{DiscoverOptions, Endpoint, EnsurePolicy, ProfileId};
 use hermes_client::liveness::{Dial, DialFailure, Dialed, Link, LinkConfig, LinkEvent};
 use hermes_client::record::{FlightRole, Recorder};
+use hermes_client::remote::{RemoteConfig, RemoteDial, TokenStore};
 use hermes_client::ticket::{Purpose, Scope};
 use hermes_contract::schemas::RuntimeDescribeResult;
 use tokio::sync::mpsc;
@@ -150,9 +152,59 @@ impl Dial for LaunchDial {
     }
 }
 
+/// Where to open another profile. A remote attachment without a sign-in binding
+/// must never fall back to discovery on this machine.
+#[derive(Clone)]
+pub(crate) enum HostTarget {
+    Local,
+    Remote {
+        config: RemoteConfig,
+        store: Arc<TokenStore>,
+    },
+    UnboundRemote,
+}
+
+impl HostTarget {
+    /// The CLI hands over the sign-in binding even when remote audio is disabled.
+    pub(crate) fn from_launch(remote: bool, relay: Option<AudioRelay>) -> Self {
+        match relay {
+            Some(AudioRelay::Remote { config, store }) => Self::Remote {
+                config,
+                store: Arc::new(store),
+            },
+            _ if remote => Self::UnboundRemote,
+            _ => Self::Local,
+        }
+    }
+}
+
 pub struct ConnectionService;
 
 impl ConnectionService {
+    /// Open another profile on the current host, leaving the original link in place.
+    pub(crate) async fn open_profile(
+        launch: &Launch,
+        home: &Path,
+        host: &HostTarget,
+    ) -> Result<OpenConnection, LaunchFailure> {
+        match host {
+            HostTarget::Local => Self::open(launch, home, None).await,
+            HostTarget::Remote { config, store } => {
+                let dial = RemoteDial::new(
+                    config.clone(),
+                    store.as_ref().clone(),
+                    launch.profile.clone(),
+                );
+                Self::open_with_dial(launch, dial).await
+            }
+            HostTarget::UnboundRemote => Err(LaunchFailure {
+                what: "The remote gateway has no sign-in context.".into(),
+                next_step: "Reconnect with talaria --remote <name>.".into(),
+                exit_code: 1,
+            }),
+        }
+    }
+
     /// Open a connection using a caller-supplied dial.
     pub async fn open_with_dial<D: hermes_client::liveness::Dial>(
         launch: &Launch,

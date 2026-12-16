@@ -647,11 +647,7 @@ mod tests {
             remote: remote.map(str::to_owned),
             json: false,
         };
-        let plain = HermesConfig {
-            binary: None,
-            home: None,
-            default_remote: None,
-        };
+        let plain = HermesConfig::default();
         let with_default = HermesConfig {
             default_remote: Some("lab".into()),
             ..plain.clone()
