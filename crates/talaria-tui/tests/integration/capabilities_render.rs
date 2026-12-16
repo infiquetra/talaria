@@ -150,6 +150,48 @@ fn skills_and_hub_render_sanitized_markdown_below_compact_metadata() {
 }
 
 #[test]
+fn hub_preview_shows_literal_declarations_before_the_markdown_body() {
+    use crate::view_colours_support::{at_text, resolve, text};
+    let theme = resolve(Some(&talaria_app::theme_file::builtin("dracula").unwrap()));
+    let source = "---
+version: 2
+description: Include **this** in the prompt\x07\u{202e}
+required_environment_variables: [AWS_SECRET_ACCESS_KEY, GITHUB_TOKEN]
+required_credential_files: [google_token.json]
+metadata:
+  hermes:
+    requires_toolsets: [terminal]
+---
+# Guide";
+    let state = preview(CapTab::Hub, source);
+    let narrow = screen(&state.view(), 40, 24).join("\n");
+    for value in ["AWS_SECRET_ACCESS_KEY", "GITHUB_TOKEN", "google_token.json"] {
+        assert!(narrow.contains(value), "{value} in {narrow}");
+    }
+    let area = Rect::new(0, 0, 90, 24);
+    let mut buf = Buffer::empty(area);
+    theme.draw_capabilities(&state.view(), area, &mut buf);
+    let screen = text(&buf).join("\n");
+    for declaration in [
+        "required_environment_variables: [AWS_SECRET_ACCESS_KEY, GITHUB_TOKEN]",
+        "required_credential_files: [google_token.json]",
+        "    requires_toolsets: [terminal]",
+        "description: Include **this** in the prompt␇‹U+202E›",
+    ] {
+        assert!(screen.contains(declaration), "{declaration} in {screen}");
+    }
+    assert_eq!(screen.matches("---").count(), 2);
+    assert!(!screen.contains("# Guide"));
+    for (needle, token) in [
+        ("Version", "picker.detail.label"),
+        ("GITHUB_TOKEN", "picker.detail.value"),
+        ("Guide", "transcript.heading.1"),
+    ] {
+        assert_eq!(Some(at_text(&buf, needle).fg), theme.elements[token].fg);
+    }
+}
+
+#[test]
 fn toolset_and_plugin_detail_labels_are_distinct_and_logs_stay_literal() {
     use crate::view_colours_support::{at_text, resolve, text};
     let theme = resolve(Some(&talaria_app::theme_file::builtin("dracula").unwrap()));

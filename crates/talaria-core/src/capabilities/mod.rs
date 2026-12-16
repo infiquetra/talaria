@@ -410,6 +410,8 @@ pub struct CapListRow {
 }
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SkillMetadata {
+    /// Leading lines of the sanitized document to display literally, including both delimiters.
+    pub retained_frontmatter_lines: usize,
     pub version: Option<String>,
     pub author: Option<String>,
     pub license: Option<String>,

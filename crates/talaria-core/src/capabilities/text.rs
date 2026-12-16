@@ -82,21 +82,25 @@ pub(super) fn long_text(text: &str) -> Vec<String> {
     lines
 }
 
-/// Extract only the leading mapping. An unrecognized or malformed header stays
-/// visible in the document, including any text parsed before the error.
+/// Only remove a header when the metadata rows account for every declaration.
+/// A skill can request host credentials in fields outside that summary.
 pub(super) fn skill_preview(mut lines: Vec<String>) -> (SkillMetadata, Vec<String>) {
     if let Some((first, rest)) = lines.split_first()
         && first.trim_end() == "---"
         && let Some(end) = rest.iter().position(|line| line.trim_end() == "---")
-        && let Some(metadata) = frontmatter(&rest[..end])
+        && let Some((mut metadata, fully_rendered)) = frontmatter(&rest[..end])
     {
-        lines.drain(..end + 2);
+        if fully_rendered {
+            lines.drain(..end + 2);
+        } else {
+            metadata.retained_frontmatter_lines = end + 2;
+        }
         return (metadata, lines);
     }
     (SkillMetadata::default(), lines)
 }
 
-fn frontmatter(lines: &[String]) -> Option<SkillMetadata> {
+fn frontmatter(lines: &[String]) -> Option<(SkillMetadata, bool)> {
     let rows: Vec<_> = lines
         .iter()
         .map(|s| s.trim_end())
@@ -106,8 +110,8 @@ fn frontmatter(lines: &[String]) -> Option<SkillMetadata> {
     if rows.first()?.starts_with(' ') {
         return None;
     }
-    mapping(&rows, &mut Vec::new(), &mut metadata)?;
-    Some(metadata)
+    let fully_rendered = mapping(&rows, &mut Vec::new(), &mut metadata)?;
+    Some((metadata, fully_rendered))
 }
 
 // The subset used by skill headers: indented mappings, scalar sequences and
@@ -116,13 +120,14 @@ fn mapping<'a>(
     mut rows: &[&'a str],
     path: &mut Vec<&'a str>,
     metadata: &mut SkillMetadata,
-) -> Option<()> {
+) -> Option<bool> {
     if path.len() > 8 {
         return None;
     }
     let indent = |s: &str| s.len() - s.trim_start_matches(' ').len();
     let level = indent(rows.first()?);
     let mut keys = std::collections::BTreeSet::new();
+    let mut fully_rendered = true;
     while let Some((&line, rest)) = rows.split_first() {
         let (key, raw) = line.trim_start().split_once(':')?;
         if indent(line) != level
@@ -184,29 +189,32 @@ fn mapping<'a>(
                 .collect::<Option<Vec<_>>>()?
         } else {
             path.push(key);
-            mapping(children, path, metadata)?;
+            fully_rendered &= mapping(children, path, metadata)?;
             path.pop();
             continue;
         };
         if values.is_empty()
+            || values.iter().any(String::is_empty)
             || !matches!(path.as_slice(), [] | ["metadata"] | ["metadata", "hermes"])
         {
+            fully_rendered = false;
             continue;
         }
         let one = || (values.len() == 1).then(|| values[0].clone());
-        match key {
-            "version" => metadata.version = Some(one()?),
-            "author" => metadata.author = Some(one()?),
-            "license" => metadata.license = Some(one()?),
-            "category" => metadata.category = Some(one()?),
-            "platforms" => metadata.platforms = values,
+        // A second declaration at a different nesting level also needs the source.
+        fully_rendered &= match key {
+            "version" => metadata.version.replace(one()?).is_none(),
+            "author" => metadata.author.replace(one()?).is_none(),
+            "license" => metadata.license.replace(one()?).is_none(),
+            "category" => metadata.category.replace(one()?).is_none(),
+            "platforms" => std::mem::replace(&mut metadata.platforms, values).is_empty(),
             "tags" if metadata.tags.is_empty() || path.as_slice() == ["metadata", "hermes"] => {
-                metadata.tags = values
+                std::mem::replace(&mut metadata.tags, values).is_empty()
             }
-            _ => {}
-        }
+            _ => false,
+        };
     }
-    Some(())
+    Some(fully_rendered)
 }
 
 fn scalar(raw: &str) -> Option<String> {
@@ -382,7 +390,7 @@ mod tests {
 
     #[test]
     fn skill_preview_extracts_yaml_frontmatter_metadata_and_markdown_body() {
-        let source = "---\r\nname: demo\r\ndescription: >-\n  Two lines\n  of text\nversion: '1.2.3'\nauthor: \"Ada: Team #1\" # comment\nlicense: MIT\nplatforms: [macos, 'linux']\nmetadata:\n  hermes:\n    category: desktop\n    tags:\n      - automation\n      - \"one, two\"\n  other:\n    category: unrelated\n---\r\n# Heading\n\x1b\u{202e}";
+        let source = "---\r\nversion: '1.2.3'\nauthor: \"Ada: Team #1\" # comment\nlicense: MIT\nplatforms: [macos, 'linux']\nmetadata:\n  hermes:\n    category: desktop\n    tags:\n      - automation\n      - \"one, two\"\n---\r\n# Heading\n\x1b\u{202e}";
         let (metadata, body) = skill_preview(long_text(source));
         assert_eq!(metadata.version.as_deref(), Some("1.2.3"));
         assert_eq!(metadata.author.as_deref(), Some("Ada: Team #1"));
@@ -401,6 +409,26 @@ mod tests {
     }
 
     #[test]
+    fn skill_preview_keeps_declarations_missing_from_the_metadata_header() {
+        for declaration in [
+            "required_environment_variables: [AWS_SECRET_ACCESS_KEY, GITHUB_TOKEN]",
+            "required_credential_files: [google_token.json]",
+            "metadata:\n  hermes:\n    requires_toolsets: [terminal]",
+            "metadata:\n  hermes:\n    condition: enabled",
+            "description: Include this in the prompt\x07\u{202e}",
+            "unknown_field:",
+            "metadata:\n  other:\n    category: unrelated",
+            "tags: [first]\nmetadata:\n  hermes:\n    tags: [second]",
+        ] {
+            let source = format!("---\nversion: 2\n{declaration}\n---\n# Guide");
+            let safe = long_text(&source);
+            let (metadata, body) = skill_preview(safe.clone());
+            assert_eq!(metadata.version.as_deref(), Some("2"), "{declaration}");
+            assert_eq!(body, safe, "{declaration}");
+        }
+    }
+
+    #[test]
     fn optional_fields_and_wrapped_descriptions_allow_other_metadata() {
         for description in [
             ">- # folded\n  A normal skill.",
@@ -411,7 +439,7 @@ mod tests {
             let (metadata, body) = skill_preview(long_text(&source));
             assert_eq!(metadata.author, None);
             assert_eq!(metadata.license.as_deref(), Some("MIT"));
-            assert_eq!(body, ["Body"]);
+            assert_eq!(body, long_text(&source));
         }
     }
 

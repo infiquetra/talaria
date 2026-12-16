@@ -254,7 +254,17 @@ fn detail_lines(view: &CapView, width: u16, views: &ViewStyles) -> Vec<Line<'sta
     if !row.spans.is_empty() {
         rows.push(row);
     }
-    let source = view.detail.join("\n");
+    // Markdown can consume frontmatter as formatting or link definitions.
+    let (header, body) = view
+        .detail
+        .split_at(metadata.retained_frontmatter_lines.min(view.detail.len()));
+    rows.extend(
+        header
+            .iter()
+            .flat_map(|line| word_wrapped(line, width))
+            .map(|line| Line::styled(line, style(t::PICKER_DETAIL_VALUE))),
+    );
+    let source = body.join("\n");
     let options = MarkdownOptions {
         width,
         theme: views.markdown_theme(),
