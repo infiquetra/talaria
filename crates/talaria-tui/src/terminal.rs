@@ -1790,9 +1790,14 @@ impl<W: io::Write> InlineTerminal<W> {
             .max(1);
         let area = Rect::new(0, 0, self.cols, wanted);
         let mut frame = Buffer::empty(area);
+        let mut gap = None;
         for (section, rect) in view.sections.iter().zip(&rects) {
             if rect.height > 0 {
-                section.render(*rect, &mut frame);
+                if section.is_composer_gap() {
+                    gap = Some((section, *rect));
+                } else {
+                    section.render(*rect, &mut frame);
+                }
             }
         }
         if let Some(canvas) = self.live_canvas {
@@ -1804,6 +1809,10 @@ impl<W: io::Write> InlineTerminal<W> {
                     cell.fg = canvas.fg.unwrap_or(Color::Reset);
                 }
             }
+        }
+        // Clear the spacer after the contrast fill so it keeps the terminal background.
+        if let Some((section, rect)) = gap {
+            section.render(rect, &mut frame);
         }
         let resized = wanted != self.height || self.previous.area != area;
         let reanchor = mouse && !self.anchored;

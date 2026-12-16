@@ -2,6 +2,21 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-16 — A blank composer row can inherit the inline contrast background
+
+**Evidence.** The [live region tests](../../crates/talaria-tui/tests/integration/live_region.rs)
+replay the terminal bytes with a blue contrast background. Before the change,
+the emulator reported blue on the blank row. It now reports the terminal
+default across that row and blue across the composer border.
+
+**Mechanism.** The [inline renderer](../../crates/talaria-tui/src/terminal.rs)
+fills reset cells after drawing the sections. Clearing the spacer after that
+pass preserves the terminal background. The workspace owns its screen and
+uses the transcript background for the same row.
+
+**Generalizable rule.** Verify terminal colors after the final paint pass with
+color enabled and a contrasting background on an adjacent row.
+
 ## 2026-12-16 — A workflow card can lose its focus fill at 256 colours
 
 **Evidence.** The [Branch map buffer test](../../crates/talaria-tui/tests/integration/workflow_view.rs)

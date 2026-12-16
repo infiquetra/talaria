@@ -336,15 +336,16 @@ impl Workspace {
         }
         for (section, row) in footer.sections.iter().zip(rows) {
             if row.height > 0 {
-                section.render(
-                    Rect::new(
-                        areas.footer.x + row.x,
-                        areas.footer.y + row.y,
-                        row.width,
-                        row.height,
-                    ),
-                    buffer,
+                let rect = Rect::new(
+                    areas.footer.x + row.x,
+                    areas.footer.y + row.y,
+                    row.width,
+                    row.height,
                 );
+                section.render(rect, buffer);
+                if section.is_composer_gap() {
+                    views.finish(rect, buffer, t::TRANSCRIPT_BACKGROUND, true);
+                }
             }
         }
         if view.menu.visible {
