@@ -12,9 +12,11 @@ Dawn, normal text and running borders both rounded to colour 60.
 **Mechanism.** The selection background and the running border share the accent
 colour. The [card renderer](../../crates/talaria-tui/src/workflow_view/map.rs)
 uses the plan focus colour on the heavy border and reverses the title independently
-of the status line. When the surfaces coincide,
-the [theme code](../../crates/talaria-tui/src/theme/surfaces.rs) tries a tint and
-checks the status contrast again after palette conversion.
+of the status line. When the surfaces coincide, the
+[theme code](../../crates/talaria-tui/src/theme/surfaces.rs) tries a tint and checks
+the status contrast again after palette conversion. The
+[plan review screen](../../crates/talaria-cli/tests/integration/workflow_authoring.rs)
+already reverses all three rows, so it keeps the configured border.
 
 **Generalizable rule.** Check focus cues and text contrast on the final terminal
 cells at each supported colour depth.

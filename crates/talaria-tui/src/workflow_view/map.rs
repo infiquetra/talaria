@@ -399,7 +399,9 @@ impl<K> Map<'_, K> {
         let prefix = if card.selected { "> " } else { "" };
         let fold = if card.collapsed { "▸ " } else { "" };
         let label = clean(&format!(" {prefix}{fold}{} ", card.label), area.width - 2);
+        // Plan cards already reverse the whole card, including the edge junctions.
         let heavy = card.selected
+            && !card.detail.add_modifier.contains(Modifier::REVERSED)
             && styles.is_none_or(|view| {
                 !matches!(
                     view.border_preset(),
