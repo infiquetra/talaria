@@ -16,6 +16,203 @@ use talaria_tui::terminal::{InlineTerminal, RestoreLink};
 const SKILL_HINTS: &str = "Space on/off  Enter read  / filter  Tab next tab  r refresh  Esc close";
 
 #[test]
+fn capabilities_styles_tabs_categories_selection_and_badges() {
+    use crate::view_colours_support::{at_text, resolve};
+    let file = talaria_app::theme_file::builtin("dracula").unwrap();
+    let theme = resolve(Some(&file));
+    let area = Rect::new(0, 0, 120, 30);
+    let mut buf = Buffer::empty(area);
+    let mut view = sample();
+    theme.draw_capabilities(&view, area, &mut buf);
+    for (needle, token) in [
+        ("Capabilities", "list.header"),
+        ("[Skills", "picker.group.tab.selected"),
+        ("Skill hub", "picker.group.tab"),
+        ("─", "list.divider"),
+        ("creative", "picker.group.header"),
+        ("[x]", "badge.success"),
+        ("[ ]", "badge.disabled"),
+        ("ascii-art", "list.selected"),
+        ("Generate music", "picker.row.description"),
+        ("Space on/off", "dialog.key"),
+    ] {
+        let cell = at_text(&buf, needle);
+        let expected = theme.elements[token];
+        assert_eq!(Some(cell.fg), expected.fg, "{needle}");
+        assert!(cell.modifier.contains(expected.add_modifier), "{needle}");
+    }
+    for x in [0, 1, 9, 119] {
+        assert_eq!(Some(buf[(x, 4)].bg), theme.elements["list.selected"].bg);
+    }
+    view.tab = CapTab::Hub;
+    view.rows = vec![CapListRow {
+        name: "fixture".into(),
+        trust: "official".into(),
+        source: "registry".into(),
+        installed: true,
+        ..Default::default()
+    }];
+    view.selected = 0;
+    view.tabs[0] = "Skills".into();
+    buf.reset();
+    theme.draw_capabilities(&view, area, &mut buf);
+    for (needle, token) in [
+        ("official", "picker.badge"),
+        ("registry", "picker.badge.provider"),
+        ("installed", "badge.success"),
+    ] {
+        assert_eq!(
+            Some(at_text(&buf, needle).fg),
+            theme.elements[token].fg,
+            "{needle}"
+        );
+    }
+}
+
+fn preview(tab: CapTab, source: &str) -> CapabilitiesState {
+    let mut state = CapabilitiesState::new("fixture".into(), None, tab);
+    state.update(CapInput::Open(tab), 0);
+    let value = if tab == CapTab::Hub {
+        json!({"items":[{"name":"guide", "source":"hub"}]})
+    } else {
+        json!([{"name":"guide","enabled":true}])
+    };
+    state.update(
+        CapInput::Loaded {
+            tab,
+            generation: 1,
+            result: CapData::from_json(tab, &value),
+        },
+        1,
+    );
+    let effects = state.update(CapInput::Key(KeyAction::Enter), 2);
+    let result = Ok(source.to_owned());
+    let input = match effects.first().unwrap() {
+        CapEffect::HubPreview { .. } => CapInput::PreviewDone(result),
+        CapEffect::FetchDetail { generation, .. } => CapInput::DetailLoaded {
+            tab,
+            generation: *generation,
+            result,
+        },
+        other => panic!("{other:?}"),
+    };
+    state.update(input, 3);
+    state
+}
+
+#[test]
+fn skills_and_hub_render_sanitized_markdown_below_compact_metadata() {
+    use crate::view_colours_support::{at_text, resolve, text};
+    let file = talaria_app::theme_file::builtin("dracula").unwrap();
+    let theme = resolve(Some(&file));
+    let source = "---\nversion: 1.2\nauthor: Ada\x07\nlicense: MIT\nplatforms: [macos, linux]\nmetadata:\n  hermes:\n    category: desktop\n    tags: [automation, gui]\n---\n\n# Overview\nUse **bold** and `command` \x1b[2J\u{202e}here.";
+    for tab in [CapTab::Hub, CapTab::Skills] {
+        let state = preview(tab, source);
+        for width in [60, 120] {
+            let area = Rect::new(0, 0, width, 36);
+            let mut buf = Buffer::empty(area);
+            theme.draw_capabilities(&state.view(), area, &mut buf);
+            let screen = text(&buf).join("\n");
+            for needle in [
+                "1.2",
+                "Ada␇",
+                "MIT",
+                "macos, linux",
+                "desktop",
+                "automation, gui",
+                "␛[2J‹U+202E›here",
+            ] {
+                assert!(screen.contains(needle), "{needle} in {screen}");
+            }
+            for raw in [
+                "---",
+                "hermes:",
+                "# Overview",
+                "**",
+                "`",
+                "\x1b",
+                "\u{202e}",
+            ] {
+                assert!(!screen.contains(raw), "{raw:?} in {screen}");
+            }
+            for (needle, token) in [
+                ("Version", "picker.detail.label"),
+                ("Overview", "transcript.heading.1"),
+                ("bold", "transcript.strong"),
+                ("command", "code.inline"),
+            ] {
+                let cell = at_text(&buf, needle);
+                assert_eq!(Some(cell.fg), theme.elements[token].fg, "{needle}");
+                assert!(cell.modifier.contains(theme.elements[token].add_modifier));
+            }
+        }
+    }
+}
+
+#[test]
+fn toolset_and_plugin_detail_labels_are_distinct_and_logs_stay_literal() {
+    use crate::view_colours_support::{at_text, resolve, text};
+    let theme = resolve(Some(&talaria_app::theme_file::builtin("dracula").unwrap()));
+    let area = Rect::new(0, 0, 80, 24);
+    for tab in [CapTab::Toolsets, CapTab::Plugins, CapTab::Hub] {
+        let view = CapView {
+            tab,
+            detail_focus: true,
+            detail: vec!["Provider: ready".into(), "# Log **message**".into()],
+            ..sample()
+        };
+        let mut buf = Buffer::empty(area);
+        theme.draw_capabilities(&view, area, &mut buf);
+        assert!(text(&buf).join("\n").contains("# Log **message**"));
+        if tab != CapTab::Hub {
+            assert_eq!(
+                Some(at_text(&buf, "Provider:").fg),
+                theme.elements["picker.detail.label"].fg
+            );
+            assert_eq!(
+                Some(at_text(&buf, "ready").fg),
+                theme.elements["picker.detail.value"].fg
+            );
+        }
+    }
+}
+
+#[test]
+fn preview_scroll_reaches_the_end_of_a_single_wrapped_paragraph() {
+    use talaria_tui::keys::{KeyChord, KeyContext, KeyMap};
+    let map = KeyMap::defaults();
+    let scroll = |state: &mut CapabilitiesState, chord| {
+        let key = KeyChord::parse(chord, KeyContext::Capabilities)
+            .unwrap()
+            .to_key();
+        let input = talaria_tui::capabilities::route_capabilities_in_area(
+            &state.view(),
+            &map,
+            &key,
+            Rect::new(0, 0, 60, 14),
+            &Default::default(),
+        )
+        .unwrap();
+        state.update(input, 4);
+        screen(&state.view(), 60, 14)
+    };
+    let mut state = preview(
+        CapTab::Skills,
+        &format!("first-word {}last-word", "more text ".repeat(150)),
+    );
+    let rows = scroll(&mut state, "end");
+    assert!(rows.iter().any(|row| row.contains("last-word")), "{rows:?}");
+    for _ in 0..5 {
+        scroll(&mut state, "pageup");
+    }
+    assert!(!scroll(&mut state, "down").join("\n").contains("first-word"));
+    for _ in 0..5 {
+        scroll(&mut state, "pagedown");
+    }
+    assert!(!scroll(&mut state, "up").join("\n").contains("last-word"));
+}
+
+#[test]
 fn capability_details_wrap_before_a_word_that_fits_on_its_own() {
     let mut view = sample();
     view.detail_focus = true;

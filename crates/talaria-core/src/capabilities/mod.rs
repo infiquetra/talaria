@@ -4,7 +4,7 @@ mod state;
 mod text;
 pub use install::{classify_install_input, redact_paths};
 pub use state::CapabilitiesState;
-pub use text::format_text;
+pub use text::{clean as clean_summary, format_text};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum CapTab {
@@ -265,6 +265,11 @@ pub enum CapInput {
     Close,
     DismissMessage,
     Key(KeyAction),
+    /// A detail motion with the last scroll position after Markdown layout.
+    ScrollDetail {
+        key: KeyAction,
+        max_offset: usize,
+    },
     Char(char),
     Backspace,
     SetForeground(Option<SessionRef>),
@@ -404,6 +409,15 @@ pub struct CapListRow {
     pub is_header: bool,
 }
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SkillMetadata {
+    pub version: Option<String>,
+    pub author: Option<String>,
+    pub license: Option<String>,
+    pub platforms: Vec<String>,
+    pub category: Option<String>,
+    pub tags: Vec<String>,
+}
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CapView {
     pub profile: String,
     pub tab: CapTab,
@@ -412,6 +426,8 @@ pub struct CapView {
     pub rows: Vec<CapListRow>,
     pub selected: usize,
     pub detail: Vec<String>,
+    /// Present only for a successful Markdown read, even without frontmatter.
+    pub skill_metadata: Option<SkillMetadata>,
     pub detail_focus: bool,
     pub detail_scroll: usize,
     pub message: Vec<String>,

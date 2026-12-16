@@ -47,71 +47,224 @@ pub(super) fn with_paths(
     format_text(kind, &a)
 }
 
-pub(super) fn clean(text: &str) -> String {
-    let mut result = String::new();
-    for c in text.chars() {
-        match c {
-            '\t' => result.push_str("    "),
-            '\n' => result.push('␊'),
-            '\r' => result.push('␍'),
-            '\u{00}'..='\u{1f}' => result.push(char::from_u32(0x2400 + c as u32).unwrap_or('�')),
-            '\u{7f}' => result.push('␡'),
-            '\u{80}'..='\u{9f}'
-            | '\u{061c}'
-            | '\u{200e}'
-            | '\u{200f}'
-            | '\u{202a}'..='\u{202e}'
-            | '\u{2066}'..='\u{2069}'
-            | '\u{2028}'
-            | '\u{2029}'
-            | '\u{e0000}'..='\u{e007f}' => result.push_str(&format!("‹U+{:04X}›", c as u32)),
-            _ => result.push(c),
-        }
+/// Single-line display text. Fold only line breaks and the padding around them,
+/// preserving intentional horizontal spacing elsewhere.
+pub fn clean(text: &str) -> String {
+    let folded;
+    let text = if text.contains(['\r', '\n']) {
+        folded = text
+            .split(['\r', '\n'])
+            .map(|s| s.trim_matches([' ', '\t']))
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ");
+        &folded
+    } else {
+        text
+    };
+    let clean = crate::text::sanitize(text);
+    if clean.chars().nth(300).is_some() {
+        clean.chars().take(299).chain(['…']).collect()
+    } else {
+        clean.into_owned()
     }
-    if result.chars().count() > 300 {
-        result = result
-            .chars()
-            .take(299)
-            .chain(std::iter::once('…'))
-            .collect();
-    }
-    result
 }
 
 pub(super) fn long_text(text: &str) -> Vec<String> {
-    let mut end = text.len().min(256 * 1024);
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
+    let end = text.floor_char_boundary(256 * 1024);
     let mut lines: Vec<_> = text[..end]
         .lines()
-        .map(|line| {
-            // Long documents retain their length; individual lines still render literally.
-            line.chars()
-                .flat_map(|c| match c {
-                    '\t' => "    ".chars().collect::<Vec<_>>(),
-                    '\u{00}'..='\u{1f}' => vec![char::from_u32(0x2400 + c as u32).unwrap_or('�')],
-                    '\u{7f}' => vec!['␡'],
-                    '\u{80}'..='\u{9f}'
-                    | '\u{061c}'
-                    | '\u{200e}'
-                    | '\u{200f}'
-                    | '\u{202a}'..='\u{202e}'
-                    | '\u{2066}'..='\u{2069}'
-                    | '\u{2028}'
-                    | '\u{2029}'
-                    | '\u{e0000}'..='\u{e007f}' => {
-                        format!("‹U+{:04X}›", c as u32).chars().collect()
-                    }
-                    _ => vec![c],
-                })
-                .collect()
-        })
+        .map(|line| crate::text::sanitize(line).into_owned())
         .collect();
     if end < text.len() {
         lines.push(format_text(CapText::Truncated, &TextArgs::default()));
     }
     lines
+}
+
+/// Extract only the leading mapping. An unrecognized or malformed header stays
+/// visible in the document, including any text parsed before the error.
+pub(super) fn skill_preview(mut lines: Vec<String>) -> (SkillMetadata, Vec<String>) {
+    if let Some((first, rest)) = lines.split_first()
+        && first.trim_end() == "---"
+        && let Some(end) = rest.iter().position(|line| line.trim_end() == "---")
+        && let Some(metadata) = frontmatter(&rest[..end])
+    {
+        lines.drain(..end + 2);
+        return (metadata, lines);
+    }
+    (SkillMetadata::default(), lines)
+}
+
+fn frontmatter(lines: &[String]) -> Option<SkillMetadata> {
+    let rows: Vec<_> = lines
+        .iter()
+        .map(|s| s.trim_end())
+        .filter(|s| !s.is_empty() && !s.trim_start().starts_with('#'))
+        .collect();
+    let mut metadata = SkillMetadata::default();
+    if rows.first()?.starts_with(' ') {
+        return None;
+    }
+    mapping(&rows, &mut Vec::new(), &mut metadata)?;
+    Some(metadata)
+}
+
+// The subset used by skill headers: indented mappings, scalar sequences and
+// folded descriptions. Never follow aliases or interpret arbitrary YAML tags.
+fn mapping<'a>(
+    mut rows: &[&'a str],
+    path: &mut Vec<&'a str>,
+    metadata: &mut SkillMetadata,
+) -> Option<()> {
+    if path.len() > 8 {
+        return None;
+    }
+    let indent = |s: &str| s.len() - s.trim_start_matches(' ').len();
+    let level = indent(rows.first()?);
+    let mut keys = std::collections::BTreeSet::new();
+    while let Some((&line, rest)) = rows.split_first() {
+        let (key, raw) = line.trim_start().split_once(':')?;
+        if indent(line) != level
+            || key.is_empty()
+            || !key
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"_-.".contains(&b))
+            || !keys.insert(key)
+            || (!raw.is_empty() && !raw.starts_with(' '))
+        {
+            return None;
+        }
+        let raw = raw.trim_start();
+        let raw = if raw.starts_with('#') { "" } else { raw };
+        let count = rest
+            .iter()
+            .take_while(|s| {
+                indent(s) > level || (indent(s) == level && s.trim_start().starts_with("- "))
+            })
+            .count();
+        let (children, tail) = rest.split_at(count);
+        rows = tail;
+        let indicator = raw.split_once(" #").map_or(raw, |(s, _)| s.trim_end());
+        let values = if matches!(indicator, ">" | ">-" | ">+" | "|" | "|-" | "|+") {
+            vec![clean(
+                &children
+                    .iter()
+                    .map(|s| s.trim())
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            )]
+        } else if children.is_empty() {
+            values(raw)?
+        } else if !raw.is_empty() {
+            // YAML folds indented continuations of a plain scalar, too.
+            if raw.starts_with(['[', '{', '"', '\''])
+                || children.iter().any(|s| {
+                    let s = s.trim_start();
+                    s.contains(": ") || s.ends_with(':') || s.starts_with("- ")
+                })
+            {
+                return None;
+            }
+            let value = std::iter::once(raw)
+                .chain(children.iter().map(|s| s.trim_start()))
+                .collect::<Vec<_>>()
+                .join(" ");
+            vec![scalar(&value)?]
+        } else if children[0].trim_start().starts_with("- ") {
+            let item_indent = indent(children[0]);
+            children
+                .iter()
+                .map(|s| {
+                    if indent(s) != item_indent {
+                        return None;
+                    }
+                    scalar(s.trim_start().strip_prefix("- ")?)
+                })
+                .collect::<Option<Vec<_>>>()?
+        } else {
+            path.push(key);
+            mapping(children, path, metadata)?;
+            path.pop();
+            continue;
+        };
+        if values.is_empty()
+            || !matches!(path.as_slice(), [] | ["metadata"] | ["metadata", "hermes"])
+        {
+            continue;
+        }
+        let one = || (values.len() == 1).then(|| values[0].clone());
+        match key {
+            "version" => metadata.version = Some(one()?),
+            "author" => metadata.author = Some(one()?),
+            "license" => metadata.license = Some(one()?),
+            "category" => metadata.category = Some(one()?),
+            "platforms" => metadata.platforms = values,
+            "tags" if metadata.tags.is_empty() || path.as_slice() == ["metadata", "hermes"] => {
+                metadata.tags = values
+            }
+            _ => {}
+        }
+    }
+    Some(())
+}
+
+fn scalar(raw: &str) -> Option<String> {
+    let raw = raw.trim();
+    if raw.starts_with('"') {
+        let mut stream = serde_json::Deserializer::from_str(raw).into_iter::<String>();
+        let value = stream.next()?.ok()?;
+        let tail = &raw[stream.byte_offset()..];
+        return (tail.is_empty() || tail.trim_start().starts_with('#')).then(|| clean(&value));
+    }
+    if let Some(quoted) = raw.strip_prefix('\'') {
+        let end = quoted.rfind('\'')?;
+        let tail = quoted[end + 1..].trim_start();
+        return ((tail.is_empty() || tail.starts_with('#'))
+            && !quoted[..end].replace("''", "").contains('\''))
+        .then(|| clean(&quoted[..end].replace("''", "'")));
+    }
+    let value = raw.split_once(" #").map_or(raw, |(s, _)| s).trim_end();
+    (!value.is_empty()
+        && !value.starts_with(['[', ']', '{', '}', '!', '&', '*'])
+        && !value.contains(": "))
+    .then(|| clean(value))
+}
+
+fn values(raw: &str) -> Option<Vec<String>> {
+    if raw.is_empty() {
+        return Some(Vec::new());
+    }
+    let Some(list) = raw.strip_prefix('[') else {
+        return Some(vec![scalar(raw)?]);
+    };
+    let (list, tail) = list.rsplit_once(']')?;
+    if !tail.trim().is_empty() && !tail.trim_start().starts_with('#') {
+        return None;
+    }
+    let mut fields = Vec::new();
+    let mut quote = None;
+    let mut start = 0;
+    let mut chars = list.char_indices();
+    while let Some((i, c)) = chars.next() {
+        match quote {
+            Some('"') if c == '\\' => {
+                chars.next()?;
+            }
+            Some(q) if q == c => quote = None,
+            None if matches!(c, '"' | '\'') && list[start..i].trim().is_empty() => quote = Some(c),
+            None if matches!(c, '[' | ']' | '{' | '}') => return None,
+            None if c == ',' => {
+                fields.push(scalar(&list[start..i])?);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    if !list[start..].trim().is_empty() {
+        fields.push(scalar(&list[start..])?);
+    }
+    quote.is_none().then_some(fields)
 }
 
 fn activation(a: &TextArgs) -> Vec<String> {
@@ -206,5 +359,80 @@ pub fn format_text(kind: CapText, a: &TextArgs) -> String {
         CapText::FindingsTail=>format!("and {} more",a.number),
         CapText::EmptyFilter=>format!("Nothing matches \"{}\".",clean(&a.query)),
         CapText::EmptyLog=>"(Hermes sent no install log)".into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clean_collapses_multiline_newlines_into_single_spaces_without_emitting_u240a() {
+        assert_eq!(
+            clean("keyboard,\nscroll, drag\r\nor\nSpace\n"),
+            "keyboard, scroll, drag or Space"
+        );
+        assert_eq!(
+            clean("\r the \t\r\n \n  computer_use\r\t"),
+            "the computer_use"
+        );
+        assert_eq!(clean("a  b\tc\x07\x0b\x1b\u{202e}"), "a  b    c␇␋␛‹U+202E›");
+        assert_eq!(clean(&"a\n".repeat(151)).chars().count(), 300);
+    }
+
+    #[test]
+    fn skill_preview_extracts_yaml_frontmatter_metadata_and_markdown_body() {
+        let source = "---\r\nname: demo\r\ndescription: >-\n  Two lines\n  of text\nversion: '1.2.3'\nauthor: \"Ada: Team #1\" # comment\nlicense: MIT\nplatforms: [macos, 'linux']\nmetadata:\n  hermes:\n    category: desktop\n    tags:\n      - automation\n      - \"one, two\"\n  other:\n    category: unrelated\n---\r\n# Heading\n\x1b\u{202e}";
+        let (metadata, body) = skill_preview(long_text(source));
+        assert_eq!(metadata.version.as_deref(), Some("1.2.3"));
+        assert_eq!(metadata.author.as_deref(), Some("Ada: Team #1"));
+        assert_eq!(metadata.license.as_deref(), Some("MIT"));
+        assert_eq!(metadata.platforms, ["macos", "linux"]);
+        assert_eq!(metadata.category.as_deref(), Some("desktop"));
+        assert_eq!(metadata.tags, ["automation", "one, two"]);
+        assert_eq!(body, ["# Heading", "␛‹U+202E›"]);
+
+        let (metadata, body) = skill_preview(long_text(
+            "---\ntags: [one, two]\ncategory: example\n---\nBody",
+        ));
+        assert_eq!(metadata.tags, ["one", "two"]);
+        assert_eq!(metadata.category.as_deref(), Some("example"));
+        assert_eq!(body, ["Body"]);
+    }
+
+    #[test]
+    fn optional_fields_and_wrapped_descriptions_allow_other_metadata() {
+        for description in [
+            ">- # folded\n  A normal skill.",
+            "Plain text\n  on two lines.",
+        ] {
+            let source =
+                format!("---\ndescription: {description}\nauthor:\nlicense: MIT\n---\nBody");
+            let (metadata, body) = skill_preview(long_text(&source));
+            assert_eq!(metadata.author, None);
+            assert_eq!(metadata.license.as_deref(), Some("MIT"));
+            assert_eq!(body, ["Body"]);
+        }
+    }
+
+    #[test]
+    fn malformed_or_missing_frontmatter_retains_the_entire_safe_document() {
+        for source in [
+            "# Heading\n---\nversion: later\n---",
+            "---\nversion: 1\n# Heading",
+            "---\nnot a mapping\n---\n# Heading",
+            "---\nversion: 1\ntags: [unclosed\n---\n# Heading",
+            "---\nversion: 1\ntags: [macos] invalid]\n---\n# Heading",
+            "---\nversion: 1\nauthor: 'Ada' Extra 'Team'\n---\n# Heading",
+            "---\nversion: 1\nauthor: \"unterminated\n---\n# Heading",
+            "---\nlicense: MIT\nlicense: Apache\n---\n# Heading",
+            "---\nversion: 1\n  : invalid\n---\n\u{202e}\x07",
+            "---\n# Horizontal rule\n---\nBody",
+        ] {
+            let safe = long_text(source);
+            let (metadata, body) = skill_preview(safe.clone());
+            assert_eq!(metadata, SkillMetadata::default(), "{source:?}");
+            assert_eq!(body, safe, "{source:?}");
+        }
     }
 }

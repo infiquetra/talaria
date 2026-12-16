@@ -2,6 +2,22 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-16 — Skill summaries and documents need different line handling
+
+**Evidence.** The [capabilities service test](../../crates/talaria-app/src/capabilities.rs)
+reproduces visible line break symbols in a summary and a carriage return on a
+skill header delimiter. The [preview tests](../../crates/talaria-tui/tests/integration/capabilities_render.rs)
+exercise both document sources and scroll a single paragraph across multiple screens.
+
+**Mechanism.** Once the service has turned a line break into a printable symbol,
+the display cannot distinguish it from text the author intended. Summaries now
+fold breaks before escaping controls. Documents keep normalized line boundaries
+through sanitization. Removing metadata and wrapping Markdown changes the row
+count, so navigation uses the same layout as the preview.
+
+**Generalizable rule.** Normalize line breaks where their meaning is known and
+measure scroll limits after layout.
+
 ## 2026-12-16 — Editing the default profile changes its label and preserves its name
 
 **Evidence.** The [profile route tests](../../crates/hermes-client/src/profiles_api.rs)

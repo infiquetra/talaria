@@ -1,6 +1,12 @@
 use crate::history::{sanitize, word_wrapped};
+use crate::markdown::{MarkdownOptions, render_markdown_with_theme, sanitize_untrusted};
 use crate::theme::surfaces::{ViewStyles, tokens as t};
-use ratatui::{buffer::Buffer, layout::Rect, style::Style};
+use ratatui::{
+    buffer::Buffer,
+    layout::Rect,
+    style::Style,
+    text::{Line, Span},
+};
 use talaria_core::capabilities::{CapListRow, CapTab, CapView};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
@@ -26,86 +32,107 @@ fn cut(text: &str, width: usize) -> String {
     out.push('…');
     out
 }
-fn field(text: &str, width: usize) -> String {
-    let s = cut(text, width.saturating_sub(2));
-    format!("{s}{}", " ".repeat(width.saturating_sub(s.width())))
-}
-fn line(buf: &mut Buffer, area: Rect, y: u16, text: &str) {
-    if y >= area.height {
-        return;
+fn line(buf: &mut Buffer, area: Rect, y: u16, text: &str, style: Style) {
+    if y < area.height {
+        let width = usize::from(area.width);
+        buf.set_stringn(area.x, area.y + y, cut(text, width), width, style);
     }
-    buf.set_stringn(
-        area.x,
-        area.y + y,
-        cut(text, usize::from(area.width)),
-        usize::from(area.width),
-        Style::default(),
-    );
 }
-fn rule(buf: &mut Buffer, area: Rect, y: u16, views: Option<&ViewStyles>) {
+
+fn rule(buf: &mut Buffer, area: Rect, y: u16, views: &ViewStyles) {
+    let rule = views.divider_text(&"─".repeat(usize::from(area.width.saturating_sub(1))));
     line(
         buf,
         area,
         y,
-        &format!(
-            " {}",
-            views.map_or_else(
-                || "─".repeat(usize::from(area.width.saturating_sub(1))),
-                |v| v.divider_text(&"─".repeat(usize::from(area.width.saturating_sub(1))))
-            )
-        ),
+        &format!(" {rule}"),
+        views.style(t::LIST_DIVIDER, Style::new()),
     );
 }
-fn row_text(row: &CapListRow, tab: CapTab, catalog: bool, selected: bool, width: usize) -> String {
+
+fn field(row: &mut Line<'static>, text: &str, width: usize, style: Style) {
+    let text = cut(text, width.saturating_sub(2));
+    let padding = width.saturating_sub(text.width());
+    row.push_span(Span::styled(text, style));
+    row.push_span(" ".repeat(padding));
+}
+
+fn row_line(
+    row: &CapListRow,
+    view: &CapView,
+    selected: bool,
+    width: usize,
+    views: &ViewStyles,
+) -> Line<'static> {
+    let style = |token| views.style(token, Style::new());
     if row.is_header {
-        let text = if row.name.is_empty() {
-            &row.label
+        let (text, token) = if row.name.is_empty() {
+            (&row.label, t::LIST_EMPTY)
         } else {
-            &row.name
+            (&row.name, t::PICKER_GROUP_HEADER)
         };
-        return format!(" {}", cut(text, width.saturating_sub(1)));
+        return Line::styled(
+            format!(" {}", cut(text, width.saturating_sub(1))),
+            style(token),
+        );
     }
-    let mut s = format!(" {}", if selected { "> " } else { "  " });
-    if !catalog && matches!(tab, CapTab::Skills | CapTab::Toolsets | CapTab::Plugins) {
-        s.push_str(&format!("{} ", row.marker));
+    let base = if selected {
+        style(t::LIST_SELECTED)
+    } else {
+        style(t::LIST_ROW)
+    };
+    let secondary = if selected {
+        base
+    } else {
+        style(t::PICKER_ROW_DESCRIPTION)
+    };
+    let mut line = Line::styled(if selected { " > " } else { "   " }, base);
+    if !view.catalog && view.tab != CapTab::Hub {
+        let token = match row.marker.as_str() {
+            "[x]" => t::BADGE_SUCCESS,
+            "[ ]" => t::BADGE_DISABLED,
+            "[…]" => t::LIST_RUNNING,
+            _ => t::BADGE_WARNING,
+        };
+        line.push_span(Span::styled(cut(&row.marker, width), style(token)));
+        line.push_span(" ");
     }
     if width < 80 {
-        s.push_str(&cut(&row.name, width.saturating_sub(s.width())));
-        return s;
+        line.push_span(cut(&row.name, width.saturating_sub(line.width())));
+        return line;
     }
     let name_width = if width >= 100 { 30 } else { 24 };
-    if catalog {
-        s.push_str(&field(&row.name, name_width));
-        s.push_str(&field(&row.label, 12));
-        s.push_str(&field(if row.installed { "installed" } else { "" }, 11));
-        s.push_str(&cut(&row.description, width.saturating_sub(s.width())));
+    if view.catalog {
+        field(&mut line, &row.name, name_width, base);
+        field(&mut line, &row.label, 12, style(t::PICKER_BADGE));
+        field(
+            &mut line,
+            if row.installed { "installed" } else { "" },
+            11,
+            style(t::BADGE_SUCCESS),
+        );
     } else {
-        match tab {
+        match view.tab {
             CapTab::Skills => {
-                s.push_str(&field(&row.name, name_width));
-                s.push_str(&field(&row.label, 9));
+                field(&mut line, &row.name, name_width, base);
+                field(&mut line, &row.label, 9, style(t::PICKER_BADGE_PROVIDER));
                 if width >= 100 {
-                    s.push_str(&field(&format!("used {}", row.usage), 10));
+                    field(&mut line, &format!("used {}", row.usage), 10, secondary);
                 }
-                s.push_str(&cut(&row.description, width.saturating_sub(s.width())));
             }
             CapTab::Hub => {
-                s.push_str(&field(&row.name, name_width));
-                s.push_str(&field(
+                field(&mut line, &row.name, name_width, base);
+                field(
+                    &mut line,
                     if row.trust.is_empty() {
                         "-"
                     } else {
                         &row.trust
                     },
                     11,
-                ));
-                s.push_str(&field(&row.source, 12));
-                let suffix = if row.installed { "  installed" } else { "" };
-                s.push_str(&cut(
-                    &row.description,
-                    width.saturating_sub(s.width() + suffix.width()),
-                ));
-                s.push_str(suffix);
+                    style(t::PICKER_BADGE),
+                );
+                field(&mut line, &row.source, 12, style(t::PICKER_BADGE_PROVIDER));
             }
             CapTab::Toolsets => {
                 let label = if row.label == row.name {
@@ -113,93 +140,143 @@ fn row_text(row: &CapListRow, tab: CapTab, catalog: bool, selected: bool, width:
                 } else {
                     format!("{} ({})", row.label, row.name)
                 };
-                s.push_str(&field(&label, if width >= 100 { 34 } else { 24 }));
-                s.push_str(&field(&format!("{} tools", row.tool_count), 11));
-                s.push_str(&field(if row.configured { "" } else { "needs setup" }, 13));
+                field(&mut line, &label, if width >= 100 { 34 } else { 24 }, base);
+                field(
+                    &mut line,
+                    &format!("{} tools", row.tool_count),
+                    11,
+                    secondary,
+                );
+                field(
+                    &mut line,
+                    if row.configured { "" } else { "needs setup" },
+                    13,
+                    style(t::BADGE_WARNING),
+                );
                 if row.platform != "cli" && !row.platform_label.is_empty() {
-                    s.push_str(&format!("· {}", row.platform_label));
+                    let text = cut(
+                        &format!("· {}", row.platform_label),
+                        width.saturating_sub(line.width()),
+                    );
+                    line.push_span(Span::styled(text, style(t::PICKER_BADGE_PROVIDER)));
                 }
+                return line;
             }
             CapTab::Plugins => {
-                s.push_str(&field(&row.name, name_width));
-                s.push_str(&field(
+                field(&mut line, &row.name, name_width, base);
+                field(
+                    &mut line,
                     if row.version.is_empty() {
                         "-"
                     } else {
                         &row.version
                     },
                     10,
-                ));
-                s.push_str(&field(&row.source, 9));
-                s.push_str(&field(
-                    &if row.server_count == 0 {
-                        String::new()
-                    } else {
-                        format!("{} servers", row.server_count)
-                    },
-                    12,
-                ));
+                    secondary,
+                );
+                field(&mut line, &row.source, 9, style(t::PICKER_BADGE_PROVIDER));
+                let servers = if row.server_count == 0 {
+                    String::new()
+                } else {
+                    format!("{} servers", row.server_count)
+                };
+                field(&mut line, &servers, 12, secondary);
                 if row.update_available {
-                    s.push_str("update available");
+                    line.push_span(Span::styled("update available", style(t::BADGE_ATTENTION)));
+                }
+                return line;
+            }
+        }
+    }
+    let installed = !view.catalog && view.tab == CapTab::Hub && row.installed;
+    let remaining = width.saturating_sub(line.width() + if installed { 11 } else { 0 });
+    line.push_span(Span::styled(cut(&row.description, remaining), secondary));
+    if installed {
+        line.push_span("  ");
+        line.push_span(Span::styled("installed", style(t::BADGE_SUCCESS)));
+    }
+    line
+}
+
+fn detail_lines(view: &CapView, width: u16, views: &ViewStyles) -> Vec<Line<'static>> {
+    let style = |token| views.style(token, Style::new());
+    let Some(metadata) = &view.skill_metadata else {
+        let mut rows = Vec::new();
+        for (i, text) in view.detail.iter().enumerate() {
+            let summary = !view.detail_focus && matches!(view.tab, CapTab::Skills | CapTab::Hub);
+            let token = if summary && i == 0 {
+                t::PICKER_TITLE
+            } else {
+                t::PICKER_DETAIL_VALUE
+            };
+            for part in word_wrapped(&sanitize(text), width) {
+                if matches!(view.tab, CapTab::Plugins | CapTab::Toolsets)
+                    && let Some((key, value)) = part.split_once(": ")
+                {
+                    rows.push(Line::from(vec![
+                        Span::styled(format!("{key}: "), style(t::PICKER_DETAIL_LABEL)),
+                        Span::styled(value.to_owned(), style(token)),
+                    ]));
+                } else {
+                    rows.push(Line::styled(part, style(token)));
                 }
             }
         }
-    }
-    cut(&s, width)
-}
-
-/// Draw the overlay without writing terminal escape sequences.
-pub fn draw_capabilities(view: &CapView, area: Rect, buf: &mut Buffer) {
-    draw_inner(view, area, buf, None);
-}
-
-/// Draw with resolved view styles.
-pub fn draw_capabilities_with_theme(
-    view: &CapView,
-    area: Rect,
-    buf: &mut Buffer,
-    views: &ViewStyles,
-) {
-    draw_inner(view, area, buf, Some(views));
-}
-
-fn draw_inner(view: &CapView, area: Rect, buf: &mut Buffer, views: Option<&ViewStyles>) {
-    if area.width < 40 || area.height < 10 {
-        line(buf, area, 0, "Capabilities needs at least 40 by 10.");
-        line(buf, area, 1, "Keyboard only · Esc closes");
-        if let Some(v) = views {
-            v.finish(area, buf, t::LIST_BACKGROUND, true);
-        }
-        return;
-    }
-    line(buf, area, 0, &format!("Keyboard only · {}", view.title));
-    if let Some(v) = views {
-        buf.set_style(
-            Rect::new(area.x, area.y, area.width, 1),
-            v.style(t::LIST_HEADER, Style::default()),
-        );
-    }
-    let active = match view.tab {
-        CapTab::Skills => 0,
-        CapTab::Hub => 1,
-        CapTab::Toolsets => 2,
-        CapTab::Plugins => 3,
+        return rows;
     };
-    let tabs = view
-        .tabs
-        .iter()
-        .enumerate()
-        .map(|(i, t)| {
-            if i == active {
-                format!("[{t}]")
+    let mut rows = Vec::new();
+    let mut row = Line::default();
+    let platforms = metadata.platforms.join(", ");
+    let tags = metadata.tags.join(", ");
+    for (label, value) in [
+        ("Version", metadata.version.as_deref()),
+        ("Author", metadata.author.as_deref()),
+        ("License", metadata.license.as_deref()),
+        ("Platforms", Some(platforms.as_str())),
+        ("Category", metadata.category.as_deref()),
+        ("Tags", Some(tags.as_str())),
+    ] {
+        let Some(value) = value.filter(|v| !v.is_empty()) else {
+            continue;
+        };
+        let label = format!("{label}: ");
+        let value = cut(value, usize::from(width).saturating_sub(label.width()));
+        if row.width() > 0 {
+            if row.width() + 3 + label.width() + value.width() > usize::from(width) {
+                rows.push(std::mem::take(&mut row));
             } else {
-                t.clone()
+                row.push_span(Span::styled(" · ", style(t::LIST_MUTED)));
             }
-        })
-        .collect::<Vec<_>>()
-        .join("  ");
-    line(buf, area, 1, &format!(" {tabs}"));
-    rule(buf, area, 2, views);
+        }
+        row.push_span(Span::styled(label, style(t::PICKER_DETAIL_LABEL)));
+        row.push_span(Span::styled(value, style(t::PICKER_BADGE_PROVIDER)));
+    }
+    if !row.spans.is_empty() {
+        rows.push(row);
+    }
+    let source = view.detail.join("\n");
+    let options = MarkdownOptions {
+        width,
+        theme: views.markdown_theme(),
+        color: views.color(),
+        base_style: style(t::PICKER_DETAIL_VALUE),
+    };
+    rows.extend(render_markdown_with_theme(
+        &sanitize_untrusted(&source),
+        &options,
+        views,
+    ));
+    rows
+}
+
+struct Layout {
+    messages: Vec<String>,
+    bottom_rule: usize,
+    list_height: usize,
+    detail_top: usize,
+}
+
+fn layout(view: &CapView, area: Rect) -> Layout {
     let width = usize::from(area.width.saturating_sub(1));
     let list_notice = view.rows.first().is_some_and(|row| {
         row.is_header && !row.label.is_empty() && row.label == view.message.join("\n")
@@ -226,74 +303,176 @@ fn draw_inner(view: &CapView, area: Rect, buf: &mut Buffer, views: Option<&ViewS
         + messages.len();
     let bottom_start = usize::from(area.height).saturating_sub(bottom);
     let bottom_rule = bottom_start.saturating_sub(1);
-    rule(buf, area, bottom_rule as u16, views);
-    let mut y = bottom_start as u16;
-    for message in messages {
-        line(buf, area, y, &format!(" {message}"));
-        y += 1;
-    }
-    if let Some(input) = &view.input {
-        line(buf, area, y, &format!(" {input}"));
-        y += 1;
-    }
-    if !view.footer.is_empty() {
-        line(buf, area, y, &format!(" {}", view.footer));
-        y += 1;
-    }
-    line(buf, area, y, &format!(" {}", view.hints));
     let wide = area.width >= 100;
     let list_height = if wide {
         bottom_rule.saturating_sub(3) * 60 / 100
     } else {
         bottom_rule.saturating_sub(3)
     };
-    let detail_y = 3 + list_height + 1;
+    let detail_top = if wide { 3 + list_height + 1 } else { 3 };
+
+    Layout {
+        messages,
+        bottom_rule,
+        list_height,
+        detail_top,
+    }
+}
+
+pub(super) fn detail_scroll_limit(view: &CapView, area: Rect, views: &ViewStyles) -> usize {
+    if area.width < 40 || area.height < 10 {
+        return 0;
+    }
+    let layout = layout(view, area);
+    let height = layout.bottom_rule.saturating_sub(layout.detail_top);
+    detail_lines(view, area.width - 1, views)
+        .len()
+        .saturating_sub(height)
+}
+
+/// Draw the overlay without writing terminal escape sequences.
+pub fn draw_capabilities(view: &CapView, area: Rect, buf: &mut Buffer) {
+    draw_capabilities_with_theme(view, area, buf, &ViewStyles::default());
+}
+
+/// Draw with resolved view styles.
+pub fn draw_capabilities_with_theme(
+    view: &CapView,
+    area: Rect,
+    buf: &mut Buffer,
+    views: &ViewStyles,
+) {
+    let style = |token| views.style(token, Style::new());
+    if area.width < 40 || area.height < 10 {
+        line(
+            buf,
+            area,
+            0,
+            "Capabilities needs at least 40 by 10.",
+            style(t::LIST_WARNING),
+        );
+        line(
+            buf,
+            area,
+            1,
+            "Keyboard only · Esc closes",
+            style(t::DIALOG_KEY),
+        );
+        views.finish(area, buf, t::LIST_BACKGROUND, true);
+        return;
+    }
+    let header = style(t::LIST_HEADER);
+    buf.set_style(Rect::new(area.x, area.y, area.width, 1), header);
+    line(
+        buf,
+        area,
+        0,
+        &format!("Keyboard only · {}", view.title),
+        header,
+    );
+    let active = match view.tab {
+        CapTab::Skills => 0,
+        CapTab::Hub => 1,
+        CapTab::Toolsets => 2,
+        CapTab::Plugins => 3,
+    };
+    let mut x = area.x + 1;
+    for (i, text) in view.tabs.iter().enumerate() {
+        if x >= area.right() {
+            break;
+        }
+        let (tab, token) = if i == active {
+            (format!("[{text}]"), t::PICKER_GROUP_TAB_SELECTED)
+        } else {
+            (text.clone(), t::PICKER_GROUP_TAB)
+        };
+        let tab = cut(&tab, usize::from(area.right() - x));
+        x = buf
+            .set_stringn(
+                x,
+                area.y + 1,
+                tab,
+                usize::from(area.right() - x),
+                style(token),
+            )
+            .0
+            .saturating_add(2);
+    }
+    rule(buf, area, 2, views);
+    let Layout {
+        messages,
+        bottom_rule,
+        list_height,
+        detail_top,
+    } = layout(view, area);
+    rule(buf, area, bottom_rule as u16, views);
+    let mut y = (bottom_rule + 1) as u16;
+    for message in messages {
+        line(
+            buf,
+            area,
+            y,
+            &format!(" {message}"),
+            style(t::LIST_ATTENTION),
+        );
+        y += 1;
+    }
+    if let Some(input) = &view.input {
+        line(buf, area, y, &format!(" {input}"), style(t::DIALOG_INPUT));
+        y += 1;
+    }
+    if !view.footer.is_empty() {
+        line(
+            buf,
+            area,
+            y,
+            &format!(" {}", view.footer),
+            style(t::PICKER_FOOTER),
+        );
+        y += 1;
+    }
+    line(
+        buf,
+        area,
+        y,
+        &format!(" {}", view.hints),
+        style(t::DIALOG_KEY),
+    );
+    let wide = area.width >= 100;
     if wide {
         rule(buf, area, (3 + list_height) as u16, views);
     }
-    let detail: Vec<_> = view
-        .detail
-        .iter()
-        .flat_map(|s| word_wrapped(s, area.width.saturating_sub(1)))
-        .collect();
-    if !wide && view.detail_focus {
-        for (i, text) in detail
-            .iter()
-            .skip(view.detail_scroll)
-            .take(list_height)
-            .enumerate()
-        {
-            line(buf, area, (3 + i) as u16, &format!(" {text}"));
-        }
-    } else {
+    if wide || !view.detail_focus {
         let start = view.selected.saturating_add(1).saturating_sub(list_height);
         for (i, row) in view.rows.iter().enumerate().skip(start).take(list_height) {
-            line(
-                buf,
-                area,
-                (3 + i - start) as u16,
-                &row_text(
-                    row,
-                    view.tab,
-                    view.catalog,
-                    i == view.selected,
-                    usize::from(area.width),
-                ),
+            let y = area.y + (3 + i - start) as u16;
+            let selected = i == view.selected && !row.is_header;
+            let line = row_line(row, view, selected, usize::from(area.width), views);
+            if selected {
+                buf.set_style(Rect::new(area.x, y, area.width, 1), line.style);
+            }
+            buf.set_line(area.x, y, &line, area.width);
+        }
+    }
+    if wide || view.detail_focus {
+        let height = bottom_rule.saturating_sub(detail_top);
+        let rows = detail_lines(view, area.width - 1, views);
+        let last = rows.len().saturating_sub(height);
+        let scroll = if !view.detail_focus {
+            0
+        } else if view.skill_metadata.is_some() {
+            view.detail_scroll.min(last)
+        } else {
+            view.detail_scroll.min(rows.len().saturating_sub(1))
+        };
+        for (offset, row) in rows.iter().skip(scroll).take(height).enumerate() {
+            buf.set_line(
+                area.x + 1,
+                area.y + (detail_top + offset) as u16,
+                row,
+                area.width - 1,
             );
         }
-        if wide {
-            let height = bottom_rule.saturating_sub(detail_y);
-            let scroll = if view.detail_focus {
-                view.detail_scroll
-            } else {
-                0
-            };
-            for (i, text) in detail.iter().skip(scroll).take(height).enumerate() {
-                line(buf, area, (detail_y + i) as u16, &format!(" {text}"));
-            }
-        }
     }
-    if let Some(v) = views {
-        v.finish(area, buf, t::LIST_BACKGROUND, true);
-    }
+    views.finish(area, buf, t::LIST_BACKGROUND, true);
 }

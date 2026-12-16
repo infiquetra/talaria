@@ -4416,10 +4416,12 @@ impl<W: io::Write> TuiScreen<W> {
                         .collect();
                 }
                 if let Some(capabilities) = &view.capabilities {
-                    return talaria_tui::capabilities::route_capabilities(
+                    return talaria_tui::capabilities::route_capabilities_in_area(
                         capabilities,
                         &self.keymap,
                         &Key::from(raw),
+                        self.terminal.screen_area(),
+                        &self.theme.views,
                     )
                     .map(|input| UserAction::Capabilities(Box::new(input)))
                     .into_iter()

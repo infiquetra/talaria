@@ -192,7 +192,7 @@ pub const PROBES: &[(&str, &str, &str)] = &[
     ("mcp", "MCP servers", "dialog.title"),
     ("pager", "Transcript", "pager.header"),
     ("palette", "talaria", "palette.origin"),
-    ("profiles", "▸ fixture", "profiles.warning"),
+    ("profiles", "needs attenti", "profiles.warning"),
     ("picker", "Switch model", "picker.title"),
     ("providers", "Providers", "providers.title"),
     ("review-labels", "#1 open passing", "review.label.success"),

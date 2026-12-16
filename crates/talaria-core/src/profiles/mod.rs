@@ -1290,10 +1290,19 @@ impl ProfilesState {
                 lines.push(if description.description.is_empty() {
                     "Description: none".into()
                 } else {
-                    format!("Description: {}", description.description)
+                    format!(
+                        "Description: {}",
+                        crate::capabilities::clean_summary(&description.description)
+                    )
                 });
                 lines.push("Soul:".into());
-                lines.extend(description.soul.lines().take(6).map(String::from));
+                lines.extend(
+                    description
+                        .soul
+                        .lines()
+                        .take(6)
+                        .map(|line| crate::text::sanitize(line).into_owned()),
+                );
             }
             Some(Err(error)) => lines.push(describe_error(error)),
             None => lines.push("Model: reading...".into()),
@@ -2879,6 +2888,32 @@ mod display_name_tests {
 
     fn key(state: &mut ProfilesState, action: KeyAction) -> Vec<ProfilesEffect> {
         state.update(ProfilesInput::Key(action), 1)
+    }
+
+    #[test]
+    fn soul_preview_sanitizes_controls_without_changing_the_editable_source() {
+        let mut state = loaded(false);
+        let soul = "# Title\r\n\x1b[2J\u{202e}hidden";
+        state.descriptions.insert(
+            "default".into(),
+            Ok(Description {
+                soul: soul.into(),
+                description: "first\r\nsecond".into(),
+                ..Description::default()
+            }),
+        );
+        let detail = state.detail(state.rows.iter().find(|row| row.name == "default").unwrap());
+        assert!(
+            detail.lines.ends_with(&[
+                "Description: first second".into(),
+                "Soul:".into(),
+                "# Title".into(),
+                "␛[2J‹U+202E›hidden".into()
+            ]),
+            "{:?}",
+            detail.lines
+        );
+        assert_eq!(state.descriptions["default"].as_ref().unwrap().soul, soul);
     }
 
     #[test]

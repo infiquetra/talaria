@@ -15,6 +15,75 @@ use talaria_tui::live::{LiveSection, LiveView, PlainTextSection};
 use talaria_tui::profiles::draw;
 use talaria_tui::terminal::{InlineTerminal, RestoreLink};
 
+#[test]
+fn profiles_highlight_selection_semantic_columns_and_soul_markdown() {
+    use crate::view_colours_support::{at_text, resolve, text};
+    use ratatui::{buffer::Buffer, layout::Rect};
+    let theme = resolve(Some(&talaria_app::theme_file::builtin("dracula").unwrap()));
+    let area = Rect::new(0, 0, 120, 36);
+    let mut buf = Buffer::empty(area);
+    let mut view = main_view();
+    view.selected = Some(1);
+    let Panel::Detail(detail) = &mut view.panel else {
+        unreachable!()
+    };
+    detail.lines.pop();
+    detail.lines.extend([
+        "# My Soul".into(),
+        "Read *carefully* with `tools` \x07\u{202e}".into(),
+    ]);
+    theme.draw_profiles(&view, area, &mut buf);
+    for (needle, token) in [
+        ("Profiles", "list.header"),
+        ("m models", "dialog.key"),
+        ("▸ fixture", "list.selected"),
+        ("served  ", "badge.success"),
+        ("parked", "profiles.warning"),
+        ("minimax", "picker.row.description"),
+        ("talaria --profile", "dialog.key"),
+        ("─", "list.divider"),
+        ("Model:", "picker.detail.label"),
+        ("Skills:", "picker.detail.label"),
+        ("Description:", "picker.detail.label"),
+        ("Soul:", "picker.detail.label"),
+        ("My Soul", "transcript.heading.1"),
+        ("carefully", "transcript.emphasis"),
+        ("tools", "code.inline"),
+    ] {
+        let cell = at_text(&buf, needle);
+        let style = theme.elements[token];
+        assert_eq!(Some(cell.fg), style.fg, "{needle}");
+        assert!(cell.modifier.contains(style.add_modifier), "{needle}");
+    }
+    for x in [0, 3, 68, 119] {
+        assert_eq!(Some(buf[(x, 2)].bg), theme.elements["list.selected"].bg);
+    }
+    let screen = text(&buf).join("\n");
+    assert!(
+        !screen.contains("# My Soul") && !screen.contains("`tools`"),
+        "{screen}"
+    );
+    assert!(screen.contains("␇‹U+202E›"), "{screen}");
+    buf.reset();
+    theme.draw_profiles(&form_view(), area, &mut buf);
+    for (needle, token) in [
+        ("New profile", "dialog.title"),
+        ("▸ Name:", "dialog.selection"),
+        ("Description:", "picker.detail.label"),
+        ("[x]", "badge.success"),
+        ("Use lower-case", "dialog.error"),
+        ("Enter next", "dialog.key"),
+    ] {
+        let cell = at_text(&buf, needle);
+        let style = theme.elements[token];
+        assert_eq!(
+            (Some(cell.fg), Some(cell.bg)),
+            (style.fg, style.bg),
+            "{needle}"
+        );
+    }
+}
+
 /// A terminal of the given size with a two-row viewport, its sink and a fed emulator.
 fn open_terminal(cols: u16, rows: u16) -> (InlineTerminal<ByteSink>, ByteSink, Vt) {
     let sink = ByteSink::default();

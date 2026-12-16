@@ -1010,50 +1010,18 @@ impl CapabilitiesService {
         }
     }
     fn clean(&self, text: &str) -> String {
-        let text = self.safe(text);
-        if text.chars().count() > 300 {
-            format!("{}…", text.chars().take(299).collect::<String>())
-        } else {
-            text
-        }
+        clean_summary(&redact_paths(text, &self.hermes_home, &self.user_home))
     }
     fn content(&self, text: &str) -> String {
+        let redacted = redact_paths(text, &self.hermes_home, &self.user_home);
+        let normalized = redacted.replace("\r\n", "\n");
         api::cap_content(
-            &text
+            &normalized
                 .split('\n')
-                .map(|line| self.safe(line))
+                .map(talaria_core::text::sanitize)
                 .collect::<Vec<_>>()
                 .join("\n"),
         )
-    }
-    fn safe(&self, text: &str) -> String {
-        let mut out = String::new();
-        for c in text.chars() {
-            match c {
-                '\t' => out.push_str("    "),
-                '\u{1b}' => out.push('␛'),
-                '\u{7f}' => out.push('␡'),
-                '\u{0}'..='\u{1f}' => {
-                    if let Some(c) = char::from_u32(0x2400 + u32::from(c)) {
-                        out.push(c);
-                    }
-                }
-                '\u{80}'..='\u{9f}'
-                | '\u{61c}'
-                | '\u{200e}'
-                | '\u{200f}'
-                | '\u{202a}'..='\u{202e}'
-                | '\u{2066}'..='\u{2069}'
-                | '\u{2028}'
-                | '\u{2029}'
-                | '\u{e0000}'..='\u{e007f}' => {
-                    use std::fmt::Write;
-                    let _ = write!(out, "‹U+{:04X}›", u32::from(c));
-                }
-                _ => out.push(c),
-            }
-        }
-        redact_paths(&out, &self.hermes_home, &self.user_home)
     }
     fn clean_json(&self, value: &mut Value, key: &str) {
         match value {
@@ -1147,6 +1115,40 @@ fn current(data: &CapData, key: &str) -> Option<Result<bool, String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn descriptions_fold_before_display_escaping_and_documents_keep_line_breaks() {
+        let (parts, _peer) = crate::app::test_peer::Peer::pair().await;
+        let (client, _inbound) = Client::start(parts);
+        let service = CapabilitiesService::new(
+            None,
+            vec![],
+            std::sync::Arc::new(|_| unreachable!()),
+            client,
+            "/fixture/hermes".into(),
+            "/fixture".into(),
+        );
+        let data = service
+            .data(
+                CapTab::Skills,
+                json!([{
+                    "name": "guide", "enabled": true, "usage": 0, "provenance": "hub",
+                    "description": "keyboard, \r\n  scroll\n/fixture/hermes\x07\u{202e}\n"
+                }]),
+            )
+            .unwrap();
+        let CapData::Skills(rows) = data else {
+            panic!("expected skills")
+        };
+        assert_eq!(
+            rows[0].description,
+            "keyboard, scroll $HERMES_HOME␇‹U+202E›"
+        );
+        assert_eq!(
+            service.content("---\r\nversion: 1\r\n---\r\n# Hi\x1b\u{2067}\r\n"),
+            "---\nversion: 1\n---\n# Hi␛‹U+2067›\n"
+        );
+    }
 
     #[test]
     fn mutation_key_takes_precedence_over_a_read_only_display_name() {
