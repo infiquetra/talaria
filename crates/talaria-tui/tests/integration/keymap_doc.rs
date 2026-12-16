@@ -7,6 +7,13 @@ use talaria_app::config::parse;
 use talaria_tui::keys::{Action, KeyMap, ModelAction};
 
 #[test]
+fn profiles_startup_key_is_documented() {
+    let action = Action::from_config_name("profiles_set_default").unwrap();
+    assert_eq!(labels(&KeyMap::defaults(), action), ["Shift+D"]);
+    assert!(read_document().contains("profiles_set_default = [\"D\"]"));
+}
+
+#[test]
 fn work_panel_action_and_default_are_documented() {
     let action = Action::from_config_name("layout_panel").expect("configurable panel action");
     assert_eq!(labels(&KeyMap::defaults(), action), ["Alt+D"]);

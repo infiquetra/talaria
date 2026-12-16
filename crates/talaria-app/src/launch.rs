@@ -313,9 +313,11 @@ pub fn belongs_remote(session_cwd: Option<&str>, workspace: &str) -> Belongs {
 /// or expand is quoted; one the terminal would act on or hide leaves the command out.
 #[must_use]
 pub fn exit_hint(session_id: &str, profile: &str) -> String {
-    let mut hint = resume_hint(session_id, profile);
-    hint.push_str("  talaria -c opens the newest session in this folder.\n");
-    hint
+    ResumeTarget {
+        profile,
+        ..Default::default()
+    }
+    .exit_hint(session_id, None)
 }
 
 /// [`exit_hint`] for a session on a remote gateway: the commands repeat `--remote` when the
@@ -328,16 +330,12 @@ pub fn remote_exit_hint(
     remote: &RemoteTarget,
     session_cwd: Option<&str>,
 ) -> String {
-    let mut hint = resume_lines(resume_command(session_id, profile, Some(remote)));
-    if let Some(cwd) = session_cwd.map(plain).filter(|cwd| !cwd.is_empty()) {
-        hint.push_str(&format!("  It works in {cwd} on the gateway's machine.\n"));
+    ResumeTarget {
+        profile,
+        remote: Some(remote),
+        ..Default::default()
     }
-    if let Some(flags) = command_flags(profile, Some(remote)) {
-        hint.push_str(&format!(
-            "  talaria -c{flags} opens the newest session on that gateway.\n"
-        ));
-    }
-    hint
+    .exit_hint(session_id, session_cwd)
 }
 
 /// `talaria --resume ID`, with `--remote` and `--profile` when they are needed, each value one
@@ -348,23 +346,67 @@ pub fn resume_command(
     profile: &str,
     remote: Option<&RemoteTarget>,
 ) -> Option<String> {
-    Some(format!(
-        "talaria --resume {}{}",
-        shell_word(session_id)?,
-        command_flags(profile, remote)?
-    ))
+    ResumeTarget {
+        profile,
+        remote,
+        ..Default::default()
+    }
+    .command(session_id)
 }
 
-/// ` --remote NAME` when the launch named one, and ` --profile NAME` unless it is `default`.
-fn command_flags(profile: &str, remote: Option<&RemoteTarget>) -> Option<String> {
-    let mut flags = String::new();
-    if let Some(name) = remote.and_then(|remote| remote.remote_arg.as_deref()) {
-        flags.push_str(&format!(" --remote {}", shell_word(name)?));
+/// Reproduce the current session's route, even after a preference changed in the picker.
+#[derive(Default)]
+pub(crate) struct ResumeTarget<'a> {
+    pub profile: &'a str,
+    pub remote: Option<&'a RemoteTarget>,
+    pub local_override: bool,
+    pub startup_profile: Option<&'a str>,
+}
+
+impl ResumeTarget<'_> {
+    fn flags(&self) -> Option<String> {
+        let mut flags = String::new();
+        if let Some(name) = self.remote.and_then(|remote| remote.remote_arg.as_deref()) {
+            flags.push_str(&format!(" --remote {}", shell_word(name)?));
+        } else if self.local_override && self.remote.is_none() {
+            flags.push_str(" --local");
+        }
+        if self.profile != "default" || self.startup_profile.is_some_and(|p| p != "default") {
+            flags.push_str(&format!(" --profile {}", shell_word(self.profile)?));
+        }
+        Some(flags)
     }
-    if profile != "default" {
-        flags.push_str(&format!(" --profile {}", shell_word(profile)?));
+
+    pub(crate) fn command(&self, session_id: &str) -> Option<String> {
+        Some(format!(
+            "talaria --resume {}{}",
+            shell_word(session_id)?,
+            self.flags()?
+        ))
     }
-    Some(flags)
+
+    pub(crate) fn exit_hint(&self, session_id: &str, session_cwd: Option<&str>) -> String {
+        let mut hint = resume_lines(self.command(session_id));
+        if self.remote.is_some() {
+            if let Some(cwd) = session_cwd.map(plain).filter(|cwd| !cwd.is_empty()) {
+                hint.push_str(&format!("  It works in {cwd} on the gateway's machine.\n"));
+            }
+            if let Some(flags) = self.flags() {
+                hint.push_str(&format!(
+                    "  talaria -c{flags} opens the newest session on that gateway.\n"
+                ));
+            }
+        } else if self.local_override || self.startup_profile.is_some() {
+            if let Some(flags) = self.flags() {
+                hint.push_str(&format!(
+                    "  talaria -c{flags} opens the newest session in this folder.\n"
+                ));
+            }
+        } else {
+            hint.push_str("  talaria -c opens the newest session in this folder.\n");
+        }
+        hint
+    }
 }
 
 /// `value` as one shell word: as it is when every character is plainly safe, else in single

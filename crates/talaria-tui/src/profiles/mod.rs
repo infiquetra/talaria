@@ -39,6 +39,7 @@ pub fn key_labels(map: &KeyMap) -> KeyLabels {
         open: label(Action::ProfilesOpen),
         models: label(Action::ProfilesModels),
         connect: label(Action::ProfilesConnect),
+        set_default: label(Action::ProfilesSetDefault),
         refresh: label(Action::ProfilesRefresh),
         rescan: label(Action::ProfilesRescan),
         new: label(Action::ProfilesNew),
@@ -97,6 +98,7 @@ pub fn key_action(map: &KeyMap, key: &Key, text_focus: bool) -> Option<KeyAction
         Action::ProfilesSoul => Some(KeyAction::EditSoul),
         Action::ProfilesModels => Some(KeyAction::Models),
         Action::ProfilesConnect => Some(KeyAction::Connect),
+        Action::ProfilesSetDefault => Some(KeyAction::SetDefault),
         Action::ProfilesBack => Some(KeyAction::Back),
         _ => None,
     }

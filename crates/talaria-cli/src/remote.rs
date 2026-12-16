@@ -12,6 +12,8 @@ const MAX_GATEWAY_BYTES: usize = 4096;
 
 pub struct Remotes {
     pub entries: Vec<RemoteConfig>,
+    default_profiles: BTreeMap<String, String>,
+    notices: Vec<String>,
     sign_ins: BTreeMap<String, String>,
     pending_retirements: BTreeMap<String, String>,
 }
@@ -23,6 +25,9 @@ struct File {
 #[derive(Serialize, Deserialize)]
 struct Entry {
     url: String,
+    // A wrong type invalidates the preference, not the whole remote registry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    default_profile: Option<toml::Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     provider: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -47,6 +52,8 @@ impl Remotes {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 return Ok(Self {
                     entries: Vec::new(),
+                    default_profiles: BTreeMap::new(),
+                    notices: Vec::new(),
                     sign_ins: BTreeMap::new(),
                     pending_retirements: BTreeMap::new(),
                 });
@@ -55,11 +62,26 @@ impl Remotes {
         };
         let file: File = toml::from_str(&text).map_err(|_| "could not parse remotes.toml")?;
         let mut entries = Vec::with_capacity(file.remotes.len());
+        let mut default_profiles = BTreeMap::new();
+        let mut notices = Vec::new();
         let mut sign_ins = BTreeMap::new();
         let mut pending_retirements = BTreeMap::new();
         for (name, entry) in file.remotes {
             let parsed_name = RemoteName::parse(&name).map_err(|e| e.to_string())?;
             let base_url = base_url(&entry.url)?;
+            if let Some(value) = entry.default_profile {
+                match value
+                    .as_str()
+                    .filter(|name| talaria_core::profiles::names::is_profile_slug(name))
+                {
+                    Some(profile) => {
+                        default_profiles.insert(name.clone(), profile.to_owned());
+                    }
+                    None => notices.push(format!(
+                        "Ignoring invalid remotes.{name}.default_profile in remotes.toml."
+                    )),
+                }
+            }
             if let Some(sign_in) = entry.sign_in {
                 sign_ins.insert(parsed_name.as_str().to_owned(), sign_in);
             }
@@ -74,6 +96,8 @@ impl Remotes {
         }
         Ok(Self {
             entries,
+            default_profiles,
+            notices,
             sign_ins,
             pending_retirements,
         })
@@ -98,6 +122,11 @@ impl Remotes {
                         cfg.name.as_str().to_owned(),
                         Entry {
                             url: cfg.base_url.as_str().trim_end_matches('/').to_owned(),
+                            default_profile: self
+                                .default_profiles
+                                .get(cfg.name.as_str())
+                                .cloned()
+                                .map(toml::Value::String),
                             provider: cfg.provider.clone(),
                             sign_in: self.sign_ins.get(cfg.name.as_str()).cloned(),
                             pending_retirement: self
@@ -141,9 +170,13 @@ impl Remotes {
             .position(|c| c.name.as_str() == name)
             .ok_or("no remote with that name")?;
         self.entries.remove(index);
+        self.default_profiles.remove(name);
         self.sign_ins.remove(name);
         self.pending_retirements.remove(name);
         Ok(())
+    }
+    pub fn default_profile(&self, name: &str) -> Option<&str> {
+        self.default_profiles.get(name).map(String::as_str)
     }
     pub fn get(&self, name: &str) -> Result<RemoteConfig, String> {
         self.entries
@@ -802,6 +835,34 @@ fn retire_remote(home: &Path, remotes: &mut Remotes, cfg: &RemoteConfig) -> Resu
     sweep_unreferenced_credentials(home, cfg, remotes)
 }
 
+/// Reload under the pairing lock so a concurrent login or pending retirement
+/// survives. An alias rebound to another gateway is no longer our target.
+pub(crate) fn save_default_profile(
+    home: &Path,
+    active: &RemoteConfig,
+    profile: Option<&str>,
+) -> Result<(), String> {
+    let _lock = acquire_remotes_lock(home)?;
+    let mut remotes = Remotes::load(home)?;
+    let name = active.name.as_str();
+    if remotes.get(name)?.base_url != active.base_url {
+        return Err(
+            "The remote address changed. Reconnect before saving a startup profile.".into(),
+        );
+    }
+    if let Some(profile) = profile {
+        if !talaria_core::profiles::names::is_profile_slug(profile) {
+            return Err("Invalid startup profile name.".into());
+        }
+        remotes
+            .default_profiles
+            .insert(name.to_owned(), profile.to_owned());
+    } else {
+        remotes.default_profiles.remove(name);
+    }
+    remotes.save(home)
+}
+
 /// Remove a remote's active sign-in record and retire its credential folder under its refresh lock.
 pub fn logout_remote(home: &Path, name: &str) -> Result<(), String> {
     let _lock = acquire_remotes_lock(home)?;
@@ -1321,7 +1382,7 @@ pub fn attach(mut cli: crate::args::Cli) -> std::process::ExitCode {
     let name = name.to_owned();
     // A folder on the gateway's machine; the launch itself keeps this machine's folder.
     let cwd = cli.cwd.take();
-    let launch = match cli.into_launch() {
+    let mut launch = match cli.clone().into_launch() {
         Ok(launch) => launch,
         Err(error) => {
             let failure = talaria_app::failure::LaunchFailure::from(error);
@@ -1333,7 +1394,11 @@ pub fn attach(mut cli: crate::args::Cli) -> std::process::ExitCode {
     crate::args::start_flight("attach");
     let loaded = talaria_home().and_then(|home| {
         let remotes = Remotes::load(&home)?;
+        for notice in &remotes.notices {
+            eprintln!("talaria: {notice}");
+        }
         let cfg = remotes.get(&name)?;
+        let remote_default = remotes.default_profile(&name).map(str::to_owned);
         let store = match remotes.signed_in_store(&home, &cfg)? {
             Some(store) if store.load().map_err(|e| e.to_string())?.is_some() => store,
             _ => {
@@ -1343,9 +1408,9 @@ pub fn attach(mut cli: crate::args::Cli) -> std::process::ExitCode {
                 ));
             }
         };
-        Ok((cfg, store))
+        Ok((cfg, store, remote_default))
     });
-    let (cfg, store) = match loaded {
+    let (cfg, store, remote_default) = match loaded {
         Ok(pair) => pair,
         Err(e) => {
             eprintln!("talaria: {e}");
@@ -1368,5 +1433,75 @@ pub fn attach(mut cli: crate::args::Cli) -> std::process::ExitCode {
         eprintln!("talaria: {error}");
         return std::process::ExitCode::from(1);
     }
-    crate::run::run_remote(launch, hivecode, cwd, cfg, store)
+    let global = crate::run::user_config().config.hermes.default_profile;
+    launch.profile = cli
+        .startup_profile(remote_default.as_deref(), global.as_deref())
+        .to_owned();
+    crate::run::run_remote(
+        launch,
+        hivecode,
+        cwd,
+        cfg,
+        store,
+        remote_default,
+        cli.profile.is_none(),
+    )
+}
+
+#[cfg(test)]
+mod startup_profile_tests {
+    use super::*;
+
+    #[test]
+    fn startup_profile_save_refuses_a_rebound_alias_and_invalid_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let path = home.join("remotes.toml");
+        let first = "[remotes.work]\nurl = 'https://example.invalid/first'\n";
+        std::fs::write(&path, first).unwrap();
+        let cfg = Remotes::load(home).unwrap().get("work").unwrap();
+        assert!(save_default_profile(home, &cfg, Some("../other")).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), first);
+        let second = first.replace("/first", "/second");
+        std::fs::write(&path, &second).unwrap();
+        assert!(save_default_profile(home, &cfg, Some("fixture")).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), second);
+    }
+
+    #[test]
+    fn remotes_toml_roundtrips_optional_default_profile() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let path = home.join("remotes.toml");
+        for value in [
+            "'../gone'",
+            "'DEV'",
+            "' dev '",
+            r#""dev\n""#,
+            "42",
+            "'default'",
+            "'work_2'",
+        ] {
+            std::fs::write(&path, format!("[remotes.work]\nurl = 'https://example.invalid'\ndefault_profile = {value}\npending_retirement = 'old'\n")).unwrap();
+            let loaded = Remotes::load(home).unwrap();
+            let expected = match value {
+                "'default'" => Some("default"),
+                "'work_2'" => Some("work_2"),
+                _ => None,
+            };
+            assert_eq!(loaded.default_profile("work"), expected);
+            assert_eq!(loaded.notices.is_empty(), expected.is_some());
+            let cfg = loaded.get("work").unwrap();
+            save_default_profile(home, &cfg, Some("mimir-engineer")).unwrap();
+            let updated = Remotes::load(home).unwrap();
+            assert_eq!(updated.default_profile("work"), Some("mimir-engineer"));
+            assert_eq!(updated.pending_retirements["work"], "old");
+            save_default_profile(home, &cfg, None).unwrap();
+            assert!(
+                !std::fs::read_to_string(&path)
+                    .unwrap()
+                    .contains("default_profile")
+            );
+        }
+    }
 }

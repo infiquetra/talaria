@@ -359,6 +359,7 @@ During a triage pass started with Alt+A (or A in the fleet list when no card is 
 | Profiles soul | S | Edit the selected profile's soul. | `profiles_soul` |
 | Profiles models | M | Open the selected profile's models page; Enter does the same. | `profiles_models` |
 | Profiles connect | C | Start a session on the selected profile, after a confirmation. | `profiles_connect` |
+| Profiles set default | Shift+D | Set or clear the selected profile as the startup default. | `profiles_set_default` |
 | Profiles back | Esc | Return to the previous view. | `profiles_back` |
 
 ## Providers keys

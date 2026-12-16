@@ -100,6 +100,20 @@ pub struct SideConnection {
 }
 
 impl SideConnection {
+    /// Use the authenticated remote socket for directory requests only. As on
+    /// the local side connection, the foreground viewer answers all prompts.
+    pub(crate) fn from_remote(dialed: hermes_client::liveness::Dialed, scope: SideScope) -> Self {
+        let (client, inbound) =
+            Client::start_with_policy(dialed.parts, hermes_client::ServerRequestPolicy::IgnoreAll);
+        Self {
+            client,
+            capabilities: dialed.capabilities,
+            scope,
+            closed: AtomicBool::new(false),
+            ending: watch(inbound),
+        }
+    }
+
     /// Discover, mint a host-scoped interactive ticket, connect, handshake.
     /// Falls back once to a profile-scoped ticket when host scope is refused.
     pub async fn open(

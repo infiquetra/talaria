@@ -109,7 +109,7 @@ pub struct AttachmentView {
     pub mention: Option<talaria_core::attachments::MentionView>,
     pub highlights: Vec<(Range<usize>, crate::attachments::LabelStyle)>,
 }
-use crate::connection::{ConnectionService, OpenConnection, find_git_toplevel};
+use crate::connection::{ConnectionService, HostTarget, OpenConnection, find_git_toplevel};
 use crate::context::{ContextBlock, ContextService, ContextTimeouts};
 use crate::directory::{DirectoryService, ExportResult, ExportTarget};
 use crate::failure::{self, LaunchFailure};
@@ -611,6 +611,23 @@ pub trait Screen: ComposerDeadline + StatusHost {
     fn profiles_key_labels(&self) -> talaria_core::profiles::KeyLabels {
         talaria_core::profiles::KeyLabels::default()
     }
+    /// The connected host's saved choice and the global choice it can inherit.
+    fn startup_profiles(&self) -> (Option<String>, Option<String>) {
+        (None, None)
+    }
+    fn bare_launch_uses_remote(&self) -> bool {
+        false
+    }
+    /// Run on a blocking worker, outside the event loop.
+    fn save_default_profile(
+        _remote: Option<&hermes_client::remote::RemoteConfig>,
+        _profile: Option<&str>,
+    ) -> Result<(), String>
+    where
+        Self: Sized,
+    {
+        Err("This screen cannot save startup profiles.".into())
+    }
     /// The label of the key bound to reloading settings, named by the chooser's hints.
     fn settings_reload_key(&self) -> Option<String> {
         Some("Ctrl+R".into())
@@ -974,12 +991,14 @@ pub struct AppState {
     voice_connection_generation: u64,
     voice_submit_mode: Option<Option<String>>,
     voice_config_pending: bool,
+    pub(crate) host_target: HostTarget,
     /// The launch dialed a remote gateway. Voice must not ask that gateway to record or speak.
     remote_gateway: bool,
     /// Host of that gateway, when it is not a loopback address.
     remote_host: Option<String>,
     /// The remote gateway's name and `--cwd`, for the commands printed after a quit.
     remote_target: Option<RemoteTarget>,
+    bare_launch_uses_remote: bool,
     remote_voice_noticed: BTreeSet<(String, String)>,
     voice_submissions: BTreeMap<String, String>,
     remembered_notes: BTreeMap<String, String>,
@@ -1432,7 +1451,9 @@ impl AppState {
             voice_connection_generation: 0,
             voice_submit_mode: None,
             voice_config_pending: false,
+            host_target: HostTarget::Local,
             remote_gateway: false,
+            bare_launch_uses_remote: false,
             remote_host: None,
             remote_target: None,
             remote_voice_noticed: BTreeSet::new(),
@@ -1950,11 +1971,12 @@ impl AppState {
         copy.service = self.service.clone();
         copy.voice = self.voice.clone();
         copy.client_voice_config = self.client_voice_config.clone();
+        copy.set_host_target(
+            self.host_target.clone(),
+            self.remote_host.clone(),
+            self.remote_target.clone(),
+        );
         copy.client_voice_worker = self.client_voice_worker.clone();
-        copy.remote_gateway = self.remote_gateway;
-        copy.attachments.set_remote_gateway(self.remote_gateway);
-        copy.remote_host = self.remote_host.clone();
-        copy.remote_target = self.remote_target.clone();
         copy.connection_generation = self.connection_generation;
         copy.model_evidence = self.model_evidence.clone();
         copy.opened = self.opened.clone();
@@ -1982,13 +2004,50 @@ impl AppState {
     /// Call this before a session opens. Gateway voice records and plays on
     /// the gateway machine, so a remote attachment must refuse it.
     pub fn attached_to_remote_gateway(&mut self) {
-        self.remote_gateway = true;
-        self.attachments.set_remote_gateway(true);
+        if !self.remote_gateway {
+            self.set_host_target(HostTarget::UnboundRemote, None, None);
+        }
+    }
+
+    pub(crate) fn set_host_target(
+        &mut self,
+        target: HostTarget,
+        remote_host: Option<String>,
+        remote_target: Option<RemoteTarget>,
+    ) {
+        let remote = !matches!(target, HostTarget::Local);
+        self.host_target = target;
+        self.remote_gateway = remote;
+        self.remote_host = remote_host.filter(|_| remote);
+        self.remote_target = remote_target.filter(|_| remote);
+        self.attachments.set_gateway_home(None);
+        self.attachments.set_remote_gateway(remote);
+        self.profiles.set_remote_gateway(remote);
+        self.hivecode.set_remote(remote);
+        self.client_voice_worker = self.sender.as_ref().map(|sender| {
+            let relay = match &self.host_target {
+                HostTarget::Remote { config, store } => {
+                    Some(hermes_client::audio_api::AudioRelay::Remote {
+                        config: config.clone(),
+                        store: store.as_ref().clone(),
+                    })
+                }
+                _ => None,
+            };
+            Arc::new(crate::voice::relay::ClientAudio::new(
+                self.hermes_home.clone(),
+                relay,
+                remote,
+                self.client_voice_config.remote_audio,
+                sender.clone(),
+            ))
+        });
     }
 
     /// Record the remote gateway this launch reaches, so the commands printed after a quit
     /// name it and the folder it reported instead of this machine's folder.
     pub fn resume_through(&mut self, remote: RemoteTarget) {
+        self.attached_to_remote_gateway();
         self.remote_target = Some(remote);
     }
 
@@ -6060,11 +6119,7 @@ fn update_message(state: &mut AppState, message: AppMessage) -> Vec<AppEffect> {
                             .as_ref()
                             .map(|opened| opened.session_id.as_str())
                             .unwrap_or_default();
-                        match crate::launch::resume_command(
-                            previous,
-                            &state.profile,
-                            state.remote_target.as_ref(),
-                        ) {
+                        match resume_target(state).command(previous) {
                             Some(command) => format!(
                                 "{first} The previous session was not ended; resume it with \
                                  {command}"
@@ -16177,16 +16232,17 @@ pub fn resume_history(cells: &[Cell], title: &str) -> Vec<String> {
 
 /// The commands that resume `session_id` after a quit, for the gateway this launch uses. On a
 /// remote gateway they name it and the folder it reported, not this machine's folder.
-fn exit_hint(state: &AppState, session_id: &str) -> String {
-    match &state.remote_target {
-        Some(remote) => crate::launch::remote_exit_hint(
-            session_id,
-            &state.profile,
-            remote,
-            state.folder.cwd.as_deref(),
-        ),
-        None => crate::launch::exit_hint(session_id, &state.profile),
+fn resume_target(state: &AppState) -> crate::launch::ResumeTarget<'_> {
+    crate::launch::ResumeTarget {
+        profile: &state.profile,
+        remote: state.remote_target.as_ref(),
+        local_override: !state.remote_gateway && state.bare_launch_uses_remote,
+        startup_profile: state.profiles.startup_profile(),
     }
+}
+
+fn exit_hint(state: &AppState, session_id: &str) -> String {
+    resume_target(state).exit_hint(session_id, state.folder.cwd.as_deref())
 }
 
 /// The notice for a session resumed by id whose folder is another one.
@@ -18264,13 +18320,44 @@ async fn side_service<'a>(
     side_open: &AtomicBool,
     home: &Path,
     profile: &str,
+    target: &HostTarget,
 ) -> Result<MutexGuard<'a, DirectoryService>, String> {
     let mut service = side.lock().await;
-    if !side_open.load(Ordering::SeqCst) || service.scope().is_none() {
-        service
-            .open(home, profile)
-            .await
-            .map_err(|error| error.phrase().to_owned())?;
+    if !side_open.load(Ordering::SeqCst) || !service.connected_to(target) {
+        match target {
+            HostTarget::Local => {
+                service
+                    .open(home, profile)
+                    .await
+                    .map_err(|error| error.phrase().to_owned())?;
+            }
+            HostTarget::UnboundRemote => {
+                return Err("Reconnect to the remote gateway first.".into());
+            }
+            HostTarget::Remote { config, store } => {
+                use hermes_client::liveness::Dial;
+                use hermes_client::remote::{RemoteDial, profile_status};
+                let mut dial =
+                    RemoteDial::new(config.clone(), store.as_ref().clone(), profile.to_owned());
+                let dialed = dial.dial(0).await.map_err(|error| {
+                    talaria_core::text::sanitize(&format!(
+                        "{} Next step: {}",
+                        error.reason(),
+                        error.next_step()
+                    ))
+                    .into_owned()
+                })?;
+                let status = profile_status(config, store, profile)
+                    .await
+                    .unwrap_or_default();
+                let profiles = remote_gateway_view(&status, profile).served;
+                let connection = crate::side_connection::SideConnection::from_remote(
+                    dialed,
+                    SideScope::Host { profiles },
+                );
+                service.use_remote(target.clone(), connection);
+            }
+        }
         side_open.store(true, Ordering::SeqCst);
     }
     Ok(service)
@@ -18461,6 +18548,29 @@ mod mcp_integration_tests {
                 .iter()
                 .any(|effect| matches!(effect, AppEffect::Mcp(McpEffect::Reload { .. })))
         );
+    }
+}
+
+// The roster also contains profiles served elsewhere. Only the connected
+// gateway's own shared list can authorize another row for a switch or pin.
+fn remote_gateway_view(
+    status: &serde_json::Value,
+    profile: &str,
+) -> talaria_core::profiles::GatewayView {
+    let mut served: Vec<String> = status["gateway_shared_with"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(serde_json::Value::as_str)
+        .filter(|name| talaria_core::profiles::names::is_profile_slug(name))
+        .map(str::to_owned)
+        .collect();
+    if !served.iter().any(|name| name == profile) {
+        served = vec![profile.to_owned()];
+    }
+    talaria_core::profiles::GatewayView {
+        served,
+        parked: Vec::new(),
     }
 }
 
@@ -19877,6 +19987,69 @@ fn apply<S: Screen>(
             }
             AppEffect::Profiles(effect) => match effect {
                 ProfilesEffect::Redraw => redraw = true,
+                ProfilesEffect::SetDefaultProfile { profile } => {
+                    let remote = match &state.host_target {
+                        HostTarget::Local => None,
+                        HostTarget::Remote { config, .. } => Some(config.clone()),
+                        HostTarget::UnboundRemote => {
+                            let _ = executor.sender.send(AppMessage::Profiles(
+                                ProfilesInput::DefaultProfileSaved(Err(
+                                    "Reconnect to the remote gateway first.".into(),
+                                )),
+                            ));
+                            continue;
+                        }
+                    };
+                    executor.send_later(async move {
+                        let result = tokio::task::spawn_blocking(move || {
+                            S::save_default_profile(remote.as_ref(), profile.as_deref())
+                                .map(|()| profile)
+                        })
+                        .await
+                        .unwrap_or_else(|_| Err("The configuration writer stopped.".into()));
+                        AppMessage::Profiles(ProfilesInput::DefaultProfileSaved(result))
+                    });
+                }
+                ProfilesEffect::Discover { generation } if state.remote_gateway => {
+                    let target = state.host_target.clone();
+                    let profile = state.profile.clone();
+                    let sender = executor.sender.clone();
+                    executor.spawn(async move {
+                        let status = match target {
+                            HostTarget::Remote { config, store } => {
+                                hermes_client::remote::profile_status(&config, &store, &profile)
+                                    .await
+                                    .map_err(|error| error.to_string())
+                            }
+                            _ => Err("Reconnect to the remote gateway first.".into()),
+                        };
+                        let gateway = remote_gateway_view(
+                            status.as_ref().unwrap_or(&serde_json::Value::Null),
+                            &profile,
+                        );
+                        let topology = status.and_then(|status| {
+                            crate::profiles::parse_topology(&status, std::path::Path::new(""))
+                        });
+                        for input in [
+                            ProfilesInput::Discovered(generation, Ok(gateway)),
+                            ProfilesInput::Topology(generation, topology),
+                        ] {
+                            let _ = sender.send(AppMessage::Profiles(input));
+                        }
+                    });
+                }
+                // Remote discovery supplies both answers from a single status request.
+                ProfilesEffect::Topology { .. } if state.remote_gateway => {}
+                ProfilesEffect::Rescan if state.remote_gateway => {
+                    let _ =
+                        executor
+                            .sender
+                            .send(AppMessage::Profiles(ProfilesInput::RescanAnswered(Err(
+                                talaria_core::profiles::RescanFailure::Other(
+                                    "Rescan needs a local Hermes gateway.".into(),
+                                ),
+                            ))));
+                }
                 ProfilesEffect::ScheduleTick { after_ms, token } => {
                     if let Some(previous) = state.profiles_ticks.remove(&token) {
                         previous.abort();
@@ -20915,7 +21088,12 @@ fn apply<S: Screen>(
                 let home = state.hermes_home.clone();
                 let profile = state.profile.clone();
                 let foreground = foreground_row(state);
-                let folder = state.launch_folder.clone();
+                let host = state.host_target.clone();
+                let folder = if state.remote_gateway {
+                    new_session_folder(state).unwrap_or_default()
+                } else {
+                    state.launch_folder.clone()
+                };
                 let request = state.picker.as_ref().and_then(|picker| {
                     picker.capabilities().map(|_| picker.list_request().clone())
                 });
@@ -20923,16 +21101,17 @@ fn apply<S: Screen>(
                 // the gateway, so the listing waits for the next frame.
                 executor.defer(move || {
                     tokio::spawn(async move {
-                        let mut service = match side_service(&side, &side_open, &home, &profile)
-                            .await
-                        {
-                            Ok(service) => service,
-                            Err(reason) => {
-                                let _ = sender
-                                    .send(AppMessage::Picker(PickerInput::SideFailed { reason }));
-                                return;
-                            }
-                        };
+                        let mut service =
+                            match side_service(&side, &side_open, &home, &profile, &host).await {
+                                Ok(service) => service,
+                                Err(reason) => {
+                                    let _ =
+                                        sender.send(AppMessage::Picker(PickerInput::SideFailed {
+                                            reason,
+                                        }));
+                                    return;
+                                }
+                            };
                         let Some(request) = request else {
                             // Install the handshake before Opened emits the first list.
                             // A search typed while connecting is already in the picker.
@@ -21100,11 +21279,13 @@ fn apply<S: Screen>(
                 let side_open = Arc::clone(&executor.side_open);
                 let home = state.hermes_home.clone();
                 let profile = state.profile.clone();
+                let host = state.host_target.clone();
                 executor.send_later(async move {
-                    let outcome = match side_service(&side, &side_open, &home, &profile).await {
-                        Ok(mut service) => service.send_rename(&key, &request).await,
-                        Err(text) => Err(text),
-                    };
+                    let outcome =
+                        match side_service(&side, &side_open, &home, &profile, &host).await {
+                            Ok(mut service) => service.send_rename(&key, &request).await,
+                            Err(text) => Err(text),
+                        };
                     AppMessage::RowRenamed {
                         key,
                         title,
@@ -21123,8 +21304,10 @@ fn apply<S: Screen>(
                 let side_open = Arc::clone(&executor.side_open);
                 let home = state.hermes_home.clone();
                 let profile = state.profile.clone();
+                let host = state.host_target.clone();
                 executor.send_later(async move {
-                    let result = match side_service(&side, &side_open, &home, &profile).await {
+                    let result = match side_service(&side, &side_open, &home, &profile, &host).await
+                    {
                         Ok(mut service) => service.export(&key, format, redact, target).await,
                         Err(text) => ExportResult::Failed { text },
                     };
@@ -23216,26 +23399,35 @@ async fn run_inner<S: Screen>(
     };
     let mut state = AppState::new_boxed(setup.launch_id.clone());
     state.seat_reporting = screen.seat_reporting();
-    if setup.remote_gateway {
-        state.attached_to_remote_gateway();
-    }
-    if let Some(remote) = setup.preopened.as_ref().and_then(OpenConnection::remote) {
-        state.resume_through(remote.clone());
-    }
-    state.remote_host = setup
+    let (sender, mut messages) = mpsc::unbounded_channel();
+    let executor = Executor::new(sender);
+    state.sender = Some(executor.sender.clone());
+    state.hermes_home = setup.home.clone();
+    state.configure_voice(screen.voice_config());
+    state.hivecode = crate::hivecode::HivecodeService::new(default_hivecode);
+    let remote_target = setup
+        .preopened
+        .as_ref()
+        .and_then(OpenConnection::remote)
+        .cloned();
+    let remote_host = setup
         .remote_host
         .as_deref()
         .map(str::trim)
         .filter(|host| !host.is_empty())
         .map(str::to_owned);
-    state.hivecode = crate::hivecode::HivecodeService::new(default_hivecode);
-    if setup.remote_gateway {
-        state.hivecode.set_remote(true);
-    }
+    let target = HostTarget::from_launch(
+        setup.remote_gateway || remote_target.is_some(),
+        remote_audio,
+    );
+    state.set_host_target(target, remote_host, remote_target);
+    let (pinned, inherited) = screen.startup_profiles();
+    state.profiles.set_startup_profiles(pinned, inherited);
+    state.bare_launch_uses_remote = screen.bare_launch_uses_remote();
     // The per-session switch saved by earlier runs; an unreadable file starts empty and is
     // replaced by the next change.
     if let Some(home) = talaria_workflow::staffing::talaria_home() {
-        if !setup.remote_gateway
+        if !state.remote_gateway
             && let Err(error) = state.planner.setup(&home)
         {
             setup.notices.push(format!(
@@ -23252,8 +23444,6 @@ async fn run_inner<S: Screen>(
         }
         state.hivecode_file = Some(crate::hivecode_files::ModeFile::new(path));
     }
-    let voice_config = screen.voice_config();
-    state.configure_voice(voice_config);
     state.models = ModelsState::new(
         &format!("{}-model", setup.launch_id),
         crate::config::load_models(),
@@ -23301,7 +23491,6 @@ async fn run_inner<S: Screen>(
     state.model = launch.model.clone();
     state.effort = launch.effort.clone();
     state.effort_wire = None;
-    state.hermes_home = setup.home.clone();
     state.launch_folder = launch.folder.clone();
     state.launch = Some(launch.clone());
     state.pane_settings = screen.pane_settings();
@@ -23347,8 +23536,6 @@ async fn run_inner<S: Screen>(
         draw_current_view(&state, screen);
     }
 
-    let (sender, mut messages) = mpsc::unbounded_channel();
-    let executor = Executor::new(sender);
     if let Some(warning) =
         hermes_client::record::flight().and_then(|writer| writer.take_degraded_notice())
     {
@@ -23356,27 +23543,14 @@ async fn run_inner<S: Screen>(
             .sender
             .send(AppMessage::User(UserAction::Notice(warning)));
     }
-    let effort_source = if setup.remote_gateway {
-        match remote_audio.as_ref() {
-            Some(hermes_client::audio_api::AudioRelay::Remote { config, store }) => {
-                Some(crate::subagents::EffortSource::Remote {
-                    config: config.clone(),
-                    store: store.clone(),
-                })
-            }
-            _ => None,
-        }
-    } else {
-        Some(crate::subagents::EffortSource::Local(setup.home.clone()))
+    let effort_source = match &state.host_target {
+        HostTarget::Remote { config, store } => Some(crate::subagents::EffortSource::Remote {
+            config: config.clone(),
+            store: store.as_ref().clone(),
+        }),
+        HostTarget::UnboundRemote => None,
+        HostTarget::Local => Some(crate::subagents::EffortSource::Local(setup.home.clone())),
     };
-    state.client_voice_worker = Some(Arc::new(crate::voice::relay::ClientAudio::new(
-        setup.home.clone(),
-        remote_audio,
-        setup.remote_gateway,
-        state.client_voice_config.remote_audio,
-        executor.sender.clone(),
-    )));
-    state.sender = Some(executor.sender.clone());
     state.subagents = Some(
         crate::subagents::SubagentHub::new(screen.subagents_config(), executor.sender.clone())
             .with_effort_source(effort_source),
@@ -26004,6 +26178,26 @@ mod checklist_command_tests {
 
 #[cfg(test)]
 mod profiles_action_tests {
+    #[test]
+    fn remote_profiles_use_only_the_connected_gateways_served_names() {
+        let status = serde_json::json!({
+            "gateway_shared_with": ["default", "engineer"],
+            "profiles": ["default", "engineer", "stopped", "other"],
+            "parked_profiles": ["stopped"],
+            "gateways": [{"profile": "other", "served_profiles": ["other"]}]
+        });
+        let gateway = super::remote_gateway_view(&status, "engineer");
+        assert_eq!(gateway.served, ["default", "engineer"]);
+        assert_eq!(
+            super::remote_gateway_view(&status, "other").served,
+            ["other"]
+        );
+        assert_eq!(
+            super::remote_gateway_view(&serde_json::Value::Null, "default").served,
+            ["default"]
+        );
+    }
+
     use super::*;
     use talaria_core::model_roles::{RolesInput, RolesKey};
     use talaria_core::profiles::{GatewayView, HostTopology, KeyAction};
@@ -26363,6 +26557,48 @@ mod profiles_action_tests {
             "{:?}",
             drawn.hints
         );
+    }
+
+    #[tokio::test]
+    async fn remote_resume_lists_sessions_on_the_attached_gateway() {
+        use hermes_client::remote::{RemoteConfig, RemoteName, TokenStore};
+        let mut state = loaded();
+        profiles_input(&mut state, ProfilesInput::Key(KeyAction::Back));
+        let home = tempfile::tempdir().unwrap();
+        state.hermes_home = home.path().to_owned();
+        let name = RemoteName::parse("work").unwrap();
+        state.set_host_target(
+            HostTarget::Remote {
+                config: RemoteConfig {
+                    name: name.clone(),
+                    base_url: "https://work.example.org".parse().unwrap(),
+                    provider: None,
+                },
+                store: Arc::new(TokenStore::new(home.path(), name)),
+            },
+            None,
+            None,
+        );
+        let (sender, mut messages) = mpsc::unbounded_channel();
+        let executor = Executor::new(sender);
+        apply(
+            &mut state,
+            AppMessage::User(UserAction::Submit("/resume".into())),
+            &mut Rebound::default(),
+            &executor,
+        );
+        executor.run_deferred();
+        let reason = tokio::time::timeout(Duration::from_secs(2), async {
+            while let Some(message) = messages.recv().await {
+                if let AppMessage::Picker(PickerInput::SideFailed { reason }) = message {
+                    return reason;
+                }
+            }
+            panic!("picker did not receive a response")
+        })
+        .await
+        .unwrap();
+        assert!(reason.contains("talaria remote login work"), "{reason}");
     }
 }
 
@@ -28240,6 +28476,68 @@ mod session_operation_tests {
             state.attached_to_remote_gateway();
         }
         state
+    }
+
+    #[test]
+    fn resume_hint_repeats_default_when_a_saved_profile_would_win() {
+        let mut state = without_reported_folder(false);
+        state.profile = "default".into();
+        state
+            .profiles
+            .set_startup_profiles(Some("fixture".into()), None);
+        let local = exit_hint(&state, "stored-1");
+        assert!(
+            local.contains("--resume stored-1 --profile default"),
+            "{local}"
+        );
+        state.bare_launch_uses_remote = true;
+        let overridden = exit_hint(&state, "stored-1");
+        assert!(
+            overridden.contains("--resume stored-1 --local --profile default"),
+            "{overridden}"
+        );
+        assert!(
+            overridden.contains("-c --local --profile default"),
+            "{overridden}"
+        );
+        state.resume_through(RemoteTarget {
+            remote_arg: Some("work".into()),
+            cwd: None,
+        });
+        let remote = exit_hint(&state, "stored-1");
+        assert!(
+            remote.contains("--resume stored-1 --remote work --profile default"),
+            "{remote}"
+        );
+        assert!(
+            remote.contains("-c --remote work --profile default"),
+            "{remote}"
+        );
+    }
+
+    #[test]
+    fn changing_host_replaces_remote_metadata_and_restores_local_folders() {
+        let mut state = without_reported_folder(false);
+        for host in ["first", "second"] {
+            let remote = RemoteTarget {
+                remote_arg: Some(host.to_owned()),
+                cwd: None,
+            };
+            state.set_host_target(
+                HostTarget::from_launch(true, None),
+                Some(host.to_owned()),
+                Some(remote.clone()),
+            );
+            assert!(state.view().menu_remote_gateway);
+            assert_eq!(state.remote_host.as_deref(), Some(host));
+            assert_eq!(state.remote_target, Some(remote));
+            assert!(new_session_folder(&state).is_none());
+        }
+        state.set_host_target(HostTarget::Local, None, None);
+        assert!(!state.view().menu_remote_gateway);
+        assert!(state.remote_host.is_none());
+        assert!(state.remote_target.is_none());
+        assert_eq!(new_session_folder(&state), Some(state.launch_folder));
     }
 
     /// Whether this machine's launch folder is in the effects that start a session.

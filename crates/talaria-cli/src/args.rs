@@ -137,9 +137,12 @@ pub struct Cli {
     /// Reasoning effort for a new session: none, minimal, low, medium, high, xhigh, max or ultra.
     #[arg(long, value_parser = required_text)]
     pub effort: Option<String>,
-    /// Hermes profile the session uses.
-    #[arg(long, value_parser = required_text, default_value = "default")]
-    pub profile: String,
+    /// Use this profile on the selected gateway instead of its startup default.
+    #[arg(long, value_parser = required_text)]
+    pub profile: Option<String>,
+    /// Use local Hermes even when a default remote is configured.
+    #[arg(long, conflicts_with = "remote")]
+    pub local: bool,
     /// Run one prompt without a screen, print the reply and exit.
     #[arg(short = 'p', long = "print")]
     pub print: bool,
@@ -198,6 +201,20 @@ pub struct Cli {
 }
 
 impl Cli {
+    /// A host preference overrides the global one, including an explicit "default".
+    pub fn startup_profile<'a>(
+        &'a self,
+        remote: Option<&'a str>,
+        global: Option<&'a str>,
+    ) -> &'a str {
+        self.profile
+            .as_deref()
+            .map(str::trim)
+            .or(remote)
+            .or(global)
+            .unwrap_or("default")
+    }
+
     /// The launch this command line asks for. New-session options with `-c` or `--resume`, an
     /// unknown `--effort`, and `--cwd` (which a remote launch takes out first) are refused here.
     /// The folder is the current one, made canonical when it can be; the binary refuses one
@@ -221,7 +238,12 @@ impl Cli {
             model: self.model,
             provider: self.provider,
             effort: self.effort,
-            profile: self.profile.trim().to_string(),
+            profile: self
+                .profile
+                .as_deref()
+                .unwrap_or("default")
+                .trim()
+                .to_owned(),
             folder,
             record: self.record,
             bench_replay: self.bench_replay.map(PathBuf::from),
@@ -712,4 +734,28 @@ pub fn validate_print_options(cli: &Cli) -> Result<(), PrintUsageError> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod startup_profile_tests {
+    use super::*;
+
+    #[test]
+    fn startup_profile_precedence_resolves_cli_then_remote_then_global_then_default() {
+        let bare = Cli::try_parse_from(["talaria"]).unwrap();
+        assert_eq!(bare.profile, None);
+        for (remote, global, expected) in [
+            (None, None, "default"),
+            (None, Some("global"), "global"),
+            (Some("host"), Some("global"), "host"),
+            (Some("default"), Some("global"), "default"),
+        ] {
+            assert_eq!(bare.startup_profile(remote, global), expected);
+            for explicit in ["default", "engineer"] {
+                let cli = Cli::try_parse_from(["talaria", "--profile", explicit]).unwrap();
+                assert_eq!(cli.startup_profile(remote, global), explicit);
+            }
+        }
+        assert!(Cli::try_parse_from(["talaria", "--local", "--remote", "work"]).is_err());
+    }
 }

@@ -194,6 +194,7 @@ impl ProfilesService {
                 ProfilesInput::RescanAnswered(result)
             }
             ProfilesEffect::OpenEditor(_)
+            | ProfilesEffect::SetDefaultProfile { .. }
             | ProfilesEffect::OpenModelRoles { .. }
             | ProfilesEffect::StartSession { .. }
             | ProfilesEffect::ScheduleTick { .. }
