@@ -115,7 +115,15 @@ impl WorkflowResolver for FilesystemResolver {
                 {
                     return Err(ResolveError::NotFound);
                 }
-                read_script(&canonical_named(&self.workflows_dir, name)?)
+                let current = crate::builtins::canonical_name(name);
+                // A nested workflow can run before the new built-ins have been installed.
+                let path = match canonical_named(&self.workflows_dir, current) {
+                    Err(ResolveError::NotFound) if current != name => {
+                        canonical_named(&self.workflows_dir, name)?
+                    }
+                    result => result?,
+                };
+                read_script(&path)
             }
             WorkflowRef::ScriptPath(path) if valid_relative(Path::new(path)) => {
                 let path = Path::new(path);

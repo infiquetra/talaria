@@ -5,6 +5,23 @@ use talaria_workflow::{
 };
 
 #[test]
+fn nested_hivecode_references_resolve_before_and_after_hyper_installation() {
+    let dir = tempfile::tempdir().unwrap();
+    let resolver = FilesystemResolver::new(dir.path().into(), dir.path().into());
+    let old = WorkflowRef::Name("hivecode".into());
+    fs::write(dir.path().join("hivecode.js"), "legacy").unwrap();
+    assert_eq!(resolver.resolve(&old).unwrap(), "legacy");
+    fs::write(dir.path().join("hyper.js"), "current").unwrap();
+    assert_eq!(resolver.resolve(&old).unwrap(), "current");
+    assert_eq!(
+        resolver
+            .resolve(&WorkflowRef::Name("hyper".into()))
+            .unwrap(),
+        "current"
+    );
+}
+
+#[test]
 fn name_and_path_resolution() {
     const CHILD: &str = "TALARIA_RESOLVER_TEST_ROOT";
     if let Some(root) = std::env::var_os(CHILD) {

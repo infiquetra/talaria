@@ -4,9 +4,9 @@
 pub const WORKFLOWS_EMPTY: &str = "no runs yet — talaria workflow run starts one";
 // The status with no skill installed, specified by issue #272.
 pub const HIVECODE_STATUS: &str =
-    "Hivecode is off for this session. Skill: not found in profile fixture.";
+    "Hyper is off for this session. Skill: not found in profile fixture.";
 pub const HIVECODE_STATUS_INSTALLED_PREFIX: &str =
-    "Hivecode is off for this session. Skill: installed (";
+    "Hyper is off for this session. Skill: installed (";
 // Built-in installation and listing, specified by issue #271.
 pub const CREATED_FOLDER: &str = "created folder ";
 pub const CREATED: &str = "created ";
@@ -20,7 +20,7 @@ pub const WORKFLOWS_TITLE: &str = "Workflows";
 // A selected run shows its profile in the separate progress view.
 pub const WORKFLOW_RUN_TITLE: &str = "Workflows · profile ";
 // The session status badge, specified by issue #272.
-pub const HIVECODE_BADGE: &str = "hivecode";
+pub const HIVECODE_BADGE: &str = "hyper";
 // The message composer and running-turn indicator, specified by issue #210.
 pub const COMPOSER: &str = ">";
 pub const COMPOSER_HINT: &str = "> Type a message. Enter sends, Shift+Enter adds a line.";
@@ -36,6 +36,6 @@ pub const BUILTINS: [&str; 5] = [
     "fix-failing-tests",
     "research",
     "review-branch",
-    "hivecode",
+    "hyper",
     "attempts",
 ];

@@ -34,7 +34,7 @@ fn every_routing_notice_says_the_agent_asks_first() {
             ),
             "{text}"
         );
-        assert!(text.ends_with("/hivecode off to stop."), "{text}");
+        assert!(text.ends_with("/hyper off to stop."), "{text}");
         never_says_a_prompt_runs_by_itself(text);
     }
     never_says_a_prompt_runs_by_itself(&notice::bypassed("goal"));
@@ -124,7 +124,7 @@ fn remote_notices_say_runs_start_on_the_gateway_machine() {
 fn bypass_notice_names_the_command_and_the_way_to_route() {
     assert_eq!(
         notice::bypassed("goal"),
-        "Hivecode does not apply to /goal; it goes to Hermes as typed. To have the task handled as a workflow, send it as a plain prompt without /goal."
+        "Hyper does not apply to /goal; it goes to Hermes as typed. To have the task handled as a workflow, send it as a plain prompt without /goal."
     );
     assert!(notice::bypassed("q").contains("/q;"));
 }
@@ -147,20 +147,20 @@ fn run_notices_name_key_and_workflows_command() {
         notice::run_finished("review-branch", "run-0001", "failed", None),
         "Workflow run failed: review-branch (run-0001). Type /workflows to see the result."
     );
-    assert_eq!(notice::BRANCH_CARRIED, "Hivecode stays on in this branch.");
+    assert_eq!(notice::BRANCH_CARRIED, "Hyper stays on in this branch.");
 }
 
 #[test]
 fn the_switch_is_announced_on_open_and_after_an_interrupt() {
     assert_eq!(
         notice::OPENED_ON,
-        "Hivecode is on in this session: a plain prompt is handled as a workflow. /hivecode off to stop."
+        "Hyper is on in this session: a plain prompt is handled as a workflow. /hyper off to stop."
     );
     assert_eq!(
         notice::STILL_ON,
-        "Hivecode is still on: your next plain prompt is handled as a workflow too."
+        "Hyper is still on: your next plain prompt is handled as a workflow too."
     );
-    assert_eq!(notice::STILL_ON_TAIL, "Hivecode is still on.");
+    assert_eq!(notice::STILL_ON_TAIL, "Hyper is still on.");
 }
 
 #[test]
@@ -171,7 +171,7 @@ fn a_changed_skill_names_the_files_what_it_causes_and_the_reinstall_command() {
     ];
     assert_eq!(
         notice::skill_changed("fixture", &changes),
-        "Another program changed the talaria-workflows skill in profile fixture (SKILL.md, extra.md), so the agent may stop proposing workflows. /hivecode reinstall restores Talaria's copy."
+        "Another program changed the talaria-workflows skill in profile fixture (SKILL.md, extra.md), so the agent may stop proposing workflows. /hyper reinstall restores Talaria's copy."
     );
     assert_eq!(
         notice::skill_lock("default"),
@@ -180,10 +180,10 @@ fn a_changed_skill_names_the_files_what_it_causes_and_the_reinstall_command() {
     );
     assert_eq!(
         notice::skill_differs("fixture"),
-        "The talaria-workflows skill in profile fixture differs from the copy in this Talaria, so the agent may stop proposing workflows. /hivecode reinstall replaces it."
+        "The talaria-workflows skill in profile fixture differs from the copy in this Talaria, so the agent may stop proposing workflows. /hyper reinstall replaces it."
     );
     assert!(notice::skill_outdated("fixture").contains("older than the copy in this Talaria"));
-    assert!(notice::skill_outdated("fixture").ends_with("/hivecode reinstall updates it."));
+    assert!(notice::skill_outdated("fixture").ends_with("/hyper reinstall updates it."));
     for text in [
         notice::skill_changed("fixture", &changes),
         notice::skill_differs("fixture"),
@@ -227,7 +227,7 @@ fn reinstall_confirms_in_one_line() {
     );
     assert_eq!(
         notice::USAGE,
-        "Usage: /hivecode [on|off|status|reinstall|plan]"
+        "Usage: /hyper [on|off|status|reinstall|plan|from-plan <path>]"
     );
 }
 
@@ -302,7 +302,7 @@ fn every_hivecode_notice_fits_in_two_rows_at_120_columns() {
         notice::setup_tiers(profile, notice::NO_TIERS),
         notice::setup_builtins(&[
             "fix-failing-tests".to_owned(),
-            "hivecode".to_owned(),
+            "hyper".to_owned(),
             "research".to_owned(),
             "review-branch".to_owned(),
         ]),

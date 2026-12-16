@@ -25,7 +25,7 @@ const STEPS: [&str; 10] = [
     "startup",
     "plain-answer",
     "workflows-empty",
-    "hivecode-status",
+    "hyper-status",
     "quit",
     "resume",
     "builtins-cli",

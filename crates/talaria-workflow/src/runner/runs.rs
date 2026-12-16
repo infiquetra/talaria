@@ -617,7 +617,7 @@ fn starting(path: &Path, id: &str) -> RunSummary {
     match manifest {
         Some(manifest) => {
             row.run_id = manifest.run_id.as_str().into();
-            row.name = manifest.workflow.name;
+            row.name = crate::builtins::canonical_name(&manifest.workflow.name).to_owned();
             row.profile = manifest.profile;
             row.started_at_ms = manifest.started_at_ms;
         }
@@ -701,7 +701,7 @@ fn summarize_into(path: &Path, id: &str, read_local_cache: bool, cost: &mut RunC
     *cost = fold.cost;
     RunSummary {
         run_id: manifest.run_id.as_str().into(),
-        name: manifest.workflow.name,
+        name: crate::builtins::canonical_name(&manifest.workflow.name).to_owned(),
         profile: manifest.profile,
         started_at_ms: manifest.started_at_ms,
         status,

@@ -164,6 +164,9 @@ pub fn resolve_script_arg(arg: &str, workflows_dir: &Path) -> Result<ScriptArg, 
             "'{arg}' is neither a script path nor a workflow name"
         ));
     }
+    // Both bare spellings must look up the file the installer will create.
+    // An explicit path above can still open an edited copy under its old name.
+    let arg = super::canonical_name(arg);
     let path = workflows_dir.join(format!("{arg}.js"));
     if path.is_file() {
         return Ok(ScriptArg::Named {

@@ -191,7 +191,7 @@ fn screen_step(run: &Run<'_>, workflows: bool) -> Result<(), Abort> {
                 && screen5::overlay_title_found(s, WORKFLOWS_TITLE, &run.cfg.profile)
         })?;
     } else {
-        submit(run, pane, "/hivecode status")?;
+        submit(run, pane, "/hyper status")?;
         let text = poll(
             run,
             pane,
@@ -495,7 +495,7 @@ pub(crate) fn step(run: &mut Run<'_>, name: &str, cfg5: &Phase5Config) -> Result
             answer(run, &run.pane, &token, "the reply did not carry the token")?;
         }
         "workflows-empty" => screen_step(run, true)?,
-        "hivecode-status" => screen_step(run, false)?,
+        "hyper-status" => screen_step(run, false)?,
         "quit" => {
             quit(run, &run.pane, "Talaria did not exit")?;
             let recent = read(run, &run.pane, ReadSource::RecentUnwrapped)?;

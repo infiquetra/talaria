@@ -228,14 +228,14 @@ fn the_block_names_the_step_and_the_script_in_plain_words() {
         stage: AuthoringStage::Writing,
         script: Some("fix-parser.workflow".into()),
     };
-    assert_eq!(notice::AUTHORING_TITLE, "Hivecode · building a workflow");
+    assert_eq!(notice::AUTHORING_TITLE, "Hyper · building a workflow");
     assert_eq!(
         notice::authoring_step(&writing),
         "Step 2 of 5: writing the workflow script · fix-parser.workflow"
     );
     assert_eq!(
         notice::authoring_short(&writing, 65_000),
-        "Hivecode · writing the workflow script · 1m 05s"
+        "Hyper · writing the workflow script · 1m 05s"
     );
     let planning = AuthoringProgress {
         stage: AuthoringStage::Planning,
@@ -255,7 +255,7 @@ fn the_block_names_the_step_and_the_script_in_plain_words() {
     );
     assert_eq!(
         notice::authoring_short(&project, 12_000),
-        "Hivecode · the agent is writing project files · 12s"
+        "Hyper · the agent is writing project files · 12s"
     );
     // A script name from the model is cleaned and kept short.
     let hostile = AuthoringProgress {
@@ -332,15 +332,15 @@ fn the_line_left_behind_says_how_the_build_ended() {
     let lines = [
         (
             notice::authoring_ended(&checking, AuthoringEnd::Interrupted, 65_000, None),
-            "Hivecode stopped: interrupted while checking the script (fix-parser.workflow) after 1m 05s. No workflow started.",
+            "Hyper stopped: interrupted while checking the script (fix-parser.workflow) after 1m 05s. No workflow started.",
         ),
         (
             notice::authoring_ended(&planning, AuthoringEnd::Failed, 4_000, None),
-            "Hivecode stopped: the turn failed while planning the workflow after 4s. No workflow started.",
+            "Hyper stopped: the turn failed while planning the workflow after 4s. No workflow started.",
         ),
         (
             notice::authoring_ended(&running, AuthoringEnd::Completed, 200_000, Some(run)),
-            "Hivecode built the workflow in 3m 20s: fix-parser is running (7 agents so far).",
+            "Hyper built the workflow in 3m 20s: fix-parser is running (7 agents so far).",
         ),
         (
             notice::authoring_ended(
@@ -352,7 +352,7 @@ fn the_line_left_behind_says_how_the_build_ended() {
                     ..run
                 }),
             ),
-            "Hivecode built the workflow in 3m 20s: fix-parser completed (7 agents).",
+            "Hyper built the workflow in 3m 20s: fix-parser completed (7 agents).",
         ),
         // The count is the agents seen so far: none yet says nothing, and one is singular.
         (
@@ -362,7 +362,7 @@ fn the_line_left_behind_says_how_the_build_ended() {
                 200_000,
                 Some(RunFacts { agents: 0, ..run }),
             ),
-            "Hivecode built the workflow in 3m 20s: fix-parser is running.",
+            "Hyper built the workflow in 3m 20s: fix-parser is running.",
         ),
         (
             notice::authoring_ended(
@@ -375,7 +375,7 @@ fn the_line_left_behind_says_how_the_build_ended() {
                     ..run
                 }),
             ),
-            "Hivecode built the workflow in 3m 20s: fix-parser is waiting for an answer (1 agent so far).",
+            "Hyper built the workflow in 3m 20s: fix-parser is waiting for an answer (1 agent so far).",
         ),
         (
             notice::authoring_ended(
@@ -388,7 +388,7 @@ fn the_line_left_behind_says_how_the_build_ended() {
                     ..run
                 }),
             ),
-            "Hivecode built the workflow in 3m 20s: fix-parser failed (1 agent).",
+            "Hyper built the workflow in 3m 20s: fix-parser failed (1 agent).",
         ),
         // A run whose runner has not opened its journal yet is under way, not over.
         (
@@ -402,7 +402,7 @@ fn the_line_left_behind_says_how_the_build_ended() {
                     ..run
                 }),
             ),
-            "Hivecode built the workflow in 3m 20s: fix-parser is starting.",
+            "Hyper built the workflow in 3m 20s: fix-parser is starting.",
         ),
         (
             notice::authoring_ended(
@@ -415,7 +415,7 @@ fn the_line_left_behind_says_how_the_build_ended() {
                     ..run
                 }),
             ),
-            "Hivecode built the workflow in 3m 20s: fix-parser is starting (1 agent so far).",
+            "Hyper built the workflow in 3m 20s: fix-parser is starting (1 agent so far).",
         ),
         // A run stopped by its budget says so in the run watcher's words.
         (
@@ -429,7 +429,7 @@ fn the_line_left_behind_says_how_the_build_ended() {
                     ..run
                 }),
             ),
-            "Hivecode built the workflow in 3m 20s: fix-parser stopped by its budget (5 agents).",
+            "Hyper built the workflow in 3m 20s: fix-parser stopped by its budget (5 agents).",
         ),
         // A run that finished with failed agents says so in the run watcher's words.
         (
@@ -443,17 +443,17 @@ fn the_line_left_behind_says_how_the_build_ended() {
                     ..run
                 }),
             ),
-            "Hivecode built the workflow in 3m 20s: fix-parser completed with failures (5 agents).",
+            "Hyper built the workflow in 3m 20s: fix-parser completed with failures (5 agents).",
         ),
         // A turn stopped after it sent the run command, before Talaria found the run (always
         // so on a remote gateway), does not say that no workflow started.
         (
             notice::authoring_ended(&running, AuthoringEnd::Interrupted, 130_000, None),
-            "Hivecode stopped: interrupted after starting fix-parser.workflow, 2m 10s in. The workflow may still be running.",
+            "Hyper stopped: interrupted after starting fix-parser.workflow, 2m 10s in. The workflow may still be running.",
         ),
         (
             notice::authoring_ended(&running, AuthoringEnd::Failed, 130_000, None),
-            "Hivecode stopped: the turn failed after starting fix-parser.workflow, 2m 10s in. The workflow may still be running.",
+            "Hyper stopped: the turn failed after starting fix-parser.workflow, 2m 10s in. The workflow may still be running.",
         ),
         (
             notice::authoring_ended(
@@ -465,19 +465,19 @@ fn the_line_left_behind_says_how_the_build_ended() {
                 5_000,
                 None,
             ),
-            "Hivecode stopped: interrupted after starting the workflow, 5s in. The workflow may still be running.",
+            "Hyper stopped: interrupted after starting the workflow, 5s in. The workflow may still be running.",
         ),
         (
             notice::authoring_ended(&running, AuthoringEnd::Completed, 200_000, None),
-            "Hivecode built the workflow in 3m 20s and started fix-parser.workflow.",
+            "Hyper built the workflow in 3m 20s and started fix-parser.workflow.",
         ),
         (
             notice::authoring_ended(&checking, AuthoringEnd::Completed, 90_000, None),
-            "Hivecode wrote the workflow script fix-parser.workflow in 1m 30s and is waiting for your approval to start it.",
+            "Hyper wrote the workflow script fix-parser.workflow in 1m 30s and is waiting for your approval to start it.",
         ),
         (
             notice::authoring_ended(&planning, AuthoringEnd::Completed, 12_000, None),
-            "Hivecode finished in 12s without writing a workflow script.",
+            "Hyper finished in 12s without writing a workflow script.",
         ),
     ];
     for (line, expected) in lines {

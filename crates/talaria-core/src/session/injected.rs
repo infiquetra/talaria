@@ -77,8 +77,8 @@ pub(crate) fn classify_user_row(
             None => UserRow::Skip,
         };
     }
-    // A prompt Hivecode routed shows what the person typed, never the skill or its command.
-    if let Some(typed) = crate::hivecode::typed_text(text) {
+    // A prompt Hyper routed shows the request or approval without the agent instructions.
+    if let Some(typed) = crate::hivecode::display_request(text) {
         return UserRow::Typed(typed.to_owned());
     }
     if kind == Some("skill_invocation")

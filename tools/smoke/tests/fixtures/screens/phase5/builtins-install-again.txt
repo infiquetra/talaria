@@ -2,6 +2,6 @@
 unchanged <workflows>/fix-failing-tests.js
 unchanged <workflows>/research.js
 unchanged <workflows>/review-branch.js
-unchanged <workflows>/hivecode.js
+unchanged <workflows>/hyper.js
 unchanged <workflows>/attempts.js
 exit=0

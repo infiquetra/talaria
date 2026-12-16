@@ -38,6 +38,39 @@ const MIGRATION_HEADINGS: [&str; 8] = [
 ];
 
 #[test]
+fn hyper_is_linked_from_current_guides_and_the_historical_page() {
+    for file in ["README.md", GUIDE] {
+        assert!(read(&root(), file).contains("workflows/hyper.md"), "{file}");
+    }
+    assert!(read(&root(), "docs/workflows/hivecode.md").contains("](hyper.md)"));
+    let page = read(&root(), "docs/workflows/hyper.md");
+    for term in [
+        "--hyper",
+        "/hyper on",
+        "/hyper reinstall",
+        "/hyper from-plan",
+        "Hyper plan",
+    ] {
+        assert!(page.contains(term), "{term}");
+    }
+    for file in [
+        GUIDE,
+        CONFIG,
+        KEYS,
+        "docs/workflows/builtins.md",
+        "docs/workflows/runner.md",
+        "docs/workflows/hyper.md",
+        "docs/terminal-ui.md",
+        "docs/herdr-seat.md",
+    ] {
+        assert!(
+            !read(&root(), file).to_lowercase().contains("hivecode"),
+            "{file}"
+        );
+    }
+}
+
+#[test]
 fn startup_profile_overrides_and_recovery_are_documented() {
     for file in [CONFIG, "docs/remote-gateways.md"] {
         let doc = read(&root(), file);

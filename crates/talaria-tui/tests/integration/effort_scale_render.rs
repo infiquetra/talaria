@@ -81,7 +81,7 @@ fn full_scale_groups_the_controls_and_names_the_preview_and_applied_levels() {
         assert_eq!(rows[4], "  Extended thinking for complex work");
         assert_eq!(
             rows[5],
-            "  Tab Hivecode off    Ctrl+G Save for new sessions off (work)"
+            "  Tab Hyper off    Ctrl+G Save for new sessions off (work)"
         );
         assert_eq!(rows[6], HINT);
     }
@@ -118,13 +118,13 @@ fn staged_switches_show_in_the_panel() {
     let (rows, _) = draw(&section(&scale), 80);
     assert_eq!(
         rows[5],
-        "  Tab Hivecode on (was off)    Ctrl+G Save for new sessions on (work)"
+        "  Tab Hyper on (was off)    Ctrl+G Save for new sessions on (work)"
     );
     let short = drawn(&section(&scale), 40, 4);
     assert!(
         short
             .iter()
-            .any(|row| row.contains("Tab Hivecode on  Ctrl+G Save on")),
+            .any(|row| row.contains("Tab Hyper on  Ctrl+G Save on")),
         "{short:?}"
     );
 }
@@ -133,7 +133,7 @@ fn staged_switches_show_in_the_panel() {
 fn narrow_widths_stack_controls_and_compact_the_scale() {
     let (rows, _) = draw(&section(&moved()), 40);
     assert_eq!(rows[1], "  ◀ xhigh ▶   6 of 8");
-    assert!(rows.iter().any(|row| row == "  Tab Hivecode off"));
+    assert!(rows.iter().any(|row| row == "  Tab Hyper off"));
     assert!(
         rows.iter()
             .any(|row| row.starts_with("  Ctrl+G Save for new sessions off"))
@@ -347,9 +347,8 @@ fn a_clipped_selector_reflows_around_the_selection_and_the_exit_keys() {
     let five = drawn(&section, 80, 5);
     assert!(five.iter().any(|row| row.contains('◆')));
     assert!(
-        five.iter().any(
-            |row| row.contains("Tab Hivecode off") && row.contains("Save for new sessions off")
-        )
+        five.iter()
+            .any(|row| row.contains("Tab Hyper off") && row.contains("Save for new sessions off"))
     );
 }
 

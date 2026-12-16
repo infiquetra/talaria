@@ -37,6 +37,10 @@ pub fn list_workflows(dir: &Path) -> (Vec<WorkflowEntry>, Vec<String>) {
             warnings.push("workflow filename is not UTF-8".into());
             continue;
         };
+        // List only names that select this file. An older copy can still be run by path.
+        if crate::builtins::canonical_name(stem) != stem {
+            continue;
+        }
         let name = stem.to_owned();
         let description = (|| -> Result<String, String> {
             let meta = fs::metadata(&path).map_err(|e| e.to_string())?;

@@ -70,7 +70,8 @@ impl RunProgress {
         }
     }
     pub fn from_records(manifest: &Manifest, lines: &[RecordLine]) -> Self {
-        let mut result = Self::empty(manifest.workflow.name.clone());
+        let mut result =
+            Self::empty(crate::builtins::canonical_name(&manifest.workflow.name).to_owned());
         result.run.run_id = manifest.run_id.as_str().to_owned();
         if manifest.approval_policy["hivecode_plan"] == true
             && let Some(value) = manifest.args.as_ref().and_then(|a| a.get("hivecode_plan"))

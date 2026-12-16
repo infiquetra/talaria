@@ -1,8 +1,8 @@
 //! The `/effort` selector: Hermes's effort levels on one scale, low to high.
 //!
-//! Left and Right move a marker; nothing is written while it moves. Tab stages the Hivecode
+//! Left and Right move a marker; nothing is written while it moves. Tab stages the Hyper
 //! switch and the save switch stages "also for new sessions". Enter asks the application for
-//! exactly what the typed commands would do (`/effort <level> [--default]`, `/hivecode on|off`),
+//! exactly what the typed commands would do (`/effort <level> [--default]`, `/hyper on|off`),
 //! so every existing path, its notices and its refusals apply unchanged. Esc drops it all.
 
 use super::Effort;
@@ -21,7 +21,7 @@ pub struct ScaleFacts {
     pub offered: Option<bool>,
     /// Whether `none` turns thinking off on this route, when the catalogue says.
     pub can_disable: Option<bool>,
-    /// Whether Hivecode is on for the session now.
+    /// Whether Hyper is on for the session now.
     pub hivecode: bool,
     /// The profile a saved level belongs to.
     pub profile: String,
@@ -36,7 +36,7 @@ pub enum ScaleKey {
     Higher,
     Lowest,
     Highest,
-    /// Stage Hivecode on or off.
+    /// Stage Hyper on or off.
     ToggleHivecode,
     /// Stage saving the level for new sessions too.
     ToggleSave,
@@ -54,7 +54,7 @@ pub enum ScaleEffect {
     /// Close; nothing changes. Also Enter with nothing staged.
     Cancel,
     /// Close and run, in order, `/effort <level>` (with `--default` when `save_default`) when
-    /// `level` is set, then `/hivecode on|off` when `hivecode` is set.
+    /// `level` is set, then `/hyper on|off` when `hivecode` is set.
     Apply {
         level: Option<Effort>,
         save_default: bool,
@@ -70,7 +70,7 @@ pub struct EffortScale {
     /// The person moved the marker, so a later read no longer moves it.
     touched: bool,
     save_default: bool,
-    /// The staged Hivecode switch.
+    /// The staged Hyper switch.
     hivecode: bool,
 }
 
@@ -179,13 +179,13 @@ impl EffortScale {
         &self.facts.profile
     }
 
-    /// The staged Hivecode switch.
+    /// The staged Hyper switch.
     #[must_use]
     pub fn hivecode(&self) -> bool {
         self.hivecode
     }
 
-    /// Enter would turn Hivecode on or off.
+    /// Enter would turn Hyper on or off.
     #[must_use]
     pub fn hivecode_changed(&self) -> bool {
         self.hivecode != self.facts.hivecode
@@ -226,7 +226,7 @@ impl EffortScale {
         )
     }
 
-    /// The Hivecode switch, with what it is now when Enter would change it.
+    /// The Hyper switch, with what it is now when Enter would change it.
     #[must_use]
     pub fn hivecode_line(&self) -> String {
         if self.hivecode_changed() {

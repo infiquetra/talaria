@@ -35,7 +35,7 @@ fn list_json_has_five_entries() {
             "fix-failing-tests",
             "research",
             "review-branch",
-            "hivecode",
+            "hyper",
             "attempts"
         ]
     );
@@ -129,6 +129,26 @@ fn check_ok_with_fixture_staffing() {
     assert!(String::from_utf8_lossy(&o.stdout).contains("ok"));
 }
 #[test]
+fn workflow_run_hivecode_installs_and_resolves_hyper() {
+    let home = tempfile::tempdir().unwrap();
+    let workflows = home.path().join("cfg/workflows");
+    let output = run(&["workflow", "run", "hivecode"], home.path());
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("installed built-in workflows into"),
+        "{}",
+        transcript(&output)
+    );
+    assert!(workflows.join("hyper.js").is_file());
+    assert!(!workflows.join("hivecode.js").exists());
+    for name in ["hyper", "hivecode"] {
+        assert_eq!(
+            talaria_cli::workflow::resolve_run_script(name, &workflows).unwrap(),
+            workflows.join("hyper.js")
+        );
+    }
+}
+
+#[test]
 fn run_installs_missing_builtins_first() {
     let t = tempfile::tempdir().unwrap();
     let o = run(&["workflow", "run", "review-branch"], t.path());
@@ -137,7 +157,7 @@ fn run_installs_missing_builtins_first() {
         "review-branch",
         "research",
         "fix-failing-tests",
-        "hivecode",
+        "hyper",
         "attempts",
     ] {
         assert!(
@@ -270,7 +290,7 @@ fn headless_attempts_without_a_budget_starts_no_agent() {
         "No agent was started.",
         "--budget-tokens",
         "--budget-usd",
-        "/hivecode",
+        "/hyper",
     ] {
         assert!(
             next.contains(guidance),

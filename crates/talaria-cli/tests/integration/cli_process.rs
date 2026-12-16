@@ -329,7 +329,7 @@ fn a_collapsed_paste_reaches_each_skill_as_multiline_text() {
             "fixture-skill-1 inspect ",
         ),
         (
-            &["--no-ensure", "--hivecode"][..],
+            &["--no-ensure", "--hyper"][..],
             "Inspect this output: ",
             "talaria-workflows Inspect this output: ",
         ),

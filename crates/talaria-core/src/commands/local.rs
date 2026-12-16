@@ -133,6 +133,16 @@ pub struct LocalCommand {
 }
 
 impl LocalCommand {
+    /// The old workflow spelling is for dispatch only.
+    #[must_use]
+    pub fn visible_aliases(&self) -> &'static [&'static str] {
+        if self.action == LocalAction::Hivecode {
+            &[]
+        } else {
+            self.aliases
+        }
+    }
+
     /// True when `name` (lower-case, no slash) is this command's name or one of its aliases.
     #[must_use]
     pub fn answers_to(&self, name: &str) -> bool {
@@ -461,8 +471,8 @@ const BUILTIN: &[LocalCommand] = &[
         tag: "talaria",
     },
     LocalCommand {
-        name: "hivecode",
-        aliases: &[],
+        name: "hyper",
+        aliases: &["hivecode"],
         summary: "Handle plain prompts as multi-agent workflows",
         args_hint: "[on|off|status|reinstall|plan|from-plan <path>]",
         takes_argument: true,
@@ -670,7 +680,7 @@ const LISTED: &[&str] = &[
     "cron",
     "kanban",
     "workflows",
-    "hivecode",
+    "hyper",
     "doctor",
     "rewind",
     "rollback",
@@ -831,6 +841,34 @@ pub fn parse(line: &str) -> Result<(LocalAction, String), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_hyper_is_listed_but_both_names_dispatch_every_subcommand() {
+        let table = LocalCommandTable::builtin();
+        let names: Vec<_> = table
+            .listed()
+            .filter(|entry| entry.action == LocalAction::Hivecode)
+            .map(|entry| entry.name)
+            .collect();
+        assert_eq!(names, ["hyper"]);
+        for name in ["hyper", "hivecode"] {
+            assert_eq!(table.find(name).unwrap().name, "hyper");
+            for arg in [
+                "",
+                "on",
+                "off",
+                "status",
+                "reinstall",
+                "plan",
+                "from-plan a.md",
+            ] {
+                assert_eq!(
+                    parse(&format!("/{name} {arg}")).unwrap(),
+                    (LocalAction::Hivecode, arg.to_owned())
+                );
+            }
+        }
+    }
 
     #[test]
     fn help_is_talarias_and_takes_an_argument_for_hermes() {
