@@ -528,6 +528,340 @@ fn assert_no_background(lines: &[Line<'_>], width: u16) {
     }
 }
 
+fn written(path: &str, source: &[&str]) -> ToolCell {
+    let mut tool = cell("write_file", ToolStatus::Succeeded);
+    tool.context = Some(path.into());
+    let mut diff = format!("/dev/null → b/{path}\n@@ -0,0 +1,{} @@\n", source.len());
+    for line in source {
+        diff.push('+');
+        diff.push_str(line);
+        diff.push('\n');
+    }
+    tool.diff = Some(diff);
+    tool
+}
+
+#[test]
+fn write_preview_numbers_and_highlights_only_twelve_compact_rows() {
+    use crate::view_colours_support as views;
+    use talaria_app::theme_file::{ColorValue, StyleFields};
+
+    views::warm_syntax();
+    let mut file = views::full_file();
+    for (index, token) in [
+        "code.text",
+        "code.line_number",
+        "code.syntax.string",
+        "code.syntax.keyword",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        file.elements.insert(
+            token.into(),
+            StyleFields {
+                fg: Some(ColorValue::Rgb(192, 184, index as u8)),
+                bg: Some(ColorValue::Rgb(7, 8, 9)),
+                ..StyleFields::default()
+            },
+        );
+    }
+    let resolved = views::resolve(Some(&file));
+    let mut opts = options(80);
+    opts.theme = resolved.theme.tool;
+    assert_eq!(opts.theme.code.text.fg, resolved.elements["code.text"].fg);
+    assert_eq!(
+        opts.theme.code.line_number.fg,
+        resolved.elements["code.line_number"].fg
+    );
+    opts.expand_hint = Some("Ctrl+O to view".into());
+    for (name, source, needle, token) in [
+        (
+            "plan.json",
+            r#"  "name": "platform","#,
+            "platform",
+            "code.syntax.string",
+        ),
+        (
+            "plan.json.tmp",
+            r#"  "name": "platform","#,
+            "platform",
+            "code.syntax.string",
+        ),
+        ("main.rs", "fn build() {}", "fn", "code.syntax.keyword"),
+        ("file.unknown_ext", "fn build() {}", "fn", "code.text"),
+    ] {
+        let mut contents = [source; 78];
+        if name.contains(".json") {
+            contents[0] = "{";
+            contents[77] = "}";
+        }
+        let tool = written(name, &contents);
+        let lines = tool_lines(&tool, &opts);
+        assert!(row(&lines[0]).contains("+78 -0"));
+        assert_eq!(lines.len(), 14, "{name}: {:?}", rows(&lines));
+        for (index, line) in lines[1..13].iter().enumerate() {
+            assert_eq!(
+                row(line),
+                format!("    {:>2} {}", index + 1, contents[index])
+            );
+        }
+        assert_eq!(row(&lines[13]), "    … +66 more lines (Ctrl+O to view)");
+        assert_no_background(&lines, opts.width);
+        let buffer = painted(&lines, opts.width);
+        assert_eq!(
+            buffer[(5, 1)].fg,
+            resolved.elements["code.line_number"].fg.unwrap()
+        );
+        assert_eq!(
+            views::at_text(&buffer, needle).fg,
+            resolved.elements[token].fg.unwrap(),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn write_preview_recognizes_source_extensions_and_keeps_multiline_state() {
+    use crate::view_colours_support as views;
+    views::warm_syntax();
+    let resolved = views::resolve(None);
+    let mut opts = options(80);
+    opts.theme = resolved.theme.tool;
+    for (path, source, needle, token) in [
+        (
+            "app.js",
+            "const greeting = 'hello';",
+            "hello",
+            "code.syntax.string",
+        ),
+        (
+            "file.toml",
+            "name = \"hello\"",
+            "hello",
+            "code.syntax.string",
+        ),
+        ("notes.md", "# Heading", "Heading", "code.text"),
+        ("app.py", "print(123)", "123", "code.syntax.number"),
+        ("app.sh", "echo \"hello\"", "hello", "code.syntax.string"),
+    ] {
+        let lines = tool_lines(&written(path, &[source]), &opts);
+        let buffer = painted(&lines, opts.width);
+        assert_eq!(
+            views::at_text(&buffer, needle).fg,
+            resolved.elements[token].fg.unwrap(),
+            "{path}"
+        );
+    }
+    let lines = tool_lines(&written("main.rs", &["/* first", "inside */"]), &opts);
+    assert_eq!(
+        views::at_text(&painted(&lines, opts.width), "inside").fg,
+        resolved.elements["code.syntax.comment"].fg.unwrap()
+    );
+}
+
+#[test]
+fn write_preview_wraps_at_words_and_counts_hidden_source_lines() {
+    use crate::view_colours_support as views;
+    views::warm_syntax();
+    let resolved = views::resolve(None);
+    let mut opts = options(48);
+    opts.theme = resolved.theme.tool;
+    opts.expand_hint = Some("Ctrl+O to view".into());
+    let mut source = ["next"; 78];
+    source[0] = r#"{"text": "these changes serve the platform and its makers"}"#;
+    let mut tool = written("plan.json", &source);
+    tool.diff
+        .as_mut()
+        .unwrap()
+        .push_str("… omitted 9 diff line(s)\n");
+    let lines = tool_lines(&tool, &opts);
+    let text = rows(&lines);
+    assert!(text[0].contains("+78 -0 partial"));
+    assert_eq!(text[1], r#"     1 {"text": "these changes serve the"#);
+    assert_eq!(text[2], r#"       platform and its makers"}"#);
+    assert_eq!(text[12], "    11 next");
+    assert_eq!(text[13], "    … +67 more lines (Ctrl+O to view)");
+    assert!(text[14].contains("omitted 9 diff"));
+    let buffer = painted(&lines, opts.width);
+    assert_eq!(
+        views::at_text(&buffer, "platform").fg,
+        resolved.elements["code.syntax.string"].fg.unwrap()
+    );
+    assert_no_background(&lines, opts.width);
+}
+
+#[test]
+fn write_preview_splits_only_oversized_tokens_at_graphemes() {
+    for token in ["a".repeat(64), "e\u{301}界".repeat(24)] {
+        let tool = written("data.unknown_ext", &[&token]);
+        for width in 8..=24 {
+            let mut opts = options(width);
+            opts.detail = Detail::Full;
+            let lines = tool_lines(&tool, &opts);
+            assert!(lines.iter().all(|line| line.width() <= usize::from(width)));
+            let text = rows(&lines);
+            let first = text
+                .iter()
+                .position(|line| line.starts_with("    1 "))
+                .unwrap();
+            let pieces = text[first..]
+                .iter()
+                .map(|line| &line[6..])
+                .collect::<Vec<_>>();
+            assert!(
+                pieces
+                    .iter()
+                    .all(|s| !s.is_empty() && !s.starts_with('\u{301}'))
+            );
+            assert_eq!(pieces.concat(), token);
+        }
+    }
+}
+
+#[test]
+fn write_preview_full_shows_all_supplied_lines_and_preserves_blank_lines() {
+    let mut source = ["let value = 1;"; 78];
+    source[1] = "";
+    source[77] = "// finished";
+    let mut opts = options(80);
+    opts.detail = Detail::Full;
+    opts.color = false;
+    let lines = tool_lines(&written("out.rs", &source), &opts);
+    assert_eq!(lines.len(), 79);
+    for (index, line) in lines[1..].iter().enumerate() {
+        assert_eq!(
+            row(line).trim_end(),
+            format!("    {:>2} {}", index + 1, source[index]).trim_end()
+        );
+        assert!(line.spans.iter().all(|span| span.style.fg.is_none()));
+    }
+    assert_no_background(&lines, opts.width);
+}
+
+#[test]
+fn write_preview_full_shows_matching_content_once_when_the_gateway_cut_the_diff() {
+    let mut tool = written("out.rs", &["fn main() {", "    run();"]);
+    tool.diff = Some("a/out.rs → b/out.rs\n@@ -0,0 +1,3 @@\n+fn main() {\n+    run();\n… omitted 1 diff line(s)\n".into());
+    tool.args = Some(json!({"path": "out.rs", "content": "fn main() {\n    run();\n}\n"}));
+    let mut opts = options(80);
+    opts.detail = Detail::Full;
+    let lines = rows(&tool_lines(&tool, &opts));
+    assert_eq!(
+        lines.iter().filter(|line| line.contains("run();")).count(),
+        1
+    );
+    assert!(lines.contains(&"    3 }".to_string()));
+    assert!(lines.iter().any(|line| line.contains("omitted 1 diff")));
+
+    tool.args = Some(json!({"path": "out.rs", "content": "unrelated\nsource\nhere\n"}));
+    let lines = rows(&tool_lines(&tool, &opts));
+    assert!(lines.contains(&"    2     run();".to_string()));
+    assert!(!lines.contains(&"    3 here".to_string()));
+}
+
+#[test]
+fn write_preview_bounds_a_single_generated_line_and_fits_narrow_widths() {
+    let generated = "x".repeat(2_000_000);
+    let tool = written("data.json", &[&generated]);
+    let mut opts = options(48);
+    opts.expand_hint = Some("Ctrl+O to view".into());
+    let lines = tool_lines(&tool, &opts);
+    assert_eq!(lines.len(), 14);
+    assert!(row(&lines[13]).contains("Ctrl+O to view"));
+    let cluster = format!("e{}", "\u{301}".repeat(100_000));
+    let lines = tool_lines(&written("notes.md", &[&cluster]), &opts);
+    assert!(lines.iter().all(|line| row(line).len() < 100));
+    assert!(row(lines.last().unwrap()).contains("Ctrl+O to view"));
+    for width in 1..=12 {
+        let lines = tool_lines(&written("a.md", &["界界", "a word"]), &options(width));
+        assert!(lines.iter().all(|line| line.width() <= usize::from(width)));
+    }
+}
+
+#[test]
+fn write_preview_distinguishes_diff_metadata_from_hidden_context() {
+    let mut tool = cell("write_file", ToolStatus::Succeeded);
+    tool.diff = Some("@@ -0,0 +1 @@\n+only\n\\ No newline at end of file\n".into());
+    let lines = rows(&tool_lines(&tool, &options(80)));
+    assert_eq!(lines[1], "    1 only");
+    tool.diff = Some("@@ -1,2 +1,82 @@\n+first\n+second\n… omitted 81 diff line(s)\n".into());
+    let lines = rows(&tool_lines(&tool, &options(80)));
+    assert_eq!(lines[1], "    1 + first");
+    assert!(lines[0].contains("partial"));
+}
+
+#[test]
+fn write_preview_reaches_the_terminal_without_background_or_control_bytes() {
+    use crate::{support, view_colours_support as views};
+    use talaria_tui::terminal::{InlineTerminal, RestoreLink};
+
+    if crate::color::run_with_terminal_colors(
+        "tool_cells::write_preview_reaches_the_terminal_without_background_or_control_bytes",
+    ) {
+        return;
+    }
+    views::warm_syntax();
+    let resolved = views::resolve(None);
+    let mut opts = options(80);
+    opts.theme = resolved.theme.tool;
+    let lines = tool_lines(
+        &written("main.rs", &["fn run() {}", "// \x1b[2J\u{202e}"]),
+        &opts,
+    );
+    let sink = support::ByteSink::default();
+    let mut term = InlineTerminal::new(
+        sink.clone(),
+        (80, 24),
+        4,
+        support::probe(true, false, Some((0, 23))),
+        RestoreLink::detached(),
+    )
+    .unwrap();
+    term.commit_lines(lines).unwrap();
+    let mut parser = vt100::Parser::new(24, 80, 0);
+    parser.process(&sink.take());
+    let screen = parser.screen();
+    let y = screen
+        .rows(0, 80)
+        .position(|s| s.contains("1 fn run()"))
+        .unwrap();
+    let keyword = screen.cell(y as u16, 6).unwrap();
+    let Some(Color::Rgb(r, g, b)) = resolved.elements["code.syntax.keyword"].fg else {
+        panic!("expected a true-colour keyword");
+    };
+    assert_eq!(keyword.fgcolor(), vt100::Color::Rgb(r, g, b));
+    assert!(screen.contents().contains("␛[2J‹U+202E›"));
+    for row in 0..24 {
+        for column in 0..80 {
+            assert_eq!(
+                screen.cell(row, column).unwrap().bgcolor(),
+                vt100::Color::Default
+            );
+        }
+    }
+}
+
+#[test]
+fn write_preview_leaves_edits_overwrites_and_context_in_the_diff_renderer() {
+    for detail in [Detail::Compact, Detail::Full] {
+        let mut opts = options(80);
+        opts.detail = detail;
+        let mut overwrite = edit(ONE_WORD);
+        overwrite.name = "write_file".into();
+        let lines = tool_lines(&overwrite, &opts);
+        assert_eq!(spans_of(&lines, "4 - let total", bold), ["1"]);
+        assert_eq!(spans_of(&lines, "4 + let total", bold), ["2"]);
+        let mut context = edit("@@ -1 +1,2 @@\n unchanged\n+inserted\n");
+        context.name = "write_file".into();
+        let lines = rows(&tool_lines(&context, &opts));
+        assert!(lines.contains(&"    1   unchanged".to_string()));
+        assert!(lines.contains(&"    2 + inserted".to_string()));
+        let patch = edit("@@ -0,0 +1 @@\n+inserted\n");
+        assert!(rows(&tool_lines(&patch, &opts)).contains(&"    1 + inserted".to_string()));
+    }
+}
+
 #[test]
 fn an_inline_diff_marks_exactly_the_changed_word_and_paints_no_background() {
     for detail in [Detail::Compact, Detail::Full] {

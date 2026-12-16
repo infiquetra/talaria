@@ -2,7 +2,7 @@
 use crate::color;
 use crate::support;
 
-use ratatui::style::{Color, Style};
+use ratatui::style::{Color, Modifier, Style};
 use std::collections::BTreeMap;
 use talaria_app::theme_file::{
     self, Base, BorderPreset, Chrome, ColorValue, StyleFields, ThemeFile,
@@ -12,7 +12,7 @@ use talaria_tui::composer::Composer;
 use talaria_tui::history::CellLines;
 use talaria_tui::keys::KeyMap;
 use talaria_tui::live::{LiveSection, LiveView};
-use talaria_tui::markdown::{MarkdownOptions, MarkdownTheme, render_markdown};
+use talaria_tui::markdown::{MarkdownOptions, MarkdownTheme, render_markdown_with_theme};
 use talaria_tui::status::{ExternalSegment, StatusInputs, StatusSection, Tone};
 use talaria_tui::terminal::{InlineTerminal, RestoreLink};
 use talaria_tui::theme::{self, *};
@@ -69,6 +69,7 @@ fn concrete_styles(theme: &Theme) -> BTreeMap<&'static str, Style> {
         title,
         subject,
         shell_operator: _,
+        code: _,
         meta,
         output,
         error,
@@ -194,7 +195,11 @@ fn foreground(parser: &vt100::Parser, needle: &str) -> vt100::Color {
 
 fn draw(file: &ThemeFile) -> vt100::Parser {
     let result = theme::resolve_with_theme_file(&input(), Some(file));
-    let theme = result.theme;
+    draw_resolved(&result)
+}
+
+fn draw_resolved(result: &ThemeFileResolution) -> vt100::Parser {
+    let theme = &result.theme;
     let sink = support::ByteSink::default();
     let mut term = InlineTerminal::new(
         sink.clone(),
@@ -204,18 +209,19 @@ fn draw(file: &ThemeFile) -> vt100::Parser {
         RestoreLink::detached(),
     )
     .unwrap();
-    let mut lines = render_markdown(
-        "# Heading",
+    let mut lines = render_markdown_with_theme(
+        "# Heading\n\nBody prose",
         &MarkdownOptions {
             width: 100,
             theme: theme.markdown.clone(),
             color: true,
             base_style: Style::default(),
         },
+        &theme.views,
     );
     lines.extend(
         theme::cells::ThemedCells {
-            theme: &theme,
+            theme,
             transcript_key: None,
         }
         .lines(
@@ -229,18 +235,18 @@ fn draw(file: &ThemeFile) -> vt100::Parser {
             100,
         ),
     );
-    lines.extend(tool_lines(
+    let tools = tool_lines(
         &ToolCell {
             id: CellId::new(2),
             tool_id: "fixture".into(),
             name: "terminal".into(),
             context: None,
-            args: None,
+            args: Some(serde_json::json!({"command": "printf hello && echo world"})),
             labels: vec![],
             status: ToolStatus::Succeeded,
             progress: None,
             summary: None,
-            result: None,
+            result: Some(r#"{"output":"hello world","exit_code":0}"#.into()),
             diff: None,
             duration_s: None,
             folder: None,
@@ -254,7 +260,12 @@ fn draw(file: &ThemeFile) -> vt100::Parser {
             expand_hint: None,
             elapsed: None,
         },
-    ));
+    );
+    for line in &tools {
+        assert_eq!(line.style.bg, None);
+        assert!(line.spans.iter().all(|span| span.style.bg.is_none()));
+    }
+    lines.extend(tools);
     let diff = talaria_core::diff::parse_diff(
         "--- a/fixture\n+++ b/fixture\n@@ -1 +1 @@\n-old\n+added fixture\n",
     );
@@ -297,6 +308,311 @@ fn draw(file: &ThemeFile) -> vt100::Parser {
         }
     }
     parser
+}
+
+// Dracula colours on the same keys as the Hermes skin fixtures.
+fn dracula_skin() -> Skin {
+    Skin {
+        name: "dracula".into(),
+        colors: [
+            ("status_bar_bg", "#282a36"),
+            ("completion_menu_bg", "#343746"),
+            ("banner_text", "#f8f8f2"),
+            ("banner_dim", "#a9b4d3"),
+            ("status_bar_dim", "#98a5ca"),
+            ("input_rule", "#7886b1"),
+            ("banner_title", "#bd93f9"),
+            ("ui_accent", "#ff79c6"),
+            ("ui_ok", "#50fa7b"),
+            ("ui_warn", "#f1fa8c"),
+            ("ui_error", "#ff8080"),
+            ("status_bar_strong", "#ffb86c"),
+        ]
+        .map(|(key, value)| (key.into(), value.into()))
+        .into(),
+        light_colors: Default::default(),
+        dark_colors: Default::default(),
+    }
+}
+
+fn unprobed(skin: Option<&Skin>) -> ThemeInputs<'_> {
+    ThemeInputs {
+        skin,
+        polarity: (Polarity::Dark, PolaritySource::Default),
+        ..input()
+    }
+}
+
+fn assert_inline_ink(result: &ThemeFileResolution, title: vt100::Color, text: vt100::Color) {
+    let parser = draw_resolved(result);
+    assert_eq!(foreground(&parser, "Shell"), title, "Shell");
+    for needle in ["Body prose", "printf", "&&", "hello world"] {
+        assert_eq!(foreground(&parser, needle), text, "{needle}");
+    }
+    let tool = &result.theme.tool;
+    assert!(tool.title.add_modifier.contains(Modifier::BOLD));
+    for style in [
+        tool.title,
+        tool.subject,
+        tool.shell_operator.unwrap_or(tool.subject),
+        tool.output,
+    ] {
+        assert_eq!(style.bg, None);
+    }
+}
+
+#[test]
+fn automatic_skin_and_theme_file_style_shell_and_prose_on_a_green_terminal() {
+    if color::run_with_terminal_colors(
+        "theme_file_surfaces::automatic_skin_and_theme_file_style_shell_and_prose_on_a_green_terminal",
+    ) {
+        return;
+    }
+    let skin = dracula_skin();
+    let background = Rgb(16, 16, 20);
+    let inputs = ThemeInputs {
+        skin: Some(&skin),
+        terminal: TerminalColors {
+            foreground: Some(Rgb(0, 255, 0)),
+            background: Some(background),
+        },
+        polarity: (
+            Polarity::Dark,
+            PolaritySource::TerminalBackground(background),
+        ),
+        ..input()
+    };
+    let dracula = theme_file::builtin("dracula").unwrap();
+    for (file, title) in [(None, 0xbd), (Some(&dracula), 0xc4)] {
+        let result = theme::resolve_with_theme_file(&inputs, file);
+        assert_inline_ink(
+            &result,
+            vt100::Color::Rgb(title, 0x93, 0xf9),
+            vt100::Color::Rgb(0xf8, 0xf8, 0xf2),
+        );
+        assert_eq!(
+            result.theme.tool.shell_operator,
+            Some(result.theme.tool.subject)
+        );
+    }
+}
+
+#[test]
+fn a_file_can_override_individual_skin_slots_roles_and_elements() {
+    let skin = dracula_skin();
+    let file = theme_file::parse(
+        r##"schema = 1
+        follow_hermes_skin = true
+        [palette]
+        primary = "#112233"
+        [roles.warning]
+        fg = "#445566"
+        [elements."list.warning"]
+        fg = "#667788"
+        [elements."dialog.text"]
+        bg = "#ffffff"
+        [elements."tool.subject"]
+        fg = "$palette.accent"
+        "##,
+    )
+    .unwrap();
+    let resolved = theme::resolve_with_theme_file(&unprobed(Some(&skin)), Some(&file));
+    let elements = &resolved.elements;
+    assert_eq!(elements["list.header"].fg, Some(Color::Rgb(17, 34, 51)));
+    assert_eq!(resolved.theme.tool.title.fg, elements["list.header"].fg);
+    assert_eq!(elements["dialog.warning"].fg, Some(Color::Rgb(68, 85, 102)));
+    assert_eq!(elements["list.warning"].fg, Some(Color::Rgb(102, 119, 136)));
+    let dialog = elements["dialog.text"];
+    assert_eq!(dialog.bg, Some(Color::Rgb(255, 255, 255)));
+    assert!(contrast_ratio(dialog.fg.and_then(rgb_of).unwrap(), Rgb(255, 255, 255)) >= 4.5);
+    assert_eq!(
+        resolved.theme.tool.subject.fg,
+        Some(Color::Rgb(255, 121, 198))
+    );
+    assert_eq!(
+        resolved.theme.tool.shell_operator,
+        Some(resolved.theme.tool.subject)
+    );
+    assert_eq!(resolved.report.unwrap().sources["list.row"]["fg"], "skin");
+}
+
+#[test]
+fn automatic_tonal_bases_bind_tools_even_without_a_skin() {
+    for polarity in [Polarity::Dark, Polarity::Light] {
+        let inputs = ThemeInputs {
+            polarity: (polarity, PolaritySource::Config),
+            ..input()
+        };
+        let result = theme::resolve_with_theme_file(&inputs, None);
+        let tool = &result.theme.tool;
+        assert_eq!(tool.title.fg, result.elements["tool.title"].fg);
+        for style in [tool.subject, tool.shell_operator.unwrap(), tool.output] {
+            assert_eq!(style.fg, result.elements["transcript.text"].fg);
+            assert_eq!(style.bg, None);
+        }
+    }
+}
+
+#[test]
+fn no_skin_and_no_theme_file_without_probe_preserves_base_terminal_native_palette() {
+    if color::run_with_terminal_colors(
+        "theme_file_surfaces::no_skin_and_no_theme_file_without_probe_preserves_base_terminal_native_palette",
+    ) {
+        return;
+    }
+    let result = theme::resolve_with_theme_file(&unprobed(None), None);
+    assert_eq!(result.elements["list.background"].bg, Some(Color::Reset));
+    assert_eq!(result.elements["list.header"].fg, Some(Color::Yellow));
+    assert_eq!(result.theme.tool, ToolTheme::default());
+    assert_inline_ink(&result, vt100::Color::Default, vt100::Color::Default);
+}
+
+#[test]
+fn hermes_skin_populates_all_twelve_palette_slots_and_overlay_tokens_without_osc11_probe() {
+    use ratatui::{buffer::Buffer, layout::Rect};
+    use surfaces::tokens;
+
+    let skin = dracula_skin();
+    let result = theme::resolve_with_theme_file(&unprobed(Some(&skin)), None);
+    let slots = [
+        ("background", "transcript.background", "status_bar_bg"),
+        ("surface", "list.background", "completion_menu_bg"),
+        ("foreground", "list.row", "banner_text"),
+        ("muted", "list.muted", "banner_dim"),
+        ("disabled", "list.disabled", "status_bar_dim"),
+        ("border", "list.divider", "input_rule"),
+        ("primary", "list.header", "banner_title"),
+        ("accent", "list.running", "ui_accent"),
+        ("success", "list.success", "ui_ok"),
+        ("warning", "list.warning", "ui_warn"),
+        ("error", "list.error", "ui_error"),
+        ("attention", "list.attention", "status_bar_strong"),
+    ];
+    assert_eq!(slots.map(|(slot, ..)| slot), theme_file::PALETTE_SLOTS);
+    for (slot, token, key) in slots {
+        let style = result.elements[token];
+        let actual = if matches!(slot, "background" | "surface") {
+            style.bg
+        } else {
+            style.fg
+        };
+        assert_eq!(
+            actual.and_then(rgb_of),
+            parse_color(&skin.colors[key]),
+            "{slot}"
+        );
+    }
+    let views = &result.theme.views;
+    let mut buffer = Buffer::empty(Rect::new(0, 0, 2, 1));
+    buffer[(0, 0)].set_style(views.style(tokens::LIST_HEADER, Style::default()));
+    views.finish(buffer.area, &mut buffer, tokens::LIST_BACKGROUND, true);
+    assert_eq!(buffer[(0, 0)].fg, Color::Rgb(0xbd, 0x93, 0xf9));
+    assert_eq!(buffer[(1, 0)].fg, Color::Rgb(0xf8, 0xf8, 0xf2));
+    assert_eq!(buffer[(1, 0)].bg, Color::Rgb(0x34, 0x37, 0x46));
+}
+
+#[test]
+fn contrast_floor_holds_across_skin_derived_overlay_surfaces() {
+    let mut light = dracula_skin();
+    light
+        .colors
+        .insert("status_bar_bg".into(), "#fafafa".into());
+    light
+        .colors
+        .insert("completion_menu_bg".into(), "#eeeeee".into());
+    light
+        .light_colors
+        .insert("banner_text".into(), "#161616".into());
+    let resolved = theme::resolve_with_theme_file(&unprobed(Some(&light)), None);
+    assert_eq!(
+        resolved.elements["list.row"].fg,
+        Some(Color::Rgb(22, 22, 22))
+    );
+    let mut faint = dracula_skin();
+    faint.colors.insert("ui_accent".into(), "#303030".into());
+    faint.colors.insert("banner_dim".into(), "#343746".into());
+    faint.colors.insert("ui_surface".into(), "#888888".into());
+    for skin in [dracula_skin(), light, faint] {
+        for depth in [ColorDepth::TrueColor, ColorDepth::Ansi256] {
+            let mut inputs = unprobed(Some(&skin));
+            inputs.depth.0 = depth;
+            let result = theme::resolve_with_theme_file(&inputs, None);
+            assert_eq!(result.elements.len(), theme_file::catalogue().len());
+            for entry in theme_file::catalogue() {
+                let style = result.elements[entry.token];
+                assert!(
+                    matches!(
+                        (depth, style.fg),
+                        (ColorDepth::TrueColor, Some(Color::Rgb(..)))
+                            | (ColorDepth::Ansi256, Some(Color::Indexed(16..=255)))
+                    ),
+                    "{} {style:?}",
+                    entry.token
+                );
+                // These two tokens only supply an optional fill for the actual diff text.
+                if matches!(entry.token, "diff.added.line" | "diff.removed.line") {
+                    continue;
+                }
+                let ink = style.fg.and_then(rgb_of).unwrap();
+                let fill = style.bg.and_then(rgb_of).unwrap();
+                let floor = if entry.role == "border" { 3.0 } else { 4.5 };
+                let ratio = contrast_ratio(ink, fill);
+                assert!(ratio >= floor, "{} {style:?} {ratio:.2}:1", entry.token);
+            }
+        }
+    }
+}
+
+#[test]
+fn missing_skin_surfaces_use_text_luminance_unless_polarity_is_known() {
+    let mut skin = dracula_skin();
+    skin.colors.clear();
+    skin.colors.insert("banner_text".into(), "#161616".into());
+    skin.colors
+        .insert("completion_menu_bg".into(), "invalid".into());
+    let mut inputs = unprobed(Some(&skin));
+    let light = theme::resolve_with_theme_file(&inputs, None);
+    assert_eq!(light.theme.report.ignored, ["completion_menu_bg"]);
+    assert_eq!(
+        light.elements["list.background"].bg,
+        Some(Color::Rgb(240, 240, 240))
+    );
+    inputs.polarity = (Polarity::Dark, PolaritySource::Config);
+    let dark = theme::resolve_with_theme_file(&inputs, None);
+    assert_eq!(
+        dark.elements["list.background"].bg,
+        Some(Color::Rgb(32, 32, 36))
+    );
+    assert_ne!(light.elements["list.row"].fg, dark.elements["list.row"].fg);
+}
+
+#[test]
+fn skin_exclusions_preserve_native_colours_and_reverse_selection() {
+    let skin = dracula_skin();
+    for (depth, reason) in [
+        (ColorDepth::Ansi16, NotAppliedReason::SixteenColours),
+        (ColorDepth::None, NotAppliedReason::ColoursOff),
+        (ColorDepth::TrueColor, NotAppliedReason::FollowOff),
+    ] {
+        let mut inputs = unprobed(Some(&skin));
+        inputs.depth.0 = depth;
+        inputs.follow_hermes_skin = reason != NotAppliedReason::FollowOff;
+        let resolved = theme::resolve_with_theme_file(&inputs, None);
+        assert_eq!(resolved.theme.report.not_applied, Some(reason));
+        inputs.skin = None;
+        let native = theme::resolve_with_theme_file(&inputs, None);
+        assert_eq!(resolved.elements, native.elements);
+        assert_eq!(resolved.theme.tool, native.theme.tool);
+        if depth != ColorDepth::TrueColor {
+            for token in ["list.selected", "dialog.button.focused"] {
+                assert!(
+                    resolved.elements[token]
+                        .add_modifier
+                        .contains(Modifier::REVERSED)
+                );
+            }
+        }
+    }
 }
 
 #[test]

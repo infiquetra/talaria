@@ -10,6 +10,7 @@ use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use serde_json::{Map, Value};
+use talaria_core::diff::{DiffModel, DiffStats, RowKind};
 use talaria_core::session::tool_view::{ExploredView, read_runs, tool_receipt};
 use talaria_core::session::{
     AskedQuestion, Cell, CellId, OutcomeView, ToolCell, ToolStatus, ToolView, shorten_middle,
@@ -56,6 +57,8 @@ pub struct ToolTheme {
     pub error: Style,
     /// Approval provenance note on a tool receipt.
     pub provenance: Style,
+    /// Code and line numbers in a newly written file.
+    pub code: crate::theme::surfaces::CodeStyles,
     /// An added diff row.
     pub diff_added: Style,
     /// A removed diff row.
@@ -104,6 +107,8 @@ const GLYPH: &str = "\u{23fa}";
 const DIFF_INDENT: u16 = 4;
 /// Most screen rows of diff in the compact form.
 const COMPACT_DIFF_ROWS: usize = 40;
+/// Screen rows available for a newly written file, excluding the receipt and hint.
+const COMPACT_WRITE_ROWS: usize = 12;
 /// First row of a body, and the columns every body row's prefix takes.
 const BODY_FIRST: &str = "  \u{23bf}  ";
 const BODY_REST: &str = "     ";
@@ -303,6 +308,8 @@ fn fixed(text: &str, style: Style, width: usize) -> Line<'static> {
 /// Everything one render shares.
 struct Ctx<'a> {
     theme: &'a ToolTheme,
+    stats: Option<DiffStats>,
+    write: Option<WritePreview<'a>>,
     shell_operator: Option<Style>,
     width: usize,
     hint: Option<String>,
@@ -533,9 +540,9 @@ fn is_shell(cell: &ToolCell) -> bool {
     matches!(cell.name.as_str(), "terminal" | "execute_code")
 }
 
-fn stat_text(view: &ToolView) -> Option<String> {
+fn stat_text(view: &ToolView, stats: Option<DiffStats>) -> Option<String> {
     let diff = view.diff.as_ref()?;
-    let stats = diff.stats();
+    let stats = stats?;
     let counts = if stats.files > 1 {
         format!("{} files +{} -{}", stats.files, stats.added, stats.removed)
     } else {
@@ -561,7 +568,7 @@ fn header<'a>(
         Some(max) => clip(&clean(text), max),
         None => clean(text),
     };
-    let stat = stat_text(view);
+    let stat = stat_text(view, ctx.stats);
     let path = matches!(view.title.as_str(), "Read" | "Write" | "Edit");
     let duration = view.duration.as_deref().map(limit);
     let (glyph, mark, label, stat, tail, dim) = match &view.outcome {
@@ -816,6 +823,225 @@ fn push_provenance(out: &mut Vec<Line<'static>>, provenance: &str, ctx: &Ctx<'_>
     }
 }
 
+struct WritePreview<'a> {
+    path: &'a str,
+    lines: Vec<(usize, &'a str)>,
+    total: usize,
+    includes_content: bool,
+}
+
+impl<'a> WritePreview<'a> {
+    fn new(
+        cell: &'a ToolCell,
+        model: &'a DiffModel,
+        stats: DiffStats,
+        detail: Detail,
+    ) -> Option<Self> {
+        let [file] = model.files.as_slice() else {
+            return None;
+        };
+        if cell.name != "write_file" || stats.added == 0 || stats.removed != 0 {
+            return None;
+        }
+        // Reuse the receipt count to avoid a second scan of a generated file. Any
+        // extra rows must be metadata (such as a missing final newline), never context.
+        let rows = file.hunks.iter().flat_map(|hunk| &hunk.rows);
+        let count: usize = file.hunks.iter().map(|hunk| hunk.rows.len()).sum();
+        if count != stats.added && rows.clone().any(|row| row.kind == RowKind::Context) {
+            return None;
+        }
+        // A gateway cut can hide a replacement after a long run of additions.
+        if model.is_partial()
+            && file.hunks.iter().any(|hunk| {
+                hunk.old_start.is_none()
+                    || !hunk
+                        .header
+                        .split_whitespace()
+                        .nth(1)
+                        .is_some_and(|old| old.ends_with(",0"))
+            })
+        {
+            return None;
+        }
+        let path = cell
+            .args
+            .as_ref()
+            .and_then(|args| args.get("path")?.as_str())
+            .or_else(|| file.display_path())
+            .or(cell.context.as_deref())
+            .unwrap_or_default();
+        let limit = if detail == Detail::Compact {
+            COMPACT_WRITE_ROWS
+        } else {
+            stats.added
+        };
+        let mut lines: Vec<_> = rows
+            .filter(|row| row.kind == RowKind::Added)
+            .take(limit)
+            .enumerate()
+            .map(|(index, row)| {
+                (
+                    row.new_no.map_or(index + 1, |n| n as usize),
+                    row.text.as_str(),
+                )
+            })
+            .collect();
+
+        // Full detail already prints the arguments. Show the source once, extending
+        // a shortened gateway preview only if it matches the start of the write.
+        let mut includes_content = false;
+        if detail == Detail::Full
+            && cell.status == ToolStatus::Succeeded
+            && file.hunks.len() == 1
+            && file.hunks[0].new_start == Some(1)
+            && let Some(source) = cell
+                .args
+                .as_ref()
+                .and_then(|args| args.get("content")?.as_str())
+        {
+            let mut supplied = source.lines();
+            if lines.iter().all(|&(_, text)| supplied.next() == Some(text))
+                && (model.is_partial() || supplied.clone().next().is_none())
+            {
+                includes_content = true;
+                lines.extend(
+                    supplied
+                        .enumerate()
+                        .map(|(i, text)| (stats.added + i + 1, text)),
+                );
+            }
+        }
+        let total = stats.added.max(lines.len());
+        Some(Self {
+            path,
+            lines,
+            total,
+            includes_content,
+        })
+    }
+
+    fn draw(&self, out: &mut Vec<Line<'static>>, ctx: &Ctx<'_>, compact: bool) {
+        let code = &ctx.theme.code;
+        let mut highlight = crate::markdown::highlight::file_highlighter(self.path, code);
+        let mut left = if compact {
+            COMPACT_WRITE_ROWS
+        } else {
+            usize::MAX
+        };
+        let digits = self
+            .lines
+            .iter()
+            .map(|&(n, _)| n)
+            .max()
+            .unwrap_or(1)
+            .to_string()
+            .len();
+        let gutter = (usize::from(DIFF_INDENT) + digits + 1).min(ctx.width.saturating_sub(1));
+        let columns = ctx.width - gutter;
+        let mut shown = 0;
+        let mut clipped = false;
+        for &(number, source) in &self.lines {
+            if left == 0 {
+                break;
+            }
+            let raw = if compact {
+                preview_prefix(source, columns * left)
+            } else {
+                source
+            };
+            clipped = raw.len() < source.len();
+            let text = sanitize(raw);
+            let wrapped = crate::composer::wrap::wrap(&text, columns);
+            let visible = &wrapped[..left.min(wrapped.len())];
+            clipped |= visible.len() < wrapped.len();
+            let end = visible.last().map_or(0, |piece| piece.end);
+            let styled = highlight(&text[..end]);
+            for (index, piece) in visible.iter().enumerate() {
+                let prefix = if index == 0 && gutter > digits {
+                    format!("{number:>width$} ", width = gutter - 1)
+                } else {
+                    spaces(gutter)
+                };
+                let mut spans = vec![Span::styled(prefix, code.line_number)];
+                let mut start = piece.start;
+                let mut end = piece.end;
+                if index > 0 {
+                    start = end - text[start..end].trim_start_matches(' ').len();
+                }
+                if index + 1 < wrapped.len() {
+                    end = start + text[start..end].trim_end_matches(' ').len();
+                }
+                if start == end && index > 0 {
+                    continue;
+                }
+                if (columns == 1 && text_width(&text[start..end]) > columns)
+                    || (clipped && raw.is_empty())
+                {
+                    spans.push(Span::styled("…", code.text));
+                } else {
+                    append_code_spans(&mut spans, &styled, start..end);
+                }
+                out.push(Line::from(spans));
+                left -= 1;
+            }
+            shown += 1;
+            if clipped {
+                break;
+            }
+        }
+        let hidden = self.total - shown;
+        if hidden > 0 || clipped {
+            let more = match hidden {
+                0 => "more of this line".to_string(),
+                1 => "+1 more line".to_string(),
+                n => format!("+{n} more lines"),
+            };
+            let text = format!("    … {more}{}", ctx.hint_suffix());
+            out.push(fixed(&text, ctx.theme.meta, ctx.width));
+        }
+    }
+}
+
+/// Keep one extra cluster for wrap lookahead. Bound the byte scan too, since a
+/// single cluster can contain arbitrarily many combining marks. Drop the last
+/// cluster of a byte-limited slice in case it continues past the cutoff.
+fn preview_prefix(source: &str, columns: usize) -> &str {
+    let bytes = (columns + 1) * 32;
+    let bounded = if source.len() > bytes {
+        let prefix = &source[..source.floor_char_boundary(bytes)];
+        let end = prefix
+            .grapheme_indices(true)
+            .next_back()
+            .map_or(0, |(i, _)| i);
+        &prefix[..end]
+    } else {
+        source
+    };
+    bounded
+        .grapheme_indices(true)
+        .nth(columns + 1)
+        .map_or(bounded, |(end, _)| &bounded[..end])
+}
+
+/// Wrap the whole source line first so syntax boundaries never split a word.
+fn append_code_spans(out: &mut Vec<Span<'static>>, line: &Line<'_>, range: std::ops::Range<usize>) {
+    let mut offset = 0;
+    for span in &line.spans {
+        if offset >= range.end {
+            break;
+        }
+        let start = range.start.saturating_sub(offset);
+        let end = (range.end - offset).min(span.content.len());
+        if start < end {
+            out.push(Span::styled(
+                span.content[start..end].to_owned(),
+                span.style,
+            ));
+        }
+        offset += span.content.len();
+    }
+}
+
 fn push_diff(
     out: &mut Vec<Line<'static>>,
     view: &ToolView,
@@ -824,24 +1050,28 @@ fn push_diff(
     compact: bool,
 ) {
     let Some(model) = &view.diff else { return };
-    let (rows, hidden) = diff_lines(
-        model,
-        &DiffRenderOptions {
-            width: options.width,
-            indent: DIFF_INDENT,
-            max_rows: compact.then_some(COMPACT_DIFF_ROWS),
-            theme: options.theme.clone(),
-            color: options.color,
-        },
-    );
-    out.extend(rows);
-    if hidden > 0 {
-        let text = format!(
-            "{}\u{2026} +{hidden} more diff lines{}",
-            spaces(usize::from(DIFF_INDENT)),
-            ctx.hint_suffix()
+    if let Some(write) = &ctx.write {
+        write.draw(out, ctx, compact);
+    } else {
+        let (rows, hidden) = diff_lines(
+            model,
+            &DiffRenderOptions {
+                width: options.width,
+                indent: DIFF_INDENT,
+                max_rows: compact.then_some(COMPACT_DIFF_ROWS),
+                theme: options.theme.clone(),
+                color: options.color,
+            },
         );
-        out.push(fixed(&text, ctx.theme.meta, ctx.width));
+        out.extend(rows);
+        if hidden > 0 {
+            let text = format!(
+                "{}\u{2026} +{hidden} more diff lines{}",
+                spaces(usize::from(DIFF_INDENT)),
+                ctx.hint_suffix()
+            );
+            out.push(fixed(&text, ctx.theme.meta, ctx.width));
+        }
     }
     for note in &model.notes {
         let text = format!("{}{}", spaces(usize::from(DIFF_INDENT)), clean(note));
@@ -1073,7 +1303,25 @@ fn full_lines(
             out.push(sanitize_line(Line::from(spans)));
         }
     }
-    if let Some(args) = &cell.args
+    let remaining;
+    let args = if ctx
+        .write
+        .as_ref()
+        .is_some_and(|write| write.includes_content)
+        && let Some(fields) = cell.args.as_ref().and_then(Value::as_object)
+    {
+        remaining = Value::Object(
+            fields
+                .iter()
+                .filter(|(key, _)| *key != "content")
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect(),
+        );
+        Some(&remaining)
+    } else {
+        cell.args.as_ref()
+    };
+    if let Some(args) = args
         && !args.as_object().is_some_and(Map::is_empty)
     {
         out.push(fixed("  Arguments", theme.meta, ctx.width));
@@ -1140,8 +1388,14 @@ fn tool_lines_with_layout(
         Detail::Compact => tool_receipt(cell, home),
         Detail::Full => tool_view(cell),
     };
+    let stats = view.diff.as_ref().map(DiffModel::stats);
     let ctx = Ctx {
         theme: &options.theme,
+        stats,
+        write: view
+            .diff
+            .as_ref()
+            .and_then(|model| WritePreview::new(cell, model, stats?, options.detail)),
         shell_operator: if cell.name == "terminal" {
             options.theme.shell_operator
         } else {
