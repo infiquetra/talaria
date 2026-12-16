@@ -33,11 +33,7 @@ async fn replay_reuses_every_finished_review_agent() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn replay_reuses_every_finished_hivecode_agent() {
-    let source = BUILTINS
-        .iter()
-        .find(|b| b.name == "hivecode")
-        .unwrap()
-        .source;
+    let source = BUILTINS.iter().find(|b| b.name == "hyper").unwrap().source;
     let review = BUILTINS
         .iter()
         .find(|b| b.name == "review-branch")

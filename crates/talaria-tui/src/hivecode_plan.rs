@@ -89,7 +89,7 @@ pub fn draw(
         put(
             area,
             0,
-            "Resize to review the Hivecode plan",
+            "Resize to review the Hyper plan",
             theme.warning,
             buf,
         );
@@ -101,7 +101,7 @@ pub fn draw(
                 put(
                     body,
                     0,
-                    "Hivecode plan · Choose how to review",
+                    "Hyper plan · Choose how to review",
                     theme.normal,
                     buf,
                 );
@@ -186,7 +186,7 @@ fn draw_editor(
 ) -> Option<(u16, u16)> {
     let editor = view.editor;
     let plan = editor.plan();
-    let title = format!("Hivecode planner · {}", plan.name);
+    let title = format!("Hyper planner · {}", plan.name);
     put(area, 0, &title, theme.normal, buf);
 
     if let Some(confirmation) = editor.confirmation() {
@@ -439,6 +439,7 @@ mod tests {
                 .map(|x| buffer.cell((x, y)).unwrap().symbol())
                 .collect::<String>()
         };
+        assert!(row(0).contains("Hyper plan"));
         assert!(row(3).contains("> Auto-plan in chat"));
         assert!(row(4).contains("Open populated planner"));
         assert!(row(7).contains("C Chat  P Planner"));

@@ -160,7 +160,7 @@ fn homebrew_uses_the_reference_purples_in_inline_and_workspace_cells() {
             assert_ne!(support::at_text(buffer, text).fg, text_purple, "{text}");
         }
         assert_eq!(
-            support::at_text(buffer, "hivecode").fg,
+            support::at_text(buffer, "hyper").fg,
             Color::Rgb(125, 211, 252)
         );
     }

@@ -220,7 +220,7 @@ fn building_block_names_the_step_script_and_time_in_plain_words() {
     assert_eq!(
         drawn(&block, 80),
         [
-            "⚙ Hivecode · building a workflow · 1m 05s",
+            "⚙ Hyper · building a workflow · 1m 05s",
             "  Step 2 of 5: writing the workflow script · fix-parser.workflow",
         ]
     );
@@ -229,7 +229,7 @@ fn building_block_names_the_step_script_and_time_in_plain_words() {
     assert_eq!(
         drawn(&block, 80),
         [
-            "⚙ Hivecode · building a workflow · 4s",
+            "⚙ Hyper · building a workflow · 4s",
             "  Step 1 of 5: planning the workflow",
         ]
     );
@@ -245,7 +245,7 @@ fn building_block_fits_sixty_columns_and_narrower() {
     let block = AuthoringDock::new(&view, 2, Style::new(), Style::new());
     let rows = drawn(&block, 60);
     assert_eq!(rows.len(), 2, "{rows:?}");
-    assert_eq!(rows[0], "⚙ Hivecode · building a workflow · 1m 05s");
+    assert_eq!(rows[0], "⚙ Hyper · building a workflow · 1m 05s");
     assert!(
         rows[1].starts_with("  Step 4 of 5: waiting for your approval · a-rather"),
         "{rows:?}"
@@ -266,7 +266,7 @@ fn building_block_fits_sixty_columns_and_narrower() {
 fn building_block_is_one_row_on_a_short_screen() {
     let view = authoring(AuthoringStage::Checking, Some("fix-parser.workflow"), 9_000);
     let block = AuthoringDock::new(&view, 1, Style::new(), Style::new());
-    assert_eq!(drawn(&block, 60), ["⚙ Hivecode · checking the script · 9s"]);
+    assert_eq!(drawn(&block, 60), ["⚙ Hyper · checking the script · 9s"]);
 }
 
 #[test]
@@ -295,8 +295,8 @@ fn empty_picker_says_how_runs_start_and_lists_keys() {
     let screen = rows.join("\n");
     for phrase in [
         "no runs yet — talaria workflow run starts one",
-        "Turn Hivecode on with /hivecode on.",
-        "With Hivecode on, a plain prompt goes to the talaria-workflows skill,",
+        "Turn Hyper on with /hyper on.",
+        "With Hyper on, a plain prompt goes to the talaria-workflows skill,",
         "and the agent proposes a workflow and asks before starting it.",
         "esc close",
     ] {

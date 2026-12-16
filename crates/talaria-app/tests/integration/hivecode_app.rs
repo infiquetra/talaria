@@ -63,7 +63,7 @@ fn on_checks_a_fresh_catalogue() {
     assert!(
         actions
             .iter()
-            .any(|a| matches!(a,Action::Notice(v) if v.contains("Hivecode on")))
+            .any(|a| matches!(a,Action::Notice(v) if v.contains("Hyper on")))
     );
     for value in [
         json!({"skills":{}}),
@@ -317,7 +317,7 @@ fn slash_shell_and_keyword_paths() {
     }
     assert!(service.intercept_submit(&id, "!ls").is_none());
     let off = HivecodeService::new(false);
-    let actions = off.intercept_submit(&id, "please hivecode this").unwrap();
+    let actions = off.intercept_submit(&id, "please hyper this").unwrap();
     assert!(
         actions
             .iter()
@@ -596,7 +596,7 @@ fn routed_prompt_prints_no_interim_line() {
         "{actions:?}"
     );
     let off = HivecodeService::new(false);
-    let keyword = off.intercept_submit(&id, "please hivecode this").unwrap();
+    let keyword = off.intercept_submit(&id, "please hyper this").unwrap();
     assert!(
         matches!(&keyword[..], [Action::RunCommand { .. }]),
         "{keyword:?}"
@@ -709,7 +709,7 @@ fn keyword_prompt_always_loads_the_whole_skill() {
     let id = session();
     let mut off = HivecodeService::new(false);
     off.skill_sent(&id, epoch("stored", 0));
-    let actions = off.intercept_submit(&id, "please hivecode this").unwrap();
+    let actions = off.intercept_submit(&id, "please hyper this").unwrap();
     assert!(
         actions
             .iter()
@@ -1107,7 +1107,7 @@ fn run_started_by_hand_inside_the_hour_is_announced_and_tracked() {
 #[test]
 fn hivecode_guide_says_a_run_started_elsewhere_can_be_announced() {
     let path =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/workflows/hivecode.md");
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/workflows/hyper.md");
     let guide = std::fs::read_to_string(path).unwrap();
     let guide = guide.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(
@@ -1127,7 +1127,7 @@ fn hivecode_guide_says_a_run_started_elsewhere_can_be_announced() {
 #[test]
 fn hivecode_guide_quotes_the_notices_as_printed() {
     let path =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/workflows/hivecode.md");
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/workflows/hyper.md");
     let guide = std::fs::read_to_string(path).unwrap();
     let guide = guide.split_whitespace().collect::<Vec<_>>().join(" ");
     let changes = [
@@ -1143,8 +1143,8 @@ fn hivecode_guide_quotes_the_notices_as_printed() {
         notice::skill_changed("<name>", &changes),
         notice::skill_differs("<name>"),
         notice::offer("<name>"),
-        "/hivecode reinstall".to_owned(),
-        "No workflow started. Hivecode is still on.".to_owned(),
+        "/hyper reinstall".to_owned(),
+        "No workflow started. Hyper is still on.".to_owned(),
         "Step 1 of 5: planning the workflow · the agent is writing project files".to_owned(),
         "stopped by its budget (5 agents).".to_owned(),
         "differs from the one last sent in the conversation".to_owned(),
@@ -1422,7 +1422,7 @@ fn setup_read_compares_the_installed_skill_with_its_install_record() {
         [
             "attempts",
             "fix-failing-tests",
-            "hivecode",
+            "hyper",
             "research",
             "review-branch"
         ]
@@ -1597,6 +1597,9 @@ fn two_windows_saving_to_one_mode_file_keep_each_others_settings() {
 fn the_reinstall_also_installs_the_missing_builtin_workflows_and_keeps_edited_ones() {
     use talaria_app::hivecode_files::{install_missing_builtins, read_setup};
     let (_temp, hermes, talaria) = installed_skill();
+    std::fs::create_dir_all(talaria.join("workflows")).unwrap();
+    let old = talaria.join("workflows/hivecode.js");
+    std::fs::write(&old, "// local edits").unwrap();
     assert_eq!(
         read_setup("default", &hermes, &talaria)
             .missing_builtins
@@ -1604,13 +1607,15 @@ fn the_reinstall_also_installs_the_missing_builtin_workflows_and_keeps_edited_on
         5
     );
     let mut created = install_missing_builtins(&talaria).unwrap().created;
+    assert_eq!(std::fs::read_to_string(old).unwrap(), "// local edits");
+    assert!(talaria.join("workflows/hyper.js").is_file());
     created.sort();
     assert_eq!(
         created,
         [
             "attempts",
             "fix-failing-tests",
-            "hivecode",
+            "hyper",
             "research",
             "review-branch"
         ]
@@ -1631,8 +1636,8 @@ fn the_reinstall_also_installs_the_missing_builtin_workflows_and_keeps_edited_on
     );
     assert_eq!(std::fs::read_to_string(edited).unwrap(), "// mine\n");
     assert_eq!(
-        notice::builtins_installed(&["research".to_owned(), "hivecode".to_owned()]),
-        "Installed built-in workflows: research, hivecode."
+        notice::builtins_installed(&["research".to_owned(), "hyper".to_owned()]),
+        "Installed built-in workflows: research, hyper."
     );
     assert!(
         notice::builtins_failed("disk full").ends_with("Try: talaria workflow builtins install")
@@ -1648,7 +1653,7 @@ fn an_unreadable_builtin_is_named_and_the_rest_still_install() {
     let workflows = talaria.join("workflows");
     std::fs::create_dir_all(&workflows).unwrap();
     // One built-in already exists but cannot be read.
-    let blocked = workflows.join("hivecode.js");
+    let blocked = workflows.join("hyper.js");
     std::fs::write(&blocked, "// kept\n").unwrap();
     std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o000)).unwrap();
     if std::fs::read(&blocked).is_ok() {
@@ -1663,7 +1668,7 @@ fn an_unreadable_builtin_is_named_and_the_rest_still_install() {
         ["attempts", "fix-failing-tests", "research", "review-branch"]
     );
     assert_eq!(done.unreadable.len(), 1, "{done:?}");
-    assert_eq!(done.unreadable[0].0, "hivecode");
+    assert_eq!(done.unreadable[0].0, "hyper");
     assert!(
         done.unreadable[0].1.starts_with("could not be read: "),
         "{done:?}"
@@ -1673,7 +1678,7 @@ fn an_unreadable_builtin_is_named_and_the_rest_still_install() {
     assert!(text.starts_with("Installed built-in workflows: "), "{text}");
     assert!(
         text.contains(
-            "Left as they are, because they could not be read: hivecode (could not be read: "
+            "Left as they are, because they could not be read: hyper (could not be read: "
         ),
         "{text}"
     );

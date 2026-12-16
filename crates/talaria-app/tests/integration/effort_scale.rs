@@ -278,13 +278,13 @@ fn tab_then_enter_asks_for_hivecode_on_as_the_typed_command_does() {
         &[ScaleKey::Lower, ScaleKey::ToggleHivecode, ScaleKey::Apply],
     );
     let mut typed = opened();
-    let expected = submit(&mut typed, "/hivecode on");
+    let expected = submit(&mut typed, "/hyper on");
     assert_eq!(hivecode_work(&expected), 1);
     assert_eq!(hivecode_work(&effects), 1, "the skill check runs");
     assert_eq!(
         mutations(&effects)[0].payload.get("effort"),
         Some(&json!("medium")),
-        "effort and Hivecode apply together"
+        "effort and Hyper apply together"
     );
 }
 

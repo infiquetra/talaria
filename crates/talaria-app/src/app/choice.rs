@@ -8,7 +8,7 @@
 //!
 //! Bare `/effort` opens the same slot with a scale instead of a list
 //! (`talaria_core::models::EffortScale`). It writes nothing while it moves; Enter runs the typed
-//! `/effort` and `/hivecode` commands for what was staged.
+//! `/effort` and `/hyper` commands for what was staged.
 
 use std::time::Duration;
 
@@ -250,7 +250,7 @@ pub(super) fn refresh_effort(state: &mut AppState) {
 }
 
 /// One key for the open `/effort` scale. Enter runs the typed commands for what was staged:
-/// `/effort <level> [--default]`, then `/hivecode on|off`.
+/// `/effort <level> [--default]`, then `/hyper on|off`.
 pub(super) fn scale_key(state: &mut AppState, key: ScaleKey) -> Vec<AppEffect> {
     let Some(Selector {
         kind: Kind::Effort {
@@ -292,12 +292,7 @@ pub(super) fn scale_key(state: &mut AppState, key: ScaleKey) -> Vec<AppEffect> {
     }
     if let Some(on) = hivecode {
         let argument = if on { "on" } else { "off" };
-        typed(
-            state,
-            LocalAction::Hivecode,
-            "hivecode",
-            argument.to_owned(),
-        );
+        typed(state, LocalAction::Hivecode, "hyper", argument.to_owned());
     }
     effects
 }

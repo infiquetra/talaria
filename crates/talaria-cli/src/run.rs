@@ -818,7 +818,7 @@ fn choice_hands_to_composer(keymap: &KeyMap, key: Key) -> bool {
 }
 
 /// The open `/effort` scale's key: the `/model` picker's effort keys move it and its scope key
-/// stages saving for new sessions, so a rebinding applies to both. Tab stages Hivecode,
+/// stages saving for new sessions, so a rebinding applies to both. Tab stages Hyper,
 /// Home and End jump to the ends, Enter applies and Esc cancels.
 fn scale_key(keymap: &KeyMap, key: Key) -> Option<talaria_core::models::ScaleKey> {
     use talaria_core::models::ScaleKey;
@@ -7145,7 +7145,7 @@ impl<W: io::Write> Screen for TuiScreen<W> {
             .state
             .is_some_and(|state| state.cells().iter().all(Cell::is_advisory_notice));
         let conversation = if view.hivecode {
-            "Hivecode workflow"
+            "Hyper workflow"
         } else {
             view.title
                 .map(str::trim)
@@ -10085,7 +10085,7 @@ mod tests {
             (KeyCode::Right, KeyModifiers::NONE, ScaleKey::Higher),
             (KeyCode::Home, KeyModifiers::NONE, ScaleKey::Lowest),
             (KeyCode::End, KeyModifiers::NONE, ScaleKey::Highest),
-            // Tab stages Hivecode here; it does not accept a completion.
+            // Tab stages Hyper here; it does not accept a completion.
             (KeyCode::Tab, KeyModifiers::NONE, ScaleKey::ToggleHivecode),
             (
                 KeyCode::Char('g'),

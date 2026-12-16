@@ -341,8 +341,8 @@ impl WorkflowView {
         if let Some(message) = picker.empty_message() {
             let lines = [
                 message,
-                "Turn Hivecode on with /hivecode on.",
-                "With Hivecode on, a plain prompt goes to the talaria-workflows skill,",
+                "Turn Hyper on with /hyper on.",
+                "With Hyper on, a plain prompt goes to the talaria-workflows skill,",
                 "and the agent proposes a workflow and asks before starting it.",
             ];
             for (y, text) in (inner.y..inner.bottom()).zip(lines) {

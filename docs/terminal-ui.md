@@ -65,7 +65,7 @@ presets across `full` (6–7 rows at 22×64 or larger), `compact` (2–3 rows at
 20–63 columns), and `off` (hidden below 16×20 or via `[ui] startup_header = "off"`). Once
 you send a message, speaker labels line up beside the conversation. Split windows
 put the speaker above the text. Very narrow windows use a compact marker. The composer names the current
-conversation in the top edge of the input box, or shows **Hivecode workflow** when a prompt will start workflow authoring.
+conversation in the top edge of the input box, or shows **Hyper workflow** when a prompt will start workflow authoring.
 The bottom edge shows the configured send, newline and transcript keys that fit.
 During a turn it shows **Enter queue**, **Alt+K steer** and **Ctrl+Enter send now**
 with your current bindings. Enter queues the draft for the next turn. Alt+K gives
@@ -216,7 +216,7 @@ composer for editing. Choosing the first prompt starts a new session.
 
 The footer names the parent to pick with `/resume` and the current shortcut
 for the full transcript (Ctrl+O by default). The workspace keeps the full
-copied history. Hivecode stays on in the child if it was on in the parent.
+copied history. Hyper stays on in the child if it was on in the parent.
 If the operation fails, the waiting line disappears and Talaria says why.
 
 While a workflow run of the open session is running, its dock line above the composer shows
@@ -534,9 +534,9 @@ bold, underlined name. The description beneath the scale explains what that leve
 
 Left and Right (`effort_down`, `effort_up`) preview a level. Home and End jump to the ends.
 The heading shows both the preview and the session's current level when they differ.
-Tab stages a Hivecode change. Ctrl+G (`model_scope`) also saves the level for new sessions on
+Tab stages a Hyper change. Ctrl+G (`model_scope`) also saves the level for new sessions on
 the named profile. Each setting shows its shortcut and its staged value. Enter applies the
-changes through `/effort <level>` (with `--default` when saving) and then `/hivecode on` or
+changes through `/effort <level>` (with `--default` when saving) and then `/hyper on` or
 `off`. Enter with nothing changed closes the selector quietly. Esc, a paste, a typed `/`, a
 session switch or a question that needs the keys discards the preview. You can also type
 `/effort <level>` directly.

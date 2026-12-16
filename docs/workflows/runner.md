@@ -7,10 +7,10 @@ Closing a viewer leaves the runner and its agents working.
 In the terminal, `/workflows` opens the same discovery rows used by `workflow list`.
 Use the arrow keys and Enter to open a run. Escape closes only the viewer; reopening
 the picker refreshes discovery. With no runs it shows
-`no runs yet — talaria workflow run starts one`, then says that with Hivecode on a plain
+`no runs yet — talaria workflow run starts one`, then says that with Hyper on a plain
 prompt goes to the talaria-workflows skill, and the agent proposes a workflow and asks before
 starting it. Alt+W (`workflow_view`) opens, from the composer, the latest run that this
-Talaria window saw start after a Hivecode-routed prompt in the foreground session, and the
+Talaria window saw start after a Hyper-routed prompt in the foreground session, and the
 run list otherwise.
 
 Enter on an agent in the run view opens that agent's session in the window. The line above the
@@ -128,7 +128,7 @@ the same recorder implementation. The resulting log keeps one header and increas
 
 ## Resume and parked calls
 
-To revise part of a Hivecode plan, edit and save the plan in the planner. Check the
+To revise part of a Hyper plan, edit and save the plan in the planner. Check the
 revised file, review the assignments and approve its new revision. Supply the selected
 assignment ID and the prior run ID when you start the revised plan. For example, to
 run `review` and all assignments that depend on it:

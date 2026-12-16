@@ -374,7 +374,7 @@ impl KeySheet {
             .map(|command| {
                 SheetRow::command(
                     command.name,
-                    command.aliases,
+                    command.visible_aliases(),
                     command.args_hint,
                     command.summary,
                 )

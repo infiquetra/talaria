@@ -164,9 +164,9 @@ pub struct Cli {
         conflicts_with_all = ["worktree", "print", "bg", "name", "resume"],
     )]
     pub cwd: Option<String>,
-    /// Start interactive sessions with Hivecode on: plain prompts are handled as workflows.
-    // The flag's earlier name still works, unlisted, so an existing launcher keeps starting.
-    #[arg(long, global = true, alias = "ultracode")]
+    /// Start interactive sessions with Hyper on: plain prompts are handled as workflows.
+    // Existing launchers can still use either earlier spelling.
+    #[arg(long = "hyper", global = true, aliases = ["hivecode", "ultracode"])]
     pub hivecode: bool,
     /// Start a session in the background and return.
     #[arg(long)]
@@ -527,7 +527,7 @@ pub fn command_tree() -> clap::Command {
         // `talaria help` is a prompt, so no help command is listed.
         .disable_help_subcommand(true)
         .args_conflicts_with_subcommands(true)
-        // The launch options stay with the launch: no group takes `--hivecode`.
+        // The launch options stay with the launch: no group takes `--hyper`.
         .mut_arg("hivecode", |arg| arg.global(false));
     for group in &COMMAND_GROUPS {
         tree = tree.subcommand(group.command());

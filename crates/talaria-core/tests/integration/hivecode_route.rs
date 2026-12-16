@@ -27,26 +27,19 @@ fn route_table() {
             workflow("fix the parser", false),
         ),
         ("fix the parser", false, plain.clone()),
+        ("hyper: fix it", false, workflow("hyper: fix it", true)),
+        ("please HYPER.", false, workflow("please HYPER.", true)),
+        ("hyperlink", false, plain.clone()),
+        ("hivecode", false, workflow("hivecode", true)),
+        ("pre-hyper", false, plain.clone()),
+        ("hyper_x", false, plain.clone()),
+        ("`hyper`", false, workflow("`hyper`", true)),
         (
-            "hivecode: fix it",
+            "line one\nhyper\nline three",
             false,
-            workflow("hivecode: fix it", true),
+            workflow("line one\nhyper\nline three", true),
         ),
-        (
-            "please HIVECODE.",
-            false,
-            workflow("please HIVECODE.", true),
-        ),
-        ("hivecoder", false, plain.clone()),
-        ("pre-hivecode", false, plain.clone()),
-        ("hivecode_x", false, plain.clone()),
-        ("`hivecode`", false, workflow("`hivecode`", true)),
-        (
-            "line one\nhivecode\nline three",
-            false,
-            workflow("line one\nhivecode\nline three", true),
-        ),
-        ("hivecode", true, workflow("hivecode", false)),
+        ("hyper", true, workflow("hyper", false)),
     ];
     for (text, enabled, expected) in cases {
         assert_eq!(
@@ -55,7 +48,7 @@ fn route_table() {
             "{text:?}, enabled={enabled}"
         );
     }
-    assert!(contains_keyword("éhivecode"));
+    assert!(contains_keyword("éhyper"));
 }
 #[test]
 fn route_submit_includes_session_model() {
@@ -92,9 +85,9 @@ proptest! {
     #[test]
     fn keyword_property(text in "[A-Za-z0-9_.,: \\n-]{0,120}", position in 0usize..120, uppercase in any::<bool>()) {
         let split = position.min(text.len());
-        let keyword = if uppercase { "HIVECODE" } else { "hivecode" };
+        let keyword = if uppercase { "HYPER" } else { "hyper" };
         let candidate = format!("{}{}{}", &text[..split], keyword, &text[split..]);
-        let oracle = candidate.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-')).any(|word| word.eq_ignore_ascii_case("hivecode"));
+        let oracle = candidate.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-')).any(|word| word.eq_ignore_ascii_case("hyper") || word.eq_ignore_ascii_case("hivecode"));
         prop_assert_eq!(contains_keyword(&candidate), oracle);
     }
 }
@@ -147,13 +140,13 @@ fn bypass_flags_prompt_commands_only_when_on() {
         ("/goal show", None),
         ("/queue", None),
         ("/help", None),
-        ("/hivecode on", None),
+        ("/hyper on", None),
         ("!ls", None),
         ("fix the parser", None),
         ("", None),
     ] {
         assert_eq!(bypass(text, true).as_deref(), expected, "{text:?}");
-        assert_eq!(bypass(text, false), None, "{text:?} with Hivecode off");
+        assert_eq!(bypass(text, false), None, "{text:?} with Hyper off");
     }
 }
 

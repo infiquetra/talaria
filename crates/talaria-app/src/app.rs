@@ -8199,7 +8199,7 @@ fn local_effect(
         if let Some(path) = crate::hivecode_plan::import_argument(&argument) {
             let Some(owner) = plan_owner(state) else {
                 return vec![notice_lines(
-                    "Hivecode plan import needs an attached local session.",
+                    "Hyper plan import needs an attached local session.",
                 )];
             };
             if turn_running(state) {
@@ -10173,7 +10173,7 @@ fn open_hivecode_plan(state: &mut AppState) -> Vec<AppEffect> {
         state.planner.load(&owner, true)
     } else {
         crate::hivecode_plan::Reply::Notice(
-            "Hivecode plan review needs an attached local session.".into(),
+            "Hyper plan review needs an attached local session.".into(),
         )
     };
     planner_reply(state, reply)
@@ -10231,7 +10231,7 @@ fn planner_reply(state: &mut AppState, reply: crate::hivecode_plan::Reply) -> Ve
             let mut effects = reduce(
                 state,
                 Event::SubmitCommand {
-                    display: text.clone(),
+                    display: talaria_core::hivecode::PLAN_APPROVAL.to_owned(),
                     text,
                     submission_id,
                 },
@@ -11489,7 +11489,7 @@ fn branched(
             match install {
                 Some(install) => {
                     let child = SessionId::new(install.opened.session_id.clone());
-                    // Hivecode follows the branch, so a held prompt in the child is routed too.
+                    // Hyper follows the branch, so a held prompt in the child is routed too.
                     let carried = parent
                         .as_ref()
                         .is_some_and(|parent| state.hivecode.carry(parent, &child));
@@ -12252,7 +12252,7 @@ fn submit(state: &mut AppState, text: String) -> Vec<AppEffect> {
     effects
 }
 
-/// The model and provider the open session runs on, for a Hivecode-routed prompt; the model
+/// The model and provider the open session runs on, for a Hyper-routed prompt; the model
 /// the user switched to wins over the one the session started with.
 fn session_model(state: &AppState) -> Option<(String, String)> {
     state
@@ -21004,7 +21004,7 @@ fn apply<S: Screen>(
                                     Some(talaria_core::hivecode::notice::builtins_failed(&reason))
                                 }
                             };
-                            // `/hivecode reinstall` confirms in one line.
+                            // `/hyper reinstall` confirms in one line.
                             let text = if force {
                                 talaria_core::hivecode::notice::reinstalled(
                                     &target.profile,
@@ -23431,7 +23431,7 @@ async fn run_inner<S: Screen>(
             && let Err(error) = state.planner.setup(&home)
         {
             setup.notices.push(format!(
-                "Cannot open the Hivecode planner's draft folder: {error}"
+                "Cannot open the Hyper planner's draft folder: {error}"
             ));
         }
         let path = home.join(crate::hivecode_files::MODE_FILE);
@@ -28677,7 +28677,7 @@ mod hivecode_visibility_tests {
         state
     }
 
-    /// Turn Hivecode on the way `/hivecode on` does once the catalogue lists the skill.
+    /// Turn Hyper on the way `/hyper on` does once the catalogue lists the skill.
     fn turn_on(state: &mut AppState, runtime: &str) {
         let result: talaria_core::commands::CatalogResult = serde_json::from_value(json!({
             "skills": {"/talaria-workflows": {"usage": 0, "origin": "local"}},
@@ -28837,7 +28837,7 @@ mod hivecode_visibility_tests {
         let effects = update(&mut state, AppMessage::HivecodePlan(job.run().await));
         let sent = sent(&effects);
         assert_eq!(sent.len(), 1);
-        assert!(sent[0].contains("approve this Hivecode workflow for this run"));
+        assert!(sent[0].contains("approve this Hyper workflow for this run"));
         assert!(sent[0].contains(&format!("--plan-revision {revision}")));
         assert!(state.view().hivecode_plan.is_none());
     }
@@ -28987,7 +28987,7 @@ mod hivecode_visibility_tests {
         assert_eq!(
             lines(&effects),
             [
-                "\u{b7} Hivecode wrote the workflow script fix-parser.workflow in 1m 05s and is waiting for your approval to start it."
+                "\u{b7} Hyper wrote the workflow script fix-parser.workflow in 1m 05s and is waiting for your approval to start it."
             ]
         );
         assert_eq!(stage(&state), None, "the block leaves with the turn");
@@ -29013,7 +29013,7 @@ mod hivecode_visibility_tests {
         assert_eq!(
             lines(&effects),
             [
-                "\u{b7} Hivecode stopped: interrupted while planning the workflow after 12s. No workflow started. Hivecode is still on."
+                "\u{b7} Hyper stopped: interrupted while planning the workflow after 12s. No workflow started. Hyper is still on."
             ]
         );
         assert_eq!(stage(&state), None);
@@ -29022,7 +29022,7 @@ mod hivecode_visibility_tests {
     #[test]
     fn an_interrupted_build_leaves_one_line_after_the_interrupted_notice() {
         let expected = [
-            "\u{b7} Hivecode stopped: interrupted while planning the workflow after 12s. No workflow started. Hivecode is still on.",
+            "\u{b7} Hyper stopped: interrupted while planning the workflow after 12s. No workflow started. Hyper is still on.",
         ];
         // Hermes's interrupt reply comes before the turn's end, and after it.
         for reply_first in [true, false] {
@@ -29103,7 +29103,7 @@ mod hivecode_visibility_tests {
         assert_eq!(
             lines(&effects),
             [
-                "\u{b7} Hivecode built the workflow in 3m 20s: review-branch is running (10 agents so far)."
+                "\u{b7} Hyper built the workflow in 3m 20s: review-branch is running (10 agents so far)."
             ]
         );
     }
@@ -29139,7 +29139,7 @@ mod hivecode_visibility_tests {
         assert_eq!(
             lines(&effects),
             [
-                "\u{b7} Hivecode stopped: interrupted after starting fix-parser.workflow, 2m 10s in. The workflow may still be running. Hivecode is still on."
+                "\u{b7} Hyper stopped: interrupted after starting fix-parser.workflow, 2m 10s in. The workflow may still be running. Hyper is still on."
             ]
         );
     }
@@ -29178,7 +29178,7 @@ mod hivecode_visibility_tests {
         );
         assert_eq!(
             lines(&effects),
-            ["\u{b7} Hivecode finished in 10s without writing a workflow script."]
+            ["\u{b7} Hyper finished in 10s without writing a workflow script."]
         );
         // The queued prompt's turn starts and gets its own block and its own line.
         let _ = frame(&mut state, "message.start", json!({}));
@@ -29196,7 +29196,7 @@ mod hivecode_visibility_tests {
         assert_eq!(
             lines(&effects),
             [
-                "\u{b7} Hivecode stopped: interrupted while planning the workflow after 3s. No workflow started. Hivecode is still on."
+                "\u{b7} Hyper stopped: interrupted while planning the workflow after 3s. No workflow started. Hyper is still on."
             ]
         );
         assert_eq!(stage(&state), None);
@@ -29298,7 +29298,7 @@ mod hivecode_visibility_tests {
         );
         assert_eq!(
             lines(&effects),
-            ["\u{b7} Hivecode finished in 10s without writing a workflow script."]
+            ["\u{b7} Hyper finished in 10s without writing a workflow script."]
         );
     }
 
@@ -29407,7 +29407,7 @@ mod hivecode_visibility_tests {
         );
         assert_eq!(
             lines(&effects),
-            ["\u{b7} Hivecode finished in 10s without writing a workflow script."]
+            ["\u{b7} Hyper finished in 10s without writing a workflow script."]
         );
         // Then the edited prompt runs and keeps its own block and line.
         start(&mut state, "admission-3");
@@ -29424,7 +29424,7 @@ mod hivecode_visibility_tests {
         );
         assert_eq!(
             lines(&effects),
-            ["\u{b7} Hivecode finished in 3s without writing a workflow script."]
+            ["\u{b7} Hyper finished in 3s without writing a workflow script."]
         );
     }
 
@@ -29483,12 +29483,12 @@ mod hivecode_visibility_tests {
                 },
             },
         );
-        // The refused prompt's cell stays; Hivecode is turned off and a plain prompt sent.
+        // The refused prompt's cell stays; Hyper is turned off and a plain prompt sent.
         assert_eq!(
             user_cells(&state).last().map(String::as_str),
             Some("fix the parser")
         );
-        let _ = submit(&mut state, "/hivecode off".into());
+        let _ = submit(&mut state, "/hyper off".into());
         let _ = enter(&mut state, "hello");
         let _ = frame(&mut state, "message.start", json!({}));
         assert_eq!(user_cells(&state).last().map(String::as_str), Some("hello"));
@@ -29526,7 +29526,7 @@ mod hivecode_visibility_tests {
         assert_eq!(
             lines(&effects),
             [
-                "\u{b7} Hivecode wrote the workflow script fix-parser.workflow in 1m 30s and is waiting for your approval to start it."
+                "\u{b7} Hyper wrote the workflow script fix-parser.workflow in 1m 30s and is waiting for your approval to start it."
             ]
         );
         // The answer's turn starts at the answer, with the script named and the time going on.
@@ -29559,7 +29559,7 @@ mod hivecode_visibility_tests {
         );
         assert_eq!(
             lines(&effects),
-            ["\u{b7} Hivecode built the workflow in 1m 38s and started fix-parser.workflow."]
+            ["\u{b7} Hyper built the workflow in 1m 38s and started fix-parser.workflow."]
         );
         // Nothing is carried past a turn that started the run.
         let _ = enter(&mut state, "and the lexer");
@@ -30072,7 +30072,7 @@ mod hivecode_visibility_tests {
             Some(install),
         );
         assert!(!off.hivecode.status_input(Some(&SessionId::new("child"))));
-        assert!(!lines(&effects).iter().any(|line| line.contains("Hivecode")));
+        assert!(!lines(&effects).iter().any(|line| line.contains("Hyper")));
     }
 
     #[test]
@@ -30096,9 +30096,9 @@ mod hivecode_visibility_tests {
         );
     }
 
-    /// `/hivecode on` typed in the composer, answered by a catalogue that lists the skill.
+    /// `/hyper on` typed in the composer, answered by a catalogue that lists the skill.
     fn type_hivecode_on(state: &mut AppState) -> Vec<AppEffect> {
-        let mut effects = submit(state, "/hivecode on".into());
+        let mut effects = submit(state, "/hyper on".into());
         let (request_id, session) = effects
             .iter()
             .find_map(|effect| match effect {
@@ -30217,7 +30217,7 @@ mod hivecode_visibility_tests {
         assert!(loads_skill(&effects), "{effects:?}");
 
         // Off is remembered the same way.
-        let effects = submit(&mut second, "/hivecode off".into());
+        let effects = submit(&mut second, "/hyper off".into());
         let text = saved(&effects).expect("turning off saves the switch");
         let mut third = AppState::new("launch");
         third.profile = "fixture".into();
@@ -30237,7 +30237,7 @@ mod hivecode_visibility_tests {
             r#"{"version":1,"sessions":{"stored-s":{"on":false,"seen_ms":0},"stored-t":{"on":false,"seen_ms":0}}}"#,
         )
         .unwrap();
-        // `talaria --hivecode --resume stored-s`.
+        // `talaria --hyper --resume stored-s`.
         let mut state = AppState::new("launch");
         state.profile = "fixture".into();
         state.hivecode = crate::hivecode::HivecodeService::new(true);
@@ -30376,10 +30376,7 @@ mod hivecode_visibility_tests {
         );
         let shown = lines(&effects);
         assert_eq!(
-            shown
-                .iter()
-                .filter(|line| line.contains("Hivecode"))
-                .count(),
+            shown.iter().filter(|line| line.contains("Hyper")).count(),
             1,
             "{shown:?}"
         );
@@ -30417,7 +30414,7 @@ mod hivecode_visibility_tests {
 
     #[test]
     fn a_remote_session_opened_with_hivecode_on_says_runs_are_elsewhere() {
-        // `talaria --remote <host> --hivecode --resume stored-s`.
+        // `talaria --remote <host> --hyper --resume stored-s`.
         let mut state = AppState::new("launch");
         state.profile = "fixture".into();
         state.hivecode = crate::hivecode::HivecodeService::new(true);
@@ -30457,7 +30454,7 @@ mod hivecode_visibility_tests {
         assert_eq!(
             lines(&effects),
             [format!(
-                "\u{b7} Hivecode built the workflow in 0s and started the run. {}",
+                "\u{b7} Hyper built the workflow in 0s and started the run. {}",
                 notice::REMOTE_RUN_TAIL
             )]
         );
@@ -30572,9 +30569,7 @@ mod hivecode_visibility_tests {
             },
         ));
         assert!(
-            shown
-                .iter()
-                .any(|line| line.contains("/hivecode reinstall")),
+            shown.iter().any(|line| line.contains("/hyper reinstall")),
             "{shown:#?}"
         );
         assert!(
@@ -30604,14 +30599,14 @@ mod hivecode_visibility_tests {
         let _ = enter(&mut state, "fix the parser");
         let _ = dispatched(&mut state, "fix the parser");
         let _ = turn(&mut state, "complete");
-        let effects = submit(&mut state, "/hivecode reinstall".into());
+        let effects = submit(&mut state, "/hyper reinstall".into());
         assert!(reinstalls(&effects), "{effects:?}");
         let effects = enter(&mut state, "go on");
         assert!(loads_skill(&effects), "{effects:?}");
         // A remote gateway's skill lives on its own machine.
         let mut remote = opened("session");
         remote.hivecode.set_remote(true);
-        let effects = submit(&mut remote, "/hivecode reinstall".into());
+        let effects = submit(&mut remote, "/hyper reinstall".into());
         assert!(!reinstalls(&effects), "{effects:?}");
         assert!(
             lines(&effects)

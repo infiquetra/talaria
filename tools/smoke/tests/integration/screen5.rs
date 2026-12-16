@@ -58,29 +58,29 @@ fn workflows_empty() {
 fn hivecode_status() {
     assert_eq!(
         HIVECODE_STATUS,
-        "Hivecode is off for this session. Skill: not found in profile fixture."
+        "Hyper is off for this session. Skill: not found in profile fixture."
     );
     assert!(smoke::screen5::hivecode_status(&screen(
         "hivecode-status.txt"
     )));
     for origin in ["builtin", "profile", "shared (built-in)"] {
         assert!(smoke::screen5::hivecode_status(&format!(
-            "notice\nHivecode is off for this session. Skill: installed ({origin}).\n> "
+            "notice\nHyper is off for this session. Skill: installed ({origin}).\n> "
         )));
     }
     for invalid in [
-        "Hivecode is on for this session. Skill: installed (builtin).",
-        "Hivecode is off for this session. Skill: installed ().",
-        "Hivecode is off for this session. Skill: installed (   ).",
-        "Hivecode is off for this session. Skill: installed (builtin)",
-        "Hivecode is off for this session. Skill: installed (\nbuiltin).",
-        "Hivecode is off for this session. Skill: unknown",
+        "Hyper is on for this session. Skill: installed (builtin).",
+        "Hyper is off for this session. Skill: installed ().",
+        "Hyper is off for this session. Skill: installed (   ).",
+        "Hyper is off for this session. Skill: installed (builtin)",
+        "Hyper is off for this session. Skill: installed (\nbuiltin).",
+        "Hyper is off for this session. Skill: unknown",
     ] {
         assert!(!smoke::screen5::hivecode_status(invalid), "{invalid}");
     }
     assert!(!smoke::screen5::hivecode_status(&screen("idle.txt")));
     assert!(!smoke::screen5::hivecode_status(
-        "Hivecode is on for this session. Skill: not found in profile fixture."
+        "Hyper is on for this session. Skill: not found in profile fixture."
     ));
 }
 

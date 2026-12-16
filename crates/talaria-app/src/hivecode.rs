@@ -43,7 +43,7 @@ pub enum Action {
         profile: String,
     },
     /// Replace the installed skill with this Talaria's copy, backing it up first: what
-    /// `/hivecode reinstall` asks for.
+    /// `/hyper reinstall` asks for.
     ReinstallSkill {
         session: SessionId,
         profile: String,
@@ -207,15 +207,15 @@ pub struct HivecodeService {
     warned_setup: HashMap<String, String>,
     /// Sessions that routed a prompt in this process.
     routed: HashSet<SessionId>,
-    /// Sessions whose interrupted routed turn left its line, which says Hivecode is still on,
+    /// Sessions whose interrupted routed turn left its line, which says Hyper is still on,
     /// before Hermes answered the interrupt.
     ended_interrupted: HashSet<SessionId>,
     /// Sessions whose interrupt Hermes answered while a routed turn was building: the line that
-    /// turn leaves says Hivecode is still on.
+    /// turn leaves says Hyper is still on.
     interrupt_answered: HashSet<SessionId>,
     /// Sessions whose next open says nothing, because a notice about the switch is already shown.
     announced: HashSet<SessionId>,
-    /// True until the first session opens when Talaria was started with Hivecode on: that
+    /// True until the first session opens when Talaria was started with Hyper on: that
     /// session is turned on even if it was saved as off.
     launch_on: bool,
     remote: bool,
@@ -297,7 +297,7 @@ impl HivecodeService {
         self.state.restore(saved);
     }
     /// The runtime session belongs to stored session `stored`. True when it opens with
-    /// Hivecode on and nothing has said so yet.
+    /// Hyper on and nothing has said so yet.
     pub fn adopt(&mut self, session: &SessionId, stored: &str) -> bool {
         let mut on = self.state.adopt(session, stored);
         if std::mem::take(&mut self.launch_on) && !on {
@@ -335,7 +335,7 @@ impl HivecodeService {
         })
     }
     /// Report what a setup read found, each finding once until it changes. A changed or older
-    /// skill names `/hivecode reinstall`; no typed line is ever taken as an answer.
+    /// skill names `/hyper reinstall`; no typed line is ever taken as an answer.
     pub fn on_setup(
         &mut self,
         _session: &SessionId,
@@ -389,7 +389,7 @@ impl HivecodeService {
         actions.extend(warnings.into_iter().map(Action::Notice));
         actions
     }
-    /// The session routed a prompt, so an interrupt there says Hivecode is still on.
+    /// The session routed a prompt, so an interrupt there says Hyper is still on.
     pub fn note_routed(&mut self, session: &SessionId) {
         self.routed.insert(session.clone());
     }
@@ -546,7 +546,7 @@ impl HivecodeService {
             elapsed_ms: authoring.elapsed_ms(started_ms, now_ms),
         })
     }
-    /// What Hermes's answer to an interrupt adds: that Hivecode is still on, unless the
+    /// What Hermes's answer to an interrupt adds: that Hyper is still on, unless the
     /// interrupted routed turn's own line says so.
     pub fn after_interrupt(&mut self, session: &SessionId) -> Option<Action> {
         if self.ended_interrupted.remove(session) {
@@ -592,7 +592,7 @@ impl HivecodeService {
             || (command == HivecodeCommand::Toggle && self.state.is_on(session))
         {
             self.state.set(session, false);
-            // A script left waiting is not carried into a routed turn after Hivecode is on
+            // A script left waiting is not carried into a routed turn after Hyper is on
             // again. Prompts already sent as workflows keep their blocks.
             self.carried.remove(session);
             vec![Action::Notice(notice::OFF.into()), Action::Changed]
@@ -663,7 +663,7 @@ impl HivecodeService {
         self.route_submit(session, draft, request, session_model, false)
     }
 
-    /// Returning from the planner keeps feedback in Hivecode even for a one-shot request.
+    /// Returning from the planner keeps feedback in Hyper even for a one-shot request.
     pub(crate) fn revise_plan(
         &self,
         session: &SessionId,
@@ -823,7 +823,7 @@ impl HivecodeService {
             queue.push_back(authoring);
         }
     }
-    /// The notice a session that opens with Hivecode on prints.
+    /// The notice a session that opens with Hyper on prints.
     pub fn opened_notice(&self) -> &'static str {
         if self.remote {
             notice::OPENED_ON_REMOTE

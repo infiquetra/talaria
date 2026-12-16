@@ -97,7 +97,7 @@ pub(super) fn draw(
     put(
         layout.header,
         0,
-        &format!("Hivecode graph · {}", plan.name),
+        &format!("Hyper graph · {}", plan.name),
         theme.normal,
         buf,
     );

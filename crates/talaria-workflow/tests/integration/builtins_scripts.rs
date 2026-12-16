@@ -22,7 +22,7 @@ fn every_builtin_parses_with_matching_meta() {
             "review-branch" => vec!["Collect", "Review", "Verify", "Synthesize"],
             "research" => vec!["Plan", "Sweep", "Read", "Synthesize"],
             "fix-failing-tests" => vec!["Find", "Fix", "Verify"],
-            "hivecode" => vec!["Understand", "Design", "Choose", "Implement", "Review"],
+            "hyper" => vec!["Understand", "Design", "Choose", "Implement", "Review"],
             "attempts" => vec!["Attempt", "Verify", "Judge"],
             _ => panic!("unknown workflow"),
         };
@@ -82,7 +82,7 @@ fn registry_matches_workflow_files() {
             "fix-failing-tests",
             "research",
             "review-branch",
-            "hivecode",
+            "hyper",
             "attempts"
         ]
     );
@@ -104,7 +104,7 @@ fn registry_matches_workflow_files() {
             "review-branch" => 17,
             "research" => 13,
             "fix-failing-tests" => 11,
-            "hivecode" => 23,
+            "hyper" => 23,
             "attempts" => 7,
             _ => unreachable!(),
         };
@@ -159,7 +159,7 @@ fn tiers_for_lists_each_agent_slot() {
             if i % 2 == 0 { "a" } else { "b" }.into()
         )));
     }
-    let ultra = BUILTINS.iter().find(|b| b.name == "hivecode").unwrap();
+    let ultra = BUILTINS.iter().find(|b| b.name == "hyper").unwrap();
     assert!(
         tiers_for(ultra, None)
             .unwrap()
@@ -273,14 +273,14 @@ async fn argument_errors_start_no_agent() {
             "review-branch: unknown argument 'tiers.bogus'; allowed: collector, reviewers, synthesizer, verifier",
         ),
         (
-            "hivecode",
+            "hyper",
             json!({"task":"x","review":3}),
-            "hivecode: 'review' must be an object, got 3",
+            "hyper: 'review' must be an object, got 3",
         ),
         (
-            "hivecode",
+            "hyper",
             json!({"task":"x","review":{"base":"main"}}),
-            "hivecode: review.base and review.head are set by hivecode",
+            "hyper: review.base and review.head are set by hyper",
         ),
         (
             "review-branch",
@@ -303,9 +303,9 @@ async fn argument_errors_start_no_agent() {
             "fix-failing-tests: 'testCommand' must be one line of at most 500 characters",
         ),
         (
-            "hivecode",
+            "hyper",
             json!({"task":"x","review":{"maxFindings":0}}),
-            "hivecode: 'review.maxFindings' must be an integer from 1 to 20, got 0",
+            "hyper: 'review.maxFindings' must be an integer from 1 to 20, got 0",
         ),
         (
             "attempts",

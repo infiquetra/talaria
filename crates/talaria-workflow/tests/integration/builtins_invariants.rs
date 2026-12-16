@@ -198,17 +198,17 @@ async fn mock_objects_validate_against_request_schemas() {
             None,
         ),
         (
-            "hivecode",
+            "hyper",
             include_str!("../data/builtins/hivecode/happy.mock.json"),
             Some(include_str!("../data/builtins/hivecode/happy.args.json")),
         ),
         (
-            "hivecode",
+            "hyper",
             include_str!("../data/builtins/hivecode/blocked.mock.json"),
             Some(include_str!("../data/builtins/hivecode/happy.args.json")),
         ),
         (
-            "hivecode",
+            "hyper",
             include_str!("../data/builtins/hivecode/bad-choice.mock.json"),
             Some(include_str!("../data/builtins/hivecode/happy.args.json")),
         ),

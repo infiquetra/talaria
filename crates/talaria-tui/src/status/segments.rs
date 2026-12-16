@@ -524,8 +524,8 @@ fn profile_segment(inputs: &StatusInputs) -> Option<(String, Tone)> {
 fn hivecode_segment(inputs: &StatusInputs) -> Option<(String, Tone)> {
     let run = inputs.workflow_run.as_deref().map(sanitize);
     match (inputs.hivecode, run) {
-        (true, None) => Some(("hivecode".into(), Tone::Accent)),
-        (true, Some(run)) => Some((format!("hivecode · {run}"), Tone::Accent)),
+        (true, None) => Some(("hyper".into(), Tone::Accent)),
+        (true, Some(run)) => Some((format!("hyper · {run}"), Tone::Accent)),
         (false, Some(run)) => Some((format!("workflow · {run}"), Tone::Accent)),
         (false, None) => None,
     }

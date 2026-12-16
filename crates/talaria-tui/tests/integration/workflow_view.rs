@@ -70,6 +70,20 @@ fn manifest() -> Manifest {
 }
 
 #[test]
+fn saved_hivecode_and_hyper_runs_open_with_the_current_display_name() {
+    for name in ["hivecode", "hyper"] {
+        let mut saved = serde_json::to_value(manifest()).unwrap();
+        saved["workflow"]["name"] = name.into();
+        let manifest: Manifest = serde_json::from_value(saved).unwrap();
+        let state = ProgressState::new(RunProgress::from_records(&manifest, &review_lines()));
+        let screen = paint(&state, 135, 35);
+        assert!(screen.contains("hyper"), "{screen}");
+        assert!(!screen.contains("hivecode"), "{screen}");
+        assert_eq!(manifest.workflow.name, name);
+    }
+}
+
+#[test]
 fn future_assignment_is_selectable_before_the_runner_admits_its_agent() {
     use talaria_workflow::progress::live::{NodeKey, ProgressInput, ProgressKey, update};
     let mut m = manifest();

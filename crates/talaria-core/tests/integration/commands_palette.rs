@@ -313,6 +313,19 @@ const ENDING: [&str; 7] = [
 ];
 
 #[test]
+fn hyper_is_the_only_workflow_mode_in_the_palette_even_when_searching_by_alias() {
+    let world = World::bare();
+    for query in ["/", "/hyper", "/hivecode"] {
+        let listed = talaria_names(&opened_after(&world, &[], query));
+        assert!(
+            listed.iter().any(|name| name == "/hyper"),
+            "{query}: {listed:?}"
+        );
+        assert!(!listed.iter().any(|name| name == "/hivecode"));
+    }
+}
+
+#[test]
 fn bare_list_puts_common_commands_first_and_ending_ones_last() {
     let world = World::ready(search_catalog());
     let listed = talaria_names(&opened_after(&world, &[], "/"));
@@ -469,6 +482,7 @@ fn typed_query_ranks_by_use_inside_a_match_tier() {
             "/copy",
             "/export",
             "/help",
+            "/hyper",
             "/mcp",
             "/rewind",
             "/stop",

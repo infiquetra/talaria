@@ -22,7 +22,7 @@ const REVIEW_SPEC = {base: 'ref', focus: 'focus', head: 'ref', lenses: 'lenses',
 function checkArgs(spec, value, path = 'args') {
   if (value === undefined) value = {};
   if (value === null || typeof value !== 'object' || Array.isArray(value)) fail("'" + path + "' must be an object, got " + shown(value));
-  if (path === 'review' && ('base' in value || 'head' in value)) fail('review.base and review.head are set by hivecode');
+  if (path === 'review' && ('base' in value || 'head' in value)) fail('review.base and review.head are set by hyper');
   const prefix = path === 'args' ? '' : path + '.';
   const keys = Object.keys(spec).sort();
   for (const k of Object.keys(value)) if (!keys.includes(k)) fail("unknown argument '" + prefix + k + "'; allowed: " + keys.join(', '));
@@ -79,7 +79,7 @@ const result = {status: 'no-budget', task: a.task, test_command: a.testCommand ?
 // says how to set one.
 if (budget.total === null) {
   const why = budget.money.total === null ? '' : ' A money budget alone cannot bound this workflow: money is counted only when an agent has finished, and not at all for a model with no price whose cost is not reported.';
-  result.next_steps = `No agent was started. This workflow starts up to ${maxAgents} agents (${count} attempts, ${count} verifiers and one judge), so it runs only under a token budget.${why} Run it again with --budget-tokens <tokens>, or set budget.tokens in the staffing file; --budget-usd <dollars> can be added as a second limit. In a session, /hivecode drafts the same attempts as an assignment plan that you review and approve before it starts.`;
+  result.next_steps = `No agent was started. This workflow starts up to ${maxAgents} agents (${count} attempts, ${count} verifiers and one judge), so it runs only under a token budget.${why} Run it again with --budget-tokens <tokens>, or set budget.tokens in the staffing file; --budget-usd <dollars> can be added as a second limit. In a session, /hyper drafts the same attempts as an assignment plan that you review and approve before it starts.`;
   return result;
 }
 const attemptSchema = obj({status: {enum: ['done', 'partial', 'blocked']}, base_commit: str(), commit: {type: ['string', 'null']}, branch: str(300), files_changed: arr(str(500), 100), test_edited: boolean, summary: str(3000), blocker: str(1000)}, ['status', 'base_commit', 'commit', 'branch', 'summary']);
