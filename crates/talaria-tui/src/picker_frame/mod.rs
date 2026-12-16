@@ -14,6 +14,7 @@ use ratatui::{
 use talaria_core::models::PickerView;
 use unicode_segmentation::UnicodeSegmentation;
 
+use crate::chrome;
 use crate::history::{grapheme_width, sanitize, word_wrapped};
 use crate::theme::surfaces::{Token, ViewStyles, tokens as t};
 
@@ -133,14 +134,13 @@ fn draw_frame(
             .map(|labels| labels.scope)
             .or_else(|| view.browse.map(|browse| browse.scope.label()));
         let title = scope.map_or(title.clone(), |scope| format!("[{scope}] {title}"));
-        paint(
-            &title,
-            Rect::new(area.x, area.y, area.width, 1),
-            views.map_or(Style::default().bold(), |v| {
-                v.style(title_token, Style::default().bold())
-            }),
-            buffer,
-        );
+        let title = cut(&title, area.width);
+        let fallback = Style::default().bold();
+        let line = match views {
+            Some(views) => chrome::header(views, &title, title_token, fallback),
+            None => Line::styled(title, fallback),
+        };
+        buffer.set_line(area.x, area.y, &line, area.width);
     } else {
         let title = cut(&title, area.width - 4);
         let mut block = Block::bordered().title(format!(" {title} "));
@@ -212,17 +212,17 @@ fn draw_frame(
             if index > 0 {
                 chips.push(Span::raw("   "));
             }
-            chips.push(if label == scope {
-                Span::styled(
-                    format!("[{label}]"),
-                    style(views, t::PICKER_GROUP_TAB_SELECTED, Style::default().bold()),
-                )
+            let selected = label == scope;
+            let (text, fallback) = if selected {
+                (format!("[{label}]"), Style::default().bold())
             } else {
-                Span::styled(
-                    label,
-                    style(views, t::PICKER_GROUP_TAB, Style::default().dim()),
-                )
-            });
+                (label.to_owned(), Style::default().dim())
+            };
+            let chip = match views {
+                Some(views) => chrome::tab(views, &text, selected, fallback),
+                None => Span::styled(text, fallback),
+            };
+            chips.push(chip);
         }
         buffer.set_line(
             layout.chips.x,
@@ -277,17 +277,18 @@ fn draw_frame(
     }
     details::draw_summary(view, &layout, buffer, views);
     let (first_hint, second_hint) = footer(view, labels.is_some(), layout.footer.width);
-    let footer_style = style(views, t::PICKER_FOOTER, Style::default().dim());
-    paint(
+    paint_hints(
         &first_hint,
         Rect::new(layout.footer.x, layout.footer.y, layout.footer.width, 1),
-        footer_style,
+        views,
+        Style::default().dim(),
         buffer,
     );
-    paint(
+    paint_hints(
         &second_hint,
         Rect::new(layout.footer.x, layout.footer.y + 1, layout.footer.width, 1),
-        footer_style,
+        views,
+        Style::default().dim(),
         buffer,
     );
     if let Some(v) = views {
@@ -432,5 +433,23 @@ fn paint(text: &str, area: Rect, style: Style, buffer: &mut Buffer) {
             usize::from(area.width),
             style,
         );
+    }
+}
+
+fn paint_hints(
+    text: &str,
+    area: Rect,
+    views: Option<&ViewStyles>,
+    fallback: Style,
+    buffer: &mut Buffer,
+) {
+    let area = area.intersection(buffer.area);
+    if !area.is_empty() {
+        let text = cut(text, area.width);
+        let line = match views {
+            Some(views) => chrome::hints(views, &text, t::PICKER_FOOTER, fallback),
+            None => Line::styled(text, fallback),
+        };
+        buffer.set_line(area.x, area.y, &line, area.width);
     }
 }

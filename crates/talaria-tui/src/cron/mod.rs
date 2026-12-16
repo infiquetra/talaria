@@ -1,5 +1,6 @@
 //! Projection of scheduled jobs into the terminal buffer.
 
+use crate::chrome;
 use crate::theme::surfaces::{ViewStyles, tokens as t};
 use ratatui::{
     buffer::Buffer,
@@ -36,14 +37,6 @@ pub fn new_action_hit(view: &CronView, area: Rect, x: u16, y: u16) -> bool {
     false
 }
 
-fn themed(
-    views: Option<&ViewStyles>,
-    token: crate::theme::surfaces::Token,
-    legacy: Style,
-) -> Style {
-    views.map_or(legacy, |views| views.style(token, legacy))
-}
-
 mod detail;
 mod form;
 mod list;
@@ -69,21 +62,18 @@ impl CronFrameGate {
 
 /// Draw the overlay without changing domain state.
 pub fn draw_cron(view: &CronView, area: Rect, buf: &mut Buffer) {
-    draw_cron_inner(view, area, buf, None);
+    draw_cron_with_theme(view, area, buf, &ViewStyles::default());
 }
 
 /// Draw the scheduled-job overlay with resolved view styles.
 pub fn draw_cron_with_theme(view: &CronView, area: Rect, buf: &mut Buffer, views: &ViewStyles) {
-    draw_cron_inner(view, area, buf, Some(views));
-}
-
-fn draw_cron_inner(view: &CronView, area: Rect, buf: &mut Buffer, views: Option<&ViewStyles>) {
     if area.width == 0 || area.height == 0 {
         return;
     }
     ratatui::widgets::Clear.render(area, buf);
     if area.width < 60 || area.height < 12 {
         Paragraph::new("Make the terminal at least 60 by 12 to manage scheduled jobs.")
+            .style(views.style(t::LIST_EMPTY, Style::default()))
             .wrap(Wrap { trim: true })
             .render(
                 Rect {
@@ -92,34 +82,21 @@ fn draw_cron_inner(view: &CronView, area: Rect, buf: &mut Buffer, views: Option<
                 },
                 buf,
             );
-        put(
-            buf,
-            area,
-            area.height - 1,
-            "Esc closes scheduled jobs",
-            Style::default(),
-        );
-        if let Some(views) = views {
-            views.finish(area, buf, t::LIST_BACKGROUND, true);
-        }
+        draw_hints("Esc closes scheduled jobs", area, buf, views);
+        views.finish(area, buf, t::LIST_BACKGROUND, true);
         return;
     }
-    put(
-        buf,
-        area,
-        0,
-        &view.title,
-        themed(views, t::CRON_HEADING, crate::theme::legacy::cron_accent()),
-    );
+    chrome::header(
+        views,
+        &clipped(&view.title, usize::from(area.width)),
+        t::CRON_HEADING,
+        crate::theme::legacy::cron_accent(),
+    )
+    .render(Rect { height: 1, ..area }, buf);
+    let warning = views.style(t::CRON_WARNING, crate::theme::legacy::cron_warning());
     let mut top = 1;
     if let Some(banner) = &view.banner {
-        put(
-            buf,
-            area,
-            top,
-            banner,
-            themed(views, t::CRON_WARNING, crate::theme::legacy::cron_warning()),
-        );
+        put(buf, area, top, banner, warning);
         top += 1;
     }
     let question_height = view.question.as_ref().map_or(0, |text| {
@@ -142,44 +119,38 @@ fn draw_cron_inner(view: &CronView, area: Rect, buf: &mut Buffer, views: Option<
     let bottom = area.height.saturating_sub(2 + question_height);
     let body = Rect::new(area.x, area.y + top, area.width, bottom.saturating_sub(top));
     match &view.body {
-        CronBody::Message(text) => put(buf, body, 0, text, Style::default()),
+        CronBody::Message(text) => put(
+            buf,
+            body,
+            0,
+            text,
+            views.style(t::LIST_EMPTY, Style::default()),
+        ),
         CronBody::List(view) => list::draw(view, body, buf, views),
         CronBody::Detail(view) => detail::draw(view, body, buf, views),
         CronBody::Form(view) => form::draw(view, body, buf, views),
     }
     if let Some(notice) = &view.notice {
-        put(
-            buf,
-            area,
-            bottom,
-            notice,
-            themed(views, t::CRON_WARNING, crate::theme::legacy::cron_warning()),
-        );
+        put(buf, area, bottom, notice, warning);
     }
     if let Some(question) = &view.question {
         let clean = crate::history::sanitize(question);
         Paragraph::new(clean.as_ref())
             .wrap(Wrap { trim: true })
-            .style(themed(
-                views,
-                t::CRON_WARNING,
-                crate::theme::legacy::cron_warning(),
-            ))
+            .style(warning)
             .render(
                 Rect::new(area.x, area.y + bottom + 1, area.width, question_height),
                 buf,
             );
     }
-    put(
-        buf,
-        area,
-        area.height - 1,
-        &footer_hints(view, area.width),
-        themed(views, t::CRON_HINT, Style::default()),
-    );
-    if let Some(views) = views {
-        views.finish(area, buf, t::LIST_BACKGROUND, true);
-    }
+    draw_hints(&footer_hints(view, area.width), area, buf, views);
+    views.finish(area, buf, t::LIST_BACKGROUND, true);
+}
+
+fn draw_hints(text: &str, area: Rect, buf: &mut Buffer, views: &ViewStyles) {
+    let text = clipped(text, usize::from(area.width));
+    chrome::hints(views, &text, t::CRON_HINT, Style::default())
+        .render(Rect::new(area.x, area.bottom() - 1, area.width, 1), buf);
 }
 
 fn footer_hints(view: &CronView, width: u16) -> String {

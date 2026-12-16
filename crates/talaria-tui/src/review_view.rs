@@ -16,6 +16,7 @@ use talaria_core::review::{
 
 use crate::diff_view::{DiffRenderOptions, diff_lines_tinted};
 use crate::history::sanitize;
+use crate::theme::surfaces::{ViewStyles, tokens as t};
 use crate::tool_cell::{ToolTheme, WrapRows, cut_to, text_width};
 
 /// The narrowest window that draws the review.
@@ -40,7 +41,7 @@ pub fn draw_review_themed(
     theme: &ToolTheme,
     area: Rect,
     buf: &mut Buffer,
-    styles: &crate::theme::surfaces::ViewStyles,
+    styles: &ViewStyles,
 ) {
     draw_review_inner(view, theme, area, buf, Some(styles));
 }
@@ -50,17 +51,21 @@ fn draw_review_inner(
     theme: &ToolTheme,
     area: Rect,
     buf: &mut Buffer,
-    styles: Option<&crate::theme::surfaces::ViewStyles>,
+    styles: Option<&ViewStyles>,
 ) {
     Clear.render(area, buf);
     if area.is_empty() {
         return;
     }
+    let fallback = ViewStyles::default();
+    let views = styles.unwrap_or(&fallback);
+    let muted = views.style(t::DIALOG_MUTED, theme.meta);
+    let text = views.style(t::DIALOG_TEXT, theme.subject);
     if area.width < MIN_WIDTH || area.height < MIN_HEIGHT {
         Paragraph::new(format!(
             "Window too small for the review. Use at least {MIN_WIDTH} columns and {MIN_HEIGHT} rows."
         ))
-            .style(theme.meta)
+            .style(muted)
             .wrap(Wrap { trim: true })
             .render(
                 Rect {
@@ -69,26 +74,24 @@ fn draw_review_inner(
                 },
                 buf,
             );
-        put(
+        put_line(
             buf,
             area.x,
             area.bottom() - 1,
-            "Esc goes back",
+            &crate::chrome::hints(views, "Esc goes back", t::DIALOG_MUTED, theme.meta),
             area.width,
-            theme.meta,
         );
         return;
     }
     let width = area.width;
-    put_line(buf, area.x, area.y, &header_line(view, theme, width), width);
-    put(
+    put_line(
         buf,
         area.x,
-        area.y + 1,
-        &scope_text(view),
+        area.y,
+        &header_line(view, theme, width, views),
         width,
-        theme.subject,
     );
+    put(buf, area.x, area.y + 1, &scope_text(view), width, text);
     let footer_y = area.y + area.height - 1;
     let notice_y = footer_y - 1;
     if let Some(notice) = &view.notice {
@@ -98,30 +101,25 @@ fn draw_review_inner(
             notice_y,
             &sanitize(notice),
             width,
-            theme.output,
+            views.style(t::DIALOG_TEXT, theme.output),
         );
     }
     let footer = crate::footer::with_recovery(&view.footer, width);
-    put(buf, area.x, footer_y, &footer, width, theme.meta);
+    let footer = cut_to(&footer, usize::from(width));
+    let hints = crate::chrome::hints(views, &footer, t::DIALOG_MUTED, theme.meta);
+    put_line(buf, area.x, footer_y, &hints, width);
 
     let body = Rect::new(area.x, area.y + 2, width, notice_y - area.y - 2);
     if let Some(editor) = &view.editor {
-        draw_editor(editor, theme, body, buf);
+        draw_editor(editor, theme, body, buf, views);
         return;
     }
     if !view.loaded {
-        put(buf, body.x, body.y, LOADING, body.width, theme.meta);
+        put(buf, body.x, body.y, LOADING, body.width, muted);
         return;
     }
     if view.files.is_empty() {
-        put(
-            buf,
-            body.x,
-            body.y,
-            &empty_text(view),
-            body.width,
-            theme.meta,
-        );
+        put(buf, body.x, body.y, &empty_text(view), body.width, muted);
         return;
     }
     let tall = area.height >= SPLIT_HEIGHT;
@@ -136,10 +134,17 @@ fn draw_review_inner(
             body.width,
             body.height - list_height,
         );
-        draw_list(view, theme, list, buf);
+        draw_list(
+            view,
+            theme,
+            list,
+            buf,
+            views,
+            matches!(view.diff, DiffContent::Diff { .. }),
+        );
         draw_diff_panel(view, theme, panel, buf, styles);
     } else {
-        draw_list(view, theme, body, buf);
+        draw_list(view, theme, body, buf, views, false);
     }
 }
 
@@ -150,11 +155,7 @@ pub fn draw_pr_label(label: &PrLabel, width: u16) -> Span<'static> {
 }
 
 /// Draw a pull-request label with the catalogue palette.
-pub fn draw_pr_label_themed(
-    label: &PrLabel,
-    width: u16,
-    styles: &crate::theme::surfaces::ViewStyles,
-) -> Span<'static> {
+pub fn draw_pr_label_themed(label: &PrLabel, width: u16, styles: &ViewStyles) -> Span<'static> {
     Span::styled(
         cut_to(&label.text, usize::from(width)),
         styles.pr_label_style(label.tone),
@@ -197,7 +198,12 @@ fn files_text(count: usize) -> String {
     }
 }
 
-fn header_line(view: &ReviewView<'_>, theme: &ToolTheme, width: u16) -> Line<'static> {
+fn header_line(
+    view: &ReviewView<'_>,
+    theme: &ToolTheme,
+    width: u16,
+    views: &ViewStyles,
+) -> Line<'static> {
     let title = sanitize(view.title);
     let folder_text = view.folder.display().to_string();
     let folder = talaria_core::text::sanitize(&folder_text);
@@ -230,13 +236,19 @@ fn header_line(view: &ReviewView<'_>, theme: &ToolTheme, width: u16) -> Line<'st
         fit_repository_path(&prefix, folder.as_ref(), &suffix, room)
     };
     let pad = usize::from(width).saturating_sub(text_width(&left) + right_width);
-    let mut spans = vec![Span::styled(left, theme.title), Span::raw(" ".repeat(pad))];
+    let mut spans = vec![
+        Span::styled(left, views.style(t::REVIEW_HEADER, theme.title)),
+        Span::raw(" ".repeat(pad)),
+    ];
     if let Some(right) = right {
-        spans.push(Span::styled(right, theme.meta));
+        spans.push(Span::styled(
+            right,
+            views.style(t::DIALOG_MUTED, theme.meta),
+        ));
     }
     if let Some(label) = &view.pr {
         spans.push(Span::raw(" "));
-        spans.push(draw_pr_label(label, width));
+        spans.push(draw_pr_label_themed(label, width, views));
     }
     Line::from(spans)
 }
@@ -349,11 +361,15 @@ fn status_letter(status: FileStatus) -> char {
     }
 }
 
-fn letter_style(status: FileStatus, theme: &ToolTheme) -> Style {
+fn letter_style(status: FileStatus, theme: &ToolTheme, views: &ViewStyles) -> Style {
     match status {
-        FileStatus::Added | FileStatus::Untracked => theme.glyph_ok,
-        FileStatus::Deleted | FileStatus::Conflicted => theme.glyph_failed,
-        _ => theme.subject,
+        FileStatus::Added | FileStatus::Untracked => {
+            views.style(t::REVIEW_LABEL_SUCCESS, theme.glyph_ok)
+        }
+        FileStatus::Deleted | FileStatus::Conflicted => {
+            views.style(t::REVIEW_LABEL_ERROR, theme.glyph_failed)
+        }
+        _ => views.style(t::LIST_ROW, theme.subject),
     }
 }
 
@@ -389,7 +405,14 @@ fn path_text(file: &ChangedFile) -> String {
     sanitize(&path).into_owned()
 }
 
-fn draw_list(view: &ReviewView<'_>, theme: &ToolTheme, area: Rect, buf: &mut Buffer) {
+fn draw_list(
+    view: &ReviewView<'_>,
+    theme: &ToolTheme,
+    area: Rect,
+    buf: &mut Buffer,
+    views: &ViewStyles,
+    show_diff: bool,
+) {
     let height = usize::from(area.height);
     if height == 0 {
         return;
@@ -401,6 +424,10 @@ fn draw_list(view: &ReviewView<'_>, theme: &ToolTheme, area: Rect, buf: &mut Buf
         0
     };
     let width = usize::from(area.width);
+    let row_style = views.style(t::LIST_ROW, theme.subject);
+    let marker_style = views.style(t::REVIEW_HEADER, theme.title);
+    let staged = views.style(t::REVIEW_LABEL_SUCCESS, theme.glyph_ok);
+    let muted = views.style(t::DIALOG_MUTED, theme.meta);
     for (offset, file) in view.files.iter().skip(start).take(height).enumerate() {
         let selected = view.cursor == Some(start + offset);
         let y = area.y + u16::try_from(offset).unwrap_or(0);
@@ -409,25 +436,41 @@ fn draw_list(view: &ReviewView<'_>, theme: &ToolTheme, area: Rect, buf: &mut Buf
         let path_room = width.saturating_sub(5 + counts_width + usize::from(counts_width > 0));
         let path = cut_to(&path_text(file), path_room);
         let path_style = if selected {
-            theme.subject.add_modifier(Modifier::BOLD)
+            row_style.add_modifier(Modifier::BOLD)
         } else {
-            theme.subject
+            row_style
         };
         let used = 5 + text_width(&path);
         let pad = width.saturating_sub(used + counts_width);
         let line = Line::from(vec![
-            Span::styled(if selected { "\u{203a} " } else { "  " }, theme.title),
+            Span::styled(if selected { "\u{203a} " } else { "  " }, marker_style),
             Span::styled(
                 status_letter(file.status).to_string(),
-                letter_style(file.status, theme),
+                letter_style(file.status, theme, views),
             ),
-            Span::styled(mark(file).to_string(), theme.glyph_ok),
+            Span::styled(mark(file).to_string(), staged),
             Span::raw(" "),
             Span::styled(path, path_style),
             Span::raw(" ".repeat(pad)),
-            Span::styled(counts, theme.meta),
+            Span::styled(counts, muted),
         ]);
         put_line(buf, area.x, y, &line, area.width);
+        if selected && views.active() {
+            let row = Rect::new(area.x, y, area.width, 1);
+            if show_diff {
+                // Keep the diff's added and removed lines as the only tinted rows.
+                let accent = views.inline_selection(t::REVIEW_SELECTION, row_style);
+                buf.set_style(
+                    row,
+                    Style {
+                        underline_color: accent.fg,
+                        ..Style::new().add_modifier(Modifier::UNDERLINED)
+                    },
+                );
+            } else {
+                crate::chrome::selected_row(buf, row, views, t::REVIEW_SELECTION);
+            }
+        }
     }
 }
 
@@ -436,15 +479,19 @@ fn draw_diff_panel(
     theme: &ToolTheme,
     area: Rect,
     buf: &mut Buffer,
-    styles: Option<&crate::theme::surfaces::ViewStyles>,
+    styles: Option<&ViewStyles>,
 ) {
     if area.height == 0 {
         return;
     }
+    let fallback = ViewStyles::default();
+    let views = styles.unwrap_or(&fallback);
     if let Some(file) = view.cursor.and_then(|index| view.files.get(index)) {
         let glyph = styles.map_or("\u{2500}", |styles| styles.divider_symbol("\u{2500}"));
         let rule = format!("{glyph}{glyph} {} {glyph}{glyph}", sanitize(&file.path));
-        put(buf, area.x, area.y, &rule, area.width, theme.meta);
+        // Only added and removed lines own a tint in the diff pane.
+        let style = views.inline(t::DIFF_FILE, theme.meta);
+        put(buf, area.x, area.y, &rule, area.width, style);
     }
     let body = Rect::new(
         area.x,
@@ -458,7 +505,8 @@ fn draw_diff_panel(
     match &view.diff {
         DiffContent::Empty => {}
         DiffContent::Message(text) => {
-            put(buf, body.x, body.y, &sanitize(text), body.width, theme.meta)
+            let style = views.inline(t::DIFF_NOTE, theme.meta);
+            put(buf, body.x, body.y, &sanitize(text), body.width, style);
         }
         DiffContent::Diff {
             model,
@@ -482,7 +530,7 @@ fn draw_diff_panel(
                 indent: 0,
                 max_rows: Some(scroll + rows),
                 theme: diff_theme,
-                color: true,
+                color: views.color(),
             };
             let (mut lines, more) =
                 diff_lines_tinted(model, &options, tints, *scroll..scroll + rows);
@@ -506,32 +554,40 @@ fn draw_diff_panel(
                     body.y + body.height - 1,
                     note,
                     body.width,
-                    theme.diff_note,
+                    views.inline(t::DIFF_NOTE, theme.diff_note),
                 );
             }
         }
     }
 }
 
-fn draw_editor(editor: &EditorView<'_>, theme: &ToolTheme, area: Rect, buf: &mut Buffer) {
+fn draw_editor(
+    editor: &EditorView<'_>,
+    theme: &ToolTheme,
+    area: Rect,
+    buf: &mut Buffer,
+    views: &ViewStyles,
+) {
     let mut y = area.y;
     let bottom = area.y + area.height;
-    let header_style = theme.title.add_modifier(Modifier::BOLD);
-    put(
-        buf,
-        area.x,
-        y,
-        &sanitize(&editor.header),
-        area.width,
-        header_style,
-    );
+    let header = cut_to(&sanitize(&editor.header), usize::from(area.width));
+    let header = crate::chrome::header(views, &header, t::REVIEW_HEADER, theme.title.bold());
+    put_line(buf, area.x, y, &header, area.width);
     y += 1;
+    let warning_style = views.style(t::DIALOG_WARNING, theme.error);
     for warning in &editor.warnings {
         // Keep room for the message area; the header always shows.
         if usize::from(bottom.saturating_sub(y)) <= MIN_EDITOR_ROWS {
             break;
         }
-        put(buf, area.x, y, &sanitize(warning), area.width, theme.error);
+        put(
+            buf,
+            area.x,
+            y,
+            &sanitize(warning),
+            area.width,
+            warning_style,
+        );
         y += 1;
     }
     let rows = usize::from(bottom.saturating_sub(y));
@@ -547,9 +603,10 @@ fn draw_editor(editor: &EditorView<'_>, theme: &ToolTheme, area: Rect, buf: &mut
         }
     }
     let first = wrapped.len().saturating_sub(rows);
+    let input = views.style(t::REVIEW_INPUT, theme.output);
     for (offset, text) in wrapped.iter().skip(first).enumerate() {
         let row = y + u16::try_from(offset).unwrap_or(0);
-        put(buf, area.x, row, text, area.width, theme.output);
+        put(buf, area.x, row, text, area.width, input);
     }
     // A reversed blank marks where typing lands.
     let last = wrapped.len().saturating_sub(first + 1);
@@ -557,7 +614,12 @@ fn draw_editor(editor: &EditorView<'_>, theme: &ToolTheme, area: Rect, buf: &mut
         area.x + u16::try_from(wrapped.last().map_or(0, |text| text_width(text))).unwrap_or(0);
     let caret_y = y + u16::try_from(last).unwrap_or(0);
     if !editor.drafting && caret_x < area.x + area.width && caret_y < bottom {
-        buf[(caret_x, caret_y)].set_style(Style::default().add_modifier(Modifier::REVERSED));
+        let caret = views.style(t::DIALOG_SELECTION, Style::new().reversed());
+        buf[(caret_x, caret_y)].set_style(if views.color() {
+            caret
+        } else {
+            caret.reversed()
+        });
     }
 }
 

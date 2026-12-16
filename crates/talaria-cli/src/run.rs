@@ -116,7 +116,7 @@ use talaria_tui::queue::{
 };
 use talaria_tui::reply_commit::{ReplyCommits, after_committed};
 use talaria_tui::review_view::draw_review_themed;
-use talaria_tui::rewind::{RewindTheme, draw_rewind, key_to_rewind, visible_rows};
+use talaria_tui::rewind::{RewindTheme, draw_rewind_with_theme, key_to_rewind, visible_rows};
 use talaria_tui::session_picker::SessionPickerView;
 use talaria_tui::side::{SideTasksSection, shell_mode_title};
 use talaria_tui::status::{
@@ -3225,18 +3225,14 @@ impl<W: io::Write> TuiScreen<W> {
             wall_s: unix_now(),
         };
         let _ = self.terminal.draw_overlay(|area, buf| {
-            for (offset, line) in panel
-                .render(tree, &header, tail.as_ref(), area.width, area.height, now)
-                .iter()
-                .enumerate()
-            {
-                buf.set_line(area.x, area.y + offset as u16, line, area.width);
-            }
-            self.theme.views.finish(
+            panel.draw_with_theme(
+                tree,
+                &header,
+                tail.as_ref(),
                 area,
                 buf,
-                talaria_tui::theme::surfaces::tokens::LIST_BACKGROUND,
-                true,
+                now,
+                &self.theme.views,
             );
         });
     }
@@ -6988,7 +6984,7 @@ impl<W: io::Write> Screen for TuiScreen<W> {
             }
             let theme = &self.rewind_theme;
             let _ = self.terminal.draw_overlay(|area, buf| {
-                draw_rewind(rewind, area, buf, theme);
+                draw_rewind_with_theme(rewind, area, buf, theme, &self.theme.views);
                 self.theme.views.finish(
                     area,
                     buf,
@@ -7298,21 +7294,21 @@ impl<W: io::Write> Screen for TuiScreen<W> {
                 .with_running_turn(turn_running.then_some(&queue_keys)),
             views: &self.theme.views,
         };
-        let partial_text = view
+        let partial = view
             .voice
             .as_ref()
             .and_then(|voice| voice.partial.as_deref())
-            .and_then(|text| {
-                talaria_tui::voice_view::partial_line(
+            .map(|text| {
+                talaria_tui::voice_view::PartialSection::new(
                     text.strip_prefix("heard: ").unwrap_or(text),
-                    usize::from(width),
                 )
+                .with_theme(&self.theme.views)
             });
-        let partial = partial_text.as_deref().map(PlainTextSection::new);
         let compacting = CompactingSection {
             line: view.compacting_line,
             now_ms: view.now_ms,
-        };
+        }
+        .with_theme(&self.theme.views);
         // The working row sits above the composer for the whole running turn, except
         // while a prompt card or the compacting row says what the turn is doing. It offers the
         // interrupt key only when the key would reach the turn: not while the link redials,

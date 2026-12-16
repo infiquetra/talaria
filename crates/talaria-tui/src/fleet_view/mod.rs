@@ -493,18 +493,18 @@ impl FleetView {
             }
             draw_text(buf, area.x, area.y, LOOKING, width, theme.notice);
         }
-        draw_notice(state, area, buf, theme, notice_row);
-        let footer = footer_text(state, theme, has_card, panel.as_ref());
-        draw_text(
-            buf,
-            area.x,
-            footer_row,
-            &cut(&footer, width, false),
+        draw_notice(state, area, buf, theme, notice_row, views);
+        let footer = cut(
+            &footer_text(state, theme, has_card, panel.as_ref()),
             width,
-            theme.footer,
+            false,
         );
         if let Some(v) = views {
+            let hints = crate::chrome::hints(v, &footer, t::FLEET_SECONDARY, theme.footer);
+            buf.set_line(area.x, footer_row, &hints, area.width);
             v.finish(area, buf, t::LIST_BACKGROUND, true);
+        } else {
+            draw_text(buf, area.x, footer_row, &footer, width, theme.footer);
         }
     }
 }
@@ -676,7 +676,14 @@ fn draw_body(
     }
 }
 
-fn draw_notice(state: &FleetViewState, area: Rect, buf: &mut Buffer, theme: &FleetTheme, row: u16) {
+fn draw_notice(
+    state: &FleetViewState,
+    area: Rect,
+    buf: &mut Buffer,
+    theme: &FleetTheme,
+    row: u16,
+    views: Option<&ViewStyles>,
+) {
     if theme.held_key_hint && state.focus() == &Focus::Answer {
         draw_text(
             buf,
@@ -699,7 +706,12 @@ fn draw_notice(state: &FleetViewState, area: Rect, buf: &mut Buffer, theme: &Fle
         draw_text(buf, area.x, row, &text, width, theme.notice);
         let caret = area.x + u16::try_from(used).unwrap_or(0);
         if caret < area.right() {
-            buf[(caret, row)].set_style(Style::default().add_modifier(Modifier::REVERSED));
+            let style = if views.is_some_and(ViewStyles::active) {
+                theme.cursor
+            } else {
+                Style::new().reversed()
+            };
+            buf[(caret, row)].set_style(style);
         }
     } else {
         draw_text(

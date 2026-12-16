@@ -38,15 +38,16 @@ pub struct PagerCellLines<'a> {
 
 impl CellLines for PagerCellLines<'_> {
     fn lines(&self, cell: &Cell, width: u16) -> Vec<Line<'static>> {
+        let views = ViewStyles::default();
         // The wildcard arm keeps a cell kind added later from breaking the build.
         #[allow(unreachable_patterns)]
         match cell {
             Cell::User(inner) => self.user_lines(inner, width),
-            Cell::Assistant(inner) => self.assistant_lines(inner, width),
-            Cell::Reasoning(inner) => self.reasoning_lines(inner, width),
-            Cell::Tool(inner) => self.tool_lines(inner, width),
-            Cell::Notice(inner) => self.notice_lines(inner, width),
-            Cell::Prompt(inner) => self.prompt_lines(inner, width),
+            Cell::Assistant(inner) => self.assistant_lines_with_theme(inner, width, &views),
+            Cell::Reasoning(inner) => self.reasoning_lines_with_theme(inner, width, &views),
+            Cell::Tool(inner) => self.tool_lines(inner, &views),
+            Cell::Notice(inner) => self.notice_lines(inner, width, &views),
+            Cell::Prompt(inner) => self.prompt_lines(inner, &views),
             _ => self.other.lines(cell, width),
         }
     }
@@ -95,10 +96,6 @@ impl<'a> PagerCellLines<'a> {
     }
 
     /// One assistant segment.
-    fn assistant_lines(&self, cell: &AssistantCell, width: u16) -> Vec<Line<'static>> {
-        self.assistant_lines_with_theme(cell, width, &ViewStyles::default())
-    }
-
     fn assistant_lines_with_theme(
         &self,
         cell: &AssistantCell,
@@ -120,10 +117,6 @@ impl<'a> PagerCellLines<'a> {
     }
 
     /// One run of reasoning.
-    fn reasoning_lines(&self, cell: &ReasoningCell, width: u16) -> Vec<Line<'static>> {
-        self.reasoning_lines_with_theme(cell, width, &ViewStyles::default())
-    }
-
     fn reasoning_lines_with_theme(
         &self,
         cell: &ReasoningCell,
@@ -132,17 +125,19 @@ impl<'a> PagerCellLines<'a> {
     ) -> Vec<Line<'static>> {
         let mut options = self.markdown.clone();
         options.width = self.inner_width(width);
-        options.base_style = options.base_style.patch(self.theme.dim);
+        options.base_style = options
+            .base_style
+            .patch(views.inline(t::TRANSCRIPT_REASONING, self.theme.dim));
         let rendered = render_markdown_with_theme(&cell.text, &options, views);
         let body: Vec<Line<'static>> = rendered.into_iter().map(|line| indent(line, 2)).collect();
         let mut out = vec![Line::styled(
             crate::theme::cells::reasoning_heading(cell).to_string(),
-            self.theme.dim,
+            views.inline(t::TRANSCRIPT_REASONING_LABEL, self.theme.dim),
         )];
         if self.details == Details::Compact {
             out.push(Line::styled(
                 format!("  ({} lines)", body.len()),
-                self.theme.dim,
+                views.inline(t::TRANSCRIPT_OMISSION, self.theme.dim),
             ));
         } else {
             out.extend(body);
@@ -151,15 +146,15 @@ impl<'a> PagerCellLines<'a> {
     }
 
     /// One tool call.
-    fn tool_lines(&self, cell: &ToolCell, _width: u16) -> Vec<Line<'static>> {
-        let header = self.tool_header(cell);
-        let body = self.tool_body(cell);
+    fn tool_lines(&self, cell: &ToolCell, views: &ViewStyles) -> Vec<Line<'static>> {
+        let header = self.tool_header(cell, views);
+        let body = self.tool_body(cell, views);
         if self.details == Details::Compact {
             let mut out = vec![header];
             if !body.is_empty() {
                 out.push(Line::styled(
                     format!(" (+{} lines)", body.len()),
-                    self.theme.dim,
+                    views.inline(t::TRANSCRIPT_OMISSION, self.theme.dim),
                 ));
             }
             return out;
@@ -170,7 +165,7 @@ impl<'a> PagerCellLines<'a> {
     }
 
     /// The header of a tool cell: the name, the outcome, the summary and the duration.
-    fn tool_header(&self, cell: &ToolCell) -> Line<'static> {
+    fn tool_header(&self, cell: &ToolCell, views: &ViewStyles) -> Line<'static> {
         let mut text = format!("\u{23fa} {}", cell.name);
         if let Some(context) = &cell.context
             && !context.is_empty()
@@ -180,12 +175,12 @@ impl<'a> PagerCellLines<'a> {
             text.push(')');
         }
         text.push_str("  ");
-        let (marker, style) = match cell.status {
-            ToolStatus::Running => ("\u{2026} running", Style::default()),
-            ToolStatus::Succeeded => ("\u{2713}", self.theme.tool_ok),
-            ToolStatus::Failed => ("\u{2717}", self.theme.tool_failed),
-            ToolStatus::Unfinished => ("\u{2298} unfinished", Style::default()),
-            ToolStatus::Unknown => ("? unknown", self.theme.dim),
+        let (marker, token, fallback) = match cell.status {
+            ToolStatus::Running => ("\u{2026} running", t::TOOL_RUNNING, Style::default()),
+            ToolStatus::Succeeded => ("\u{2713}", t::TOOL_SUCCESS, self.theme.tool_ok),
+            ToolStatus::Failed => ("\u{2717}", t::TOOL_FAILED, self.theme.tool_failed),
+            ToolStatus::Unfinished => ("\u{2298} unfinished", t::TOOL_MUTED, Style::default()),
+            ToolStatus::Unknown => ("? unknown", t::TOOL_MUTED, self.theme.dim),
         };
         text.push_str(marker);
         if let Some(summary) = &cell.summary {
@@ -198,36 +193,42 @@ impl<'a> PagerCellLines<'a> {
             text.push_str(" \u{b7} ");
             text.push_str(&formatted);
         }
-        Line::styled(text, style)
+        Line::styled(text, views.inline(token, fallback))
     }
 
     /// The body of a tool cell: the arguments, the output and the diff.
-    fn tool_body(&self, cell: &ToolCell) -> Vec<Line<'static>> {
+    fn tool_body(&self, cell: &ToolCell, views: &ViewStyles) -> Vec<Line<'static>> {
         let mut out = Vec::new();
+        let metadata = views.inline(t::TOOL_METADATA, self.theme.dim);
         if let Some(args) = &cell.args
             && !args.as_object().is_some_and(serde_json::Map::is_empty)
         {
-            out.push(Line::styled("    args:".to_string(), self.theme.dim));
+            out.push(Line::styled("    args:", metadata));
             let pretty = crate::tool_cell::argument_text(args);
+            let style = views.inline(t::TOOL_SUBJECT, Style::default());
             for piece in pretty.split('\n') {
-                out.push(Line::styled(format!("      {piece}"), Style::default()));
+                out.push(Line::styled(format!("      {piece}"), style));
             }
         }
         if let Some(result) = &cell.result {
-            out.push(Line::styled("    output:".to_string(), self.theme.dim));
+            out.push(Line::styled("    output:", metadata));
+            let style = views.inline(t::TOOL_OUTPUT, Style::default());
             for piece in result.split('\n') {
-                out.push(Line::styled(format!("      {piece}"), Style::default()));
+                out.push(Line::styled(format!("      {piece}"), style));
             }
         }
         if let Some(diff) = &cell.diff {
-            out.push(Line::styled("    diff:".to_string(), self.theme.dim));
+            out.push(Line::styled("    diff:", metadata));
+            let added = views.inline(t::DIFF_ADDED, self.theme.diff_add);
+            let removed = views.inline(t::DIFF_REMOVED, self.theme.diff_del);
+            let context = views.inline(t::DIFF_CONTEXT, Style::default());
             for piece in diff.split('\n') {
                 let style = if piece.starts_with('+') {
-                    self.theme.diff_add
+                    added
                 } else if piece.starts_with('-') {
-                    self.theme.diff_del
+                    removed
                 } else {
-                    Style::default()
+                    context
                 };
                 out.push(Line::styled(format!("      {piece}"), style));
             }
@@ -238,18 +239,24 @@ impl<'a> PagerCellLines<'a> {
             } else {
                 "(Hermes sent no output for this call)".to_string()
             };
-            out.push(Line::styled(format!("    {text}"), self.theme.dim));
+            out.push(Line::styled(format!("    {text}"), metadata));
         }
         out
     }
 
     /// A local notice. A notice that carries what Hermes handed the agent shows it indented
     /// below when expanded, and its line count when compact.
-    fn notice_lines(&self, cell: &NoticeCell, width: u16) -> Vec<Line<'static>> {
+    fn notice_lines(
+        &self,
+        cell: &NoticeCell,
+        width: u16,
+        views: &ViewStyles,
+    ) -> Vec<Line<'static>> {
+        let muted = views.inline(t::TRANSCRIPT_NOTICE, self.theme.dim);
         let style = if cell.kind == talaria_core::session::NoticeKind::Error {
-            self.theme.tool_failed
+            views.inline(t::STATUS_ERROR, self.theme.tool_failed)
         } else {
-            self.theme.dim
+            muted
         };
         let mut out = crate::history::prefixed_wrapped("! ", &cell.text, style, width);
         let Some(body) = crate::history::notice_body(cell) else {
@@ -261,7 +268,7 @@ impl<'a> PagerCellLines<'a> {
         if self.details == Details::Compact {
             out.push(Line::styled(
                 format!(" (+{} lines)", pieces.len()),
-                self.theme.dim,
+                views.inline(t::TRANSCRIPT_OMISSION, self.theme.dim),
             ));
             return out;
         }
@@ -271,13 +278,13 @@ impl<'a> PagerCellLines<'a> {
                 .iter()
                 .map(|span| span.content.as_ref())
                 .collect::<String>();
-            out.push(Line::styled(format!("  {text}"), self.theme.dim));
+            out.push(Line::styled(format!("  {text}"), muted));
         }
         out
     }
 
     /// An approval or a question.
-    fn prompt_lines(&self, cell: &PromptCell, _width: u16) -> Vec<Line<'static>> {
+    fn prompt_lines(&self, cell: &PromptCell, views: &ViewStyles) -> Vec<Line<'static>> {
         let mut out = Vec::new();
         let header = match cell.kind {
             talaria_core::session::PromptKind::Approval => format!(
@@ -298,16 +305,26 @@ impl<'a> PagerCellLines<'a> {
             ),
             talaria_core::session::PromptKind::ServerRequest => return Vec::new(),
         };
-        out.push(Line::styled(header, self.theme.banner));
+        out.push(Line::styled(
+            header,
+            views.inline(t::DIALOG_TITLE, self.theme.banner),
+        ));
         if self.details == Details::Expanded {
             if let Some(description) = &cell.description {
-                out.push(Line::styled(description.clone(), Style::default()));
+                out.push(Line::styled(
+                    description.clone(),
+                    views.inline(t::DIALOG_TEXT, Style::default()),
+                ));
             }
+            let choice_style = views.inline(t::DIALOG_CLARIFICATION_OPTION, Style::default());
             for choice in &cell.choices {
-                out.push(Line::styled(choice.clone(), Style::default()));
+                out.push(Line::styled(choice.clone(), choice_style));
             }
         }
-        out.push(Line::styled(prompt_state(&cell.state), self.theme.dim));
+        out.push(Line::styled(
+            prompt_state(&cell.state),
+            views.inline(t::DIALOG_MUTED, self.theme.dim),
+        ));
         out
     }
 }
@@ -376,6 +393,9 @@ impl CellLines for ThemedPagerCellLines<'_> {
             Cell::Reasoning(cell) => self
                 .base
                 .reasoning_lines_with_theme(cell, width, &self.views),
+            Cell::Tool(cell) => self.base.tool_lines(cell, &self.views),
+            Cell::Notice(cell) => self.base.notice_lines(cell, width, &self.views),
+            Cell::Prompt(cell) => self.base.prompt_lines(cell, &self.views),
             _ => self.base.lines(cell, width),
         };
         if self.views.active() {
@@ -637,11 +657,20 @@ pub(super) fn draw_rows<'a>(
         } else {
             0
         };
+        let token = match entry {
+            TranscriptEntry::Cell(Cell::Tool(_)) => t::TOOL_OUTPUT,
+            _ => t::TRANSCRIPT_TEXT,
+        };
+        let text_style = views.inline(token, Style::default());
         for line in skip..lines.len() {
             if row >= area.bottom() {
                 return area.height;
             }
-            let (painted, gutter) = paint(index, line, &lines);
+            let (mut painted, gutter) = paint(index, line, &lines);
+            if views.active() {
+                // The tool renderer and local output may supply unstyled text.
+                painted.style = text_style.patch(painted.style);
+            }
             if let Some(style) = gutter {
                 buffer.set_stringn(area.x, row, "▸", 1, style);
                 buffer.set_line(area.x + 1, row, &painted, area.width.saturating_sub(1));

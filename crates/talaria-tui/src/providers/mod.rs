@@ -13,11 +13,12 @@ use ratatui::{
     layout::Rect,
     style::{Modifier, Style},
     text::Line,
-    widgets::{Block, Borders, Clear, Paragraph, Widget, Wrap},
+    widgets::{Block, Borders, Clear, Widget},
 };
 use talaria_core::models::{BrowseCounts, BrowseView, ListScope, PickerRow, PickerView, RowKey};
 use talaria_core::providers::{CardKind, ProvidersTab, ProvidersView};
 
+use crate::chrome;
 use crate::picker_frame::{
     FrameLabels, draw_picker_frame_with_labels, draw_picker_frame_with_labels_and_theme,
 };
@@ -70,18 +71,22 @@ fn draw_providers_inner(
         }
         return;
     }
-    let mut outer = Block::bordered().title(format!("Keyboard only · {}", safe(&view.title)));
-    if let Some(v) = views {
-        outer = outer
-            .border_set(border_set(v))
-            .title_style(v.style(t::PROVIDERS_TITLE, Style::default()));
-    }
+    let defaults = ViewStyles::default();
+    let views = views.unwrap_or(&defaults);
+    let border = views.style(t::DIALOG_BORDER, Style::default());
+    let outer = Block::bordered()
+        .border_set(views.border_set())
+        .border_style(border)
+        .title(chrome::header(
+            views,
+            &format!("Keyboard only · {}", safe(&view.title)),
+            t::PROVIDERS_TITLE,
+            Style::default(),
+        ));
     let inner = outer.inner(area);
     outer.render(area, buf);
     if inner.is_empty() {
-        if let Some(v) = views {
-            v.finish(area, buf, t::DIALOG_BACKGROUND, true);
-        }
+        views.finish(area, buf, t::DIALOG_BACKGROUND, true);
         return;
     }
     if let Some(card) = &view.card {
@@ -92,7 +97,8 @@ fn draw_providers_inner(
         } else {
             signin_card::lines(card, secret_len)
         };
-        if let Some(message) = view.banner.as_deref().or(view.notice.as_deref()) {
+        let notice = view.banner.as_deref().or(view.notice.as_deref());
+        if let Some(message) = notice {
             lines.push(safe(message));
         }
         let title = if is_form {
@@ -106,20 +112,31 @@ fn draw_providers_inner(
             .step
             .as_deref()
             .map_or(title.clone(), |step| format!("{} · {title}", safe(step)));
-        if Line::from(title.as_str()).width() > usize::from(width.saturating_sub(2)) {
+        let wrap_title = Line::from(title.as_str()).width() > usize::from(width.saturating_sub(2));
+        if wrap_title {
             lines.insert(0, title.clone());
         }
-        let body_width = width.saturating_sub(2).max(1);
-        let body_height: usize = lines
-            .iter()
-            .map(|line| {
-                Paragraph::new(line.as_str())
-                    .wrap(Wrap { trim: false })
-                    .line_count(body_width)
+        let selected = is_form
+            .then(|| lines.iter().position(|line| line.starts_with("› ")))
+            .flatten();
+        let last = lines.len().saturating_sub(1);
+        let lines = lines
+            .into_iter()
+            .enumerate()
+            .map(|(index, line)| {
+                let token = if wrap_title && index == 0 {
+                    t::DIALOG_TITLE
+                } else if notice.is_some() && index == last {
+                    t::DIALOG_WARNING
+                } else {
+                    t::DIALOG_TEXT
+                };
+                Line::styled(line, views.style(token, Style::default()))
             })
-            .sum();
+            .collect();
+        let form = chrome::WrappedForm::new(lines, width.saturating_sub(2), selected);
         let height = inner.height.min(
-            u16::try_from(body_height.saturating_add(4))
+            u16::try_from(form.height.saturating_add(4))
                 .unwrap_or(u16::MAX)
                 .max(6),
         );
@@ -130,13 +147,22 @@ fn draw_providers_inner(
             height,
         );
         Clear.render(rect, buf);
-        let mut block = Block::default()
-            .title(title)
+        let legacy_block = if views.active() {
+            Style::default()
+        } else {
+            Style::default().add_modifier(Modifier::BOLD)
+        };
+        let block = Block::default()
+            .title(chrome::header(
+                views,
+                &title,
+                t::DIALOG_TITLE,
+                Style::default(),
+            ))
             .borders(Borders::ALL)
-            .style(Style::default().add_modifier(Modifier::BOLD));
-        if let Some(v) = views {
-            block = block.border_set(border_set(v));
-        }
+            .style(legacy_block)
+            .border_set(views.border_set())
+            .border_style(border);
         let content = block.inner(rect);
         block.render(rect, buf);
         if content.height > 0 {
@@ -146,49 +172,20 @@ fn draw_providers_inner(
                 content.width,
                 content.height.saturating_sub(1),
             );
-            let scroll = if is_form {
-                lines
-                    .iter()
-                    .position(|line| line.starts_with("› "))
-                    .map_or(0, |selected| {
-                        let count = |line: &String| {
-                            Paragraph::new(line.as_str())
-                                .wrap(Wrap { trim: false })
-                                .line_count(body.width)
-                        };
-                        let start: usize = lines[..selected].iter().map(count).sum();
-                        let end = start + count(&lines[selected]);
-                        end.saturating_sub(usize::from(body.height)).min(start)
-                    })
-            } else {
-                0
-            };
-            Paragraph::new(lines.into_iter().map(Line::from).collect::<Vec<_>>())
-                .wrap(Wrap { trim: false })
-                .scroll((u16::try_from(scroll).unwrap_or(u16::MAX), 0))
-                .render(body, buf);
-            Paragraph::new(safe(&card.footer)).render(
+            form.render(body, buf, views);
+            chrome::hints(
+                views,
+                &safe(&card.footer),
+                t::DIALOG_MUTED,
+                Style::default(),
+            )
+            .render(
                 Rect::new(content.x, content.bottom() - 1, content.width, 1),
                 buf,
             );
         }
     }
-    if let Some(v) = views {
-        v.finish(area, buf, t::DIALOG_BACKGROUND, true);
-    }
-}
-
-fn border_set(views: &ViewStyles) -> ratatui::symbols::border::Set<'_> {
-    ratatui::symbols::border::Set {
-        top_left: views.border_symbol("┌"),
-        top_right: views.border_symbol("┐"),
-        bottom_left: views.border_symbol("└"),
-        bottom_right: views.border_symbol("┘"),
-        vertical_left: views.border_symbol("│"),
-        vertical_right: views.border_symbol("│"),
-        horizontal_top: views.border_symbol("─"),
-        horizontal_bottom: views.border_symbol("─"),
-    }
+    views.finish(area, buf, t::DIALOG_BACKGROUND, true);
 }
 
 fn draw_browse(view: &ProvidersView, area: Rect, buf: &mut Buffer, views: Option<&ViewStyles>) {

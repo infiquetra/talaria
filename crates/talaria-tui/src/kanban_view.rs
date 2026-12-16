@@ -244,15 +244,24 @@ fn board_footer(
     frame: &KanbanFrame,
     area: Rect,
     chrome: &BoardChrome<'_>,
+    views: &ViewStyles,
 ) -> (String, Paragraph<'static>) {
     let status = sanitize(&frame.status_line);
     let hints = fitted_hints(chrome.hints, chrome.escape, area.width);
-    let footer = if status.is_empty() {
-        hints.clone()
+    let muted = views.style(t::LIST_MUTED, Style::new().dim());
+    let hint_line = if chrome.hints.is_empty() {
+        Line::styled(hints.clone(), muted)
     } else {
-        format!("{hints}\n{status}")
+        crate::chrome::hints(views, &hints, t::LIST_MUTED, muted)
     };
-    (hints, Paragraph::new(footer).wrap(Wrap { trim: false }))
+    let mut lines = vec![hint_line];
+    if !status.is_empty() {
+        lines.push(Line::styled(status.into_owned(), muted));
+    }
+    let footer = Paragraph::new(lines)
+        .style(muted)
+        .wrap(Wrap { trim: false });
+    (hints, footer)
 }
 
 struct BoardLayout {
@@ -478,16 +487,15 @@ fn draw_columns(
             heading.push_str(&label);
         }
     }
-    line(
-        &heading,
-        Rect::new(area.x, area.y, area.width, 1),
-        views.style(t::LIST_HEADER, Style::default()),
-        buf,
-    );
+    let title = crate::chrome::header(views, &sanitize(&heading), t::LIST_HEADER, Style::new());
+    let title_style = title.style;
+    Paragraph::new(title)
+        .style(title_style)
+        .render(Rect::new(area.x, area.y, area.width, 1), buf);
     let muted = views.style(t::LIST_MUTED, Style::default().dim());
-    let (_, footer) = board_footer(frame, area, &chrome);
+    let (_, footer) = board_footer(frame, area, &chrome, views);
     let layout = BoardLayout::new(frame, area, &footer, &chrome);
-    footer.style(muted).render(layout.footer, buf);
+    footer.render(layout.footer, buf);
     for (y, text) in (area.y + 1..layout.grid.y).zip(&layout.overview) {
         line(text, Rect::new(area.x, y, area.width, 1), muted, buf);
     }
@@ -717,7 +725,7 @@ impl KanbanView {
         }
         let frame = state.frame();
         let chrome = BoardChrome::for_state(state, area.height);
-        let (hints, footer) = board_footer(&frame, area, &chrome);
+        let (hints, footer) = board_footer(&frame, area, &chrome, &ViewStyles::default());
         let layout = BoardLayout::new(&frame, area, &footer, &chrome);
         if row == layout.footer.y && layout.footer.contains(pos) {
             return match hit_hint(&hints, chrome.hints, chrome.escape, column - area.x)? {
@@ -840,19 +848,16 @@ impl KanbanView {
                 .take(usize::from(height))
                 .enumerate()
             {
-                let token = if selected == Some(first + i) {
-                    t::LIST_SELECTED
-                } else if matches!(state.mode, BoardMode::Confirm { .. }) && i == 0 {
+                let token = if matches!(state.mode, BoardMode::Confirm { .. }) && i == 0 {
                     t::DIALOG_WARNING
                 } else {
                     t::DIALOG_TEXT
                 };
-                line(
-                    text,
-                    Rect::new(inner.x, inner.y + i as u16, inner.width, 1),
-                    views.style(token, Style::default()),
-                    buf,
-                );
+                let row = Rect::new(inner.x, inner.y + i as u16, inner.width, 1);
+                line(text, row, views.style(token, Style::default()), buf);
+                if selected == Some(first + i) {
+                    crate::chrome::selected_row(buf, row, views, t::LIST_SELECTED);
+                }
             }
             views.finish(inner, buf, t::DIALOG_BACKGROUND, true);
         }
@@ -942,16 +947,22 @@ fn draw_detail(state: &KanbanBoardState, area: Rect, buf: &mut Buffer, views: &V
     } else {
         "Card details".into()
     };
-    line(
-        &header,
-        Rect::new(area.x, area.y, area.width, 1),
-        views.style(t::LIST_HEADER, Style::default().bold()),
-        buf,
-    );
+    let title = crate::chrome::header(views, &header, t::LIST_HEADER, Style::new().bold());
+    let title_style = title.style;
+    Paragraph::new(title)
+        .style(title_style)
+        .render(Rect::new(area.x, area.y, area.width, 1), buf);
     draw_detail_rows(&rows, offset, layout.body, buf);
     let muted = views.style(t::LIST_MUTED, Style::default().dim());
     for (y, text) in (layout.body.bottom()..area.bottom()).zip(layout.footer) {
-        line(&text, Rect::new(area.x, y, area.width, 1), muted, buf);
+        let text = if y == layout.hint_row {
+            crate::chrome::hints(views, &text, t::LIST_MUTED, muted)
+        } else {
+            Line::styled(text, muted)
+        };
+        Paragraph::new(text)
+            .style(muted)
+            .render(Rect::new(area.x, y, area.width, 1), buf);
     }
 }
 

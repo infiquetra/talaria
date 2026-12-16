@@ -9,11 +9,11 @@ use talaria_core::context::compact::CompactResult;
 use talaria_core::context::text::ReadError;
 use talaria_core::context::tracker::{CompactingLine, ContextNotice};
 use talaria_core::context::usage::{Allowance, CostLine, Plan, UsageReport, UsageSource};
-use unicode_segmentation::UnicodeSegmentation;
-use unicode_width::UnicodeWidthStr;
 
-use crate::history::{sanitize, word_wrapped};
+use crate::chrome::InlineCard;
+use crate::history::{sanitize, word_wrapped, wrap_lines};
 use crate::live::LiveSection;
+use crate::theme::surfaces::{ViewStyles, tokens as t};
 
 /// Below this width the grid is left out: it is thirty-nine columns wide.
 const GRID_WIDTH: u16 = 39;
@@ -21,6 +21,7 @@ const GRID_WIDTH: u16 = 39;
 /// Styles for the context blocks. `categories` follows Hermes's display order.
 #[derive(Clone, Debug)]
 pub struct ContextStyle {
+    pub themed: bool,
     pub value: Style,
     pub border: Style,
     pub warning: Style,
@@ -43,34 +44,26 @@ impl ContextStyle {
     /// No colours; bold and dim kept.
     pub fn plain() -> Self {
         ContextStyle {
+            themed: false,
             value: Style::new(),
             border: Style::new().add_modifier(Modifier::DIM),
             warning: Style::new().add_modifier(Modifier::BOLD),
             frame: Some(ratatui::symbols::border::PLAIN),
             color: false,
-            header: Style::default().add_modifier(Modifier::BOLD),
-            dim: Style::default().add_modifier(Modifier::DIM),
-            error: Style::default(),
-            tick: Style::default(),
-            categories: [
-                Style::default(),
-                Style::default(),
-                Style::default(),
-                Style::default(),
-                Style::default(),
-                Style::default(),
-                Style::default(),
-                Style::default(),
-                Style::default(),
-            ],
-            free: Style::default().add_modifier(Modifier::DIM),
+            header: Style::new().add_modifier(Modifier::BOLD),
+            dim: Style::new().add_modifier(Modifier::DIM),
+            error: Style::new(),
+            tick: Style::new(),
+            categories: [Style::new(); 9],
+            free: Style::new().add_modifier(Modifier::DIM),
         }
     }
 }
 
-/// The columns a text takes.
-fn width_of(text: &str) -> usize {
-    UnicodeWidthStr::width(text)
+// Keep the complete grid at its established threshold, even if the frame must go.
+fn command_card<'a>(title: &'a str, width: u16, s: &ContextStyle) -> Option<InlineCard<'a>> {
+    (s.themed && width >= GRID_WIDTH + 4 && s.frame.is_some())
+        .then(|| InlineCard::new(title, width, s.frame, s.border, s.header))
 }
 
 /// A number with a comma every three digits.
@@ -91,100 +84,12 @@ fn percent(tenths: u32) -> String {
     format!("{}.{}%", tenths / 10, tenths % 10)
 }
 
-/// The longest prefix of whole graphemes that fits, ending `…`.
-fn cut_text(text: &str, width: u16) -> String {
-    if width == 0 {
-        return String::new();
-    }
-    let limit = usize::from(width);
-    if width_of(text) <= limit {
-        return text.to_owned();
-    }
-    let mut kept = String::new();
-    let mut used = 0usize;
-    for grapheme in text.graphemes(true) {
-        let columns = width_of(grapheme);
-        if used + columns > limit - 1 {
-            break;
-        }
-        kept.push_str(grapheme);
-        used += columns;
-    }
-    kept.push('…');
-    kept
-}
-
-/// Cut a styled row to the width, keeping the styles of the parts that fit.
-fn cut_row(spans: Vec<Span<'static>>, width: u16) -> Vec<Line<'static>> {
-    let text: String = spans.iter().map(|span| span.content.as_ref()).collect();
-    if width_of(&text) <= usize::from(width) {
-        return vec![Line::from(spans)];
-    }
-    let cut = cut_text(&text, width);
-    let keep = cut.graphemes(true).count();
-    let mut out: Vec<Span<'static>> = Vec::new();
-    let mut seen = 0usize;
-    for span in spans {
-        if seen >= keep {
-            break;
-        }
-        let len = span.content.graphemes(true).count();
-        let take = (keep - seen).min(len);
-        if take > 0 {
-            let piece: String = span.content.graphemes(true).take(take).collect();
-            out.push(Span::styled(piece, span.style));
-        }
-        seen += len;
-    }
-    vec![Line::from(out)]
-}
-
-/// One prose row: made literal, then wrapped, never cut.
+/// One prose row, wrapped without dropping words or splitting graphemes.
 fn prose(text: String, style: Style, width: u16) -> Vec<Line<'static>> {
-    let text = sanitize(&text).into_owned();
-    wrap_prose(&text, width)
+    word_wrapped(&sanitize(&text), width)
         .into_iter()
         .map(|row| Line::from(Span::styled(row, style)))
         .collect()
-}
-
-/// Wrap prose at word boundaries: a word that does not fit moves whole to the next
-/// row, and a word wider than the row is split by grapheme. Nothing is lost.
-fn wrap_prose(text: &str, width: u16) -> Vec<String> {
-    let limit = usize::from(width);
-    if limit == 0 {
-        return Vec::new();
-    }
-    let mut rows: Vec<String> = Vec::new();
-    let mut row = String::new();
-    let mut row_width = 0usize;
-    let mut break_at: Option<usize> = None;
-    for grapheme in text.graphemes(true) {
-        let columns = width_of(grapheme);
-        if row_width + columns > limit && row_width > 0 {
-            let head = match break_at {
-                Some(at) => row[..at].to_owned(),
-                None => std::mem::take(&mut row),
-            };
-            let tail = match break_at {
-                Some(at) => row[at + 1..].to_owned(),
-                None => String::new(),
-            };
-            rows.push(head);
-            row = tail;
-            row_width = width_of(&row);
-            break_at = None;
-        }
-        if grapheme == " " && row_width > 0 && !row.trim().is_empty() {
-            break_at = Some(row.len());
-        }
-        row.push_str(grapheme);
-        row_width += columns;
-    }
-    if !row.is_empty() {
-        rows.push(row);
-    }
-    rows
 }
 
 /// The `/context` block for a breakdown.
@@ -197,12 +102,10 @@ pub fn context_block(
     if width == 0 {
         return Vec::new();
     }
-    let mut rows: Vec<Line<'static>> = Vec::new();
-    rows.extend(prose(typed.to_owned(), s.dim, width));
-
-    let mut header = String::from("Context");
+    let mut result = prose(typed.to_owned(), s.dim, width);
+    let mut header = vec!["Context".to_owned()];
     if !b.model.is_empty() {
-        header.push_str(&format!(" · {}", b.model));
+        header.push(sanitize(&b.model).into_owned());
     }
     if b.max > 0 {
         let used = if b.estimated {
@@ -215,18 +118,32 @@ pub fn context_block(
         } else {
             format!("({}%)", b.percent)
         };
-        header.push_str(&format!(" · {used} / {} tokens {share}", grouped(b.max)));
+        header.push(format!("{used} / {} tokens {share}", grouped(b.max)));
     } else {
-        header.push_str(&format!(" · {} tokens", grouped(b.used)));
+        header.push(format!("{} tokens", grouped(b.used)));
     }
-    rows.extend(prose(header, s.header, width));
+    let header = header.join(" · ");
+    let fits = unicode_width::UnicodeWidthStr::width(header.as_str()) + 5 <= usize::from(width);
+    let card = command_card(if fits { &header } else { "Context" }, width, s);
+    let width = card.as_ref().map_or(width, InlineCard::inner_width);
+    let mut rows = if card.is_none() {
+        prose(header.clone(), s.header, width)
+    } else if fits {
+        Vec::new()
+    } else {
+        prose(
+            header.trim_start_matches("Context · ").to_owned(),
+            s.header,
+            width,
+        )
+    };
 
     // The table is as wide as the grid: a terminal that cannot show the grid cannot
     // show the table either.
     if width >= GRID_WIDTH {
         if b.max > 0 {
             for line in grid_rows(b, s) {
-                rows.extend(cut_row(line, width));
+                rows.push(Line::from(line));
             }
         }
         rows.extend(prose(
@@ -235,17 +152,24 @@ pub fn context_block(
             width,
         ));
         for row in b.rows() {
-            rows.extend(cut_row(category_spans(&row, b, s), width));
+            rows.extend(wrap_lines(
+                vec![Line::from(category_spans(&row, b, s))],
+                width,
+            ));
         }
     }
     rows.extend(prose(source_line(b), s.dim, width));
     if !b.files.is_empty() {
         rows.extend(prose("Context files".to_owned(), s.header, width));
         for file in &b.files {
-            rows.extend(cut_row(file_spans(file, s), width));
+            rows.extend(wrap_lines(vec![Line::from(file_spans(file, s))], width));
         }
     }
-    rows
+    result.extend(match card {
+        Some(card) => card.render(rows),
+        None => rows,
+    });
+    result
 }
 
 /// The five grid rows, twenty cells each.
@@ -256,7 +180,7 @@ fn grid_rows(b: &Breakdown, s: &ContextStyle) -> Vec<Vec<Span<'static>>> {
         let mut spans: Vec<Span<'static>> = Vec::new();
         for (index, cell) in chunk.iter().enumerate() {
             if index > 0 {
-                spans.push(Span::styled(" ", Style::default()));
+                spans.push(Span::styled(" ", s.value));
             }
             let (glyph, style) = match cell {
                 GridCell::Category(category) => {
@@ -333,13 +257,10 @@ fn file_spans(
     let (glyph, note) = talaria_core::context::text::file_status(&file.status);
     let label = sanitize(&file.label).into_owned();
     let mut spans = vec![
-        Span::styled("  ", Style::default()),
-        Span::styled(glyph.to_owned(), Style::default()),
-        Span::styled(format!(" {label}"), Style::default()),
-        Span::styled(
-            format!("  ~{} tokens", grouped(file.est_tokens)),
-            Style::default(),
-        ),
+        Span::styled("  ", s.value),
+        Span::styled(glyph.to_owned(), s.value),
+        Span::styled(format!(" {label}"), s.value),
+        Span::styled(format!("  ~{} tokens", grouped(file.est_tokens)), s.value),
     ];
     if let Some(note) = note {
         spans.push(Span::styled(format!(" · {note}"), s.dim));
@@ -377,13 +298,14 @@ pub fn prebuild_block(
     if width == 0 {
         return Vec::new();
     }
-    let mut rows: Vec<Line<'static>> = Vec::new();
-    rows.extend(prose(typed.to_owned(), s.dim, width));
-    rows.extend(prose(
-        "Context · not measured yet".to_owned(),
-        s.header,
-        width,
-    ));
+    let mut result = prose(typed.to_owned(), s.dim, width);
+    let title = "Context · not measured yet";
+    let card = command_card(title, width, s);
+    let width = card.as_ref().map_or(width, InlineCard::inner_width);
+    let mut rows = Vec::new();
+    if card.is_none() {
+        rows.extend(prose(title.to_owned(), s.header, width));
+    }
     rows.extend(prose(
         "Hermes builds this session's agent on the next prompt; until then there is nothing to \
          break down."
@@ -403,7 +325,11 @@ pub fn prebuild_block(
             width,
         ));
     }
-    rows
+    result.extend(match card {
+        Some(card) => card.render(rows),
+        None => rows,
+    });
+    result
 }
 
 /// A scrollback card owns its glyphs and padding, never the terminal background.
@@ -712,57 +638,16 @@ pub fn usage_block(
         return Vec::new();
     }
     let mut rows = prose(typed.to_owned(), s.free, width);
-    let frame = s.frame.filter(|_| width >= 10);
-    let inner = if frame.is_some() { width - 4 } else { width };
+    let frame = InlineCard::new("Usage", width, s.frame, s.border, s.header);
     let mut card = UsageCard {
         rows: Vec::new(),
-        width: inner,
+        width: frame.inner_width(),
         style: s,
         ascii_gauges: !s.color || width < 50,
     };
     card.session(r);
     card.quotas(r);
-    let Some(frame) = frame else {
-        rows.extend(prose("Usage".into(), s.header, width));
-        rows.extend(card.rows);
-        return rows;
-    };
-    rows.push(Line::from(vec![
-        Span::styled(
-            format!("{}{}", frame.top_left, frame.horizontal_top),
-            s.border,
-        ),
-        Span::styled(" Usage ", s.header),
-        Span::styled(
-            format!(
-                "{}{}",
-                frame.horizontal_top.repeat(usize::from(width - 10)),
-                frame.top_right
-            ),
-            s.border,
-        ),
-    ]));
-    for mut row in card.rows {
-        let pad = usize::from(inner).saturating_sub(row.width());
-        row.spans.insert(
-            0,
-            Span::styled(format!("{} ", frame.vertical_left), s.border),
-        );
-        row.push_span(Span::styled(
-            format!("{}{}", " ".repeat(pad + 1), frame.vertical_right),
-            s.border,
-        ));
-        rows.push(row);
-    }
-    rows.push(Line::from(Span::styled(
-        format!(
-            "{}{}{}",
-            frame.bottom_left,
-            frame.horizontal_bottom.repeat(usize::from(width - 2)),
-            frame.bottom_right
-        ),
-        s.border,
-    )));
+    rows.extend(frame.render(card.rows));
     rows
 }
 
@@ -863,8 +748,10 @@ pub fn compact_block(
     if width == 0 {
         return Vec::new();
     }
-    let mut rows: Vec<Line<'static>> = Vec::new();
-    rows.extend(prose(typed.to_owned(), s.dim, width));
+    let mut result = prose(typed.to_owned(), s.dim, width);
+    let card = command_card("Compact", width, s);
+    let width = card.as_ref().map_or(width, InlineCard::inner_width);
+    let mut rows = Vec::new();
     match r {
         CompactResult::Preview { lines } => {
             if lines.is_empty() {
@@ -945,7 +832,11 @@ pub fn compact_block(
             width,
         )),
     }
-    rows
+    result.extend(match card {
+        Some(card) => card.render(rows),
+        None => rows,
+    });
+    result
 }
 
 /// A one-row notice block, with no typed line.
@@ -993,6 +884,13 @@ pub struct CompactingSection {
 }
 
 impl CompactingSection {
+    pub fn with_theme(self, views: &ViewStyles) -> impl LiveSection + use<> {
+        CompactingRow {
+            text: self.row(),
+            style: views.inline(t::CONTEXT_TEXT, Style::new()),
+        }
+    }
+
     /// The row the section shows, if it shows one.
     pub fn row(&self) -> Option<String> {
         let line = self.line?;
@@ -1014,14 +912,29 @@ impl LiveSection for CompactingSection {
     }
 
     fn render(&self, area: Rect, buf: &mut Buffer) {
-        let Some(row) = self.row() else {
-            return;
-        };
-        buf.set_line(
-            area.x,
-            area.y,
-            &Line::from(Span::styled(row, Style::default())),
-            area.width,
-        );
+        CompactingRow {
+            text: self.row(),
+            style: Style::new(),
+        }
+        .render(area, buf);
+    }
+}
+
+struct CompactingRow {
+    text: Option<String>,
+    style: Style,
+}
+
+impl LiveSection for CompactingRow {
+    fn height(&self, width: u16) -> u16 {
+        u16::from(width > 0 && self.text.is_some())
+    }
+
+    fn render(&self, area: Rect, buf: &mut Buffer) {
+        if !area.is_empty()
+            && let Some(text) = &self.text
+        {
+            buf.set_stringn(area.x, area.y, text, usize::from(area.width), self.style);
+        }
     }
 }

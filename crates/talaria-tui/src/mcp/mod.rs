@@ -1,10 +1,11 @@
+use crate::chrome;
 use crate::theme::surfaces::{ViewStyles, tokens as t};
 use ratatui::{
     buffer::Buffer,
     layout::{Alignment, Rect},
     style::{Modifier, Style},
-    text::Line,
-    widgets::{Block, Clear, Paragraph, Widget, Wrap},
+    text::{Line, Span},
+    widgets::{Block, Clear, Paragraph, Widget},
 };
 use talaria_core::mcp::{CardView, McpTab, McpView, SecretSlot};
 use unicode_segmentation::UnicodeSegmentation;
@@ -55,7 +56,7 @@ pub fn draw_mcp(
     area: Rect,
     buf: &mut Buffer,
 ) {
-    draw_mcp_inner(view, secret_len, area, buf, None);
+    draw_mcp_with_theme(view, secret_len, area, buf, &ViewStyles::default());
 }
 
 /// Draw the MCP overlay with resolved view styles.
@@ -66,45 +67,39 @@ pub fn draw_mcp_with_theme(
     buf: &mut Buffer,
     views: &ViewStyles,
 ) {
-    draw_mcp_inner(view, secret_len, area, buf, Some(views));
-}
-
-fn draw_mcp_inner(
-    view: &McpView,
-    secret_len: &dyn Fn(SecretSlot) -> usize,
-    area: Rect,
-    buf: &mut Buffer,
-    views: Option<&ViewStyles>,
-) {
     if area.width == 0 || area.height == 0 {
         return;
     }
     Clear.render(area, buf);
-    let tabs = match view.tab {
-        McpTab::Servers => "[Servers]  Catalogue",
-        McpTab::Catalogue => "Servers  [Catalogue]",
+    let servers = view.tab == McpTab::Servers;
+    let (server_tab, catalogue_tab) = if servers {
+        ("[Servers]", "Catalogue")
+    } else {
+        ("Servers", "[Catalogue]")
     };
-    let title_width = usize::from(area.width).saturating_sub(UnicodeWidthStr::width(tabs));
-    let title = column(&view.title, title_width);
-    line(
-        buf,
-        area,
-        0,
-        &format!("{title}{tabs}"),
-        views.map_or(Style::default(), |v| {
-            v.style(t::DIALOG_TITLE, Style::default())
-        }),
-    );
-    line(
-        buf,
-        area,
-        1,
-        &views.map_or_else(
-            || "─".repeat(usize::from(area.width)),
-            |v| v.divider_text(&"─".repeat(usize::from(area.width))),
-        ),
-        Style::default(),
-    );
+    let tabs_width = UnicodeWidthStr::width(server_tab) + 2 + UnicodeWidthStr::width(catalogue_tab);
+    if usize::from(area.width) >= tabs_width {
+        let title = column(&view.title, usize::from(area.width) - tabs_width);
+        let mut header = chrome::header(views, &title, t::DIALOG_TITLE, Style::default());
+        header.spans.extend([
+            chrome::tab(views, server_tab, servers, Style::default()),
+            Span::raw("  "),
+            chrome::tab(views, catalogue_tab, !servers, Style::default()),
+        ]);
+        header.render(Rect { height: 1, ..area }, buf);
+    } else {
+        line(
+            buf,
+            area,
+            0,
+            &format!("{server_tab}  {catalogue_tab}"),
+            views.style(t::DIALOG_TITLE, Style::default()),
+        );
+    }
+    if area.height > 1 {
+        chrome::divider(views, area.width, t::LIST_DIVIDER, Style::default())
+            .render(Rect::new(area.x, area.y + 1, area.width, 1), buf);
+    }
     let filter = if view.filter.is_empty() {
         "type to filter".to_owned()
     } else {
@@ -115,17 +110,29 @@ fn draw_mcp_inner(
         area,
         2,
         &format!("Keyboard only · {filter}"),
-        Style::default(),
+        views.style(t::PICKER_FILTER_TEXT, Style::default()),
     );
     let mut start = 3;
     if let Some(banner) = &view.banner {
-        line(buf, area, start, banner, Style::default());
+        line(
+            buf,
+            area,
+            start,
+            banner,
+            views.style(t::DIALOG_WARNING, Style::default()),
+        );
         start += 1;
     }
     let end = area.height.saturating_sub(4);
     if let Some(placeholder) = &view.placeholder {
         if start < end {
-            line(buf, area, start, placeholder, Style::default());
+            line(
+                buf,
+                area,
+                start,
+                placeholder,
+                views.style(t::LIST_EMPTY, Style::default()),
+            );
         }
     } else {
         let capacity = usize::from(end.saturating_sub(start));
@@ -135,11 +142,8 @@ fn draw_mcp_inner(
             .saturating_add(1)
             .saturating_sub(capacity);
         for (index, row) in view.rows.iter().enumerate().skip(offset).take(capacity) {
-            let marker = if view.selected == Some(index) {
-                "› "
-            } else {
-                "  "
-            };
+            let selected = view.selected == Some(index);
+            let marker = if selected { "› " } else { "  " };
             let name_width = if view.tab == McpTab::Servers { 28 } else { 24 };
             let (name, label) = if view.tab == McpTab::Servers {
                 match row
@@ -161,17 +165,29 @@ fn draw_mcp_inner(
             };
             let text = format!("{marker}{name} {kind}{label}");
             let style = if row.dim {
-                Style::default().add_modifier(Modifier::DIM)
+                views.style(
+                    t::LIST_DISABLED,
+                    Style::default().add_modifier(Modifier::DIM),
+                )
             } else {
-                Style::default()
+                views.style(t::LIST_ROW, Style::default())
             };
-            line(buf, area, start + (index - offset) as u16, &text, style);
+            let y = start + (index - offset) as u16;
+            line(buf, area, y, &text, style);
+            if selected {
+                chrome::selected_row(
+                    buf,
+                    Rect::new(area.x, area.y + y, area.width, 1),
+                    views,
+                    t::LIST_SELECTED,
+                );
+            }
         }
     }
-    for (position, text) in [
-        view.status_line.as_deref(),
-        view.pending_line.as_deref(),
-        view.notice.as_deref(),
+    for (position, (text, token)) in [
+        (view.status_line.as_deref(), t::LIST_MUTED),
+        (view.pending_line.as_deref(), t::DIALOG_WARNING),
+        (view.notice.as_deref(), t::DIALOG_TEXT),
     ]
     .into_iter()
     .enumerate()
@@ -182,23 +198,22 @@ fn draw_mcp_inner(
                 area,
                 area.height.saturating_sub(4) + position as u16,
                 text,
-                Style::default(),
+                views.style(token, Style::default()),
             );
         }
     }
-    line(
-        buf,
-        area,
-        area.height - 1,
-        &crate::footer::with_recovery(&view.footer, area.width),
+    let footer = crate::footer::with_recovery(&view.footer, area.width);
+    chrome::hints(
+        views,
+        &clipped(&footer, usize::from(area.width)),
+        t::DIALOG_MUTED,
         Style::default(),
-    );
+    )
+    .render(Rect::new(area.x, area.bottom() - 1, area.width, 1), buf);
     if let Some(card) = &view.card {
         draw_card(card, secret_len, area, buf, views);
     }
-    if let Some(v) = views {
-        v.finish(area, buf, t::DIALOG_BACKGROUND, true);
-    }
+    views.finish(area, buf, t::DIALOG_BACKGROUND, true);
 }
 
 fn draw_card(
@@ -206,7 +221,7 @@ fn draw_card(
     secret_len: &dyn Fn(SecretSlot) -> usize,
     area: Rect,
     buf: &mut Buffer,
-    views: Option<&ViewStyles>,
+    views: &ViewStyles,
 ) {
     let width = if area.width < 60 {
         area.width
@@ -216,11 +231,17 @@ fn draw_card(
     if width < 2 || area.height < 2 {
         return;
     }
-    let mut lines: Vec<String> = card
+    let mut lines: Vec<Line<'static>> = card
         .lines
         .iter()
-        .map(|text| sanitize(text).into_owned())
+        .map(|text| {
+            Line::styled(
+                sanitize(text).into_owned(),
+                views.style(t::DIALOG_TEXT, Style::default()),
+            )
+        })
         .collect();
+    let mut selected = None;
     for field in &card.fields {
         let value = if let Some(slot) = field.secret {
             let len = secret_len(slot);
@@ -232,28 +253,52 @@ fn draw_card(
         } else {
             sanitize(&field.text).into_owned()
         };
-        lines.push(format!(
-            "{}{}: {value}",
+        let label = format!(
+            "{}{}: ",
             if field.focused { "› " } else { "  " },
             sanitize(&field.label)
-        ));
+        );
+        let label_style = views.style(t::LIST_HEADER, Style::default());
+        let value_style = views.style(
+            if field.secret.is_some() {
+                t::DIALOG_SECRET_MASK
+            } else {
+                t::DIALOG_INPUT
+            },
+            Style::default(),
+        );
+        if field.focused && views.active() {
+            selected = Some(lines.len());
+        }
+        lines.push(Line::from(vec![
+            Span::styled(label, label_style),
+            Span::styled(value, value_style),
+        ]));
         if let Some(error) = &field.error {
-            lines.push(format!("! {}", sanitize(error)));
+            lines.push(Line::styled(
+                format!("! {}", sanitize(error)),
+                views.style(t::DIALOG_ERROR, Style::default()),
+            ));
         }
         if let Some(warning) = &field.warning {
-            lines.push(format!("~ {}", sanitize(warning)));
+            lines.push(Line::styled(
+                format!("~ {}", sanitize(warning)),
+                views.style(t::DIALOG_WARNING, Style::default()),
+            ));
         }
     }
-    let inner_width = usize::from(width.saturating_sub(2)).max(1);
-    let content_height: usize = lines
-        .iter()
-        .map(|text| {
-            UnicodeWidthStr::width(text.as_str())
-                .max(1)
-                .div_ceil(inner_width)
-        })
-        .sum();
-    let height = (content_height.saturating_add(2)).min(usize::from(area.height)) as u16;
+    let inner_width = width.saturating_sub(2).max(1);
+    let legacy_height = (!views.active()).then(|| {
+        lines
+            .iter()
+            .map(|line| line.width().max(1).div_ceil(usize::from(inner_width)))
+            .sum()
+    });
+    let form = chrome::WrappedForm::new(lines, inner_width, selected);
+    let height = legacy_height
+        .unwrap_or(form.height)
+        .saturating_add(2)
+        .min(usize::from(area.height)) as u16;
     let rect = Rect::new(
         area.x + (area.width - width) / 2,
         area.y + (area.height - height) / 2,
@@ -262,31 +307,21 @@ fn draw_card(
     );
     Clear.render(rect, buf);
     let title = format!(" {} ", sanitize(&card.title));
-    let footer = format!(
-        " {} ",
-        crate::footer::with_recovery(&sanitize(&card.footer), width.saturating_sub(4))
-    );
-    let mut block = Block::bordered()
-        .title(Line::from(title))
-        .title_bottom(Line::from(footer).alignment(Alignment::Left));
-    if let Some(v) = views {
-        block = block.border_set(border_set(v));
-    }
-    Paragraph::new(lines.join("\n"))
-        .block(block)
-        .wrap(Wrap { trim: false })
-        .render(rect, buf);
-}
-
-fn border_set(views: &ViewStyles) -> ratatui::symbols::border::Set<'_> {
-    ratatui::symbols::border::Set {
-        top_left: views.border_symbol("┌"),
-        top_right: views.border_symbol("┐"),
-        bottom_left: views.border_symbol("└"),
-        bottom_right: views.border_symbol("┘"),
-        vertical_left: views.border_symbol("│"),
-        vertical_right: views.border_symbol("│"),
-        horizontal_top: views.border_symbol("─"),
-        horizontal_bottom: views.border_symbol("─"),
-    }
+    let footer = crate::footer::with_recovery(&sanitize(&card.footer), width.saturating_sub(4));
+    let mut footer = chrome::hints(views, &footer, t::DIALOG_MUTED, Style::default());
+    footer.spans.insert(0, Span::raw(" "));
+    footer.spans.push(Span::raw(" "));
+    let block = Block::bordered()
+        .border_set(views.border_set())
+        .border_style(views.style(t::DIALOG_BORDER, Style::default()))
+        .title(chrome::header(
+            views,
+            &title,
+            t::DIALOG_TITLE,
+            Style::default(),
+        ))
+        .title_bottom(footer.alignment(Alignment::Left));
+    let inner = block.inner(rect);
+    block.render(rect, buf);
+    form.render(inner, buf, views);
 }

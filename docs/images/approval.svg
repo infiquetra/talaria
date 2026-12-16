@@ -18,7 +18,18 @@
 <text x="27" y="184" textLength="702" lengthAdjust="spacingAndGlyphs" fill="#ffe080">3. Always allow 'recursive delete' in profile default (saved to Hermes config)</text>
 <text x="27" y="202" textLength="63" lengthAdjust="spacingAndGlyphs" fill="#80dcff">4. Deny</text>
 <text x="27" y="220" textLength="378" lengthAdjust="spacingAndGlyphs" fill="#80dcff">5. Deny and tell Hermes what to do instead</text>
-<text x="9" y="238" textLength="756" lengthAdjust="spacingAndGlyphs" fill="#80dcff">↑/↓ select · 1-5 choose · Enter confirm · Esc deny · Tab note · Ctrl+C deny and stop</text>
+<text x="9" y="238" textLength="27" lengthAdjust="spacingAndGlyphs" fill="#80dcff">↑/↓</text>
+<text x="45" y="238" textLength="72" lengthAdjust="spacingAndGlyphs" fill="#c4c4c4">select ·</text>
+<text x="126" y="238" textLength="27" lengthAdjust="spacingAndGlyphs" fill="#80dcff">1-5</text>
+<text x="162" y="238" textLength="72" lengthAdjust="spacingAndGlyphs" fill="#c4c4c4">choose ·</text>
+<text x="243" y="238" textLength="45" lengthAdjust="spacingAndGlyphs" fill="#80dcff">Enter</text>
+<text x="297" y="238" textLength="81" lengthAdjust="spacingAndGlyphs" fill="#c4c4c4">confirm ·</text>
+<text x="387" y="238" textLength="27" lengthAdjust="spacingAndGlyphs" fill="#80dcff">Esc</text>
+<text x="423" y="238" textLength="54" lengthAdjust="spacingAndGlyphs" fill="#c4c4c4">deny ·</text>
+<text x="486" y="238" textLength="27" lengthAdjust="spacingAndGlyphs" fill="#80dcff">Tab</text>
+<text x="522" y="238" textLength="54" lengthAdjust="spacingAndGlyphs" fill="#c4c4c4">note ·</text>
+<text x="585" y="238" textLength="54" lengthAdjust="spacingAndGlyphs" fill="#80dcff">Ctrl+C</text>
+<text x="648" y="238" textLength="117" lengthAdjust="spacingAndGlyphs" fill="#c4c4c4">deny and stop</text>
 <text x="9" y="256" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#a0a0a0">╭</text>
 <text x="27" y="256" textLength="63" lengthAdjust="spacingAndGlyphs" fill="#f4f4f4" font-weight="bold">Message</text>
 <text x="99" y="256" textLength="810" lengthAdjust="spacingAndGlyphs" fill="#a0a0a0">─────────────────────────────────────────────────────────────────────────────────────────╮</text>

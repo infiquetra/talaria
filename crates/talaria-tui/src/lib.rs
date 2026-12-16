@@ -4,6 +4,7 @@ pub mod activity;
 pub mod automation;
 pub mod background;
 pub mod checklist;
+mod chrome;
 pub mod comfort_route;
 pub mod composer;
 pub mod configure;

@@ -9,6 +9,7 @@ use talaria_core::permissions::permission_rules::{Phase, Rule, RulesKey, RulesVi
 use talaria_core::text::sanitize;
 use unicode_segmentation::UnicodeSegmentation;
 
+use crate::chrome;
 use crate::history::{grapheme_width, wrap_lines};
 use crate::keys::{Key, KeyCode, KeyKind, Mods};
 use crate::theme::surfaces::{ViewStyles, tokens};
@@ -63,17 +64,23 @@ pub fn render_themed(view: &RulesView, area: Rect, buf: &mut Buffer, theme: &Vie
         tokens::LIST_WARNING,
         Style::new().add_modifier(Modifier::BOLD),
     );
-    let mut rows = vec![Line::styled(
-        format!(
+    let mut rows = vec![chrome::header(
+        theme,
+        &format!(
             "Saved approval rules · Profile {}",
             sanitize(view.profile())
         ),
-        header,
+        tokens::LIST_HEADER,
+        Style::new().add_modifier(Modifier::BOLD),
     )];
+    let mut selected_row = None;
     let footer =
         match &view.phase {
             Phase::Loading => {
-                rows.push(Line::raw("Reading saved rules…"));
+                rows.push(Line::styled(
+                    "Reading saved rules…",
+                    theme.style(tokens::LIST_EMPTY, Style::default()),
+                ));
                 "Esc / q / Ctrl+C close"
             }
             Phase::Unavailable(reason) => {
@@ -85,7 +92,10 @@ pub fn render_themed(view: &RulesView, area: Rect, buf: &mut Buffer, theme: &Vie
                 }
             }
             Phase::Writing { .. } => {
-                rows.push(Line::raw("Removing rule and checking the saved list…"));
+                rows.push(Line::styled(
+                    "Removing rule and checking the saved list…",
+                    muted,
+                ));
                 ""
             }
             Phase::List | Phase::Result(_) => {
@@ -102,7 +112,7 @@ pub fn render_themed(view: &RulesView, area: Rect, buf: &mut Buffer, theme: &Vie
                     header,
                 ));
                 let selected = (view.phase == Phase::List).then_some(view.selected);
-                list(
+                selected_row = list(
                     &mut rows,
                     &view.lists.allowed,
                     selected,
@@ -111,7 +121,7 @@ pub fn render_themed(view: &RulesView, area: Rect, buf: &mut Buffer, theme: &Vie
                     theme,
                 );
                 rows.push(Line::styled("Always blocked", header));
-                list(
+                let _ = list(
                     &mut rows,
                     &view.lists.blocked,
                     None,
@@ -137,7 +147,11 @@ pub fn render_themed(view: &RulesView, area: Rect, buf: &mut Buffer, theme: &Vie
                 } else {
                     let count = view.removal_count();
                     rows.push(Line::styled(removal_scope(count), warning));
-                    rows.extend(wrapped_rule(view, area.width));
+                    rows.extend(
+                        wrapped_rule(view, area.width).into_iter().map(|line| {
+                            line.style(theme.style(tokens::LIST_ROW, Style::default()))
+                        }),
+                    );
                     rows.push(Line::styled("Before", header));
                     rows.extend(
                         view.lists
@@ -158,15 +172,26 @@ pub fn render_themed(view: &RulesView, area: Rect, buf: &mut Buffer, theme: &Vie
                 }
             }
         };
-    for (line, y) in rows.iter().zip(area.top()..area.bottom().saturating_sub(1)) {
+    for ((index, line), y) in rows
+        .iter()
+        .enumerate()
+        .zip(area.top()..area.bottom().saturating_sub(1))
+    {
         buf.set_line(area.x, y, line, area.width);
+        if selected_row == Some(index) {
+            chrome::selected_row(
+                buf,
+                Rect::new(area.x, y, area.width, 1),
+                theme,
+                tokens::LIST_SELECTED,
+            );
+        }
     }
-    buf.set_stringn(
+    buf.set_line(
         area.x,
         area.bottom() - 1,
-        footer,
-        usize::from(area.width),
-        muted,
+        &chrome::hints(theme, footer, tokens::LIST_MUTED, muted),
+        area.width,
     );
     theme.finish(area, buf, tokens::LIST_BACKGROUND, true);
 }
@@ -200,13 +225,13 @@ fn list(
     room: usize,
     width: u16,
     theme: &ViewStyles,
-) {
+) -> Option<usize> {
     if rules.is_empty() {
         rows.push(Line::styled(
             "  Empty",
             theme.style(tokens::LIST_EMPTY, Style::default()),
         ));
-        return;
+        return None;
     }
     let visible = if rules.len() > room {
         room.saturating_sub(1)
@@ -216,12 +241,19 @@ fn list(
     let start = selected
         .unwrap_or(0)
         .saturating_sub(visible.saturating_sub(1));
+    let first_row = rows.len();
     for (i, rule) in rules.iter().enumerate().skip(start).take(visible) {
         rows.push(rule_line(rule, selected == Some(i), width, theme));
     }
     if rules.len() > visible {
-        rows.push(Line::raw(format!("  {} more", rules.len() - visible)));
+        rows.push(Line::styled(
+            format!("  {} more", rules.len() - visible),
+            theme.style(tokens::LIST_MUTED, Style::default()),
+        ));
     }
+    selected
+        .filter(|&index| (start..start.saturating_add(visible).min(rules.len())).contains(&index))
+        .map(|index| first_row + index - start)
 }
 
 fn rule_line(rule: &Rule, selected: bool, width: u16, theme: &ViewStyles) -> Line<'static> {

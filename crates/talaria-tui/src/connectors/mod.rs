@@ -2,13 +2,15 @@
 
 use crate::theme::surfaces::{ViewStyles, tokens as t};
 use crate::{
+    chrome,
     history::sanitize,
     status::{StatusPalette, Tone as StatusTone},
 };
 use ratatui::{
     buffer::Buffer,
     layout::Rect,
-    text::Line,
+    style::Style,
+    text::{Line, Span},
     widgets::{Clear, Paragraph, Widget, Wrap},
 };
 use std::collections::BTreeMap;
@@ -74,8 +76,7 @@ pub fn draw_connectors_with_theme(
     buf: &mut Buffer,
     views: &ViewStyles,
 ) {
-    draw_connectors_with_palette(view, secret_lens, palette, area, buf);
-    views.finish(area, buf, t::STATUS_BACKGROUND, true);
+    draw_connectors_inner(view, secret_lens, palette, area, buf, views);
 }
 
 /// Paint the overlay using the caller's resolved status palette.
@@ -86,27 +87,45 @@ pub fn draw_connectors_with_palette(
     area: Rect,
     buf: &mut Buffer,
 ) {
+    draw_connectors_inner(
+        view,
+        secret_lens,
+        palette,
+        area,
+        buf,
+        &ViewStyles::default(),
+    );
+}
+
+fn draw_connectors_inner(
+    view: &ConnectorsView,
+    secret_lens: &BTreeMap<String, usize>,
+    palette: &StatusPalette,
+    area: Rect,
+    buf: &mut Buffer,
+    views: &ViewStyles,
+) {
     Clear.render(area, buf);
     if area.height == 0 || area.width == 0 {
         return;
     }
-    let mut body = vec![
-        format!("Keyboard only · {}", view.title),
-        match view.tab {
-            ConnectorsTab::Connectors => "[Connectors]   Messaging",
-            ConnectorsTab::Messaging => "Connectors   [Messaging]",
-        }
-        .into(),
-        String::new(),
-    ];
+    let normal = palette.style(StatusTone::Text);
+    let text = views.style(t::STATUS_TEXT, normal);
+    let muted = views.style(t::STATUS_MUTED, normal);
+    let heading = views.style(t::STATUS_ACCENT, normal);
+    let mut body = vec![String::new(); 3];
     let mut selected_line = None;
-    let mut tones = BTreeMap::new();
+    let mut styles = BTreeMap::new();
     match &view.screen {
         Screen::Consent { text } => body.push(text.clone()),
-        Screen::Loading => body.push("Loading…".into()),
+        Screen::Loading => {
+            styles.insert(body.len(), muted);
+            body.push("Loading…".into());
+        }
         Screen::Unavailable { text, command } => {
             body.push(text.clone());
             if let Some(command) = command {
+                styles.insert(body.len(), views.style(t::DIALOG_APPROVAL_COMMAND, normal));
                 body.push(command.clone());
             }
         }
@@ -116,6 +135,7 @@ pub fn draw_connectors_with_palette(
             filter,
         } => {
             if let Some(filter) = filter {
+                styles.insert(body.len(), muted);
                 body.push(format!("Filter: {filter}"));
             }
             selected_line = (*selected < entries.len()).then_some(body.len() + selected);
@@ -128,14 +148,16 @@ pub fn draw_connectors_with_palette(
             retired,
             selected,
         } => {
+            styles.insert(body.len(), heading);
             body.push(title.clone());
             for line in lines {
-                tones.insert(body.len(), line.tone);
+                styles.insert(body.len(), tone_style(palette, line.tone, views));
                 body.push(line.text.clone());
             }
             selected_line = (*selected < accounts.len()).then_some(body.len() + selected);
             rows(&mut body, accounts, *selected);
             if *retired > 0 {
+                styles.insert(body.len(), muted);
                 body.push(format!("{retired} retired account(s) hidden · h show"));
             }
         }
@@ -146,17 +168,21 @@ pub fn draw_connectors_with_palette(
             ssh,
             starting,
         } => {
+            styles.insert(body.len(), heading);
             body.push(format!("Connect {app}"));
             if *starting {
+                styles.insert(body.len(), muted);
                 body.push("Starting…".into());
             }
             if let Some(link) = link {
                 body.push(link.clone());
             }
             if let Some(left) = left {
+                styles.insert(body.len(), muted);
                 body.push(left.clone());
             }
             if *ssh {
+                styles.insert(body.len(), muted);
                 body.push(
                     "This is a remote shell: open the link on any device where you can sign in."
                         .into(),
@@ -169,8 +195,10 @@ pub fn draw_connectors_with_palette(
             rows: entries,
             selected,
         } => {
+            styles.insert(body.len(), heading);
             body.push(header.clone());
             if *cached {
+                styles.insert(body.len(), muted);
                 body.push("Cached tools".into());
             }
             selected_line = (*selected < entries.len()).then_some(body.len() + selected);
@@ -200,6 +228,7 @@ pub fn draw_connectors_with_palette(
             selected_line = (*selected < entries.len()).then_some(body.len() + selected);
             rows(&mut body, entries, *selected);
             if !other_pairing.is_empty() {
+                styles.insert(body.len(), heading);
                 body.push("Other platforms".into());
                 body.extend(other_pairing.clone());
             }
@@ -214,7 +243,7 @@ pub fn draw_connectors_with_palette(
             selected,
         } => {
             for line in lines {
-                tones.insert(body.len(), line.tone);
+                styles.insert(body.len(), tone_style(palette, line.tone, views));
                 body.push(line.text.clone());
             }
             selected_line =
@@ -254,23 +283,31 @@ pub fn draw_connectors_with_palette(
             );
         }
         Screen::Review { .. } => {}
-        Screen::Confirm { text } => body.push(text.clone()),
+        Screen::Confirm { text } => {
+            styles.insert(body.len(), views.style(t::STATUS_WARNING, normal));
+            body.push(text.clone());
+        }
         Screen::Prompt {
             title,
             text,
             help,
             problem,
         } => {
+            styles.insert(body.len(), heading);
             body.push(title.clone());
+            styles.insert(body.len(), views.style(t::DIALOG_INPUT, normal));
             body.push(text.clone());
             if let Some(help) = help {
+                styles.insert(body.len(), muted);
                 body.push(help.clone());
             }
             if let Some(problem) = problem {
+                styles.insert(body.len(), views.style(t::STATUS_ERROR, normal));
                 body.push(problem.clone());
             }
         }
         Screen::SecretEditor { key, title, help } => {
+            styles.insert(body.len(), heading);
             body.push(if key.is_empty() || title.contains(key) {
                 title.clone()
             } else {
@@ -281,8 +318,10 @@ pub fn draw_connectors_with_palette(
             if len > 40 {
                 mask.push('…');
             }
+            styles.insert(body.len(), views.style(t::DIALOG_SECRET_MASK, normal));
             body.push(mask);
             if let Some(help) = help {
+                styles.insert(body.len(), muted);
                 body.push(help.clone());
             }
         }
@@ -295,23 +334,50 @@ pub fn draw_connectors_with_palette(
         area.width,
         area.height.saturating_sub(footer_height + notice_height),
     );
-    let clean: Vec<Line<'static>> = body
-        .iter()
-        .enumerate()
-        .map(|(index, s)| {
-            Line::styled(
-                sanitize(s).into_owned(),
-                tone_style(palette, tones.get(&index).copied().unwrap_or(Tone::Normal)),
-            )
-        })
-        .collect();
+    let connectors = view.tab == ConnectorsTab::Connectors;
+    let (connector_tab, messaging_tab) = if connectors {
+        ("[Connectors]", "Messaging")
+    } else {
+        ("Connectors", "[Messaging]")
+    };
+    let mut clean = vec![
+        chrome::header(
+            views,
+            &format!("Keyboard only · {}", view.title),
+            t::STATUS_ACCENT,
+            normal,
+        ),
+        Line::from(vec![
+            chrome::tab(views, connector_tab, connectors, normal),
+            Span::raw("   "),
+            chrome::tab(views, messaging_tab, !connectors, normal),
+        ])
+        .style(text),
+        Line::default(),
+    ];
+    clean.extend(body.iter().enumerate().skip(3).map(|(index, s)| {
+        Line::styled(
+            sanitize(s).into_owned(),
+            styles.get(&index).copied().unwrap_or(text),
+        )
+    }));
     if let Some(selected) = selected_line {
         let scroll = selected
             .saturating_add(1)
             .saturating_sub(usize::from(body_area.height));
+        let scroll = u16::try_from(scroll).unwrap_or(u16::MAX);
         Paragraph::new(clean)
-            .scroll((u16::try_from(scroll).unwrap_or(u16::MAX), 0))
+            .scroll((scroll, 0))
             .render(body_area, buf);
+        let y = selected.saturating_sub(usize::from(scroll));
+        if y < usize::from(body_area.height) {
+            chrome::selected_row(
+                buf,
+                Rect::new(body_area.x, body_area.y + y as u16, body_area.width, 1),
+                views,
+                t::LIST_SELECTED,
+            );
+        }
     } else {
         Paragraph::new(clean)
             .wrap(Wrap { trim: false })
@@ -324,13 +390,20 @@ pub fn draw_connectors_with_palette(
             area.width,
             body_area.height.saturating_sub(3),
         );
-        crate::settings::draw_review_scrolled(rows, title, view.review_scroll, review_area, buf);
+        crate::settings::draw_review_scrolled_with_theme(
+            rows,
+            title,
+            view.review_scroll,
+            review_area,
+            buf,
+            views,
+        );
     }
     if notice_height > 0
         && let Some(notice) = &view.notice
     {
         Paragraph::new(sanitize(&notice.text).into_owned())
-            .style(tone_style(palette, notice.tone))
+            .style(tone_style(palette, notice.tone, views))
             .render(
                 Rect::new(area.x, area.y + area.height - 2, area.width, 1),
                 buf,
@@ -343,19 +416,21 @@ pub fn draw_connectors_with_palette(
             .map(|(key, label)| format!("{key} {label}"))
             .collect::<Vec<_>>()
             .join(" · ");
-        Paragraph::new(sanitize(&footer).into_owned()).render(
+        chrome::hints(views, &footer, t::STATUS_MUTED, Style::default()).render(
             Rect::new(area.x, area.y + area.height - 1, area.width, 1),
             buf,
         );
     }
+    views.finish(area, buf, t::STATUS_BACKGROUND, true);
 }
 
-fn tone_style(palette: &StatusPalette, tone: Tone) -> ratatui::style::Style {
-    palette.style(match tone {
-        Tone::Normal => StatusTone::Text,
-        Tone::Warning => StatusTone::Warning,
-        Tone::Error => StatusTone::Error,
-    })
+fn tone_style(palette: &StatusPalette, tone: Tone, views: &ViewStyles) -> Style {
+    let (token, fallback) = match tone {
+        Tone::Normal => (t::STATUS_TEXT, StatusTone::Text),
+        Tone::Warning => (t::STATUS_WARNING, StatusTone::Warning),
+        Tone::Error => (t::STATUS_ERROR, StatusTone::Error),
+    };
+    views.style(token, palette.style(fallback))
 }
 
 #[cfg(test)]

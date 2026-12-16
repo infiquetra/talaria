@@ -17,7 +17,8 @@ use talaria_core::side::{
 
 use crate::history::{grapheme_width, sanitize, sanitize_line, wrap_lines};
 use crate::live::LiveSection;
-use crate::markdown::{MarkdownOptions, render_markdown};
+use crate::markdown::{MarkdownOptions, render_markdown_with_theme};
+use crate::theme::surfaces::{ViewStyles, tokens as t};
 
 /// The composer title while the draft starts with `!`.
 pub const SHELL_MODE_TITLE: &str = "shell \u{b7} runs in the session folder on the gateway host \u{b7} the agent does not see the output";
@@ -131,6 +132,16 @@ fn shell_header(cell: &ShellCell, width: u16, theme: &SideTheme) -> Vec<Line<'st
 
 /// The lines of one side cell at this width.
 pub fn side_cell_lines(cell: &SideCell, width: u16, theme: &SideTheme) -> Vec<Line<'static>> {
+    side_cell_lines_with_theme(cell, width, theme, &ViewStyles::default())
+}
+
+/// A side cell whose answer uses the transcript's Markdown palette.
+pub(crate) fn side_cell_lines_with_theme(
+    cell: &SideCell,
+    width: u16,
+    theme: &SideTheme,
+    views: &ViewStyles,
+) -> Vec<Line<'static>> {
     let width = width.max(1);
     let mut header = format!("btw \u{b7} {}", cell.question);
     if cell.origin == Origin::Elsewhere {
@@ -151,7 +162,7 @@ pub fn side_cell_lines(cell: &SideCell, width: u16, theme: &SideTheme) -> Vec<Li
     let SideOutcome::Answered { text } = &cell.outcome else {
         let text = side_outcome_text(&cell.outcome).unwrap_or_default();
         lines.extend(body(&text, width, theme.error));
-        return lines;
+        return views.inline_lines(lines, t::SIDE_METADATA);
     };
     let answer = clean_output(text);
     if answer.trim().is_empty() {
@@ -159,17 +170,23 @@ pub fn side_cell_lines(cell: &SideCell, width: u16, theme: &SideTheme) -> Vec<Li
     } else {
         let options = MarkdownOptions {
             width: width.saturating_sub(2).max(1),
-            ..MarkdownOptions::default()
+            theme: views.markdown_theme(),
+            color: views.color(),
+            base_style: views.inline(t::TRANSCRIPT_TEXT, Style::new()),
         };
-        lines.extend(render_markdown(&answer, &options).into_iter().map(|line| {
-            let style = line.style;
-            let mut spans = vec![Span::raw(INDENT)];
-            spans.extend(line.spans);
-            sanitize_line(Line::from(spans).style(style))
-        }));
+        lines.extend(
+            render_markdown_with_theme(&answer, &options, views)
+                .into_iter()
+                .map(|line| {
+                    let style = line.style;
+                    let mut spans = vec![Span::raw(INDENT)];
+                    spans.extend(line.spans);
+                    sanitize_line(Line::from(spans).style(style))
+                }),
+        );
     }
     lines.extend(body(SIDE_FOOTER, width, theme.dim));
-    lines
+    views.inline_lines(lines, t::SIDE_METADATA)
 }
 
 /// Text split on line breaks, sanitised, wrapped by character two columns in, all in one style.

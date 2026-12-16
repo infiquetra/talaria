@@ -691,7 +691,13 @@ mod view_hooks {
             area: Rect,
             buffer: &mut Buffer,
         ) {
-            crate::rewind::draw_rewind(view, area, buffer, &self.rewind_theme(legacy_color));
+            crate::rewind::draw_rewind_with_theme(
+                view,
+                area,
+                buffer,
+                &self.rewind_theme(legacy_color),
+                &self.theme.views,
+            );
             self.theme
                 .views
                 .finish(area, buffer, super::surfaces::tokens::LIST_BACKGROUND, true);

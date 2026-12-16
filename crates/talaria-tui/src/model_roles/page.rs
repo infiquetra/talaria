@@ -7,8 +7,9 @@ use ratatui::widgets::{Block, Clear, Widget};
 use talaria_core::model_roles::{DiffLine, ModalView, RolesView, RowView};
 
 use super::{Slot, columns, cut, paint, paint_rows, tail, window, wrap_words};
+use crate::chrome;
 use crate::history::sanitize;
-use crate::theme::surfaces::{ViewStyles, tokens as t};
+use crate::theme::surfaces::{Token, ViewStyles, tokens as t};
 
 /// The most footer lines the page keeps, however many the view holds.
 const FOOTER_LINES: usize = 4;
@@ -59,14 +60,7 @@ pub fn draw_model_roles_with_theme(
     let footer_top = area.bottom() - u16::try_from(footer.len()).unwrap_or(0);
     for (offset, line) in footer.iter().enumerate() {
         let y = footer_top + u16::try_from(offset).unwrap_or(0);
-        paint(
-            line,
-            x,
-            y,
-            width,
-            views.style(t::LIST_MUTED, Style::default()),
-            buf,
-        );
+        paint_hints(line, Rect::new(x, y, width, 1), t::LIST_MUTED, buf, views);
     }
 
     let room = footer_top.saturating_sub(area.y + 2).saturating_sub(4);
@@ -150,6 +144,13 @@ fn footer_lines(view: &RolesView, width: u16, height: u16) -> Vec<String> {
     lines
 }
 
+fn paint_hints(text: &str, row: Rect, token: Token, buf: &mut Buffer, views: &ViewStyles) {
+    let text = cut(&sanitize(text), row.width);
+    let line = chrome::hints(views, &text, token, Style::default());
+    buf.set_style(row, line.style);
+    buf.set_line(row.x, row.y, &line, row.width);
+}
+
 fn draw_body(view: &RolesView, body: Rect, buf: &mut Buffer, views: &ViewStyles) {
     if body.is_empty() {
         return;
@@ -204,7 +205,7 @@ fn draw_picker_over(
         area.height - 2 * inset,
     );
     let block = Block::bordered()
-        .border_set(border_set(views))
+        .border_set(views.border_set())
         .style(views.style(t::DIALOG_BACKGROUND, Style::default()))
         .border_style(views.style(t::DIALOG_BORDER, Style::default()));
     let inner = block.inner(outer);
@@ -233,13 +234,16 @@ fn dialog_box(
     );
     Clear.render(outer, buf);
     let mut block = Block::bordered()
-        .border_set(border_set(views))
+        .border_set(views.border_set())
         .style(views.style(t::DIALOG_BACKGROUND, Style::default()))
         .border_style(views.style(t::DIALOG_BORDER, Style::default()));
     if let Some(title) = title {
-        block = block
-            .title(sanitize(title).into_owned())
-            .title_style(views.style(t::DIALOG_TITLE, Style::default()));
+        block = block.title(chrome::header(
+            views,
+            title,
+            t::DIALOG_TITLE,
+            Style::default(),
+        ));
     }
     let inner = block.inner(outer);
     block.render(outer, buf);
@@ -263,9 +267,10 @@ fn draw_modal(modal: &ModalView, page: Rect, buf: &mut Buffer, views: &ViewStyle
                 .collect();
             text.truncate(most);
             let inner = dialog_box(None, text.len(), page, buf, views);
+            let style = views.style(t::DIALOG_TEXT, Style::default());
             for (offset, line) in text.iter().enumerate() {
                 let y = inner.y + u16::try_from(offset).unwrap_or(0);
-                paint(line, inner.x, y, inner.width, Style::default(), buf);
+                paint(line, inner.x, y, inner.width, style, buf);
             }
         }
         ModalView::Review {
@@ -277,24 +282,31 @@ fn draw_modal(modal: &ModalView, page: Rect, buf: &mut Buffer, views: &ViewStyle
             let inner = dialog_box(Some(title), shown + 1, page, buf, views);
             let rows = diff_rows(lines);
             let slots = window(rows.len(), None, shown);
+            let style = views.style(t::DIALOG_TEXT, Style::default());
             for (offset, slot) in slots.into_iter().enumerate() {
                 let y = inner.y + u16::try_from(offset).unwrap_or(0);
                 match slot {
                     Slot::Row(index) => {
-                        paint(&rows[index], inner.x, y, inner.width, Style::default(), buf);
+                        paint(&rows[index], inner.x, y, inner.width, style, buf);
                     }
                     Slot::Below(count) | Slot::Above(count) => paint(
                         &format!("\u{2193} {count} more"),
                         inner.x,
                         y,
                         inner.width,
-                        Style::default().add_modifier(Modifier::DIM),
+                        views.style(t::DIALOG_MUTED, Style::default().dim()),
                         buf,
                     ),
                 }
             }
             let y = inner.y + u16::try_from(shown).unwrap_or(0);
-            paint(footer, inner.x, y, inner.width, Style::default(), buf);
+            paint_hints(
+                footer,
+                Rect::new(inner.x, y, inner.width, 1),
+                t::DIALOG_MUTED,
+                buf,
+                views,
+            );
         }
         ModalView::Input {
             label,
@@ -303,17 +315,24 @@ fn draw_modal(modal: &ModalView, page: Rect, buf: &mut Buffer, views: &ViewStyle
         } => {
             let inner = dialog_box(None, 1 + usize::from(error.is_some()), page, buf, views);
             let label = sanitize(label);
-            let room = inner.width.saturating_sub(columns(&label) + 1);
+            let label_width = columns(&label);
+            let room = inner.width.saturating_sub(label_width.saturating_add(1));
             let value = tail(&sanitize(value), room);
             paint(
                 &format!("{label}{value}"),
                 inner.x,
                 inner.y,
                 inner.width,
-                Style::default(),
+                views.style(t::DIALOG_TEXT, Style::default()),
                 buf,
             );
-            let cursor = inner.x + columns(&label) + columns(&value);
+            let value_x = inner.x.saturating_add(label_width);
+            let value_width = columns(&value);
+            buf.set_style(
+                Rect::new(value_x, inner.y, value_width.min(room), 1),
+                views.style(t::DIALOG_INPUT, Style::default()),
+            );
+            let cursor = value_x.saturating_add(value_width);
             if cursor < inner.right() {
                 buf.set_stringn(
                     cursor,
@@ -377,19 +396,6 @@ fn diff_rows(lines: &[DiffLine]) -> Vec<String> {
             }
         })
         .collect()
-}
-
-fn border_set(views: &ViewStyles) -> ratatui::symbols::border::Set<'_> {
-    ratatui::symbols::border::Set {
-        top_left: views.border_symbol("┌"),
-        top_right: views.border_symbol("┐"),
-        bottom_left: views.border_symbol("└"),
-        bottom_right: views.border_symbol("┘"),
-        vertical_left: views.border_symbol("│"),
-        vertical_right: views.border_symbol("│"),
-        horizontal_top: views.border_symbol("─"),
-        horizontal_bottom: views.border_symbol("─"),
-    }
 }
 
 #[cfg(test)]

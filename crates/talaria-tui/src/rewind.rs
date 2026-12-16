@@ -17,8 +17,10 @@ use talaria_core::rewind::{
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
+use crate::chrome;
 use crate::diff_view::{DiffRenderOptions, DiffTints, diff_lines_tinted};
 use crate::history::sanitize;
+use crate::theme::surfaces::{ViewStyles, tokens as t};
 use crate::tool_cell::ToolTheme;
 
 /// Width of the age column, the length of `just now`.
@@ -51,9 +53,9 @@ pub struct RewindTheme {
 }
 
 impl RewindTheme {
-    fn line(&self, style: LineStyle) -> Style {
+    fn line(&self, style: LineStyle, normal: Style) -> Style {
         match style {
-            LineStyle::Normal => Style::default(),
+            LineStyle::Normal => normal,
             LineStyle::Dim => self.dim,
             LineStyle::Warning => self.warning,
             LineStyle::Accent => self.accent,
@@ -63,11 +65,23 @@ impl RewindTheme {
 
 /// Draw the rewind overlay into `buf`.
 pub fn draw_rewind(view: &RewindView<'_>, area: Rect, buf: &mut Buffer, theme: &RewindTheme) {
+    draw_rewind_with_theme(view, area, buf, theme, &ViewStyles::default());
+}
+
+/// Draw the rewind overlay with resolved view styles and the supplied diff palette.
+pub fn draw_rewind_with_theme(
+    view: &RewindView<'_>,
+    area: Rect,
+    buf: &mut Buffer,
+    theme: &RewindTheme,
+    views: &ViewStyles,
+) {
     if area.height < 3 || area.width == 0 || view.screen == RewindScreen::Closed {
         return;
     }
     let width = usize::from(area.width);
     let capacity = usize::from(visible_rows(area));
+    let normal = views.style(t::LIST_ROW, Style::default());
 
     let gutter = if view.screen == RewindScreen::Turns {
         " "
@@ -76,12 +90,19 @@ pub fn draw_rewind(view: &RewindView<'_>, area: Rect, buf: &mut Buffer, theme: &
     };
     let title = fit(&format!("{gutter}{}", sanitize(&view.title)), width);
     let bold = Style::default().add_modifier(Modifier::BOLD);
-    buf.set_stringn(area.x, area.y, &title, width, bold);
+    buf.set_line(
+        area.x,
+        area.y,
+        &chrome::header(views, &title, t::LIST_HEADER, bold),
+        area.width,
+    );
 
+    let first = view.first_visible.min(view.rows.len().saturating_sub(1));
+    let list = matches!(view.screen, RewindScreen::Turns | RewindScreen::Checkpoints);
     let (lines, skip) = match view.screen {
         RewindScreen::Turns | RewindScreen::Checkpoints if !view.rows.is_empty() => {
-            let skip = view.first_visible.min(view.rows.len().saturating_sub(1));
-            (row_lines(view, width, theme, skip, capacity), 0)
+            let selected = views.style(t::REWIND_SELECTED, theme.selected);
+            (row_lines(view, width, selected, first, capacity, normal), 0)
         }
         RewindScreen::Diff => match view.diff {
             Some(doc) => {
@@ -89,24 +110,37 @@ pub fn draw_rewind(view: &RewindView<'_>, area: Rect, buf: &mut Buffer, theme: &
                 // depends on how long the body is when the scroll is past its end, so then the
                 // body is laid out once more for the rows that are really shown.
                 let window = |skip: usize| skip..skip.saturating_add(capacity);
-                let mut lines = diff_body(doc, area.width, theme, window(view.diff_scroll));
+                let mut lines = diff_body(doc, area.width, theme, window(view.diff_scroll), views);
                 let skip = view.diff_scroll.min(lines.len().saturating_sub(capacity));
                 if skip != view.diff_scroll {
-                    lines = diff_body(doc, area.width, theme, window(skip));
+                    lines = diff_body(doc, area.width, theme, window(skip), views);
                 }
                 (lines, skip)
             }
-            None => (body_lines(&view.body, view.screen, width, theme), 0),
+            None => (body_lines(&view.body, view.screen, width, theme, normal), 0),
         },
-        _ => (body_lines(&view.body, view.screen, width, theme), 0),
+        _ => (body_lines(&view.body, view.screen, width, theme, normal), 0),
     };
     for (offset, line) in lines.iter().skip(skip).take(capacity).enumerate() {
         let y = area.y + 1 + u16::try_from(offset).unwrap_or(u16::MAX);
         buf.set_line(area.x, y, line, area.width);
+        if list && view.rows.get(first + offset).is_some_and(|row| row.mark) {
+            chrome::selected_row(
+                buf,
+                Rect::new(area.x, y, area.width, 1),
+                views,
+                t::REWIND_SELECTED,
+            );
+        }
     }
 
     let footer = fit(&sanitize(&view.footer), width);
-    buf.set_stringn(area.x, area.y + area.height - 1, &footer, width, theme.dim);
+    buf.set_line(
+        area.x,
+        area.bottom() - 1,
+        &chrome::hints(views, &footer, t::REWIND_METADATA, theme.dim),
+        area.width,
+    );
 }
 
 /// How many list rows fit in `area`.
@@ -177,9 +211,10 @@ pub fn key_to_rewind(key: &KeyEvent, screen: RewindScreen) -> Option<RewindKey> 
 fn row_lines(
     view: &RewindView<'_>,
     width: usize,
-    theme: &RewindTheme,
+    selected: Style,
     skip: usize,
     take: usize,
+    normal: Style,
 ) -> Vec<Line<'static>> {
     let turns = view.screen == RewindScreen::Turns;
     let show_times = width >= NO_TIMES_BELOW;
@@ -213,11 +248,7 @@ fn row_lines(
                 text_columns,
                 show_tail,
             );
-            let style = if row.mark {
-                theme.selected
-            } else {
-                Style::default()
-            };
+            let style = if row.mark { selected } else { normal };
             Line::from(Span::styled(fit(&text, width), style))
         })
         .collect()
@@ -262,6 +293,7 @@ fn body_lines(
     screen: RewindScreen,
     width: usize,
     theme: &RewindTheme,
+    normal: Style,
 ) -> Vec<Line<'static>> {
     let columns = width.saturating_sub(1).max(1);
     let mut prompt_rows = (screen == RewindScreen::Actions).then_some(PROMPT_ROWS);
@@ -280,7 +312,7 @@ fn body_lines(
             }
             *left -= rows.len();
         }
-        let style = theme.line(line.style);
+        let style = theme.line(line.style, normal);
         out.extend(
             rows.into_iter()
                 .map(|row| Line::from(Span::styled(format!(" {row}"), style))),
@@ -296,6 +328,7 @@ fn diff_body(
     width: u16,
     theme: &RewindTheme,
     visible: Range<usize>,
+    views: &ViewStyles,
 ) -> Vec<Line<'static>> {
     let columns = usize::from(width).saturating_sub(1).max(1);
     let prose = |text: &str, style: Style| -> Vec<Line<'static>> {
@@ -304,12 +337,10 @@ fn diff_body(
             .map(|row| Line::from(Span::styled(format!(" {row}"), style)))
             .collect()
     };
+    let normal = views.style(t::LIST_ROW, Style::default());
     match doc {
-        DiffDoc::Off => prose(
-            talaria_core::rewind::text::CHECKPOINTS_OFF,
-            Style::default(),
-        ),
-        DiffDoc::Empty(text) => prose(text, Style::default()),
+        DiffDoc::Off => prose(talaria_core::rewind::text::CHECKPOINTS_OFF, normal),
+        DiffDoc::Empty(text) => prose(text, normal),
         DiffDoc::Failed(text) => prose(text, theme.warning),
         DiffDoc::Text {
             subtitle,
@@ -321,7 +352,10 @@ fn diff_body(
         } => {
             let mut out = Vec::new();
             if let Some(subtitle) = subtitle {
-                out.extend(prose(subtitle, Style::default()));
+                out.extend(prose(
+                    subtitle,
+                    views.style(t::REWIND_METADATA, Style::default()),
+                ));
             }
             for row in stat.lines() {
                 let row = fit(&sanitize(row), usize::from(width));

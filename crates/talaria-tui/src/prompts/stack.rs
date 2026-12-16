@@ -24,6 +24,7 @@ use unicode_segmentation::UnicodeSegmentation;
 use super::{
     KeyOutcome, MaskedTarget, MaskedValue, MaskedView, PromptIntent, approval, multi_select_answer,
 };
+use crate::chrome;
 use crate::history::{sanitize, wrap_lines};
 use crate::keys::{Key, KeyCode, KeyKind};
 use crate::live::LiveSection;
@@ -672,20 +673,31 @@ impl PromptStack {
         })
     }
 
-    fn usage_limit_lines(&self, width: u16, key_hints: bool) -> Vec<Line<'static>> {
+    fn usage_limit_lines(
+        &self,
+        width: u16,
+        key_hints: bool,
+        views: &ViewStyles,
+    ) -> Vec<Line<'static>> {
         let Some(card) = self.cards.first() else {
             return Vec::new();
         };
         let Content::UsageLimit(limit) = &card.content else {
             return Vec::new();
         };
-        let mut rows = Vec::new();
-        add(&mut rows, &card_header(&limit.title, card, self), width);
+        let mut rows = CardLines {
+            rows: Vec::new(),
+            width,
+            views,
+        };
+        rows.add(t::DIALOG_TITLE, &card_header(&limit.title, card, self));
         for line in &limit.lines {
-            add(&mut rows, line, width);
+            rows.add(t::DIALOG_TEXT, line);
         }
         if let Some(confirm) = &limit.confirm {
-            add_choice(&mut rows, Some(0), 0, confirm, width);
+            rows.append(t::DIALOG_SELECTION, |rows| {
+                add_choice(rows, Some(0), 0, confirm, width)
+            });
         }
         if key_hints {
             let hint = if !self.draft_empty {
@@ -695,16 +707,21 @@ impl PromptStack {
             } else {
                 format!("Esc {}", limit.dismiss)
             };
-            add(&mut rows, &hint, width);
+            rows.add(t::DIALOG_KEY, &hint);
         }
-        rows
+        rows.rows
     }
 
     pub fn connection_lines(&self, width: u16) -> Vec<Line<'static>> {
-        self.connection_lines_with_hints(width, true)
+        self.connection_lines_with_hints(width, true, &ViewStyles::default())
     }
 
-    fn connection_lines_with_hints(&self, width: u16, key_hints: bool) -> Vec<Line<'static>> {
+    fn connection_lines_with_hints(
+        &self,
+        width: u16,
+        key_hints: bool,
+        views: &ViewStyles,
+    ) -> Vec<Line<'static>> {
         let Some(card) = self
             .cards
             .iter()
@@ -715,11 +732,14 @@ impl PromptStack {
         let Content::Connection(connection) = &card.content else {
             return Vec::new();
         };
-        let mut rows = Vec::new();
-        add(
-            &mut rows,
-            &card_header("Connection request", card, self),
+        let mut rows = CardLines {
+            rows: Vec::new(),
             width,
+            views,
+        };
+        rows.add(
+            t::DIALOG_TITLE,
+            &card_header("Connection request", card, self),
         );
         for target in &connection.card.targets {
             let suffix = if target
@@ -731,27 +751,35 @@ impl PromptStack {
             } else {
                 ""
             };
-            add(
-                &mut rows,
-                &format!("{}: {}{suffix}", target.name, target.state),
-                width,
-            );
+            let token = if suffix.is_empty() {
+                t::DIALOG_TEXT
+            } else {
+                t::DIALOG_WARNING
+            };
+            rows.add(token, &format!("{}: {}{suffix}", target.name, target.state));
             if let Some(url) = &target.connect_url {
-                add(&mut rows, url, width);
+                rows.add(t::DIALOG_TEXT, url);
             }
         }
         if let Some(seconds) = self.connection_remaining_seconds() {
-            add(&mut rows, &format!("{seconds} s remaining"), width);
+            rows.add(t::DIALOG_MUTED, &format!("{seconds} s remaining"));
         }
         let choices = connection_choices(&connection.card);
         for (index, choice) in choices.iter().enumerate() {
-            add_choice(
-                &mut rows,
-                Some(card.selected),
-                index,
-                connection_word(*choice),
-                width,
-            );
+            let token = if index == card.selected {
+                t::DIALOG_SELECTION
+            } else {
+                t::DIALOG_BUTTON
+            };
+            rows.append(token, |rows| {
+                add_choice(
+                    rows,
+                    Some(card.selected),
+                    index,
+                    connection_word(*choice),
+                    width,
+                );
+            });
         }
         let hint = if self.stopping.contains(&Some(connection.session_id.clone())) {
             "stopping…"
@@ -763,9 +791,9 @@ impl PromptStack {
             "Digits choose · Arrows select · Enter confirm · Esc Skip · Ctrl+C interrupt"
         };
         if key_hints {
-            add(&mut rows, hint, width);
+            rows.add(t::DIALOG_KEY, hint);
         }
-        rows
+        rows.rows
     }
 
     pub fn sync(
@@ -1753,9 +1781,11 @@ impl PromptSection<'_> {
         };
         let (title, masked_detail) = match &card.content {
             Content::Connection(_) => {
-                return stack.connection_lines_with_hints(width, self.key_hints);
+                return stack.connection_lines_with_hints(width, self.key_hints, &self.views);
             }
-            Content::UsageLimit(_) => return stack.usage_limit_lines(width, self.key_hints),
+            Content::UsageLimit(_) => {
+                return stack.usage_limit_lines(width, self.key_hints, &self.views);
+            }
             Content::Prompt(cell) => (
                 if cell.kind == PromptKind::ServerRequest {
                     cell.command.as_deref().unwrap_or_default()
@@ -1803,9 +1833,11 @@ impl PromptSection<'_> {
         rows.capped(t::DIALOG_TITLE, &card_header(&title, card, stack));
         let hint = match &card.content {
             Content::Connection(_) => {
-                return stack.connection_lines_with_hints(width, self.key_hints);
+                return stack.connection_lines_with_hints(width, self.key_hints, &self.views);
             }
-            Content::UsageLimit(_) => return stack.usage_limit_lines(width, self.key_hints),
+            Content::UsageLimit(_) => {
+                return stack.usage_limit_lines(width, self.key_hints, &self.views);
+            }
             Content::Prompt(cell) if cell.kind == PromptKind::ServerRequest => {
                 let method = cell.command.as_deref().unwrap_or_default();
                 rows.add(t::DIALOG_MUTED, "asked while you were away");
@@ -2018,10 +2050,12 @@ impl PromptSection<'_> {
             hint
         };
         if self.key_hints {
-            let hints = approval::wrap_hint_segments(&sanitize(&hint), width);
-            rows.append(t::DIALOG_KEY, |rows| {
-                rows.extend(hints.into_iter().map(Line::from));
-            });
+            let hints = approval::wrap_hint_segments(&sanitize(&hint), width)
+                .into_iter()
+                .map(|text| chrome::hints(&self.views, &text, t::DIALOG_MUTED, Style::default()))
+                .collect();
+            rows.rows
+                .extend(self.views.inline_lines(hints, t::DIALOG_MUTED));
         }
         rows.rows
     }
@@ -2913,6 +2947,7 @@ impl LiveSection for PromptSection<'_> {
             pane.draw(area, buf, &self.views, self.key_hints)
         }) {
             self.hits.set(Some(rows));
+            self.views.finish(area, buf, t::DIALOG_TEXT, false);
             return;
         }
         let budget = usize::from(area.height);
@@ -2926,6 +2961,7 @@ impl LiveSection for PromptSection<'_> {
             for (index, line) in compact.iter().take(budget).enumerate() {
                 buf.set_line(area.x, area.y + index as u16, line, area.width);
             }
+            self.views.finish(area, buf, t::DIALOG_TEXT, false);
             return;
         }
         let blocked = self.non_compact_approval_blocked(area.width, budget);
@@ -2938,5 +2974,6 @@ impl LiveSection for PromptSection<'_> {
         {
             buf.set_line(area.x, area.y + index as u16, line, area.width);
         }
+        self.views.finish(area, buf, t::DIALOG_TEXT, false);
     }
 }

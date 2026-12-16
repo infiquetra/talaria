@@ -13,8 +13,9 @@ use super::{
     Card, MAX_RENDERED_CHOICES, PromptStack, add, add_capped, add_capped_prefixed, add_field,
     card_header,
 };
+use crate::chrome;
 use crate::history::sanitize;
-use crate::theme::surfaces::{ViewStyles, tokens as t};
+use crate::theme::surfaces::{Token, ViewStyles, tokens as t};
 
 const FRAME_WIDTH: u16 = 24;
 
@@ -51,7 +52,7 @@ pub(super) struct QuestionPane {
     question: Vec<Line<'static>>,
     choices: Vec<(usize, Line<'static>)>,
     selected: usize,
-    notes: Vec<Line<'static>>,
+    notes: Vec<(Token, Line<'static>)>,
     field: Option<Line<'static>>,
     pub(super) hint: String,
 }
@@ -117,6 +118,10 @@ impl QuestionPane {
                 inner,
             );
         }
+        let mut notes: Vec<_> = notes
+            .into_iter()
+            .map(|line| (t::DIALOG_MUTED, line))
+            .collect();
         let field = card.field.then(|| {
             let mut lines = Vec::new();
             let prefix = if inner >= 12 { "answer: " } else { "› " };
@@ -134,11 +139,13 @@ impl QuestionPane {
             line
         });
         if let Some(length) = card.too_long {
+            let mut status = Vec::new();
             add(
-                &mut notes,
+                &mut status,
                 &format!("answer too long ({length} of 16,384 characters)"),
                 inner,
             );
+            notes.extend(status.into_iter().map(|line| (t::DIALOG_ERROR, line)));
         }
         let hint: String = if stack.stopping.contains(&card.session().map(str::to_owned)) {
             "stopping…".into()
@@ -200,6 +207,7 @@ impl QuestionPane {
         if area.is_empty() {
             return hits;
         }
+        let hint = |text: &str| chrome::hints(views, text, t::DIALOG_MUTED, Style::default());
         let fits_controls = area.height >= 4 + u16::from(self.field.is_some());
         let room = if fits_controls && area.width >= FRAME_WIDTH {
             let mut frame = Block::bordered()
@@ -210,10 +218,7 @@ impl QuestionPane {
                     views.inline(t::DIALOG_TITLE, Style::default()).bold(),
                 ));
             if key_hints {
-                frame = frame.title_bottom(Line::styled(
-                    format!(" {} ", self.hint),
-                    views.inline(t::DIALOG_KEY, Style::default()),
-                ));
+                frame = frame.title_bottom(hint(&format!(" {} ", self.hint)));
             }
             let inner = frame.inner(area);
             frame.render(area, buf);
@@ -232,13 +237,7 @@ impl QuestionPane {
                 views.inline(t::DIALOG_TITLE, Style::default()).bold(),
             );
             if key_hints {
-                buf.set_stringn(
-                    area.x,
-                    area.bottom() - 1,
-                    &self.hint,
-                    usize::from(area.width),
-                    views.inline(t::DIALOG_KEY, Style::default()),
-                );
+                buf.set_line(area.x, area.bottom() - 1, &hint(&self.hint), area.width);
             }
             Rect::new(area.x, area.y + 1, area.width, area.height - 2)
         } else {
@@ -307,8 +306,8 @@ impl QuestionPane {
             put(line, style, false);
             hits.indices.push(*index);
         }
-        for line in self.notes.iter().skip(self.notes.len() - note_count) {
-            put(line, views.inline(t::DIALOG_TEXT, Style::default()), false);
+        for (token, line) in self.notes.iter().skip(self.notes.len() - note_count) {
+            put(line, views.inline(*token, Style::default()), false);
         }
         if let Some(field) = &self.field {
             put(
