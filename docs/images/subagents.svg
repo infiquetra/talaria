@@ -39,7 +39,9 @@
 <text x="441" y="256" textLength="54" lengthAdjust="spacingAndGlyphs" fill="#f4f4f4" font-weight="bold">Ctrl+O</text>
 <text x="504" y="256" textLength="90" lengthAdjust="spacingAndGlyphs" fill="#c4c4c4">transcript</text>
 <text x="603" y="256" textLength="306" lengthAdjust="spacingAndGlyphs" fill="#80dcff">─────────────────────────────────╯</text>
-<text x="18" y="274" textLength="162" lengthAdjust="spacingAndGlyphs" fill="#00cdcd" font-weight="bold">minimax-m3.1-flash</text>
-<text x="189" y="274" textLength="648" lengthAdjust="spacingAndGlyphs" fill="#797f85">· approvals: manual · ctx 1% · F3 help · Enter submit · /resume sessions</text>
+<text x="18" y="274" textLength="45" lengthAdjust="spacingAndGlyphs" fill="#00cdcd" font-weight="bold">@demo</text>
+<text x="72" y="274" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#797f85">·</text>
+<text x="90" y="274" textLength="162" lengthAdjust="spacingAndGlyphs" fill="#00cdcd" font-weight="bold">minimax-m3.1-flash</text>
+<text x="261" y="274" textLength="477" lengthAdjust="spacingAndGlyphs" fill="#797f85">· approvals: manual · ctx 1% · F3 help · Enter submit</text>
 <text x="846" y="274" textLength="45" lengthAdjust="spacingAndGlyphs" fill="#797f85">&lt;tmp&gt;</text>
 </svg>

@@ -15,7 +15,6 @@ pub const PRESENTED_COMMANDS: &[&str] = &[
     "fast",
     "reasoning",
     "busy",
-    "verbose",
     "footer",
     "approvals",
     "personality",

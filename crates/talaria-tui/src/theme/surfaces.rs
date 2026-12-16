@@ -669,7 +669,7 @@ impl ViewStyles {
         }
     }
 
-    pub(crate) fn border_set(&self) -> ratatui::symbols::border::Set<'_> {
+    pub(crate) fn border_set(&self) -> ratatui::symbols::border::Set<'static> {
         ratatui::symbols::border::Set {
             top_left: self.border_symbol("┌"),
             top_right: self.border_symbol("┐"),

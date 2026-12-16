@@ -27,9 +27,11 @@
 <text x="45" y="274" textLength="126" lengthAdjust="spacingAndGlyphs" fill="#686a6d">Type a message</text>
 <text x="900" y="274" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#a0a0a0">│</text>
 <text x="9" y="292" textLength="900" lengthAdjust="spacingAndGlyphs" fill="#a0a0a0">╰──────────────────────────────────────────────────────────────────────────────────────────────────╯</text>
-<text x="18" y="310" textLength="162" lengthAdjust="spacingAndGlyphs" fill="#00cdcd" font-weight="bold">minimax-m3.1-flash</text>
-<text x="189" y="310" textLength="189" lengthAdjust="spacingAndGlyphs" fill="#797f85">· approvals: manual ·</text>
-<text x="387" y="310" textLength="189" lengthAdjust="spacingAndGlyphs" fill="#cdcd00" font-weight="bold">⚑ 1 needs you · alt+a</text>
-<text x="585" y="310" textLength="99" lengthAdjust="spacingAndGlyphs" fill="#797f85">· 1 working</text>
+<text x="18" y="310" textLength="45" lengthAdjust="spacingAndGlyphs" fill="#00cdcd" font-weight="bold">@demo</text>
+<text x="72" y="310" textLength="9" lengthAdjust="spacingAndGlyphs" fill="#797f85">·</text>
+<text x="90" y="310" textLength="162" lengthAdjust="spacingAndGlyphs" fill="#00cdcd" font-weight="bold">minimax-m3.1-flash</text>
+<text x="261" y="310" textLength="189" lengthAdjust="spacingAndGlyphs" fill="#797f85">· approvals: manual ·</text>
+<text x="459" y="310" textLength="189" lengthAdjust="spacingAndGlyphs" fill="#cdcd00" font-weight="bold">⚑ 1 needs you · alt+a</text>
+<text x="657" y="310" textLength="99" lengthAdjust="spacingAndGlyphs" fill="#797f85">· 1 working</text>
 <text x="846" y="310" textLength="45" lengthAdjust="spacingAndGlyphs" fill="#797f85">&lt;tmp&gt;</text>
 </svg>

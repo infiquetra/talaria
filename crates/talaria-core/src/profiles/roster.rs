@@ -62,6 +62,19 @@ pub struct ProfileRow {
     pub state: ServeState,
 }
 
+impl ProfileRow {
+    /// Keep the canonical name visible beside a custom label in both views.
+    #[must_use]
+    pub fn label(&self) -> String {
+        let display = self.display_name.trim();
+        if display.is_empty() || display == self.name {
+            self.name.clone()
+        } else {
+            format!("{} ({})", crate::text::sanitize(display), self.name)
+        }
+    }
+}
+
 /// Hermes's profile name normalisation: trim, then lower-case.
 #[must_use]
 pub fn normalize_profile_name(input: &str) -> String {

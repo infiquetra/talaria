@@ -52,7 +52,7 @@ use talaria_core::directory::state::{PickerAction, PickerInput, PickerMode, Pick
 use talaria_core::fleet::ProfileStatus;
 use talaria_core::fleet_attention::FleetAttentionConfig;
 use talaria_core::fleet_view::{FleetAction, FleetViewInput, FleetViewState, Focus as FleetFocus};
-use talaria_core::layout::ReasoningDisplay;
+use talaria_core::layout::{ReasoningDisplay, ToolVerbosity};
 use talaria_core::models::{ConfirmKey, PickerKey, PickerRow, PickerView};
 use talaria_core::mutation::Confirmation;
 use talaria_core::permissions::{ApprovalSegmentText, ApprovalTone};
@@ -62,6 +62,7 @@ use talaria_core::profiles::{
 use talaria_core::providers::{ProvidersEffect, ProvidersView};
 use talaria_core::queue::{AdmissionId, QueueIntent, QueueView};
 use talaria_core::review::{ReviewFocus, ReviewKey, ReviewView};
+use talaria_core::session::tool_view::{ToolTrace, tool_trace};
 use talaria_core::session::{
     AssistantCell, Cell, CellId, PromptCell, PromptKind, PromptState, ReasoningCell, SessionState,
     TurnState as SessionTurn, copy_below,
@@ -139,8 +140,8 @@ use talaria_tui::theme::{
     ThemeInputs, ThemeMode,
 };
 use talaria_tui::tool_cell::{
-    Detail, DraftingLine, FoldPlan, FoldedCells, ToolCellLines, ToolClock, ToolRenderOptions,
-    ToolTheme,
+    ApprovalDisplay, Detail, DraftingLine, FoldPlan, FoldedCells, ToolCellLines, ToolClock,
+    ToolRenderOptions, ToolTheme,
 };
 use tokio::sync::mpsc;
 
@@ -184,6 +185,7 @@ enum Overlay {
     Live,
     /// The profile roster and configuration panels.
     Profiles,
+    Hosts,
     /// The model picker.
     Models,
     /// The session picker.
@@ -225,6 +227,7 @@ impl Overlay {
             Self::Cron => "cron",
             Self::Live => "composer",
             Self::Profiles => "profiles",
+            Self::Hosts => "hosts",
             Self::Models => "models",
             Self::Sessions => "sessions",
             Self::Fleet => "fleet",
@@ -314,6 +317,7 @@ impl ScreenFlight {
 
 #[derive(Clone, Copy)]
 enum MaskedSurface {
+    HostRedirect,
     Prompt,
     Configure,
     Peek,
@@ -327,6 +331,7 @@ enum MaskedSurface {
 impl MaskedSurface {
     fn name(self) -> &'static str {
         match self {
+            Self::HostRedirect => "host_redirect",
             Self::Prompt => "prompts",
             Self::Configure => "configure_prompts",
             Self::Peek => "peek_prompts",
@@ -516,8 +521,6 @@ pub struct TuiScreen<W: io::Write = Stdout> {
     config: config::Config,
     remote_name: Option<String>,
     remote_default_profile: Option<String>,
-    /// `--cwd` on a remote gateway: the folder shown before the gateway reports its own.
-    remote_cwd: Option<String>,
     folder: std::path::PathBuf,
     pane: PaneReport,
     report_session: Option<(String, String)>,
@@ -1438,6 +1441,13 @@ fn flight_paste_input(
     masked: bool,
     incognito: bool,
 ) -> FlightInput {
+    if masked {
+        return FlightInput::Paste {
+            bytes: text.len(),
+            leading_space: false,
+            text: None,
+        };
+    }
     let unwrapped = composer_empty
         .then(|| talaria_tui::composer::parse_hc_envelope(text).map(|e| e.body))
         .flatten();
@@ -1446,7 +1456,7 @@ fn flight_paste_input(
     FlightInput::Paste {
         bytes: text.len(),
         leading_space,
-        text: (!masked && !incognito && !(composer_empty && leading_space))
+        text: (!incognito && !(composer_empty && leading_space))
             .then(|| flight_recorder::redact::redact_text(text)),
     }
 }
@@ -1619,6 +1629,8 @@ enum WorkspaceCommit {
 enum RunPart {
     /// Not in a run: the cell draws as itself.
     Alone,
+    /// A single tool's eligibility for a summary, independent of the current view.
+    Tool(ToolTrace),
     /// The first call of a run of this many calls; it draws the run's receipt.
     Lead(usize),
     /// A later call of a run; it draws nothing.
@@ -1628,7 +1640,13 @@ enum RunPart {
 /// Each cell's place in the runs of read-only calls among `cells`, which reached scrollback
 /// together. With folding off, every cell is alone.
 fn run_parts(cells: &[Cell], fold: bool) -> Vec<RunPart> {
-    let mut parts = vec![RunPart::Alone; cells.len()];
+    let mut parts: Vec<_> = cells
+        .iter()
+        .map(|cell| match cell {
+            Cell::Tool(tool) => RunPart::Tool(tool_trace(tool)),
+            _ => RunPart::Alone,
+        })
+        .collect();
     if fold {
         for run in talaria_core::session::tool_view::read_runs(cells) {
             parts[run.start] = RunPart::Lead(run.len());
@@ -1652,6 +1670,22 @@ fn workspace_fold_rows(
     tools: &ToolCellLines,
     width: u16,
 ) -> Vec<Option<Vec<Line<'static>>>> {
+    if tools.summarizes() {
+        let committed = history.iter().map(|entry| match entry {
+            WorkspaceCommit::Cell(_, _, RunPart::Tool(trace)) => *trace,
+            WorkspaceCommit::Cell(_, _, RunPart::Lead(_) | RunPart::Member) => ToolTrace::Routine,
+            _ => ToolTrace::Protected,
+        });
+        let live = live.iter().map(|cell| match cell {
+            Cell::Tool(tool) => tool_trace(tool),
+            _ => ToolTrace::Protected,
+        });
+        return tools
+            .summaries(committed.chain(live))
+            .into_iter()
+            .map(|row| row.map(|summary| tools.summary_lines(summary, width)))
+            .collect();
+    }
     let committed = history.iter().enumerate().map(|(at, entry)| match entry {
         WorkspaceCommit::Cell(_, _, RunPart::Lead(calls)) => {
             let run: Vec<&talaria_core::session::ToolCell> = history[at..]
@@ -2029,7 +2063,16 @@ fn status_inputs(view: &View<'_>, home_dir: Option<String>, zone: &mut LocalZone
             u32::try_from(state.notices().warning_count()).unwrap_or(u32::MAX)
         }),
         hivecode: view.hivecode,
-        profile: (view.profile != "default").then(|| view.profile.to_owned()),
+        profile: view
+            .connected_display_name
+            .map(str::trim)
+            .filter(|name| !name.is_empty() && *name != view.profile)
+            .or((view.profile != "default").then_some(view.profile))
+            .map(|name| talaria_core::text::sanitize(name).into_owned()),
+        host_alias: view
+            .current_host_alias()
+            .or((view.has_saved_remotes && !view.menu_remote_gateway).then_some("local"))
+            .map(str::to_owned),
         workflow_run: view
             .workflow_run
             .map(|run| format!("{}/{} agents", run.agents_finished, run.agents_total_known))
@@ -2509,6 +2552,7 @@ impl<W: io::Write> TuiScreen<W> {
             || view.memory.is_some()
             || view.capabilities.is_some()
             || view.profiles.is_some()
+            || view.hosts.is_some()
             || view.settings.is_some()
             || view.doctor.is_some()
             || view.model_roles.is_some()
@@ -2562,7 +2606,7 @@ impl<W: io::Write> TuiScreen<W> {
         };
         let target = if view.menu_remote_gateway {
             talaria_tui::live::CockpitTarget::Remote {
-                name: self.remote_name.clone(),
+                name: view.current_host_alias().map(str::to_owned),
                 host: view.gateway_host.map(str::to_owned),
             }
         } else {
@@ -2575,7 +2619,7 @@ impl<W: io::Write> TuiScreen<W> {
             .and_then(|folder| folder.cwd.clone())
             .or_else(|| {
                 if view.menu_remote_gateway {
-                    self.remote_cwd.clone()
+                    view.current_host_cwd().map(str::to_owned)
                 } else {
                     Some(view.launch_folder.to_string_lossy().into_owned())
                 }
@@ -3083,7 +3127,7 @@ impl<W: io::Write> TuiScreen<W> {
     }
 
     fn sync_agents(&mut self, view: &View<'_>) {
-        if view.profiles.is_some() {
+        if view.profiles.is_some() || view.hosts.is_some() {
             return;
         }
         if view.processes_open {
@@ -3661,7 +3705,12 @@ impl<W: io::Write> TuiScreen<W> {
         }
         let tracking = self.flight.as_ref().map(|flight| {
             let surface = self.flight_surface(view);
-            let masked = self.masked_surface(view, surface);
+            let masked = if view.hosts.is_some() && matches!(event, Event::Paste(_)) {
+                // A paste may arrive just after the browser callback completed.
+                Some(MaskedSurface::HostRedirect)
+            } else {
+                self.masked_surface(view, surface)
+            };
             let input = match &event {
                 Event::Key(key) => Some(FlightInput::Key(Key::from(*key))),
                 Event::Paste(_) if view.permission_rules.is_some() => None,
@@ -3695,6 +3744,7 @@ impl<W: io::Write> TuiScreen<W> {
 
     fn flight_surface(&self, view: &View<'_>) -> &'static str {
         match () {
+            _ if view.hosts.is_some() => Overlay::Hosts.flight_name(),
             _ if view.permission_rules.is_some() => Overlay::PermissionRules.flight_name(),
             _ if self.overlay == Overlay::FocusHelp => "focus_help",
             _ if self.plan_takes_keys(view) => "hivecode_plan",
@@ -3752,6 +3802,9 @@ impl<W: io::Write> TuiScreen<W> {
 
     fn masked_surface(&self, view: &View<'_>, surface: &str) -> Option<MaskedSurface> {
         match surface {
+            "hosts" if view.hosts.is_some_and(|hosts| hosts.login_active()) => {
+                Some(MaskedSurface::HostRedirect)
+            }
             "configure" => self
                 .configure_prompts
                 .focused_masked_len()
@@ -3806,6 +3859,7 @@ impl<W: io::Write> TuiScreen<W> {
 
     fn masked_len_after(&self, surface: MaskedSurface, actions: &[UserAction]) -> usize {
         match surface {
+            MaskedSurface::HostRedirect => 0,
             MaskedSurface::Prompt => self.prompts.focused_masked_len().unwrap_or(0),
             MaskedSurface::Configure => self.configure_prompts.focused_masked_len().unwrap_or(0),
             MaskedSurface::Peek => self.peek_prompts.focused_masked_len().unwrap_or(0),
@@ -4046,6 +4100,27 @@ impl<W: io::Write> TuiScreen<W> {
         use crossterm::event::Event;
         if matches!(event, Event::FocusLost) {
             self.prompts.blur_failure();
+        }
+        if let Some(hosts) = view.hosts
+            && !matches!(event, Event::Resize(..))
+        {
+            return match event {
+                Event::Key(raw) => talaria_tui::hosts::key_action(
+                    &self.keymap,
+                    &Key::from(raw),
+                    hosts.text_focus(),
+                )
+                .map(UserAction::Hosts)
+                .into_iter()
+                .collect(),
+                Event::Paste(text) if hosts.login_active() => {
+                    vec![UserAction::HostRedirect(zeroize::Zeroizing::new(text))]
+                }
+                Event::Paste(text) if hosts.text_focus() => {
+                    vec![UserAction::Hosts(talaria_core::hosts::Input::Paste(text))]
+                }
+                _ => Vec::new(),
+            };
         }
         if let Some(rules) = view.permission_rules
             && !matches!(event, Event::Resize(..))
@@ -4366,10 +4441,12 @@ impl<W: io::Write> TuiScreen<W> {
                         .collect();
                 }
                 if let Some(capabilities) = &view.capabilities {
-                    return talaria_tui::capabilities::route_capabilities(
+                    return talaria_tui::capabilities::route_capabilities_in_area(
                         capabilities,
                         &self.keymap,
                         &Key::from(raw),
+                        self.terminal.screen_area(),
+                        &self.theme.views,
                     )
                     .map(|input| UserAction::Capabilities(Box::new(input)))
                     .into_iter()
@@ -5859,6 +5936,37 @@ impl<W: io::Write> Screen for TuiScreen<W> {
         self.config.ui.reasoning
     }
 
+    fn tool_verbosity(&self) -> ToolVerbosity {
+        self.config.ui.tool_verbosity
+    }
+
+    fn sync_tool_display(&mut self, view: &View<'_>) {
+        use talaria_app::app::ToolApprovals;
+        use talaria_core::session::ApprovalsOffSource;
+
+        self.inputs = status_inputs(view, self.inputs.home_dir.clone(), &mut self.zone);
+        self.inputs.attention_key = self.attention_key_label();
+        let approvals = match view.tool_approvals {
+            ToolApprovals::On => ApprovalDisplay::On,
+            ToolApprovals::Unknown => ApprovalDisplay::Unknown,
+            ToolApprovals::Off(ApprovalsOffSource::Session)
+                if StatusSection::new(&self.inputs, self.external.segment(), &self.palette)
+                    .in_conversation()
+                    .shows_approvals(self.terminal.viewport().width) =>
+            {
+                ApprovalDisplay::SessionVisible
+            }
+            ToolApprovals::Off(_) => ApprovalDisplay::Bypassed,
+        };
+        let verbosity = view.layout.tool_verbosity;
+        if self.cells.set_display(verbosity, approvals) {
+            // The workspace caches finished rows by id and width, neither of which
+            // changes when the operator switches mode or a status warning drops.
+            self.workspace_renderer.clear();
+        }
+        self.in_force.cells.set_display(verbosity, approvals);
+    }
+
     fn sync_workspace_transcript(&mut self, source_epoch: u64, committed_cells: usize) {
         if self.workspace_source_epoch != source_epoch {
             // Finished output follows the inline commit stream across session reloads.
@@ -6186,7 +6294,7 @@ impl<W: io::Write> Screen for TuiScreen<W> {
     }
 
     fn sync_fleet(&mut self, view: &View<'_>) {
-        if view.profiles.is_some() || view.processes_open {
+        if view.profiles.is_some() || view.hosts.is_some() || view.processes_open {
             self.fleet_keys.clear_focus();
             return;
         }
@@ -6411,6 +6519,21 @@ impl<W: io::Write> Screen for TuiScreen<W> {
         } else {
             let _ = self.terminal.leave_workspace();
         }
+        if let Some(hosts) = view.hosts {
+            self.open_overlay(Overlay::Hosts);
+            let _ = self.terminal.draw_overlay_with_cursor(|area, buf| {
+                talaria_tui::hosts::draw_with_theme(
+                    &hosts.view(),
+                    area,
+                    buf,
+                    &self.theme.views,
+                    view.hosts_authorize_url,
+                    &self.keymap,
+                )
+            });
+            return;
+        }
+        self.close_overlay(Overlay::Hosts);
         if let Some(rules) = view.permission_rules {
             self.open_overlay(Overlay::PermissionRules);
             let _ = self.terminal.draw_overlay(|area, buf| {
@@ -6816,13 +6939,12 @@ impl<W: io::Write> Screen for TuiScreen<W> {
             self.folder = std::path::PathBuf::from(cwd);
         }
         self.connecting = view.state.is_none() && view.link == LinkView::Connecting;
-        self.inputs = status_inputs(view, self.inputs.home_dir.clone(), &mut self.zone);
+        self.sync_tool_display(view);
         // The cache's end or the plan's reset passes with no event, so the screen wakes once
         // then instead of redrawing an idle line on a timer.
         self.status_wake = self.inputs.next_change_ms().map(|at| {
             now + Duration::from_millis(u64::try_from(at - self.inputs.wall_ms).unwrap_or(0))
         });
-        self.inputs.attention_key = self.attention_key_label();
         self.sync_prompts(view, now);
         self.sync_queue(view);
         self.clock.observe(
@@ -6926,16 +7048,12 @@ impl<W: io::Write> Screen for TuiScreen<W> {
                 // A run of read-only calls draws as one receipt; while it is open, that is one
                 // row however many calls it holds.
                 let live = state.live_tail();
-                let plan = if self.config.ui.fold_read_only {
-                    let offset = state.final_prefix_len();
-                    let open = state
-                        .waiting_read_runs()
-                        .into_iter()
-                        .map(|run| run.start - offset..run.end - offset);
-                    FoldPlan::of(live, open)
-                } else {
-                    FoldPlan::none()
-                };
+                let offset = state.final_prefix_len();
+                let open = state
+                    .waiting_read_runs()
+                    .into_iter()
+                    .map(|run| run.start - offset..run.end - offset);
+                let plan = FoldPlan::for_display(live, open, self.config.ui.fold_read_only, tools);
                 // A long open reply drawn from its last lines only: the cut marker's count is
                 // then a floor.
                 let mut shortened = false;
@@ -7851,11 +7969,12 @@ impl<W: io::Write> Screen for TuiScreen<W> {
             .cells(&self.captured, transcript_key.as_deref())
             .reasoning(self.reasoning, &self.reasoning_clock, now);
         // Each run of read-only calls in this commit reaches scrollback as one receipt.
-        let plan = if self.config.ui.fold_read_only {
-            FoldPlan::of(cells, None)
-        } else {
-            FoldPlan::none()
-        };
+        let plan = FoldPlan::for_display(
+            cells,
+            None,
+            self.config.ui.fold_read_only,
+            &self.in_force.cells,
+        );
         let render = FoldedCells::new(&render, &self.in_force.cells, &plan);
         let (pre_finish, chunks) = plan_committed_zoned_chunks(
             cells,
@@ -8568,11 +8687,8 @@ fn run_selected(
         list_title: None,
         notices,
         keys: loaded.config.keys.clone(),
-        fleet: talaria_app::fleet::attaches_after_first_frame(
-            false,
-            loaded.config.fleet.enabled && remote.is_none(),
-        )
-        .then(|| loaded.config.fleet.clone()),
+        fleet: talaria_app::fleet::attaches_after_first_frame(false, loaded.config.fleet.enabled)
+            .then(|| loaded.config.fleet.clone()),
     };
     let local_no_ensure = launch.no_ensure && remote.is_none();
     let remote_audio =
@@ -8696,11 +8812,6 @@ fn session(
         remote_name,
         remote_default_profile,
     } = connection;
-    let remote_cwd = setup
-        .preopened
-        .as_ref()
-        .and_then(talaria_app::connection::OpenConnection::remote)
-        .and_then(|remote| remote.cwd.clone());
     let attachment_rule = CollapseRule {
         lines: config.composer.paste_collapse_lines,
         chars: config.composer.paste_collapse_chars,
@@ -8824,7 +8935,6 @@ fn session(
         config,
         remote_name,
         remote_default_profile,
-        remote_cwd,
         pane: PaneReport {
             state: PaneState::Idle,
             message: None,
@@ -9851,6 +9961,25 @@ mod tests {
                 "{}",
                 line.text()
             );
+        }
+    }
+
+    #[test]
+    fn status_bar_hides_unlabeled_default_but_shows_custom_default_display_name() {
+        let mut state = AppState::new("profile-status");
+        for (profile, label, expected) in [
+            ("default", None, None),
+            ("default", Some("  "), None),
+            ("default", Some(" default "), None),
+            ("default", Some("Mac Studio Root"), Some("Mac Studio Root")),
+            ("review", None, Some("review")),
+            ("review", Some("Review Desk"), Some("Review Desk")),
+            ("default", Some("A\u{202e}B\u{1b}"), Some("A‹U+202E›B␛")),
+        ] {
+            state.profile = profile.into();
+            state.connected_display_name = label.map(String::from);
+            let inputs = status_inputs(&state.view(), None, &mut LocalZone::fixed(0));
+            assert_eq!(inputs.profile.as_deref(), expected);
         }
     }
 
@@ -12177,12 +12306,14 @@ mod tests {
             KeyCode::PageDown,
         );
         let _ = key_sheet_press(&mut screen, &state, plain(KeyCode::Esc), now);
-        assert!(key_sheet_rows(&screen)[0].ends_with(" 1/421"));
+        let total = screen.key_sheet.as_ref().unwrap().visible().len();
+        let first = format!(" 1/{total}");
+        assert!(key_sheet_rows(&screen)[0].ends_with(&first));
         assert!(key_sheet_press(&mut screen, &state, plain(KeyCode::PageDown), now).is_empty());
         assert!(screen.overlay == super::Overlay::FocusHelp);
         let header = key_sheet_rows(&screen)[0].clone();
         assert!(
-            !header.ends_with(" 1/421") && header.ends_with("/421"),
+            !header.ends_with(&first) && header.ends_with(&format!("/{total}")),
             "PageDown moved the selection: {header:?}"
         );
         // A help key the sheet has no use for of its own still closes it.
@@ -13602,7 +13733,6 @@ mod tests {
             config: Config::default(),
             remote_name: None,
             remote_default_profile: None,
-            remote_cwd: None,
             pane: super::PaneReport {
                 state: super::PaneState::Idle,
                 message: None,
@@ -13786,6 +13916,133 @@ mod tests {
         tool.id = CellId::new(id);
         tool.tool_id = format!("call-{id}");
         Cell::Tool(tool)
+    }
+
+    #[test]
+    fn verbosity_changes_future_scrollback_and_redraws_existing_workspace_cells() {
+        use talaria_app::app::{Screen, ToolApprovals};
+        use talaria_core::layout::ToolVerbosity;
+        let buf = FoldBuf::default();
+        let history = tempfile::tempdir().unwrap();
+        let mut screen = test_screen(buf.clone(), &history, KeyMap::defaults());
+        screen.config.ui.tool_verbosity = ToolVerbosity::Full;
+        let mut state = AppState::new("tool-mode");
+        state.layout.tool_verbosity = screen.tool_verbosity();
+        assert_eq!(state.layout.tool_verbosity, ToolVerbosity::Full);
+        let output = || String::from_utf8_lossy(&buf.0.lock().unwrap()).into_owned();
+        screen.sync_tool_display(&state.view());
+        screen.commit_cells(&[ten_line_tool()]);
+        let first = output();
+        assert!(first.contains("+7 lines"), "{first:?}");
+        let _ = update(
+            &mut state,
+            AppMessage::User(UserAction::Submit("/tools compact".into())),
+        );
+        screen.sync_tool_display(&state.view());
+        screen.commit_cells(&[ten_line_tool_with_id(2)]);
+        let second = output();
+        assert!(second.starts_with(&first));
+        assert!(second[first.len()..].contains("seq 1 10"));
+        assert!(!second[first.len()..].contains("+7 lines"));
+        state.layout.preferences.work_panel = true;
+        let frame = |screen: &mut TuiScreen<FoldBuf>, state: &AppState| {
+            let mut view = state.view();
+            view.tool_approvals = ToolApprovals::On;
+            screen.draw(&view);
+            screen
+                .terminal
+                .active_buffer()
+                .content
+                .iter()
+                .map(|c| c.symbol())
+                .collect::<String>()
+        };
+        for (mode, expected, excluded) in [
+            ("quiet", "2 tools succeeded", "seq 1 10"),
+            ("off", "", "seq 1 10"),
+            ("full", "+7 lines", "2 tools succeeded"),
+            ("compact", "seq 1 10", "+7 lines"),
+        ] {
+            let _ = update(
+                &mut state,
+                AppMessage::User(UserAction::Submit(format!("/verbose {mode}"))),
+            );
+            let text = frame(&mut screen, &state);
+            assert!(
+                text.contains(expected) && !text.contains(excluded),
+                "{mode}: {text}"
+            );
+        }
+    }
+
+    #[test]
+    fn verbosity_never_covers_an_interactive_approval() {
+        use talaria_app::app::Screen;
+        use talaria_core::layout::ToolVerbosity;
+        let history = tempfile::tempdir().unwrap();
+        let mut screen = test_screen(Vec::new(), &history, KeyMap::defaults());
+        let mut state = fixture_with_approval();
+        for mode in [
+            ToolVerbosity::Off,
+            ToolVerbosity::Quiet,
+            ToolVerbosity::Compact,
+            ToolVerbosity::Full,
+        ] {
+            state.layout.tool_verbosity = mode;
+            screen.draw(&state.view());
+            let shown = key_sheet_rows(&screen).join("\n");
+            assert!(shown.contains("cargo test"), "{mode:?}: {shown}");
+            assert!(shown.to_lowercase().contains("deny"), "{mode:?}: {shown}");
+        }
+    }
+
+    #[test]
+    fn verbosity_uses_the_current_status_width_and_never_changes_the_audit_view() {
+        use talaria_app::app::{Screen, ToolApprovals};
+        use talaria_core::layout::ToolVerbosity;
+        use talaria_core::session::{ApprovalsOffSource, ToolApprovalOrigin};
+        let history = tempfile::tempdir().unwrap();
+        let mut screen = test_screen(Vec::new(), &history, KeyMap::defaults());
+        let mut state = AppState::new("tool-width");
+        let Cell::Tool(mut tool) = ten_line_tool() else {
+            unreachable!()
+        };
+        tool.approval_origin = Some(ToolApprovalOrigin::ConfirmedApprovalsOff(
+            ApprovalsOffSource::Session,
+        ));
+        let cell = Cell::Tool(tool);
+        let text = |rows: Vec<ratatui::text::Line<'static>>| {
+            rows.iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        for (width, visible) in [(120, true), (24, false), (120, true)] {
+            screen.terminal.resize(width, 24).unwrap();
+            state.layout.tool_verbosity = ToolVerbosity::Compact;
+            let mut view = state.view();
+            view.tool_approvals = ToolApprovals::Off(ApprovalsOffSource::Session);
+            view.approvals = Some(super::ApprovalSegmentText {
+                text: "approvals: off (this session)".into(),
+                tone: super::ApprovalTone::Warning,
+            });
+            screen.sync_tool_display(&view);
+            for tools in [&screen.cells, &screen.in_force.cells] {
+                let lines = text(tools.lines(&cell, width));
+                assert_eq!(
+                    lines.contains("Approvals off"),
+                    !visible,
+                    "{width}: {lines}"
+                );
+            }
+        }
+        let pager =
+            super::transcript_tool_renderer(super::Details::Expanded, 120, false, &screen.theme);
+        let lines = text(pager.lines(&cell, 120));
+        assert!(
+            lines.contains("Approvals off (this session)") && lines.contains("10"),
+            "{lines}"
+        );
     }
 
     #[test]
@@ -13979,6 +14236,74 @@ mod tests {
             .collect();
         assert!(output.contains("seq 1 10"), "{output:?}");
         assert!(!output.contains("Arguments"), "{output:?}");
+    }
+
+    #[test]
+    fn hosts_redirect_paste_and_authorize_url_never_enter_flight_recordings() {
+        use talaria_app::app::Screen;
+        use talaria_core::hosts::{Host, Hosts, Input, Remote};
+        let directory = tempfile::tempdir().unwrap();
+        let writer = std::sync::Arc::new(flight_recorder::FlightWriter::open(
+            directory.path(),
+            flight_recorder::FlightConfig {
+                app_name: "talaria".into(),
+                app_version: "test".into(),
+                command: "test".into(),
+                mode: flight_recorder::FlightMode::Full,
+                cast: true,
+                ..Default::default()
+            },
+        ));
+        let mut screen = test_screen(Vec::new(), &directory, KeyMap::defaults());
+        screen.flight = Some(super::ScreenFlight::new(
+            writer.clone(),
+            &talaria_app::config::FlightSettings {
+                cast: true,
+                snapshots: true,
+                ..Default::default()
+            },
+        ));
+        let state = AppState::new("host-redirect");
+        let mut hosts = Hosts::new(vec![Host {
+            remote: Some(Remote {
+                name: "lab".into(),
+                url: "https://lab.example".into(),
+                provider: None,
+            }),
+            ..Default::default()
+        }]);
+        hosts.input(Input::Login);
+        assert!(hosts.login_active());
+        let mut view = state.view();
+        view.hosts = Some(&hosts);
+        view.hosts_authorize_url = Some("https://lab.example/auth?state=canary-state");
+        screen.draw(&view);
+        screen.flight_after_draw(&view);
+        assert!(screen.flight.as_ref().unwrap().private_frame);
+        let paste = "http://127.0.0.1:2345/callback?code=canary-code&state=canary-state";
+        let actions = screen.terminal_input(
+            crossterm::event::Event::Paste(paste.into()),
+            &view,
+            Instant::now(),
+        );
+        assert!(
+            matches!(&actions[..], [UserAction::HostRedirect(value)] if value.as_str() == paste)
+        );
+        assert!(screen.composer.is_empty());
+        screen.flight_mark("host-sign-in".into());
+        screen.flight = None;
+        std::sync::Arc::try_unwrap(writer)
+            .ok()
+            .unwrap()
+            .finish(0)
+            .unwrap();
+        let (dir, _) = flight_recorder::query::select(directory.path(), None).unwrap();
+        let events = std::fs::read_to_string(dir.join("events.jsonl")).unwrap();
+        assert!(events.contains("input.masked") && events.contains("host_redirect"));
+        assert!(!events.contains("input.paste") && !events.contains("canary-"));
+        if let Ok(cast) = std::fs::read_to_string(dir.join("terminal.cast")) {
+            assert!(!cast.contains("canary-"));
+        }
     }
 
     #[test]
@@ -14434,7 +14759,6 @@ mod tests {
             config: Config::default(),
             remote_name: None,
             remote_default_profile: None,
-            remote_cwd: None,
             pane: super::PaneReport {
                 state: super::PaneState::Idle,
                 message: None,

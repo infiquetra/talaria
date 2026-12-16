@@ -1132,6 +1132,18 @@ impl Composer {
             | Action::DoctorTab
             | Action::DoctorLeft
             | Action::DoctorRight
+            | Action::HostsUp
+            | Action::HostsDown
+            | Action::HostsFilter
+            | Action::HostsRefresh
+            | Action::HostsConnect
+            | Action::HostsNew
+            | Action::HostsEdit
+            | Action::HostsLogin
+            | Action::HostsLogout
+            | Action::HostsSetDefault
+            | Action::HostsRemove
+            | Action::HostsBack
             | Action::ProfilesUp
             | Action::ProfilesDown
             | Action::ProfilesPageUp

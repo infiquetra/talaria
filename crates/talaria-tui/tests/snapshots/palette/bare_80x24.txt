@@ -9,4 +9,4 @@
   /usage    Show this session's tokens, calls and cost
   /compact  Summarize earlier conversation to free context
   /changes  Review the foreground session's changed files
-↑↓ choose · Tab complete · Enter run · Esc close                        55 of 55
+↑↓ choose · Tab complete · Enter run · Esc close                        57 of 57

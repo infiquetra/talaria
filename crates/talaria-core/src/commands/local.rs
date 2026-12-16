@@ -18,6 +18,8 @@ pub enum LocalAction {
     Layout,
     /// Draw reasoning as one line per block or in full, for the current view.
     Thinking,
+    /// Change tool receipt verbosity for the current view.
+    Verbose,
     /// View a journaled workflow run.
     Workflows,
     /// Send plain prompts to the talaria-workflows skill.
@@ -91,6 +93,8 @@ pub enum LocalAction {
     Config,
     /// Open the profiles overlay. Issue #253.
     Profiles,
+    /// Switch between the local gateway and saved remotes.
+    Hosts,
     /// Open the profile's model roles page.
     ModelRoles,
     /// Open the MCP servers screen.
@@ -379,6 +383,15 @@ const BUILTIN: &[LocalCommand] = &[
         tag: "talaria",
     },
     LocalCommand {
+        name: "hosts",
+        aliases: &["remotes"],
+        summary: "Switch hosts and manage remote gateways",
+        args_hint: "",
+        takes_argument: false,
+        action: LocalAction::Hosts,
+        tag: "talaria",
+    },
+    LocalCommand {
         name: "providers",
         aliases: &[],
         summary: "Set up provider keys, accounts and endpoints",
@@ -513,6 +526,15 @@ const BUILTIN: &[LocalCommand] = &[
         args_hint: "[collapsed|full] (without an argument: toggle)",
         takes_argument: true,
         action: LocalAction::Thinking,
+        tag: "talaria",
+    },
+    LocalCommand {
+        name: "verbose",
+        aliases: &["tools"],
+        summary: "Change how tool calls appear in this view",
+        args_hint: "[full|compact|quiet|off] (without an argument: cycle)",
+        takes_argument: true,
+        action: LocalAction::Verbose,
         tag: "talaria",
     },
     LocalCommand {
@@ -669,9 +691,11 @@ const LISTED: &[&str] = &[
     "voice",
     "config",
     "configure",
+    "verbose",
     "models",
     "providers",
     "profiles",
+    "hosts",
     "mcp",
     "capabilities",
     "connectors",
@@ -841,6 +865,32 @@ pub fn parse(line: &str) -> Result<(LocalAction, String), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tool_verbosity_is_a_local_command_with_a_tools_alias() {
+        let table = LocalCommandTable::builtin();
+        assert!(table.listed().any(|entry| entry.name == "verbose"));
+        for name in ["verbose", "tools"] {
+            assert_eq!(table.find(name).map(|entry| entry.name), Some("verbose"));
+            assert_eq!(
+                parse(&format!("/{name} off")),
+                Ok((LocalAction::Verbose, "off".into()))
+            );
+            assert_eq!(forwarded_to_hermes(&format!("/{name} off")), None);
+        }
+        assert_eq!(
+            crate::automation::canonical_name("/verbose off", None),
+            None
+        );
+    }
+
+    #[test]
+    fn hosts_and_remotes_open_the_same_overlay() {
+        for name in ["/hosts", "/remotes"] {
+            assert_eq!(parse(name), Ok((LocalAction::Hosts, String::new())));
+            assert!(parse(&format!("{name} extra")).is_err());
+        }
+    }
 
     #[test]
     fn only_hyper_is_listed_but_both_names_dispatch_every_subcommand() {

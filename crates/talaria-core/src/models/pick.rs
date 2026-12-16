@@ -238,6 +238,18 @@ impl ModelsState {
             details_scroll_limit: None,
         }
     }
+    /// A different gateway may reuse session ids and mutation fences.
+    pub fn forget_host(&mut self, launch_id: &str) {
+        self.ledger = MutationLedger::new(launch_id);
+        self.sessions.clear();
+        self.foreground = None;
+        self.picker = None;
+        self.return_picker = None;
+        self.resume_provider = None;
+        self.details_scroll_limit = None;
+        self.offline = false;
+    }
+
     pub fn confirm_keep(&self) -> Option<&str> {
         self.visible_confirmation()
             .map(|pending| pending.keep.as_str())
@@ -444,7 +456,11 @@ impl ModelsState {
                     }
                 }
             }
-            ModelsInput::OptionsLoaded { session_id, result } => {
+            ModelsInput::OptionsLoaded {
+                session_id,
+                result,
+                metadata,
+            } => {
                 let ready_model = self
                     .resume_provider
                     .as_ref()
@@ -463,7 +479,7 @@ impl ModelsState {
                 session.model = Some(result.model.clone());
                 session.provider = Some(result.provider.clone());
                 session.catalog_attempted = true;
-                session.catalog = Some(Catalog::from_result(&result));
+                session.catalog = Some(Catalog::with_metadata(result, metadata));
                 session.readback_model = true;
                 if session.readback_effort {
                     session.uncertain = false;
@@ -1981,6 +1997,7 @@ mod tests {
             profile: "fixture".into(),
         });
         state.update(ModelsInput::OptionsLoaded {
+            metadata: Default::default(),
             session_id: "s".into(),
             result: serde_json::from_value(json!({
                 "model":"current", "provider":"other", "providers":[{

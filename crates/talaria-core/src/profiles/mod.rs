@@ -304,7 +304,7 @@ pub enum ProfilesInput {
     CreateAnswered(Result<CreatedProfile, CallFailure>),
     /// A delete of this profile answered.
     DeleteAnswered(String, Result<DeleteOutcome, RegistryFailure>),
-    /// A rename of this profile answered with the name Hermes kept.
+    /// Hermes returned the display name for default, or the new slug for a named profile.
     RenameAnswered(String, Result<String, RegistryFailure>),
     /// A configure call answered.
     ConfigureAnswered(String, Section, Result<Applied, CallFailure>),
@@ -358,7 +358,7 @@ pub enum ProfilesEffect {
         /// The profile name.
         name: String,
     },
-    /// Rename one served profile.
+    /// Set the display name of default, or rename a served profile's directory.
     Rename {
         /// The profile name.
         name: String,
@@ -705,6 +705,12 @@ fn one_line(text: &str) -> String {
     result
 }
 
+/// Drop controls and invisible formatting before editing or sending a single-line label.
+fn label_text(raw: &str) -> String {
+    use crate::text::{Replacement, SanitizeOptions, sanitize_with_options};
+    sanitize_with_options(raw, SanitizeOptions::DISPLAY, Replacement::Drop).into_owned()
+}
+
 #[derive(Debug, Default)]
 struct Load {
     discovery: Option<Result<GatewayView, DiscoveryFailure>>,
@@ -914,8 +920,7 @@ impl ProfilesState {
         }
     }
 
-    /// Record whether the launch dialed a remote gateway. Rename and delete need this
-    /// machine's control socket, so they are refused there.
+    /// Directory renames and deletes require the local gateway's control socket.
     pub fn set_remote_gateway(&mut self, remote: bool) {
         self.remote = remote;
     }
@@ -962,7 +967,8 @@ impl ProfilesState {
     }
 
     /// The first detail line: the keys that act on this row.
-    fn detail_keys(&self, served: bool, connected: bool, default: bool) -> String {
+    fn detail_keys(&self, row: &ProfileRow, connected: bool) -> String {
+        let served = row.state == ServeState::Served;
         let keys = &self.keys;
         let mut parts = Vec::new();
         if served {
@@ -979,7 +985,9 @@ impl ProfilesState {
             }
         }
         parts.extend(self.hint_parts(&[(&keys.description, "description"), (&keys.soul, "soul")]));
-        if served && !connected && !default {
+        if served && row.name == "default" {
+            parts.extend(self.hint_parts(&[(&keys.rename, "display name")]));
+        } else if served && !connected && !row.is_default && !self.remote {
             parts.extend(self.hint_parts(&[(&keys.rename, "rename"), (&keys.delete, "delete")]));
         }
         parts.extend(self.hint_parts(&[(&keys.new, "new profile")]));
@@ -1003,7 +1011,9 @@ impl ProfilesState {
         self.page_size = page_size.max(1);
     }
 
-    fn accept(&self, generation: u64) -> bool {
+    /// Whether a reply belongs to the current open roster.
+    #[must_use]
+    pub fn accept(&self, generation: u64) -> bool {
         self.open && generation == self.generation
     }
 
@@ -1228,11 +1238,7 @@ impl ProfilesState {
     fn detail(&self, row: &ProfileRow) -> DetailView {
         let explanation = self.explanation(row);
         let connected = row.name == self.connected;
-        let mut lines = vec![self.detail_keys(
-            row.state == ServeState::Served,
-            connected,
-            row.is_default || row.name == "default",
-        )];
+        let mut lines = vec![self.detail_keys(row, connected)];
         if !row.in_roster && !matches!(self.descriptions.get(&row.name), Some(Ok(_))) {
             lines.push("Hermes did not list this profile's details.".into());
         }
@@ -1284,15 +1290,24 @@ impl ProfilesState {
                 lines.push(if description.description.is_empty() {
                     "Description: none".into()
                 } else {
-                    format!("Description: {}", description.description)
+                    format!(
+                        "Description: {}",
+                        crate::capabilities::clean_summary(&description.description)
+                    )
                 });
                 lines.push("Soul:".into());
-                lines.extend(description.soul.lines().take(6).map(String::from));
+                lines.extend(
+                    description
+                        .soul
+                        .lines()
+                        .take(6)
+                        .map(|line| crate::text::sanitize(line).into_owned()),
+                );
             }
             Some(Err(error)) => lines.push(describe_error(error)),
             None => lines.push("Model: reading...".into()),
         }
-        let mut title = row.name.clone();
+        let mut title = row.label();
         if connected {
             title.push_str(" (connected)");
         }
@@ -1806,7 +1821,9 @@ impl ProfilesState {
         } else {
             format!("hermes profile rename {name} NEW-NAME")
         };
-        let refusal = if self.remote {
+        // Only the canonical default route edits a label. A roster flag is not authority.
+        let display = !delete && name == "default";
+        let refusal = if self.remote && !display {
             Some(format!(
                 "Talaria {verb}s profiles only through a gateway on this machine. On the gateway's machine, run: {command}"
             ))
@@ -1815,16 +1832,14 @@ impl ProfilesState {
                 self.busy(&name)
                     .unwrap_or_else(|| "A delete or rename is already in progress.".to_owned()),
             )
-        } else if row.is_default || name == "default" {
-            Some(if delete {
-                "Hermes never deletes the default profile: it is the Hermes home itself. To remove everything, run: hermes uninstall".to_owned()
-            } else {
-                "The default profile keeps its name: Hermes can change only its display name, which Talaria does not offer.".to_owned()
-            })
-        } else if name == self.connected {
+        } else if delete && (row.is_default || name == "default") {
+            Some("Hermes never deletes the default profile: it is the Hermes home itself. To remove everything, run: hermes uninstall".to_owned())
+        } else if !display && (name == self.connected || row.is_default) {
             Some(format!(
                 "Talaria is connected to profile {name}, so it cannot {verb} it. Connect to another profile first, then {verb} {name}."
             ))
+        } else if display && row.state != ServeState::Served {
+            Some("To edit the display name, connect to a gateway that serves default.".to_owned())
         } else if row.state != ServeState::Served {
             Some(format!(
                 "Talaria can {verb} only a profile this gateway serves; {name} is {}. Run: {command}",
@@ -1839,8 +1854,12 @@ impl ProfilesState {
         }
         self.detail_visible = false;
         let edit = TypedEdit {
+            input: if display && row.display_name.trim() != name {
+                TextInput::new(label_text(row.display_name.trim()))
+            } else {
+                TextInput::default()
+            },
             name,
-            input: TextInput::default(),
             error: None,
         };
         self.panel = if delete {
@@ -1850,8 +1869,7 @@ impl ProfilesState {
         };
     }
 
-    /// One key in the delete confirmation or the rename input. Enter sends only a typed name
-    /// that matches, or a new name that passes the create checks.
+    /// Confirm a deletion, change the default label, or validate a new directory name.
     fn typed_key(
         &mut self,
         mut edit: TypedEdit,
@@ -1863,7 +1881,11 @@ impl ProfilesState {
             key,
             KeyAction::Enter | KeyAction::CtrlEnter | KeyAction::Open
         ) {
-            edit.input.key(key);
+            let skip = edit.name == "default"
+                && matches!(key, KeyAction::Char(c) if crate::text::is_neutralized(*c));
+            if !skip {
+                edit.input.key(key);
+            }
             edit.error = None;
             self.panel = if delete {
                 EditPanel::Delete(edit)
@@ -1885,7 +1907,18 @@ impl ProfilesState {
             }
             return;
         }
-        match validate_new_name(&edit.input.text, &self.known_names()) {
+        let name = if edit.name == "default" {
+            let text = edit.input.text.trim();
+            if text.chars().count() > 64 {
+                Err("Use at most 64 characters.".to_owned())
+            } else {
+                Ok(if text.is_empty() { "default" } else { text }.to_owned())
+            }
+        } else {
+            validate_new_name(&edit.input.text, &self.known_names())
+                .map_err(|error| error.to_string())
+        };
+        match name {
             Ok(new_name) => {
                 self.start_registry(edit.name.clone(), Some(new_name.clone()), effects);
                 effects.push(ProfilesEffect::Rename {
@@ -1894,7 +1927,7 @@ impl ProfilesState {
                 });
             }
             Err(error) => {
-                edit.error = Some(error.to_string());
+                edit.error = Some(error);
                 self.panel = EditPanel::Rename(edit);
             }
         }
@@ -1921,6 +1954,11 @@ impl ProfilesState {
             .registry
             .as_ref()
             .filter(|request| request.name == name)?;
+        if name == "default" {
+            return Some(
+                "Hermes is saving the display name for default. Wait for it to finish.".into(),
+            );
+        }
         let verb = if request.new_name.is_some() {
             "renamed"
         } else {
@@ -1938,6 +1976,9 @@ impl ProfilesState {
         let name = &request.name;
         Some(match &request.new_name {
             None => format!("Deleting {name}: Hermes is stopping its gateway ({seconds} s)."),
+            Some(_) if name == "default" => {
+                format!("Saving the display name for default ({seconds} s).")
+            }
             Some(new_name) => format!(
                 "Renaming {name} to {new_name}: Hermes is stopping its gateway ({seconds} s)."
             ),
@@ -2034,6 +2075,9 @@ impl ProfilesState {
         let (text, refresh) = match result {
             Ok(text) => (text, true),
             Err(failure) if delete => Self::registry_failure("delete", "deleted", &name, failure),
+            Err(failure) if name == "default" => {
+                Self::registry_failure("change", "changed", "the display name for default", failure)
+            }
             Err(failure) => Self::registry_failure("rename", "renamed", &name, failure),
         };
         self.notice(text, effects);
@@ -2053,6 +2097,15 @@ impl ProfilesState {
                     format!("Type {name} to confirm."),
                 ],
                 "Enter delete · Esc cancel",
+            )
+        } else if name == "default" {
+            (
+                vec![
+                    "Edit display name".to_owned(),
+                    "The profile name stays default. Leave blank to clear the label.".to_owned(),
+                    "Display name (up to 64 characters)".to_owned(),
+                ],
+                "Enter save · Ctrl+U clear · Esc cancel",
             )
         } else {
             (
@@ -2503,7 +2556,12 @@ impl ProfilesState {
                 self.notices.pop_front();
             }
             ProfilesInput::Paste(text) if self.open && self.text_focus() => {
-                let text = one_line(&text);
+                let text = if matches!(&self.panel, EditPanel::Rename(edit) if edit.name == "default")
+                {
+                    label_text(&text)
+                } else {
+                    one_line(&text)
+                };
                 let mut panel = std::mem::take(&mut self.panel);
                 match &mut panel {
                     EditPanel::Description(edit) => edit.input.insert(&text),
@@ -2548,6 +2606,28 @@ impl ProfilesState {
                     ),
                 });
                 self.registry_answered(name, result, true, &mut effects);
+            }
+            ProfilesInput::RenameAnswered(name, result) if name == "default" => {
+                self.detail_visible = true;
+                let result = result.map(|display_name| {
+                    if let Some(row) = self.rows.iter_mut().find(|row| row.name == name) {
+                        row.display_name.clone_from(&display_name);
+                    }
+                    if let Some(entry) = self
+                        .roster
+                        .iter_mut()
+                        .flatten()
+                        .find(|row| normalize_profile_name(&row.name) == name)
+                    {
+                        entry.display_name.clone_from(&display_name);
+                    }
+                    if display_name == name {
+                        "Cleared the display name for default.".to_owned()
+                    } else {
+                        "Saved the display name for default.".to_owned()
+                    }
+                });
+                self.registry_answered(name, result, false, &mut effects);
             }
             ProfilesInput::RenameAnswered(name, result) => {
                 let result = result.map(|new_name| {
@@ -2714,6 +2794,7 @@ impl ProfilesState {
                 _ => Panel::None,
             },
         };
+        let display = self.selected.as_deref() == Some("default");
         ProfilesView {
             loading: !self.loaded,
             header: format!("Profiles ({} on disk · {} served)", self.roster.as_ref().map_or_else(|| "-".into(), |rows| rows.len().to_string()), self.rows.iter().filter(|row| row.state == ServeState::Served).count()),
@@ -2721,24 +2802,25 @@ impl ProfilesState {
             hints: self.hint_parts(&[
                 (&self.keys.new, "new profile"),
                 (&self.keys.models, "models"),
+                (if display { &self.keys.rename } else { &None }, "display name"),
                 (&self.keys.connect, "connect"),
                 (if self.startup.is_some() { &self.keys.set_default } else { &None }, "startup"),
                 (&self.keys.refresh, "refresh"),
                 (&self.keys.rescan, "rescan"),
                 (&self.keys.description, "description"),
                 (&self.keys.soul, "soul"),
-                (&self.keys.rename, "rename"),
-                (&self.keys.delete, "delete"),
+                (if display || self.remote { &None } else { &self.keys.rename }, "rename"),
+                (if display || self.remote { &None } else { &self.keys.delete }, "delete"),
             ]),
             rows: visible.iter().map(|row| {
                 let mut explanation = self.explanation(row);
                 let busy = self.registry.as_ref().filter(|request| request.name == row.name);
                 if let Some(request) = busy {
-                    explanation.label = if request.new_name.is_some() { "renaming" } else { "deleting" };
+                    explanation.label = if request.name == "default" { "saving" } else if request.new_name.is_some() { "renaming" } else { "deleting" };
                     explanation.next_step = "wait for Hermes".to_owned();
                 }
                 RowView {
-                    name_cell: if row.display_name != row.name { format!("{} ({})", row.display_name, row.name) } else { row.name.clone() },
+                    name_cell: row.label(),
                     label: if self.startup_profile() == Some(&row.name) {
                         format!("{} startup", explanation.label)
                     } else { explanation.label.into() },
@@ -2758,6 +2840,185 @@ impl ProfilesState {
                 Confirm::Connect(name) => format!("Start a new session on profile {name} in this folder? Talaria then works on that profile; the current session keeps running in Hermes and /resume returns to it. Press y to confirm, any other key to cancel."),
             }),
         }
+    }
+}
+
+#[cfg(test)]
+mod display_name_tests {
+    use super::*;
+
+    fn loaded(remote: bool) -> ProfilesState {
+        let mut state = ProfilesState::new("default");
+        state.set_remote_gateway(remote);
+        state.update(ProfilesInput::Open, 0);
+        state.update(
+            ProfilesInput::Discovered(
+                0,
+                Ok(GatewayView {
+                    served: vec!["default".into(), "review".into()],
+                    parked: vec![],
+                }),
+            ),
+            0,
+        );
+        state.update(
+            ProfilesInput::Listed(
+                0,
+                Ok(vec![RosterEntry {
+                    name: "default".into(),
+                    display_name: "default".into(),
+                    is_default: true,
+                    ..RosterEntry::default()
+                }]),
+            ),
+            0,
+        );
+        state.update(
+            ProfilesInput::Topology(
+                0,
+                Ok(HostTopology {
+                    own_gateway: Some(vec![]),
+                    ..HostTopology::default()
+                }),
+            ),
+            0,
+        );
+        state
+    }
+
+    fn key(state: &mut ProfilesState, action: KeyAction) -> Vec<ProfilesEffect> {
+        state.update(ProfilesInput::Key(action), 1)
+    }
+
+    #[test]
+    fn soul_preview_sanitizes_controls_without_changing_the_editable_source() {
+        let mut state = loaded(false);
+        let soul = "# Title\r\n\x1b[2J\u{202e}hidden";
+        state.descriptions.insert(
+            "default".into(),
+            Ok(Description {
+                soul: soul.into(),
+                description: "first\r\nsecond".into(),
+                ..Description::default()
+            }),
+        );
+        let detail = state.detail(state.rows.iter().find(|row| row.name == "default").unwrap());
+        assert!(
+            detail.lines.ends_with(&[
+                "Description: first second".into(),
+                "Soul:".into(),
+                "# Title".into(),
+                "␛[2J‹U+202E›hidden".into()
+            ]),
+            "{:?}",
+            detail.lines
+        );
+        assert_eq!(state.descriptions["default"].as_ref().unwrap().soul, soul);
+    }
+
+    #[test]
+    fn pressing_rename_on_default_opens_display_name_editor_instead_of_refusing() {
+        for remote in [false, true] {
+            let mut state = loaded(remote);
+            assert!(state.view().hints.contains(&"N display name".to_string()));
+            key(&mut state, KeyAction::Rename);
+            let Panel::Rename(input) = state.view().panel else {
+                panic!("expected display name editor")
+            };
+            assert!(input.text.is_empty());
+            assert!(input.lines.join(" ").contains("stays default"));
+            assert!(input.lines.join(" ").contains("clear"));
+            state.update(
+                ProfilesInput::Paste("  Ma\nc \u{202e}Stu\u{200b}dio\u{7f}  ".into()),
+                1,
+            );
+            key(&mut state, KeyAction::Char('\u{061c}'));
+            let effects = key(&mut state, KeyAction::Enter);
+            assert!(effects.contains(&ProfilesEffect::Rename {
+                name: "default".into(),
+                new_name: "Mac Studio".into()
+            }));
+            let Panel::Progress(line) = state.view().panel else {
+                panic!()
+            };
+            assert!(!line.contains("stopping"));
+            assert!(state.busy("default").unwrap().contains("display name"));
+            state.update(
+                ProfilesInput::RenameAnswered("default".into(), Ok("Studio Root".into())),
+                2,
+            );
+            assert_eq!(state.view().rows[0].name_cell, "Studio Root (default)");
+            assert_eq!(
+                state.roster.as_ref().unwrap()[0].display_name,
+                "Studio Root"
+            );
+            let Panel::Detail(detail) = state.view().panel else {
+                panic!("expected details after saving")
+            };
+            assert!(
+                detail
+                    .title
+                    .starts_with("Studio Root (default) (connected)")
+            );
+            assert!(detail.lines[0].contains("N display name"));
+            assert_eq!(state.selected.as_deref(), Some("default"));
+            assert!(state.created.is_empty());
+            key(&mut state, KeyAction::Rename);
+            let Panel::Rename(input) = state.view().panel else {
+                panic!()
+            };
+            assert_eq!(input.text, "Studio Root");
+            key(&mut state, KeyAction::ClearLine);
+            let effects = key(&mut state, KeyAction::Enter);
+            assert!(effects.contains(&ProfilesEffect::Rename {
+                name: "default".into(),
+                new_name: "default".into()
+            }));
+            state.update(
+                ProfilesInput::RenameAnswered("default".into(), Ok("default".into())),
+                3,
+            );
+            assert_eq!(state.view().rows[0].name_cell, "default");
+        }
+    }
+
+    #[test]
+    fn display_name_checks_trimmed_unicode_scalars_and_keeps_the_edit_on_error() {
+        let mut state = loaded(true);
+        key(&mut state, KeyAction::Rename);
+        state.update(ProfilesInput::Paste(format!("  {} ", "界".repeat(65))), 1);
+        assert!(
+            !key(&mut state, KeyAction::Enter)
+                .iter()
+                .any(|e| matches!(e, ProfilesEffect::Rename { .. }))
+        );
+        let Panel::Rename(input) = state.view().panel else {
+            panic!()
+        };
+        assert!(input.error.unwrap().contains("64"));
+        key(&mut state, KeyAction::Backspace);
+        key(&mut state, KeyAction::Backspace);
+        assert!(
+            key(&mut state, KeyAction::Enter).contains(&ProfilesEffect::Rename {
+                name: "default".into(),
+                new_name: "界".repeat(64),
+            })
+        );
+    }
+
+    #[test]
+    fn display_name_exception_requires_the_exact_served_default_slug() {
+        let mut state = loaded(true);
+        state.rows[1].is_default = true;
+        key(&mut state, KeyAction::Down);
+        key(&mut state, KeyAction::Rename);
+        assert!(!state.text_focus());
+        key(&mut state, KeyAction::Up);
+        state.gateway.served.remove(0);
+        state.reclassify(1);
+        key(&mut state, KeyAction::Rename);
+        assert!(!state.text_focus());
+        assert!(state.notices.back().unwrap().contains("display name"));
     }
 }
 

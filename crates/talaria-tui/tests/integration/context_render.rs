@@ -374,38 +374,238 @@ fn test_27_rows_fit_every_width() {
 }
 
 #[test]
+fn usage_frames_the_session_and_wraps_legacy_gauges_without_colour() {
+    let report = UsageReport::build(Ok(&stats()), &stored(), Some(&healthy_plan()), false);
+    for width in [24, 39, 49, 80] {
+        let rows = usage_block("/usage", &report, width, &ContextStyle::plain());
+        let text = texts(&rows).join("\n");
+        assert!(text.contains("Usage") && text.contains("Session"));
+        assert!(text.contains("[###") && text.contains("---]"), "{text}");
+        assert!(text.contains("$14.00") && text.contains("30%"));
+        assert!(
+            rows.iter()
+                .skip(1)
+                .all(|row| row.width() == usize::from(width))
+        );
+        assert!(
+            rows.iter()
+                .flat_map(|row| &row.spans)
+                .all(|span| span.style.fg.is_none() && span.style.bg.is_none())
+        );
+    }
+}
+
+#[test]
+fn usage_renders_framed_themed_card_with_subscription_gauge_model_share_and_secondary_account() {
+    use ratatui::style::Color;
+    use serde_json::json;
+    use talaria_core::context::usage::ProviderQuota;
+    use talaria_core::usage_report::AccountRead;
+    use talaria_tui::theme::*;
+
+    let mut live = stats();
+    live.model = "gemini-4-neon".into();
+    live.provider = "google-ai-ultra".into();
+    let account = AccountRead::Read {
+        session_id: "s".into(),
+        usage: serde_json::from_value(json!({"nous_route":false,
+            "lines":["Google AI Ultra monthly allowance: 4.2% used (95.8% remaining)",
+                "[#-------------------]", "Resets in 16d 4h (2027-01-01 03:00 EST)",
+                "Share of usage by model:", "  gemini-4-neon: 100.0%"],
+            "nous_lines":["Nous Portal · depleted · $0.00 spendable"]}))
+        .unwrap(),
+    };
+    let report = UsageReport::build(Ok(&live), &stored(), None, false).with_quotas(
+        Some(account),
+        ProviderQuota {
+            model_rate: Some("2× (1× is Base model)".into()),
+            ..Default::default()
+        },
+        0,
+    );
+    for (name, polarity) in [("dracula", Polarity::Dark), ("paper", Polarity::Light)] {
+        let file = talaria_app::theme_file::builtin(name).unwrap();
+        for depth in [ColorDepth::TrueColor, ColorDepth::Ansi256, ColorDepth::None] {
+            let result = resolve_with_theme_file(
+                &ThemeInputs {
+                    skin: None,
+                    skipped: &[],
+                    follow_hermes_skin: true,
+                    polarity: (polarity, PolaritySource::Config),
+                    depth: (depth, DepthSource::Config),
+                    motion: (Motion::Full, MotionSource::Default),
+                    terminal: TerminalColors::default(),
+                },
+                Some(&file),
+            );
+            let style = result.theme.views.context_style();
+            for width in [32, 49, 80] {
+                let rows = usage_block("/usage", &report, width, &style);
+                let text = texts(&rows).join("\n");
+                assert!(
+                    rows.iter()
+                        .skip(1)
+                        .all(|row| row.width() == usize::from(width)),
+                    "{text}"
+                );
+                for needle in [
+                    "Session",
+                    "Subscription & Model Quota",
+                    "4.2%",
+                    "95.8%",
+                    "16d 4h",
+                    "2027-01-01",
+                    "100.0%",
+                    "2×",
+                    "Other Accounts",
+                    "$0.00",
+                ] {
+                    assert!(text.contains(needle), "missing {needle} in {text}");
+                }
+                assert_eq!(text.matches("4.2%").count(), 1);
+                assert!(text.find("Other Accounts") < text.find("Nous Portal"));
+                for span in rows.iter().flat_map(|line| &line.spans) {
+                    assert_eq!(span.style.bg, None);
+                    if depth == ColorDepth::None {
+                        assert_eq!(span.style.fg, None);
+                    } else {
+                        assert!(
+                            !matches!(span.style.fg, None | Some(Color::Reset)),
+                            "{span:?}"
+                        );
+                    }
+                }
+                if depth == ColorDepth::None || width < 50 {
+                    assert!(text.contains("[#") && text.contains("---]"), "{text}");
+                } else {
+                    let spans = || rows.iter().flat_map(|line| &line.spans);
+                    assert!(
+                        spans().any(|span| span.content.contains('■') && span.style == style.tick)
+                    );
+                    assert!(
+                        spans()
+                            .any(|span| span.content.contains("depleted")
+                                && span.style == style.error)
+                    );
+                    assert!(spans().any(|span| span.content.contains("Model ") && span.style == style.free));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn usage_preserves_localized_lines_and_styles_a_pool_and_timeout_under_automatic_skins() {
+    use ratatui::style::Color;
+    use talaria_core::context::usage::{ProviderQuota, QuotaAccount};
+    use talaria_tui::theme::*;
+
+    let mut report = gateway_report().with_quotas(None, ProviderQuota::default(), 0);
+    report.quota.note = Some("Provider quota details did not respond in time.".into());
+    report.quota.accounts.push(QuotaAccount {
+        label: "Account 1".into(),
+        state: "limited".into(),
+        windows: Vec::new(),
+        reset: Some("in 2h".into()),
+    });
+    report.quota.other_lines = vec![
+        "Forfait : 20% utilisé (80% restant)".into(),
+        "[####----------------]".into(),
+        "Réinitialisation in 4h".into(),
+    ];
+    for (polarity, background, foreground) in [
+        (Polarity::Dark, "#282a36", "#f8f8f2"),
+        (Polarity::Light, "#fafafa", "#282a36"),
+    ] {
+        let skin = Skin {
+            name: "custom".into(),
+            colors: [
+                ("status_bar_bg".into(), background.into()),
+                ("banner_text".into(), foreground.into()),
+            ]
+            .into(),
+            light_colors: Default::default(),
+            dark_colors: Default::default(),
+        };
+        let result = resolve_with_theme_file(
+            &ThemeInputs {
+                skin: Some(&skin),
+                skipped: &[],
+                follow_hermes_skin: true,
+                polarity: (polarity, PolaritySource::Default),
+                depth: (ColorDepth::TrueColor, DepthSource::Config),
+                motion: (Motion::Full, MotionSource::Default),
+                terminal: TerminalColors::default(),
+            },
+            None,
+        );
+        let style = result.theme.views.context_style();
+        let rows = usage_block("/usage", &report, 72, &style);
+        let spans = || rows.iter().flat_map(|line| &line.spans);
+        assert!(
+            spans().all(
+                |span| matches!(span.style.fg, Some(Color::Rgb(..))) && span.style.bg.is_none()
+            )
+        );
+        assert!(spans().any(|span| span.content.contains("in time") && span.style == style.free));
+        assert!(
+            spans().any(|span| span.content.contains("Account 1 · limited")
+                && span.style.fg == style.warning.fg)
+        );
+        let text = texts(&rows).join("\n");
+        assert!(text.contains("Resets in 2h") && text.contains("20% utilisé (80% restant)"));
+        assert!(text.contains("[■■■■················]") && text.contains("Réinitialisation"));
+    }
+}
+
+#[test]
 fn test_28_usage_golden_rows() {
     let style = ContextStyle::plain();
+    let body = |report: &UsageReport| {
+        let rows = texts(&usage_block("/usage", report, 200, &style));
+        assert_eq!(rows[0], "/usage");
+        assert!(rows[1].starts_with("┌─ Usage ─") && rows[1].ends_with('┐'));
+        assert!(rows.last().unwrap().starts_with('└') && rows.last().unwrap().ends_with('┘'));
+        rows[2..rows.len() - 1]
+            .iter()
+            .map(|row| {
+                row.strip_prefix("│ ")
+                    .unwrap()
+                    .strip_suffix(" │")
+                    .unwrap()
+                    .trim_end()
+                    .to_owned()
+            })
+            .collect::<Vec<_>>()
+    };
 
-    let rows = texts(&usage_block("/usage", &gateway_report(), 200, &style));
+    let rows = body(&gateway_report());
     assert_eq!(
         rows,
         [
-            "/usage",
-            "Usage · this session",
-            "  Model        minimax-m3.1-flash (ollama-cloud)",
-            "  Tokens       input 30,210 · output 410 · reasoning 0 · total 30,620",
-            "  Cache        read 18,000 · write 0 · hit 60%",
-            "  API calls    2 · average latency 1.4 s · 38.5 tokens/s",
-            "  Context      15,400 / 200,000 tokens (8%)",
-            "  Compactions  0",
-            "  Rate limits  requests per minute 58 of 60 left · tokens per minute 84,590 of 100,000 left (as of the last API call)",
-            "  Cost         not reported by Hermes for this session",
+            "Session",
+            "Model        minimax-m3.1-flash (ollama-cloud)",
+            "Tokens       input 30,210 · output 410 · reasoning 0 · total 30,620",
+            "Cache        read 18,000 · write 0 · hit 60%",
+            "API calls    2 · average latency 1.4 s · 38.5 tokens/s",
+            "Context      15,400 / 200,000 tokens (8%)",
+            "Compactions  0",
+            "Rate limits  requests per minute 58 of 60 left · tokens per minute 84,590 of 100,000 left (as of the last API call)",
+            "Cost         not reported by Hermes for this session",
         ]
     );
 
-    let rows = texts(&usage_block("/usage", &last_reading_report(), 200, &style));
+    let rows = body(&last_reading_report());
     assert_eq!(
         rows,
         [
-            "/usage",
-            "Usage · this session",
-            "  (Hermes has not rebuilt this session's agent since its last compaction or restart; these are the last figures this view received.)",
-            "  Model        minimax-m3.1-flash",
-            "  Tokens       input 4,100 · output 30 · total 4,130",
-            "  API calls    3",
-            "  Compactions  1",
-            "  Cost         not reported by Hermes for this session",
+            "Session",
+            "(Hermes has not rebuilt this session's agent since its last compaction or restart; these are the last figures this view received.)",
+            "Model        minimax-m3.1-flash",
+            "Tokens       input 4,100 · output 30 · total 4,130",
+            "API calls    3",
+            "Compactions  1",
+            "Cost         not reported by Hermes for this session",
         ]
     );
 
@@ -419,28 +619,25 @@ fn test_28_usage_golden_rows() {
         ..Usage::default()
     };
     let failed = UsageReport::build(Err(&error), &kept, None, false);
-    let rows = texts(&usage_block("/usage", &failed, 200, &style));
+    let rows = body(&failed);
     assert_eq!(
-        rows[2],
-        "  (Hermes did not answer session.stats: no answer within 15 s; these are the last figures this view received.)"
+        rows[1],
+        "(Hermes did not answer session.stats: no answer within 15 s; these are the last figures this view received.)"
     );
 
     let empty = UsageReport::build(Err(&error), &stored(), None, false);
-    let rows = texts(&usage_block("/usage", &empty, 200, &style));
-    assert_eq!(rows[2], "  Hermes did not answer within 15 s. Try again.");
+    let rows = body(&empty);
+    assert_eq!(rows[1], "Hermes did not answer within 15 s. Try again.");
     assert!(rows.iter().any(|row| row.contains("Cost")));
 
     let live = stats();
     let planned = UsageReport::build(Ok(&live), &stored(), Some(&healthy_plan()), false);
-    let rows = texts(&usage_block("/usage", &planned, 200, &style));
+    let rows = body(&planned);
     assert!(
-        rows.contains(
-            &"  Plan         Plus · healthy · $14.00 spendable · renews Jul 1".to_owned()
-        )
+        rows.contains(&"Plan         Plus · healthy · $14.00 spendable · renews Jul 1".to_owned())
     );
-    assert!(rows.contains(
-        &"               plan [■■■■■■■■■■■■■■······] $14.00 of $20.00 left · 30% used".to_owned()
-    ));
+    assert!(rows.contains(&"plan         $14.00 of $20.00 left · 30% used".to_owned()));
+    assert!(rows.contains(&"[##############------]".to_owned()));
 
     let costs: [(Option<f64>, Option<&str>, &str); 4] = [
         (Some(0.421_3), Some("estimated"), "$0.42 (estimated)"),
@@ -456,7 +653,7 @@ fn test_28_usage_golden_rows() {
         };
         let live = stats();
         let report = UsageReport::build(Ok(&live), &kept, None, false);
-        let rows = texts(&usage_block("/usage", &report, 200, &style));
+        let rows = body(&report);
         let cost = rows
             .iter()
             .find(|row| row.contains("Cost"))

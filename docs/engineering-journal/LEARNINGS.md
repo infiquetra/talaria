@@ -21,6 +21,158 @@ already reverses all three rows, so it keeps the configured border.
 **Generalizable rule.** Check focus cues and text contrast on the final terminal
 cells at each supported colour depth.
 
+## 2026-12-16 — A session warning can replace a tool note only when it fits
+
+**Evidence.** The [tool display tests](../../crates/talaria-tui/tests/integration/tool_cells.rs)
+compare the planned approvals segment with the rendered conversation row at widths
+from 1 to 120 columns. The [terminal tests](../../crates/talaria-cli/src/run.rs)
+exercise resize and mode changes on both inline and workspace output.
+
+**Mechanism.** The conversation planner reserves the model on narrow terminals.
+That can remove the approvals segment even though the permissions state still
+supplies it. Talaria checks the complete segment in that same plan before sharing
+a session warning. A gateway note with identical wording keeps its own row.
+Changes to warning visibility also invalidate the workspace's cached cells.
+
+**Generalizable rule.** Deduplicate a warning only when its source and its visible
+replacement are both known.
+
+## 2026-12-16 — A completed tool can report failure only in its result
+
+**Evidence.** The [tool cell tests](../../crates/talaria-tui/tests/integration/tool_cells.rs)
+reproduce an exit code of 101 with a compiler diagnostic, a code execution error,
+a missing file, a rejected patch and plain-text read and shell timeouts. Each
+cell has a recorded status of `Succeeded`. Compact mode previously hid the
+compiler diagnostic and grouped a timed-out read with two successful reads.
+
+**Mechanism.** Hermes can send `tool.complete` without `is_error`. The
+[conversation renderer](../../crates/talaria-core/src/session/tool_view.rs)
+checks the structured result before choosing a preview, counting successes
+or joining reads into an Explored row. Executor timeouts can arrive as plain
+text even for shell calls. Only results without a top-level object use text
+markers, so successful output can still quote an error. The recorded cell
+stays unchanged.
+
+**Generalizable rule.** Check the result for failure before any step that can
+hide a call, including grouping.
+
+## 2026-12-16 — Skill previews must account for every declaration
+
+**Evidence.** The [parser test](../../crates/talaria-core/src/capabilities/text.rs)
+and [Hub preview test](../../crates/talaria-tui/tests/integration/capabilities_render.rs)
+reproduced a preview that showed the version and body while omitting requested
+environment variables, credential files and toolsets.
+
+**Mechanism.** The parser accepted lists of strings even for keys without a
+metadata row. It then discarded the entire header. The preview now keeps the
+sanitized source whenever the summary omits a declaration and displays it
+literally so Markdown cannot reinterpret the values.
+
+**Generalizable rule.** Before replacing an install manifest with a summary,
+check that the summary covers every declaration.
+
+## 2026-12-16 — Skill summaries and documents need different line handling
+
+**Evidence.** The [capabilities service test](../../crates/talaria-app/src/capabilities.rs)
+reproduces visible line break symbols in a summary and a carriage return on a
+skill header delimiter. The [preview tests](../../crates/talaria-tui/tests/integration/capabilities_render.rs)
+exercise both document sources and scroll a single paragraph across multiple screens.
+
+**Mechanism.** Once the service has turned a line break into a printable symbol,
+the display cannot distinguish it from text the author intended. Summaries now
+fold breaks before escaping controls. Documents keep normalized line boundaries
+through sanitization. Removing metadata and wrapping Markdown changes the row
+count, so navigation uses the same layout as the preview.
+
+**Generalizable rule.** Normalize line breaks where their meaning is known and
+measure scroll limits after layout.
+
+## 2026-12-16 — Editing the default profile changes its label and preserves its name
+
+**Evidence.** The [profile route tests](../../crates/hermes-client/src/profiles_api.rs)
+exercise a successful response with `name` set to `default` and a separate
+`display_name`. The [profile editor tests](../../crates/talaria-core/src/profiles/mod.rs)
+verify the same selection and connected profile after saving and clearing a label.
+
+**Mechanism.** Hermes stores the label as top-level profile metadata. Its
+rename route returns the canonical name for directory operations and also
+returns the saved label when editing `default`. An empty string is invalid,
+so clearing the label sends `default`. A delayed roster read can arrive after
+the save or a host switch, even when both hosts serve the same profile name.
+The [application](../../crates/talaria-app/src/app.rs) discards those stale replies.
+
+**Generalizable rule.** Keep a display label separate from the identity used
+to route requests, and scope asynchronous reads to the host and edit that
+requested them.
+
+## 2026-12-16 — Account balances and the active session can belong to different providers
+
+**Evidence.** The [usage service tests](../../crates/talaria-app/src/context.rs)
+exercise a non-Nous route with a signed-in Nous account, an older gateway,
+and a model catalogue whose default provider differs from the session.
+The [report tests](../../crates/talaria-core/src/context/usage.rs) cover
+both structured windows and percentages that arrive only as account text.
+
+**Mechanism.** Hermes reports the session route in the account read. The
+model catalogue can return cached windows or just display settings. A
+legacy balance describes Nous even when the session spends another
+provider's quota. Talaria joins these readings by provider and window,
+keeping each credential's limits separate.
+
+**Generalizable rule.** Establish which account a session uses before
+attaching balances or interpreting percentages.
+
+## 2026-12-16 — Two gateways can assign the same session identifier
+
+**Evidence.** The [host switch test](../../crates/talaria-app/src/app.rs)
+opens sessions on two independent gateway fixtures that return the same
+identifier. It checks the order of session creation and detachment and
+verifies that a failed sign-in leaves the old session and audio worker intact.
+
+**Mechanism.** The client normally treats a repeated identifier as a
+reconnection. On a host change that would reuse the previous gateway's
+session data. After the candidate opens, Talaria discards the old session
+state and [model catalog](../../crates/talaria-core/src/models/pick.rs),
+sets the new gateway and then builds the services that decide whether local
+files are available. A failed attempt never reaches that step.
+
+**Generalizable rule.** Scope cached session data to the gateway that
+issued the identifier. Change that scope only after the new session opens.
+
+## 2026-12-16 — Inactive host controls still take space in every application state
+
+**Evidence.** With the host picker and pending switch stored inline,
+[`quit_detaches_without_end_reason`](../../crates/talaria-app/tests/integration/session_flow.rs)
+overflowed its stack in the workspace run and on its own. It passed with
+the original stack limit after moving those fields behind pointers and
+sharing the saved fleet configuration.
+
+**Mechanism.** The test keeps several application states alive across
+awaits. Each one reserves enough space for its largest optional values,
+even when no host switch is underway. The [application](../../crates/talaria-app/src/app.rs)
+now allocates the pending destination only during a switch.
+
+**Generalizable rule.** Check the size of rarely used state when adding
+it to a type held across several asynchronous operations.
+
+## 2026-12-16 — A refreshed model list can still use the same model name
+
+**Evidence.** The [model service tests](../../crates/talaria-app/tests/integration/model_service.rs)
+keep the same provider and model identifier across a refresh. The local
+catalog changes from DeepSeek build 1017 to 1214. The first provider cache
+contains a write time and a list of names. Only the second includes a
+creation time on the model itself.
+
+**Mechanism.** The generated response type drops extra fields during decoding.
+The [model service](../../crates/talaria-app/src/models.rs) also keeps the raw
+reply and fills missing details from the active local profile after Hermes
+answers. A remote connection has no local cache path. The provider's `at`
+timestamp dates the cache write, so only a model's own `created` value can
+supply its creation date.
+
+**Generalizable rule.** Match catalog entries by provider and model together.
+Keep cache freshness separate from the dates a provider assigns to a build.
+
 ## 2026-12-16 — Workflow aliases must resolve before installation
 
 **Evidence.** The [command test](../../crates/talaria-cli/tests/workflow_builtins_cli.rs)

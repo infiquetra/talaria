@@ -109,6 +109,7 @@ pub struct CapabilitiesState {
     message: Vec<String>,
     message_persistent: bool,
     detail: Vec<String>,
+    skill_metadata: Option<SkillMetadata>,
     detail_focus: bool,
     detail_scroll: usize,
     input: Option<TextInput>,
@@ -151,6 +152,7 @@ impl CapabilitiesState {
             message: Vec::new(),
             message_persistent: false,
             detail: Vec::new(),
+            skill_metadata: None,
             detail_focus: false,
             detail_scroll: 0,
             input: None,
@@ -185,6 +187,25 @@ impl CapabilitiesState {
     }
     fn document(&self, text: &str) -> Vec<String> {
         long_text(&redact_paths(text, &self.hermes_home, &self.user_home))
+    }
+    fn clear_detail(&mut self) {
+        self.detail.clear();
+        self.skill_metadata = None;
+        self.detail_scroll = 0;
+    }
+    fn read_detail(&mut self, result: Result<String, CapError>, name: &str) {
+        self.clear_detail();
+        match result {
+            Ok(text) if matches!(self.tab, CapTab::Skills | CapTab::Hub) => {
+                let (metadata, body) = super::text::skill_preview(self.document(&text));
+                self.skill_metadata = Some(metadata);
+                self.detail = body;
+            }
+            Ok(text) => self.detail = self.document(&text),
+            Err(error) => self
+                .detail
+                .push(error_text(&error, self.tab, &self.profile, name, true)),
+        }
     }
     fn formatted(&self, kind: CapText, args: &TextArgs) -> String {
         super::text::with_paths(kind, args, &self.hermes_home, &self.user_home)
@@ -253,8 +274,7 @@ impl CapabilitiesState {
         }
         self.tab = tab;
         self.detail_focus = false;
-        self.detail.clear();
-        self.detail_scroll = 0;
+        self.clear_detail();
         self.input = None;
         self.catalog = false;
         if self.slots[index(tab)].generation == 0 {
@@ -384,33 +404,16 @@ impl CapabilitiesState {
                     && generation == self.slots[index(tab)].detail_generation
                     && self.detail_focus
                 {
-                    self.detail = match result {
-                        Ok(text) => self.document(&text),
-                        Err(e) => vec![error_text(
-                            &e,
-                            tab,
-                            &self.profile,
-                            &self.selected_name().unwrap_or_default(),
-                            true,
-                        )],
-                    };
+                    self.read_detail(result, &self.selected_name().unwrap_or_default());
                 }
             }
             CapInput::PreviewDone(result) => {
                 if self.tab == CapTab::Hub && self.detail_focus {
-                    self.detail = match result {
-                        Ok(t) => self.document(&t),
-                        Err(e) => vec![error_text(
-                            &e,
-                            CapTab::Hub,
-                            &self.profile,
-                            &self
-                                .hub_item()
-                                .map(|item| item.install_key)
-                                .unwrap_or_default(),
-                            true,
-                        )],
-                    };
+                    let key = self
+                        .hub_item()
+                        .map(|item| item.install_key)
+                        .unwrap_or_default();
+                    self.read_detail(result, &key);
                 }
             }
             CapInput::ScanDone(result) => self.scan_done(result, &mut effects),
@@ -485,6 +488,11 @@ impl CapabilitiesState {
                 }
             }
             CapInput::Key(key) => self.key(key, &mut effects),
+            CapInput::ScrollDetail { key, max_offset } => {
+                if self.detail_focus && self.input.is_none() && self.dialog.is_none() {
+                    self.scroll_detail(key, max_offset);
+                }
+            }
         }
         effects
     }
@@ -595,6 +603,7 @@ impl CapabilitiesState {
                 if let CapError::Rpc { log, .. } = &error
                     && matches!(kind, WriteKind::InstallSkill(_))
                 {
+                    self.clear_detail();
                     self.detail = log
                         .as_ref()
                         .map(|s| self.document(s))
@@ -928,8 +937,7 @@ impl CapabilitiesState {
             KeyAction::Cancel => {
                 if self.detail_focus {
                     self.detail_focus = false;
-                    self.detail.clear();
-                    self.detail_scroll = 0;
+                    self.clear_detail();
                 } else if self.catalog {
                     self.catalog = false;
                     self.clamp_selection();
@@ -1096,17 +1104,21 @@ impl CapabilitiesState {
         let name = self.selected_name();
         self.restore_selection(name);
     }
+    fn scroll_detail(&mut self, key: KeyAction, last: usize) {
+        let at = self.detail_scroll.min(last);
+        self.detail_scroll = match key {
+            KeyAction::Home => 0,
+            KeyAction::End => last,
+            KeyAction::Up => at.saturating_sub(1),
+            KeyAction::PageUp => at.saturating_sub(10),
+            KeyAction::Down => at.saturating_add(1).min(last),
+            KeyAction::PageDown => at.saturating_add(10).min(last),
+            _ => at,
+        };
+    }
     fn move_selection(&mut self, key: KeyAction) {
         if self.detail_focus {
-            let last = self.detail.len().saturating_sub(1);
-            self.detail_scroll = match key {
-                KeyAction::Home => 0,
-                KeyAction::End => last,
-                KeyAction::Up => self.detail_scroll.saturating_sub(1),
-                KeyAction::PageUp => self.detail_scroll.saturating_sub(10),
-                KeyAction::Down => (self.detail_scroll + 1).min(last),
-                _ => (self.detail_scroll + 10).min(last),
-            };
+            self.scroll_detail(key, self.detail.len().saturating_sub(1));
             return;
         }
         let indexes: Vec<_> = self
@@ -1131,14 +1143,12 @@ impl CapabilitiesState {
             _ => (position + 10).min(last),
         };
         self.slots[index(self.tab)].selected = indexes[next];
-        self.detail.clear();
-        self.detail_scroll = 0;
+        self.clear_detail();
     }
     fn enter(&mut self, effects: &mut Vec<CapEffect>) {
         if self.tab == CapTab::Toolsets && self.detail_focus {
             self.detail_focus = false;
-            self.detail.clear();
-            self.detail_scroll = 0;
+            self.clear_detail();
             return;
         }
         let Some(name) = self.selected_name() else {
@@ -1153,7 +1163,7 @@ impl CapabilitiesState {
             return;
         }
         self.detail_focus = true;
-        self.detail_scroll = 0;
+        self.clear_detail();
         if self.tab == CapTab::Plugins {
             self.detail = self.short_detail();
             return;
@@ -1797,6 +1807,7 @@ impl CapabilitiesState {
                 self.short_detail()
             },
             detail_focus: self.detail_focus,
+            skill_metadata: self.skill_metadata.clone(),
             detail_scroll: self.detail_scroll,
             message,
             input,

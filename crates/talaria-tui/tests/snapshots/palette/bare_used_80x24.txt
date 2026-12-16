@@ -9,4 +9,4 @@
   /context  Show what fills the model's context window
   /usage    Show this session's tokens, calls and cost
   /compact  Summarize earlier conversation to free context
-↑↓ choose · Tab complete · Enter run · Esc close                        55 of 55
+↑↓ choose · Tab complete · Enter run · Esc close                        57 of 57

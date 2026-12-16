@@ -13,6 +13,7 @@ use flight_recorder::FlightMode;
 pub use talaria_core::appearance::{ColorsSetting, ThemeMode};
 use talaria_core::attention::AlertKind;
 use talaria_core::fleet_attention::FleetScope;
+use talaria_core::layout::ToolVerbosity;
 use toml::{Table, Value};
 
 /// The shared file for favourites and defaults on this machine.
@@ -364,6 +365,8 @@ pub struct UiConfig {
     /// How the main screen draws reasoning. The default is one line per block; `/thinking`
     /// changes the current view without saving this setting.
     pub reasoning: talaria_core::layout::ReasoningDisplay,
+    /// How the conversation displays tool receipts. The default is compact.
+    pub tool_verbosity: ToolVerbosity,
     /// Reduced motion. The default is false.
     pub reduced_motion: bool,
     /// Density of the startup cockpit on an empty conversation. The default is full.
@@ -496,6 +499,7 @@ impl Default for Config {
                 menu_bar: false,
                 mouse: false,
                 reasoning: talaria_core::layout::ReasoningDisplay::Collapsed,
+                tool_verbosity: ToolVerbosity::default(),
                 reduced_motion: false,
                 startup_header: StartupHeader::Full,
                 fold_read_only: true,
@@ -1110,6 +1114,13 @@ fn read_ui(section: &Table, notices: &mut Vec<String>) -> UiConfig {
                 Some("full") => ui.reasoning = talaria_core::layout::ReasoningDisplay::Full,
                 _ => notices.push(
                     "[ui] reasoning must be \"collapsed\" or \"full\"; using \"collapsed\".".into(),
+                ),
+            },
+            "tool_verbosity" => match value.as_str().and_then(ToolVerbosity::parse) {
+                Some(verbosity) => ui.tool_verbosity = verbosity,
+                None => notices.push(
+                    "[ui] tool_verbosity must be \"full\", \"compact\", \"quiet\" or \"off\"; using \"compact\"."
+                        .into(),
                 ),
             },
             "reduced_motion" => match value.as_bool() {

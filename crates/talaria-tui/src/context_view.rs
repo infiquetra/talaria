@@ -8,11 +8,11 @@ use talaria_core::context::breakdown::{Breakdown, CategoryRow, GridCell, categor
 use talaria_core::context::compact::CompactResult;
 use talaria_core::context::text::ReadError;
 use talaria_core::context::tracker::{CompactingLine, ContextNotice};
-use talaria_core::context::usage::{CostLine, Plan, UsageReport, UsageSource};
+use talaria_core::context::usage::{Allowance, CostLine, Plan, UsageReport, UsageSource};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
-use crate::history::sanitize;
+use crate::history::{sanitize, word_wrapped};
 use crate::live::LiveSection;
 
 /// Below this width the grid is left out: it is thirty-nine columns wide.
@@ -21,6 +21,11 @@ const GRID_WIDTH: u16 = 39;
 /// Styles for the context blocks. `categories` follows Hermes's display order.
 #[derive(Clone, Debug)]
 pub struct ContextStyle {
+    pub value: Style,
+    pub border: Style,
+    pub warning: Style,
+    pub frame: Option<ratatui::symbols::border::Set<'static>>,
+    pub color: bool,
     pub header: Style,
     pub dim: Style,
     pub error: Style,
@@ -38,6 +43,11 @@ impl ContextStyle {
     /// No colours; bold and dim kept.
     pub fn plain() -> Self {
         ContextStyle {
+            value: Style::new(),
+            border: Style::new().add_modifier(Modifier::DIM),
+            warning: Style::new().add_modifier(Modifier::BOLD),
+            frame: Some(ratatui::symbols::border::PLAIN),
+            color: false,
             header: Style::default().add_modifier(Modifier::BOLD),
             dim: Style::default().add_modifier(Modifier::DIM),
             error: Style::default(),
@@ -396,12 +406,302 @@ pub fn prebuild_block(
     rows
 }
 
-/// A row of the usage table: two spaces, the label padded to eleven columns, two spaces.
-fn usage_row(label: &str, value: String, width: u16) -> Vec<Line<'static>> {
-    prose(format!("  {label:<11}  {value}"), Style::default(), width)
+/// A scrollback card owns its glyphs and padding, never the terminal background.
+struct UsageCard<'a> {
+    rows: Vec<Line<'static>>,
+    width: u16,
+    style: &'a ContextStyle,
+    ascii_gauges: bool,
 }
 
-/// The `/usage` block for a report.
+impl UsageCard<'_> {
+    fn text(&mut self, value: &str, style: Style) {
+        self.rows.extend(
+            word_wrapped(value, self.width)
+                .into_iter()
+                .map(|row| Line::from(Span::styled(row, style))),
+        );
+    }
+
+    fn section(&mut self, title: &str) {
+        if !self.rows.is_empty() {
+            self.rows.push(Line::default());
+        }
+        self.text(title, self.style.header);
+    }
+
+    fn field(&mut self, label: &str, value: String) {
+        self.styled_field(label, value, self.style.value);
+    }
+
+    fn styled_field(&mut self, label: &str, value: String, style: Style) {
+        let columns = if self.width >= 32 { 13 } else { 0 };
+        if columns == 0 {
+            self.text(label, self.style.free);
+        }
+        for (index, part) in word_wrapped(&value, self.width - columns)
+            .into_iter()
+            .enumerate()
+        {
+            let mut row = Vec::new();
+            if columns > 0 {
+                let key = if index == 0 { label } else { "" };
+                row.push(Span::styled(format!("{key:<13}"), self.style.free));
+            }
+            row.push(Span::styled(part, style));
+            self.rows.push(Line::from(row));
+        }
+    }
+
+    fn gauge(&mut self, fill: f64, style: Style) {
+        let length = usize::from(self.width.saturating_sub(2)).min(20);
+        if length == 0 {
+            return;
+        }
+        let mut filled = (fill.clamp(0.0, 1.0) * length as f64).round() as usize;
+        if length > 1 && fill > 0.0 && fill < 1.0 {
+            filled = filled.clamp(1, length - 1);
+        }
+        let (solid, empty) = if self.ascii_gauges {
+            ("#", "-")
+        } else {
+            ("■", "·")
+        };
+        self.rows.push(Line::from(vec![
+            Span::styled("[", self.style.free),
+            Span::styled(solid.repeat(filled), style),
+            Span::styled(empty.repeat(length - filled), self.style.free),
+            Span::styled("]", self.style.free),
+        ]));
+    }
+
+    fn allowance(&mut self, window: &Allowance, precision: Option<u8>) {
+        let label = if window.model_only {
+            format!("{} (model only)", window.label)
+        } else {
+            window.label.clone()
+        };
+        self.text(&label, self.style.value.add_modifier(Modifier::BOLD));
+        let used = window.used;
+        let ink = if used >= 100.0 {
+            self.style.error
+        } else if used >= 80.0 {
+            self.style.warning
+        } else {
+            self.style.tick
+        };
+        let digits = usize::from(precision.unwrap_or(1).min(1));
+        self.text(
+            &format!(
+                "{used:.digits$}% used ({:.digits$}% remaining)",
+                100.0 - used
+            ),
+            self.style.value,
+        );
+        self.gauge(used / 100.0, ink);
+        if let Some(reset) = &window.reset {
+            self.text(&format!("Resets {reset}"), self.style.free);
+        }
+    }
+
+    fn session(&mut self, r: &UsageReport) {
+        self.section("Session");
+        let s = self.style;
+        if let Some(error) = &r.stats_error {
+            if r.source == UsageSource::LastReading {
+                self.text(&format!("(Hermes did not answer session.stats: {}; these are the last figures this view received.)", error.short()), s.free);
+            } else {
+                self.text(error.row("/usage", "session.stats", "").trim(), s.error);
+            }
+        } else if r.source == UsageSource::LastReading {
+            self.text("(Hermes has not rebuilt this session's agent since its last compaction or restart; these are the last figures this view received.)", s.free);
+        } else if r.source == UsageSource::Nothing {
+            self.text("No API calls yet in this session.", s.free);
+        }
+        if r.source != UsageSource::Nothing {
+            self.field("Model", model_row(r));
+            let tokens = token_parts(r);
+            if !tokens.is_empty() {
+                self.field("Tokens", tokens.join(" · "));
+            }
+            if let Some(row) = cache_row(r) {
+                self.field("Cache", row);
+            }
+            let mut calls = r.calls.to_string();
+            if let Some(latency) = r.avg_latency_s {
+                calls.push_str(&format!(" · average latency {latency:.1} s"));
+            }
+            if let Some(speed) = r.tokens_per_s {
+                calls.push_str(&format!(" · {speed:.1} tokens/s"));
+            }
+            self.field("API calls", calls);
+            if let Some(figure) = &r.context {
+                let mark = if figure.estimated { "~" } else { "" };
+                self.field(
+                    "Context",
+                    format!(
+                        "{mark}{} / {} tokens ({mark}{}%)",
+                        grouped(figure.used),
+                        grouped(figure.max),
+                        figure.percent
+                    ),
+                );
+            }
+            if let Some(compressions) = r.compressions {
+                self.field("Compactions", compressions.to_string());
+            }
+            if let Some(subagents) = r.active_subagents.filter(|count| *count > 0) {
+                self.field(
+                    "Subagents",
+                    format!("{subagents} running in this Hermes (all sessions)"),
+                );
+            }
+            if !r.rate_limits.is_empty() {
+                let parts: Vec<_> = r
+                    .rate_limits
+                    .iter()
+                    .map(|row| {
+                        format!(
+                            "{} {} of {} left",
+                            row.name,
+                            grouped(row.remaining),
+                            grouped(row.limit)
+                        )
+                    })
+                    .collect();
+                self.field(
+                    "Rate limits",
+                    format!("{} (as of the last API call)", parts.join(" · ")),
+                );
+            }
+        }
+        self.field("Cost", cost_text(&r.cost));
+    }
+
+    fn plan(&mut self, label: &str, plan: &Plan) {
+        let mut parts = Vec::new();
+        if let Some(name) = &plan.name {
+            parts.push(name.clone());
+        } else if label == "Plan" {
+            parts.push("Nous Portal".into());
+        }
+        parts.extend(plan.status.clone());
+        if let Some(spendable) = &plan.spendable {
+            parts.push(format!("{spendable} spendable"));
+        }
+        if let Some(renews) = &plan.renews {
+            parts.push(format!("renews {renews}"));
+        }
+        let style = self.status(plan.status.as_deref().unwrap_or_default());
+        self.styled_field(label, parts.join(" · "), style);
+        for bar in [&plan.plan_bar, &plan.topup_bar].into_iter().flatten() {
+            let mut value = format!("{} of {} left", bar.remaining, bar.total);
+            if let Some(used) = bar.pct_used {
+                value.push_str(&format!(" · {used}% used"));
+            }
+            self.field(&bar.kind, value);
+            self.gauge(bar.fill, self.style.tick);
+        }
+    }
+
+    fn status(&self, text: &str) -> Style {
+        if text.contains("depleted") || text == "unavailable" {
+            self.style.error
+        } else if matches!(text, "limited" | "low" | "unknown") {
+            self.style.warning
+        } else {
+            self.style.value
+        }
+    }
+
+    fn detail(&mut self, line: &str) {
+        // The summary and reset can be localized. The accompanying
+        // bracketed gauge has the same shape in every locale.
+        if let Some(bar) = line
+            .trim()
+            .strip_prefix('[')
+            .and_then(|s| s.strip_suffix(']'))
+            && !bar.is_empty()
+            && bar.bytes().all(|ch| matches!(ch, b'#' | b'-'))
+        {
+            self.gauge(
+                bar.matches('#').count() as f64 / bar.len() as f64,
+                self.style.tick,
+            );
+        } else if line.starts_with("Nous Portal balance (") {
+            self.text(line, self.style.free);
+        } else {
+            self.text(line, self.status(line));
+        }
+    }
+
+    fn quotas(&mut self, r: &UsageReport) {
+        let q = &r.quota;
+        let s = self.style;
+        if let Some(note) = &q.note {
+            self.text(note, s.free);
+        }
+        if r.plan.is_some()
+            || q.plan_name.is_some()
+            || !q.windows.is_empty()
+            || !q.accounts.is_empty()
+            || !q.shares.is_empty()
+            || !q.details.is_empty()
+            || q.model_rate.is_some()
+        {
+            self.section("Subscription & Model Quota");
+        }
+        if let Some(plan) = &r.plan {
+            self.plan("Plan", plan);
+        } else if let Some(name) = &q.plan_name {
+            self.field("Plan", name.clone());
+        }
+        for window in &q.windows {
+            self.allowance(window, q.precision);
+        }
+        for account in &q.accounts {
+            self.text(
+                &format!("{} · {}", account.label, account.state),
+                self.status(&account.state).add_modifier(Modifier::BOLD),
+            );
+            for window in &account.windows {
+                self.allowance(window, q.precision);
+            }
+            if let Some(reset) = &account.reset
+                && !account
+                    .windows
+                    .iter()
+                    .any(|w| w.reset.as_ref() == Some(reset))
+            {
+                self.text(&format!("Resets {reset}"), s.free);
+            }
+        }
+        if !q.shares.is_empty() {
+            self.text("Share of usage by model", s.free);
+            for (model, share) in &q.shares {
+                let digits = usize::from(q.precision.unwrap_or(1).min(1));
+                self.text(&format!("{model}: {share:.digits$}%"), s.value);
+            }
+        }
+        if let Some(rate) = &q.model_rate {
+            self.field("Model rate", rate.clone());
+        }
+        for line in &q.details {
+            self.detail(line);
+        }
+        if q.other_plan.is_some() || !q.other_lines.is_empty() {
+            self.section("Other Accounts");
+            if let Some(plan) = &q.other_plan {
+                self.plan("Nous Portal", plan);
+            }
+            for line in &q.other_lines {
+                self.detail(line);
+            }
+        }
+    }
+}
+
+/// The usage report is already wrapped when the terminal commits it to scrollback.
 pub fn usage_block(
     typed: &str,
     r: &UsageReport,
@@ -411,129 +711,74 @@ pub fn usage_block(
     if width == 0 {
         return Vec::new();
     }
-    let mut rows: Vec<Line<'static>> = Vec::new();
-    rows.extend(prose(typed.to_owned(), s.dim, width));
-    rows.extend(prose("Usage · this session".to_owned(), s.header, width));
-
-    if let Some(error) = &r.stats_error {
-        if r.source == UsageSource::LastReading {
-            rows.extend(prose(
-                format!(
-                    "  (Hermes did not answer session.stats: {}; these are the last figures this \
-                     view received.)",
-                    error.short()
-                ),
-                s.dim,
-                width,
-            ));
-        } else {
-            rows.extend(prose(
-                error.row("/usage", "session.stats", ""),
-                s.error,
-                width,
-            ));
-        }
-    } else if r.source == UsageSource::LastReading {
-        rows.extend(prose(
-            "  (Hermes has not rebuilt this session's agent since its last compaction or restart; \
-             these are the last figures this view received.)"
-                .to_owned(),
-            s.dim,
-            width,
+    let mut rows = prose(typed.to_owned(), s.free, width);
+    let frame = s.frame.filter(|_| width >= 10);
+    let inner = if frame.is_some() { width - 4 } else { width };
+    let mut card = UsageCard {
+        rows: Vec::new(),
+        width: inner,
+        style: s,
+        ascii_gauges: !s.color || width < 50,
+    };
+    card.session(r);
+    card.quotas(r);
+    let Some(frame) = frame else {
+        rows.extend(prose("Usage".into(), s.header, width));
+        rows.extend(card.rows);
+        return rows;
+    };
+    rows.push(Line::from(vec![
+        Span::styled(
+            format!("{}{}", frame.top_left, frame.horizontal_top),
+            s.border,
+        ),
+        Span::styled(" Usage ", s.header),
+        Span::styled(
+            format!(
+                "{}{}",
+                frame.horizontal_top.repeat(usize::from(width - 10)),
+                frame.top_right
+            ),
+            s.border,
+        ),
+    ]));
+    for mut row in card.rows {
+        let pad = usize::from(inner).saturating_sub(row.width());
+        row.spans.insert(
+            0,
+            Span::styled(format!("{} ", frame.vertical_left), s.border),
+        );
+        row.push_span(Span::styled(
+            format!("{}{}", " ".repeat(pad + 1), frame.vertical_right),
+            s.border,
         ));
-    } else if r.source == UsageSource::Nothing {
-        rows.extend(prose(
-            "  No API calls yet in this session.".to_owned(),
-            s.dim,
-            width,
-        ));
+        rows.push(row);
     }
-
-    if r.source != UsageSource::Nothing {
-        if let Some(row) = model_row(r) {
-            rows.extend(usage_row("Model", row, width));
-        }
-        let tokens = token_parts(r);
-        if !tokens.is_empty() {
-            rows.extend(usage_row("Tokens", tokens.join(" · "), width));
-        }
-        if let Some(row) = cache_row(r) {
-            rows.extend(usage_row("Cache", row, width));
-        }
-        let mut calls = r.calls.to_string();
-        if let Some(latency) = r.avg_latency_s {
-            calls.push_str(&format!(" · average latency {latency:.1} s"));
-        }
-        if let Some(speed) = r.tokens_per_s {
-            calls.push_str(&format!(" · {speed:.1} tokens/s"));
-        }
-        rows.extend(usage_row("API calls", calls, width));
-        if let Some(figure) = &r.context {
-            let used = if figure.estimated {
-                format!("~{}", grouped(figure.used))
-            } else {
-                grouped(figure.used)
-            };
-            let share = if figure.estimated {
-                format!("(~{}%)", figure.percent)
-            } else {
-                format!("({}%)", figure.percent)
-            };
-            rows.extend(usage_row(
-                "Context",
-                format!("{used} / {} tokens {share}", grouped(figure.max)),
-                width,
-            ));
-        }
-        if let Some(compressions) = r.compressions {
-            rows.extend(usage_row("Compactions", compressions.to_string(), width));
-        }
-        if let Some(subagents) = r.active_subagents.filter(|count| *count > 0) {
-            rows.extend(usage_row(
-                "Subagents",
-                format!("{subagents} running in this Hermes (all sessions)"),
-                width,
-            ));
-        }
-        if !r.rate_limits.is_empty() {
-            let mut parts: Vec<String> = r
-                .rate_limits
-                .iter()
-                .map(|row| {
-                    format!(
-                        "{} {} of {} left",
-                        row.name,
-                        grouped(row.remaining),
-                        grouped(row.limit)
-                    )
-                })
-                .collect();
-            if let Some(last) = parts.last_mut() {
-                last.push_str(" (as of the last API call)");
-            }
-            rows.extend(usage_row("Rate limits", parts.join(" · "), width));
-        }
-    }
-    rows.extend(usage_row("Cost", cost_text(&r.cost), width));
-    if let Some(plan) = &r.plan {
-        for row in plan_rows(plan, width) {
-            rows.extend(row);
-        }
-    }
+    rows.push(Line::from(Span::styled(
+        format!(
+            "{}{}{}",
+            frame.bottom_left,
+            frame.horizontal_bottom.repeat(usize::from(width - 2)),
+            frame.bottom_right
+        ),
+        s.border,
+    )));
     rows
 }
 
 /// The model row, with its provider and fallback.
-fn model_row(r: &UsageReport) -> Option<String> {
+fn model_row(r: &UsageReport) -> String {
     let mut text = match (&r.model, &r.provider) {
-        (Some(model), Some(provider)) => format!("{model} ({provider})"),
-        (Some(model), None) => model.clone(),
+        (Some(model), Some(provider)) if r.source == UsageSource::Gateway => {
+            format!("{model} ({provider})")
+        }
+        (Some(model), _) => model.clone(),
         (None, _) => "unknown".to_owned(),
     };
     if let Some(fallback) = &r.fallback_model {
         text.push_str(&format!(" · fallback {fallback}"));
     }
-    Some(text)
+    text
 }
 
 /// The token parts, for the figures that are known.
@@ -606,47 +851,6 @@ fn grouped_text(digits: &str) -> String {
         out.push(character);
     }
     out
-}
-
-/// The plan rows: the plan itself and one row per bar.
-fn plan_rows(plan: &Plan, width: u16) -> Vec<Vec<Line<'static>>> {
-    let mut rows: Vec<Vec<Line<'static>>> = Vec::new();
-    let mut parts: Vec<String> = Vec::new();
-    parts.push(
-        plan.name
-            .clone()
-            .unwrap_or_else(|| "Nous Portal".to_owned()),
-    );
-    if let Some(status) = &plan.status {
-        parts.push(status.clone());
-    }
-    if let Some(spendable) = &plan.spendable {
-        parts.push(format!("{spendable} spendable"));
-    }
-    if let Some(renews) = &plan.renews {
-        parts.push(format!("renews {renews}"));
-    }
-    rows.push(usage_row("Plan", parts.join(" · "), width));
-    for bar in [&plan.plan_bar, &plan.topup_bar].into_iter().flatten() {
-        let filled = (bar.fill * 20.0).round() as usize;
-        let mut text = String::new();
-        for cell in 0..20 {
-            text.push(if cell < filled { '■' } else { '·' });
-        }
-        let mut value = format!(
-            "{} [{text}] {} of {} left",
-            bar.kind, bar.remaining, bar.total
-        );
-        if let Some(used) = bar.pct_used {
-            value.push_str(&format!(" · {used}% used"));
-        }
-        rows.push(prose(
-            format!("               {value}"),
-            Style::default(),
-            width,
-        ));
-    }
-    rows
 }
 
 /// The `/compact` block for a result.

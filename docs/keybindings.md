@@ -362,6 +362,27 @@ During a triage pass started with Alt+A (or A in the fleet list when no card is 
 | Profiles set default | Shift+D | Set or clear the selected profile as the startup default. | `profiles_set_default` |
 | Profiles back | Esc | Return to the previous view. | `profiles_back` |
 
+## Hosts keys
+
+Open `/hosts` or `/remotes` to manage gateways. Enter confirms an action or saves a form.
+Use Tab and Shift+Tab to move between fields and Ctrl+U to clear the current field. Esc always
+cancels an active sign-in, even if you rebind `hosts_back`.
+
+| Action | Default keys | What it does | Config name |
+|---|---|---|---|
+| Hosts up | Up | Move the selection up. | `hosts_up` |
+| Hosts down | Down | Move the selection down. | `hosts_down` |
+| Hosts filter | / | Filter hosts by name. | `hosts_filter` |
+| Hosts refresh | R | Check the selected gateway and identity. | `hosts_refresh` |
+| Hosts connect | C | Start a session on the selected host. | `hosts_connect` |
+| Hosts new | N | Add a remote gateway. | `hosts_new` |
+| Hosts edit | E | Edit the URL, provider or startup profile. | `hosts_edit` |
+| Hosts login | L | Sign in to the selected gateway. | `hosts_login` |
+| Hosts logout | Shift+L | Sign out of the selected gateway after confirmation. | `hosts_logout` |
+| Hosts set default | Shift+D | Set or clear the startup host. | `hosts_set_default` |
+| Hosts remove | D | Remove the selected gateway after confirmation. | `hosts_remove` |
+| Hosts back | Esc | Cancel the current action or close the host list. | `hosts_back` |
+
 ## Providers keys
 
 | Action | Default keys | What it does | Config name |

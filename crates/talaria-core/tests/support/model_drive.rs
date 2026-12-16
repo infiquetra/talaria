@@ -93,6 +93,7 @@ pub fn open_loaded(
         profile: PROFILE.to_owned(),
     });
     let _ = state.update(ModelsInput::OptionsLoaded {
+        metadata: Default::default(),
         session_id: SID.to_owned(),
         result: catalog,
     });

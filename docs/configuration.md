@@ -209,6 +209,18 @@ profiles_models = ["m"]
 profiles_connect = ["c"]
 profiles_set_default = ["D"]
 profiles_back = ["esc"]
+hosts_up = ["up"]
+hosts_down = ["down"]
+hosts_filter = ["/"]
+hosts_refresh = ["r"]
+hosts_connect = ["c"]
+hosts_new = ["n"]
+hosts_edit = ["e"]
+hosts_login = ["l"]
+hosts_logout = ["L"]
+hosts_set_default = ["D"]
+hosts_remove = ["d"]
+hosts_back = ["esc"]
 model_roles_section_main = ["1"]
 model_roles_section_fallbacks = ["2"]
 model_roles_section_helpers = ["3"]
@@ -385,6 +397,7 @@ work_panel = false
 menu_bar = false
 mouse = false
 reasoning = "collapsed"
+tool_verbosity = "compact"
 startup_header = "full"
 fold_read_only = true
 [fleet]
@@ -837,16 +850,25 @@ profile after validation and review, `e` edits its description, and `s` opens it
 configured external editor. Soul edits are reviewed and checked against a fresh copy before
 saving. A concurrent change keeps the unsaved edit in memory for the next `s`. Skills, toolsets, and Model Context Protocol servers are shown here without edit controls.
 
+Select the served `default` profile and press `N` to edit its display name on a local or
+remote gateway, even while connected to it. Enter saves the name and Esc cancels.
+To clear the label, press Ctrl+U and then Enter. Talaria removes control and invisible
+formatting characters and trims the name before checking the 64-character limit.
+The list and details show a custom label such as `Mac Studio Root (default)`. The status
+bar shows the connected profile's custom label, falling back to the profile name for
+named profiles. An unlabeled `default` takes no space. The folder, startup setting and
+`--profile default` stay the same. If the gateway refuses the change, the list stays
+open with a warning and keeps the previous label.
+
 `d` deletes the selected profile. The confirmation lists what Hermes removes (config, API keys,
 memories, sessions, skills and cron jobs), says that Hermes stops the profile's gateway first,
 and sends nothing until you type the profile's name, as `hermes profile delete` asks. `N`
-renames the selected profile; the new name passes the same checks as a created one. Both use
-Hermes's profile routes with a ticket for that one profile, which only the gateway's control
-socket on this machine gives, so they work only on a profile the gateway serves and only
-through a local gateway. Talaria refuses the default profile and the profile it is connected
-to, and Hermes refuses the profile its gateway was started from. When Hermes deletes the
-folder but has not finished clearing the profile's session identity, the notice shows the
-command Hermes gives to finish it.
+on a named profile renames its folder. The new name passes the same checks as a created one.
+Both operations require a local gateway that serves the profile and can issue a ticket
+for it through its control socket. Talaria protects the default profile and the connected
+profile from deletion and folder renames. Hermes also protects the profile its gateway
+started from. When Hermes deletes a folder but still needs to clear the profile's session
+identity, the notice shows the command to finish the cleanup.
 
 While Hermes works on a delete or rename, which can take up to a minute, the panel under the
 list shows one line such as `Deleting fixture: Hermes is stopping its gateway (12 s).` and the
@@ -1158,6 +1180,7 @@ false submits unwrapped bodies as plain prompt text. The retired polling keys (`
 | `menu_bar` | boolean | false | true or false | false |
 | `mouse` | boolean | false | true or false | true |
 | `reasoning` | string | collapsed | collapsed, full | full |
+| `tool_verbosity` | string | compact | full, compact, quiet, off | full |
 | `startup_header` | string | full | full, compact, off | compact |
 | `fold_read_only` | boolean | true | true or false | false |
 
@@ -1186,6 +1209,29 @@ every block in the new form. Talaria never asks Hermes
 to stop sending reasoning, so the transcript view (Ctrl+O) always holds the full text. An
 invalid value produces one notice and uses `collapsed`.
 
+`tool_verbosity` sets how Talaria displays tool calls in the conversation.
+
+| Mode | What appears after a tool succeeds |
+|---|---|
+| `full` | The tool header and a preview of shell or code output |
+| `compact` (default) | A single header for shell or code calls, plus any required approval note |
+| `quiet` | A count for consecutive routine successes |
+| `off` | No routine successes when approvals are confirmed on. With approvals off, an auto-approved count points to Ctrl+O. Unconfirmed settings keep a count visible. |
+
+Use `/verbose` or `/tools` with a mode, or leave off the argument to cycle through
+`full`, `compact`, `quiet`, and `off`. The command changes Talaria's current view and
+leaves this startup setting in place. The workspace redraws its history immediately.
+In inline mode, the setting applies to live output and future scrollback, and existing
+scrollback keeps its display. Failed tools, approval prompts, and specific saved-rule
+provenance remain visible in every mode. Ctrl+O opens the full transcript and
+`/permissions log` shows the safety audit. An invalid setting produces one notice
+and uses `compact`.
+
+When the status bar shows that approvals are off for this session, Talaria leaves
+the matching note off individual calls. If the status bar runs out of space, the
+note returns on each affected call. Profile warnings and approval notes from
+Hermes always stay with the call.
+
 `startup_header` controls the density of the Adaptive Startup Cockpit shown on an empty
 conversation in both inline mode and the optional workspace. `full` renders the two-zone
 7-row cockpit when the terminal is at least 22 rows by 64 columns, stepping down to the
@@ -1194,7 +1240,7 @@ compact band at 16–21 rows or 20–63 columns and hiding below 16 rows or 20 c
 produces one notice and uses `full`. See [terminal views](terminal-ui.md) for what the
 cockpit shows.
 
-`fold_read_only` draws each run of two or more consecutive successful read-only tool calls,
+In `compact` or `full`, `fold_read_only` draws each run of two or more consecutive successful read-only tool calls,
 such as file reads and searches, as one `Explored` receipt. See
 [terminal views](terminal-ui.md#tool-receipts-and-permissions-log) for the receipt and the
 calls that never fold. `false` keeps one receipt per call. Either way, while a turn is still
@@ -1275,6 +1321,12 @@ reports the run's own status.
 | `default_profile` | string | not set | Startup profile on local and remote gateways. Use 1–64 lowercase letters, digits, hyphens or underscores, starting with a letter or digit. | `fixture` |
 
 Talaria reads `[hermes]` only from `~/.talaria/config.toml`. The configured binary and home take precedence over `PATH` and `~/.hermes`. A launch uses `default_remote` unless you pass `--remote <name>`, pass `--local`, or set `HERMES_HOME`. An explicit `--remote` wins over the environment and conflicts with `--local`. For local print, background and worktree launches with a saved remote, use `--local` or set `HERMES_HOME`.
+
+Open `/hosts` or `/remotes` to manage saved gateways and switch hosts from chat. Press `D`
+(Shift+D) on a remote to save it as `default_remote`. Press `D` again on that remote or press
+`D` on `local` to clear the setting. Press `c` to switch for the current launch. The status bar
+shows the remote alias next to the active profile, or `@local` when connected locally with saved
+remotes. See [Remote gateways](remote-gateways.md#manage-hosts-from-chat) for sign-in and switching.
 
 Talaria chooses the profile after the gateway. The first match wins.
 

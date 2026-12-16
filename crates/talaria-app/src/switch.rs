@@ -7,10 +7,10 @@ use talaria_core::directory::rows::RowKey;
 use talaria_core::mutation::{MutationOutcome, MutationRequest};
 use talaria_core::session::{PromptKind, PromptState};
 
-use super::app::{AppState, session_title};
-use super::connection::{ConnectionService, OpenConnection};
+use super::app::{AppState, Ready, connect_and_open, session_title};
+use super::connection::{ConnectionService, HostTarget, OpenConnection};
 use super::directory::ExportTarget;
-use super::launch::SessionRequest;
+use super::launch::{Launch, RemoteTarget, SessionRequest, StartMode, remote_cwd};
 use super::mutation::MutationClient;
 use super::sessions::{OpenError, OpenedSession, SessionService};
 
@@ -168,6 +168,113 @@ fn dial_failure(error: &crate::failure::LaunchFailure) -> String {
         error.what,
         error.next_step.trim_end_matches('.')
     )
+}
+
+/// All destination data stays in the application until the candidate session opens.
+/// The live state continues to own the original link and its sign-in binding.
+#[derive(Clone)]
+pub(crate) struct HostSwitch {
+    pub(crate) target: HostTarget,
+    pub(crate) launch: Launch,
+    pub(crate) profiles: (Option<String>, Option<String>),
+    pub(crate) remote: Option<RemoteTarget>,
+}
+
+impl HostSwitch {
+    pub(crate) fn new(
+        app: &AppState,
+        target: HostTarget,
+        profiles: (Option<String>, Option<String>),
+        cwd: Option<String>,
+    ) -> Result<Self, String> {
+        if app.opened.is_none() || app.service.is_none() {
+            return Err("Connect to Hermes before changing hosts.".into());
+        }
+        let Some(mut launch) = app.launch.clone() else {
+            return Err("Cannot change hosts before startup finishes.".into());
+        };
+        let profile = profiles
+            .0
+            .as_deref()
+            .or(profiles.1.as_deref())
+            .unwrap_or("default");
+        if !talaria_core::profiles::names::is_profile_slug(profile) {
+            return Err("Edit the saved startup profile before connecting.".into());
+        }
+        let remote = match &target {
+            HostTarget::Local => None,
+            HostTarget::Remote { config, .. } => Some(RemoteTarget {
+                remote_arg: Some(config.name.as_str().to_owned()),
+                cwd: cwd.as_deref().map(remote_cwd).transpose()?,
+            }),
+            HostTarget::UnboundRemote => return Err("Press l to sign in before connecting.".into()),
+        };
+        if target.alias() == app.current_host_alias()
+            && !matches!(app.host_target, HostTarget::UnboundRemote)
+        {
+            return Err("Already connected to this host.".into());
+        }
+        // Startup-only overrides cannot be reused against another gateway.
+        launch.mode = StartMode::New;
+        launch.profile = profile.to_owned();
+        launch.model = None;
+        launch.provider = None;
+        launch.effort = None;
+        launch.record = None;
+        launch.bench_replay = None;
+        Ok(Self {
+            target,
+            launch,
+            profiles,
+            remote,
+        })
+    }
+
+    pub(crate) async fn open(&self, app: &mut AppState) -> Result<Box<Ready>, String> {
+        let connection =
+            ConnectionService::open_profile(&self.launch, &app.hermes_home, &self.target)
+                .await
+                .map_err(|error| {
+                    if self.remote.is_none() {
+                        return super::launch::plain(&dial_failure(&error));
+                    }
+                    if error.next_step.starts_with("run talaria remote login ") {
+                        "Could not connect. Press l to sign in.".into()
+                    } else if error.next_step.contains("profile") {
+                        "Could not connect. Choose a startup profile served by this gateway.".into()
+                    } else {
+                        "Could not connect. Check the gateway and tunnel, then try again.".into()
+                    }
+                })?;
+        self.open_on(app, connection).await
+    }
+
+    pub(crate) async fn open_on(
+        &self,
+        app: &mut AppState,
+        mut connection: OpenConnection,
+    ) -> Result<Box<Ready>, String> {
+        let (Some(old), Some(service)) = (app.opened.clone(), app.service.clone()) else {
+            connection.link.close().await;
+            return Err("The original session is no longer attached.".into());
+        };
+        if let Some(remote) = &self.remote {
+            connection = connection.with_remote(remote.clone());
+        }
+        // Use the same planner as startup. It never maps a local path onto a remote host
+        // and closes the candidate link on every planning or session.create failure.
+        let ready = connect_and_open(
+            self.launch.clone(),
+            app.hermes_home.clone(),
+            app.launch_id.clone(),
+            Some(connection),
+        )
+        .await
+        .map_err(|error| super::launch::plain(&dial_failure(&error)))?;
+        stop_voice(app, &service, &old.session_id).await;
+        service.detach(&old).await;
+        Ok(Box::new(ready))
+    }
 }
 
 /// A branch the gateway refused: the old session stays in front.
@@ -512,8 +619,6 @@ pub(crate) async fn stop_voice(app: &mut AppState, service: &SessionService, ses
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::connection::HostTarget;
-    use crate::launch::{Launch, StartMode};
     use hermes_client::remote::{RemoteConfig, RemoteName, TokenStore};
 
     #[tokio::test]

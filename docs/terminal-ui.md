@@ -286,8 +286,11 @@ The panel counts omitted items as `+N more`. Ctrl+T expands or collapses the che
 
 ## Tool receipts and permissions log
 
-The inline view and the workspace show the same compact tool receipt, such as
-`✓ Read(src/notes.txt)  2 lines`. The pager still shows the full arguments
+The inline view and the workspace use the same tool receipts, such as
+`✓ Read(src/notes.txt)  2 lines`. Use `/verbose` or `/tools` to change the
+[tool display mode](configuration.md#ui). The default, `compact`, shows
+successful shell and code calls as headers. `full` adds output previews.
+Ctrl+O opens the transcript. The pager still shows the full arguments
 and output in its expanded view.
 
 Talaria shows a file inside the project relative to the session folder at the start of the call.
@@ -300,7 +303,7 @@ a nonzero exit code or edit counts like `+3 -1`. In a narrow pane the fact goes 
 so the file name stays visible. A refusal takes one line with Hermes's explanation
 and no exit code. A negative code from a process that actually ran still appears.
 
-Two or more consecutive successful calls to Hermes's read-only tools (`read_file`,
+In `compact` and `full`, two or more consecutive successful calls to Hermes's read-only tools (`read_file`,
 `search_files`, `web_search`, `web_extract`, `skill_view`, `skills_list` and `session_search`)
 draw as one receipt, such as `✓ Explored · Read lib.rs, main.rs · Search "fn parse"`. When the
 names do not fit, the receipt counts every call instead, such as
@@ -318,6 +321,11 @@ session carry no success or failure from Hermes, so they keep one receipt each. 
 `[ui] fold_read_only = false` to keep one receipt per call; see
 [configuration](configuration.md#ui).
 
+In `quiet`, consecutive routine successes, including reads, share one count.
+In `off`, these successes disappear only when approvals are confirmed on.
+With approvals off, the count points to Ctrl+O. Unconfirmed settings keep a
+count visible. Failures, prompts and specific approval notes keep their rows.
+
 When Hermes reports why a flagged command ran on `tool.complete`, Talaria draws a provenance
 line directly beneath the committed tool receipt using the `tool.provenance` theme element
 (see [theme tokens](theme-tokens.md)) and wraps it cleanly at narrow widths. Known Hermes
@@ -326,9 +334,11 @@ session approvals, smart approval, and interactive user approvals — are shown 
 and keep an interrupted suffix when the run was interrupted. Any unrecognised Hermes approval
 note is shown sanitized and length-bounded rather than dropped. When a shell command completes
 without a wire `approval` field while Talaria has confirmed that approvals are off for the
-session or profile, the receipt notes that confirmed approvals-off mode. When the wire field
-is absent and approvals are tracked on or unknown, Talaria draws no provenance line and never
-invents a reason.
+session or profile, the receipt notes the source. The session-only note shares the
+status bar warning when the whole warning fits. It returns under the receipt if
+the status bar drops that warning. Profile and combined profile and session notes
+stay inline, as do all notes sent by Hermes. When the wire field is absent and
+approvals are on or unknown, Talaria draws no provenance line.
 
 Run `/permissions log` to inspect the current session's in-memory permissions log. It lists,
 in chronological order, approval cards settled locally, settled on another attached client, or
