@@ -2,6 +2,25 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-16 — A workflow card can lose its focus fill at 256 colours
+
+**Evidence.** The [Branch map buffer test](../../crates/talaria-tui/tests/integration/workflow_view.rs)
+found identical selected and running titles in the default dark theme. In Catppuccin
+Latte, the workspace and card backgrounds both rounded to colour 255. In Rosé Pine
+Dawn, normal text and running borders both rounded to colour 60.
+
+**Mechanism.** The selection background and the running border share the accent
+colour. The [card renderer](../../crates/talaria-tui/src/workflow_view/map.rs)
+uses the plan focus colour on the heavy border and reverses the title independently
+of the status line. When the surfaces coincide, the
+[theme code](../../crates/talaria-tui/src/theme/surfaces.rs) tries a tint and checks
+the status contrast again after palette conversion. The
+[plan review screen](../../crates/talaria-cli/tests/integration/workflow_authoring.rs)
+already reverses all three rows, so it keeps the configured border.
+
+**Generalizable rule.** Check focus cues and text contrast on the final terminal
+cells at each supported colour depth.
+
 ## 2026-12-16 — A session warning can replace a tool note only when it fits
 
 **Evidence.** The [tool display tests](../../crates/talaria-tui/tests/integration/tool_cells.rs)

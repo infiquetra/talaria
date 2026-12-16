@@ -1,5 +1,8 @@
 use super::{WorkflowTheme, agent_status, clean, put, subagent_status, workflow_block};
-use crate::theme::surfaces::{ViewStyles, tokens};
+use crate::theme::{
+    BorderPreset,
+    surfaces::{ViewStyles, tokens, workflow_focus_title},
+};
 use ratatui::{
     buffer::Buffer,
     layout::{Position, Rect},
@@ -263,28 +266,33 @@ impl Map<'_> {
                 let row = Row::of(state, key);
                 let selected = key == &state.selection && key != &NodeKey::Run;
                 let tone = row.tone.style(theme, styles);
-                let border = if selected {
-                    let tint = styles
-                        .filter(|view| view.active() && view.color())
-                        .and(theme.selected.bg)
-                        .or(theme.normal.fg);
-                    Style {
-                        fg: tint,
-                        ..Style::default()
-                    }
-                    .add_modifier(Modifier::BOLD)
-                } else {
-                    tone
-                };
-                Card {
+                let mut card = Card {
                     label: row.label,
                     status: row.status,
                     selected,
                     collapsed: state.collapsed.contains(key),
                     base: theme.normal,
-                    border,
+                    border: tone,
                     detail: tone,
+                };
+                if selected {
+                    card.base = workflow_focus_title(theme.normal, theme.selected);
+                    let focus = styles.map_or(theme.normal, |view| {
+                        view.style(tokens::WORKFLOW_PLAN_FOCUSED, theme.normal)
+                    });
+                    card.border = Style {
+                        fg: focus.fg,
+                        ..theme.normal
+                    }
+                    .add_modifier(Modifier::BOLD);
+                    card.detail = tone.remove_modifier(Modifier::REVERSED);
+                    if let Some(fill) =
+                        styles.and_then(|view| view.workflow_focus_fill(tone, card.base))
+                    {
+                        card.detail = card.detail.bg(fill);
+                    }
                 }
+                card
             },
             single.as_deref(),
             theme,
@@ -391,18 +399,46 @@ impl<K> Map<'_, K> {
         let prefix = if card.selected { "> " } else { "" };
         let fold = if card.collapsed { "▸ " } else { "" };
         let label = clean(&format!(" {prefix}{fold}{} ", card.label), area.width - 2);
-        let block = workflow_block("", theme, styles)
-            .style(card.base)
+        // Plan cards already reverse the whole card, including the edge junctions.
+        let heavy = card.selected
+            && !card.detail.add_modifier.contains(Modifier::REVERSED)
+            && styles.is_none_or(|view| {
+                !matches!(
+                    view.border_preset(),
+                    BorderPreset::Ascii | BorderPreset::None
+                )
+            });
+        // The focused title can be reversed independently of the status and its fill.
+        let body = if card.selected {
+            card.detail
+        } else {
+            card.base
+        };
+        let mut block = workflow_block("", theme, styles)
+            .style(body)
             .title(Line::styled(label, card.base.add_modifier(Modifier::BOLD)))
             .border_style(card.border);
+        let (left, right) = if heavy {
+            block = block.border_set(ratatui::symbols::border::THICK);
+            ("┨", "┠")
+        } else {
+            ("┤", "├")
+        };
         let inner = block.inner(area);
         block.render(area, buf);
         put(inner, 0, &format!(" {}", card.status), card.detail, buf);
         if node.parent.is_some() && self.x(node.level - 1).is_some() {
-            set(buf, area.x, area.y + 1, "┤", card.border, styles);
+            set(buf, area.x, area.y + 1, left, card.border, styles);
         }
         if !node.children.is_empty() && self.x(node.level.saturating_add(1)).is_some() {
-            set(buf, area.right() - 1, area.y + 1, "├", card.border, styles);
+            set(
+                buf,
+                area.right() - 1,
+                area.y + 1,
+                right,
+                card.border,
+                styles,
+            );
         }
     }
 

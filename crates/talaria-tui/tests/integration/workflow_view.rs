@@ -260,7 +260,7 @@ fn card_point(screen: &str, label: &str) -> Option<(u16, u16)> {
     for (y, row) in screen.lines().enumerate() {
         for (offset, _) in row.match_indices(label) {
             let prefix = &row[..offset];
-            if ["┌─ ", "┌─ > ", "┌─ ▸ ", "┌─ > ▸ "]
+            if ["┌─ ", "┏━ > ", "┌─ ▸ ", "┏━ > ▸ "]
                 .iter()
                 .any(|ending| prefix.ends_with(ending))
             {
@@ -892,6 +892,160 @@ pub(super) fn mixed_outcome_state() -> ProgressState {
         &manifest(),
         &mixed_lines(RunOutcomeKind::CompletedWithFailures),
     ))
+}
+
+fn branch_map_state() -> ProgressState {
+    use talaria_workflow::progress::AgentState;
+    // Stop after the second agent starts, while the run is still in progress.
+    let lines = mixed_lines(RunOutcomeKind::CompletedWithFailures);
+    let mut progress = RunProgress::from_records(&manifest(), &lines[..4]);
+    progress.agents[1].state = AgentState::Running;
+    let mut state = ProgressState::new(progress);
+    state.connected = true;
+    state.select_agent(&"a".repeat(32));
+    state
+}
+
+#[test]
+fn branch_map_focus_keeps_the_card_bounds_and_vertical_navigation() {
+    use ratatui::layout::Rect;
+    use talaria_workflow::progress::live::{NodeKey, ProgressKey};
+    let mut state = branch_map_state();
+    let area = Rect::new(0, 0, 140, 30);
+    let first = ProgressKey::SelectNode(state.selection.clone());
+    let second = ProgressKey::SelectNode(NodeKey::Agent("b".repeat(32)));
+    // At 140 columns the run, phase and agent cards start at columns 3, 33 and 63.
+    for (y, key) in [(6, &first), (10, &second)] {
+        for x in [63, 88] {
+            for row in y..=y + 2 {
+                assert_eq!(
+                    WorkflowView::click(&state, area, x, row).as_ref(),
+                    Some(key)
+                );
+            }
+        }
+        for (x, row) in [(62, y + 1), (89, y + 1), (65, y - 1), (65, y + 3)] {
+            assert_eq!(WorkflowView::click(&state, area, x, row), None);
+        }
+    }
+    assert_eq!(
+        WorkflowView::route_key(&state, area, ProgressKey::Down),
+        second
+    );
+    state.select_agent(&"b".repeat(32));
+    assert_eq!(
+        WorkflowView::route_key(&state, area, ProgressKey::Up),
+        first
+    );
+}
+
+#[test]
+fn branch_map_focus_stands_out_beside_running_cards_without_reversing_status() {
+    use ratatui::{buffer::Buffer, layout::Rect, style::Color};
+    use talaria_app::theme_file::{BUILTIN_THEMES, Base, BorderPreset, builtin};
+    use talaria_tui::theme::{self, ColorDepth, DepthSource};
+    use talaria_workflow::progress::AgentState;
+
+    let area = Rect::new(0, 0, 140, 30);
+    let mut state = branch_map_state();
+    let cases = [
+        (None, BorderPreset::Rounded),
+        (Some("dracula"), BorderPreset::Single),
+        (Some("homebrew"), BorderPreset::Double),
+        (Some("dracula"), BorderPreset::Ascii),
+        (Some("paper"), BorderPreset::None),
+    ];
+    let builtins = BUILTIN_THEMES.map(|name| (Some(name), BorderPreset::Rounded));
+    for (name, border) in cases.into_iter().chain(builtins) {
+        let file = name.map(|name| {
+            let mut file = builtin(name).unwrap();
+            file.chrome.border = border;
+            file
+        });
+        for depth in [
+            ColorDepth::TrueColor,
+            ColorDepth::Ansi256,
+            ColorDepth::Ansi16,
+            ColorDepth::None,
+        ] {
+            let inputs = crate::view_colours_support::inputs((depth, DepthSource::Config));
+            let resolved = theme::resolve_with_theme_file(&inputs, file.as_ref());
+            let tonal = file.as_ref().is_none_or(|f| f.extends != Base::Terminal)
+                && matches!(depth, ColorDepth::TrueColor | ColorDepth::Ansi256);
+            for (status, glyph, token) in [
+                (AgentState::Done, "✓", "list.success"),
+                (AgentState::Running, "◐", "list.running"),
+                (AgentState::Done, "!", "workflow.warning"),
+                (AgentState::Failed, "✗", "list.error"),
+            ] {
+                let context = format!("{name:?} {border:?} {depth:?} {glyph}");
+                let agent = &mut state.progress.agents[0];
+                agent.state = status;
+                agent.guardrail_halt = (glyph == "!").then(|| "warning".into());
+                let mut buf = Buffer::empty(area);
+                resolved.draw_workflow(&state, area, &mut buf);
+                let detail = &buf[(65, 7)];
+                assert_eq!(detail.symbol(), glyph, "{context}");
+                assert_eq!(
+                    detail.fg,
+                    resolved.elements[token].fg.unwrap_or(Color::Reset),
+                    "{context}"
+                );
+                assert_branch_focus(&buf, border, depth, tonal, &context);
+            }
+        }
+    }
+}
+
+fn assert_branch_focus(
+    buf: &ratatui::buffer::Buffer,
+    border: talaria_tui::theme::BorderPreset,
+    depth: talaria_tui::theme::ColorDepth,
+    tonal: bool,
+    context: &str,
+) {
+    use ratatui::style::{Color, Modifier};
+    use talaria_tui::theme::{BorderPreset, ColorDepth, color};
+
+    let corner = &buf[(63, 6)];
+    let marker = &buf[(66, 6)];
+    let title = &buf[(68, 6)];
+    let detail = &buf[(65, 7)];
+    assert_eq!(marker.symbol(), ">", "{context}");
+    assert_eq!(title.symbol(), "o", "{context}");
+    assert_eq!(marker.style(), title.style(), "{context}");
+    assert!(title.modifier.contains(Modifier::REVERSED), "{context}");
+    assert!(!detail.modifier.contains(Modifier::REVERSED), "{context}");
+    assert_eq!(detail.bg, buf[(87, 7)].bg, "{context}");
+    let expected = match border {
+        BorderPreset::Ascii => "+",
+        BorderPreset::None => " ",
+        _ => "┏",
+    };
+    assert_eq!(corner.symbol(), expected, "{context}");
+    // Compare the focused agent to both the running root and its running sibling.
+    for (x, y) in [(3, 6), (63, 10)] {
+        let running = &buf[(x + 2, y + 1)];
+        assert_eq!(running.symbol(), "◐", "{context}");
+        assert_ne!(title.style(), buf[(x + 3, y)].style(), "{context}");
+        if tonal {
+            assert_ne!(corner.fg, buf[(x, y)].fg, "{context}");
+            assert_ne!(detail.bg, running.bg, "{context}");
+        }
+    }
+    for (cell, floor) in [(corner, 3.0), (title, 4.5), (detail, 4.5)] {
+        if tonal {
+            let fg = color::rgb_of(cell.fg).unwrap();
+            let bg = color::rgb_of(cell.bg).unwrap();
+            assert!(color::contrast_ratio(fg, bg) >= floor, "{context} {cell:?}");
+        } else if depth == ColorDepth::None {
+            assert_eq!(
+                (cell.fg, cell.bg),
+                (Color::Reset, Color::Reset),
+                "{context}"
+            );
+        }
+    }
 }
 
 #[test]

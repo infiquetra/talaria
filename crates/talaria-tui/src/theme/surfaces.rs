@@ -385,6 +385,25 @@ pub(crate) struct PlanCardStyles {
     pub focused: Style,
 }
 
+/// Reverse only the title. Put the more visible side of the selection pair behind the
+/// label, even when a theme supplies bright text on a dark selection background.
+pub(crate) fn workflow_focus_title(normal: Style, mut selection: Style) -> Style {
+    use super::{color::contrast_ratio, contrast::measurable};
+    if let (Some(ink), Some(fill), Some(surface)) = (
+        measurable(selection.fg),
+        measurable(selection.bg),
+        measurable(normal.bg),
+    ) && contrast_ratio(ink, fill) >= 4.5
+    {
+        if contrast_ratio(fill, surface) > contrast_ratio(ink, surface) {
+            std::mem::swap(&mut selection.fg, &mut selection.bg);
+        }
+        selection.add_modifier(Modifier::REVERSED)
+    } else {
+        normal.add_modifier(Modifier::REVERSED)
+    }
+}
+
 impl Default for ViewStyles {
     fn default() -> Self {
         Self {
@@ -397,6 +416,29 @@ impl Default for ViewStyles {
 }
 
 impl ViewStyles {
+    /// The map sits on the surface colour. Inset the focused card with the other
+    /// canvas only when the actual status ink remains readable at this colour depth.
+    pub(crate) fn workflow_focus_fill(&self, status: Style, title: Style) -> Option<Color> {
+        use super::{color, contrast::measurable};
+        let ink = measurable(status.fg)?;
+        let surface = measurable(status.bg)?;
+        let readable = |bg| bg != surface && color::contrast_ratio(ink, bg) >= 4.5;
+        let canvas = self
+            .style(tokens::WORKSPACE_BACKGROUND, Style::default())
+            .bg;
+        if measurable(canvas).is_some_and(readable) {
+            return canvas;
+        }
+        // Both surfaces can round to the same swatch. Try a hint of the title colour,
+        // checking contrast after rounding back to the terminal's palette.
+        let tint = color::blend(surface, measurable(title.fg)?, 0.08);
+        let fill = match status.bg? {
+            Color::Indexed(_) => Color::Indexed(color::to_ansi256(tint)),
+            _ => Color::Rgb(tint.0, tint.1, tint.2),
+        };
+        readable(measurable(Some(fill))?).then_some(fill)
+    }
+
     pub(super) fn code_styles(&self) -> CodeStyles {
         let syntax = [
             tokens::CODE_SYNTAX_KEYWORD,
