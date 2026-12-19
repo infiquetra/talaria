@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 use crate::bg::outcome::{LaunchError, LaunchOutcome, Launched};
 use crate::bg::request::{LaunchRequest, explicit_slug, slugify};
+use crate::launch::RemoteTarget;
 use crate::worktree::WorktreeRecord;
 
 /// Identifiers minted for one launch.
@@ -220,6 +221,7 @@ pub struct LaunchMachine {
     record: Option<WorktreeRecord>,
     created: Option<CreatedSession>,
     sent_cwd: PathBuf,
+    remote: Option<RemoteTarget>,
     submit_sent: bool,
     cancelled: bool,
     warnings: Vec<String>,
@@ -235,8 +237,20 @@ impl LaunchMachine {
     /// Begin a launch.
     #[must_use]
     pub fn start(request: LaunchRequest, ids: LaunchIds) -> (Self, Vec<LaunchEffect>) {
+        Self::start_on(request, ids, None)
+    }
+
+    pub(crate) fn start_on(
+        request: LaunchRequest,
+        ids: LaunchIds,
+        remote: Option<&RemoteTarget>,
+    ) -> (Self, Vec<LaunchEffect>) {
         let machine = Self {
-            sent_cwd: request.folder.clone(),
+            sent_cwd: match remote {
+                Some(target) => target.cwd.as_deref().map(PathBuf::from).unwrap_or_default(),
+                None => request.folder.clone(),
+            },
+            remote: remote.cloned(),
             request,
             ids,
             state: State::Describing,
@@ -286,7 +300,7 @@ impl LaunchMachine {
                 let ending = if self.cancelled {
                     Ending::Interrupted
                 } else {
-                    create_failure(&failure)
+                    create_failure(&failure, self.remote.as_ref())
                 };
                 self.wind_down(ending)
             }
@@ -386,7 +400,13 @@ impl LaunchMachine {
             ));
         }
         let needed = [
-            ("cwd", "a session folder", true),
+            (
+                "cwd",
+                "a session folder",
+                self.remote
+                    .as_ref()
+                    .is_none_or(|target| target.cwd.is_some()),
+            ),
             ("model", "--model", self.request.model.is_some()),
             ("provider", "--provider", self.request.provider.is_some()),
             ("reasoning", "--effort", self.request.effort.is_some()),
@@ -438,6 +458,14 @@ impl LaunchMachine {
         self.created = Some(created);
         if self.cancelled {
             return self.abandon(Ending::Interrupted);
+        }
+        if self.remote.is_some()
+            && let Some(folder) = self
+                .created
+                .as_ref()
+                .and_then(|session| session.info_cwd.as_deref())
+        {
+            self.sent_cwd = PathBuf::from(folder);
         }
         self.state = State::Checking;
         vec![LaunchEffect::CheckCwd {
@@ -687,14 +715,23 @@ impl LaunchMachine {
 const METHOD_NOT_FOUND: i64 = -32601;
 
 /// How a failed `session.create` ends the launch.
-fn create_failure(failure: &CallFailure) -> Ending {
+fn create_failure(failure: &CallFailure, remote: Option<&RemoteTarget>) -> Ending {
     match failure {
         CallFailure::Refused {
             code,
             reason,
             fields,
         } => {
-            let (what, next_step) = if *code == METHOD_NOT_FOUND {
+            let (what, next_step) = if let Some(target) = remote
+                && reason.as_deref() == Some("invalid_params")
+                && fields.as_slice() == ["cwd"]
+            {
+                let failure = target.cwd.as_deref().map_or_else(
+                    crate::failure::remote_default_folder_refused,
+                    crate::failure::remote_folder_refused,
+                );
+                (failure.what, failure.next_step)
+            } else if *code == METHOD_NOT_FOUND {
                 (
                     "this Hermes gateway does not know session.create.".to_owned(),
                     UPDATE_HERMES.to_owned(),

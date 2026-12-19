@@ -457,10 +457,15 @@ fn default_remote_routes_bare_launch_and_doctor_and_rejects_local_only_modes() {
         "{}",
         text(&doctor)
     );
+    for mode in ["-p", "--bg"] {
+        let result = support::captured(f.command(&[mode, "ping", "--output-format", "json"]), WAIT);
+        assert_eq!(result.status.code(), Some(4), "{mode}: {}", text(&result));
+        let body: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+        assert_eq!(body["status"], "not_started");
+        assert_eq!(body["error"]["next_step"], "talaria remote login work");
+    }
     for args in [
-        &["-p", "ping"][..],
-        &["--bg", "ping"],
-        &["--bg", "--worktree", "ping"],
+        &["--bg", "--worktree", "ping"][..],
         &["--worktree"],
         &["workflow", "list"],
     ] {
@@ -677,8 +682,13 @@ fn explicit_profile_keeps_the_default_remote_and_local_overrides_select_the_loca
         "{}",
         text(&remote)
     );
-    let refused = support::captured(f.command(&["--profile", "fixture", "-p", "ping"]), WAIT);
-    assert!(text(&refused).contains("--local"), "{}", text(&refused));
+    let print = support::captured(f.command(&["--profile", "fixture", "-p", "ping"]), WAIT);
+    assert_eq!(print.status.code(), Some(4), "{}", text(&print));
+    assert!(
+        text(&print).contains("talaria remote login work"),
+        "{}",
+        text(&print)
+    );
     assert!(gateway.control_requests().is_empty());
     gateway.configure_headless(HeadlessScenario::Complete);
     let mut cmd = f.command(&["--profile", "fixture", "-p", "ping"]);

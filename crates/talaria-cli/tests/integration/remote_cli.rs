@@ -13,6 +13,10 @@ struct Gateway {
 }
 impl Gateway {
     fn start() -> Self {
+        Self::start_with(&[])
+    }
+
+    fn start_with(args: &[&str]) -> Self {
         static BUILD_MOCK: std::sync::Once = std::sync::Once::new();
         let binary = std::env::current_exe()
             .unwrap()
@@ -48,6 +52,7 @@ impl Gateway {
         });
         let mut child = Command::new(binary)
             .arg("--auto-approve")
+            .args(args)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
@@ -266,6 +271,199 @@ fn remote_named_work(home: &Path) {
     .unwrap();
 }
 
+fn headless(home: &Path, args: &[&str]) -> Output {
+    let mut cmd = support::talaria(args, home);
+    cmd.env_remove("HERMES_HOME")
+        .env("BROWSER", home.join("browser"))
+        .env("BROWSER_MARKER", home.join("called"));
+    let result = support::captured(cmd, Duration::from_secs(15));
+    for stream in [&result.stdout, &result.stderr] {
+        assert!(!String::from_utf8_lossy(stream).contains("SENTINEL-"));
+    }
+    assert!(!home.join("called").exists());
+    result
+}
+
+fn configure_remote(home: &Path, gateway: &Gateway) -> std::path::PathBuf {
+    let config = home.join(".talaria");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(
+        config.join("config.toml"),
+        "[hermes]\ndefault_remote = 'work'\ndefault_profile = 'other'\n",
+    )
+    .unwrap();
+    std::fs::write(
+        config.join("remotes.toml"),
+        format!(
+            "[remotes.work]\nurl = {:?}\ndefault_profile = 'fixture'\n",
+            gateway.base
+        ),
+    )
+    .unwrap();
+    let browser = home.join("browser");
+    std::fs::write(&browser, "#!/bin/sh\nprintf called > \"$BROWSER_MARKER\"\n").unwrap();
+    std::fs::set_permissions(browser, std::fs::Permissions::from_mode(0o700)).unwrap();
+    config
+}
+
+fn expire_sign_in(home: &Path) {
+    let file = home
+        .join("remote-credentials")
+        .join(SIGN_IN)
+        .join("remote-tokens/work.json");
+    let mut tokens: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    tokens["expires_at"] = 1.into();
+    std::fs::write(file, tokens.to_string()).unwrap();
+}
+
+#[test]
+fn remote_headless_requires_sign_in_without_opening_a_browser() {
+    let gateway = Gateway::start_with(&["--refresh-expired"]);
+    for (mode, format) in [("-p", "json"), ("-p", "stream-json"), ("--bg", "json")] {
+        for expired in [false, true] {
+            let home = tempfile::tempdir().unwrap();
+            let config = configure_remote(home.path(), &gateway);
+            if expired {
+                seed(&config, &gateway.base);
+                expire_sign_in(&config);
+            }
+            let result = headless(
+                home.path(),
+                &["--remote", "work", mode, "ping", "--output-format", format],
+            );
+            assert_eq!(
+                result.status.code(),
+                Some(4),
+                "{mode} expired={expired}: {result:?}"
+            );
+            let body: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+            assert_eq!(body["status"], "not_started");
+            assert_eq!(body["error"]["next_step"], "talaria remote login work");
+            assert!(
+                String::from_utf8_lossy(&result.stderr)
+                    .contains("Next step: talaria remote login work")
+            );
+        }
+    }
+}
+
+#[test]
+fn remote_headless_validates_flags_before_sign_in() {
+    let home = tempfile::tempdir().unwrap();
+    for (args, expected) in [
+        (&["--bg", "-w", "ping"][..], "--local"),
+        (&["-p", "--name", "job", "ping"], "--local"),
+        (&["--bg", "--name", "job", "ping"], "--local"),
+        (&["-p", "-c", "ping"], "--resume <id>"),
+        (&["--bg", "-c", "ping"], "--resume <id>"),
+        (&["-p", "--timeout", "0", "ping"], "--timeout"),
+    ] {
+        let explicit = [&["--remote", "work"][..], args].concat();
+        for result in [
+            run(home.path(), &explicit),
+            with_default_remote(home.path(), args),
+        ] {
+            let stderr = String::from_utf8_lossy(&result.stderr);
+            assert_eq!(result.status.code(), Some(2), "{args:?}: {stderr}");
+            assert!(result.stdout.is_empty());
+            assert!(stderr.contains(expected), "{args:?}: {stderr}");
+            if args.contains(&"-c") {
+                assert!(stderr.contains("-c"));
+            } else if expected == "--local" {
+                assert!(stderr.contains("--worktree") && stderr.contains("--name"));
+            }
+        }
+    }
+}
+
+#[test]
+fn remote_headless_uses_the_selected_profile_and_only_remote_folders() {
+    for (mode, format) in [
+        ("-p", "text"),
+        ("-p", "json"),
+        ("-p", "stream-json"),
+        ("--bg", "json"),
+        ("--bg", "text"),
+    ] {
+        let frames = if mode == "-p" {
+            "plain-answer.jsonl"
+        } else {
+            "bg-launch.jsonl"
+        };
+        let replay = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/frames")
+            .join(frames);
+        let gateway = Gateway::start_with(&[
+            "--profiles",
+            "default,fixture",
+            "--replay",
+            replay.to_str().unwrap(),
+        ]);
+        for explicit in [true, false] {
+            let home = tempfile::tempdir().unwrap();
+            let config = configure_remote(home.path(), &gateway);
+            seed(&config, &gateway.base);
+            let record = home.path().join("frames.jsonl");
+            let mut args = vec![
+                mode,
+                "ping",
+                "--output-format",
+                format,
+                "--record",
+                record.to_str().unwrap(),
+            ];
+            let folder = "/srv/only-on-the-gateway/";
+            if explicit {
+                args.extend(["--remote", "work", "--cwd", folder]);
+            } else {
+                expire_sign_in(&config);
+            }
+            if mode == "--bg" && format == "text" {
+                args.extend(["--profile", "default"]);
+            }
+            let result = headless(home.path(), &args);
+            assert_eq!(result.status.code(), Some(0), "{args:?}: {result:?}");
+            let stdout = String::from_utf8(result.stdout).unwrap();
+            if mode == "--bg" && format == "text" {
+                assert!(
+                    stdout.contains("talaria --remote work --resume "),
+                    "{stdout}"
+                );
+                assert!(stdout.contains("--profile default"), "{stdout}");
+                assert!(!stdout.contains("fleet list"));
+            } else if format == "text" {
+                assert_eq!(stdout.trim(), "pong");
+            } else {
+                let body: serde_json::Value =
+                    serde_json::from_str(stdout.lines().last().unwrap()).unwrap();
+                assert_eq!(body["profile"], "fixture");
+                if mode == "-p" {
+                    assert_eq!(body["version"], 1);
+                    assert_eq!(body["status"], "completed");
+                    assert_eq!(body["text"], "pong");
+                } else {
+                    assert_eq!(body["format"], "talaria.bg.v1");
+                    assert_eq!(body["status"], "launched");
+                }
+            }
+            let recording = std::fs::read_to_string(record).unwrap();
+            assert!(!recording.contains("SENTINEL-"));
+            let create = recording
+                .lines()
+                .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+                .find(|row| row["frame"]["method"] == "session.create")
+                .unwrap();
+            let params = &create["frame"]["params"];
+            if explicit {
+                assert_eq!(params["cwd"], folder);
+            } else {
+                assert!(params.get("cwd").is_none(), "{params}");
+            }
+        }
+    }
+}
+
 /// `talaria` with `[hermes] default_remote = "work"`, as an operator without `HERMES_HOME` runs
 /// it. Nothing is signed in, so a launch that reaches the remote stops at the sign-in check.
 fn with_default_remote(home: &Path, args: &[&str]) -> Output {
@@ -339,7 +537,7 @@ fn a_refused_cwd_is_shown_escaped_on_one_line() {
 }
 
 #[test]
-fn cwd_conflicts_with_worktree_print_background_and_resume() {
+fn cwd_conflicts_with_worktree_and_resume() {
     let home = tempfile::tempdir().unwrap();
     remote_named_work(home.path());
     for args in [
@@ -353,8 +551,6 @@ fn cwd_conflicts_with_worktree_print_background_and_resume() {
             "--bg",
             "ping",
         ],
-        &["--remote", "work", "--cwd", "/srv/project", "-p", "ping"],
-        &["--remote", "work", "--cwd", "/srv/project", "--bg", "ping"],
         &[
             "--remote",
             "work",

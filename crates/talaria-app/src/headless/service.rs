@@ -13,6 +13,7 @@ use serde_json::Value;
 use tokio::sync::mpsc::Receiver;
 use tokio::task::JoinSet;
 
+use crate::connection::{ConnectionService, OpenConnection};
 use crate::failure::{self, LaunchFailure};
 use crate::headless::PrintOptions;
 use crate::headless::output::HeadlessResult;
@@ -21,7 +22,9 @@ use crate::headless::run::{
     failed_before_open, stopped_before_submit,
 };
 use crate::headless::wire::{self, HeadlessStartError};
-use crate::launch::{Launch, StartMode, new_launch_id, new_request_id, workspace_key};
+use crate::launch::{
+    Launch, RemoteTarget, StartMode, new_launch_id, new_request_id, workspace_key,
+};
 use crate::sessions::{OpenError, OpenedSession, SessionService, resume_params_id, submission_id};
 
 /// Time limits for one run.
@@ -70,12 +73,33 @@ pub async fn run_headless(
     text: String,
     home: &Path,
     started: Instant,
+    stops: Receiver<StopCause>,
+    timings: HeadlessTimings,
+) -> HeadlessResult {
+    run_headless_with(
+        launch,
+        options,
+        text,
+        async |recorder| ConnectionService::open(launch, home, recorder).await,
+        started,
+        stops,
+        timings,
+    )
+    .await
+}
+
+/// Open through the caller's gateway while keeping recording and cancellation in the engine.
+pub async fn run_headless_with(
+    launch: &Launch,
+    _options: &PrintOptions,
+    text: String,
+    connect: impl AsyncFnOnce(Option<hermes_client::Recorder>) -> Result<OpenConnection, LaunchFailure>,
+    started: Instant,
     mut stops: Receiver<StopCause>,
     timings: HeadlessTimings,
 ) -> HeadlessResult {
-    let _ = options;
     let (mut engine, stops_open) =
-        match open_engine(launch, Some(text), home, &mut stops, timings).await {
+        match open_engine(launch, Some(text), connect, &mut stops, timings).await {
             Ok(opened) => opened,
             Err(result) => return timed(*result, started),
         };
@@ -87,7 +111,7 @@ pub async fn run_headless(
 pub(crate) async fn open_engine(
     launch: &Launch,
     text: Option<String>,
-    home: &Path,
+    connect: impl AsyncFnOnce(Option<hermes_client::Recorder>) -> Result<OpenConnection, LaunchFailure>,
     stops: &mut Receiver<StopCause>,
     timings: HeadlessTimings,
 ) -> Result<(Engine, bool), Box<HeadlessResult>> {
@@ -104,12 +128,17 @@ pub(crate) async fn open_engine(
     let connection = tokio::select! {
         biased;
         Some(cause) = stops.recv() => return Err(Box::new(stopped_before_submit(cause))),
-        result = crate::connection::ConnectionService::open(launch, home, recording.0.clone()) => match result {
+        result = connect(recording.0.clone()) => match result {
             Ok(connection) => connection,
             Err(error) => return Err(Box::new(failed_before_open(error))),
         }
     };
-    let mut request = match wire::plan_headless(launch, new_request_id(), &connection.describe) {
+    let mut request = match wire::plan_on(
+        launch,
+        connection.remote(),
+        new_request_id(),
+        &connection.describe,
+    ) {
         Ok(request) => request,
         Err(error) => {
             let failure = match error {
@@ -135,6 +164,9 @@ pub(crate) async fn open_engine(
     }
     let service = SessionService::with_client(new_launch_id(), connection.link.client());
     let mut machine = HeadlessRun::new(text.clone().unwrap_or_default());
+    machine.remote_name = connection
+        .remote()
+        .and_then(|target| target.remote_arg.clone());
     let mut budget = None;
     let mut stops_open = true;
     let opening_service = service.clone();
@@ -167,7 +199,7 @@ pub(crate) async fn open_engine(
             result = &mut opening => match result {
                 Ok(pair) => break pair,
                 Err(error) => {
-                    let effects = machine.step(HeadlessInput::OpenFailed(open_failure(error, launch)));
+                    let effects = machine.step(HeadlessInput::OpenFailed(open_failure(error, launch, connection.remote())));
                     connection.link.close().await;
                     if let Some(result) = immediate(effects, &mut budget, timings.stop_budget) { return Err(Box::new(result)); }
                     return Err(Box::new(failed_before_open(failure::link_failure("the session could not be opened"))));
@@ -321,7 +353,13 @@ fn opened_input(opened: &OpenedSession, snapshot: Option<&Value>, profile: &str)
     }
 }
 
-fn open_failure(error: OpenError, launch: &Launch) -> LaunchFailure {
+fn open_failure(error: OpenError, launch: &Launch, remote: Option<&RemoteTarget>) -> LaunchFailure {
+    if let (OpenError::FolderRefused, Some(remote)) = (&error, remote) {
+        return remote.cwd.as_deref().map_or_else(
+            failure::remote_default_folder_refused,
+            failure::remote_folder_refused,
+        );
+    }
     match (error, &launch.mode) {
         (OpenError::NotFound | OpenError::NotInFolder { .. }, StartMode::Continue) => {
             failure::nothing_to_continue()
