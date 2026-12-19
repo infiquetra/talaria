@@ -1,31 +1,84 @@
 # Remote gateways
 
-Talaria can connect to an operator-managed Hermes gateway through a TLS tunnel. On the
-remote machine, run Hermes, enable an interactive dashboard sign-in
-provider, and set `dashboard.public_url` to the tunnel's public HTTPS address. Forward the
-tunnel to the gateway's **own** listener, which carries the session authority. Its port is
-random at each gateway start; arrange the tunnel target accordingly. A standalone dashboard
-listener cannot serve a Talaria session. Talaria does not launch or configure the tunnel.
+Talaria can open sessions on another machine by name. Hermes runs the commands
+and keeps the sessions there. If you already have a gateway address and a
+sign-in, start with [Pair and connect](#pair-and-connect).
+
+## Choose a Hermes 1.0 listener
+
+Start Hermes on the remote machine and enable an interactive dashboard sign-in
+provider. Choose one of these three ways to reach its sessions. Configure the
+public URL on the listener that receives the request.
+
+| Listener | Setup |
+| --- | --- |
+| Gateway with Webapp off | Set `dashboard.public_url` to the public address. Point your tunnel at the gateway's current listener port. Check the port again after a restart. |
+| `hermes webapp` | For a stable port, set `webapp.enabled` to `true` in Hermes's `config.yaml`. Set `webapp.port` and `webapp.public_url`. Make sure the Webapp bundle is built, restart the gateway and check `hermes webapp --status`. This uses the gateway's own listener. |
+| Self-hosted `hermes serve` | Run the dashboard alongside the gateway. Set `dashboard.public_url` and point the tunnel at the dashboard port. On self-hosted Hermes 1.0 the default session relay forwards to the gateway. Leave `dashboard.sessions` unset or set it to `gateway`. |
+
+All three completed a live prompt in the [Hermes 1.0.0 listener tests](explorations/remote-gateway-hermes-1-0.md).
+Check the capabilities if you run another version. The sign-in service must
+advertise `native_pkce` (Proof Key for Code Exchange) at `/api/status`.
+Talaria obtains a ticket from `/api/auth/ws-ticket`, opens `/api/ws` and checks
+for `session_authority: true` in `gateway.ready` before calling `runtime.describe`.
+A dashboard in legacy mode cannot relay the session.
+
+### Route the browser as well as the terminal
+
+Use a reachable HTTPS address for public access. Talaria does not start the
+tunnel. With a Secure Shell (SSH) local forward, Talaria can connect through
+`http://127.0.0.1:<local-port>`, but the **browser must be able to reach
+the configured public URL** after the sign-in redirect. A local forward alone
+does not route that hostname. Arrange a browser route that preserves the
+public host and cookies. On a loopback bind, a loopback public URL alone
+leaves the sign-in gate off. Pasting the callback helps only after the
+browser reaches the sign-in page.
+
+## Pair and connect
+
+Use a name such as `work` for the saved gateway. Replace the example address,
+provider and profile with ones served by your gateway.
 
 ```sh
 talaria remote add work https://gateway.example.com/hermes --provider basic
 talaria remote login work
+talaria doctor --remote work
 talaria --remote work --profile fixture
 ```
 
 `talaria --remote work` opens an interactive session. Use `--print` (`-p`) for one reply
 or `--bg` to return as soon as Hermes accepts the prompt.
 
-You can pair a gateway and save it as `[hermes] default_remote` with `talaria setup`. Use `talaria setup --paste` or `--no-browser` when signing in without a local browser. Bare `talaria` then attaches to that remote and `talaria doctor` checks it. Launching with `--profile fixture` selects that profile on the same gateway. Use `--remote <name>` for another gateway, or `--local` or `HERMES_HOME` for local Hermes. You cannot combine `--local` and `--remote`.
+## Set a default gateway and profile
 
-To save a profile just for `work`, add `default_profile = "fixture"` to the existing `[remotes.work]` table in `~/.talaria/remotes.toml`. You can also open `/profiles` on that gateway and press `D` (Shift+D) on a served row. Press it again to clear the override. A remote override takes precedence over the global `[hermes] default_profile`, which falls back to `default`. An explicit `--profile` wins over both. Save `"default"` as the remote override to bypass a global choice.
+You can pair a gateway and save it as `[hermes] default_remote` with `talaria setup`.
+Use `talaria setup --paste` or `--no-browser` when signing in without a local
+browser. Bare `talaria` then attaches to that remote and `talaria doctor` checks
+it. Launching with `--profile fixture` selects that profile on the same gateway.
+Use `--remote <name>` for another gateway, or `--local` or `HERMES_HOME` for
+local Hermes. You cannot combine `--local` and `--remote`.
+
+To save a profile just for `work`, add `default_profile = "fixture"` to the
+existing `[remotes.work]` table in `~/.talaria/remotes.toml`. You can also open
+`/profiles` on that gateway and press `D` (Shift+D) on a served row. Press it
+again to clear the override. An explicit `--profile` wins, followed by the
+remote override, the global `[hermes] default_profile` and finally `default`.
+Save `"default"` as the remote override to bypass a global choice.
+
+The startup badge marks the saved choice. If that profile disappears, open
+the gateway's default profile, then use `/profiles` to select a replacement.
+
+```sh
+talaria --remote work --profile default
+```
+
+Switching with `c` or resuming another profile with `/resume` stays on the same
+gateway. If sign-in or connection fails, the current session stays attached.
 
 Workflows run locally. If you have a `default_remote`, use
 `talaria workflow --local --profile fixture run review.js` or set `HERMES_HOME`.
 Without either, workflow commands exit 2 even with `--profile`. For a local run,
 omitting `--profile` uses the global `[hermes] default_profile` when configured.
-
-The startup badge marks the saved choice. If it disappears from the gateway, use `talaria --remote work --profile default` to reopen the picker and select a replacement. Switching with `c` or resuming another profile with `/resume` stays on the same gateway. If sign-in or connection fails, the current session stays attached.
 
 ## Print and background commands
 
@@ -64,8 +117,9 @@ locally with saved remotes. In a narrow window, the host label gives way to Appr
 
 Select another host and press `c` to switch. For a remote, you can enter an absolute folder path on
 the remote machine or leave it blank to use the gateway's choice. Talaria opens a new session on
-the selected host using its startup profile settings. If connecting fails, your current session
-stays open. On success, the previous session stays on its gateway and can be resumed later.
+the selected host using its startup profile settings. Press Esc to cancel while
+connecting. If you cancel or the connection fails, your current session stays open.
+On success, the previous session stays on its gateway and can be resumed later.
 
 Press `n` to add a remote or `e` to edit its gateway address, optional sign-in provider or startup
 profile override. A gateway address change requires confirmation and retires the previous sign-in.
@@ -100,14 +154,16 @@ folder, interactive Talaria exits 1 and names it. Print and background commands 
 the folder refusal with `not_started` and exit 4. With `--cwd`, interactive `-c` opens the newest session in that
 folder or below it, compared as text; a folder with a `..` part never matches, since only the
 gateway can say where it leads. When the gateway's own lookup misses a session in a subfolder
-of a Git repository, Talaria reads one page of the gateway's session list and opens the newest
-session whose folder matches. Without `--cwd`, `-c` opens the newest session of the profile on
+of a Git repository, Talaria checks one page each of live and stored sessions and opens the
+newest session whose folder matches. Without `--cwd`, `-c` opens the newest session of the profile on
 that gateway. Later sessions started from this one, such as with `/clear`, also leave the
 folder to the gateway when it reported none. `--cwd` needs a remote gateway, either `--remote` or `[hermes] default_remote`; a
 local launch refuses it with exit 2. It cannot be combined with `--worktree` (`-w`),
 `--name` or `--resume`. After a quit, the resume commands name `--remote` unless a
 bare `talaria` reaches the same gateway. The commands include `--local` or
 `--profile default` when a saved choice would send you to another gateway or profile.
+
+## Sign-in and saved credentials
 
 The optional path prefix is preserved. The normalized gateway URL for sign-in can be at most
 4,096 bytes long. Remote names contain lowercase letters, digits and
@@ -163,21 +219,88 @@ credentials. Each reconnect refreshes if needed, mints a new single-use ticket, 
 selected profile. Long-lived tokens are sent only in HTTPS bodies or the Authorization header;
 only the 30-second ticket goes in the WebSocket query.
 
-If the WebSocket upgrade is refused, check the tunnel target, `dashboard.public_url` host
-acceptance, and whether chat is enabled. HTTP 404 means no `/api/ws` at that base; HTTP 502–504
-means the tunnel or gateway is unavailable. A missing session authority means the tunnel must
-point at the gateway's own listener. A profile mismatch means the remote does not serve the
-selected profile. The local fleet and remote workflows are outside this connection mode.
+If the WebSocket upgrade is refused, check the tunnel target, the listener's
+public URL and whether chat is enabled. HTTP 404 means no `/api/ws` at that base.
+HTTP 502–504 means the tunnel or gateway is unavailable. If session authority
+is missing, check the dashboard relay or use the gateway's listener. A profile
+mismatch means the remote does not serve the selected profile.
 
-Recordings use the usual `--record` option. Credentials are redacted before disk. HTTP traffic
-is captured only by the explicit `remote_probe` example, through the remote capture sanitizer.
-The probe requires operator-managed remote infrastructure and a fresh browser sign-in:
+## What works remotely
+
+The [original live checks](explorations/remote-gateway-hermes-1-0.md#what-works-remotely)
+used an earlier Talaria build. The table includes the folder, print and
+background support added since those checks. The attachment and audio rows
+describe client behavior. The study did not test a live image or audio device.
+
+| Feature | What to expect |
+| --- | --- |
+| Interactive `--remote work` with `--profile` | All three Hermes 1.0 listeners opened a session. Choose a served profile. |
+| New session | Talaria omits the local folder. An invalid explicit `--cwd` on the gateway can still be refused. |
+| Continue latest (`-c`) | Interactive only. Searches the profile, narrowed to the remote folder and its descendants when you supply `--cwd`. |
+| Print (`--print`, `-p`) | Text, JSON and streaming JSON work. Use `--resume <id>` for an existing session. |
+| Background (`--bg`) | Starts a new session. Check an unknown result before sending the prompt again. |
+| Worktree (`--worktree`, `-w`) | Local only. A remote launch exits 2. |
+| Worktree name (`--name`) | Local only. A remote launch exits 2. |
+| Fleet view | Unavailable while connected to a remote. |
+| Hyper plan review | Requires a local session. |
+| Gateway voice commands and recording | Unavailable on a remote. |
+| Client audio relay | Off for remote sessions unless you set `remote_audio = true` in `[voice]`. |
+| File attachments | Talaria checks the file locally and sends the path only. The gateway must see the intended file there. |
+| Image attachments | Talaria sends encoded image bytes with `image.attach_bytes`. |
+| `talaria doctor --remote work` | Exited 0 in the live check. Inspects saved sign-in and public status. A prompt can still fail. |
+| Remote doctor with `--restart` | Exits 2. Restart Hermes on the gateway machine. |
+| `talaria fleet --remote` | Exits 2. Fleet requires a local gateway. |
+| `talaria attach --remote` | Exits 2. Use `talaria --remote work`. |
+| `talaria profiles --remote` | Exits 2. Use `/profiles` in a remote session. |
+| `talaria capabilities --remote` | Exits 2. This command has no remote option. |
+| `talaria workflow --remote` | Exits 2. With a saved remote, use `talaria workflow --local`. |
+
+## Verify a release against a live gateway
+
+Use an isolated configuration with a saved remote, a fresh `talaria remote login`
+and a disposable profile. The required `live-remote` operator gate sends a real
+prompt. From a clean checkout, run it against the same gateway you signed in to.
+Use `TALARIA_LIVE_PROFILE=default` if the gateway serves only `default` and you
+have permission to create a test session there. Leaving the profile unset selects
+`fixture`. The test checks the saved gateway binding. Only when the remote has
+no `sign_in` record can the test use the separate probe's sign-in. Use a fresh
+configuration for each gateway so the probe's credentials stay isolated.
 
 ```sh
-cargo run -p hermes-client --example remote_probe -- --remote work
-TALARIA_LIVE_REMOTE=work cargo test -p hermes-client --test live_remote -- --ignored
+TALARIA_LIVE_REMOTE=work TALARIA_LIVE_PROFILE=fixture sh tools/release/rc.sh run --class operator --only live-remote
 ```
 
-The probe writes sanitized `fixtures/remote/probe.json` and creates one empty session in the
-`fixture` profile to verify routing. Neither mock tests nor a skipped live test establish live
-tunnel acceptance.
+To run the underlying test directly, replace `<name>` with the saved remote
+alias before running this command.
+
+```text
+TALARIA_LIVE_REMOTE=<name> TALARIA_LIVE_PROFILE=fixture TALARIA_LIVE_REQUIRE=1 cargo test --locked -p hermes-client --test integration -- --ignored --exact live_remote::live_remote_attach_and_round_trip
+```
+
+Expect `1 passed`, zero failures and zero ignored tests. The test creates a
+session, submits one finite prompt and checks that streamed text ends with the
+expected reply for that session and admission. A broader filter can also select
+a test that waits for token refresh. With an empty or unset remote name, the
+gate command exits 77 and the release runner reports a required skip. A
+`SKIPPED` result or zero passing tests cannot qualify a release.
+
+**Check the folder separately.** The live test omits `cwd`. Start
+`talaria --remote work` without `--cwd` from a directory that exists only on
+your machine. Confirm the session opens in the gateway's chosen folder.
+Then run `talaria --remote work --cwd /srv/project` with a directory that exists
+on the gateway. Confirm that Hermes reports the requested folder. The two
+machines need no matching directories.
+
+### Optional listener probe
+
+Use `--record` for ordinary recordings. Talaria redacts credentials before
+writing to disk. Only the explicit `remote_probe` example records sanitized
+HTTP traffic. It signs in separately, requires a `fixture` profile and creates
+one empty session. It writes `fixtures/remote/probe.json` in the working
+directory, so use a scratch directory to keep release checkouts clean.
+
+```sh
+cargo run --locked --manifest-path /path/to/talaria/Cargo.toml -p hermes-client --example remote_probe -- --remote work
+```
+
+The probe checks routing. Only a completed live round trip verifies a prompt.

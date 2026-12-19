@@ -19,6 +19,21 @@ from `session.usage` describes this turn's output.
 **Generalizable rule.** Measure a turn at its event boundaries and count
 the underlying work before rendering can hide or combine it.
 
+## 2026-12-19 — A separate probe can mask a missing remote sign-in
+
+**Evidence.** The [live test regression](../../crates/hermes-client/tests/integration/live_remote.rs#L104)
+initially selected the configuration root's token store even with a saved
+`sign_in`. The [application](../../crates/talaria-app/src/remote_store.rs#L344)
+checks the gateway address inside the selected sign-in folder.
+
+**Mechanism.** The [listener probe](../../crates/hermes-client/examples/remote_probe.rs#L38)
+signs in separately and writes to the store the test used to select. Running
+the probe first hid the difference. The test now checks the saved binding and
+uses the probe store only when the remote has no sign-in record.
+
+**Generalizable rule.** Verify a release from the sign-in a user starts with,
+before running diagnostics that save their own credentials.
+
 ## 2026-12-19 — Classify workflow requests before expanding pasted text
 
 **Evidence.** In the [application tests](../../crates/talaria-app/tests/integration/hivecode_app.rs#L113),

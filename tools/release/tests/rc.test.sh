@@ -848,6 +848,86 @@ gate_cmd() {
   awk -F '\t' -v id="$1" '$1 == id { print $4 }' "$GATES"
 }
 
+case_gate_live_remote() {
+  begin gate-live-remote-requires-a-completed-round-trip
+  row=$(awk -F '\t' '$1 == "live-remote" { print $2 " " $3 }' "$GATES")
+  if [ "$row" != 'yes operator' ]; then
+    fail "live-remote must be a required operator gate"
+    return
+  fi
+  list_out=$(cd "$ROOT" && sh "$RC" --list) || {
+    fail "rc.sh --list failed"
+    return
+  }
+  if ! printf '%s\n' "$list_out" | awk -F '\t' '$1 == "live-remote" { found = 1 } END { exit !found }'; then
+    fail "rc.sh --list is missing live-remote"
+    return
+  fi
+
+  work=$OUTSIDE/live-remote
+  mkdir "$work"
+  cat > "$work/cargo" <<'EOF'
+#!/bin/sh
+printf 'called\n' >> "$CARGO_CALLS"
+[ "$#" -eq 10 ] &&
+  [ "$*" = 'test --locked -p hermes-client --test integration -- --ignored --exact live_remote::live_remote_attach_and_round_trip' ] || exit 98
+[ "$TALARIA_LIVE_REQUIRE" = 1 ] && [ "$TALARIA_LIVE_REMOTE" = fixture-remote ] &&
+  [ "$TALARIA_LIVE_PROFILE" = release-fixture ] || exit 98
+case $CARGO_RESULT in
+  no-output) exit 0 ;;
+  no-tests) printf 'running 0 tests\n' ;;
+  zero-passed) printf 'test result: ok. 0 passed; 0 failed; 0 ignored; 1 filtered out\n' ;;
+  ignored)
+    printf 'test live_remote::live_remote_attach_and_round_trip ... ignored\n'
+    printf 'test result: ok. 0 passed; 0 failed; 1 ignored; 0 filtered out\n'
+    ;;
+  passed|skipped|nonzero)
+    printf 'test live_remote::live_remote_attach_and_round_trip ... ok\n'
+    printf 'test result: ok. 1 passed; 0 failed; 0 ignored; 42 filtered out; finished in 0.00s\n'
+    if [ "$CARGO_RESULT" = skipped ]; then
+      printf 'LIVE_REMOTE_RESULT: SKIPPED (operator precondition missing)\n' >&2
+    fi
+    if [ "$CARGO_RESULT" = nonzero ]; then
+      exit 101
+    fi
+    ;;
+esac
+EOF
+  chmod +x "$work/cargo"
+  cmd=$(gate_cmd live-remote)
+  for remote in unset empty; do
+    OUT=$(
+      unset TALARIA_LIVE_REMOTE
+      if [ "$remote" = empty ]; then
+        export TALARIA_LIVE_REMOTE=''
+      fi
+      PATH="$work:$PATH" CARGO_CALLS="$work/calls" sh -c "$cmd" 2>&1
+    )
+    EC=$?
+    if [ "$EC" -ne 77 ] || ! have TALARIA_LIVE_REMOTE || [ -e "$work/calls" ]; then
+      fail "live-remote must explain the $remote remote name and exit 77 before running cargo"
+      return
+    fi
+  done
+
+  for result in passed no-output no-tests zero-passed ignored skipped nonzero; do
+    OUT=$(PATH="$work:$PATH" CARGO_CALLS="$work/calls" CARGO_RESULT="$result" \
+      TALARIA_LIVE_REMOTE=fixture-remote TALARIA_LIVE_PROFILE=release-fixture TALARIA_LIVE_REQUIRE=0 \
+      sh -c "$cmd" 2>&1)
+    EC=$?
+    if [ "$result" = passed ]; then
+      if [ "$EC" -ne 0 ]; then
+        fail "live-remote did not accept the completed test with the requested cargo arguments and profile"
+        return
+      fi
+    elif [ "$EC" -eq 0 ] || [ "$EC" -eq 77 ]; then
+      fail "live-remote must fail for cargo result $result"
+      return
+    fi
+  done
+  ok
+}
+
 case_gate_publish() {
   begin gate-no-registry-publish-detects-a-crate-without-publish-false
   cmd=$(gate_cmd no-registry-publish)
@@ -1357,6 +1437,7 @@ case_allowed_usage
 case_gates_shape
 case_gates_smoke
 case_gates_paths
+case_gate_live_remote
 case_gate_publish
 case_gate_flag
 case_gate_trailer
@@ -1366,12 +1447,12 @@ case_screenshot_steps_only
 case_workflow
 case_proof_gates_and_acceptance
 
-if [ "$NRAN" -ne 26 ]; then
+if [ "$NRAN" -ne 27 ]; then
   printf 'RC_TESTS: FAILED (%s failed)\n' "$NFAIL"
   exit 1
 fi
 if [ "$NFAIL" -eq 0 ]; then
-  printf 'RC_TESTS: PASSED (26 cases)\n'
+  printf 'RC_TESTS: PASSED (27 cases)\n'
   exit 0
 fi
 printf 'RC_TESTS: FAILED (%s failed)\n' "$NFAIL"
