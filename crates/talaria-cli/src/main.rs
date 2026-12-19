@@ -104,7 +104,10 @@ fn apply_hermes(hermes: &talaria_app::config::HermesConfig) {
 fn validate_launch(
     cli: &talaria_cli::args::Cli,
     remote: Option<&str>,
-) -> Result<talaria_app::launch::Launch, talaria_app::failure::LaunchFailure> {
+) -> Result<
+    (talaria_app::launch::Launch, Option<serde_json::Value>),
+    talaria_app::failure::LaunchFailure,
+> {
     use talaria_app::failure::LaunchFailure;
     let usage = |what: String, next_step: &str| LaunchFailure {
         what,
@@ -153,7 +156,21 @@ fn validate_launch(
     if remote.is_some() {
         checked.cwd = None;
     }
-    checked.into_launch().map_err(Into::into)
+    let launch = checked.into_launch()?;
+    let schema = cli
+        .json_schema
+        .as_deref()
+        .map(|path| {
+            talaria_app::headless::read_schema(path).map_err(|error| {
+                let file = talaria_app::headless::output::neutralise_line(&path.to_string_lossy());
+                usage(
+                    format!("--json-schema {file}: {error}."),
+                    "Pass a readable file containing a valid JSON Schema.",
+                )
+            })
+        })
+        .transpose()?;
+    Ok((launch, schema))
 }
 
 fn dispatch(
@@ -241,7 +258,7 @@ fn dispatch(
                 .remote
                 .as_deref()
                 .or_else(|| hermes.default_remote.as_deref().filter(|_| !explicit_local));
-            let validated_launch = match validate_launch(&cli, remote) {
+            let (validated_launch, schema) = match validate_launch(&cli, remote) {
                 Ok(launch) => launch,
                 Err(failure) => {
                     eprint!("{}", failure.render());
@@ -330,7 +347,7 @@ fn dispatch(
                 let code = if cli.bg {
                     talaria_cli::bg::run_bg(&cli, started)
                 } else {
-                    talaria_cli::print::run_print(&cli, started)
+                    talaria_cli::print::run_print(&cli, started, schema)
                 };
                 if code == 4
                     && implicit_profile

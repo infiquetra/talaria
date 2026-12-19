@@ -89,6 +89,8 @@ fn options() -> PrintOptions {
         prompt_arg: None,
         format: OutputFormat::StreamJson,
         timeout: None,
+        json_schema: None,
+        no_correction: false,
     }
 }
 
@@ -322,6 +324,8 @@ fn result_record_equals_json_mode() {
             .expect("json result")
     });
     let mut streamed = lines(&stream, "result").pop().expect("result");
+    assert_eq!(streamed.get("structured"), Some(&Value::Null));
+    assert_eq!(streamed["schema_errors"], json!([]));
     streamed["duration_ms"] = json!(0);
     json_result["duration_ms"] = json!(0);
     assert_eq!(streamed, json_result);

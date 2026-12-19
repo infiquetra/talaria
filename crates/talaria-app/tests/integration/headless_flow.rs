@@ -5,13 +5,15 @@ use crate::mock_gateway;
 use std::time::{Duration, Instant};
 
 use mock_gateway::{HeadlessScenario, StandaloneGateway};
-use serde_json::json;
+use serde_json::{Value, json};
+use talaria_app::headless::output::{HeadlessResult, render_json, render_text_stdout};
 use talaria_app::headless::run::{
     CallReply, HeadlessEffect, HeadlessInput, HeadlessRun, StopCause, SubmitReply,
 };
 use talaria_app::headless::service::{HeadlessTimings, run_headless};
 use talaria_app::headless::{OutputFormat, PrintOptions};
 use talaria_app::launch::{Launch, RemoteTarget, StartMode};
+use talaria_workflow::hermes::{brief, correction_message, validate_output};
 
 async fn open_remote(
     launch: &Launch,
@@ -124,6 +126,8 @@ fn options() -> PrintOptions {
         prompt_arg: Some("hello".to_string()),
         format: OutputFormat::Text,
         timeout: None,
+        json_schema: None,
+        no_correction: false,
     }
 }
 
@@ -203,6 +207,189 @@ async fn new_session_one_turn_completed() {
     let done = run_once(HeadlessScenario::Complete, StartMode::New).await;
     assert_eq!(done.exit_code, 0);
     assert_eq!(done.text, "5555");
+}
+
+fn answer_schema() -> Value {
+    json!({"type": "object", "required": ["answer"], "properties": {"answer": {"type": "integer"}}})
+}
+
+fn run_schema(options: PrintOptions, replies: &[&str], stop: Option<StopCause>) -> HeadlessResult {
+    let home = tempfile::tempdir().unwrap();
+    let gateway = StandaloneGateway::start(home.path());
+    gateway.configure_headless(HeadlessScenario::StreamManual);
+    for (index, text) in replies.iter().enumerate() {
+        let admission = format!("adm-{}", index + 1);
+        let mut frames = mock_gateway::headless_events();
+        let mut complete = frames.pop().unwrap();
+        let mut start = frames.remove(0);
+        start["params"]["admission_id"] = json!(admission);
+        complete["params"]["admission_id"] = json!(admission);
+        let payload = &mut complete["params"]["payload"];
+        payload["admission_id"] = json!(admission);
+        payload["text"] = json!(text);
+        payload["content"] = json!(text);
+        gateway.queue_replay_after("prompt.submit", vec![start, complete]);
+    }
+    if stop.is_some() {
+        gateway.hold("prompt.receipt");
+    }
+    let result = gateway.block_on(async {
+        let (tx, stops) = tokio::sync::mpsc::channel(1);
+        let launch = launch();
+        let run = run_headless(
+            &launch,
+            &options,
+            "hello".into(),
+            gateway.home(),
+            Instant::now(),
+            stops,
+            HeadlessTimings::scaled_for_tests(),
+        );
+        let driver = async {
+            if let Some(cause) = stop {
+                // Stop after the invalid answer arrives but before its receipt settles.
+                gateway.wait_for_request("prompt.receipt", 0).await;
+                tx.send(cause).await.unwrap();
+                gateway.release("prompt.receipt");
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(run, driver).0
+        })
+        .await
+        .expect("the schema run finished")
+    });
+    let submits = gateway.requests("prompt.submit");
+    assert_eq!(submits.len(), replies.len());
+    assert_eq!(gateway.requests("session.create").len(), 1);
+    let detaches = gateway.requests("session.detach");
+    assert_eq!(detaches.len(), 1);
+    assert!(submits.last().unwrap().index < detaches[0].index);
+    assert!(gateway.violations().is_empty());
+    assert_eq!(
+        submits[0].params["text"],
+        brief("hello", Some(&answer_schema()))
+    );
+    if let [first, correction] = submits.as_slice() {
+        let errors = validate_output(replies[0], &answer_schema()).unwrap_err();
+        assert_eq!(correction.params["text"], correction_message(&errors));
+        assert_eq!(first.params["session_id"], correction.params["session_id"]);
+        assert_ne!(
+            first.params["submission_id"],
+            correction.params["submission_id"]
+        );
+    }
+    result
+}
+
+fn schema_options() -> PrintOptions {
+    PrintOptions {
+        json_schema: Some(answer_schema()),
+        format: OutputFormat::Json,
+        ..options()
+    }
+}
+
+#[test]
+fn schema_valid_first_reply_prints_compact_json_in_text_mode() {
+    let mut options = schema_options();
+    options.format = OutputFormat::Text;
+    let result = run_schema(options, &["```json\n{\n  \"answer\": 42\n}\n```"], None);
+    assert_eq!(result.exit_code, 0);
+    assert_eq!(result.structured, Some(json!({"answer": 42})));
+    assert!(result.schema_errors.is_empty());
+    assert_eq!(render_text_stdout(&result, false), b"{\"answer\":42}\n");
+}
+
+#[test]
+fn schema_correction_returns_the_second_answer_on_the_same_session() {
+    let result = run_schema(schema_options(), &["{}", r#"{"answer":42}"#], None);
+    assert_eq!(result.exit_code, 0);
+    let line: Value = serde_json::from_str(&render_json(&result)).unwrap();
+    assert_eq!(line["version"], 1);
+    assert_eq!(line["status"], "completed");
+    assert_eq!(line["admission_id"], "adm-2");
+    assert_eq!(line["structured"], json!({"answer": 42}));
+    assert_eq!(line["schema_errors"], json!([]));
+}
+
+#[test]
+fn schema_failure_reports_only_the_final_errors_and_respects_no_correction() {
+    let invalid = r#"{"answer":"wrong"}"#;
+    for replies in [&["not JSON", invalid][..], &[invalid][..]] {
+        let mut options = schema_options();
+        options.no_correction = replies.len() == 1;
+        let result = run_schema(options, replies, None);
+        assert_eq!(result.exit_code, 1);
+        let line: Value = serde_json::from_str(&render_json(&result)).unwrap();
+        assert_eq!(line["status"], "failed");
+        assert_eq!(line.get("structured"), Some(&Value::Null));
+        let errors = validate_output(invalid, &answer_schema()).unwrap_err();
+        assert_eq!(line["schema_errors"], json!(errors));
+        assert!(render_text_stdout(&result, false).is_empty());
+    }
+}
+
+#[test]
+fn schema_stop_during_first_receipt_prevents_correction() {
+    for (cause, code) in [
+        (StopCause::Signal(2), 130),
+        (StopCause::Signal(15), 143),
+        (StopCause::Timeout, 124),
+    ] {
+        let result = run_schema(schema_options(), &["{}"], Some(cause));
+        assert_eq!(result.exit_code, code);
+        assert!(result.structured.is_none());
+    }
+}
+
+#[test]
+fn schema_expired_deadline_prevents_correction_even_if_timer_delivery_lags() {
+    let mut options = schema_options();
+    options.timeout = Some(Duration::ZERO);
+    let result = run_schema(options, &["{}"], None);
+    assert_eq!(result.exit_code, 124);
+    assert!(result.structured.is_none());
+}
+
+#[test]
+fn schema_refused_remote_correction_does_not_claim_that_nothing_ran() {
+    let home = tempfile::tempdir().unwrap();
+    let gateway = StandaloneGateway::start(home.path());
+    gateway.configure_headless(HeadlessScenario::Complete);
+    gateway.queue_behavior("prompt.submit", mock_gateway::Behavior::Normal);
+    gateway.queue_behavior(
+        "prompt.submit",
+        mock_gateway::Behavior::Refuse("busy".into()),
+    );
+    let launch = launch();
+    let result = gateway.block_on(async {
+        let (_tx, stops) = tokio::sync::mpsc::channel(1);
+        talaria_app::headless::service::run_headless_with(
+            &launch,
+            &schema_options(),
+            "hello".into(),
+            async |_| open_remote(&launch, gateway.home(), None).await,
+            Instant::now(),
+            stops,
+            HeadlessTimings::scaled_for_tests(),
+        )
+        .await
+    });
+    assert_eq!(gateway.requests("prompt.submit").len(), 2);
+    assert_eq!(gateway.requests("session.detach").len(), 1);
+    assert_eq!(result.exit_code, 1);
+    assert_eq!(result.admission_id.as_deref(), Some("adm-1"));
+    assert_eq!(
+        result.schema_errors,
+        validate_output("5555", &answer_schema()).unwrap_err()
+    );
+    assert!(
+        result
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("correction"))
+    );
 }
 
 #[test]

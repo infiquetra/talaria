@@ -34,6 +34,19 @@ uses the regular prompt path to expand pastes and attach the plan details.
 
 **Generalizable rule.** Decide whether to run a command from the visible input before expanding its arguments.
 
+## 2026-12-19 — A refused correction still leaves one completed turn
+
+**Evidence.** The [remote print test](../../crates/talaria-app/tests/integration/headless_flow.rs#L356)
+has Hermes complete the original prompt and refuse its correction. The
+[print service](../../crates/talaria-app/src/headless/service.rs#L453) keeps the
+first answer and its validation errors and returns exit 1.
+
+**Mechanism.** The refusal belongs to the second submission. Reporting exit 4
+for the command would tell scripts that nothing ran and a retry was safe.
+
+**Generalizable rule.** Decide whether a retry is safe from every submission
+in the command.
+
 ## 2026-12-19 — Remote background launches still need a cancellation check
 
 **Evidence.** The [remote launch test](../../crates/talaria-app/tests/integration/headless_flow.rs#L31)

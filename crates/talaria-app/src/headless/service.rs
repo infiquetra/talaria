@@ -1,4 +1,4 @@
-//! Running one headless turn against the gateway.
+//! Running finite headless turns against the gateway.
 
 use std::collections::{HashMap, VecDeque};
 use std::path::Path;
@@ -10,13 +10,14 @@ use hermes_client::rpc::{CallError, CallOptions};
 use hermes_client::{Client, Inbound, Responder};
 use hermes_contract::schemas::CanonicalSnapshot;
 use serde_json::Value;
+use talaria_workflow::hermes::{brief, correction_message, validate_output};
 use tokio::sync::mpsc::Receiver;
 use tokio::task::JoinSet;
 
 use crate::connection::{ConnectionService, OpenConnection};
 use crate::failure::{self, LaunchFailure};
 use crate::headless::PrintOptions;
-use crate::headless::output::HeadlessResult;
+use crate::headless::output::{ErrorText, HeadlessResult, RunStatus};
 use crate::headless::run::{
     CallReply, HeadlessEffect, HeadlessInput, HeadlessRun, OpenPrompt, StopCause,
     failed_before_open, stopped_before_submit,
@@ -66,7 +67,7 @@ impl HeadlessTimings {
     }
 }
 
-/// Open the session, run one finite turn, detach, and report what happened.
+/// Run the prompt and any schema correction before detaching the session.
 pub async fn run_headless(
     launch: &Launch,
     options: &PrintOptions,
@@ -91,19 +92,29 @@ pub async fn run_headless(
 /// Open through the caller's gateway while keeping recording and cancellation in the engine.
 pub async fn run_headless_with(
     launch: &Launch,
-    _options: &PrintOptions,
+    options: &PrintOptions,
     text: String,
     connect: impl AsyncFnOnce(Option<hermes_client::Recorder>) -> Result<OpenConnection, LaunchFailure>,
     started: Instant,
     mut stops: Receiver<StopCause>,
     timings: HeadlessTimings,
 ) -> HeadlessResult {
+    let text = match &options.json_schema {
+        Some(schema) => brief(&text, Some(schema)),
+        None => text,
+    };
     let (mut engine, stops_open) =
         match open_engine(launch, Some(text), connect, &mut stops, timings).await {
             Ok(opened) => opened,
             Err(result) => return timed(*result, started),
         };
-    let result = engine.drive(&mut stops, stops_open).await;
+    let mut result = engine.drive(&mut stops, stops_open, options, started).await;
+    if options.format == crate::headless::OutputFormat::Text
+        && options.json_schema.is_some()
+        && result.structured.is_none()
+    {
+        result.text.clear();
+    }
     engine.close().await;
     timed(result, started)
 }
@@ -417,13 +428,44 @@ impl Engine {
         &mut self,
         stops: &mut Receiver<StopCause>,
         mut stops_open: bool,
+        options: &PrintOptions,
+        started: Instant,
     ) -> HeadlessResult {
+        let mut can_detach = false;
+        let mut rejected: Option<HeadlessResult> = None;
         loop {
             while let Some(effect) = self.effects.pop_front() {
-                if let HeadlessEffect::ExitNow(result) = effect {
-                    return result;
+                match effect {
+                    HeadlessEffect::ExitNow(result) => return result,
+                    // A finite turn requests detach immediately before Finish.
+                    // Keep the session open until we know the answer is final.
+                    HeadlessEffect::Detach => can_detach = true,
+                    HeadlessEffect::Finish(mut result) => {
+                        if let Some(prompt) = self
+                            .check_answer(&mut result, options, started, stops, can_detach)
+                            .await
+                        {
+                            rejected = Some(result);
+                            can_detach = false;
+                            self.start_correction(prompt);
+                            continue;
+                        }
+                        // Exit 4 promises that nothing ran. The first turn did run.
+                        if result.status == RunStatus::NotStarted
+                            && let Some(mut first) = rejected.take()
+                        {
+                            first
+                                .warnings
+                                .push("Hermes did not start the correction turn.".into());
+                            result = first;
+                        }
+                        if can_detach {
+                            self.execute(HeadlessEffect::Detach);
+                        }
+                        self.final_result = Some(result);
+                    }
+                    other => self.execute(other),
                 }
-                self.execute(effect);
             }
             if !self.detaching
                 && let Some(result) = self.final_result.take()
@@ -454,6 +496,81 @@ impl Engine {
                 },
             }
         }
+    }
+
+    async fn check_answer(
+        &mut self,
+        result: &mut HeadlessResult,
+        options: &PrintOptions,
+        started: Instant,
+        stops: &mut Receiver<StopCause>,
+        can_detach: bool,
+    ) -> Option<String> {
+        let schema = options.json_schema.as_ref()?;
+        if result.status != RunStatus::Completed {
+            return None;
+        }
+        let schema = schema.clone();
+        let text = result.text.clone();
+        let validation = tokio::task::spawn_blocking(move || validate_output(&text, &schema));
+        let checked = tokio::select! {
+            biased;
+            Some(cause) = stops.recv() => {
+                *result = self.machine.stopped_after_answer(cause);
+                return None;
+            }
+            checked = validation => checked,
+        };
+        match checked {
+            Ok(Ok(value)) => {
+                result.structured = Some(value);
+                return None;
+            }
+            Ok(Err(errors)) => result.schema_errors = errors,
+            Err(_) => {
+                result.status = RunStatus::Failed;
+                result.exit_code = 1;
+                result.error = Some(ErrorText {
+                    what: "Talaria could not check the answer against the schema.".into(),
+                    next_step: "Check the session before sending the prompt again.".into(),
+                });
+                return None;
+            }
+        }
+        result.status = RunStatus::Failed;
+        result.exit_code = 1;
+        result.error = Some(ErrorText {
+            what: "the answer did not match --json-schema.".into(),
+            next_step: "Check the schema and the answer in this session.".into(),
+        });
+        if options.no_correction || self.turn != 1 || !can_detach {
+            return None;
+        }
+        let prompt = correction_message(&result.schema_errors);
+        // A stop can arrive while reading the receipt or validating the answer.
+        // Check the original deadline too, even if its timer has not run yet.
+        let pending = stops.try_recv().ok().or_else(|| {
+            options
+                .timeout
+                .filter(|limit| started.elapsed() >= *limit)
+                .map(|_| StopCause::Timeout)
+        });
+        if let Some(cause) = self.machine.stop_cause().or(pending) {
+            *result = self.machine.stopped_after_answer(cause);
+            return None;
+        }
+        Some(prompt)
+    }
+
+    fn start_correction(&mut self, prompt: String) {
+        // Keep the link and session, but never apply a late call reply to a new admission.
+        self.jobs = JoinSet::new();
+        self.settle = None;
+        self.turn += 1;
+        let remote_name = self.machine.remote_name.take();
+        self.machine = HeadlessRun::new(prompt);
+        self.machine.remote_name = remote_name;
+        self.feed(self.live_opened.clone());
     }
 
     pub(crate) fn execute(&mut self, effect: HeadlessEffect) {
