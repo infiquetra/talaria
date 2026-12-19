@@ -235,6 +235,23 @@ keeping each credential's limits separate.
 **Generalizable rule.** Establish which account a session uses before
 attaching balances or interpreting percentages.
 
+### 2026-12-19 — Quota reset times can span a clock change
+
+**Evidence.** The [usage tests](../../crates/talaria-core/tests/integration/context_usage.rs)
+cover two resets one hour apart that display as 01:30 and 03:30 when the
+offset changes. In an unoptimized build, processing 80,000 mixed lines took
+3.035 seconds before the change and 2.92 milliseconds with the line limit
+and hash indexes on the same machine.
+
+**Mechanism.** Scanning all prior rows for each incoming line made the
+work grow quadratically. The report now indexes the ordered rows and reads
+at most 1,024 lines per list. The [context service](../../crates/talaria-app/src/context.rs)
+resolves the first 64 distinct resets on a blocking worker because each
+lookup can start a system process. Only the displayed timestamp needs the local offset.
+The countdown uses elapsed seconds and gateway prose stays intact.
+
+**Generalizable rule.** Bound work per reply and resolve local time at the instant being displayed.
+
 ## 2026-12-16 — Two gateways can assign the same session identifier
 
 **Evidence.** The [host switch test](../../crates/talaria-app/src/app.rs)
