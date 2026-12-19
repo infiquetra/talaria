@@ -2,6 +2,20 @@
 
 > Empirical findings, mechanisms, fixes, validations, and generalizable rules. Keep newest entries first.
 
+## 2026-12-19 — An expected disconnect can hide a later flight error
+
+**Evidence.** The [interactive session test](../../crates/talaria-cli/tests/integration/long_session.rs#L23)
+injects an error notice after two successful reconnects. The flight summary
+identifies the first disconnect. The event stream also contains the notice.
+
+**Mechanism.** The summary reports only the first error. The test checks
+every recorded error and matches each deliberate drop to the preceding
+foreground submission and socket. It supplies successful startup replies
+for settings the mock normally refuses, so those errors need no exemption.
+
+**Generalizable rule.** Match each injected fault to its own evidence and check
+the remaining events for unrelated failures.
+
 ## 2026-12-19 — Bind terminal presence to the foreground link and its socket
 
 **Evidence.** The [socket replacement test](../../crates/hermes-client/tests/integration/connect.rs#L28)
@@ -39,6 +53,20 @@ the delay before the identity reply. The next read then reached its timeout.
 The mock now takes both requests before delaying their replies.
 
 **Generalizable rule.** Check what a test double reads while simulating latency.
+
+## 2026-12-19 — A workflow name alone cannot identify an approved review
+
+**Evidence.** The [detached review test](../../crates/talaria-cli/tests/integration/second_opinion.rs)
+installs an edited `review-branch.js` and checks the script and private staffing
+file that reach the child process.
+
+**Mechanism.** Normal named runs prefer the installed copy. A detached runner
+also reads its staffing file again. The second opinion preview describes the
+embedded script, so the runner takes that source directly and checks the
+saved script and staffing against the approved run before admitting agents.
+
+**Generalizable rule.** Bind approval to the inputs the child will use and
+check them again when it starts.
 
 ## 2026-12-19 — Count a print turn once across live updates and its receipt
 

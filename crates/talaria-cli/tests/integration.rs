@@ -80,6 +80,8 @@ mod live_session_picker;
 mod live_side;
 #[path = "integration/live_stream.rs"]
 mod live_stream;
+#[path = "integration/long_session.rs"]
+mod long_session;
 #[path = "integration/mcp_wiring.rs"]
 mod mcp_wiring;
 #[path = "integration/print_args.rs"]
@@ -92,6 +94,8 @@ mod profiles_cmd;
 mod remote_cli;
 #[path = "integration/reply_scrollback.rs"]
 mod reply_scrollback;
+#[path = "integration/second_opinion.rs"]
+mod second_opinion;
 #[path = "integration/stream_args.rs"]
 mod stream_args;
 #[path = "integration/stream_process.rs"]

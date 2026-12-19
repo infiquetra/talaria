@@ -4,7 +4,107 @@ mod keys;
 mod model;
 pub mod text;
 pub use model::*;
+use std::collections::HashMap;
 use std::time::Instant;
+
+/// One proposed assignment in the branch review confirmation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpinionReviewer {
+    pub lens: &'static str,
+    pub provider: String,
+    pub model: String,
+}
+
+// Show the exact route without whitespace, control characters or invisible formatting.
+fn opinion_id(id: &str) -> bool {
+    !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_graphic())
+}
+
+fn opinion_provider(slug: &str) -> bool {
+    opinion_id(slug)
+        && !["auto", "main", "unknown"]
+            .iter()
+            .any(|name| slug.eq_ignore_ascii_case(name))
+}
+
+/// Select explicitly authenticated alternatives in catalogue order, reusing a
+/// provider only after each eligible provider has one assignment.
+pub fn second_opinion_reviewers(
+    options: &hermes_contract::schemas::ModelOptionsResult,
+) -> Result<[OpinionReviewer; 3], &'static str> {
+    const UNKNOWN: &str = "/second-opinion could not verify the active provider.";
+    const LENSES: [&str; 3] = ["correctness", "security", "simplicity"];
+    if !opinion_provider(&options.provider) {
+        return Err(UNKNOWN);
+    }
+
+    // Index the entire reply before selecting. A later row can contradict an
+    // earlier row's authentication or identify its slug as another route's alias.
+    let mut routes = HashMap::new();
+    for row in &options.providers {
+        for name in std::iter::once(&row.slug).chain(row.aliases.iter().flatten()) {
+            routes
+                .entry(name.trim().to_ascii_lowercase())
+                .and_modify(|route| {
+                    if *route != Some(row) {
+                        *route = None;
+                    }
+                })
+                .or_insert(Some(row));
+        }
+    }
+    let active = match routes.get(&options.provider.to_ascii_lowercase()).copied() {
+        Some(None) => return Err(UNKNOWN),
+        Some(Some(row)) => &row.slug,
+        None => &options.provider,
+    };
+    if !opinion_provider(active)
+        || options.providers.iter().any(|row| {
+            row.is_current
+                .is_some_and(|current| current != row.slug.eq_ignore_ascii_case(active))
+        })
+    {
+        return Err(UNKNOWN);
+    }
+
+    let mut alternatives = Vec::new();
+    for row in &options.providers {
+        if !opinion_provider(&row.slug)
+            || row.slug.eq_ignore_ascii_case(active)
+            || row.authenticated != Some(true)
+            || routes
+                .remove(&row.slug.to_ascii_lowercase())
+                .flatten()
+                .is_none()
+        {
+            continue;
+        }
+        let unavailable = row.unavailable_models.as_deref().unwrap_or_default();
+        if let Some(model) = row
+            .models
+            .iter()
+            .find(|id| id.len() <= 256 && opinion_id(id) && !unavailable.contains(id))
+        {
+            alternatives.push((&row.slug, model));
+            if alternatives.len() == LENSES.len() {
+                break;
+            }
+        }
+    }
+    if alternatives.is_empty() {
+        return Err(
+            "/second-opinion found no other authenticated provider with an available model.",
+        );
+    }
+    Ok(std::array::from_fn(|index| {
+        let (provider, model) = alternatives[index % alternatives.len()];
+        OpinionReviewer {
+            lens: LENSES[index],
+            provider: provider.clone(),
+            model: model.clone(),
+        }
+    }))
+}
 
 pub fn parse_providers_args(args: &str) -> Result<OpenTarget, &'static str> {
     match args.trim().to_ascii_lowercase().as_str() {
@@ -1409,7 +1509,90 @@ pub fn next_deadline(state: &ProvidersState) -> Option<Instant> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
     use std::time::Duration;
+
+    fn opinion_options(rows: serde_json::Value) -> hermes_contract::schemas::ModelOptionsResult {
+        serde_json::from_value(json!({"provider":"home", "providers":rows})).unwrap()
+    }
+
+    #[test]
+    fn second_opinion_requires_an_unambiguous_active_provider() {
+        let mut options = opinion_options(json!([
+            {"name":"Home","slug":"home","is_current":true},
+            {"name":"Other","slug":"other","authenticated":true,"models":["a"]}
+        ]));
+        for active in ["", " ", "auto", "unknown", "other"] {
+            options.provider = active.into();
+            let error = second_opinion_reviewers(&options).unwrap_err();
+            assert!(error.contains("active provider"));
+        }
+        options.provider = "home".into();
+        options.providers[0].is_current = Some(false);
+        assert!(second_opinion_reviewers(&options).is_err());
+        options.providers[0].is_current = Some(true);
+        options.providers[1].is_current = Some(true);
+        assert!(second_opinion_reviewers(&options).is_err());
+    }
+
+    #[test]
+    fn second_opinion_excludes_active_aliases_and_refuses_ambiguous_ones() {
+        let mut options = opinion_options(json!([
+            {"name":"Current","slug":"primary","aliases":["HOME"],"is_current":true,"authenticated":true,"models":["active"]},
+            {"name":"Other","slug":"other","authenticated":true,"models":["second"]}
+        ]));
+        let reviewers = second_opinion_reviewers(&options).unwrap();
+        assert!(reviewers.iter().all(|r| r.provider == "other"));
+        options.providers[1].aliases = Some(vec!["home".into()]);
+        assert!(second_opinion_reviewers(&options).is_err());
+    }
+
+    #[test]
+    fn second_opinion_requires_explicit_authentication_and_an_available_model_elsewhere() {
+        let options = opinion_options(json!([
+            {"name":"Home","slug":"HOME","authenticated":true,"models":["active"]},
+            {"name":"Missing","slug":"missing","models":["a"]},
+            {"name":"Off","slug":"off","authenticated":false,"models":["b"]},
+            {"name":"Automatic","slug":"auto","authenticated":true,"models":["b"]},
+            {"name":"Missing ID","slug":"","authenticated":true,"models":["b"]},
+            {"name":"Empty","slug":"empty","authenticated":true},
+            {"name":"Down","slug":"down","authenticated":true,"models":["c"],"unavailable_models":["c"]},
+            {"name":"Unsafe","slug":"bad\nname","authenticated":true,"models":["d"]},
+            {"name":"Unsafe","slug":"bad","authenticated":true,"models":["", " ", "a\u{202e}b", "x".repeat(257)]},
+            {"name":"Conflict","slug":"dup","authenticated":true,"models":["e"]},
+            {"name":"Conflict","slug":"dup","authenticated":false,"models":["e"]}
+        ]));
+        let error = second_opinion_reviewers(&options).unwrap_err();
+        assert!(error.contains("other authenticated provider"));
+        assert_eq!(error.lines().count(), 1);
+    }
+
+    #[test]
+    fn second_opinion_spreads_lenses_across_distinct_providers_before_reuse() {
+        let mut options = opinion_options(json!([
+            {"name":"Home","slug":"home","authenticated":true,"models":["active"]},
+            {"name":"One","slug":"one","authenticated":true,"models":["off","org/model:free"],"unavailable_models":["off"]},
+            {"name":"One","slug":"one","authenticated":true,"models":["off","org/model:free"],"unavailable_models":["off"]},
+            {"name":"Two","slug":"two","authenticated":true,"models":["second"]},
+            {"name":"Three","slug":"three","authenticated":true,"models":["third"]}
+        ]));
+        let reviewers = second_opinion_reviewers(&options).unwrap();
+        assert_eq!(
+            reviewers.each_ref().map(|r| r.lens),
+            ["correctness", "security", "simplicity"]
+        );
+        assert_eq!(reviewers.map(|r| r.provider), ["one", "two", "three"]);
+        options.providers.pop();
+        let reviewers = second_opinion_reviewers(&options).unwrap();
+        assert_eq!(reviewers.map(|r| r.provider), ["one", "two", "one"]);
+        options.providers.pop();
+        let reviewers = second_opinion_reviewers(&options).unwrap();
+        assert!(
+            reviewers
+                .iter()
+                .all(|r| r.provider == "one" && r.model == "org/model:free")
+        );
+    }
 
     fn key_state(now: Instant) -> ProvidersState {
         let mut state = ProvidersState::new();

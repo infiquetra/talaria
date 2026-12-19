@@ -1805,6 +1805,57 @@ fn result_command(args: ResultArgs) -> u8 {
         failed => failed,
     }
 }
+/// Start the local detached review whose full revisions, routes and budget were confirmed.
+/// Return the run folder so the session can watch its result without owning the runner.
+pub async fn launch_second_opinion(
+    cwd: PathBuf,
+    profile: String,
+    base: String,
+    head: String,
+    table: talaria_workflow::staffing::StaffingTable,
+    budget_tokens: u64,
+) -> Result<PathBuf, String> {
+    // Preparation uses a thread-local event callback and synchronous run-directory I/O.
+    // Keep both off the terminal's event loop.
+    tokio::task::spawn_blocking(move || {
+        let req = RunRequest {
+            script: "review-branch.js".into(),
+            approved_plan: None,
+            args: json!({"base": base, "head": head}),
+            profile,
+            session_model: None,
+            staffing: None,
+            cwd,
+            budget_tokens: Some(budget_tokens),
+            budget_usd: None,
+            on_unknown: OnUnknown::Fail,
+            runs_dir: absolute(runner::runs_dir(None)).map_err(|e| e.to_string())?,
+            workflows_dir: runner::workflows_dir(None),
+            talaria_version: env!("CARGO_PKG_VERSION").into(),
+            build: build_stamp(),
+            json: false,
+            record: None,
+            settle_bound: Duration::from_secs(30),
+            receipt_poll: Duration::from_millis(250),
+        };
+        let executable = std::env::current_exe().map_err(|e| e.to_string())?;
+        let prepared = tokio::runtime::Handle::current()
+            .block_on(execute::prepare_second_opinion(
+                &req,
+                table,
+                None,
+                &mut |_| {},
+            ))
+            .map_err(|exit| exit.problems.join(" · "))?;
+        let run = prepared.dir.path().to_owned();
+        execute::spawn_detached(prepared, &executable, &[])
+            .map_err(|e| format!("could not start /second-opinion: {e}"))?;
+        Ok(run)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 async fn run_command(args: RunArgs, local: bool) -> u8 {
     let mut renderer = Renderer::new(args.json && !args.foreground_child);
     if let Some(dir) = args.run_dir {

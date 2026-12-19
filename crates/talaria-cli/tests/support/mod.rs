@@ -8,7 +8,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, Once};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, Once};
 use std::time::{Duration, Instant};
 
 use portable_pty::{Child, CommandBuilder, MasterPty, PtySize, SlavePty, native_pty_system};
@@ -384,10 +384,12 @@ impl Launch {
         let mut reader = pair.master.try_clone_reader().expect("reader");
         let writer = Arc::new(Mutex::new(pair.master.take_writer().expect("writer")));
         let parser = Arc::new(Mutex::new(vt100::Parser::new(self.rows, self.cols, 200)));
+        let changed = Arc::new(Condvar::new());
         let raw = Arc::new(Mutex::new(Vec::new()));
         let first_screen = Arc::new(Mutex::new(None));
         {
             let parser = Arc::clone(&parser);
+            let changed = Arc::clone(&changed);
             let raw = Arc::clone(&raw);
             let first_screen = Arc::clone(&first_screen);
             let writer = Arc::clone(&writer);
@@ -404,6 +406,7 @@ impl Launch {
                     lock(&raw).extend_from_slice(&chunk[..count]);
                     let mut parser = lock(&parser);
                     parser.process(&chunk[..count]);
+                    changed.notify_all();
                     if answer_queries && !answered {
                         let seen = lock(&raw);
                         if seen
@@ -433,6 +436,7 @@ impl Launch {
             _slave: pair.slave,
             writer,
             parser,
+            changed,
             raw,
             first_screen,
             spawned,
@@ -447,6 +451,7 @@ pub struct Terminal {
     _slave: Box<dyn SlavePty + Send>,
     writer: Arc<Mutex<Box<dyn Write + Send>>>,
     parser: Arc<Mutex<vt100::Parser>>,
+    changed: Arc<Condvar>,
     raw: Arc<Mutex<Vec<u8>>>,
     first_screen: Arc<Mutex<Option<Instant>>>,
     spawned: Instant,
@@ -474,6 +479,17 @@ impl Terminal {
     /// The screen as text, lines trimmed on the right.
     pub fn screen_text(&self) -> String {
         lock(&self.parser).screen().contents()
+    }
+
+    /// Check the current screen and wake on output from the continuous PTY reader.
+    pub fn wait_screen(&self, limit: Duration, ready: impl Fn(&str) -> bool) -> bool {
+        let (_parser, result) = self
+            .changed
+            .wait_timeout_while(lock(&self.parser), limit, |p| {
+                !ready(&p.screen().contents())
+            })
+            .expect("screen reader");
+        !result.timed_out()
     }
 
     pub fn screen(&self) -> vt100::Screen {

@@ -1,6 +1,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
+    io::{self, Read, Write},
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
@@ -227,12 +228,13 @@ struct Preflight {
     snapshot: Value,
 }
 fn staffing(path: Option<&Path>, output: &mut Output<'_>) -> Result<StaffingTable, i32> {
-    let path = path.map(Path::to_owned).unwrap_or_else(|| {
-        StaffingTable::default_path(
+    match path {
+        Some(path) => StaffingTable::load_override(path),
+        None => StaffingTable::load(&StaffingTable::default_path(
             &crate::staffing::talaria_home().unwrap_or_else(runs::configuration_dir),
-        )
-    });
-    StaffingTable::load(&path).map_err(|e| {
+        )),
+    }
+    .map_err(|e| {
         output.diagnostic(e.to_string());
         2
     })
@@ -399,6 +401,13 @@ fn stored_script(
         return Err(2);
     }
     let result = read_script(&path, output)?;
+    if is_second_opinion(dir)
+        && (crate::builtins::get("review-branch").is_none_or(|b| b.source != result.0)
+            || crate::journal::sha(result.0.as_bytes()) != hash)
+    {
+        output.diagnostic("the stored /second-opinion script changed after approval");
+        return Err(2);
+    }
     if dir.manifest().approval_policy["hivecode_plan"] == true
         && crate::hivecode_plan::revision(result.0.as_bytes())
             != dir.manifest().workflow.script_sha256
@@ -409,14 +418,94 @@ fn stored_script(
     Ok(result)
 }
 
+fn is_second_opinion(dir: &RunDir) -> bool {
+    dir.manifest()
+        .approval_policy
+        .get("second_opinion")
+        .is_some()
+}
+
+/// The script and every tier are fixed at confirmation. Never consult editable installations.
+fn review_input(req: &RunRequest, table: &StaffingTable) -> Result<(&'static str, String), String> {
+    let builtin = crate::builtins::get("review-branch").ok_or("missing embedded review-branch")?;
+    let commit = |key: &str| {
+        req.args[key].as_str().is_some_and(|id| {
+            matches!(id.len(), 40 | 64) && id.bytes().all(|b| b.is_ascii_hexdigit())
+        })
+    };
+    if req.args.as_object().is_none_or(|args| args.len() != 2)
+        || !commit("base")
+        || !commit("head")
+        || req.args["base"] == req.args["head"]
+    {
+        return Err("/second-opinion needs two distinct full commit IDs".into());
+    }
+    if req.approved_plan.is_some()
+        || req.staffing.is_some()
+        || req.budget_tokens.is_none_or(|tokens| tokens == 0)
+        || req.budget_usd.is_some()
+        || table.budget.money_usd.is_some()
+        || builtin
+            .roles
+            .iter()
+            .flat_map(|role| role.default_tiers)
+            .any(|tier| !table.tiers.contains_key(*tier))
+    {
+        return Err("/second-opinion needs the complete approved staffing and token budget".into());
+    }
+    let text = toml::to_string(table).map_err(|e| e.to_string())?;
+    if StaffingTable::parse(&text).map_err(|e| e.to_string())? != *table {
+        return Err("could not preserve the approved staffing".into());
+    }
+    Ok((builtin.source, text))
+}
+
+fn write_review_staffing(run: &Path, text: &str) -> io::Result<()> {
+    let mut file = crate::journal::private_file(&run.join("staffing.toml"), true)?;
+    file.write_all(text.as_bytes())?;
+    file.sync_all()?;
+    files::sync_dir(run)
+}
+
+/// Bind the child to the same checkout, revisions, profile, budget and exact staffing bytes.
+fn review_approval(
+    cwd: &Path,
+    args: &Option<Value>,
+    profile: &str,
+    tokens: Option<u64>,
+    staffing: &str,
+) -> io::Result<Value> {
+    let bytes = serde_json::to_vec(&(cwd, args, profile, tokens, staffing))?;
+    Ok(json!({"sha256": crate::journal::sha(&bytes), "staffing_bytes": staffing.len()}))
+}
+
 async fn prepare(
     req: &RunRequest,
     mut args: Option<Value>,
     from: Option<FromNode<'_>>,
     services: Option<RunnerServices>,
+    review: Option<StaffingTable>,
     output: &mut Output<'_>,
 ) -> Result<PreparedRun, i32> {
-    let (source, parsed) = request_script(req, from, &mut args, output)?;
+    let (source, parsed, table, review_text) = if let Some(table) = review {
+        let (source, text) = review_input(req, &table).map_err(|e| {
+            output.diagnostic(e);
+            2
+        })?;
+        let parsed = engine::parse_script(source).map_err(|e| {
+            output.diagnostic(e.to_string());
+            2
+        })?;
+        (source.to_owned(), parsed, table, Some(text))
+    } else {
+        let (source, parsed) = request_script(req, from, &mut args, output)?;
+        (
+            source,
+            parsed,
+            staffing(req.staffing.as_deref(), output)?,
+            None,
+        )
+    };
     let services = match services {
         Some(services) => services,
         None => services::production(req.record.as_deref(), &req.profile).map_err(|error| {
@@ -424,7 +513,6 @@ async fn prepare(
             1
         })?,
     };
-    let table = staffing(req.staffing.as_deref(), output)?;
     let preflight = preflight(
         table,
         req.budget_tokens,
@@ -483,6 +571,15 @@ async fn prepare(
     if req.approved_plan.is_some() {
         approval_policy["hivecode_plan"] = true.into();
     }
+    if let Some(text) = &review_text {
+        approval_policy["second_opinion"] =
+            review_approval(&launch.cwd, &args, &req.profile, req.budget_tokens, text).map_err(
+                |e| {
+                    output.diagnostic(e.to_string());
+                    2
+                },
+            )?;
+    }
     let manifest = NewManifest {
         workflow_name: parsed.meta.name.clone(),
         args,
@@ -509,6 +606,12 @@ async fn prepare(
         output.diagnostic(e.to_string());
         1
     })?;
+    if let Some(text) = review_text {
+        write_review_staffing(dir.path(), &text).map_err(|e| {
+            output.diagnostic(format!("cannot create run staffing: {e}"));
+            1
+        })?;
+    }
     files::write_json(&dir.path().join("launch.json"), &launch).map_err(|e| {
         output.diagnostic(e.to_string());
         1
@@ -549,9 +652,33 @@ pub async fn prepare_new_from(
         problems: Vec::new(),
         run_id: None,
     };
-    prepare(req, args, from, None, &mut output)
+    prepare(req, args, from, None, None, &mut output)
         .await
         .map_err(|code| output.exit(code))
+}
+/// Prepare a one-shot review from the operator's confirmed plan. The script comes only
+/// from this binary, and the detached child receives the run's private staffing file.
+pub async fn prepare_second_opinion(
+    req: &RunRequest,
+    table: StaffingTable,
+    services: Option<RunnerServices>,
+    out: &mut dyn FnMut(&RunnerEvent),
+) -> Result<PreparedRun, RunExit> {
+    let mut output = Output {
+        out,
+        problems: Vec::new(),
+        run_id: None,
+    };
+    prepare(
+        req,
+        Some(req.args.clone()),
+        None,
+        services,
+        Some(table),
+        &mut output,
+    )
+    .await
+    .map_err(|code| output.exit(code))
 }
 /// Prepare a new run with the given services, as [`prepare_new`] does with the real ones.
 pub async fn prepare_new_with_services(
@@ -569,6 +696,7 @@ pub async fn prepare_new_with_services(
         Some(req.args.clone()),
         None,
         Some(services),
+        None,
         &mut output,
     )
     .await
@@ -624,7 +752,7 @@ async fn run_new_with(
     services: Option<RunnerServices>,
     mut output: Output<'_>,
 ) -> RunExit {
-    match prepare(&req, args, from, services, &mut output).await {
+    match prepare(&req, args, from, services, None, &mut output).await {
         Ok(prepared) => {
             execute(
                 prepared,
@@ -682,6 +810,11 @@ async fn resume(
             2
         })?;
         output.run_id = Some(dir.run_id().as_str().into());
+        if is_second_opinion(&dir) {
+            output
+                .diagnostic("this review cannot be resumed. Confirm a new /second-opinion instead");
+            return Err(2);
+        }
         if req.script.is_some() && dir.manifest().approval_policy["hivecode_plan"] == true {
             output.diagnostic("resume the approved Hyper plan without a replacement script");
             return Err(2);
@@ -968,6 +1101,60 @@ pub struct ChildOptions {
     pub record: Option<PathBuf>,
     pub record_append: bool,
 }
+
+fn approved_review_table(
+    dir: &RunDir,
+    launch: &LaunchFile,
+    options: &ChildOptions,
+    start_lock: Option<&StartLock>,
+) -> io::Result<StaffingTable> {
+    let path = dir.path().join("staffing.toml");
+    if options.staffing.as_deref() != Some(path.as_path()) || options.budget_usd.is_some() {
+        return Err(io::Error::other(
+            "expected the approved staffing and token budget",
+        ));
+    }
+    let manifest = dir.manifest();
+    let approval = &manifest.approval_policy["second_opinion"];
+    let file = crate::untrusted_file::open_read_only(&path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() || approval["staffing_bytes"].as_u64() != Some(metadata.len()) {
+        return Err(io::Error::other("the approved staffing file changed"));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if metadata.mode() & 0o777 != 0o600 || metadata.nlink() != 1 {
+            return Err(io::Error::other(
+                "the staffing file must be private to this run",
+            ));
+        }
+    }
+    let mut text = String::new();
+    file.take(metadata.len().saturating_add(1))
+        .read_to_string(&mut text)?;
+    if review_approval(
+        &launch.cwd,
+        &manifest.args,
+        &manifest.profile,
+        options.budget_tokens,
+        &text,
+    )? != *approval
+    {
+        return Err(io::Error::other("the plan changed after approval"));
+    }
+    // Only the original detached child can run this plan. A later invocation of the
+    // internal child command must not bypass the restriction on workflow resume.
+    if (cfg!(unix) && (start_lock.is_none() || !crate::journal::start_lock_held(dir.path())?))
+        || fs::metadata(dir.path().join("journal.jsonl"))?.len() != 0
+    {
+        return Err(io::Error::other(
+            "confirm a new /second-opinion before starting again",
+        ));
+    }
+    StaffingTable::parse(&text).map_err(io::Error::other)
+}
+
 pub async fn run_child_with_options(
     run_dir: PathBuf,
     options: ChildOptions,
@@ -996,14 +1183,22 @@ pub async fn run_child_with_options(
                 output.diagnostic(e.to_string());
                 1
             })?;
-        if let Some(workflows_dir) = options.workflows_dir {
-            launch.workflows_dir = files::absolute(&workflows_dir).map_err(|e| {
+        if let Some(workflows_dir) = &options.workflows_dir {
+            launch.workflows_dir = files::absolute(workflows_dir).map_err(|e| {
                 output.diagnostic(e.to_string());
                 2
             })?;
         }
         let (source, parsed) =
             stored_script(&dir, &dir.manifest().workflow.script_sha256, &mut output)?;
+        let table = if is_second_opinion(&dir) {
+            approved_review_table(&dir, &launch, &options, start_lock.as_ref()).map_err(|e| {
+                output.diagnostic(format!("cannot verify /second-opinion staffing: {e}"));
+                2
+            })?
+        } else {
+            staffing(options.staffing.as_deref(), &mut output)?
+        };
         let services = services::production_recording(
             options.record.as_deref(),
             &dir.manifest().profile,
@@ -1013,7 +1208,6 @@ pub async fn run_child_with_options(
             output.diagnostic(e);
             1
         })?;
-        let table = staffing(options.staffing.as_deref(), &mut output)?;
         let budget = RunBudget::resolve(options.budget_tokens, options.budget_usd, &table);
         let roster = services
             .rosters
@@ -1096,7 +1290,33 @@ pub fn spawn_detached(
         command
             .args(["workflow", "run", "--foreground-child", "--run-dir"])
             .arg(prepared.dir.path())
-            .args(extra_args)
+            .args(extra_args);
+        if is_second_opinion(&prepared.dir) {
+            let tokens = prepared
+                .preflight
+                .budget
+                .tokens
+                .ok_or_else(|| io::Error::other("missing /second-opinion token budget"))?;
+            command
+                .args(["--local", "--staffing"])
+                .arg(prepared.dir.path().join("staffing.toml"))
+                .arg("--budget-tokens")
+                .arg(tokens.to_string());
+            for key in [
+                "GIT_DIR",
+                "GIT_WORK_TREE",
+                "GIT_COMMON_DIR",
+                "GIT_INDEX_FILE",
+                "GIT_OBJECT_DIRECTORY",
+                "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+                "GIT_NAMESPACE",
+                "GIT_CONFIG_COUNT",
+                "GIT_CONFIG_PARAMETERS",
+            ] {
+                command.env_remove(key);
+            }
+        }
+        command
             .stdin(match prepared.start_lock.take() {
                 Some(lock) => lock.into_stdin(),
                 None => Stdio::null(),
@@ -1235,11 +1455,16 @@ async fn execute_inner(
     .map_err(|e| e.to_string())?;
     let gate = PausingGate::for_run(scheduler.clone(), dir.path());
     gate.set_paused(RunControl::pending(&dir).pause.is_some());
-    let original_launch: LaunchFile = files::read_json(&dir.path().join("launch.json"))
-        .map_err(|e| format!("cannot read launch.json: {e}"))?;
+    let original_cwd = if is_second_opinion(&dir) {
+        launch.cwd.clone()
+    } else {
+        files::read_json::<LaunchFile>(&dir.path().join("launch.json"))
+            .map_err(|e| format!("cannot read launch.json: {e}"))?
+            .cwd
+    };
     let worktrees = GitWorktrees::new(
         dir.path().to_path_buf(),
-        original_launch.cwd,
+        original_cwd,
         dir.run_id().as_str().into(),
     );
     let defaults = LaunchDefaults {
@@ -1908,4 +2133,33 @@ fn signal_task(sender: mpsc::UnboundedSender<Input>) -> tokio::task::JoinHandle<
             }
         }
     })
+}
+
+#[cfg(test)]
+mod second_opinion_tests {
+    use super::*;
+
+    #[test]
+    fn explicit_missing_staffing_is_an_error_even_when_the_default_is_optional() {
+        let home = tempfile::tempdir().unwrap();
+        let path = StaffingTable::default_path(home.path());
+        assert!(StaffingTable::load(&path).unwrap().tiers.is_empty());
+        let mut output = Output {
+            out: &mut |_| {},
+            problems: Vec::new(),
+            run_id: None,
+        };
+        assert_eq!(staffing(Some(&path), &mut output).unwrap_err(), 2);
+        assert!(output.problems[0].contains(path.to_str().unwrap()));
+    }
+
+    #[test]
+    fn review_staffing_is_created_exclusively() {
+        let run = tempfile::tempdir().unwrap();
+        let path = run.path().join("staffing.toml");
+        fs::write(&path, "already here").unwrap();
+        let error = write_review_staffing(run.path(), "replacement").unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read_to_string(path).unwrap(), "already here");
+    }
 }
