@@ -851,6 +851,22 @@ retain their existing Accounts landing and do not start sign-in automatically.
 Describe a change with `/configure <request>`, review the proposed rows, and confirm before applying.
 The dry-run command presents the same review without making changes. Selecting a memory provider
 opens `/memory-settings` so its owner can validate and activate it.
+
+## Workflows in the fleet
+
+With a local gateway, Alt+L lists active workflow runs below the sessions. Each
+row shows the workflow name, status, pause state, agents finished out of the
+known total, parked calls and tokens spent. Enter opens that run in the Alt+W
+workflow view, where you can inspect individual agents and control the run.
+The fleet checks the local runs folder on startup and once per `[fleet] cold_poll_ms`
+interval. A damaged run appears as unreadable. Remote fleets skip this folder.
+
+Alt+A includes parked agents in the oldest-first triage queue. Press `f` to
+fail a call or, for a stopped agent, `u` to use its next reply. To rerun a
+call or abort the run, press `r` or `a` and check the action on the card.
+Press `y` to confirm. Any other key cancels the confirmation. PageDown skips
+a card for this pass. There is no deadline for answering.
+
 ## Fleet voice replies
 
 With client voice enabled, the configured push-to-talk key records for the selected

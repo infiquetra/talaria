@@ -82,7 +82,9 @@ fn effects_of(state: &mut FleetViewState, input: FleetViewInput) -> Vec<FleetVie
 
 mod triage {
     use super::*;
-    use talaria_core::fleet::{NeedDetail, NeedId, NeedItem, NeedSlot, NeedSummary};
+    use talaria_core::fleet::{
+        NeedDetail, NeedId, NeedItem, NeedSlot, NeedSummary, ParkedAnswer, ParkedCall, RunRow,
+    };
     use talaria_core::fleet_view::Focus;
 
     fn need(session: &str, seq: u64) -> NeedItem {
@@ -108,7 +110,7 @@ mod triage {
 
     fn pending(queue: &[NeedItem], version: u64) -> FleetViewInput {
         let mut rows: Vec<FleetRow> = Vec::new();
-        for need in queue.iter().rev() {
+        for need in queue.iter().rev().filter(|need| need.parked().is_none()) {
             let key = &need.id.key;
             if !rows.iter().any(|r| &r.key == key) {
                 let mut r = row(
@@ -155,6 +157,229 @@ mod triage {
     fn assert_waiting(state: &FleetViewState, item: &NeedItem) {
         assert_eq!(state.focus(), &Focus::List);
         assert_eq!(state.peek(), Some((&item.id.key, &PeekStatus::Opening)));
+    }
+
+    fn workflow() -> RunRow {
+        RunRow {
+            run_id: "run-one".into(),
+            name: "Review".into(),
+            profile: "fixture".into(),
+            status: "running".into(),
+            paused: false,
+            agents_finished: 1,
+            agents_total_known: 2,
+            parked: 1,
+            tokens_spent: Some(123),
+        }
+    }
+
+    fn parked() -> ParkedCall {
+        ParkedCall {
+            run_id: workflow().run_id,
+            key: "agent".into(),
+            attempt: 2,
+            episode: 3,
+            label: "Check".into(),
+            detail: "Agent stopped".into(),
+            stopped: true,
+        }
+    }
+
+    fn begin_parked(call: &ParkedCall) -> FleetViewState {
+        let mut state = FleetViewState::new(None, NOW);
+        state.set_runs(vec![workflow()]);
+        effects_of(&mut state, pending(&[call.need(1, NOW)], 1));
+        assert_eq!(state.selected_run(), Some(&workflow()));
+        assert!(state.start_triage().is_empty());
+        assert_eq!(state.focus(), &Focus::Answer);
+        assert_eq!(state.parked_call(), Some(call));
+        assert!(matches!(state.peek(), Some((_, PeekStatus::Open { .. }))));
+        assert!(state.voice_target().is_none());
+        assert!(!state.triage_armed());
+        let header = state.triage_header().unwrap();
+        assert_eq!(header.title, "Review");
+        assert_eq!(header.profile, "fixture");
+        assert_eq!(header.age, "parked");
+        state
+    }
+
+    #[test]
+    fn workflow_rows_use_their_profile_and_open_only_as_runs() {
+        let mut state = FleetViewState::new(None, NOW);
+        let run = workflow();
+        state.set_runs(vec![run.clone()]);
+        let session = row("fixture", &run.run_id, "Other", RowState::Working);
+        effects_of(&mut state, snap(vec![session.clone()]));
+        assert_eq!(state.cursor(), Some(&session.key));
+        effects_of(&mut state, FleetViewInput::Action(FleetAction::Down));
+        assert_eq!(state.selected_run(), Some(&run));
+        for action in [
+            FleetAction::OpenInPane,
+            FleetAction::Reply,
+            FleetAction::Review,
+            FleetAction::Stop,
+            FleetAction::Peek,
+        ] {
+            assert!(effects_of(&mut state, FleetViewInput::Action(action)).is_empty());
+            assert_eq!(state.focus(), &Focus::List);
+            assert!(state.peek().is_none());
+        }
+        assert_eq!(
+            effects_of(&mut state, FleetViewInput::Enter),
+            [FleetViewEffect::OpenRun(run.run_id.clone())]
+        );
+        effects_of(&mut state, FleetViewInput::Action(FleetAction::ProfileNext));
+        assert_eq!(state.visible_runs().next(), Some(&run));
+        effects_of(&mut state, FleetViewInput::Action(FleetAction::ProfileNext));
+        assert!(state.visible_runs().next().is_none());
+        effects_of(&mut state, FleetViewInput::Action(FleetAction::ProfilePrev));
+        effects_of(&mut state, FleetViewInput::Action(FleetAction::Filter));
+        effects_of(&mut state, FleetViewInput::Text('V'));
+        assert_eq!(state.selected_run(), Some(&run));
+        effects_of(&mut state, FleetViewInput::Text('x'));
+        assert!(state.cursor().is_none());
+    }
+
+    #[test]
+    fn parked_rerun_and_abort_require_y_and_any_other_key_cancels() {
+        let call = parked();
+        for (key, answer) in [('r', ParkedAnswer::Rerun), ('a', ParkedAnswer::Abort)] {
+            let mut state = begin_parked(&call);
+            for cancel in [
+                FleetViewInput::Text('f'),
+                FleetViewInput::Text('a'),
+                FleetViewInput::Paste("y".into()),
+                FleetViewInput::Action(FleetAction::PageDown),
+                FleetViewInput::Escape,
+                FleetViewInput::Enter,
+                FleetViewInput::AnyOtherKey,
+            ] {
+                assert!(effects_of(&mut state, FleetViewInput::Text(key)).is_empty());
+                assert_eq!(state.parked_confirmation(), Some(answer));
+                assert!(effects_of(&mut state, cancel).is_empty());
+                assert_eq!(state.parked_confirmation(), None);
+                assert_eq!(state.parked_call(), Some(&call));
+                assert!(effects_of(&mut state, FleetViewInput::Text('y')).is_empty());
+            }
+            effects_of(&mut state, FleetViewInput::Text(key));
+            effects_of(&mut state, pending(&[call.need(1, NOW)], 2));
+            assert_eq!(
+                effects_of(&mut state, FleetViewInput::Text('y')),
+                [FleetViewEffect::AnswerParked(
+                    Box::new(call.clone()),
+                    answer
+                )]
+            );
+            assert!(state.parked_answer_sent());
+            assert_eq!(state.parked_confirmation(), None);
+            effects_of(&mut state, pending(&[call.need(1, NOW)], 3));
+            assert!(effects_of(&mut state, FleetViewInput::Text('f')).is_empty());
+            effects_of(&mut state, pending(&[], 4));
+            assert!(state.parked_call().is_none());
+        }
+    }
+
+    #[test]
+    fn confirmation_does_not_follow_a_changed_run_call_attempt_or_episode() {
+        let call = parked();
+        for next in [
+            ParkedCall {
+                run_id: "another".into(),
+                ..call.clone()
+            },
+            ParkedCall {
+                key: "another".into(),
+                ..call.clone()
+            },
+            ParkedCall {
+                attempt: 3,
+                ..call.clone()
+            },
+            ParkedCall {
+                episode: 4,
+                ..call.clone()
+            },
+        ] {
+            let mut state = begin_parked(&call);
+            effects_of(&mut state, FleetViewInput::Text('r'));
+            let mut run = workflow();
+            run.run_id.clone_from(&next.run_id);
+            state.set_runs(vec![run]);
+            effects_of(&mut state, pending(&[next.need(2, NOW)], 2));
+            assert_eq!(state.parked_call(), Some(&next));
+            assert_eq!(state.parked_confirmation(), None);
+            assert!(effects_of(&mut state, FleetViewInput::Text('y')).is_empty());
+        }
+    }
+
+    #[test]
+    fn use_reply_requires_a_stopped_agent_and_only_a_matching_failure_rearms() {
+        let mut call = parked();
+        let mut state = begin_parked(&call);
+        assert_eq!(
+            effects_of(&mut state, FleetViewInput::Text('u')),
+            [FleetViewEffect::AnswerParked(
+                Box::new(call.clone()),
+                ParkedAnswer::UseReply
+            )]
+        );
+        let mut stale = call.clone();
+        stale.episode += 1;
+        state.parked_answer_failed(&stale);
+        assert!(state.parked_answer_sent());
+        state.parked_answer_failed(&call);
+        assert!(!state.parked_answer_sent());
+        call.stopped = false;
+        let mut state = begin_parked(&call);
+        assert!(effects_of(&mut state, FleetViewInput::Text('u')).is_empty());
+        assert_eq!(
+            effects_of(&mut state, FleetViewInput::Text('f')),
+            [FleetViewEffect::AnswerParked(
+                Box::new(call),
+                ParkedAnswer::Fail
+            )]
+        );
+    }
+
+    #[test]
+    fn stale_snapshots_and_restarting_triage_cannot_repeat_a_parked_answer() {
+        let call = parked();
+        let mut state = begin_parked(&call);
+        state.take_frame();
+        state.set_runs(Vec::new());
+        effects_of(&mut state, pending(&[], 0));
+        effects_of(&mut state, FleetViewInput::Tick { now: NOW + 3600.0 });
+        assert!(!state.needs_redraw());
+        assert_eq!(state.selected_run(), Some(&workflow()));
+        assert_eq!(effects_of(&mut state, FleetViewInput::Text('f')).len(), 1);
+        assert!(effects_of(&mut state, FleetViewInput::Escape).is_empty());
+        assert!(effects_of(&mut state, FleetViewInput::Action(FleetAction::Answer)).is_empty());
+        assert!(state.parked_answer_sent());
+        assert!(effects_of(&mut state, FleetViewInput::Text('f')).is_empty());
+        state.set_runs(Vec::new());
+        assert!(effects_of(&mut state, pending(&[], 2)).is_empty());
+        assert!(state.peek().is_none());
+        assert!(state.cursor().is_none());
+    }
+
+    #[test]
+    fn skipping_a_parked_call_opens_the_next_session_and_escape_leaves_triage() {
+        let call = parked();
+        let mut state = begin_parked(&call);
+        let session = need("second", 2);
+        effects_of(
+            &mut state,
+            pending(&[call.need(1, NOW), session.clone()], 2),
+        );
+        let effects = effects_of(&mut state, FleetViewInput::Action(FleetAction::PageDown));
+        assert!(effects.contains(&FleetViewEffect::OpenPeek(session.id.key.clone())));
+        assert_waiting(&state, &session);
+        assert!(state.parked_call().is_none());
+        state.start_triage();
+        assert_eq!(state.parked_call(), Some(&call));
+        effects_of(&mut state, FleetViewInput::Escape);
+        assert!(state.triage_request().is_none());
+        assert!(state.peek().is_none());
     }
 
     #[test]

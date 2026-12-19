@@ -147,6 +147,7 @@ fn snapshot(
         link,
         profiles,
         rows,
+        runs: Vec::new(),
         queue,
         counts,
         diagnostics: Vec::new(),
@@ -240,6 +241,25 @@ fn api_snapshot(state_of_row: RowState, outcome: Option<Outcome>) -> FleetSnapsh
         vec![row(id, "api-refactor", state_of_row, outcome, false)],
         vec![waiting],
     )
+}
+
+#[test]
+fn a_previous_hosts_fleet_update_cannot_repopulate_the_new_fleet() {
+    let mut app = AppState::new("stale fleet");
+    let notice = || {
+        AppMessage::Fleet(FleetNotice::Changed(
+            api_snapshot(RowState::NeedsYou, None).into(),
+        ))
+    };
+    drive(
+        &mut app,
+        AppMessage::HostResult(u64::MAX, Box::new(notice())),
+    );
+    assert!(app.fleet_snapshot.is_none());
+    app.attached_to_remote_gateway();
+    drive(&mut app, notice());
+    assert!(app.fleet_snapshot.is_none());
+    assert_eq!(app.view().fleet_counts.needs_you, 0);
 }
 
 #[test]

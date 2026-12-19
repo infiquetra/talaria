@@ -18,10 +18,10 @@ use serde_json::{Value, json};
 use talaria_core::attention::AlertKind;
 use talaria_core::fleet::{
     CallError, FleetCounts, FleetEffect, FleetInput, FleetRegistry, FleetRow, LiveItem, NeedId,
-    NeedItem, Outcome, PolledApproval, ProfileStatus, REDACTED, RosterRow, RowKey, SubagentRoster,
-    SubscribedView, update,
+    NeedItem, Outcome, ParkedAnswer, ParkedCall, PolledApproval, ProfileStatus, REDACTED,
+    RosterRow, RowKey, RunRow, SubagentRoster, SubscribedView, update,
 };
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinSet;
 
 use super::config::FleetConfig;
@@ -30,6 +30,7 @@ use super::schedule::{
     CLASS_COLD, CLASS_FIRST_SIGHT, CLASS_HOT, CLASS_PROMPT, CLASS_ROUND, Schedule, Work,
 };
 use crate::side_connection::SideScope;
+use crate::workflow_progress::{FleetRuns, fleet_runs, publish_parked};
 
 /// Most diagnostic texts a snapshot carries.
 const DIAGNOSTIC_CAP: usize = 20;
@@ -79,6 +80,8 @@ pub struct FleetSnapshot {
     pub profiles: Vec<(String, ProfileStatus)>,
     /// Rows in canonical order.
     pub rows: Vec<FleetRow>,
+    /// Active local workflows, kept separate from gateway sessions.
+    pub runs: Vec<RunRow>,
     /// Queue items, ascending sequence.
     pub queue: Vec<NeedItem>,
     /// Background counts.
@@ -141,6 +144,8 @@ enum Command {
 /// State both sides read: the registry and what was last published.
 struct Published {
     registry: FleetRegistry,
+    runs: FleetRuns,
+    order: QueueOrder,
     link: FleetLinkState,
     scope: SideScope,
     service_diagnostics: Vec<String>,
@@ -156,6 +161,19 @@ struct Hub {
 }
 
 impl Hub {
+    fn set_runs(&self, runs: FleetRuns) {
+        let snapshot = {
+            let mut state = lock(&self.state);
+            if state.runs == runs {
+                return;
+            }
+            state.runs = runs;
+            let diagnostics = diagnostics_of(&state);
+            publish_changed(&mut state, diagnostics)
+        };
+        (self.notify)(FleetNotice::Changed(snapshot));
+    }
+
     /// Apply one input and return the network effects for the caller to schedule.
     fn apply(&self, input: FleetInput) -> Vec<FleetEffect> {
         let (effects, changed) = {
@@ -243,6 +261,48 @@ fn publish(state: &mut Published) -> Option<Arc<FleetSnapshot>> {
     if unchanged {
         return None;
     }
+    Some(publish_changed(state, diagnostics))
+}
+
+// Keep the registry's stable ordering (including a refined waiting placeholder)
+// while assigning newly observed sessions and parked calls a shared sequence.
+#[derive(Default)]
+struct QueueOrder {
+    last: u64,
+    sessions: HashMap<u64, u64>,
+    parked: HashMap<ParkedCall, u64>,
+}
+
+impl QueueOrder {
+    fn merge(&mut self, registry: &FleetRegistry, runs: &FleetRuns) -> Vec<NeedItem> {
+        let mut sessions = std::mem::take(&mut self.sessions);
+        let mut parked = std::mem::take(&mut self.parked);
+        let mut queue = Vec::new();
+        let mut next = || {
+            self.last += 1;
+            self.last
+        };
+        for item in registry.queue() {
+            let mut item = item.clone();
+            let seq = sessions.remove(&item.seq).unwrap_or_else(&mut next);
+            self.sessions.insert(item.seq, seq);
+            item.seq = seq;
+            queue.push(item);
+        }
+        for (at, call) in &runs.waiting {
+            let seq = parked.remove(call).unwrap_or_else(&mut next);
+            self.parked.insert(call.clone(), seq);
+            queue.push(call.need(seq, *at as f64 / 1000.0));
+        }
+        queue.sort_by_key(|item| item.seq);
+        queue
+    }
+}
+
+fn publish_changed(state: &mut Published, diagnostics: Vec<String>) -> Arc<FleetSnapshot> {
+    let old = &state.snapshot;
+    let mut counts = state.registry.counts();
+    counts.needs_you_items += state.runs.waiting.len();
     state.core_version = state.registry.version();
     let snapshot = Arc::new(FleetSnapshot {
         version: old.version + 1,
@@ -255,13 +315,14 @@ fn publish(state: &mut Published) -> Option<Arc<FleetSnapshot>> {
             .map(|(name, status)| (name.to_owned(), status.clone()))
             .collect(),
         rows: state.registry.rows().into_iter().cloned().collect(),
-        queue: state.registry.queue().into_iter().cloned().collect(),
-        counts: state.registry.counts(),
+        runs: state.runs.rows.clone(),
+        queue: state.order.merge(&state.registry, &state.runs),
+        counts,
         diagnostics,
         as_of: now_secs(),
     });
     state.snapshot = Arc::clone(&snapshot);
-    Some(snapshot)
+    snapshot
 }
 
 fn diagnostics_of(state: &Published) -> Vec<String> {
@@ -296,6 +357,23 @@ impl FleetService {
         cfg: FleetConfig,
         notify: impl Fn(FleetNotice) + Send + Sync + 'static,
     ) -> FleetHandle {
+        Self::start_with_runs(
+            home,
+            foreground_profile,
+            cfg,
+            talaria_workflow::runner::runs_dir(None),
+            notify,
+        )
+    }
+
+    /// Start a local fleet with an explicit workflow root.
+    pub fn start_with_runs(
+        home: PathBuf,
+        foreground_profile: String,
+        cfg: FleetConfig,
+        root: PathBuf,
+        notify: impl Fn(FleetNotice) + Send + Sync + 'static,
+    ) -> FleetHandle {
         let (commands, receiver) = mpsc::unbounded_channel();
         let scope = HostDial::new(home.clone(), foreground_profile.clone()).scope();
         let user_home = cfg.user_home.clone().or_else(|| std::env::var("HOME").ok());
@@ -312,12 +390,15 @@ impl FleetService {
                 link: FleetLinkState::Connecting,
                 scope: scope.clone(),
                 service_diagnostics: Vec::new(),
+                runs: FleetRuns::default(),
+                order: QueueOrder::default(),
                 snapshot: Arc::new(FleetSnapshot {
                     version: 0,
                     scope,
                     link: FleetLinkState::Connecting,
                     profiles: Vec::new(),
                     rows: Vec::new(),
+                    runs: Vec::new(),
                     queue: Vec::new(),
                     counts: FleetCounts::default(),
                     diagnostics: Vec::new(),
@@ -328,9 +409,98 @@ impl FleetService {
             notify: Arc::new(notify),
             commands,
         });
+        let (answers, requests) = mpsc::unbounded_channel();
+        let local = Arc::new(());
+        let worker = WorkflowWatch {
+            hub: hub.clone(),
+            root,
+            profile: cfg.only_profile.clone(),
+            interval: cfg.cold_poll,
+            local: Arc::downgrade(&local),
+            requests,
+        };
         let task = FleetTask::new(Arc::clone(&hub), home, foreground_profile, cfg, receiver);
-        let join = tokio::spawn(task.run());
-        FleetHandle { hub, join }
+        let join = tokio::spawn(worker.run(task));
+        FleetHandle {
+            hub,
+            join,
+            answers,
+            local,
+        }
+    }
+}
+
+type AnswerResult = Result<&'static str, String>;
+
+struct AnswerRequest {
+    call: ParkedCall,
+    answer: ParkedAnswer,
+    reply: oneshot::Sender<AnswerResult>,
+}
+
+struct WorkflowWatch {
+    hub: Arc<Hub>,
+    root: PathBuf,
+    profile: Option<String>,
+    interval: Duration,
+    local: std::sync::Weak<()>,
+    requests: mpsc::UnboundedReceiver<AnswerRequest>,
+}
+
+impl WorkflowWatch {
+    async fn refresh(&self) {
+        let root = self.root.clone();
+        let profile = self.profile.clone();
+        let local = self.local.clone();
+        let scan = tokio::task::spawn_blocking(move || {
+            (local.strong_count() > 0).then(|| fleet_runs(&root, profile.as_deref()))
+        })
+        .await;
+        if self.local.strong_count() > 0
+            && let Ok(Some(runs)) = scan
+        {
+            self.hub.set_runs(runs);
+        }
+    }
+
+    async fn run(mut self, task: FleetTask) {
+        // A one-shot reader closes on Connected, so its first snapshot must include runs.
+        self.refresh().await;
+        let network = task.run();
+        tokio::pin!(network);
+        let watch = async {
+            loop {
+                let request = tokio::select! {
+                    () = tokio::time::sleep(self.interval) => None,
+                    command = self.requests.recv() => match command {
+                        Some(request) => Some(request),
+                        None => return,
+                    },
+                };
+                if let Some(AnswerRequest {
+                    call,
+                    answer,
+                    reply,
+                }) = request
+                {
+                    let root = self.root.clone();
+                    let local = self.local.clone();
+                    let outcome = tokio::task::spawn_blocking(move || {
+                        publish_parked(&root, &call, answer, &local)
+                    })
+                    .await
+                    .unwrap_or_else(|_| Err("Workflow answer task failed.".into()));
+                    self.refresh().await;
+                    let _ = reply.send(outcome);
+                } else {
+                    self.refresh().await;
+                }
+            }
+        };
+        tokio::select! {
+            () = &mut network => {},
+            () = watch => network.await,
+        }
     }
 }
 
@@ -338,6 +508,8 @@ impl FleetService {
 pub struct FleetHandle {
     hub: Arc<Hub>,
     join: tokio::task::JoinHandle<()>,
+    answers: mpsc::UnboundedSender<AnswerRequest>,
+    local: Arc<()>,
 }
 
 /// A cloneable reporting endpoint for an independently owned fleet backend.
@@ -377,6 +549,32 @@ impl FleetReporter {
 }
 
 impl FleetHandle {
+    /// Recheck the selected request before dispatch. The worker also replays
+    /// the journal before publishing and refreshes the queue before replying.
+    pub fn answer_parked(
+        &self,
+        call: ParkedCall,
+        answer: ParkedAnswer,
+    ) -> oneshot::Receiver<AnswerResult> {
+        let (reply, result) = oneshot::channel();
+        if (answer == ParkedAnswer::UseReply && !call.stopped)
+            || !self
+                .snapshot()
+                .queue
+                .iter()
+                .any(|item| item.parked() == Some(&call))
+        {
+            let _ = reply.send(Err("That workflow answer is no longer available.".into()));
+        } else {
+            let _ = self.answers.send(AnswerRequest {
+                call,
+                answer,
+                reply,
+            });
+        }
+        result
+    }
+
     /// Create a reporting endpoint that does not own the fleet task.
     pub fn reporter(&self) -> FleetReporter {
         FleetReporter {
@@ -438,11 +636,14 @@ impl FleetHandle {
     }
 
     /// Stop, waiting at most 200 ms for the task.
-    pub async fn close(self) {
+    pub fn close(self) -> impl Future<Output = ()> {
+        drop(self.local);
         let _ = self.hub.commands.send(Command::Close);
         let mut join = self.join;
-        if tokio::time::timeout(CLOSE_WAIT, &mut join).await.is_err() {
-            join.abort();
+        async move {
+            if tokio::time::timeout(CLOSE_WAIT, &mut join).await.is_err() {
+                join.abort();
+            }
         }
     }
 }

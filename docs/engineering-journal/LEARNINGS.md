@@ -122,6 +122,20 @@ that child exits.
 
 **Generalizable rule.** Wait for the observable result of each operation before checking what changed.
 
+## 2026-12-19 — A parked workflow call may already have an answer
+
+**Evidence.** The [runner’s summary](../../crates/talaria-workflow/src/runner/runs.rs#L473)
+keeps a stopped call parked after `use-reply`. The
+[answer writer](../../crates/talaria-workflow/src/journal/run_dir.rs#L390)
+publishes an answer file before the runner records the decision in its journal.
+
+**Mechanism.** A workflow can still be waiting for a reply while the operator’s
+decision is final. Fleet triage checks the latest call record and pending answer
+file, then refreshes after publication. The row keeps the runner’s parked count.
+
+**Generalizable rule.** Check whether an operator action is still available
+separately from whether the work has finished.
+
 ## 2026-12-19 — A footer note can contain shortcut separators
 
 **Evidence.** The [rewind](../../crates/talaria-tui/tests/integration/rewind_render.rs#L132)

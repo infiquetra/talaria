@@ -4,13 +4,13 @@ use crate::theme::surfaces::{ViewStyles, tokens as t};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
-use ratatui::text::Line;
+use ratatui::text::{Line, Span};
 use talaria_core::directory::rows::format_age;
-use talaria_core::fleet::{FleetRow, Outcome, RowState};
+use talaria_core::fleet::{FleetRow, Outcome, ParkedCall, RowState};
 use talaria_core::fleet_view::{FleetViewState, glyph, row_detail, title_or_untitled};
 use talaria_core::session::{Cell, NoticeKind, PromptState, SessionState, TurnOutcome, TurnState};
 
-use super::rows::cut;
+use super::rows::{columns_of, cut};
 use super::{FleetTheme, Panel, PeekPanel};
 use crate::history::{CellLines, sanitize, sanitize_line, word_wrapped, wrap_lines};
 use crate::live::LiveSection;
@@ -34,9 +34,12 @@ enum Ended {
     Failed,
 }
 
-/// Minimum rows the peek panel needs to show an active approval card alongside its header and
-/// status chrome. Returns `0` when the panel does not carry an active approval card.
+/// Minimum rows an active card needs alongside its header and status chrome.
 pub(super) fn approval_panel_floor(state: &FleetViewState, panel: &Panel<'_>) -> usize {
+    if state.parked_call().is_some() {
+        // The title, a detail row and up to two lines of action hints.
+        return 4;
+    }
     let Panel::Session(peek) = panel else {
         return 0;
     };
@@ -141,6 +144,9 @@ fn render(
     theme: &FleetTheme,
     views: Option<&ViewStyles>,
 ) -> usize {
+    if let Some(call) = state.parked_call() {
+        return parked_card(state, call, scratch, theme, views);
+    }
     let width = usize::from(scratch.area.width);
     let height = usize::from(scratch.area.height);
     let key = state.peek().map(|(key, _)| key).or_else(|| state.cursor());
@@ -239,6 +245,71 @@ fn render(
         Panel::External(panel) => external_body(panel, scratch, theme, &mut y, height, views),
     }
     y.min(height)
+}
+
+fn parked_card(
+    state: &FleetViewState,
+    call: &ParkedCall,
+    scratch: &mut Buffer,
+    theme: &FleetTheme,
+    views: Option<&ViewStyles>,
+) -> usize {
+    let width = scratch.area.width;
+    let height = usize::from(scratch.area.height);
+    let hint = |text: &str| {
+        views.map_or_else(
+            || Line::styled(text.to_owned(), theme.dim),
+            |views| crate::chrome::hints(views, text, t::FLEET_SECONDARY, theme.dim),
+        )
+    };
+    let choices = if state.parked_answer_sent() {
+        vec![Line::styled("Waiting for workflow refresh…", theme.dim)]
+    } else if let Some(answer) = state.parked_confirmation() {
+        let mut line = hint(&format!("y confirm {}", answer.label()));
+        line.push_span(Span::styled(" · any other key cancels", theme.dim));
+        vec![line]
+    } else {
+        let immediate = if call.stopped {
+            "f fail · u use-reply"
+        } else {
+            "f fail"
+        };
+        let guarded = "r rerun · a abort";
+        let combined = format!("{immediate} · {guarded}");
+        if columns_of(&combined) <= usize::from(width) {
+            vec![hint(&combined)]
+        } else {
+            vec![hint(immediate), hint(guarded)]
+        }
+    };
+    let label = if call.label.is_empty() {
+        &call.key
+    } else {
+        &call.label
+    };
+    let title = cut(
+        &format!("Parked agent · {label}"),
+        usize::from(width),
+        false,
+    );
+    let mut lines = vec![Line::styled(title, theme.needs_you)];
+    let detail_room = height.saturating_sub(lines.len() + choices.len());
+    if detail_room > 0 && !call.detail.is_empty() {
+        let style = views.map_or(theme.idle, |views| views.style(t::FLEET_PEEK, theme.idle));
+        let wrapped = word_wrapped(&call.detail, width);
+        let truncated = wrapped.len() > detail_room;
+        for (index, mut line) in wrapped.into_iter().take(detail_room).enumerate() {
+            if truncated && index + 1 == detail_room {
+                line = cut(&format!("{line}…"), usize::from(width), false);
+            }
+            lines.push(Line::styled(line, style));
+        }
+    }
+    lines.extend(choices);
+    for (y, line) in (0..scratch.area.height).zip(&lines) {
+        scratch.set_line(0, y, line, width);
+    }
+    lines.len().min(height)
 }
 
 fn external_body(

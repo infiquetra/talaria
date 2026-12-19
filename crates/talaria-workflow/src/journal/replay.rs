@@ -59,6 +59,42 @@ pub struct ParkedCall {
     /// Why the call was parked, in plain words.
     pub detail: String,
 }
+
+/// Replay without acquiring the live runner's write lock or repairing a torn tail.
+/// Return the journal time and current episode for each unanswered call.
+pub fn replay_parked(dir: &RunDir) -> Result<Vec<(i64, ParkedCall)>, JournalError> {
+    let (records, _) = JournalReader::read_from(&dir.path().join("journal.jsonl"), 0)?;
+    if !matches!(records.first().map(|line| &line.record),
+        Some(Record::RunStarted { run_id, .. }) if run_id == dir.run_id().as_str())
+    {
+        return Err(corrupt(1, "missing start or run id differs from manifest"));
+    }
+    let mut index = Index::default();
+    let mut finished = false;
+    for line in records {
+        match &line.record {
+            Record::RunFinished { .. } => finished = true,
+            Record::RunResumed { .. } => finished = false,
+            _ => {}
+        }
+        index.apply(line, dir.path())?;
+    }
+    if finished {
+        return Ok(Vec::new());
+    }
+    Ok(index
+        .calls
+        .values()
+        .filter_map(|history| {
+            let last = history.last()?;
+            if !matches!(last.record, Record::CallAttention { .. }) {
+                return None;
+            }
+            Some((last.at_ms, history.attention()?))
+        })
+        .collect())
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct OrphanCall {
     pub key: String,

@@ -392,6 +392,7 @@ pub fn empty_snapshot() -> FleetSnapshot {
         link: FleetLinkState::Connecting,
         profiles: Vec::new(),
         rows: Vec::new(),
+        runs: Vec::new(),
         queue: Vec::new(),
         counts: talaria_core::fleet::FleetCounts::default(),
         diagnostics: Vec::new(),

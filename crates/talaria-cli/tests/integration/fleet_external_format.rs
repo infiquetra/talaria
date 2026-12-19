@@ -31,6 +31,7 @@ fn fleet_list_adds_backend_and_agent_for_external_rows() {
         link: FleetLinkState::Connected,
         profiles: vec![],
         rows: registry.rows().into_iter().cloned().collect(),
+        runs: vec![],
         queue: vec![],
         counts: registry.counts(),
         diagnostics: vec![],

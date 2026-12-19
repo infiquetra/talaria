@@ -6,7 +6,13 @@ use hermes_contract::{
     native::NativeMethod,
 };
 use serde_json::{Value, json};
-use std::{collections::HashMap, path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
+use talaria_core::fleet::{ParkedAnswer, ParkedCall, RunRow};
 use talaria_workflow::{
     journal::{JournalError, JournalReader, RunDir},
     progress::{
@@ -536,6 +542,137 @@ pub(crate) fn load_picker(read_local_cache: bool) -> talaria_workflow::runner::P
         read_local_cache,
     )
 }
+
+/// One local scan. The runner may still count a call as parked while it waits for
+/// the next reply. Only unanswered attention records belong in the operator queue.
+#[derive(Default, PartialEq)]
+pub(crate) struct FleetRuns {
+    pub rows: Vec<RunRow>,
+    pub waiting: Vec<(i64, ParkedCall)>,
+}
+
+pub(crate) fn fleet_runs(root: &Path, profile: Option<&str>) -> FleetRuns {
+    use talaria_workflow::runner::{ProgressPicker, RunStatus, runs::GateState};
+    let picker = ProgressPicker::load_with_local_cache(root, false);
+    let mut result = FleetRuns::default();
+    for run in picker.rows() {
+        if !matches!(
+            run.status,
+            RunStatus::Running | RunStatus::Starting | RunStatus::Parked | RunStatus::Unreadable
+        ) || profile.is_some_and(|p| !run.profile.is_empty() && p != run.profile)
+        {
+            continue;
+        }
+        let path = Path::new(&run.run_dir);
+        let Some(id) = path.file_name().and_then(|name| name.to_str()) else {
+            continue;
+        };
+        let mut row = RunRow {
+            run_id: id.into(),
+            name: run.name.clone(),
+            profile: run.profile.clone(),
+            status: run.status.as_str().into(),
+            paused: run.gate == Some(GateState::Paused),
+            agents_finished: run.agents_finished,
+            agents_total_known: run.agents_total_known,
+            parked: run.parked,
+            tokens_spent: run.tokens_spent,
+        };
+        let calls = if id != run.run_id || path.is_symlink() || run.status == RunStatus::Unreadable
+        {
+            None
+        } else if run.parked > 0 {
+            parked_calls(path, id).ok()
+        } else {
+            Some(Vec::new())
+        };
+        if let Some(calls) = calls {
+            for (at, call) in calls {
+                // A published answer is final even before the runner consumes its file.
+                let file = format!("{}.{}.{}.json", call.key, call.attempt, call.episode);
+                if !path.join("resolutions").join(file).exists() {
+                    result.waiting.push((at, call));
+                }
+            }
+        } else {
+            row.name = id.into();
+            row.status = "unreadable".into();
+            row.parked = 0;
+        }
+        result.rows.push(row);
+    }
+    result.waiting.sort_by_key(|(at, _)| *at);
+    result
+}
+
+fn parked_calls(path: &Path, id: &str) -> Result<Vec<(i64, ParkedCall)>, JournalError> {
+    use talaria_workflow::journal::{AttentionCause, replay_parked};
+    let dir = RunDir::open(path)?;
+    Ok(replay_parked(&dir)?
+        .into_iter()
+        .map(|(at, call)| {
+            (
+                at,
+                ParkedCall {
+                    run_id: id.into(),
+                    key: call.key,
+                    attempt: call.attempt,
+                    episode: call.episode,
+                    label: call.label,
+                    detail: call.detail,
+                    stopped: call.cause == AttentionCause::Stopped,
+                },
+            )
+        })
+        .collect())
+}
+
+pub(crate) fn publish_parked(
+    root: &Path,
+    call: &ParkedCall,
+    answer: ParkedAnswer,
+    local: &std::sync::Weak<()>,
+) -> Result<&'static str, String> {
+    use talaria_workflow::{
+        journal::Resolution,
+        runner::{AnswerError, answer_parked},
+    };
+    const ALREADY: &str = "This workflow call was already answered.";
+    let path = root.join(&call.run_id);
+    if local.strong_count() == 0 || path.is_symlink() || path.parent() != Some(root) {
+        return Err("This local workflow is no longer available.".into());
+    }
+    let calls = parked_calls(&path, &call.run_id).map_err(|error| error.to_string())?;
+    if !calls.iter().any(|(_, current)| current == call) {
+        return Ok(ALREADY);
+    }
+    let resolution = match answer {
+        ParkedAnswer::Fail => Resolution::Fail,
+        ParkedAnswer::Rerun => Resolution::Rerun,
+        ParkedAnswer::Abort => Resolution::Abort,
+        ParkedAnswer::UseReply => Resolution::UseReply,
+    };
+    if local.strong_count() == 0 {
+        return Err("The local fleet closed before the answer was sent.".into());
+    }
+    // An explicit path avoids resolving a same-named directory in the process working directory.
+    let target = path
+        .to_str()
+        .ok_or("Cannot read the workflow folder name.")?;
+    match answer_parked(
+        root,
+        target,
+        &call.key,
+        call.attempt,
+        call.episode,
+        resolution,
+    ) {
+        Ok(()) => Ok("Workflow answer published."),
+        Err(AnswerError::AlreadyAnswered { .. }) => Ok(ALREADY),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
 pub struct OpenedRun {
     pub path: PathBuf,
     pub profile: String,

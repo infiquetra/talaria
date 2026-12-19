@@ -18,6 +18,7 @@ use talaria_core::attention::{AlertKind, NeedSummary};
 use talaria_core::directory::rows::format_age;
 use talaria_core::fleet::{
     FleetRow, NeedDetail, NeedId, NeedItem, NeedSlot, Outcome, ProfileStatus, RowKey, RowState,
+    RunRow,
 };
 use talaria_core::text::is_neutralized;
 use talaria_tui::history::sanitize;
@@ -272,8 +273,10 @@ async fn watch(home: &std::path::Path, cfg: FleetConfig, args: &FleetArgs, offse
                             lines
                         }
                     },
-                    FleetNotice::Attention { kind, key, .. } => {
-                        if args.json && shown.is_some() {
+                    FleetNotice::Attention { kind, key, need, .. } => {
+                        if args.json && shown.is_some()
+                            && !need.is_some_and(|id| matches!(id.slot, NeedSlot::Parked(_)))
+                        {
                             vec![json_line(&attention_json(kind, &key))]
                         } else {
                             Vec::new()
@@ -383,7 +386,7 @@ fn row_detail(row: &FleetRow, queue: &[NeedItem]) -> String {
     let mut detail = match row.state {
         RowState::NeedsYou => queue
             .iter()
-            .find(|item| item.id.key == row.key)
+            .find(|item| item.id.key == row.key && item.parked().is_none())
             .map(need_text)
             .unwrap_or_else(|| "waiting for an answer".to_owned()),
         RowState::Working => "working".to_owned(),
@@ -404,6 +407,30 @@ fn row_detail(row: &FleetRow, queue: &[NeedItem]) -> String {
     detail
 }
 
+fn run_name(run: &RunRow) -> String {
+    format!(
+        "{} {} ({})",
+        shown(&run.profile, TITLE_CHARS),
+        title_of(&run.name),
+        shown(&run.run_id, TITLE_CHARS),
+    )
+}
+
+fn run_text(run: &RunRow) -> String {
+    let paused = if run.paused { " (paused)" } else { "" };
+    let tokens = run
+        .tokens_spent
+        .map_or_else(|| "-".to_owned(), |tokens| tokens.to_string());
+    format!(
+        "{}  {}{paused}  agents {}/{}  parked {}  tokens {tokens}",
+        run_name(run),
+        shown(&run.status.replace('_', " "), TITLE_CHARS),
+        run.agents_finished,
+        run.agents_total_known,
+        run.parked,
+    )
+}
+
 fn status_reason(status: &ProfileStatus) -> Option<String> {
     match status {
         ProfileStatus::Loading => Some("loading".to_owned()),
@@ -413,7 +440,7 @@ fn status_reason(status: &ProfileStatus) -> Option<String> {
     }
 }
 
-/// The listing of one snapshot: groups, then profiles that are not listed.
+/// The listing of one snapshot: session groups, workflows, then profile notices.
 pub fn render_text(snapshot: &FleetSnapshot, only: Option<&str>, now: f64) -> String {
     let mut out = String::new();
     if let SideScope::ProfileOnly { profile, why } = &snapshot.scope {
@@ -504,6 +531,12 @@ pub fn render_text(snapshot: &FleetSnapshot, only: Option<&str>, now: f64) -> St
             None => out.push_str("No live sessions in the served profiles.\n"),
         }
     }
+    if !snapshot.runs.is_empty() {
+        out.push_str(&format!("WORKFLOWS ({})\n", snapshot.runs.len()));
+        for run in &snapshot.runs {
+            out.push_str(&format!("  {}\n", run_text(run)));
+        }
+    }
     for (profile, status) in &snapshot.profiles {
         if let Some(reason) = status_reason(status) {
             out.push_str(&format!(
@@ -578,18 +611,33 @@ fn row_json(row: &FleetRow) -> Value {
     })
 }
 
-fn slot_json(slot: &NeedSlot) -> (&'static str, Option<&str>) {
-    match slot {
+fn run_json(run: &RunRow) -> Value {
+    json!({
+        "run_id": run.run_id,
+        "name": run.name,
+        "profile": run.profile,
+        "status": run.status,
+        "paused": run.paused,
+        "agents_finished": run.agents_finished,
+        "agents_total_known": run.agents_total_known,
+        "parked": run.parked,
+        "tokens_spent": run.tokens_spent,
+    })
+}
+
+fn slot_json(slot: &NeedSlot) -> Option<(&'static str, Option<&str>)> {
+    Some(match slot {
         NeedSlot::Prompt(id) => ("prompt", Some(id)),
         NeedSlot::Masked(id) => ("masked", Some(id)),
         NeedSlot::Connection(id) => ("connection", Some(id)),
         NeedSlot::Waiting => ("waiting", None),
         NeedSlot::External(id) => ("external", Some(id)),
-    }
+        NeedSlot::Parked(_) => return None,
+    })
 }
 
-fn need_json(item: &NeedItem) -> Value {
-    let (slot, prompt_id) = slot_json(&item.id.slot);
+fn need_json(item: &NeedItem) -> Option<Value> {
+    let (slot, prompt_id) = slot_json(&item.id.slot)?;
     let (kind, summary) = match &item.detail {
         NeedDetail::Waiting => ("waiting", None),
         NeedDetail::Known(summary) => match summary {
@@ -602,7 +650,7 @@ fn need_json(item: &NeedItem) -> Value {
             NeedSummary::Connection => ("connection", None),
         },
     };
-    json!({
+    Some(json!({
         "profile": item.id.key.profile,
         "session_id": item.id.key.session_id,
         "slot": slot,
@@ -614,7 +662,7 @@ fn need_json(item: &NeedItem) -> Value {
         "since": item.since,
         "exact": item.exact,
         "execution_generation": item.execution_generation,
-    })
+    }))
 }
 
 /// One JSON value as the line that is printed for it.
@@ -654,7 +702,8 @@ pub fn snapshot_json(snapshot: &FleetSnapshot) -> Value {
             .map(|(name, status)| profile_json(name, status))
             .collect::<Vec<_>>(),
         "rows": snapshot.rows.iter().map(row_json).collect::<Vec<_>>(),
-        "needs_you": snapshot.queue.iter().map(need_json).collect::<Vec<_>>(),
+        "runs": snapshot.runs.iter().map(run_json).collect::<Vec<_>>(),
+        "needs_you": snapshot.queue.iter().filter_map(need_json).collect::<Vec<_>>(),
         "diagnostics": snapshot.diagnostics,
     })
 }
@@ -688,7 +737,7 @@ fn link_text(link: &FleetLinkState) -> String {
 fn refined(item: &NeedItem, other: &[NeedItem]) -> bool {
     other
         .iter()
-        .any(|held| held.seq == item.seq && held.id != item.id)
+        .any(|held| held.seq == item.seq && held.id != item.id && held.parked().is_none())
 }
 
 /// The text lines for the change from `previous` to `next`.
@@ -720,10 +769,26 @@ pub fn watch_lines(previous: &FleetSnapshot, next: &FleetSnapshot, clock: &str) 
             )),
         }
     }
+    let old_runs: HashMap<_, _> = previous
+        .runs
+        .iter()
+        .map(|run| (run.run_id.as_str(), run))
+        .collect();
+    let new_runs: HashSet<_> = next.runs.iter().map(|run| run.run_id.as_str()).collect();
+    for run in &next.runs {
+        if old_runs.get(run.run_id.as_str()) != Some(&run) {
+            lines.push(format!("{clock} workflow {}", run_text(run)));
+        }
+    }
+    for run in &previous.runs {
+        if !new_runs.contains(run.run_id.as_str()) {
+            lines.push(format!("{clock} workflow {} removed", run_name(run)));
+        }
+    }
     let old_ids: HashSet<&NeedId> = previous.queue.iter().map(|item| &item.id).collect();
     let new_ids: HashSet<&NeedId> = next.queue.iter().map(|item| &item.id).collect();
     for item in &next.queue {
-        if old_ids.contains(&item.id) || refined(item, &previous.queue) {
+        if item.parked().is_some() || old_ids.contains(&item.id) || refined(item, &previous.queue) {
             continue;
         }
         if let Some(row) = titles.get(&item.id.key) {
@@ -735,7 +800,7 @@ pub fn watch_lines(previous: &FleetSnapshot, next: &FleetSnapshot, clock: &str) 
         }
     }
     for item in &previous.queue {
-        if new_ids.contains(&item.id) || refined(item, &next.queue) {
+        if item.parked().is_some() || new_ids.contains(&item.id) || refined(item, &next.queue) {
             continue;
         }
         if let Some(row) = titles.get(&item.id.key) {
@@ -781,13 +846,16 @@ pub fn watch_json(previous: &FleetSnapshot, next: &FleetSnapshot) -> Vec<Value> 
     let old_ids: HashSet<&NeedId> = previous.queue.iter().map(|item| &item.id).collect();
     let new_ids: HashSet<&NeedId> = next.queue.iter().map(|item| &item.id).collect();
     for item in &next.queue {
-        if !old_ids.contains(&item.id) {
-            lines.push(line("need_opened", json!({"need": need_json(item)})));
+        if !old_ids.contains(&item.id)
+            && let Some(need) = need_json(item)
+        {
+            lines.push(line("need_opened", json!({"need": need})));
         }
     }
     for item in &previous.queue {
-        if !new_ids.contains(&item.id) {
-            let (slot, prompt_id) = slot_json(&item.id.slot);
+        if !new_ids.contains(&item.id)
+            && let Some((slot, prompt_id)) = slot_json(&item.id.slot)
+        {
             lines.push(line(
                 "need_closed",
                 json!({
